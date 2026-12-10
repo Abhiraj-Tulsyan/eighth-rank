@@ -49,6 +49,8 @@ test.describe("puzzles", () => {
     // The reply 25...Qb1+ comes by itself; then 26.Nc1 Qxc1+ 27.Qxc1.
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await clickMove(page, "b3", "c1");
+    // Wait for the move to be taken first: "Your turn" is still showing from before it.
+    await expect(feedback(page)).toHaveText("Correct! Keep going.");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await clickMove(page, "h6", "c1");
     await expect(feedback(page)).toHaveText("Solved!");
