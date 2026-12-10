@@ -5,14 +5,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::db::puzzles as db_puzzles;
 use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
+use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleStore, ThemeCount};
 
 /// Everything the commands share. Created once at startup.
 pub struct AppState {
@@ -23,9 +25,30 @@ pub struct AppState {
     pub sessions: EngineSessions,
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
+    /// The bundled puzzle set (resources/puzzles.tsv.gz).
+    pub puzzles_source: PathBuf,
+    /// Opened the first time puzzles are asked for (building it takes a moment).
+    puzzle_store: std::sync::Mutex<Option<PuzzleStore>>,
 }
 
 impl AppState {
+    /// Sets where the bundled puzzle set is (the app's resource folder).
+    pub fn with_puzzles_source(mut self, path: PathBuf) -> AppState {
+        self.puzzles_source = path;
+        self
+    }
+
+    /// The puzzle store, built from the bundled set on first use.
+    fn puzzles(&self) -> Result<std::sync::MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
+        let mut guard = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let path = self.data_dir.join(crate::puzzles::STORE_FILE_NAME);
+            log::info!("opening puzzles from {}", self.puzzles_source.display());
+            *guard = Some(PuzzleStore::open(&path, &self.puzzles_source)?);
+        }
+        Ok(guard)
+    }
+
     pub fn open(data_dir: PathBuf, exe_dir: PathBuf, now_ms: i64) -> AppState {
         let db_path = data_dir.join(db::DB_FILE_NAME);
         let backups = data_dir.join(db::BACKUPS_DIR_NAME);
@@ -56,6 +79,8 @@ impl AppState {
             db,
             startup,
             sessions: EngineSessions::new(),
+            puzzles_source: exe_dir.join("resources").join("puzzles.tsv.gz"),
+            puzzle_store: std::sync::Mutex::new(None),
             data_dir,
             exe_dir,
         }
@@ -179,6 +204,90 @@ pub async fn games_get(
     id: String,
 ) -> Result<games::GameRecord, CommandError> {
     Ok(games::get(&state.db()?.lock(), &id)?)
+}
+
+/// The next puzzle to play: unsolved ones first. `None` if nothing matches the filter.
+#[tauri::command]
+pub async fn puzzles_next(
+    state: State<'_, AppState>,
+    filter: PuzzleFilter,
+) -> Result<Option<Puzzle>, CommandError> {
+    let store = state.puzzles()?;
+    let db = state.db()?.lock();
+    Ok(store
+        .as_ref()
+        .expect("opened above")
+        .next(&filter, |ids| db_puzzles::solved_among(&db, ids))?)
+}
+
+/// Records one go at a puzzle (solved = without a wrong move or the solution).
+#[tauri::command]
+pub async fn puzzles_record(
+    state: State<'_, AppState>,
+    puzzle_id: String,
+    solved: bool,
+) -> Result<db_puzzles::PuzzleProgress, CommandError> {
+    Ok(db_puzzles::record(
+        &state.db()?.lock(),
+        &puzzle_id,
+        solved,
+        now_ms(),
+    )?)
+}
+
+/// Every theme of the puzzle set and how many puzzles have it.
+#[tauri::command]
+pub async fn puzzles_themes(state: State<'_, AppState>) -> Result<Vec<ThemeCount>, CommandError> {
+    Ok(state.puzzles()?.as_ref().expect("opened above").themes()?)
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct RatingRange {
+    pub min: i64,
+    pub max: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub struct LevelStats {
+    pub total: i64,
+    pub solved: i64,
+}
+
+/// For each rating range: how many puzzles there are and how many you solved.
+#[tauri::command]
+pub async fn puzzles_stats(
+    state: State<'_, AppState>,
+    levels: Vec<RatingRange>,
+) -> Result<Vec<LevelStats>, CommandError> {
+    let solved_ratings = {
+        let ids = db_puzzles::solved_ids(&state.db()?.lock())?;
+        state
+            .puzzles()?
+            .as_ref()
+            .expect("opened above")
+            .ratings_of(&ids)?
+    };
+    let store = state.puzzles()?;
+    let store = store.as_ref().expect("opened above");
+    levels
+        .iter()
+        .map(|l| {
+            Ok(LevelStats {
+                total: store.count_rated(l.min, l.max)?,
+                solved: solved_ratings
+                    .iter()
+                    .filter(|r| (l.min..=l.max).contains(*r))
+                    .count() as i64,
+            })
+        })
+        .collect()
+}
+
+/// Forgets all puzzle progress: every puzzle counts as new again. Returns how many were forgotten.
+#[tauri::command]
+pub async fn puzzles_forget(state: State<'_, AppState>) -> Result<u32, CommandError> {
+    let forgotten = db_puzzles::forget_all(&state.db()?.lock())?;
+    Ok(u32::try_from(forgotten).unwrap_or(u32::MAX))
 }
 
 /// The most recent unfinished game, to continue it.
@@ -370,7 +479,9 @@ mod ipc_tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         prepare(&data);
-        let state = AppState::open(data, dir.path().join("bin"), NOW);
+        let state = AppState::open(data, dir.path().join("bin"), NOW).with_puzzles_source(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/puzzles.tsv.gz"),
+        );
         let app = mock_builder()
             .invoke_handler(crate::specta_builder::<MockRuntime>().invoke_handler())
             .manage(state)
@@ -417,7 +528,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 1);
+        assert_eq!(info["database"]["schemaVersion"], 2);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -599,5 +710,63 @@ mod ipc_tests {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
         }
+    }
+
+    #[test]
+    fn puzzles_come_from_the_bundled_set_and_progress_is_kept_and_forgotten() {
+        let app = app();
+        let filter = json!({ "filter": { "minRating": 1000, "maxRating": 1399, "themes": ["fork"], "seed": 42 } });
+        let first = invoke(&app, "puzzles_next", filter.clone()).unwrap();
+        let rating = first["rating"].as_i64().unwrap();
+        assert!((1000..=1399).contains(&rating));
+        assert!(first["themes"].as_array().unwrap().contains(&json!("fork")));
+        assert!(first["moves"].as_array().unwrap().len() >= 2);
+        // The same filter gives the same puzzle until it is solved; then another.
+        assert_eq!(
+            invoke(&app, "puzzles_next", filter.clone()).unwrap()["id"],
+            first["id"]
+        );
+        let progress = invoke(
+            &app,
+            "puzzles_record",
+            json!({ "puzzleId": first["id"], "solved": true }),
+        )
+        .unwrap();
+        assert_eq!(progress["solved"], true);
+        assert_eq!(progress["attempts"], 1);
+        assert_ne!(
+            invoke(&app, "puzzles_next", filter.clone()).unwrap()["id"],
+            first["id"]
+        );
+
+        let stats = invoke(
+            &app,
+            "puzzles_stats",
+            json!({ "levels": [{ "min": 1000, "max": 1399 }, { "min": 1400, "max": 1799 }] }),
+        )
+        .unwrap();
+        assert_eq!(stats[0]["solved"], 1);
+        assert_eq!(stats[1]["solved"], 0);
+        assert!(stats[0]["total"].as_i64().unwrap() > 40_000);
+
+        assert_eq!(invoke(&app, "puzzles_forget", json!({})).unwrap(), 1);
+        assert_eq!(
+            invoke(&app, "puzzles_next", filter).unwrap()["id"],
+            first["id"]
+        );
+        let themes = invoke(&app, "puzzles_themes", json!({})).unwrap();
+        assert_eq!(themes.as_array().unwrap().len(), 73);
+    }
+
+    #[test]
+    fn no_puzzle_matches_an_impossible_filter() {
+        let app = app();
+        let none = invoke(
+            &app,
+            "puzzles_next",
+            json!({ "filter": { "minRating": 5000, "maxRating": 6000, "themes": [], "seed": 1 } }),
+        )
+        .unwrap();
+        assert_eq!(none, Value::Null);
     }
 }

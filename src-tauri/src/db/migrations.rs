@@ -7,10 +7,16 @@
 use rusqlite_migration::{M, Migrations};
 
 /// (file name, SQL) in the order they run. Version N = after entry N has run.
-pub const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_initial.sql",
-    include_str!("../../migrations/0001_initial.sql"),
-)];
+pub const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_initial.sql",
+        include_str!("../../migrations/0001_initial.sql"),
+    ),
+    (
+        "0002_puzzle_progress.sql",
+        include_str!("../../migrations/0002_puzzle_progress.sql"),
+    ),
+];
 
 /// The schema version this build of the app understands.
 pub const LATEST_VERSION: usize = MIGRATIONS.len();

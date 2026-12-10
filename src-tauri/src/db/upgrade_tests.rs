@@ -31,6 +31,10 @@ fn fixture_path(version: usize) -> PathBuf {
 fn seed(conn: &Connection, version: usize) {
     match version {
         1 => seed_v1(conn),
+        2 => {
+            seed_v1(conn);
+            seed_v2(conn);
+        }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
 }
@@ -60,6 +64,18 @@ fn seed_v1(conn: &Connection) {
           ('01938a6b-0000-7000-8000-000000000003', 'finished', 'analysis', '名前', 'Ångström', NULL,
            '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', '1. Rd8# 1-0', '1-0', 'checkmate', 1,
            1765000000002, 1765000001002);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v2(conn: &Connection) {
+    conn.execute_batch(
+        r#"
+        INSERT INTO puzzle_progress (puzzle_id, solved, attempts, first_tried_at, last_tried_at) VALUES
+          ('00008', 1, 1, 1765000000000, 1765000000000),
+          ('0000D', 0, 3, 1765000000100, 1765000009000),
+          ('zZ9xY', 1, 2, 1765000000200, 1765000005000);
         "#,
     )
     .unwrap();
