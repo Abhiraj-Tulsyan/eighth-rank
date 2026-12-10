@@ -5,7 +5,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, it } from "vitest";
-import { type App, clickButton, launchApp, moves, playMove, stopDriver } from "./driver";
+import { type App, clickButton, closeApp, launchApp, moves, playMove } from "./driver";
 
 let app: App;
 
@@ -14,8 +14,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app?.deleteSession().catch(() => undefined);
-  stopDriver();
+  await closeApp(app);
 });
 
 async function shot(path: string) {

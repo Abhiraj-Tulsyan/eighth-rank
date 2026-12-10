@@ -11,6 +11,7 @@
  *   speechSynthesis): the Rust side, which uses speech-dispatcher.
  */
 import { commands } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 import { useVoiceStore } from "./listening";
 
 export interface SpeechBackend {
@@ -68,6 +69,8 @@ export const nativeSpeechBackend: SpeechBackend = {
 
 let backend: SpeechBackend | null | undefined;
 let warned = false;
+
+onTestReset(() => setSpeechBackend(undefined));
 
 /** Tests swap in a fake; `undefined` restores the default. */
 export function setSpeechBackend(next: SpeechBackend | null | undefined): void {

@@ -1,10 +1,32 @@
 import "@testing-library/jest-dom/vitest";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
+// No app modules are imported here: a test file must be able to replace their
+// dependencies (vi.mock) before they load. Modules register their own resets.
+import { resetModuleState } from "@/lib/resettable";
 
-afterEach(() => {
-  cleanup();
-});
+// Every store is remembered with its starting state (see __mocks__/zustand.ts).
+vi.mock("zustand");
+const { resetAllStores } = (await import("zustand")) as unknown as { resetAllStores: () => void };
+
+/**
+ * Every test starts from, and leaves behind, a fresh app: no test can pass or
+ * fail because of what another test did (docs/testing.md, "Every test stands
+ * alone"). Runs before and after each test, in every test file.
+ */
+export function isolate(): void {
+  cleanup(); // unmount what a test rendered: its effects and listeners go with it
+  resetAllStores();
+  resetModuleState(); // swappable backends back to the real ones, caches emptied
+  clearMocks(); // the Tauri IPC mocks a test installed
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.useRealTimers();
+}
+
+beforeEach(isolate);
+afterEach(isolate);
 
 // jsdom lacks a few browser APIs that Mantine and chessground use.
 if (!window.matchMedia) {

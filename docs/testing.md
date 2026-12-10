@@ -40,6 +40,41 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs), as artefacts of the run.
 
+## Every test stands alone
+
+No test may pass or fail because of another test: each one starts from a
+fresh app and cleans up after itself, at every layer. This is enforced, not
+left to each test file:
+
+- **Unit tests (Vitest):** `src/test/setup.ts` runs `isolate()` before *and*
+  after every test in every file. It unmounts what was rendered, puts every
+  zustand store back to the state it was created with, puts every swappable
+  module part back (engine transport, sound, speech, listening backends,
+  caches), clears the Tauri IPC mocks, `localStorage`, `sessionStorage` and
+  fake timers.
+  - Stores are covered automatically: `__mocks__/zustand.ts` (zustand's
+    documented testing setup) remembers every store as it is created.
+  - Other module-level state registers its own reset with
+    `onTestReset(() => …)` from `src/lib/resettable.ts`. **New module state
+    (a `let` at the top of a module) must register a reset.**
+  - `src/test/setup.ts` imports no app modules, so a test file can still
+    replace a module's dependencies with `vi.mock`.
+  - `src/test/isolation.test.tsx` guards all of this: its first test leaves a
+    mess everywhere, its second fails if anything is left.
+- **Browser tests (Playwright):** each test gets a new browser context (fresh
+  page, storage and mocked backend). There is no `beforeAll`, no
+  `describe.serial` and no shared page. The test server is never reused
+  (`reuseExistingServer: false`), so a run cannot test another worktree's build.
+- **Real-app tests (`e2e-app/`):** each test launches its own app on a new,
+  empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
+  test that needs a game plays one itself; `restartApp()` restarts on the same
+  folder within one test.
+- **Rust tests:** each uses its own temporary folder or in-memory database and
+  never changes process-wide state (no `std::env::set_var`).
+
+A test that only passes after another one, or fails after another one, is a
+bug in the test setup: fix the isolation, never the order.
+
 ## Rules
 
 - **Each test creates its own throwaway database** (in memory or in a temp
