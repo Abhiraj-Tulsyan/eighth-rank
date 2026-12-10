@@ -32,14 +32,25 @@ uuid = { version = "1.29.3", features = ["v7"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta-typescript = "=0.0.16"
+# Blindfold listening: Whisper (whisper.cpp, compiled from source), the
+# microphone, and the one-time model download (checked with sha2).
+whisper-rs = "0.16"
+cpal = "0.18"
+ureq = "3"
+sha2 = "0.11.3"
 
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.
 tauri = { version = "2.13.0", features = ["test"] }
 tempfile = "3.27.0"
-sha2 = "0.11.3"
 hex = "0.4.3"
 tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time"] }
+hound = "3"
+
+# Whisper's C++ is built optimised even in debug builds: unoptimised, a
+# phrase takes seconds instead of half a second.
+[profile.dev.package.whisper-rs-sys]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

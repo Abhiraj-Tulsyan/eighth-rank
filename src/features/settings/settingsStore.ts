@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { DEFAULT_LISTEN_KEY, isAllowedListenKey } from "@/features/blindfold/listenKey";
 import { commands, type SettingEntry } from "@/lib/bindings";
 
 export type ColorSchemeSetting = "auto" | "light" | "dark";
@@ -25,6 +26,8 @@ export interface Settings {
   analysisEngineId: number | null;
   /** Mark your moves as best / good / inaccuracy / mistake / blunder. */
   showMoveFeedback: boolean;
+  /** Blindfold: the key that starts listening (KeyboardEvent.key, single characters in lower case). */
+  listenKey: string;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -42,6 +45,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   analysisDepth: 22,
   analysisEngineId: null,
   showMoveFeedback: true,
+  listenKey: DEFAULT_LISTEN_KEY,
 });
 
 type Definitions = {
@@ -104,6 +108,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   showMoveFeedback: {
     key: "display.moveFeedback",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  listenKey: {
+    key: "blindfold.listenKey",
+    parse: (v) => (typeof v === "string" && isAllowedListenKey(v) ? v : undefined),
   },
 };
 

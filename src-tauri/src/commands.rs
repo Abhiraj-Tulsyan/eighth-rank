@@ -23,6 +23,7 @@ pub struct AppState {
     pub sessions: EngineSessions,
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
+    pub voice: crate::voice::VoiceState,
 }
 
 impl AppState {
@@ -58,6 +59,7 @@ impl AppState {
             sessions: EngineSessions::new(),
             data_dir,
             exe_dir,
+            voice: crate::voice::VoiceState::default(),
         }
     }
 
@@ -275,6 +277,105 @@ pub async fn speech_say(text: String) -> Result<(), CommandError> {
     })
     .await
     .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
+/// Whether the speech model for listening is on this computer.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceModelStatus {
+    pub installed: bool,
+    /// How big the one-time download is, in megabytes.
+    pub download_mb: u32,
+}
+
+#[tauri::command]
+pub async fn voice_model_status(
+    state: State<'_, AppState>,
+) -> Result<VoiceModelStatus, CommandError> {
+    let model = &crate::voice::model::WHISPER_BASE_EN;
+    Ok(VoiceModelStatus {
+        installed: crate::voice::model::is_installed(&state.data_dir, model),
+        download_mb: u32::try_from(model.size.div_ceil(1_000_000)).unwrap_or(u32::MAX),
+    })
+}
+
+/// Downloads the speech model once (checked against its published SHA-256).
+/// `on_progress` receives the percentage done.
+#[tauri::command]
+pub async fn voice_model_download(
+    state: State<'_, AppState>,
+    on_progress: Channel<u32>,
+) -> Result<(), CommandError> {
+    let data_dir = state.data_dir.clone();
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    let model = &crate::voice::model::WHISPER_BASE_EN;
+    let mut last = u32::MAX;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice::model::download(&data_dir, model, &cancel, |done| {
+            let percent = u32::try_from(done * 100 / model.size).unwrap_or(100);
+            if percent != last {
+                last = percent;
+                let _ = on_progress.send(percent);
+            }
+        })
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
+/// What the microphone has heard while listening.
+#[derive(Debug, Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ListenEvent {
+    /// The player started speaking.
+    Speaking,
+    /// They stopped: the words are being worked out.
+    Thinking,
+}
+
+/// Listens for one phrase and returns its words ("" if nothing was said or
+/// listening was cancelled). Stops by itself after the player stops talking.
+#[tauri::command]
+pub async fn voice_listen(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<String, CommandError> {
+    use std::sync::atomic::Ordering;
+    let recognizer = state.voice.recognizer(&state.data_dir)?;
+    if state.voice.busy.swap(true, Ordering::SeqCst) {
+        return Err(CommandError::from(crate::error::AppError::InvalidInput(
+            "already listening".into(),
+        )));
+    }
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, Ordering::Relaxed);
+    let heard = tauri::async_runtime::spawn_blocking(move || -> crate::error::AppResult<String> {
+        let audio = crate::voice::mic::record_phrase(&crate::voice::mic::LIMITS, &cancel, |h| {
+            if h == crate::voice::audio::Heard::Speaking {
+                let _ = on_event.send(ListenEvent::Speaking);
+            }
+        })?;
+        if audio.is_empty() || cancel.load(Ordering::Relaxed) {
+            return Ok(String::new());
+        }
+        let _ = on_event.send(ListenEvent::Thinking);
+        recognizer.transcribe(&audio)
+    })
+    .await;
+    state.voice.busy.store(false, Ordering::SeqCst);
+    Ok(heard.map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??)
+}
+
+/// Stops listening (or a model download) early.
+#[tauri::command]
+pub async fn voice_cancel(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .voice
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 

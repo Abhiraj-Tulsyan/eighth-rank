@@ -64,4 +64,28 @@ test.describe("blindfold", () => {
     );
     await expectMoves(page, ["e4", "Nf6"]);
   });
+
+  test("listening: press I, the model is downloaded once, then a spoken move is played", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    await page.evaluate(() => window.__eighthRankE2e?.hear("e four", "knight f six"));
+    const box = page.getByRole("textbox", { name: "Your move" });
+    await expect(box).toBeFocused();
+    await page.keyboard.press("i"); // the box is empty, so I listens instead of typing
+    const dialog = page.getByRole("dialog", { name: "Listen to your moves" });
+    await expect(dialog).toContainText("148 MB");
+    await dialog.getByRole("button", { name: "Download" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText(
+      "Listening is ready. Press I and say your move.",
+    );
+
+    await page.keyboard.press("i");
+    await expect(announcement(page)).toHaveText("e4");
+    await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “e four”");
+    await expect(box).toHaveValue("");
+    await page.getByRole("button", { name: "Speak your move" }).click();
+    await expect(announcement(page)).toHaveText("knight f6");
+    await expectMoves(page, ["e4", "Nf6"]);
+  });
 });

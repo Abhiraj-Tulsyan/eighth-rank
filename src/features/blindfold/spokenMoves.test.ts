@@ -213,6 +213,16 @@ describe("spoken move parsing", () => {
     });
   });
 
+  describe("how Whisper writes moves", () => {
+    it("reads its spellings", () => {
+      expect(normalise("Rook at 1.")).toBe("Ra1"); // "rook a one"
+      expect(normalise("knight at f3")).toBe("Nf3"); // "at" before a square is just a word
+      expect(normalise("Pong to g4.", { toIsDigit: false })).toBe("Pg4");
+      expect(normalise("Knight bd2")).toBe("Nbd2");
+      expect(normalise("queen d8, check.")).toBe("Qd8");
+    });
+  });
+
   describe("phrases that only make sense as sound, not as spelling", () => {
     const SOUND = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2";
     cases(SOUND, [

@@ -19,6 +19,7 @@ import { useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { playMoveSound } from "@/features/sound/player";
 import { commands } from "@/lib/bindings";
+import { ListenKeySetting } from "./ListenKeySetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
 const KEEP_OPTIONS = [
@@ -135,6 +136,13 @@ export function SettingsPage() {
           >
             Play the move sound
           </Button>
+        </Paper>
+
+        <Paper withBorder p="md">
+          <Title order={4} mb="sm">
+            Blindfold
+          </Title>
+          <ListenKeySetting />
         </Paper>
 
         <Paper withBorder p="md">

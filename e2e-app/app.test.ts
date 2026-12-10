@@ -161,6 +161,28 @@ describe("the real app", () => {
     );
     expect(answer).toContain('"kind":"invalidInput"');
 
+    // Listening: a fresh data folder has no speech model, so the app offers the
+    // download and does not open the microphone.
+    const listen = await app.execute(() => {
+      const ipc = (
+        window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: object) => Promise<unknown> } }
+      ).__TAURI_INTERNALS__;
+      return Promise.all([
+        ipc.invoke("voice_model_status").then((s) => JSON.stringify(s)),
+        ipc.invoke("voice_listen", { onEvent: "__CHANNEL__:0" }).then(
+          () => "listened",
+          (e: unknown) => JSON.stringify(e),
+        ),
+      ]);
+    });
+    expect(listen[0]).toBe('{"installed":false,"downloadMb":148}');
+    expect(listen[1]).toContain('"kind":"notFound"');
+    await (await app.$('button[aria-label="Speak your move"]')).click();
+    const dialog = await app.$('//section[@role="dialog"] | //div[@role="dialog"]');
+    await dialog.waitForDisplayed({ timeout: 5_000 });
+    expect(await dialog.getText()).toContain("148 MB");
+    await clickButton(app, "Not now");
+
     await (await app.$('button[aria-label="Blindfold"]')).click();
     await app.waitUntil(async () => (await app.$$("cg-board piece:not(.ghost)")).length > 0, {
       timeout: 5_000,
