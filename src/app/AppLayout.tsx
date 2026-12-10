@@ -11,19 +11,22 @@ import {
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import logoUrl from "@/assets/logo.svg";
+import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
-type Destination = "/" | "/games" | "/analysis" | "/puzzles" | "/engines" | "/settings";
+type Destination = "/" | "/games" | "/analysis" | "/puzzles" | "/learn" | "/engines" | "/settings";
 
 const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Play", icon: <IconChess size={18} /> },
   { to: "/games", label: "Games", icon: <IconHistory size={18} /> },
   { to: "/analysis", label: "Analysis", icon: <IconChartLine size={18} /> },
   { to: "/puzzles", label: "Puzzles", icon: <IconPuzzle size={18} /> },
+  { to: "/learn", label: "Learn", icon: <IconSchool size={18} /> },
 ];
 
-const SOON: { label: string; icon: ReactNode }[] = [{ label: "Learn", icon: <IconSchool size={18} /> }];
+/** Sections still to come, shown greyed out with "Soon" (none at the moment). */
+const SOON: { label: string; icon: ReactNode }[] = [];
 
 const BOTTOM: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/engines", label: "Engines", icon: <IconCpu size={18} /> },
@@ -93,6 +96,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </AppShell.Navbar>
 
       <AppShell.Main className={classes.main}>{children}</AppShell.Main>
+      <VoiceOffer />
 
       <AppShell.Footer>
         <StatusBar />

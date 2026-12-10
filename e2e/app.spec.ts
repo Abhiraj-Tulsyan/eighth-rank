@@ -133,12 +133,14 @@ test.describe("pages", () => {
     await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "dark");
   });
 
-  test("Learn is marked as coming soon; Puzzles is open", async ({ page }) => {
+  test("Puzzles and Learn are both open; nothing is marked as coming soon", async ({ page }) => {
     await openApp(page);
     const nav = page.getByRole("navigation", { name: "Main" });
-    await expect(nav.getByText("Learn")).toBeVisible();
-    await expect(nav.locator("[data-disabled]")).toHaveCount(1);
-    await expect(nav.getByRole("link", { name: "Puzzles" })).toBeVisible();
+    await expect(nav.locator("[data-disabled]")).toHaveCount(0);
+    await nav.getByRole("link", { name: "Puzzles" }).click();
+    await expect(page.getByRole("heading", { name: "Puzzles" })).toBeVisible();
+    await nav.getByRole("link", { name: "Learn" }).click();
+    await expect(page.getByRole("tab", { name: "Openings" })).toBeVisible();
   });
 });
 

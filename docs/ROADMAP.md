@@ -52,7 +52,10 @@ Each milestone ends with a working app and its own tests.
   their own copies. Book collections are protected by copyright.
 - **Learn section.** Basics, tactics by theme, checkmate patterns, openings
   (repertoire plus spaced repetition), endgames (practice against Stockfish),
-  strategy.
+  strategy. *Started:* the Learn page has the lichess opening list (browse,
+  search, practise a line), 14 standard endgame positions to play out against
+  Stockfish, and the World Championship games from 1886 to 2024. No lessons
+  or text yet.
 - **Voice.** Spoken moves and blindfold play with local models through
   sherpa-onnx: Kitten, Piper or Kokoro for speech output, Moonshine for speech
   recognition.

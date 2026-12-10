@@ -6,9 +6,53 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (Learn)
+
+- **Board vision** (the first Learn tab): short drills for seeing the board in your head, on the
+  way to blindfold play. Answers are clicks on the board or choices (keys 1–3, L/D, Y/N);
+  never typing.
+  - **Find the square** (click the square named), **Name the square** (one is marked: pick its
+    name from three of its colour, always with the square turned round, e4 ↔ d5), **Light or
+    dark** (answered from memory; the board shows the square afterwards).
+  - **Piece moves:** one piece on an empty board and a move named in words and notation ("Knight
+    to c3", "Nc3") to play by clicking or dragging; or **every square it reaches**, then Check
+    (found, missed and extra squares are shown).
+  - **Diagonals:** are two squares on one diagonal (yes or no, half and half, and many "no"
+    squares share a colour), which of three squares shares a diagonal with a square, and naming
+    the marked diagonal by its end squares.
+  - **Piece distance:** the fewest moves for a knight, bishop, rook, queen or king between two
+    squares; then one shortest route is drawn and the reason given in one sentence.
+  - Right or wrong is shown at once with an icon and words; a wrong answer shows the right one
+    and says what happened ("You clicked d4: one file to the left of e4").
+  - Settings for each session: the side the board is seen from (White, Black or Random),
+    coordinates on the edges, on every square or hidden, and 10 or 20 questions or a 30-second
+    sprint.
+  - Every square comes up once before any comes up again, never one of the last three, and
+    squares you missed or were slow on come a little earlier and once more at the end of a round.
+  - **Progress** per drill and side, kept in the app's database: accuracy at the first try,
+    median time, a heat map of the board (accuracy or speed) and the last sessions.
+- **Learn page** (it was "Soon" in the sidebar), with Board vision (above) and three more tabs:
+  - **Openings:** the 3,865 named openings of lichess's opening list (CC0), by family or by
+    search (name or ECO code). Step through a line, open it on the analysis board, or
+    **practise** it as White or Black: the app plays the other side's book moves, and a move
+    that is not the book move goes back ("Show move" draws it).
+  - **Endgames:** 14 standard positions (basic mates, key squares, opposition, Réti, queen
+    against a pawn, Lucena, Philidor, Vancura, Saavedra) to play out against Stockfish at full
+    strength. Each has a goal (checkmate, promote, win, or hold a draw for 20 moves) judged by
+    the rules of chess.
+  - **World Championships:** 1,162 games of the title matches from 1886 to 2024 (and the
+    1948, 2005 and 2007 title tournaments), by year and round; step through a game or open
+    it on the analysis board.
+
+### Fixed
+
+- A game that went on past a fifth repetition or 75 moves, as players could before FIDE's 2014
+  Laws, now loads whole (Zukertort–Steinitz 1886, game 11, stopped at move 29).
+
 ### Added (blindfold)
 
-- **Blindfold mode** on the Play page (the eye button at the board's bottom-right corner): the board shows no pieces.
+- **Blindfold mode** in a game against the computer (the eye button at the board's bottom-right
+  corner; not on the free board): the board shows no pieces.
   Type a move the way you would say it ("knight f3", "e takes d5", "castles short") or in
   notation; it is matched against the legal moves only, and never guessed: two possible moves
   get "Which one?", a wrong square gets "Did you mean …?".
@@ -20,6 +64,9 @@ All notable changes are listed here. The format follows
   "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
   Blindfold → Voice setup, and every file is checked
   against its published SHA-256. Your voice is never sent anywhere.
+- **At first start, the voice pack is offered once:** download it now (it goes on in the
+  background, with its progress in the status bar) or later in Settings → Blindfold → Voice
+  setup. Everything else works without it.
 - **Misheard words are matched by sound** to the legal moves ("Rook etched." is rook h8), and
   you are asked when in doubt ("Did you mean …?", answer "yes"). A move heard clearly that is
   not legal is said back ("Knight takes e5 is not a legal move here"), never replaced by a

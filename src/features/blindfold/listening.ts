@@ -131,18 +131,53 @@ export function roomLabel(level: number): "quiet" | "some noise" | "noisy" {
 interface VoiceStore {
   /** null until asked (or when asking failed). */
   status: VoiceStatus | null;
+  /** The voice pack download, 0–100, while one runs. */
+  downloading: number | null;
+  /** Why the last download failed. */
+  downloadError: string | null;
   refresh(): Promise<void>;
+  /**
+   * Downloads what is missing; true once it is all there. Only one download
+   * runs: a second call waits for the first. It goes on when the dialog or the
+   * page that started it closes.
+   */
+  download(): Promise<boolean>;
 }
 
-/** What is downloaded for blindfold voice, shared by the panel, the setup and speech. */
-export const useVoiceStore = create<VoiceStore>((set) => ({
+let running: Promise<boolean> | null = null;
+onTestReset(() => {
+  running = null;
+});
+
+/** What is downloaded for blindfold voice, shared by the panel, the setup, speech and the first-start offer. */
+export const useVoiceStore = create<VoiceStore>((set, get) => ({
   status: null,
+  downloading: null,
+  downloadError: null,
   async refresh() {
     try {
       set({ status: await listening().status() });
     } catch {
       set({ status: null });
     }
+  },
+  download() {
+    if (running) return running;
+    set({ downloading: 0, downloadError: null });
+    running = (async () => {
+      try {
+        await listening().download((percent) => set({ downloading: percent }));
+        await get().refresh();
+        return true;
+      } catch (err) {
+        set({ downloadError: listeningError(err).replace("Listening failed", "The download failed") });
+        return false;
+      } finally {
+        set({ downloading: null });
+        running = null;
+      }
+    })();
+    return running;
   },
 }));
 

@@ -93,6 +93,7 @@ describe("settingsFromEntries", () => {
       showMoveFeedback: "display.moveFeedback",
       listenKey: "blindfold.listenKey",
       voiceReady: "blindfold.voiceReady",
+      voiceOffered: "blindfold.voiceOffered",
     });
   });
 

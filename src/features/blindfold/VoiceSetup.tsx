@@ -5,7 +5,6 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import {
   type AudioDevices,
   listening,
-  listeningError,
   useVoiceStore,
   voicePackInstalled,
   voicePackMissingMb,
@@ -46,8 +45,9 @@ export function VoiceSetup({ pick = pickThree }: { pick?: () => CheckMove[] }) {
   const update = useSettingsStore((s) => s.update);
   const [running, setRunning] = useState(false);
   const [step, setStep] = useState(0);
-  const [download, setDownload] = useState<number | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const download = useVoiceStore((s) => s.downloading);
+  const downloadError = useVoiceStore((s) => s.downloadError);
+  const downloadPack = useVoiceStore((s) => s.download);
   const [devices, setDevices] = useState<AudioDevices | null>(null);
   const [moves, setMoves] = useState<CheckMove[]>(() => pick());
   const [results, setResults] = useState<Record<string, CheckResult["kind"]>>({});
@@ -71,18 +71,10 @@ export function VoiceSetup({ pick = pickThree }: { pick?: () => CheckMove[] }) {
     setResults({});
   };
 
+  // The download is shared (it may have been started at first start, and goes
+  // on if this page is left); done, the setup moves on to the microphone.
   const startDownload = async () => {
-    setDownloadError(null);
-    setDownload(0);
-    try {
-      await listening().download(setDownload);
-      await refresh();
-      setStep(1);
-    } catch (err) {
-      setDownloadError(listeningError(err).replace("Listening failed", "The download failed"));
-    } finally {
-      setDownload(null);
-    }
+    if (await downloadPack()) setStep(1);
   };
 
   const passed = Object.values(results).filter((r) => r === "ok").length;

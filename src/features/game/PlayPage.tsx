@@ -163,8 +163,12 @@ export function PlayPage() {
   const view = useBoardView();
   const [dialogOpen, setDialogOpen] = useState(false);
   const blindfold = useBlindfoldStore();
+  // Blindfold is for playing a game (against the computer; later, a person):
+  // not offered on the free board. Switched on, it stays the choice for the
+  // next game.
+  const blindfoldOn = blindfold.on && mode === "vs_engine";
   // Blindfold: the board is drawn without pieces (and without anything that gives them away).
-  const piecesHidden = blindfold.on && !blindfold.revealed;
+  const piecesHidden = blindfoldOn && !blindfold.revealed;
   // The game-over card can be closed to look at the final position.
   const [closedCardFor, setClosedCardFor] = useState<typeof game | null>(null);
   useMoveSounds(game);
@@ -417,21 +421,25 @@ export function PlayPage() {
                     </ActionIcon>
                   </Tooltip>
                 </Group>
-                <Tooltip
-                  label={blindfold.on ? "Blindfold off" : "Blindfold: hide the pieces, type your moves"}
-                  openDelay={400}
-                >
-                  <ActionIcon
-                    variant={blindfold.on ? "filled" : "default"}
-                    size="lg"
-                    aria-label="Blindfold"
-                    aria-pressed={blindfold.on}
-                    onClick={() => blindfold.setOn(!blindfold.on)}
-                    className={classes.corner}
+                {mode === "vs_engine" && (
+                  <Tooltip
+                    label={
+                      blindfoldOn ? "Blindfold off" : "Blindfold: hide the pieces, type or say your moves"
+                    }
+                    openDelay={400}
                   >
-                    <IconEyeOff size={18} />
-                  </ActionIcon>
-                </Tooltip>
+                    <ActionIcon
+                      variant={blindfoldOn ? "filled" : "default"}
+                      size="lg"
+                      aria-label="Blindfold"
+                      aria-pressed={blindfoldOn}
+                      onClick={() => blindfold.setOn(!blindfold.on)}
+                      className={classes.corner}
+                    >
+                      <IconEyeOff size={18} />
+                    </ActionIcon>
+                  </Tooltip>
+                )}
               </div>
             }
           />
@@ -496,7 +504,7 @@ export function PlayPage() {
             )}
           </div>
 
-          {blindfold.on && (
+          {blindfoldOn && (
             <BlindfoldPanel
               game={game}
               playedBy={playedBy}

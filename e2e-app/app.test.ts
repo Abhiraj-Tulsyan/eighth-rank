@@ -135,6 +135,8 @@ describe("the real app", () => {
     app = await restartApp(app); // same data folder
     await app.waitUntil(async () => (await moves(app)).length === before.length, { timeout: 10_000 });
     expect(await moves(app)).toEqual(before);
+    // The voice download was offered at the first start and answered: not asked again.
+    expect(await app.$('[data-testid="voice-offer"]').isExisting()).toBe(false);
     expect(await text(app, '[data-testid="players"]')).toContain("You");
   });
 
@@ -317,5 +319,54 @@ describe("the real app", () => {
     await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
     await (await app.$("code")).waitForDisplayed();
     expect(await text(app, "code")).toBe(appDataDir());
+  });
+});
+
+describe("board vision (Learn)", () => {
+  async function openLightOrDark(): Promise<void> {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
+    const drill = await app.$('//button[@aria-label="Light or dark"]');
+    await drill.waitForClickable({ timeout: 10_000 });
+    await drill.click();
+    await (await app.$('[data-testid="vision-summary"]')).waitForDisplayed({ timeout: 10_000 });
+  }
+
+  it("a Light or dark session is saved in the real database, and its progress is there after a restart", async () => {
+    await openLightOrDark();
+    // Seen from White, so the progress shown afterwards (White's by default) is this session's.
+    await (await app.$('//label[normalize-space(.)="White"]')).click();
+    await clickButton(app, "Start");
+    for (let i = 1; i <= 10; i++) {
+      await app.waitUntil(async () => (await text(app, '[data-testid="vision-counter"]')) === `${i} / 10`, {
+        timeout: 5_000,
+        timeoutMsg: `question ${i} did not come`,
+      });
+      const square = await text(app, '[data-testid="vision-prompt"]');
+      // FIDE Laws Art. 2.1: h1 is light, so a square is dark when its file number and rank add up to an even number.
+      const dark = (square.charCodeAt(0) - 96 + Number(square[1])) % 2 === 0;
+      await app.keys(dark ? "d" : "l");
+      await app.waitUntil(
+        async () => (await text(app, '[data-testid="vision-feedback"]')).startsWith("Right"),
+        {
+          timeout: 5_000,
+          timeoutMsg: `the answer to ${square} was not taken as right`,
+        },
+      );
+      await app.keys("Enter");
+    }
+    await (await app.$('[data-testid="vision-saved"]')).waitForDisplayed({ timeout: 10_000 });
+    expect(await text(app, '[data-testid="vision-result-score"]')).toBe("10 / 10");
+
+    app = await restartApp(app);
+    await openLightOrDark();
+    await app.waitUntil(
+      async () =>
+        (await text(app, '[data-testid="vision-summary"]')).startsWith("Your last 10 answers as White: 100%"),
+      { timeout: 10_000, timeoutMsg: "the saved session is not in the progress after a restart" },
+    );
+    const heat = await app.execute(
+      () => document.querySelectorAll('[data-testid="board"] [data-mark="heat"]').length,
+    );
+    expect(heat).toBe(10);
   });
 });

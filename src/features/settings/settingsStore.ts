@@ -30,6 +30,8 @@ export interface Settings {
   listenKey: string;
   /** Blindfold: voice setup was completed (downloaded, microphone checked, voice heard). */
   voiceReady: boolean;
+  /** The one-time voice download was offered at first start (taken or not): never asked again. */
+  voiceOffered: boolean;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -49,6 +51,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   showMoveFeedback: true,
   listenKey: DEFAULT_LISTEN_KEY,
   voiceReady: false,
+  voiceOffered: false,
 });
 
 type Definitions = {
@@ -118,6 +121,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   voiceReady: {
     key: "blindfold.voiceReady",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  voiceOffered: {
+    key: "blindfold.voiceOffered",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };

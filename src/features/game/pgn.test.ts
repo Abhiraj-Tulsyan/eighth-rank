@@ -109,6 +109,29 @@ describe("gameFromPgn", () => {
     expect(fifty.moves.map((m) => m.san)).toEqual(["Ra2", "Kd7", "Ra7+"]);
   });
 
+  it("reads a game that went on past a fifth repetition, allowed before the 2014 Laws (Zukertort–Steinitz 1886, game 11)", () => {
+    // The position after 21.Qh5+ comes back for the fifth time with 29.Qh5+ (a draw by
+    // FIDE 9.6.1 today); Zukertort checked on until move 31, and Black won at move 42.
+    const game = gameFromPgn(
+      [
+        '[White "Zukertort, Johannes Hermann"]',
+        '[Black "Steinitz, William"]',
+        '[Result "0-1"]',
+        "",
+        "1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6 4. Bb5 Bb4 5. O-O O-O 6. Nd5 Nxd5 7. exd5 e4",
+        "8. dxc6 exf3 9. Qxf3 dxc6 10. Bd3 Bd6 11. b3 Qg5 12. Bb2 Qxd2 13. Bc1 Qa5",
+        "14. Bf4 Be6 15. Rae1 Rfe8 16. Re3 Bd5 17. Bxh7+ Kxh7 18. Qh5+ Kg8 19. Rh3 f6",
+        "20. Qh7+ Kf7 21. Qh5+ Kf8 22. Qh8+ Kf7 23. Qh5+ Kf8 24. Qh8+ Kf7 25. Qh5+ Kf8",
+        "26. Qh8+ Kf7 27. Qh5+ Kf8 28. Qh8+ Kf7 29. Qh5+ Kf8 30. Qh8+ Kf7 31. Qh5+ Ke7",
+        "32. Re3+ Kf8 33. Qh8+ Bg8 34. Bh6 Re7 35. Rxe7 Kxe7 36. Bxg7 Qf5 37. Re1+ Kf7",
+        "38. Bh6 Qh7 39. Qxh7+ Bxh7 40. c4 a5 41. Be3 c5 42. Rd1 a4 0-1",
+      ].join("\n"),
+    );
+    expect(game.moves).toHaveLength(84);
+    expect(game.moves.at(-1)?.san).toBe("a4");
+    expect(game.resigned).toBe("white");
+  });
+
   it("round-trips any legal game (property test)", () => {
     fc.assert(
       fc.property(fc.array(fc.nat(), { maxLength: 80 }), (choices) => {

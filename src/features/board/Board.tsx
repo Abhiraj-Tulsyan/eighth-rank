@@ -16,7 +16,8 @@ export interface BoardProps {
   dests: Map<SquareName, SquareName[]>;
   lastMove: [SquareName, SquareName] | undefined;
   check: Color | false;
-  coordinates: boolean;
+  /** Coordinates along the edges (true), on every square ("squares"), or none. */
+  coordinates: boolean | "squares";
   /** Whether the side to move can move pieces. */
   interactive: boolean;
   /** Bump to force a redraw from props (e.g. after an illegal drop). */
@@ -28,6 +29,12 @@ export interface BoardProps {
   marked?: readonly SquareName[];
   /** Small round badges in a square's top-right corner (how good a move was). */
   badges?: readonly BoardBadge[];
+  /** Drawings filling a square (a drill's marked square, a heat map). */
+  squareSvgs?: readonly SquareSvg[];
+  /** Called when a square is pressed (empty or not), before any move. */
+  onSquare?(square: SquareName): void;
+  /** Dots on the squares the picked piece can move to (default: shown). */
+  showDests?: boolean;
   /** Shown left of the board at its full height (the eval bar). */
   aside?: ReactNode;
   /** Shown on top of the board, centred (the game-over card). */
@@ -56,6 +63,15 @@ export function badgeSvg(badge: BoardBadge): string {
   );
 }
 
+/** An SVG drawing in chessground's 100×100 box of one square. */
+export interface SquareSvg {
+  square: SquareName;
+  /** SVG elements, drawn in a 0 0 100 100 view box. */
+  svg: string;
+  /** Under the pieces (default) or over them. */
+  above?: boolean;
+}
+
 export const LAST_MOVE_BRUSH = { key: "lm", color: "#f5c400", opacity: 0.9, lineWidth: 10 };
 
 export interface BoardArrow {
@@ -80,6 +96,7 @@ function stateConfig(p: BoardProps): Config {
       free: false,
       color: p.interactive ? p.turnColor : undefined,
       dests: p.dests as Map<Key, Key[]>,
+      showDests: p.showDests ?? true,
     },
   };
 }
@@ -90,6 +107,8 @@ export function Board(props: BoardProps) {
   const api = useRef<Api | null>(null);
   const onMove = useRef(props.onMove);
   onMove.current = props.onMove;
+  const onSquare = useRef(props.onSquare);
+  onSquare.current = props.onSquare;
   const latest = useRef(props);
   latest.current = props;
 
@@ -99,14 +118,15 @@ export function Board(props: BoardProps) {
     if (!el) return;
     api.current = Chessground(el, {
       ...stateConfig(latest.current),
-      coordinates: props.coordinates,
+      coordinates: props.coordinates !== false,
+      coordinatesOnSquares: props.coordinates === "squares",
       animation: { enabled: true, duration: 180 },
       highlight: { lastMove: true, check: true },
       premovable: { enabled: false },
       draggable: { enabled: true, showGhost: true },
+      events: { select: (key) => onSquare.current?.(key as SquareName) },
       movable: {
         ...stateConfig(latest.current).movable,
-        showDests: true,
         rookCastle: true,
         events: {
           // chessground reports moves through setTimeout(…, 1), so for about a
@@ -130,19 +150,27 @@ export function Board(props: BoardProps) {
     };
   }, [props.coordinates]);
 
-  const { arrows, badges } = props;
+  const { arrows, badges, squareSvgs, coordinates } = props;
+  // Also after chessground is made again (new coordinates), which starts without shapes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: coordinates recreate the board
   useLayoutEffect(() => {
     const shapes: DrawShape[] = [
+      ...(squareSvgs ?? []).map((s) => ({
+        orig: s.square as Key,
+        customSvg: { html: s.svg },
+        below: !s.above,
+      })),
       ...(arrows ?? []).map((a) => ({ orig: a.from, dest: a.to, brush: a.brush })),
       ...(badges ?? []).map((b) => ({ orig: b.square as Key, customSvg: { html: badgeSvg(b) } })),
     ];
     api.current?.setAutoShapes(shapes);
-  }, [arrows, badges]);
+  }, [arrows, badges, squareSvgs, coordinates]);
 
   const marked = props.marked;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: coordinates recreate the board
   useLayoutEffect(() => {
     api.current?.set({ highlight: { custom: new Map((marked ?? []).map((sq) => [sq as Key, "marked"])) } });
-  }, [marked]);
+  }, [marked, coordinates]);
 
   const { fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken } = props;
   // A layout effect, so `flushSync` in the move callback updates chessground synchronously.

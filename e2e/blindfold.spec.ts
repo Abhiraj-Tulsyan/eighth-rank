@@ -1,8 +1,12 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { expectMoves, openApp } from "./helpers";
+import { expectMoves, moves, openApp } from "./helpers";
 
 const spoken = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.spoken() ?? []);
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+/** A game against the computer, you as White (blindfold is offered only in a game). */
+const playTheComputer = (page: Page, fen = START) =>
+  page.evaluate((f) => window.__eighthRankE2e?.startComputerGameFrom(f, "white"), fen);
 const announcement = (page: Page) => page.getByTestId("blindfold-announcement");
 const visiblePieces = (page: Page) => page.locator("cg-board piece:not(.ghost)");
 
@@ -47,6 +51,10 @@ test.describe("blindfold", () => {
     page,
   }) => {
     await openApp(page);
+    // Not on the free board: blindfold comes with a game.
+    await expect(page.getByTestId("board")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Blindfold" })).toHaveCount(0);
+    await playTheComputer(page);
     for (const size of [
       { width: 1280, height: 800 }, // the board fills the height
       { width: 1900, height: 900 }, // wide: room on both sides of the board
@@ -77,32 +85,34 @@ test.describe("blindfold", () => {
     }
   });
 
-  test("on the free board both sides are typed, and a wrong square is never guessed", async ({ page }) => {
+  test("a misheard word is read right, and a wrong square is never guessed", async ({ page }) => {
     await openApp(page);
+    await playTheComputer(page);
     await page.getByRole("button", { name: "Blindfold" }).click();
     const box = page.getByRole("textbox", { name: "Your move" });
-    for (const [phrase, mover, said] of [
-      ["e4", "White played", "e4"],
-      ["night f six", "Black played", "knight f6"],
-    ] as const) {
-      await box.fill(phrase);
-      await box.press("Enter");
-      await expect(announcement(page)).toHaveText(said);
-      await expect(page.getByTestId("blindfold-mover")).toHaveText(mover);
-    }
-    await expect.poll(() => spoken(page)).toEqual(["e 4", "knight f 6"]); // the free board says both sides
+    await box.fill("pawn e four");
+    await box.press("Enter");
+    // The fake engine answers 1...a5 at once.
+    await expect(announcement(page)).toHaveText("a5");
+    await expect(page.getByTestId("blindfold-mover")).toHaveText("Stockfish 19 played");
+    await box.fill("night f three"); // "knight", as speech models write it
+    await box.press("Enter");
+    await expectMoves(page, ["e4", "a5", "Nf3", "a4"]);
+    await expect.poll(() => spoken(page)).toEqual(["a 5", "a 4"]); // only the computer's moves
     await box.fill("king e five");
     await box.press("Enter");
+    // One letter from Ke2, the king's only move, but another square: offered, not played.
     await expect(page.getByTestId("blindfold-feedback")).toHaveText(
       '"king e five" is not a legal move here. Did you mean Ke2?',
     );
-    await expectMoves(page, ["e4", "Nf6"]);
+    await expectMoves(page, ["e4", "a5", "Nf3", "a4"]);
   });
 
   test("voice setup once in Settings, then blindfold checks the room and a spoken move is played", async ({
     page,
   }) => {
     await openApp(page);
+    await playTheComputer(page);
     await page.getByRole("button", { name: "Blindfold" }).click();
     // Not set up yet: the panel sends the player to the setup.
     await page.getByRole("button", { name: "Set up voice" }).click();
@@ -129,15 +139,48 @@ test.describe("blindfold", () => {
     // Back to the game: the room is checked as blindfold starts, then I listens.
     await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
     await expect(page.getByTestId("blindfold-feedback")).toHaveText("Ready. Press I and say your move.");
-    await page.evaluate(() => window.__eighthRankE2e?.hear("e four", "knight f six"));
+    await page.evaluate(() => window.__eighthRankE2e?.hear("e four", "knight f three"));
     const box = page.getByRole("textbox", { name: "Your move" });
     await box.focus();
     await page.keyboard.press("i"); // the box is empty, so I listens instead of typing
-    await expect(announcement(page)).toHaveText("e4");
+    await expectMoves(page, ["e4", "a5"]);
     await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “e four”");
     await page.getByRole("button", { name: "Speak your move" }).click();
-    await expect(announcement(page)).toHaveText("knight f6");
-    await expectMoves(page, ["e4", "Nf6"]);
+    await expectMoves(page, ["e4", "a5", "Nf3", "a4"]);
+    await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “knight f three”");
+  });
+
+  test("first start: the one-time voice download is offered; downloaded, it leads to the microphone check", async ({
+    page,
+  }) => {
+    await openApp(page, "/?firstrun=1");
+    const offer = page.getByTestId("voice-offer");
+    await expect(offer).toContainText("downloaded once (241 MB)"); // the fake pack: 148 + 93 MB
+    await expect(offer).toContainText("Cohere Transcribe 2.0 Nano");
+    await expect(offer).toContainText("Kokoro 82M");
+    await offer.getByRole("button", { name: "Download now" }).click();
+    await expect(offer).toContainText("Downloaded. One last step: check your microphone once.");
+    await offer.getByRole("button", { name: "Check the microphone" }).click();
+    await expect(offer).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Voice setup" })).toBeVisible();
+    // The setup goes straight to the microphone: the pack is already there.
+    const setup = page.getByTestId("voice-setup");
+    await setup.getByRole("button", { name: "Set up voice", exact: true }).click();
+    await expect(setup.getByRole("button", { name: "Check the room", exact: true })).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Download", exact: true })).toHaveCount(0);
+  });
+
+  test("first start: 'Not now' closes the offer, and the app works without the voice pack", async ({
+    page,
+  }) => {
+    await openApp(page, "/?firstrun=1");
+    const offer = page.getByTestId("voice-offer");
+    await offer.getByRole("button", { name: "Not now" }).click();
+    await expect(offer).toHaveCount(0);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
+    await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
+    await expect(offer).toHaveCount(0); // asked once
+    await expect(page.getByRole("button", { name: "Play the computer" })).toBeVisible();
   });
 
   test("a move heard clearly but not legal is said back and offered, and only 'yes' plays the offer", async ({
@@ -146,14 +189,9 @@ test.describe("blindfold", () => {
     // The owner's game (2026-12-11): 1.f3 e5 2.e4 d5 3.Nc3 dxe4, then "knight
     // takes e five". The knight can take on e4, not e5.
     await openApp(page, "/?voice=ready");
+    await playTheComputer(page, "rnbqkbnr/ppp2ppp/8/4p3/4p3/2N2P2/PPPP2PP/R1BQKBNR w KQkq - 0 4");
     await page.getByRole("button", { name: "Blindfold" }).click();
     await expect(page.getByTestId("blindfold-feedback")).toHaveText("Ready. Press I and say your move.");
-    const box = page.getByRole("textbox", { name: "Your move" });
-    for (const move of ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]) {
-      await box.fill(move);
-      await box.press("Enter");
-    }
-    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]);
 
     await page.evaluate(() => window.__eighthRankE2e?.hear("Knight takes e five.", "yes"));
     const speakButton = page.getByRole("button", { name: "Speak your move" });
@@ -164,9 +202,9 @@ test.describe("blindfold", () => {
     await expect
       .poll(() => spoken(page))
       .toContain("Knight takes e 5 is not a legal move here. Did you mean knight takes e 4?");
-    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]);
+    await expectMoves(page, []);
     await speakButton.click();
-    await expect(announcement(page)).toHaveText("knight takes e4");
-    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4", "Nxe4"]);
+    // "yes": knight takes e4 is played (and the fake engine answers).
+    await expect.poll(async () => (await moves(page))[0]).toBe("Nxe4");
   });
 });

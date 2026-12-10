@@ -74,6 +74,8 @@ export class PgnImportError extends Error {
 /**
  * Reads the main line of the first game in `pgn`. A resignation recorded in
  * the result (1-0 / 0-1 without checkmate on the board) is restored too.
+ * Every recorded move is read, even past a fifth repetition or 75 moves (see
+ * the "record" draw rules).
  */
 export function gameFromPgn(pgn: string): Game {
   const [parsed] = parsePgn(pgn);
@@ -87,7 +89,7 @@ export function gameFromPgn(pgn: string): Game {
     const move = parseSan(pos, node.san);
     if (!move) throw new PgnImportError(`illegal move "${node.san}" after ${game.moves.length} plies`);
     const uci = "from" in move ? standardUci(pos, move) : makeUci(move);
-    const next = playUci(game, uci, "fide");
+    const next = playUci(game, uci, "record");
     if (!next) throw new PgnImportError(`could not play "${node.san}"`);
     pos.play(move);
     game = next;

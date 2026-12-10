@@ -22,7 +22,13 @@ import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
-import { type AppInfo_Serialize, type GameRecord_Serialize, mockCommands } from "@/lib/bindings";
+import {
+  type AppInfo_Serialize,
+  type GameRecord_Serialize,
+  mockCommands,
+  type VisionAnswer,
+  type VisionSessionSummary_Serialize,
+} from "@/lib/bindings";
 import { TEST_PUZZLES } from "./puzzleFixtures";
 
 declare global {
@@ -78,9 +84,14 @@ export function installE2eMocks(): void {
     settings.set("blindfold.voiceReady", "true");
     modelInstalled = true;
   }
+  // The one-time voice download offer at first start: only with `?firstrun=1`
+  // (otherwise it would cover every test's first screen).
+  if (params.get("firstrun") !== "1") settings.set("blindfold.voiceOffered", "true");
   const games = new Map<string, GameRecord_Serialize>();
   const solvedPuzzles = new Set<string>();
   let nextId = 1;
+  // Board vision: sessions newest last, each with its answers.
+  const visionSessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
 
   mockCommands({
     appInfo: () => appInfo(params.get("db")),
@@ -166,6 +177,54 @@ export function installE2eMocks(): void {
       { theme: "mateIn1", count: 1 },
       { theme: "backRankMate", count: 1 },
     ],
+    visionSaveSession: ({ session }) => {
+      const id = `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+      const times = session.answers.map((a) => a.ms).sort((a, b) => a - b);
+      const mid = Math.floor(times.length / 2);
+      const summary: VisionSessionSummary_Serialize = {
+        id,
+        drill: session.drill,
+        variant: session.variant,
+        side: session.side,
+        coordinates: session.coordinates,
+        plannedQuestions: session.plannedQuestions ?? null,
+        sprintSeconds: session.sprintSeconds ?? null,
+        startedAt: session.startedAt,
+        endedAt: session.endedAt,
+        completed: session.completed,
+        answers: session.answers.length,
+        correct: session.answers.filter((a) => a.correct).length,
+        medianMs:
+          times.length % 2 === 1
+            ? (times[mid] ?? null)
+            : Math.floor(((times[mid - 1] ?? 0) + (times[mid] ?? 0)) / 2),
+      };
+      visionSessions.push({
+        summary,
+        answers: session.answers.map((a) => ({
+          ...a,
+          sessionId: id,
+          side: session.side,
+          endedAt: session.endedAt,
+        })),
+      });
+      return summary;
+    },
+    visionProgress: ({ drill }) => {
+      const mine = visionSessions.filter((s) => s.summary.drill === drill);
+      return {
+        answers: mine.flatMap((s) => s.answers).slice(-2000),
+        sessions: mine
+          .map((s) => s.summary)
+          .reverse()
+          .slice(0, 20),
+      };
+    },
+    visionOverview: () => {
+      const latest = new Map<string, VisionSessionSummary_Serialize>();
+      for (const s of visionSessions) latest.set(s.summary.drill, s.summary);
+      return [...latest.values()];
+    },
     puzzlesStats: ({ levels }) =>
       levels.map((l) => ({
         total: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max).length,

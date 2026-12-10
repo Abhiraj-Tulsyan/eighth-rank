@@ -128,9 +128,12 @@ export async function text(app: App, selector: string): Promise<string> {
 
 /**
  * Launches the app, by default on a new, empty data folder, and waits until
- * its engine is ready. Never leaves an app running if that fails.
+ * its engine is ready. Never leaves an app running if that fails. A new data
+ * folder is a first start: the one-time voice download is offered, and
+ * answered "Not now" (most tests need no voice pack); `restartApp` reopens the
+ * same folder, where it is not asked again.
  */
-export async function launchApp(dataHome: string = freshDataHome()): Promise<App> {
+export async function launchApp(dataHome: string = freshDataHome(), firstStart = true): Promise<App> {
   await startDriver(dataHome);
   const app = await remote({
     hostname: "127.0.0.1",
@@ -143,6 +146,15 @@ export async function launchApp(dataHome: string = freshDataHome()): Promise<App
       timeout: 30_000,
       timeoutMsg: "the engine did not become ready",
     });
+    if (firstStart) {
+      const notNow = await app.$('//*[@data-testid="voice-offer"]//button[normalize-space(.)="Not now"]');
+      await notNow.waitForClickable({ timeout: 10_000, timeoutMsg: "the voice download was not offered" });
+      await notNow.click();
+      await app.waitUntil(async () => !(await app.$('[data-testid="voice-offer"]').isExisting()), {
+        timeout: 5_000,
+        timeoutMsg: "the voice offer did not close",
+      });
+    }
   } catch (err) {
     await app.deleteSession().catch(() => undefined);
     throw err;
@@ -161,7 +173,7 @@ export async function restartApp(app: App): Promise<App> {
   const home = currentHome;
   if (!home) throw new Error("no app has been launched");
   await app.deleteSession().catch(() => undefined);
-  return launchApp(home);
+  return launchApp(home, false);
 }
 
 /** Centre of a square relative to the board's centre (what WebdriverIO's click offsets use). */

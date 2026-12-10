@@ -51,8 +51,13 @@ export type GameOutcome =
  * - "fide": as the FIDE Laws say: those two are only draws a player may claim
  *   (9.2, 9.3); fivefold repetition and 75 moves end the game (9.6.1, 9.6.2).
  *   The analysis board and imported games, so real games that went on load.
+ * - "record": reading a game record (PGN): repetition and move counts never
+ *   end it, only checkmate, stalemate or a dead position do. The automatic
+ *   draws of 9.6 came with the 2014 Laws; older games sometimes went on past a
+ *   fifth repetition (players repeated moves to reach the time control), and
+ *   the record says what was played.
  */
-export type DrawRules = "play" | "fide";
+export type DrawRules = "play" | "fide" | "record";
 
 export class InvalidPositionError extends Error {
   override name = "InvalidPositionError";
@@ -207,6 +212,7 @@ export function outcomeOf(game: Game, rules: DrawRules = "play"): GameOutcome | 
   const pos = currentPosition(game);
   const byPosition = gameOutcome(pos);
   if (byPosition) return byPosition;
+  if (rules === "record") return null;
   const key = repetitionKey(currentFen(game));
   let seen = repetitionKey(game.startFen) === key ? 1 : 0;
   for (const move of game.moves) if (repetitionKey(move.fenAfter) === key) seen++;
