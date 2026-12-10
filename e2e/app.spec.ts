@@ -344,6 +344,28 @@ test.describe("playing the computer", () => {
     await expectMoves(page, ["e4", "a5", "d4", "a4"]);
   });
 
+  test("the buttons under the moves stay put when the first move appears", async ({ page }) => {
+    // They used to sit right under "No moves yet" and jump to the bottom with
+    // the first move: a click on New game during the computer's reply was lost.
+    await openApp(page);
+    await newComputerGame(page, "White");
+    const newGame = page.getByRole("button", { name: "New game" });
+    const panelBottom = async () => {
+      const box = await page
+        .getByTestId("players")
+        .locator("xpath=ancestor::*[contains(@class,'Paper')][1]")
+        .boundingBox();
+      return box ? box.y + box.height : Number.NaN;
+    };
+    const before = await newGame.boundingBox();
+    await clickMove(page, "e2", "e4");
+    await expectMoves(page, ["e4", "a5"]);
+    const after = await newGame.boundingBox();
+    expect(after?.y).toBeCloseTo(before?.y ?? Number.NaN, 0);
+    // …at the bottom of the panel.
+    expect((after?.y ?? 0) + (after?.height ?? 0)).toBeGreaterThan((await panelBottom()) - 24);
+  });
+
   test("the level and colour are remembered for the next game", async ({ page }) => {
     await openApp(page);
     await newComputerGame(page, "Black", 6);
