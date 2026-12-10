@@ -577,10 +577,17 @@ describe("analysis page", () => {
     backend();
     renderApp("/analysis");
     await screen.findByRole("heading", { name: "Analysis" });
+    // Wait until the analysis service has started its search here (it clears the
+    // lines when it does), then give it a line as if the engine had sent it.
+    await waitFor(() =>
+      expect(useAnalysisStore.getState()).toMatchObject({
+        status: "running",
+        fen: INITIAL_FEN,
+        finished: false,
+      }),
+    );
     act(() =>
       useAnalysisStore.setState({
-        fen: INITIAL_FEN,
-        finished: true,
         lines: [
           {
             depth: 20,
@@ -594,7 +601,7 @@ describe("analysis page", () => {
       }),
     );
     await userEvent.click(await screen.findByTestId("engine-line"));
-    expect(moveText()).toBe("1.e4e52.Nf3");
+    await waitFor(() => expect(moveText()).toBe("1.e4e52.Nf3"));
     expect(useAnalysisBoard.getState().current).toBe("e2e4");
   });
 
