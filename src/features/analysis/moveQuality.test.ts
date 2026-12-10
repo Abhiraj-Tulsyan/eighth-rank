@@ -40,8 +40,9 @@ describe("judging a move", () => {
     expect(judgeMove(cp(300, "white", "a1a2"), "checkmate", "a1a8")).toBe("best");
   });
 
-  it("uses chess.com's bands on lost winning chances: 2 / 5 / 10 / 20 points", () => {
+  it("uses lichess's lines on lost winning chances: 2 / 5 / 10 / 15 points", () => {
     // Before: 50% (equal). After the move the opponent (to move) is better, leaving us `left` %.
+    // (Up to 10 points lost is also under 1.5 pawns, so the pawn rule adds nothing here.)
     const before = cp(0);
     const leaving = (left: number) => cp(-cpForPercent(left), "black"); // the opponent's score, their view
     expect(winningChances({ kind: "cp", value: cpForPercent(40) })).toBeCloseTo(-0.2, 6);
@@ -51,20 +52,45 @@ describe("judging a move", () => {
     expect(judgeMove(before, leaving(44.5), "a2a3")).toBe("inaccuracy"); // lost 5.5
     expect(judgeMove(before, leaving(40.5), "a2a3")).toBe("inaccuracy"); // lost 9.5
     expect(judgeMove(before, leaving(39.5), "a2a3")).toBe("mistake"); // lost 10.5
-    expect(judgeMove(before, leaving(30.5), "a2a3")).toBe("mistake"); // lost 19.5
-    expect(judgeMove(before, leaving(29.5), "a2a3")).toBe("blunder"); // lost 20.5
+    expect(judgeMove(before, leaving(35.5), "a2a3")).toBe("mistake"); // lost 14.5
+    expect(judgeMove(before, leaving(34.5), "a2a3")).toBe("blunder"); // lost 15.5
   });
 
-  it("calls hanging a minor piece in an equal position a blunder, and losing two pawns a mistake", () => {
+  it("in an equal position, giving away a piece or two pawns is a blunder, one pawn an inaccuracy", () => {
+    // 0.0 to -3.0: 25 points of winning chances; -2.0: 17.6 points; -1.0: 9.0 points.
     expect(judgeMove(cp(0), cp(300, "black"), "a2a3")).toBe("blunder");
-    expect(judgeMove(cp(0), cp(200, "black"), "a2a3")).toBe("mistake");
+    expect(judgeMove(cp(0), cp(200, "black"), "a2a3")).toBe("blunder");
     expect(judgeMove(cp(0), cp(100, "black"), "a2a3")).toBe("inaccuracy");
   });
 
-  it("is gentle when the game is already decided", () => {
-    // +10 to +9: 97.5% to 96.5%, lost 1.0 point. +10 to +7: 97.5% to 92.9%, lost 4.6 points.
-    expect(judgeMove(cp(1000), cp(-900, "black"), "a2a3")).toBe("excellent");
-    expect(judgeMove(cp(1000), cp(-700, "black"), "a2a3")).toBe("good");
+  describe("material given away counts even when the game is decided (owner's rule)", () => {
+    it("+10 to +9 is an inaccuracy, +10 to +8.4 a mistake", () => {
+      // Winning chances: lost only 1.0 and 1.6 points; pawns: 1.0 and 1.6.
+      expect(judgeMove(cp(1000), cp(-900, "black"), "a2a3")).toBe("inaccuracy");
+      expect(judgeMove(cp(1000), cp(-840, "black"), "a2a3")).toBe("mistake");
+    });
+
+    it("hanging a piece is a blunder even while still winning (the owner's game, Stockfish 19 at depth 18)", () => {
+      expect(judgeMove(cp(1393, "black"), cp(-992, "white"), "d4f3")).toBe("blunder"); // 26...Nf3: 4.0 pawns, the knight hangs
+      expect(judgeMove(cp(1755, "black"), cp(-1024, "white"), "e7d7")).toBe("blunder"); // 22...Qd7: 15 to 10.2, 4.8 pawns
+      expect(judgeMove(cp(980, "black"), cp(-892, "white"), "g5f4")).toBe("inaccuracy"); // 15...Bf4
+    });
+
+    it("3 pawns is the line: 2.9 pawns is a mistake, 3 a blunder", () => {
+      // +12 to +9.1 and +12 to +9: winning chances lose only 2.4 and 2.5 points.
+      expect(judgeMove(cp(1200), cp(-910, "black"), "a2a3")).toBe("mistake");
+      expect(judgeMove(cp(1200), cp(-900, "black"), "a2a3")).toBe("blunder");
+    });
+
+    it("counts pawns only up to ±15: beyond that the game is won either way", () => {
+      expect(judgeMove(cp(2500), cp(-2100, "black"), "a2a3")).toBe("excellent");
+      expect(judgeMove(cp(2500), cp(-1300, "black"), "a2a3")).toBe("mistake"); // 15 to 13: 2 pawns
+    });
+
+    it("works for the losing side too", () => {
+      // -5 to -6.6: 1.6 pawns (5.6 points of winning chances).
+      expect(judgeMove(cp(-500), cp(660, "black"), "a2a3")).toBe("mistake");
+    });
   });
 
   it("works the same for Black's moves", () => {
@@ -104,6 +130,7 @@ describe("judging a move", () => {
 
   it("never calls a move worse when the position after it is better (property test)", () => {
     const order: MoveQuality[] = ["excellent", "good", "inaccuracy", "mistake", "blunder"];
+    // (Miss is decided per game, from the opponent's move before: see below.)
     fc.assert(
       fc.property(
         fc.integer({ min: -2000, max: 2000 }),
@@ -162,6 +189,48 @@ describe("judging the moves of a game, once", () => {
     ]);
     expect(Object.values(newJudgements(g, stopped, {}))).toEqual(["excellent"]);
     expect(newJudgements(g, {}, {})).toEqual({});
+  });
+
+  describe("a miss: the opponent's error went unpunished", () => {
+    // 1. e4 e5 2. Qh5?? (hangs the queen) ... the opponent's errors are made up; the rules are what is tested.
+    const g = play(["e2e4", "e7e5", "d1h5", "b8c6"]);
+    const base: [number, PositionEval][] = [
+      [0, cp(30, "white", "e2e4")],
+      [1, cp(-30, "black", "e7e5")], // e4 was best
+      [2, cp(30, "white", "g1f3")], // e5 was best
+    ];
+
+    it("an inaccuracy or mistake after the opponent's mistake, still no worse off than before it, is a miss", () => {
+      const judged = newJudgements(
+        g,
+        evalsFor(g, [
+          ...base,
+          [3, cp(600, "black", "g7g6")], // after Qh5?: Black is 6 pawns up if they find g6
+          [4, cp(-450, "white", "f1c4")], // after Nc6: +4.5 for Black: 1.5 pawns of the gift let go
+        ]),
+        {},
+      );
+      expect(judgeGame(g, judged, "white")).toEqual(["best", null, "blunder", null]);
+      expect(judgeGame(g, judged, "black")).toEqual([null, "best", null, "miss"]);
+    });
+
+    it("stays a blunder when the reply throws away more than the gift", () => {
+      const judged = newJudgements(
+        g,
+        evalsFor(g, [...base, [3, cp(600, "black", "g7g6")], [4, cp(500, "white", "h5f7")]]),
+        {},
+      );
+      expect(judgeGame(g, judged, "black")[3]).toBe("blunder");
+    });
+
+    it("is not a miss when the opponent's move before was fine", () => {
+      const judged = newJudgements(
+        g,
+        evalsFor(g, [...base, [3, cp(-20, "black", "g7g6")], [4, cp(200, "white", "f1c4")]]),
+        {},
+      );
+      expect(judgeGame(g, judged, "black")[3]).not.toBe("miss");
+    });
   });
 
   it("never changes a judgement once made (no flicker as the search goes deeper)", () => {

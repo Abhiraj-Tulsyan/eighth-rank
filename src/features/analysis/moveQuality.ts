@@ -1,26 +1,38 @@
 /**
- * How good a move was. Moves are judged by how much they lower the mover's
- * winning chances, read from the engine's evaluation before and after the
- * move (the same curve as the eval bar, from lichess):
+ * How good a move was, from the engine's evaluation of the position before
+ * and after it (and the engine's best move):
  *
- * - The bands are chess.com's, on a 0–100% scale of winning chances
- *   (https://support.chess.com/en/articles/8572705, read 2026-12-10):
- *   best = the engine's own first choice; excellent = loses under 2 points;
- *   good = under 5; inaccuracy = 5 or more; mistake = 10 or more;
- *   blunder = 20 or more. (lichess uses the same lines for inaccuracy and
- *   mistake but 15 for a blunder; the owner chose 20.)
- * - With mate scores, lichess's rules (lila modules/tree/src/main/Advice.scala):
- *   a mate created against the mover is an inaccuracy if they were already
- *   losing by more than 999 cp, a mistake beyond 700 cp, otherwise a
- *   blunder; a forced mate the mover had and lost is an inaccuracy if they
- *   are still more than 999 cp up, a mistake beyond 700 cp, otherwise a
- *   blunder. Other mate changes count as good.
+ * - **Best**: the engine's own first choice.
+ * - Otherwise the worse of two measures:
+ *   1. **Winning chances lost**, on a 0–100 scale with lichess's curve (the
+ *      eval bar's): good from 2 points, inaccuracy from 5, mistake from 10,
+ *      blunder from 15. These are lichess's lines (lila Advice.scala: 0.1 / 0.2
+ *      / 0.3 on its -1..1 scale); on 518 analysed lichess games they reproduce
+ *      lichess's own marks for 99.7% of moves (lichessDataset.test.ts).
+ *   2. **Pawns lost**: inaccuracy from 0.8, mistake from 1.5, blunder from 3
+ *      (a piece). Winning chances barely move once a side is far ahead, so on
+ *      their own they called a hung knight at +13 "excellent"; material given
+ *      away is never good, however far ahead you are, and hanging a piece is
+ *      a blunder as chess players use the word (owner's rules, 2026-12-10).
+ *      Beyond ±15 pawns the game is won either way and the engine's numbers
+ *      swing by pawns between depths, so evaluations are capped there for
+ *      this measure.
+ * - **Miss** (as on chess.com): the opponent's previous move was a mistake or
+ *   blunder, and this move, an inaccuracy or mistake, let part of that gift
+ *   go while leaving the mover no worse off than before the opponent's error.
+ *   A blunder stays a blunder.
+ * - With mate scores, lichess's rules (lila Advice.scala): a mate created
+ *   against the mover is an inaccuracy if they were already losing by more
+ *   than 999 cp, a mistake beyond 700 cp, otherwise a blunder; a forced mate
+ *   the mover had and lost is an inaccuracy if they are still more than 999 cp
+ *   up, a mistake beyond 700 cp, otherwise a blunder. Other mate changes count
+ *   as good.
  */
 import type { Color } from "chessops";
 import { type Score, winningChances } from "@/engine/uciInfo";
 import { type Game, gameOutcome, positionFromFen } from "@/features/game/game";
 
-export type MoveQuality = "best" | "excellent" | "good" | "inaccuracy" | "mistake" | "blunder";
+export type MoveQuality = "best" | "excellent" | "good" | "inaccuracy" | "miss" | "mistake" | "blunder";
 
 /** The engine's view of a position: its best line's score (side to move) and first move. */
 export interface PositionEval {
@@ -47,11 +59,38 @@ export type AfterMove = PositionEval | "checkmate" | "draw";
 
 /** Lost winning chances in points of 0–100%, and the mark from that loss up (checked in order). */
 const BANDS: [points: number, quality: MoveQuality][] = [
-  [20, "blunder"],
+  [15, "blunder"],
   [10, "mistake"],
   [5, "inaccuracy"],
   [2, "good"],
 ];
+
+/**
+ * Pawns given away, and the mark from that loss up: material counts even when
+ * far ahead. Hanging a piece (3 pawns) is a blunder, as chess players use the
+ * word, even when the game stays won (owner's rule, 2026-12-10).
+ */
+const PAWN_BANDS: [pawns: number, quality: MoveQuality][] = [
+  [3, "blunder"],
+  [1.5, "mistake"],
+  [0.8, "inaccuracy"],
+];
+
+/** Beyond ±15 pawns the game is decided and engine numbers are noisy: pawns lost are counted up to here. */
+const PAWN_CAP_CP = 1500;
+
+/** From least to most serious (a miss is decided afterwards, from an inaccuracy or mistake). */
+const SEVERITY: readonly MoveQuality[] = ["best", "excellent", "good", "inaccuracy", "mistake", "blunder"];
+
+function worse(a: MoveQuality, b: MoveQuality): MoveQuality {
+  return SEVERITY.indexOf(a) >= SEVERITY.indexOf(b) ? a : b;
+}
+
+/** Pawns the mover gave away, from centipawn scores in the mover's view (capped at ±15 pawns). */
+function pawnsLost(beforeCp: number, afterCp: number): number {
+  const cap = (cp: number) => Math.max(-PAWN_CAP_CP, Math.min(PAWN_CAP_CP, cp));
+  return (cap(beforeCp) - cap(afterCp)) / 100;
+}
 
 /** Score from the mover's point of view. `after` is the opponent's position, so it is negated. */
 function moverScoreAfter(after: PositionEval): Score {
@@ -89,8 +128,15 @@ export function judgeMove(before: PositionEval, after: AfterMove, played: string
 
   if (beforeScore.kind === "cp" && afterScore.kind === "cp") {
     // Winning chances run from -1 to +1, so half the difference, times 100, is the loss in points of 0–100%.
-    const lostPoints = 50 * (winningChances(beforeScore) - winningChances(afterScore));
-    return BANDS.find(([points]) => lostPoints >= points)?.[1] ?? "excellent";
+    // Uncapped, as lichess judges moves (the eval bar caps at ±10 pawns).
+    const lostPoints =
+      50 *
+      (winningChances(beforeScore, Number.POSITIVE_INFINITY) -
+        winningChances(afterScore, Number.POSITIVE_INFINITY));
+    const byChances = BANDS.find(([points]) => lostPoints >= points)?.[1] ?? "excellent";
+    const lostPawns = pawnsLost(beforeScore.value, afterScore.value);
+    const byPawns = PAWN_BANDS.find(([pawns]) => lostPawns >= pawns)?.[1] ?? "excellent";
+    return worse(byChances, byPawns);
   }
   return mateJudgement(beforeScore, afterScore) ?? "good";
 }
@@ -103,6 +149,7 @@ export const QUALITY_LABEL: Record<
   excellent: { symbol: "!", name: "Excellent move", word: "Excellent", color: "#37b24d" },
   good: { symbol: "✓", name: "Good move", word: "Good", color: "#74b816" },
   inaccuracy: { symbol: "?!", name: "Inaccuracy", word: "Inaccuracy", color: "#f59f00" },
+  miss: { symbol: "✕", name: "Miss: the opponent's mistake went unpunished", word: "Miss", color: "#d6336c" },
   mistake: { symbol: "?", name: "Mistake", word: "Mistake", color: "#f76707" },
   blunder: { symbol: "??", name: "Blunder", word: "Blunder", color: "#e03131" },
 };
@@ -148,9 +195,36 @@ export function newJudgements(
     }
     if (!after) return;
     const quality = judgeMove(before, after, move.uci);
-    if (quality) found[key] = quality;
+    if (!quality) return;
+    found[key] = isMiss(game, i, quality, after, evals, { ...judged, ...found }) ? "miss" : quality;
   });
   return found;
+}
+
+/**
+ * A miss: the opponent's move just before was a mistake or blunder, this move
+ * (an inaccuracy or mistake) let part of that gift go, and the mover is still
+ * no worse off than before the opponent's error.
+ */
+function isMiss(
+  game: Game,
+  i: number,
+  quality: MoveQuality,
+  after: AfterMove,
+  evals: Readonly<Record<string, PositionEval>>,
+  judged: Readonly<Record<string, MoveQuality>>,
+): boolean {
+  if ((quality !== "inaccuracy" && quality !== "mistake") || i === 0 || typeof after === "string")
+    return false;
+  const theirMove = game.moves[i - 1];
+  const beforeTheirs = i === 1 ? game.startFen : (game.moves[i - 2]?.fenAfter ?? "");
+  if (!theirMove) return false;
+  const theirs = judged[moveKey(beforeTheirs, theirMove.uci)];
+  if (theirs !== "mistake" && theirs !== "blunder") return false;
+  const earlier = evals[positionKey(beforeTheirs)]; // the opponent to move, before their error
+  if (!earlier) return false;
+  // Both positions have the opponent to move: compare their chances, lower is better for the mover.
+  return winningChances(after.score) <= winningChances(earlier.score);
 }
 
 /** `color`'s moves in `game` with their (frozen) judgements; null for the other side's or unjudged moves. */

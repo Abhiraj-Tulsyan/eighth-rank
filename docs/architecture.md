@@ -63,6 +63,34 @@ React UI ──► EngineService (our interface, src/engine/)
   appears.
 - Engine processes are killed when their session ends and when the app exits.
 
+### Engine-agnostic layers
+
+Any UCI engine can play or analyse; nothing above the engine layer knows which
+one it is.
+
+```
+Engine layer (src/engine/)      EngineConnection: UCI over a Transport, any engine
+        │  info lines: score, depth, best move
+        ▼
+Analysis service (analysis.ts)  which positions to search, with the engine chosen
+        │  PositionEval {score, turn, depth, best} per position         in Settings
+        ▼
+Move judging (moveQuality.ts)   pure functions: two evaluations and a move → a mark
+        │
+        ▼
+UI (move list, board badge, eval bar, engine lines)
+```
+
+- **The judging rules depend only on evaluations.** A different engine gives
+  different scores and best moves, never different rules. `moveQuality.ts`
+  imports no engine code (only the score type and the winning-chance curve);
+  `engineBoundaries.test.ts` fails if it ever does.
+- **The engine is a setting.** The analysis engine is stored by id
+  (`analysis.engine`); `mainEngine()` is the bundled Stockfish, which also
+  plays (its UCI levels give the computer's strength).
+- **The rules are checked against real data:** 518 lichess games
+  (`lichessDataset.test.ts`) and the real Stockfish (`realEngineJudging.test.ts`).
+
 ### @echecs/uci: known gaps (review at M3)
 
 Found by reading its README (v5.0.0):

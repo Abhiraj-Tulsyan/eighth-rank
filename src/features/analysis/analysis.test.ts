@@ -189,9 +189,9 @@ describe("judging your moves", () => {
   it("decides once the search is deep enough, and never changes it (no flicker)", async () => {
     // A deepening engine whose verdict swings with depth. Before the move (the
     // start, searched to the end) it says 0.0. After 1.e4 (Black to move) it says
-    // Black is +4.00 below depth 14 (a blunder), +1.70 at depths 14–19 (White lost
-    // 15 points: a mistake) and 0.0 from depth 20 (excellent).
-    const scoreAtDepth = (depth: number) => (depth < JUDGE_DEPTH ? 400 : depth < 20 ? 170 : 0);
+    // Black is +4.00 below depth 14 (a blunder), +1.30 at depths 14–19 (White lost
+    // 11.7 points of winning chances and 1.3 pawns: a mistake) and 0.0 from depth 20 (excellent).
+    const scoreAtDepth = (depth: number) => (depth < JUDGE_DEPTH ? 400 : depth < 20 ? 130 : 0);
     start({
       transport: () => {
         const t = new FakeEngineTransport({ thinkMs: 5, scoreAtDepth });

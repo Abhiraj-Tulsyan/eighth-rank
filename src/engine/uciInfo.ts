@@ -93,9 +93,9 @@ export function parseInfoLine(line: string): InfoLine | null {
  * How likely the side to move is to win, from -1 (lost) to +1 (won). The same
  * curve lichess uses for its evaluation bar (cp clamped to ±1000).
  */
-export function winningChances(score: Score): number {
+export function winningChances(score: Score, capCp = 1000): number {
   if (score.kind === "mate") return score.value > 0 ? 1 : -1; // "mate 0": the side to move is mated
-  const cp = Math.max(-1000, Math.min(1000, score.value));
+  const cp = Math.max(-capCp, Math.min(capCp, score.value));
   return 2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
 }
 

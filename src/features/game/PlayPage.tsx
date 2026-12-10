@@ -89,7 +89,7 @@ function ViewSettings() {
             onChange={(e) => void update("showEvalBar", e.currentTarget.checked)}
           />
           <Tooltip
-            label="Marks your moves by how much they change your winning chances: best ★ (the engine's move), excellent ! (under 2%), good ✓ (under 5%), inaccuracy ?! (5%+), mistake ? (10%+), blunder ?? (20%+)"
+            label="Marks your moves by what they cost you: best ★ (the engine's move), excellent ! and good ✓ (almost nothing), inaccuracy ?! (5%+ of your winning chances, or 0.8+ pawns), mistake ? (10%+, or 1.5+ pawns: giving material away is never good, even when winning), blunder ?? (15%+, or 3+ pawns: hanging a piece is a blunder even when winning), miss ✕ (the computer's mistake went unpunished)"
             position="left"
             multiline
             w={220}

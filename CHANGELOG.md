@@ -20,6 +20,12 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- **Move feedback no longer calls bad moves Excellent when you are already winning.** Winning
+  chances barely move when one side is far ahead, so a hung knight at +13 was "Excellent". A
+  move is now also judged by the pawns it gives away: Inaccuracy from 0.8, Mistake from 1.5,
+  Blunder from 3 (hanging a piece is a blunder even when the game stays won). New mark: **Miss**,
+  when the computer's mistake goes unpunished. Winning-chance lines are lichess's (blunder at 15
+  points, not 20). Checked against 518 analysed lichess games and the real Stockfish.
 - On Linux, every move sound lost its first 5–20 ms (WebKitGTK), so moves sounded weak and dull.
   All five sounds now also play at the same level.
 - The Load box no longer reads German, lowercase or figurine notation (`Sf3`) as a different
@@ -41,9 +47,9 @@ All notable changes are listed here. The format follows
   - an eval bar;
   - engine lines (1–5 lines, depth 5–40), each of which can be played through on a greyed board;
   - step back and forward through the moves.
-- **Move feedback:** your moves are marked best, excellent, good, inaccuracy, mistake or blunder
-  by how much they change your winning chances (chess.com's bands, lichess's curve and mate
-  rules). Each move is judged once, at depth 14, so marks never flicker.
+- **Move feedback:** your moves are marked best, excellent, good, inaccuracy, miss, mistake or
+  blunder by the winning chances and the material they cost you (see Fixed above). Each move
+  is judged once, at depth 14, so marks never flicker.
 - **Saved games:** autosave, the unfinished game resumes at startup, and a Games page to
   continue, copy as PGN or delete. Finished games can be kept for 1–10 years or forever.
 - **Sounds** for moves, captures, castling, check and checkmate.
