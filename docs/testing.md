@@ -90,6 +90,18 @@ bug in the test setup: fix the isolation, never the order.
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
     needs `cargo-llvm-cov`). Startup code (`lib.rs`, `main.rs`) is covered by
     the smoke test instead.
+  - Not counted in that gate: the blindfold voice code that needs a
+    microphone, a speaker or the downloaded models, none of which a CI machine
+    has: `voice/mic.rs` (recording), `playback.rs` (the speaker), `devices.rs`,
+    `speaker.rs`, and the model runs in `cohere.rs` (listening) and `tts.rs`
+    (Kokoro). They are tested where they can be: the audio logic they rely on
+    (noise removal, the end-pointer, levels) is in `voice/audio.rs` and counted;
+    the voice commands are tested through IPC up to the hardware (status,
+    sounds, devices, listening without a model); the real-app tests open the
+    voice setup; and the model tests run on any computer that has the models
+    (`EIGHTH_RANK_COHERE_DATA=<data folder> cargo test --release voice::cohere`).
+    Next: CI downloads the models (cached) and plays speech into a virtual
+    microphone, so these files can be counted too.
 
 ## Engine and UCI test plan
 

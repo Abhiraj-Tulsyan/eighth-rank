@@ -139,6 +139,74 @@ mod tests {
         hex(&Sha256::digest(bytes))
     }
 
+    /// A one-request web server on this computer: serves `status` and `body` once.
+    fn serve_once(status: &'static str, body: Vec<u8>) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let mut stream = stream;
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        format!("http://{address}/model.bin")
+    }
+
+    fn served_model(url: String, body: &[u8], sha256: Option<&str>) -> ModelFile {
+        ModelFile {
+            name: "served/model.bin",
+            url: Box::leak(url.into_boxed_str()),
+            sha256: Box::leak(
+                sha256
+                    .map(str::to_string)
+                    .unwrap_or_else(|| hex(&Sha256::digest(body)))
+                    .into_boxed_str(),
+            ),
+            size: body.len() as u64,
+        }
+    }
+
+    #[test]
+    fn downloads_over_http_into_its_folder_and_checks_the_fingerprint() {
+        let body = b"weights of a very small model".to_vec();
+        let model = served_model(serve_once("200 OK", body.clone()), &body, None);
+        let dir = tempfile::tempdir().unwrap();
+        let mut seen = 0;
+        let path = download(dir.path(), &model, &AtomicBool::new(false), |b| seen = b).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), body);
+        assert!(path.ends_with("models/served/model.bin"));
+        assert_eq!(seen, body.len() as u64);
+        assert!(is_installed(dir.path(), &model));
+    }
+
+    #[test]
+    fn a_download_with_the_wrong_fingerprint_or_a_server_error_installs_nothing() {
+        let body = b"not the published weights".to_vec();
+        let wrong = served_model(
+            serve_once("200 OK", body.clone()),
+            &body,
+            Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        assert!(download(dir.path(), &wrong, &AtomicBool::new(false), |_| {}).is_err());
+        assert!(!is_installed(dir.path(), &wrong));
+
+        let missing = served_model(serve_once("404 Not Found", Vec::new()), b"x", None);
+        let err = download(dir.path(), &missing, &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert!(err.to_string().contains("could not be downloaded"), "{err}");
+        assert!(!is_installed(dir.path(), &missing));
+    }
+
     #[test]
     fn a_correct_download_is_installed_and_reported_as_it_goes() {
         let dir = tempfile::tempdir().unwrap();
