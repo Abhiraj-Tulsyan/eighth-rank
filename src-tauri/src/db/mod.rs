@@ -12,6 +12,7 @@ pub mod backup;
 pub mod engines;
 pub mod games;
 pub mod migrations;
+pub mod puzzles;
 pub mod settings;
 
 use std::path::{Path, PathBuf};
@@ -210,7 +211,10 @@ mod tests {
             }
         );
         assert_eq!(user_version(&conn).unwrap(), migrations::LATEST_VERSION);
-        assert_eq!(table_names(&conn), ["engines", "games", "settings"]);
+        assert_eq!(
+            table_names(&conn),
+            ["engines", "games", "puzzle_progress", "settings"]
+        );
         assert!(!backups.exists(), "a brand-new database needs no backup");
     }
 

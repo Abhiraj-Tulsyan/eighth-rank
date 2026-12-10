@@ -32,12 +32,15 @@ uuid = { version = "1.29.3", features = ["v7"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta-typescript = "=0.0.16"
+# Reads the bundled puzzle set (resources/puzzles.tsv.gz).
+flate2 = "1"
+# Tells whether an update shipped a different puzzle set.
+sha2 = "0.11.3"
 
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.
 tauri = { version = "2.13.0", features = ["test"] }
 tempfile = "3.27.0"
-sha2 = "0.11.3"
 hex = "0.4.3"
 tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time"] }
 

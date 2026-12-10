@@ -25,6 +25,7 @@ import {
   IconEyeOff,
   IconFlag,
   IconPlus,
+  IconRefresh,
   IconSettings,
 } from "@tabler/icons-react";
 import { parseSquare } from "chessops";
@@ -526,9 +527,18 @@ export function PlayPage() {
                   </>
                 )}
               </Group>
-              <Button size="xs" leftSection={<IconPlus size={14} />} onClick={store.newBoard}>
-                New game
-              </Button>
+              {vsComputer ? (
+                <Button size="xs" leftSection={<IconPlus size={14} />} onClick={store.newBoard}>
+                  New game
+                </Button>
+              ) : (
+                // No game is being played on the free board: this only puts the pieces back.
+                <Tooltip label="Put the pieces back where they start" openDelay={400}>
+                  <Button size="xs" leftSection={<IconRefresh size={14} />} onClick={store.newBoard}>
+                    Reset board
+                  </Button>
+                </Tooltip>
+              )}
             </Group>
           )}
         </Stack>

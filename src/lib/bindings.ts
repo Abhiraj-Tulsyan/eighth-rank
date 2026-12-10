@@ -46,6 +46,16 @@ export const commands = {
 	 * the webview cannot speak; Windows and macOS speak from the webview.
 	 */
 	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
+	/** The next puzzle to play: unsolved ones first. `None` if nothing matches the filter. */
+	puzzlesNext: (filter: PuzzleFilter, options?: InvokeOptions) => __TAURI_INVOKE<Puzzle | null>("puzzles_next", { filter }, options),
+	/** Records one go at a puzzle (solved = without a wrong move or the solution). */
+	puzzlesRecord: (puzzleId: string, solved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PuzzleProgress>("puzzles_record", { puzzleId, solved }, options),
+	/** Every theme of the puzzle set and how many puzzles have it. */
+	puzzlesThemes: (options?: InvokeOptions) => __TAURI_INVOKE<ThemeCount[]>("puzzles_themes", undefined, options),
+	/** For each rating range: how many puzzles there are and how many you solved. */
+	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
+	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
+	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
 };
 
 /** Built-in Tauri events */
@@ -271,10 +281,52 @@ export type GameSummary_Serialize = {
 	updatedAt: number,
 };
 
+export type LevelStats = {
+	total: number,
+	solved: number,
+};
+
+export type Puzzle = {
+	id: string,
+	/**  The position before the opponent's move that sets the puzzle. */
+	fen: string,
+	/**  UCI moves: the opponent's first, then yours and theirs in turn. */
+	moves: string[],
+	rating: number,
+	themes: string[],
+};
+
+export type PuzzleFilter = {
+	minRating: number,
+	maxRating: number,
+	/**  Every one of these themes (lichess names, e.g. "fork", "endgame"). */
+	themes: string[],
+	/**  Varies the order; the same seed gives the same puzzles. */
+	seed: number,
+};
+
+export type PuzzleProgress = {
+	puzzleId: string,
+	solved: boolean,
+	attempts: number,
+	firstTriedAt: number,
+	lastTriedAt: number,
+};
+
+export type RatingRange = {
+	min: number,
+	max: number,
+};
+
 export type SettingEntry = {
 	key: string,
 	/**  The value as JSON text. */
 	valueJson: string,
+};
+
+export type ThemeCount = {
+	theme: string,
+	count: number,
 };
 
 /* Tauri Specta runtime */
@@ -322,6 +374,11 @@ export type MockCommandHandlers = {
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
     speechSay: (args: { text: string }) => null | Promise<null>,
+    puzzlesNext: (args: { filter: PuzzleFilter }) => Puzzle | null | Promise<Puzzle | null>,
+    puzzlesRecord: (args: { puzzleId: string; solved: boolean }) => PuzzleProgress | Promise<PuzzleProgress>,
+    puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
+    puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
+    puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
 };
 
 /**
@@ -421,6 +478,11 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
             case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
+            case "puzzles_next": calls.push({ command: "puzzlesNext", args }); return mockCommandHandler(mockHandlers.puzzlesNext, "puzzles_next", args);
+            case "puzzles_record": calls.push({ command: "puzzlesRecord", args }); return mockCommandHandler(mockHandlers.puzzlesRecord, "puzzles_record", args);
+            case "puzzles_themes": calls.push({ command: "puzzlesThemes", args }); return mockCommandHandler(mockHandlers.puzzlesThemes, "puzzles_themes", args);
+            case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
+            case "puzzles_forget": calls.push({ command: "puzzlesForget", args }); return mockCommandHandler(mockHandlers.puzzlesForget, "puzzles_forget", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

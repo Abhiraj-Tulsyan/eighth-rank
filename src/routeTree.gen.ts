@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AnalysisRouteImport } from './routes/analysis'
 import { Route as EnginesRouteImport } from './routes/engines'
 import { Route as GamesRouteImport } from './routes/games'
+import { Route as PuzzlesRouteImport } from './routes/puzzles'
 import { Route as SettingsRouteImport } from './routes/settings'
 
 const IndexRoute = IndexRouteImport.update({
@@ -35,6 +36,11 @@ const GamesRoute = GamesRouteImport.update({
   path: '/games',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PuzzlesRoute = PuzzlesRouteImport.update({
+  id: '/puzzles',
+  path: '/puzzles',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -46,6 +52,7 @@ export interface FileRoutesByFullPath {
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
+  '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
 }
 export interface FileRoutesByTo {
@@ -53,6 +60,7 @@ export interface FileRoutesByTo {
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
+  '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
 }
 export interface FileRoutesById {
@@ -61,14 +69,23 @@ export interface FileRoutesById {
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
+  '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/analysis' | '/engines' | '/games' | '/settings'
+  fullPaths:
+    '/' | '/analysis' | '/engines' | '/games' | '/puzzles' | '/settings'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/analysis' | '/engines' | '/games' | '/settings'
-  id: '__root__' | '/' | '/analysis' | '/engines' | '/games' | '/settings'
+  to: '/' | '/analysis' | '/engines' | '/games' | '/puzzles' | '/settings'
+  id:
+    | '__root__'
+    | '/'
+    | '/analysis'
+    | '/engines'
+    | '/games'
+    | '/puzzles'
+    | '/settings'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -76,6 +93,7 @@ export interface RootRouteChildren {
   AnalysisRoute: typeof AnalysisRoute
   EnginesRoute: typeof EnginesRoute
   GamesRoute: typeof GamesRoute
+  PuzzlesRoute: typeof PuzzlesRoute
   SettingsRoute: typeof SettingsRoute
 }
 
@@ -109,6 +127,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GamesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/puzzles': {
+      id: '/puzzles'
+      path: '/puzzles'
+      fullPath: '/puzzles'
+      preLoaderRoute: typeof PuzzlesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -124,6 +149,7 @@ const rootRouteChildren: RootRouteChildren = {
   AnalysisRoute: AnalysisRoute,
   EnginesRoute: EnginesRoute,
   GamesRoute: GamesRoute,
+  PuzzlesRoute: PuzzlesRoute,
   SettingsRoute: SettingsRoute,
 }
 export const routeTree = rootRouteImport

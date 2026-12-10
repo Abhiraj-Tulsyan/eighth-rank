@@ -2,6 +2,7 @@ pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod puzzles;
 pub mod speech;
 
 use std::path::Path;
@@ -42,6 +43,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_send,
             commands::engine_stop,
             commands::speech_say,
+            commands::puzzles_next,
+            commands::puzzles_record,
+            commands::puzzles_themes,
+            commands::puzzles_stats,
+            commands::puzzles_forget,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()
@@ -110,7 +116,14 @@ pub fn run() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
             };
-            app.manage(AppState::open(data_dir, commands::exe_dir(), now_ms()));
+            let puzzles = app.path().resolve(
+                "resources/puzzles.tsv.gz",
+                tauri::path::BaseDirectory::Resource,
+            )?;
+            app.manage(
+                AppState::open(data_dir, commands::exe_dir(), now_ms())
+                    .with_puzzles_source(puzzles),
+            );
             Ok(())
         })
         .build(tauri::generate_context!())
