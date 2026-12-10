@@ -128,12 +128,10 @@ export async function text(app: App, selector: string): Promise<string> {
 
 /**
  * Launches the app, by default on a new, empty data folder, and waits until
- * its engine is ready. Never leaves an app running if that fails.
- */
-/**
- * Starts the app. On a new data folder it is a first start: the one-time voice
- * download is offered, and answered "Not now" (as most tests need no voice
- * pack); `restartApp` reopens the same folder, where it is not asked again.
+ * its engine is ready. Never leaves an app running if that fails. A new data
+ * folder is a first start: the one-time voice download is offered, and
+ * answered "Not now" (most tests need no voice pack); `restartApp` reopens the
+ * same folder, where it is not asked again.
  */
 export async function launchApp(dataHome: string = freshDataHome(), firstStart = true): Promise<App> {
   await startDriver(dataHome);
