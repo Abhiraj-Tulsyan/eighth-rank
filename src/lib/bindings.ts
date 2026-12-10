@@ -41,6 +41,54 @@ export const commands = {
 	engineSend: (sessionId: number, line: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_send", { sessionId, line }, options),
 	/** Asks an engine to quit (killed if it does not exit within a second). */
 	engineStop: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_stop", { sessionId }, options),
+	/**
+	 * Says `text` out loud: in the app's own voice once the voice pack is
+	 * downloaded, otherwise with the system speech service (Linux; Windows and
+	 * macOS speak from the webview until then).
+	 */
+	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
+	/** The next puzzle to play: unsolved ones first. `None` if nothing matches the filter. */
+	puzzlesNext: (filter: PuzzleFilter, options?: InvokeOptions) => __TAURI_INVOKE<Puzzle | null>("puzzles_next", { filter }, options),
+	/** Records one go at a puzzle (solved = without a wrong move or the solution). */
+	puzzlesRecord: (puzzleId: string, solved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PuzzleProgress>("puzzles_record", { puzzleId, solved }, options),
+	/** Every theme of the puzzle set and how many puzzles have it. */
+	puzzlesThemes: (options?: InvokeOptions) => __TAURI_INVOKE<ThemeCount[]>("puzzles_themes", undefined, options),
+	/** For each rating range: how many puzzles there are and how many you solved. */
+	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
+	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
+	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
+	/**
+	 * Stops anything being said (before listening, so the microphone does not
+	 * hear the app).
+	 */
+	speechStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_stop", undefined, options),
+	/** What blindfold voice has on this computer: listening and speaking. */
+	voiceStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceStatus_Serialize>("voice_status", undefined, options),
+	/**
+	 * Downloads what blindfold voice still needs, once; every file is checked
+	 * against its published size and SHA-256. `on_progress` gets the overall percentage.
+	 */
+	voiceDownload: (onProgress: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_download", { onProgress }, options),
+	/**
+	 * Listens to the room for two seconds while the player stays quiet: the
+	 * noise removal learns the room, and the room's level (RMS, 0–1) is returned.
+	 */
+	voiceCalibrate: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("voice_calibrate", { onEvent }, options),
+	/**
+	 * The speech sounds (IPA, no stress marks) of each phrase, for matching what
+	 * was heard to the legal moves by sound. Empty strings where this build has
+	 * no phonemizer (Intel macOS): the frontend then matches by words only.
+	 */
+	voiceSounds: (texts: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("voice_sounds", { texts }, options),
+	/**
+	 * Listens for one phrase and returns its words ("" if nothing was said or
+	 * listening was cancelled). Stops by itself after the player stops talking.
+	 */
+	voiceListen: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("voice_listen", { onEvent }, options),
+	/** Stops listening (or a model download) early. */
+	voiceCancel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_cancel", undefined, options),
+	/** The microphone and speaker in use, for the microphone check. */
+	voiceDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDevices_Serialize>("voice_devices", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -92,6 +140,22 @@ export type AppInfo_Serialize = {
 	version: string,
 	dataDir: string,
 	database: DatabaseStatus_Serialize,
+};
+
+export type AudioDevices = AudioDevices_Serialize | AudioDevices_Deserialize;
+
+export type AudioDevices_Deserialize = {
+	/**  The microphone listening uses; None if there is none. */
+	microphone?: string | null,
+	/**  Where the app's sounds and voice go. */
+	speaker?: string | null,
+};
+
+export type AudioDevices_Serialize = {
+	/**  The microphone listening uses; None if there is none. */
+	microphone: string | null,
+	/**  Where the app's sounds and voice go. */
+	speaker: string | null,
 };
 
 /**  The error shape every command returns to the frontend. */
@@ -153,7 +217,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech";
 
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
@@ -266,10 +330,81 @@ export type GameSummary_Serialize = {
 	updatedAt: number,
 };
 
+export type LevelStats = {
+	total: number,
+	solved: number,
+};
+
+/**  What the microphone has heard while listening. */
+export type ListenEvent = 
+/**  The player started speaking. */
+{ kind: "speaking" } | 
+/**  They stopped: the words are being worked out. */
+{ kind: "thinking" } | 
+/**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
+{ kind: "level"; level: number | null };
+
+export type PartStatus = {
+	installed: boolean,
+	/**  What is still to download, in megabytes (0 when installed). */
+	downloadMb: number,
+};
+
+export type Puzzle = {
+	id: string,
+	/**  The position before the opponent's move that sets the puzzle. */
+	fen: string,
+	/**  UCI moves: the opponent's first, then yours and theirs in turn. */
+	moves: string[],
+	rating: number,
+	themes: string[],
+};
+
+export type PuzzleFilter = {
+	minRating: number,
+	maxRating: number,
+	/**  Every one of these themes (lichess names, e.g. "fork", "endgame"). */
+	themes: string[],
+	/**  Varies the order; the same seed gives the same puzzles. */
+	seed: number,
+};
+
+export type PuzzleProgress = {
+	puzzleId: string,
+	solved: boolean,
+	attempts: number,
+	firstTriedAt: number,
+	lastTriedAt: number,
+};
+
+export type RatingRange = {
+	min: number,
+	max: number,
+};
+
 export type SettingEntry = {
 	key: string,
 	/**  The value as JSON text. */
 	valueJson: string,
+};
+
+export type ThemeCount = {
+	theme: string,
+	count: number,
+};
+
+export type VoiceStatus = VoiceStatus_Serialize | VoiceStatus_Deserialize;
+
+export type VoiceStatus_Deserialize = {
+	listening: PartStatus,
+	/**  None where the app has no voice of its own (the system voice speaks). */
+	speaking?: PartStatus | null,
+};
+
+export type VoiceStatus_Serialize = {
+	listening: PartStatus,
+	/**  None where the app has no voice of its own (the system voice speaks). */
+	speaking: PartStatus | null,
 };
 
 /* Tauri Specta runtime */
@@ -316,6 +451,20 @@ export type MockCommandHandlers = {
     engineStart: (args: { engineId: number; onEvent: Channel<EngineEvent_Serialize> }) => number | Promise<number>,
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
+    speechSay: (args: { text: string }) => null | Promise<null>,
+    puzzlesNext: (args: { filter: PuzzleFilter }) => Puzzle | null | Promise<Puzzle | null>,
+    puzzlesRecord: (args: { puzzleId: string; solved: boolean }) => PuzzleProgress | Promise<PuzzleProgress>,
+    puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
+    puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
+    puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
+    speechStop: () => null | Promise<null>,
+    voiceStatus: () => VoiceStatus_Serialize | Promise<VoiceStatus_Serialize>,
+    voiceDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
+    voiceCalibrate: (args: { onEvent: Channel<ListenEvent> }) => number | null | Promise<number | null>,
+    voiceSounds: (args: { texts: string[] }) => string[] | Promise<string[]>,
+    voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
+    voiceCancel: () => null | Promise<null>,
+    voiceDevices: () => AudioDevices_Serialize | Promise<AudioDevices_Serialize>,
 };
 
 /**
@@ -414,6 +563,20 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_start": calls.push({ command: "engineStart", args }); return mockCommandHandler(mockHandlers.engineStart, "engine_start", args);
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
+            case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
+            case "puzzles_next": calls.push({ command: "puzzlesNext", args }); return mockCommandHandler(mockHandlers.puzzlesNext, "puzzles_next", args);
+            case "puzzles_record": calls.push({ command: "puzzlesRecord", args }); return mockCommandHandler(mockHandlers.puzzlesRecord, "puzzles_record", args);
+            case "puzzles_themes": calls.push({ command: "puzzlesThemes", args }); return mockCommandHandler(mockHandlers.puzzlesThemes, "puzzles_themes", args);
+            case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
+            case "puzzles_forget": calls.push({ command: "puzzlesForget", args }); return mockCommandHandler(mockHandlers.puzzlesForget, "puzzles_forget", args);
+            case "speech_stop": calls.push({ command: "speechStop", args }); return mockCommandHandler(mockHandlers.speechStop, "speech_stop", args);
+            case "voice_status": calls.push({ command: "voiceStatus", args }); return mockCommandHandler(mockHandlers.voiceStatus, "voice_status", args);
+            case "voice_download": calls.push({ command: "voiceDownload", args }); return mockCommandHandler(mockHandlers.voiceDownload, "voice_download", args);
+            case "voice_calibrate": calls.push({ command: "voiceCalibrate", args }); return mockCommandHandler(mockHandlers.voiceCalibrate, "voice_calibrate", args);
+            case "voice_sounds": calls.push({ command: "voiceSounds", args }); return mockCommandHandler(mockHandlers.voiceSounds, "voice_sounds", args);
+            case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
+            case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
+            case "voice_devices": calls.push({ command: "voiceDevices", args }); return mockCommandHandler(mockHandlers.voiceDevices, "voice_devices", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

@@ -17,7 +17,7 @@ Rust tests, browser tests in Chromium and WebKit (`pnpm e2e`) and tests of the r
 **On your machine.** Besides Node.js, pnpm and Rust, you need:
 
 - **Linux (Debian, Ubuntu):**
-  `sudo apt install build-essential libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev webkit2gtk-driver xvfb`.
+  `sudo apt install build-essential libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev webkit2gtk-driver xvfb` (libasound2-dev is the microphone for blindfold listening).
   On other distributions, install the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), the WebKitGTK WebDriver
   (`WebKitWebDriver`) and Xvfb.

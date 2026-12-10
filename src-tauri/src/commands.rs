@@ -5,14 +5,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::db::puzzles as db_puzzles;
 use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
+use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleStore, ThemeCount};
 
 /// Everything the commands share. Created once at startup.
 pub struct AppState {
@@ -23,9 +25,31 @@ pub struct AppState {
     pub sessions: EngineSessions,
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
+    /// The bundled puzzle set (resources/puzzles.tsv.gz).
+    pub puzzles_source: PathBuf,
+    /// Opened the first time puzzles are asked for (building it takes a moment).
+    puzzle_store: std::sync::Mutex<Option<PuzzleStore>>,
+    pub voice: crate::voice::VoiceState,
 }
 
 impl AppState {
+    /// Sets where the bundled puzzle set is (the app's resource folder).
+    pub fn with_puzzles_source(mut self, path: PathBuf) -> AppState {
+        self.puzzles_source = path;
+        self
+    }
+
+    /// The puzzle store, built from the bundled set on first use.
+    fn puzzles(&self) -> Result<std::sync::MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
+        let mut guard = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let path = self.data_dir.join(crate::puzzles::STORE_FILE_NAME);
+            log::info!("opening puzzles from {}", self.puzzles_source.display());
+            *guard = Some(PuzzleStore::open(&path, &self.puzzles_source)?);
+        }
+        Ok(guard)
+    }
+
     pub fn open(data_dir: PathBuf, exe_dir: PathBuf, now_ms: i64) -> AppState {
         let db_path = data_dir.join(db::DB_FILE_NAME);
         let backups = data_dir.join(db::BACKUPS_DIR_NAME);
@@ -56,8 +80,11 @@ impl AppState {
             db,
             startup,
             sessions: EngineSessions::new(),
+            puzzles_source: exe_dir.join("resources").join("puzzles.tsv.gz"),
+            puzzle_store: std::sync::Mutex::new(None),
             data_dir,
             exe_dir,
+            voice: crate::voice::VoiceState::default(),
         }
     }
 
@@ -181,6 +208,92 @@ pub async fn games_get(
     Ok(games::get(&state.db()?.lock(), &id)?)
 }
 
+/// The next puzzle to play: unsolved ones first. `None` if nothing matches the filter.
+#[tauri::command]
+pub async fn puzzles_next(
+    state: State<'_, AppState>,
+    filter: PuzzleFilter,
+) -> Result<Option<Puzzle>, CommandError> {
+    let store = state.puzzles()?;
+    let db = state.db()?.lock();
+    Ok(store
+        .as_ref()
+        .expect("opened above")
+        .next(&filter, |ids| db_puzzles::solved_among(&db, ids))?)
+}
+
+/// Records one go at a puzzle (solved = without a wrong move or the solution).
+#[tauri::command]
+pub async fn puzzles_record(
+    state: State<'_, AppState>,
+    puzzle_id: String,
+    solved: bool,
+) -> Result<db_puzzles::PuzzleProgress, CommandError> {
+    Ok(db_puzzles::record(
+        &state.db()?.lock(),
+        &puzzle_id,
+        solved,
+        now_ms(),
+    )?)
+}
+
+/// Every theme of the puzzle set and how many puzzles have it.
+#[tauri::command]
+pub async fn puzzles_themes(state: State<'_, AppState>) -> Result<Vec<ThemeCount>, CommandError> {
+    Ok(state.puzzles()?.as_ref().expect("opened above").themes()?)
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct RatingRange {
+    pub min: i64,
+    pub max: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub struct LevelStats {
+    pub total: i64,
+    pub solved: i64,
+}
+
+/// For each rating range: how many puzzles there are and how many you solved.
+#[tauri::command]
+pub async fn puzzles_stats(
+    state: State<'_, AppState>,
+    levels: Vec<RatingRange>,
+) -> Result<Vec<LevelStats>, CommandError> {
+    let solved_ratings = {
+        let ids = db_puzzles::solved_ids(&state.db()?.lock())?;
+        state
+            .puzzles()?
+            .as_ref()
+            .expect("opened above")
+            .ratings_of(&ids)?
+    };
+    let store = state.puzzles()?;
+    let store = store.as_ref().expect("opened above");
+    levels
+        .iter()
+        .map(|l| {
+            Ok(LevelStats {
+                total: store.count_rated(l.min, l.max)?,
+                solved: solved_ratings
+                    .iter()
+                    .filter(|r| (l.min..=l.max).contains(*r))
+                    .count() as i64,
+            })
+        })
+        .collect()
+}
+
+/// Forgets one puzzle (it counts as new again and can come back later). True if it was known.
+#[tauri::command]
+pub async fn puzzles_forget(
+    state: State<'_, AppState>,
+    puzzle_id: String,
+) -> Result<bool, CommandError> {
+    Ok(db_puzzles::forget(&state.db()?.lock(), &puzzle_id)?)
+}
+
 /// The most recent unfinished game, to continue it.
 #[tauri::command]
 pub async fn games_latest_unfinished(
@@ -264,6 +377,226 @@ pub async fn engine_send(
 #[tauri::command]
 pub async fn engine_stop(state: State<'_, AppState>, session_id: u32) -> Result<(), CommandError> {
     Ok(state.sessions.stop(session_id, engine::QUIT_GRACE).await?)
+}
+
+/// Says `text` out loud: in the app's own voice once the voice pack is
+/// downloaded, otherwise with the system speech service (Linux; Windows and
+/// macOS speak from the webview until then).
+#[tauri::command]
+pub async fn speech_say(state: State<'_, AppState>, text: String) -> Result<(), CommandError> {
+    let data_dir = state.data_dir.clone();
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let speaker = Arc::clone(&state.voice.speaker);
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+        if speaker.say(&data_dir, &text)? {
+            return Ok(());
+        }
+        let _ = &data_dir;
+        crate::speech::say_with(crate::speech::SPD_SAY, &text)
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
+/// Stops anything being said (before listening, so the microphone does not
+/// hear the app).
+#[tauri::command]
+pub async fn speech_stop(state: State<'_, AppState>) -> Result<(), CommandError> {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    state.voice.speaker.player.stop();
+    let _ = &state;
+    if cfg!(target_os = "linux") {
+        // The system voice, if it is the one speaking; nothing to stop is fine.
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            crate::speech::stop_with(crate::speech::SPD_SAY)
+        })
+        .await;
+    }
+    Ok(())
+}
+
+/// The speech sounds (IPA, no stress marks) of each phrase, for matching what
+/// was heard to the legal moves by sound. Empty strings where this build has
+/// no phonemizer (Intel macOS): the frontend then matches by words only.
+#[tauri::command]
+pub async fn voice_sounds(
+    state: State<'_, AppState>,
+    texts: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        let sounds = {
+            let mut loaded = state.voice.sounds.lock().unwrap_or_else(|e| e.into_inner());
+            match loaded.as_ref() {
+                Some(s) => Arc::clone(s),
+                None => {
+                    let s = Arc::new(crate::voice::sounds::Sounds::load(&state.data_dir)?);
+                    *loaded = Some(Arc::clone(&s));
+                    s
+                }
+            }
+        };
+        let out = tauri::async_runtime::spawn_blocking(move || {
+            texts
+                .iter()
+                .map(|t| sounds.of(t))
+                .collect::<crate::error::AppResult<Vec<String>>>()
+        })
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+        Ok(out)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = &state;
+        Ok(vec![String::new(); texts.len()])
+    }
+}
+
+/// What blindfold voice has on this computer: listening and speaking.
+#[tauri::command]
+pub async fn voice_status(
+    state: State<'_, AppState>,
+) -> Result<crate::voice::pack::VoiceStatus, CommandError> {
+    Ok(crate::voice::pack::status(&state.data_dir))
+}
+
+/// Downloads what blindfold voice still needs, once; every file is checked
+/// against its published size and SHA-256. `on_progress` gets the overall percentage.
+#[tauri::command]
+pub async fn voice_download(
+    state: State<'_, AppState>,
+    on_progress: Channel<u32>,
+) -> Result<(), CommandError> {
+    let data_dir = state.data_dir.clone();
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice::pack::download_missing(
+            &data_dir,
+            &crate::voice::pack::all_files(),
+            &cancel,
+            |percent| {
+                let _ = on_progress.send(percent);
+            },
+            crate::voice::pack::fetch_https,
+        )
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
+/// Listens to the room for two seconds while the player stays quiet: the
+/// noise removal learns the room, and the room's level (RMS, 0–1) is returned.
+#[tauri::command]
+pub async fn voice_calibrate(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<f32, CommandError> {
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    let denoiser = Arc::clone(&state.voice.denoiser);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut denoiser = denoiser.lock().unwrap_or_else(|e| e.into_inner());
+        crate::voice::mic::measure_room(2_000, &cancel, &mut denoiser, |level| {
+            let _ = on_event.send(ListenEvent::Level { level });
+        })
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))?
+    .map_err(CommandError::from)
+}
+
+/// What the microphone has heard while listening.
+#[derive(Debug, Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum ListenEvent {
+    /// The player started speaking.
+    Speaking,
+    /// They stopped: the words are being worked out.
+    Thinking,
+    /// How loud the microphone is now (RMS, 0–1), about ten times a second.
+    Level { level: f32 },
+}
+
+/// The microphone and speaker in use, for the microphone check.
+#[tauri::command]
+pub async fn voice_devices() -> Result<crate::voice::devices::AudioDevices, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::voice::devices::current)
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))
+}
+
+/// Listens for one phrase and returns its words ("" if nothing was said or
+/// listening was cancelled). Stops by itself after the player stops talking.
+#[tauri::command]
+pub async fn voice_listen(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<String, CommandError> {
+    use std::sync::atomic::Ordering;
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = (&state, &on_event);
+        return Err(CommandError::from(crate::error::AppError::Speech(
+            "listening is not available on Intel Macs yet".into(),
+        )));
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let listener = state.voice.listener(&state.data_dir)?;
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    state.voice.speaker.player.stop(); // the microphone must not hear the app's own voice
+    if state.voice.busy.swap(true, Ordering::SeqCst) {
+        return Err(CommandError::from(crate::error::AppError::InvalidInput(
+            "already listening".into(),
+        )));
+    }
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, Ordering::Relaxed);
+    let denoiser = Arc::clone(&state.voice.denoiser);
+    let heard = tauri::async_runtime::spawn_blocking(move || -> crate::error::AppResult<String> {
+        let mut denoiser = denoiser.lock().unwrap_or_else(|e| e.into_inner());
+        let audio = crate::voice::mic::record_phrase(
+            &crate::voice::mic::LIMITS,
+            &cancel,
+            &mut denoiser,
+            |e| match e {
+                crate::voice::mic::MicEvent::Heard(crate::voice::audio::Heard::Speaking) => {
+                    let _ = on_event.send(ListenEvent::Speaking);
+                }
+                crate::voice::mic::MicEvent::Level(level) => {
+                    let _ = on_event.send(ListenEvent::Level { level });
+                }
+                crate::voice::mic::MicEvent::Heard(_) => {}
+            },
+        )?;
+        // Too little speech is not a move: the model invents words from a blip of noise.
+        if audio.len() < crate::voice::cohere::MIN_SPEECH_SAMPLES || cancel.load(Ordering::Relaxed)
+        {
+            return Ok(String::new());
+        }
+        let _ = on_event.send(ListenEvent::Thinking);
+        listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .transcribe(&audio)
+    })
+    .await;
+    state.voice.busy.store(false, Ordering::SeqCst);
+    Ok(heard.map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??)
+}
+
+/// Stops listening (or a model download) early.
+#[tauri::command]
+pub async fn voice_cancel(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .voice
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 /// Directory of the running executable (where bundled engines live).
@@ -370,7 +703,9 @@ mod ipc_tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         prepare(&data);
-        let state = AppState::open(data, dir.path().join("bin"), NOW);
+        let state = AppState::open(data, dir.path().join("bin"), NOW).with_puzzles_source(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/puzzles.tsv.gz"),
+        );
         let app = mock_builder()
             .invoke_handler(crate::specta_builder::<MockRuntime>().invoke_handler())
             .manage(state)
@@ -417,7 +752,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 1);
+        assert_eq!(info["database"]["schemaVersion"], 2);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -599,5 +934,67 @@ mod ipc_tests {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
         }
+    }
+
+    #[test]
+    fn puzzles_come_from_the_bundled_set_and_progress_is_kept_and_forgotten() {
+        let app = app();
+        let filter = json!({ "filter": { "minRating": 1000, "maxRating": 1399, "themes": ["fork"], "seed": 42 } });
+        let first = invoke(&app, "puzzles_next", filter.clone()).unwrap();
+        let rating = first["rating"].as_i64().unwrap();
+        assert!((1000..=1399).contains(&rating));
+        assert!(first["themes"].as_array().unwrap().contains(&json!("fork")));
+        assert!(first["moves"].as_array().unwrap().len() >= 2);
+        // The same filter gives the same puzzle until it is solved; then another.
+        assert_eq!(
+            invoke(&app, "puzzles_next", filter.clone()).unwrap()["id"],
+            first["id"]
+        );
+        let progress = invoke(
+            &app,
+            "puzzles_record",
+            json!({ "puzzleId": first["id"], "solved": true }),
+        )
+        .unwrap();
+        assert_eq!(progress["solved"], true);
+        assert_eq!(progress["attempts"], 1);
+        assert_ne!(
+            invoke(&app, "puzzles_next", filter.clone()).unwrap()["id"],
+            first["id"]
+        );
+
+        let stats = invoke(
+            &app,
+            "puzzles_stats",
+            json!({ "levels": [{ "min": 1000, "max": 1399 }, { "min": 1400, "max": 1799 }] }),
+        )
+        .unwrap();
+        assert_eq!(stats[0]["solved"], 1);
+        assert_eq!(stats[1]["solved"], 0);
+        assert!(stats[0]["total"].as_i64().unwrap() > 40_000);
+
+        // Forgetting that one puzzle brings it back.
+        assert_eq!(
+            invoke(&app, "puzzles_forget", json!({ "puzzleId": first["id"] })).unwrap(),
+            true
+        );
+        assert_eq!(
+            invoke(&app, "puzzles_next", filter).unwrap()["id"],
+            first["id"]
+        );
+        let themes = invoke(&app, "puzzles_themes", json!({})).unwrap();
+        assert_eq!(themes.as_array().unwrap().len(), 73);
+    }
+
+    #[test]
+    fn no_puzzle_matches_an_impossible_filter() {
+        let app = app();
+        let none = invoke(
+            &app,
+            "puzzles_next",
+            json!({ "filter": { "minRating": 5000, "maxRating": 6000, "themes": [], "seed": 1 } }),
+        )
+        .unwrap();
+        assert_eq!(none, Value::Null);
     }
 }

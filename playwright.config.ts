@@ -33,7 +33,10 @@ export default defineConfig({
   webServer: {
     command: `pnpm exec vite build --mode e2e --outDir dist-e2e --emptyOutDir --logLevel warn && pnpm exec vite preview --mode e2e --outDir dist-e2e --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
-    reuseExistingServer: !process.env.CI,
+    // Never reuse a server that is already running: it may be serving another
+    // branch or worktree's build, and the tests would silently test that code.
+    // A busy port fails the run (--strictPort) instead.
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 });

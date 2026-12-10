@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { log } from "@/lib/log";
+import { onTestReset } from "@/lib/resettable";
 import { EngineConnection, type EngineInfo, type EngineLogEntry } from "./engineService";
 import { TauriTransport } from "./tauriTransport";
 import type { EngineTransport } from "./transport";
@@ -27,6 +28,8 @@ export function setTransportFactory(factory: TransportFactory): void {
 export function createTransport(engineId: number): EngineTransport {
   return transportFactory(engineId);
 }
+
+onTestReset(() => resetTransportFactory());
 
 export function resetTransportFactory(): void {
   transportFactory = tauriTransportFactory;

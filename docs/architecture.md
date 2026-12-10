@@ -133,6 +133,36 @@ is force-killed, that input closes and Stockfish quits by itself. This was
 verified in M1 by killing the app with `kill -9`: Stockfish exited within a
 second. On a normal exit the app also kills every engine explicitly.
 
+## Blindfold: speaking and listening
+
+- **Understanding a move** is one piece of frontend code for typed and spoken moves
+  (`src/features/blindfold/spokenMoves.ts`): words are normalised (homophones, "Knight f3." as
+  speech models write it, the blind-chess and NATO file names) and matched against the legal
+  moves of the position only. Ambiguity is asked back, never guessed.
+- **Words heard clearly are taken as said.** When every word is chess ("Knight takes e five.")
+  but the move is not legal, the player is told so and offered the nearest legal move ("Knight
+  takes e5 is not a legal move here. Did you mean knight takes e4?"); only "yes" plays it. A
+  move that is not legal is never swapped for one that is.
+- **Matching by sound** (`soundMatch.ts`): only when the words are not chess ("Rook etched."),
+  every legal move is written out the ways it is said, both sides are turned into speech
+  sounds (IPA from eSpeak NG, the `voice_sounds` command) and the closest legal move is played
+  — only when it is clearly closer than the next legal move, and closer than every move that
+  is not legal here (vowels weigh less than consonants). Otherwise the player is asked ("Did
+  you mean rook h8 or rook h2?"; "yes" confirms a single suggestion), and a phrase that
+  clearly names an illegal move is reported as illegal.
+- **Speaking:** once the voice pack is downloaded, Kokoro-82M (int8, the "Heart" voice) speaks
+  from Rust on every platform (`speech_say`; phrases cached). Before that, Windows and macOS
+  use the webview's `speechSynthesis` and Linux `spd-say`. `speech.ts` picks the route.
+- **Listening** is Rust (`src-tauri/src/voice/`): the microphone through cpal, a loudness-based
+  end-pointer that stops shortly after the player stops talking, RNNoise noise removal, and
+  Cohere Transcribe 2.0 Nano (Apache-2.0; fp16 encoder + int8 decoder) on ONNX Runtime, the
+  same runtime as the Kokoro voice. Chosen in a live test of twelve models with the owner's
+  voice (2026-12-10). The model is downloaded once into
+  `<data>/models/` and checked against its published size and SHA-256. Nothing is sent
+  anywhere while listening.
+- The listening key is a setting (`blindfold.listenKey`, I by default); keys the app uses
+  (arrows, Home, End, Escape, Enter, Tab, Space, Backspace) are refused.
+
 ## Data
 
 All user data is stored in one SQLite file in the OS's per-user app-data

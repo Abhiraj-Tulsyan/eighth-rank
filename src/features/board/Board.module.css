@@ -15,17 +15,41 @@
   --aside: 32px;
 }
 
+/* Room taken from the height by the buttons under the board (34px + gap). */
+.frame[data-footer] {
+  --footer: 42px;
+}
+
+/* The side bar, then the board with its buttons under it; centred together. */
+.group {
+  display: flex;
+  align-items: flex-start;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+}
+
 .aside {
   width: 22px;
   margin-right: 10px;
-  height: min(calc(100cqw - var(--aside, 0px)), 100cqh);
+  height: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
   flex-shrink: 0;
 }
 
 .boardWrap {
   position: relative;
-  width: min(calc(100cqw - var(--aside, 0px)), 100cqh);
-  height: min(calc(100cqw - var(--aside, 0px)), 100cqh);
+  width: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
+  height: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
+}
+
+/* Exactly as wide as the board: its content never widens the column. */
+.footer {
+  width: 0;
+  min-width: 100%;
+  height: 34px;
+  margin-top: 8px;
 }
 
 .overlay {

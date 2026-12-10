@@ -26,6 +26,41 @@ All notable changes are listed here. The format follows
 - A game that went on past a fifth repetition or 75 moves, as players could before FIDE's 2014
   Laws, now loads whole (Zukertort–Steinitz 1886, game 11, stopped at move 29).
 
+### Added (blindfold)
+
+- **Blindfold mode** on the Play page (the eye button at the board's bottom-right corner): the board shows no pieces.
+  Type a move the way you would say it ("knight f3", "e takes d5", "castles short") or in
+  notation; it is matched against the legal moves only, and never guessed: two possible moves
+  get "Which one?", a wrong square gets "Did you mean …?".
+- **Moves said out loud:** the computer's move is announced in words ("knight f 6"), shown large
+  and spoken with the system's voice (switchable).
+- **Speak your moves:** press I (or the key you choose in Settings → Blindfold) and say the
+  move; listening stops when you stop talking. Speech is turned into text on your computer by
+  Cohere Transcribe 2.0 Nano (Apache-2.0), and the computer's moves are spoken by Kokoro (the
+  "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
+  Blindfold → Voice setup, and every file is checked
+  against its published SHA-256. Your voice is never sent anywhere.
+- **Misheard words are matched by sound** to the legal moves ("Rook etched." is rook h8), and
+  you are asked when in doubt ("Did you mean …?", answer "yes"). A move heard clearly that is
+  not legal is said back ("Knight takes e5 is not a legal move here"), never replaced by a
+  legal move that sounds like it.
+- Commands by voice or typing: take back, new game, resign, show board, repeat.
+
+### Added (puzzles)
+
+- **Puzzles:** lichess puzzles (CC0) built in, chosen by level (easy to expert), game phase
+  and theme. Hint, show the solution, next puzzle, and "solve again later". Your progress is
+  kept per level. The opponent's last move is shown as a yellow arrow and in words.
+- **A wrong move in a puzzle has its own sound**, and the piece goes back. It follows the sound
+  switch and volume in Settings.
+- **Free board:** the button is "Reset board" (no game is played there).
+
+### Changed
+
+- **When a game against the computer ends:** **Play again** starts the next game at once with
+  the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
+  finished game on the analysis board at its last move.
+
 ## [0.1.0] — 2026-12-10
 
 ### Added (analysis board)

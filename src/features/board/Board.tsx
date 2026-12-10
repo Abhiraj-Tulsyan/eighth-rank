@@ -32,6 +32,8 @@ export interface BoardProps {
   aside?: ReactNode;
   /** Shown on top of the board, centred (the game-over card). */
   overlay?: ReactNode;
+  /** Shown right under the board, exactly as wide as it (the Play page's buttons). */
+  footer?: ReactNode;
 }
 
 export interface BoardBadge {
@@ -54,11 +56,16 @@ export function badgeSvg(badge: BoardBadge): string {
   );
 }
 
+export const LAST_MOVE_BRUSH = { key: "lm", color: "#f5c400", opacity: 0.9, lineWidth: 10 };
+
 export interface BoardArrow {
   from: SquareName;
   to: SquareName;
-  /** chessground brush: "green" for hints, "paleBlue" for the engine's choice. */
-  brush: "green" | "paleBlue";
+  /**
+   * chessground brush: "green" for hints, "paleBlue" for the engine's choice,
+   * "lastMove" (yellow) for the move just played.
+   */
+  brush: "green" | "paleBlue" | "lastMove";
 }
 
 function stateConfig(p: BoardProps): Config {
@@ -110,6 +117,9 @@ export function Board(props: BoardProps) {
         },
       },
     });
+    // Added to chessground's own brushes. Yellow stands out on both square colours
+    // and on the yellow-green last-move squares, where a blue arrow turned murky green.
+    api.current.state.drawable.brushes.lastMove = LAST_MOVE_BRUSH;
     // chessground watches its own size (ResizeObserver) and moves the pieces
     // when the board is resized. Do not rebuild the board here: a full redraw
     // after start-up left WebKitGTK showing an empty board until the next click.
@@ -142,11 +152,24 @@ export function Board(props: BoardProps) {
   }, [fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken]);
 
   return (
-    <div className={classes.frame} data-aside={props.aside ? "" : undefined}>
-      {props.aside && <div className={classes.aside}>{props.aside}</div>}
-      <div className={classes.boardWrap}>
-        <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
-        {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
+    <div
+      className={classes.frame}
+      data-aside={props.aside ? "" : undefined}
+      data-footer={props.footer ? "" : undefined}
+    >
+      <div className={classes.group}>
+        {props.aside && <div className={classes.aside}>{props.aside}</div>}
+        <div className={classes.column}>
+          <div className={classes.boardWrap}>
+            <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
+            {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
+          </div>
+          {props.footer && (
+            <div className={classes.footer} data-testid="board-footer">
+              {props.footer}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

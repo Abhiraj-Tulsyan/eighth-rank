@@ -79,6 +79,40 @@ describe("against the computer", () => {
     expect(store().playerColor).toBe("black");
   });
 
+  it("plays again with the same choices: the same colour and level, at once", () => {
+    store().startGame({ color: "black", level: 6 });
+    store().resign();
+    expect(outcomeOf(store().game)).not.toBeNull();
+    const serial = store().gameSerial;
+    store().playAgain();
+    expect(store()).toMatchObject({ mode: "vs_engine", playerColor: "black", level: 6, savedId: null });
+    expect(currentFen(store().game)).toBe(INITIAL_FEN);
+    expect(outcomeOf(store().game)).toBeNull();
+    expect(store().gameSerial).toBe(serial + 1);
+  });
+
+  it("'random colour' stays random when playing again", () => {
+    store().startGame(vsComputer("random"), () => 0.2);
+    expect(store().playerColor).toBe("white");
+    store().playAgain(() => 0.8);
+    expect(store().playerColor).toBe("black");
+    expect(store().lastSettings).toEqual({ color: "random", level: 4 });
+  });
+
+  it("after a saved game is loaded, playing again keeps that game's colour and level", () => {
+    store().startGame({ color: "white", level: 2 });
+    store().loadGame({
+      id: "abc",
+      game: newGame(),
+      mode: "vs_engine",
+      playerColor: "black",
+      level: 6,
+      startedAt: 1,
+    });
+    store().playAgain();
+    expect(store()).toMatchObject({ mode: "vs_engine", playerColor: "black", level: 6, savedId: null });
+  });
+
   it("the person cannot move the computer's pieces or on its turn", () => {
     store().startGame(vsComputer("white"));
     expect(isHumanTurn(store())).toBe(true);

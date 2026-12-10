@@ -200,12 +200,19 @@ describe("the shipped sound", () => {
     }
   });
 
-  it("ships exactly the five sounds: move, capture, castle, check and checkmate", () => {
+  it("ships exactly the six sounds: move, capture, castle, check, checkmate and a puzzle's wrong move", () => {
     expect(
       readdirSync(dir)
         .filter((f) => f.endsWith(".wav"))
         .sort(),
-    ).toEqual(["capture.wav", "castle.wav", "check.wav", "checkmate.wav", "move.wav"]);
+    ).toEqual([
+      "capture.wav",
+      "castle.wav",
+      "check.wav",
+      "checkmate.wav",
+      "move.wav",
+      "wrong_move_puzzle.wav",
+    ]);
   });
 
   it.each(["move", "capture", "castle", "check", "checkmate"])(
@@ -221,4 +228,22 @@ describe("the shipped sound", () => {
       expect(seconds).toBeLessThan(0.5); // no long silence before or after
     },
   );
+
+  it("wrong_move_puzzle.wav is a short 16-bit WAV that starts at once (a cue, so up to 1.5 s)", () => {
+    const wav = readFileSync(join(dir, "wrong_move_puzzle.wav"));
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    expect(wav.subarray(0, 4).toString()).toBe("RIFF");
+    expect(view.getUint16(34, true)).toBe(16);
+    const seconds = wav.byteLength / view.getUint32(28, true);
+    expect(seconds).toBeGreaterThan(0.3);
+    expect(seconds).toBeLessThan(1.5); // the owner's file had 2 s of silence after it, now trimmed
+    // Its first 10 ms are already loud (above −20 dBFS): it is heard the moment the move is wrong.
+    let at = 12;
+    while (wav.toString("ascii", at, at + 4) !== "data") at += 8 + view.getUint32(at + 4, true);
+    const firstTenMs = Math.round(view.getUint32(24, true) * 0.01) * view.getUint16(32, true);
+    let peak = 0;
+    for (let i = at + 8; i < at + 8 + firstTenMs; i += 2)
+      peak = Math.max(peak, Math.abs(view.getInt16(i, true)));
+    expect(20 * Math.log10(peak / 32768)).toBeGreaterThan(-20);
+  });
 });

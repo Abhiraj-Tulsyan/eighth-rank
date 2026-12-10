@@ -15,10 +15,10 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type App, clickButton, launchApp, stopDriver } from "./driver";
+import { type App, clickButton, closeApp, launchApp } from "./driver";
 
 const has = (cmd: string) => spawnSync("which", [cmd]).status === 0;
-const canRecord = process.platform === "linux" && has("pw-cli") && has("pw-record");
+const canRecord = process.platform === "linux" && has("pw-cli") && has("pw-record") && has("pw-dump");
 
 const SINK = `eighth-rank-test-${process.pid}`;
 const dir = mkdtempSync(join(tmpdir(), "eighth-rank-sound-"));
@@ -91,16 +91,28 @@ function startLevels(rec: Float64Array, file: Float64Array, rate: number): numbe
 
 let app: App;
 let recorder: ChildProcess | undefined;
-let sinkId: string | undefined;
+
+/**
+ * The PipeWire ids of this test's silent speakers. `pw-cli create-node` prints
+ * the id of its own proxy, not the node's global id, so destroying that id
+ * left one speaker behind per run (they pile up in the system's sound
+ * settings); look the node up by name instead.
+ */
+function testSinkIds(name: string): string[] {
+  const dump = JSON.parse(execFileSync("pw-dump").toString()) as {
+    id: number;
+    info?: { props?: Record<string, unknown> };
+  }[];
+  return dump.filter((o) => o.info?.props?.["node.name"] === name).map((o) => String(o.id));
+}
 
 describe.skipIf(!canRecord)("the move sound, recorded from the real app", () => {
   beforeAll(async () => {
-    const created = execFileSync("pw-cli", [
+    execFileSync("pw-cli", [
       "create-node",
       "adapter",
       `{ factory.name=support.null-audio-sink node.name=${SINK} media.class=Audio/Sink audio.position=[FL FR] object.linger=true }`,
-    ]).toString();
-    sinkId = /id (\d+)/.exec(created)?.[1];
+    ]);
     process.env.PULSE_SINK = SINK; // the app's sound goes to the silent speaker
     app = await launchApp();
     await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
@@ -122,9 +134,9 @@ describe.skipIf(!canRecord)("the move sound, recorded from the real app", () => 
 
   afterAll(async () => {
     recorder?.kill();
-    await app?.deleteSession().catch(() => undefined);
-    stopDriver();
-    if (sinkId) spawnSync("pw-cli", ["destroy", sinkId]);
+    await closeApp(app);
+    for (const id of testSinkIds(SINK)) spawnSync("pw-cli", ["destroy", id]);
+    expect(testSinkIds(SINK)).toEqual([]); // nothing left behind
   });
 
   it("every click starts at its beginning (nothing cut off)", async () => {
