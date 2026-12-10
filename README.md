@@ -60,6 +60,21 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   reopen the app, and the Games page lets you continue, copy as PGN or delete. You choose how many
   years to keep finished games.
 - **A free board** for trying ideas: move any piece for either side.
+- **Analysis board:** move both sides, see the engine's lines, keep side lines, load a FEN or PGN,
+  or open a saved game.
+- **Puzzles:** about 290,000 lichess puzzles (CC0) by level, game phase and theme, with a hint,
+  the solution, and "solve again later".
+- **Blindfold:** play the computer without seeing the pieces. Type your moves or say them (press
+  I), and hear the computer's. Speech runs on your computer from a one-time voice pack (offered at
+  first start, or in Settings → Blindfold); your voice is never sent anywhere. Misheard words are
+  matched by sound to the legal moves, and you are asked when in doubt. (Saying moves is not
+  available on Intel Macs yet; typing works everywhere.)
+- **Learn:**
+  - **Board vision** drills: find a square, name a square, light or dark, piece moves,
+    diagonals and piece distance, with your progress and a map of your weak squares;
+  - 3,865 **opening** lines to browse and practise;
+  - 14 **endgame** positions to play out against Stockfish;
+  - 1,162 **World Championship** games, 1886 to 2024.
 - **Any UCI engine:** Stockfish 19 is included. The Engines page shows its options and a live
   engine log.
 - Light and dark themes, board coordinates, sounds for moves, captures, castling, check and mate.

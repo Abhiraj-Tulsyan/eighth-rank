@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-11
+
 ### Added (Learn)
 
 - **Board vision** (the first Learn tab): short drills for seeing the board in your head, on the
@@ -48,6 +50,8 @@ All notable changes are listed here. The format follows
 
 - A game that went on past a fifth repetition or 75 moves, as players could before FIDE's 2014
   Laws, now loads whole (Zukertort–Steinitz 1886, game 11, stopped at move 29).
+- The Take back / Resign / New game buttons no longer jump down the panel when the first move
+  appears: a click at that moment was lost.
 
 ### Added (blindfold)
 
@@ -57,7 +61,8 @@ All notable changes are listed here. The format follows
   notation; it is matched against the legal moves only, and never guessed: two possible moves
   get "Which one?", a wrong square gets "Did you mean …?".
 - **Moves said out loud:** the computer's move is announced in words ("knight f 6"), shown large
-  and spoken with the system's voice (switchable).
+  and spoken (switchable): by Kokoro once the voice pack is downloaded, before that by the
+  system's voice.
 - **Speak your moves:** press I (or the key you choose in Settings → Blindfold) and say the
   move; listening stops when you stop talking. Speech is turned into text on your computer by
   Cohere Transcribe 2.0 Nano (Apache-2.0), and the computer's moves are spoken by Kokoro (the
@@ -72,6 +77,8 @@ All notable changes are listed here. The format follows
   not legal is said back ("Knight takes e5 is not a legal move here"), never replaced by a
   legal move that sounds like it.
 - Commands by voice or typing: take back, new game, resign, show board, repeat.
+- Saying moves is not available on Intel Macs yet (the speech engine has no build for them);
+  typing and the spoken replies work there.
 
 ### Added (puzzles)
 
