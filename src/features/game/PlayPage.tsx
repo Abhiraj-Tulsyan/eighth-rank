@@ -385,34 +385,44 @@ export function PlayPage() {
             badges={piecesHidden ? NO_BADGES : badges}
             aside={evalBar}
             overlay={gameOver}
+            footer={
+              <div className={classes.controls}>
+                <Group gap={6} wrap="nowrap" className={classes.steps}>
+                  {stepButton("first", "First move", <IconChevronsLeft size={18} />)}
+                  {stepButton("back", "Back", <IconChevronLeft size={18} />)}
+                  {stepButton("forward", "Forward", <IconChevronRight size={18} />)}
+                  {stepButton("last", "Last move", <IconChevronsRight size={18} />)}
+                  <Tooltip label="Flip board" openDelay={400}>
+                    <ActionIcon
+                      variant="default"
+                      size="lg"
+                      aria-label="Flip board"
+                      onClick={store.flip}
+                      ml="sm"
+                    >
+                      <IconArrowsUpDown size={18} />
+                    </ActionIcon>
+                  </Tooltip>
+                </Group>
+                <Tooltip
+                  label={blindfold.on ? "Blindfold off" : "Blindfold: hide the pieces, type your moves"}
+                  openDelay={400}
+                >
+                  <ActionIcon
+                    variant={blindfold.on ? "filled" : "default"}
+                    size="lg"
+                    aria-label="Blindfold"
+                    aria-pressed={blindfold.on}
+                    onClick={() => blindfold.setOn(!blindfold.on)}
+                    className={classes.corner}
+                  >
+                    <IconEyeOff size={18} />
+                  </ActionIcon>
+                </Tooltip>
+              </div>
+            }
           />
         </div>
-        <Group gap={6} justify="center" className={classes.controls}>
-          {stepButton("first", "First move", <IconChevronsLeft size={18} />)}
-          {stepButton("back", "Back", <IconChevronLeft size={18} />)}
-          {stepButton("forward", "Forward", <IconChevronRight size={18} />)}
-          {stepButton("last", "Last move", <IconChevronsRight size={18} />)}
-          <Tooltip
-            label={blindfold.on ? "Blindfold off" : "Blindfold: hide the pieces, type your moves"}
-            openDelay={400}
-          >
-            <ActionIcon
-              variant={blindfold.on ? "filled" : "default"}
-              size="lg"
-              aria-label="Blindfold"
-              aria-pressed={blindfold.on}
-              onClick={() => blindfold.setOn(!blindfold.on)}
-              ml="sm"
-            >
-              <IconEyeOff size={18} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label="Flip board" openDelay={400}>
-            <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={store.flip} ml="sm">
-              <IconArrowsUpDown size={18} />
-            </ActionIcon>
-          </Tooltip>
-        </Group>
       </div>
 
       <Paper className={classes.panel} withBorder radius={0}>
