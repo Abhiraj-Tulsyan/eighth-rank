@@ -76,9 +76,11 @@ export function MoveList({ game, shownPly, onSelect, qualities }: MoveListProps)
     viewport.current?.scrollTo({ top: viewport.current.scrollHeight });
   }, [game.moves.length]);
 
+  // Empty, it takes the same room as the list: the buttons under it stay put
+  // when the first move appears (they used to jump down mid-click).
   if (rows.length === 0) {
     return (
-      <Text c="dimmed" size="sm" p="sm">
+      <Text c="dimmed" size="sm" p="sm" className={classes.scroll} data-testid="no-moves">
         No moves yet. Make a move on the board.
       </Text>
     );

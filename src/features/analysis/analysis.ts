@@ -14,6 +14,7 @@ import type { InfoLine } from "@/engine/uciInfo";
 import { currentFen, type Game, newGame, playUci, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { onTestReset } from "@/lib/resettable";
 import { type MoveQuality, newJudgements, type PositionEval, positionKey } from "./moveQuality";
 
 /** A hint is shown once the search is at least this deep (or finished). */
@@ -96,6 +97,9 @@ function markFinal(fen: string): void {
 
 /** The line shown on the analysis board as a game (built once per line; FIDE draw rules, as the board plays). */
 let boardLine: { board: AnalysisState["board"]; game: Game | null } = { board: null, game: null };
+onTestReset(() => {
+  boardLine = { board: null, game: null };
+});
 function analysisBoardGame(): Game | null {
   const { board } = useAnalysisStore.getState();
   if (!board) return null;

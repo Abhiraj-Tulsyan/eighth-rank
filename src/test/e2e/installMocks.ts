@@ -15,6 +15,9 @@
  */
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
+import { setListeningBackend } from "@/features/blindfold/listening";
+import { setSpeechBackend } from "@/features/blindfold/speech";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -31,6 +34,12 @@ declare global {
       startComputerGameFrom(fen: string, color: "white" | "black"): void;
       /** Every sound the app asked for, in order: kind and volume (0–1). */
       soundsPlayed(): { kind: string; volume: number }[];
+      /** What blindfold mode said out loud (recorded, never played). */
+      spoken(): string[];
+      /** What the fake microphone "hears" next, one phrase per listen. */
+      hear(...phrases: string[]): void;
+      /** As if the voice pack had been downloaded earlier. */
+      installVoicePack(): void;
       /** Every built-in sound file, by kind. */
       soundUrls: Record<string, string>;
     };
@@ -64,6 +73,11 @@ function appInfo(db: string | null): AppInfo_Serialize {
 export function installE2eMocks(): void {
   const params = new URLSearchParams(window.location.search);
   const settings = new Map<string, string>();
+  // `?voice=ready`: the voice pack downloaded and set up already.
+  if (params.get("voice") === "ready") {
+    settings.set("blindfold.voiceReady", "true");
+    modelInstalled = true;
+  }
   const games = new Map<string, GameRecord_Serialize>();
   const solvedPuzzles = new Set<string>();
   let nextId = 1;
@@ -182,8 +196,54 @@ setAudioBackend({
   },
 });
 
+const spoken: string[] = [];
+setSpeechBackend({
+  async say(text) {
+    spoken.push(text);
+  },
+});
+
+/** Speech sounds as the app's eSpeak NG gives them (fixture), else the plain letters. */
+const fakeSounds = (text: string): string =>
+  (soundFixture as Record<string, string>)[text] ?? text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// No microphone in the browser tests: listening "hears" scripted phrases, and
+// the speech model starts not downloaded (the download is instant).
+const toHear: string[] = [];
+let modelInstalled = false;
+setListeningBackend({
+  status: async () => ({
+    listening: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 148 },
+    speaking: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 93 },
+  }),
+  async download(onProgress) {
+    for (const percent of [0, 40, 100]) onProgress(percent);
+    modelInstalled = true;
+  },
+  async calibrate(onLevel) {
+    for (const level of [0.012, 0.009, 0.008]) onLevel(level);
+    await new Promise((done) => setTimeout(done, 50));
+    return 0.008; // a quiet room with a little hiss
+  },
+  async listen(onEvent) {
+    onEvent({ kind: "speaking" });
+    await new Promise((done) => setTimeout(done, 50));
+    onEvent({ kind: "thinking" });
+    return toHear.shift() ?? "";
+  },
+  cancel: async () => {},
+  cue: async () => {},
+  devices: async () => ({ microphone: "Test microphone", speaker: "Test speaker" }),
+  sounds: async (texts) => texts.map(fakeSounds),
+});
+
 window.__eighthRankE2e = {
   soundsPlayed: () => [...soundsPlayed],
+  spoken: () => [...spoken],
+  hear: (...phrases) => void toHear.push(...phrases),
+  installVoicePack() {
+    modelInstalled = true;
+  },
   soundUrls: { ...BUILT_IN_SOUNDS },
   startComputerGameFrom(fen, color) {
     useGameStore.getState().startGame({ color, level: 1 });

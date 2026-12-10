@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the app's Info.plist by Tauri. macOS shows this when blindfold listening first asks for the microphone. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>8th Rank listens for your moves in blindfold mode. Your voice is turned into text on this computer and is never sent anywhere.</string>
+</dict>
+</plist>

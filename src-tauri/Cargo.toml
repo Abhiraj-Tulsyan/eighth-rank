@@ -32,10 +32,25 @@ uuid = { version = "1.29.3", features = ["v7"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 specta-typescript = "=0.0.16"
+# Blindfold listening: the microphone, and the one-time download of the voice
+# pack (checked with sha2). The speech model runs on ONNX Runtime (`ort`, below).
+cpal = "0.18"
+ureq = "3"
 # Reads the bundled puzzle set (resources/puzzles.tsv.gz).
 flate2 = "1"
 # Tells whether an update shipped a different puzzle set.
 sha2 = "0.11.3"
+nnnoiseless = { version = "0.5.2", default-features = false }
+
+# Speaking with a natural voice (prototype, voice/tts.rs): eSpeak NG's text to
+# phonemes (a pure-Rust port, GPL-3.0-or-later; its English data is compiled
+# in) and ONNX Runtime for the Piper and Kokoro voices. `ort` downloads a
+# prebuilt ONNX Runtime 1.31 at build time from its own CDN (cdn.pyke.io,
+# checked against a SHA-256 listed in ort-sys) and links it statically; it
+# has none for Intel macOS, so the module is left out there.
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
+espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled-data-en"] }
 
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.
@@ -43,6 +58,11 @@ tauri = { version = "2.13.0", features = ["test"] }
 tempfile = "3.27.0"
 hex = "0.4.3"
 tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time"] }
+hound = "3"
+
+# Likewise eSpeak NG's text to phonemes (about 1 ms a phrase optimised).
+[profile.dev.package.espeak-ng]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

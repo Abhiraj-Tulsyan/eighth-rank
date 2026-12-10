@@ -12,7 +12,11 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { newTree } from "@/features/analysis/tree";
+import { movesTo, newTree } from "@/features/analysis/tree";
+import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
+import { useBlindfoldStore } from "@/features/blindfold/blindfold";
+import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
+import { setSpeechBackend } from "@/features/blindfold/speech";
 import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
@@ -47,16 +51,25 @@ function backend(overrides: Partial<MockCommandHandlers> = {}) {
   });
 }
 
+/** What the app said out loud (tests are silent: speech is recorded). */
+const spoken: string[] = [];
+
 beforeEach(async () => {
   resetAppStore();
   await useEngineStore.getState().stop();
   useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
   useGameStore.getState().newBoard();
+  useBlindfoldStore.setState({ on: false, revealed: false, speak: true });
+  spoken.length = 0;
+  setSpeechBackend({ say: async (text) => void spoken.push(text) });
+  setListeningBackend(undefined);
   setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
 });
 
 afterEach(() => {
   resetTransportFactory();
+  setSpeechBackend(undefined);
+  setListeningBackend(undefined);
   setAudioBackend(undefined);
   clearMocks();
 });
@@ -256,6 +269,410 @@ describe("settings", () => {
   });
 });
 
+describe("blindfold", () => {
+  const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
+  const said = () => screen.getByTestId("blindfold-announcement");
+
+  it("hides the pieces; moves are typed the way they are said; take back and show board work", async () => {
+    backend();
+    renderApp("/");
+    const board = await screen.findByTestId("board");
+    const pieces = () => board.querySelectorAll("piece:not(.ghost)").length;
+    expect(pieces()).toBe(32);
+
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(pieces()).toBe(0));
+    expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
+    expect(said()).toHaveTextContent("No moves yet.");
+    expect(screen.queryByTestId("blindfold-mover")).toBeNull();
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await waitFor(() => expect(box).toHaveFocus());
+
+    await userEvent.type(box, "e four{Enter}");
+    await waitFor(() => expect(said()).toHaveTextContent(/^e4$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("White played");
+    expect(box).toHaveValue("");
+    await userEvent.type(box, "night f six{Enter}"); // misheard "knight"
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight f6$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("Black played");
+    expect(sans()).toEqual(["e4", "Nf6"]);
+    expect(pieces()).toBe(0);
+
+    await userEvent.type(box, "king e5{Enter}");
+    // One letter from Ke2, the king's only move, but a different square: offered, not played.
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+      '"king e5" is not a legal move here. Did you mean Ke2?',
+    );
+    expect(sans()).toEqual(["e4", "Nf6"]);
+    expect(box).toHaveValue("king e5"); // kept, to correct it
+    await userEvent.clear(box);
+    await userEvent.type(box, "take it back{Enter}");
+    await waitFor(() => expect(sans()).toEqual(["e4"]));
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Taken back.");
+    expect(said()).toHaveTextContent(/^e4$/);
+
+    await userEvent.type(box, "show board{Enter}");
+    await waitFor(() => expect(pieces()).toBe(32));
+    await userEvent.click(screen.getByRole("button", { name: "Hide pieces" }));
+    await waitFor(() => expect(pieces()).toBe(0));
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(pieces()).toBe(32));
+    expect(screen.queryByTestId("blindfold-panel")).toBeNull();
+  });
+
+  it("asks which move was meant when two fit, and plays a promotion it was told", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    for (const [from, to] of [
+      ["d2", "d4"],
+      ["d7", "d5"],
+      ["g1", "f3"],
+      ["g8", "f6"],
+    ] as const)
+      useGameStore.getState().tryMove(from, to);
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "knight d2{Enter}");
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Which one: Nbd2 or Nfd2?");
+    await userEvent.clear(box);
+    await userEvent.type(box, "knight b d2{Enter}");
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight b1 d2$/));
+    expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
+
+    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "knight b 1 d 2"]);
+    useGameStore.getState().loadGame({
+      id: "promotion",
+      game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
+      mode: "two_player",
+      playerColor: "white",
+      level: 1,
+      startedAt: 0,
+    });
+    await userEvent.type(box, "e8 knight{Enter}");
+    await waitFor(() => expect(sans()).toEqual(["e8=N"]));
+    expect(said()).toHaveTextContent(/^e8 promotes to knight$/);
+  });
+});
+
+/** Speech sounds as the app's eSpeak NG gives them (fixture), else the plain letters. */
+const fakeSounds = (text: string): string =>
+  (soundFixture as Record<string, string>)[text] ?? text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * A fake microphone and voice pack: listening "hears" the queued phrases, one
+ * per listen; `installed` says whether the voice pack is already downloaded.
+ */
+function fakeMicrophone(phrases: (string | Error)[], installed = true) {
+  const state = { installed, listens: 0, downloads: 0, calibrations: 0 };
+  const backend: ListeningBackend = {
+    status: async () => ({
+      listening: { installed: state.installed, downloadMb: state.installed ? 0 : 148 },
+      speaking: { installed: state.installed, downloadMb: state.installed ? 0 : 93 },
+    }),
+    async download(onProgress) {
+      state.downloads += 1;
+      onProgress(50);
+      onProgress(100);
+      state.installed = true;
+    },
+    async calibrate(onLevel) {
+      state.calibrations += 1;
+      onLevel(0.01);
+      return 0.008;
+    },
+    async listen(onEvent) {
+      state.listens += 1;
+      onEvent({ kind: "speaking" });
+      onEvent({ kind: "level", level: 0.05 });
+      onEvent({ kind: "thinking" });
+      const next = phrases.shift() ?? "";
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    cancel: async () => {},
+    cue: async () => {},
+    devices: async () => ({ microphone: "Test microphone", speaker: "Test speaker" }),
+    sounds: async (texts) => texts.map(fakeSounds),
+  };
+  setListeningBackend(backend);
+  return { state, hear: (...more: string[]) => void phrases.push(...more) };
+}
+
+/** Settings as stored: voice set up, and anything else given. */
+const VOICE_READY = { key: "blindfold.voiceReady", valueJson: "true" };
+
+describe("blindfold listening", () => {
+  const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
+  /** A key press where a real one goes: to the focused element, bubbling up to the window. */
+  const pressKey = (key: string) =>
+    act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    });
+  const feedback = () => screen.getByTestId("blindfold-feedback");
+
+  it("with voice set up: the room is checked as blindfold starts, then press I and say a move", async () => {
+    const mic = fakeMicrophone(["Knight f3.", "e takes d5", "", new Error("no microphone was found")]);
+    backend({ settingsGetAll: () => [VOICE_READY] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().settings.voiceReady).toBe(true));
+    useGameStore.getState().tryMove("e2", "e4");
+    useGameStore.getState().tryMove("d7", "d5");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    // Two seconds of the room before the first move; then it says it is ready.
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready. Press I and say your move."));
+    expect(mic.state.calibrations).toBe(1);
+    await waitFor(() => expect(screen.queryByTestId("room-check")).toBeNull());
+
+    pressKey("i"); // the move box is focused but empty: I listens rather than types
+    await waitFor(() => expect(sans()).toEqual(["e4", "d5", "Nf3"]));
+    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Knight f3.”");
+
+    // The button does the same. Black to move: "e takes d5" is not a move Black has, so it is refused.
+    await userEvent.click(screen.getByRole("button", { name: "Speak your move" }));
+    // Heard clearly, but nothing is on d5 to take: said back, not swapped for another move.
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^E takes d5 is not a legal move here\.$/));
+    expect(sans()).toEqual(["e4", "d5", "Nf3"]);
+
+    pressKey("I");
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent("I didn't hear anything. Press I and say your move."),
+    );
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent("Listening failed: no microphone was found"));
+  });
+
+  it("what the model misheard is matched to the legal moves by sound; unsure means a question, illegal is said", async () => {
+    const mic = fakeMicrophone(["Rook etched.", "yes", "Rook etched.", "king e five", "yes", "Rook h8"]);
+    backend({ settingsGetAll: () => [VOICE_READY] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    const load = (fen: string) =>
+      act(() =>
+        useGameStore.getState().loadGame({
+          id: fen,
+          game: newGame(fen),
+          mode: "two_player",
+          playerColor: "white",
+          level: 1,
+          startedAt: 0,
+        }),
+      );
+    // A rook on h5 above its own pawn: "Rook etched." (the owner's "rook h8")
+    // sounds as much like the impossible h2 as h8, so h8 is offered; "yes" plays it.
+    load("4k3/8/8/7R/7P/8/8/4K3 w - - 0 1");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready."));
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean rook h8, check?"));
+    expect(sans()).toEqual([]);
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Rh8+"]));
+
+    // Rooks on a1 and h1: h2 sounds as close as h8, so it asks instead of guessing.
+    load("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^Did you mean rook h\d.* or rook h\d/));
+    expect(feedback()).toHaveTextContent("rook h8");
+    expect(feedback()).toHaveTextContent("rook h2");
+    expect(sans()).toEqual([]);
+
+    // One suggestion ("Did you mean king e2?"): "yes" plays it.
+    load("rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2");
+    pressKey("i");
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent("King e5 is not a legal move here. Did you mean king e2?"),
+    );
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Ke2"]));
+
+    // The Italian game: no rook can reach h8. Said clearly, it is reported, not "corrected".
+    load("r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^Rook h8 is not a legal move here\.$/));
+    expect(sans()).toEqual([]);
+    expect(mic.state.listens).toBe(6);
+  });
+
+  it("a move heard clearly but not legal is said back and offered, never swapped (the owner's game, 2026-12-11)", async () => {
+    // 1.f3 e5 2.e4 d5 3.Nc3 dxe4: the owner said "knight takes e five"; the
+    // knight can take on e4, not e5. It used to play knight takes e4.
+    const mic = fakeMicrophone(["Knight takes e five.", "no", "Knight takes e five.", "yes"]);
+    backend({ settingsGetAll: () => [VOICE_READY] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() =>
+      useGameStore.getState().loadGame({
+        id: "owner-nxe4",
+        game: newGame("rnbqkbnr/ppp2ppp/8/4p3/4p3/2N2P2/PPPP2PP/R1BQKBNR w KQkq - 0 4"),
+        mode: "two_player",
+        playerColor: "white",
+        level: 1,
+        startedAt: 0,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready."));
+    spoken.length = 0;
+
+    pressKey("i");
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent(
+        "Knight takes e5 is not a legal move here. Did you mean knight takes e4?",
+      ),
+    );
+    expect(sans()).toEqual([]);
+    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Knight takes e five.”");
+    // Said with the squares spaced, so the voice reads the digit.
+    expect(spoken).toContain("Knight takes e 5 is not a legal move here. Did you mean knight takes e 4?");
+
+    // Anything but "yes" drops the offer.
+    pressKey("i");
+    await waitFor(() => expect(mic.state.listens).toBe(2));
+    await waitFor(() => expect(feedback()).toHaveTextContent('"no" is not a legal move here.'));
+    expect(sans()).toEqual([]);
+
+    pressKey("i");
+    await waitFor(() => expect(mic.state.listens).toBe(3));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean knight takes e4?"));
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Nxe4"]));
+  });
+
+  it("without voice set up, the panel offers the setup and I does not open the microphone", async () => {
+    const mic = fakeMicrophone(["e4"], false);
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    expect(await screen.findByTestId("blindfold-voice-off")).toHaveTextContent("set up voice once");
+    pressKey("i");
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent("Set up voice first: Settings, Blindfold, Voice setup."),
+    );
+    expect(mic.state.listens).toBe(0);
+    expect(mic.state.calibrations).toBe(0); // no room check without voice
+    await userEvent.click(screen.getByRole("button", { name: "Set up voice" }));
+    expect(await screen.findByRole("heading", { name: "Voice setup" })).toBeInTheDocument();
+  });
+
+  it("listens on the key chosen in Settings; a key that starts a move types in the box", async () => {
+    const mic = fakeMicrophone(["e4"]);
+    backend({ settingsGetAll: () => [VOICE_READY, { key: "blindfold.listenKey", valueJson: '"n"' }] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().settings.listenKey).toBe("n"));
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready. Press N and say your move."));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "n"); // in the box, N types ("knight")
+    expect(box).toHaveValue("n");
+    expect(mic.state.listens).toBe(0);
+    pressKey("i"); // I is no longer the key
+    expect(mic.state.listens).toBe(0);
+    await userEvent.clear(box);
+    box.blur();
+    pressKey("n"); // outside the box, N listens
+    await waitFor(() => expect(sans()).toEqual(["e4"]));
+  });
+});
+
+describe("voice setup (Settings → Blindfold)", () => {
+  it("downloads once, checks the room and three spoken moves, plays the voice, and remembers it", async () => {
+    const mic = fakeMicrophone([], false);
+    backend();
+    renderApp("/settings");
+    const setup = await screen.findByTestId("voice-setup");
+    expect(setup).toHaveTextContent("241 MB, one time"); // the fake pack: 148 + 93 MB
+    await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));
+
+    // 1. Download: what and how big, then progress.
+    expect(setup).toHaveTextContent("Speech recognition: Cohere Transcribe 2.0 Nano");
+    expect(setup).toHaveTextContent("Voice: Kokoro 82M");
+    await userEvent.click(within(setup).getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(mic.state.downloads).toBe(1));
+
+    // 2. Microphone: the devices, the room, then three moves (two must be right).
+    await waitFor(() =>
+      expect(within(setup).getByTestId("voice-devices")).toHaveTextContent(
+        "Microphone: Test microphoneSpeaker: Test speaker",
+      ),
+    );
+    await userEvent.click(within(setup).getByRole("button", { name: "Check the room" }));
+    expect(await within(setup).findByTestId("room-result")).toHaveTextContent("Room: some noise.");
+    const next = () => within(setup).getAllByRole("button", { name: "Next" }).at(-1) as HTMLElement;
+    expect(next()).toBeDisabled();
+    const checks = within(setup).getAllByTestId("say-move-check");
+    expect(checks).toHaveLength(3);
+    for (const [i, check] of checks.entries()) {
+      const target = (within(check).getByTestId("say-move-target").textContent ?? "").slice(1, -1);
+      mic.hear(i === 1 ? "something else" : target); // the second one misheard
+      await userEvent.click(within(check).getByRole("button", { name: "Start" }));
+      await within(check).findByTestId("say-move-result");
+    }
+    expect(within(checks[0] as HTMLElement).getByTestId("say-move-result")).toHaveTextContent(": right.");
+    expect(within(checks[1] as HTMLElement).getByTestId("say-move-result")).toHaveTextContent("Try again");
+    await waitFor(() => expect(next()).toBeEnabled()); // two of three is enough
+
+    // 3. The voice, then Finish.
+    await userEvent.click(next());
+    await userEvent.click(within(setup).getByRole("button", { name: "Play" }));
+    await waitFor(() => expect(spoken).toEqual(["knight takes e 5, check"]));
+    await userEvent.click(within(setup).getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(useSettingsStore.getState().settings.voiceReady).toBe(true));
+    expect(await within(setup).findByText(/Voice is set up/)).toBeInTheDocument();
+    expect(mic.state.calibrations).toBe(1);
+  });
+
+  it("a failed download says why and can be tried again", async () => {
+    const mic = fakeMicrophone([], false);
+    setListeningBackend({
+      ...(await import("@/features/blindfold/listening")).listening(),
+      download: () =>
+        Promise.reject({ kind: "speech", message: "the speech model could not be downloaded: offline" }),
+    });
+    backend();
+    renderApp("/settings");
+    const setup = await screen.findByTestId("voice-setup");
+    await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));
+    await userEvent.click(within(setup).getByRole("button", { name: "Download" }));
+    expect(await within(setup).findByTestId("voice-download-error")).toHaveTextContent(
+      "The download failed: the speech model could not be downloaded: offline",
+    );
+    expect(within(setup).getByRole("button", { name: "Download" })).toBeEnabled();
+    expect(mic.state.downloads).toBe(0);
+  });
+});
+
+describe("blindfold against the computer", () => {
+  it("says the computer's moves out loud, not yours, and can be kept quiet", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    useGameStore.getState().startGame({ color: "white", level: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "e4{Enter}");
+    await waitFor(() => expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("You played"));
+    expect(spoken).toEqual([]); // your own move is not read back
+
+    const { applyComputerMove, generation } = useGameStore.getState();
+    act(() => void applyComputerMove("c7c5", generation));
+    // Only the move is said, not who played it.
+    await waitFor(() => expect(spoken).toEqual(["c 5"]));
+    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^c5$/);
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent(/^Stockfish.* played$/);
+
+    await userEvent.click(screen.getByRole("switch", { name: "Say moves out loud" }));
+    await userEvent.type(box, "repeat{Enter}");
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/^c5$/);
+    expect(spoken).toHaveLength(1); // shown, not said
+  });
+});
+
 describe("play page", () => {
   it("starts on a free board: any move, no game buttons, one way to play the computer", async () => {
     backend();
@@ -268,6 +685,16 @@ describe("play page", () => {
     // Board controls are always there; nothing to step through yet.
     expect(screen.getByRole("button", { name: "Flip board" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    // In a row right under the board: moving through the game and flipping, then blindfold (the corner).
+    const footer = within(screen.getByTestId("board-footer"));
+    expect(footer.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "First move",
+      "Back",
+      "Forward",
+      "Last move",
+      "Flip board",
+      "Blindfold",
+    ]);
 
     useGameStore.getState().tryMove("e2", "e4");
     useGameStore.getState().tryMove("e7", "e5");
@@ -277,6 +704,46 @@ describe("play page", () => {
     expect(screen.queryByRole("button", { name: "New game" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Reset board" }));
     expect(await screen.findByText(/No moves yet/)).toBeInTheDocument();
+  });
+
+  it("when a game against the computer ends: Play again starts the same game at once, Analyse opens it", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    // You are Black: the computer opens 1.e4, you answer 1...e5, then resign (it needs a move first).
+    const opening = () =>
+      act(() => {
+        const s = useGameStore.getState();
+        s.applyComputerMove("e2e4", s.generation);
+        useGameStore.getState().tryMove("e7", "e5");
+      });
+    act(() => useGameStore.getState().startGame({ color: "black", level: 3 }));
+    opening();
+    await userEvent.click(await screen.findByRole("button", { name: "Resign" }));
+    const card = within(await screen.findByRole("alertdialog"));
+    expect(card.getByRole("heading")).toHaveTextContent(/won$/);
+    // Play again and Analyse (and Close); no "New game" on the card.
+    expect(card.getByRole("button", { name: "Play again" })).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Analyse" })).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "New game" })).toBeNull();
+
+    // Play again: no dialog, the same colour and level, a fresh game.
+    await userEvent.click(card.getByRole("button", { name: "Play again" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Play the computer" })).toBeNull();
+    expect(useGameStore.getState()).toMatchObject({ mode: "vs_engine", playerColor: "black", level: 3 });
+    expect(useGameStore.getState().game.moves).toEqual([]);
+
+    // The same opening, resign, and analyse the game.
+    opening();
+    await userEvent.click(screen.getByRole("button", { name: "Resign" }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Analyse" }),
+    );
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(movesTo(board.tree, board.current)).toEqual(["e2e4", "e7e5"]); // at the last move
+    expect(board.orientation).toBe("black"); // seen from the player's side
   });
 
   it("plays the computer from the dialog, flips the board, and goes back to the free board", async () => {

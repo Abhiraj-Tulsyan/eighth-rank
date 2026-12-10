@@ -1,5 +1,5 @@
 import { Button, CloseButton, Group, Paper, Text, Title } from "@mantine/core";
-import { IconPlayerPlay, IconPlus } from "@tabler/icons-react";
+import { IconChartLine, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
 import classes from "./GameOverCard.module.css";
 import { type Color, type GameOutcome, outcomeReason, resultOf, winnerOf } from "./game";
 
@@ -33,14 +33,17 @@ export function gameOverText(
 
 export interface GameOverCardProps {
   text: GameOverText;
+  /** On the free board: back to the start (Reset board). Against the computer, Play again takes its place. */
   onNewGame(): void;
-  /** Only against the computer: same settings, new game. */
+  /** Only against the computer: a new game with the same choices, at once. */
   onPlayAgain?: () => void;
+  /** The finished game on the analysis board. */
+  onAnalyse(): void;
   onClose(): void;
 }
 
-/** Shown over the board when the game ends. */
-export function GameOverCard({ text, onNewGame, onPlayAgain, onClose }: GameOverCardProps) {
+/** Shown over the board when the game ends: play again (or a new game), or analyse it. */
+export function GameOverCard({ text, onNewGame, onPlayAgain, onAnalyse, onClose }: GameOverCardProps) {
   return (
     <Paper
       className={classes.card}
@@ -60,17 +63,17 @@ export function GameOverCard({ text, onNewGame, onPlayAgain, onClose }: GameOver
         {text.reason}
       </Text>
       <Group justify="center" mt="lg" gap="sm">
-        {onPlayAgain && (
+        {onPlayAgain ? (
           <Button leftSection={<IconPlayerPlay size={16} />} onClick={onPlayAgain}>
             Play again
           </Button>
+        ) : (
+          <Button leftSection={<IconRefresh size={16} />} onClick={onNewGame}>
+            Reset board
+          </Button>
         )}
-        <Button
-          variant={onPlayAgain ? "default" : "filled"}
-          leftSection={<IconPlus size={16} />}
-          onClick={onNewGame}
-        >
-          New game
+        <Button variant="default" leftSection={<IconChartLine size={16} />} onClick={onAnalyse}>
+          Analyse
         </Button>
       </Group>
     </Paper>
