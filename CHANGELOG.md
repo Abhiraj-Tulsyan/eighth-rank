@@ -26,6 +26,15 @@ All notable changes are listed here. The format follows
   legal move that sounds like it.
 - Commands by voice or typing: take back, new game, resign, show board, repeat.
 
+### Added (puzzles)
+
+- **Puzzles:** lichess puzzles (CC0) built in, chosen by level (easy to expert), game phase
+  and theme. Hint, show the solution, next puzzle, and "solve again later". Your progress is
+  kept per level. The opponent's last move is shown as a yellow arrow and in words.
+- **A wrong move in a puzzle has its own sound**, and the piece goes back. It follows the sound
+  switch and volume in Settings.
+- **Free board:** the button is "Reset board" (no game is played there).
+
 ## [0.1.0] — 2026-12-10
 
 ### Added (analysis board)

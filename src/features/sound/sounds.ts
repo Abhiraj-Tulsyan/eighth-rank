@@ -5,8 +5,8 @@
  * src/assets/sounds/CREDITS.md.
  *
  * Trying other sounds (development only): files named move / capture /
- * castle / check / checkmate (.wav, .mp3 or .ogg) in the git-ignored
- * sounds-local/ folder replace the built-in ones in `pnpm dev` /
+ * castle / check / checkmate / wrong_move_puzzle (.wav, .mp3 or .ogg) in the
+ * git-ignored sounds-local/ folder replace the built-in ones in `pnpm dev` /
  * `pnpm tauri dev`. They are never part of a build.
  */
 import localSounds from "virtual:local-sounds";
@@ -15,11 +15,33 @@ import castleUrl from "@/assets/sounds/castle.wav?url";
 import checkUrl from "@/assets/sounds/check.wav?url";
 import checkmateUrl from "@/assets/sounds/checkmate.wav?url";
 import moveUrl from "@/assets/sounds/move.wav?url";
+import wrongMoveUrl from "@/assets/sounds/wrong_move_puzzle.wav?url";
 
-/** Five sounds, the same for both sides: a move, a capture, castling, check and checkmate. */
-export type SoundKind = "move" | "capture" | "castle" | "check" | "checkmate";
+/**
+ * Five sounds for moves, the same for both sides (a move, a capture,
+ * castling, check and checkmate), and one for a move that is not the
+ * solution of a puzzle.
+ */
+export type SoundKind = "move" | "capture" | "castle" | "check" | "checkmate" | "wrongMove";
 
-export const SOUND_KINDS: readonly SoundKind[] = ["move", "capture", "castle", "check", "checkmate"];
+export const SOUND_KINDS: readonly SoundKind[] = [
+  "move",
+  "capture",
+  "castle",
+  "check",
+  "checkmate",
+  "wrongMove",
+];
+
+/** The file of each sound, in src/assets/sounds (and its name in sounds-local/). */
+export const SOUND_FILES: Readonly<Record<SoundKind, string>> = {
+  move: "move",
+  capture: "capture",
+  castle: "castle",
+  check: "check",
+  checkmate: "checkmate",
+  wrongMove: "wrong_move_puzzle",
+};
 
 export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
   move: moveUrl,
@@ -27,6 +49,7 @@ export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
   castle: castleUrl,
   check: checkUrl,
   checkmate: checkmateUrl,
+  wrongMove: wrongMoveUrl,
 };
 
 /**
@@ -41,6 +64,7 @@ export const SOUND_GAIN: Readonly<Record<SoundKind, number>> = {
   castle: 0.905,
   check: 1.266,
   checkmate: 1.056,
+  wrongMove: 0.441,
 };
 
 /** The gain for a sound: 1 for a local file being tried out, else the built-in one's. */
