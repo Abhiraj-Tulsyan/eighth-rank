@@ -12,7 +12,9 @@
  *
  * The whole chess vocabulary is compared too, so a move that is clearly
  * illegal here is reported as illegal instead of being "corrected" to a
- * legal one that sounds a bit like it.
+ * legal one that sounds a bit like it; and when an illegal move sounds about
+ * as close as the best legal one, the player is asked ("Did you mean…?"),
+ * never answered with a move they may not have said.
  */
 import { onTestReset } from "@/lib/resettable";
 import { type SpokenMoveInfo, spokenMove } from "./spokenMoves";
@@ -104,24 +106,33 @@ export function movePhrases(move: SpokenMoveInfo): string[] {
 
 const PIECE_LETTER: Record<string, string> = { king: "k", queen: "q", rook: "r", bishop: "b", knight: "n" };
 
-/** What a vocabulary phrase means, as piece + square: "rook h 8" → "rh8", "e takes d 5" → "pexd5". */
+/**
+ * What a vocabulary phrase means, as piece + square: "rook h 8" → "rh8",
+ * "knight takes e 5" → "nxe5", "e takes d 5" → "pexd5".
+ */
 export function phraseKey(phrase: string): string {
   if (phrase === "short castle") return "O-O";
   if (phrase === "long castle") return "O-O-O";
   const words = phrase.split(" ");
   const piece = PIECE_LETTER[words[0] as string];
+  if (piece && words[1] === "takes") return `${piece}x${words[2]}${words[3]}`;
   if (piece) return `${piece}${words[1]}${words[2]}`;
   if (words[1] === "takes") return `p${words[0]}x${words[2]}${words[3]}`;
   return `p${words[0]}${words[1]}`;
 }
 
-/** The same keys for the legal moves, so "knight d 2" counts as legal when a knight can go to d2. */
+/**
+ * The same keys for the legal moves, so "knight d 2" counts as legal when a
+ * knight can go to d2. "Takes" counts only for a capture: "knight takes e 5"
+ * is not legal when e5 is empty, even if a knight can go there.
+ */
 function legalKeys(legal: readonly SpokenMoveInfo[]): Set<string> {
   const keys = new Set<string>();
   for (const m of legal) {
     if (m.san.startsWith("O-O-O")) keys.add("O-O-O");
     else if (m.san.startsWith("O-O")) keys.add("O-O");
     keys.add(`${m.piece}${m.to}`);
+    if (m.captured && m.piece !== "p") keys.add(`${m.piece}x${m.to}`);
     if (m.piece === "p" && m.captured) keys.add(`p${m.from[0]}x${m.to}`);
   }
   return keys;
@@ -137,7 +148,10 @@ export function moveVocabulary(): string[] {
   const out: string[] = ["short castle", "long castle"];
   for (const file of FILES) {
     for (let rank = 1; rank <= 8; rank++) {
-      for (const piece of PIECE_WORDS) out.push(`${piece} ${file} ${rank}`);
+      for (const piece of PIECE_WORDS) {
+        out.push(`${piece} ${file} ${rank}`);
+        out.push(`${piece} takes ${file} ${rank}`);
+      }
       out.push(`${file} ${rank}`);
       for (const from of FILES) {
         if (Math.abs(from.charCodeAt(0) - file.charCodeAt(0)) === 1 && rank > 1 && rank < 8)
@@ -151,8 +165,10 @@ export function moveVocabulary(): string[] {
 
 export type SoundVerdict =
   | { kind: "move"; move: SpokenMoveInfo; phrase: string; score: number }
+  /** "Did you mean X or Y?" for two legal moves; "Did you mean X?" for one that an illegal move sounds just as like. */
   | { kind: "ask"; options: SpokenMoveInfo[] }
-  | { kind: "illegal"; phrase: string }
+  /** Not legal here; `nearest` is the one legal move close enough to offer back. */
+  | { kind: "illegal"; phrase: string; nearest?: SpokenMoveInfo }
   | { kind: "none" };
 
 export const SOUND_LIMITS = {
@@ -166,6 +182,8 @@ export const SOUND_LIMITS = {
   illegalMax: 0.3,
   /** …and this much closer than any legal move means "not legal here". */
   illegalMargin: 0.12,
+  /** A legal move this close to an illegal one heard is offered back ("Did you mean…?"). */
+  offerMax: 0.3,
 };
 
 /** Decides from sounds already known: `soundsOf` gives the sounds of any phrase. */
@@ -198,13 +216,25 @@ export function decideBySound(
     if (score < illegal.score) illegal = { score, phrase };
   }
   const bestLegal = best?.score ?? Number.POSITIVE_INFINITY;
+  const rivalLegal = !!second && !!best && second.score - best.score < SOUND_LIMITS.minGap;
   if (illegal.score <= SOUND_LIMITS.illegalMax && illegal.score + SOUND_LIMITS.illegalMargin < bestLegal) {
-    return { kind: "illegal", phrase: illegal.phrase };
+    const offer = best && best.score <= SOUND_LIMITS.offerMax && !rivalLegal;
+    return offer
+      ? { kind: "illegal", phrase: illegal.phrase, nearest: best.move }
+      : { kind: "illegal", phrase: illegal.phrase };
   }
   if (!best || best.score > SOUND_LIMITS.maxScore) return { kind: "none" };
-  if (second && second.score - best.score < SOUND_LIMITS.minGap) {
+  if (rivalLegal && second) {
     if (best.score > SOUND_LIMITS.askMax) return { kind: "none" };
     return { kind: "ask", options: [best.move, second.move] };
+  }
+  // A move that is not legal sounds as close or closer: the player may well
+  // have said it (a slip about the position), so the legal one is offered, not
+  // played. Only "as close" counts, not "nearly": the files a and e are both
+  // just a vowel ("ay", "ee"), so "a 4" is always nearly "e 4".
+  if (illegal.score <= best.score + 1e-9) {
+    if (best.score > SOUND_LIMITS.askMax) return { kind: "none" };
+    return { kind: "ask", options: [best.move] };
   }
   return { kind: "move", move: best.move, phrase: best.phrase, score: best.score };
 }

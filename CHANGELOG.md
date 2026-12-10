@@ -20,6 +20,10 @@ All notable changes are listed here. The format follows
   "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
   Blindfold → Voice setup, and every file is checked
   against its published SHA-256. Your voice is never sent anywhere.
+- **Misheard words are matched by sound** to the legal moves ("Rook etched." is rook h8), and
+  you are asked when in doubt ("Did you mean …?", answer "yes"). A move heard clearly that is
+  not legal is said back ("Knight takes e5 is not a legal move here"), never replaced by a
+  legal move that sounds like it.
 - Commands by voice or typing: take back, new game, resign, show board, repeat.
 
 ## [0.1.0] — 2026-12-10

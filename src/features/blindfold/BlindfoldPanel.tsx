@@ -15,10 +15,12 @@ import {
 } from "./listening";
 import { keyLabel, startsListening } from "./listenKey";
 import { useRoomCheck } from "./roomCheck";
-import { matchBySound } from "./soundMatch";
+import { matchBySound, type SoundVerdict } from "./soundMatch";
 import { say, stopSpeaking } from "./speech";
 import {
   legalMoveInfos,
+  moveNamed,
+  namedMoveSaid,
   routePhrase,
   type SpokenMoveInfo,
   spokenMove,
@@ -34,6 +36,9 @@ const MIC_TEXT: Record<Exclude<Mic, "idle">, string> = {
   speaking: "Hearing you…",
   thinking: "Working it out…",
 };
+
+/** "knight takes e5" → "Knight takes e5": a move at the start of a sentence. */
+const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 interface BlindfoldPanelProps {
   game: Game;
@@ -74,10 +79,10 @@ export function BlindfoldPanel({
   const last = lastMoveSaid(game);
   const mover = last ? playedBy(lastMover(game)) : null;
 
-  /** Shows a message, and says it when speaking is on. */
-  const tell = (message: string) => {
+  /** Shows a message, and says it when speaking is on (`spoken`: the same with squares spaced, "e 4"). */
+  const tell = (message: string, spoken = message) => {
     setFeedback(message);
-    if (speak) void say(message);
+    if (speak) void say(spoken);
   };
 
   // A move played (by anyone) clears the last message, and the move is said; a
@@ -136,15 +141,33 @@ export function BlindfoldPanel({
   };
 
   /**
+   * "<move> is not a legal move here." and/or "Did you mean X?" (then "yes"
+   * plays X) or "Did you mean X or Y?". `illegal` is the move as said, spaced
+   * ("knight takes e 5").
+   */
+  const askBack = (illegal: string | null, options: readonly SpokenMoveInfo[]) => {
+    const [a, b] = options;
+    suggestion.current = a && !b ? a : null;
+    const question = (name: (m: SpokenMoveInfo) => string) =>
+      a ? `Did you mean ${name(a)}${b ? ` or ${name(b)}` : ""}?` : "";
+    const lead = (move: string) => (illegal ? `${capitalised(move)} is not a legal move here.` : "");
+    const sentence = (move: string, name: (m: SpokenMoveInfo) => string) =>
+      [lead(move), question(name)].filter(Boolean).join(" ");
+    tell(sentence(writtenMove(illegal ?? ""), said), sentence(illegal ?? "", spokenMove));
+  };
+
+  /**
    * What the microphone heard. "Yes" answers "Did you mean…?". Clear words go
-   * through the same rules as typing; words that are not a move are matched
-   * to the legal moves by sound ("Rook etched." → rook h8) — only when one
-   * move is clearly closest; when two are close, the player is asked.
+   * through the same rules as typing, and are taken as said: a clearly named
+   * move that is not legal is reported, with the nearest legal move offered
+   * back, never played in its place. Only words that are not chess ("Rook
+   * etched.") are matched to the legal moves by sound, and played only when
+   * one move is clearly the closest; otherwise the player is asked.
    */
   const handleHeard = async (words: string) => {
     const offered = suggestion.current;
+    suggestion.current = null;
     if (offered && /^\s*(yes|yeah|yep|correct|right|that one)\b/i.test(words)) {
-      suggestion.current = null;
       onMove(offered);
       return;
     }
@@ -153,21 +176,34 @@ export function BlindfoldPanel({
       handlePhrase(words);
       return;
     }
-    let verdict: Awaited<ReturnType<typeof matchBySound>> = { kind: "none" };
+    let verdict: SoundVerdict = { kind: "none" };
     try {
       verdict = await matchBySound(words, legal, (texts) => listening().sounds(texts));
     } catch {
       // no sounds on this computer: words only
     }
+    const named = byWords.kind === "unknown" ? moveNamed(words) : null;
+    if (named) {
+      // Heard clearly, and not legal: say so; the sounds only pick what to offer.
+      const bySound =
+        verdict.kind === "ask"
+          ? verdict.options
+          : verdict.kind === "move"
+            ? [verdict.move]
+            : verdict.kind === "illegal" && verdict.nearest
+              ? [verdict.nearest]
+              : [];
+      const byTypo = byWords.kind === "unknown" && byWords.suggestion ? [byWords.suggestion] : [];
+      askBack(namedMoveSaid(named), bySound.length > 0 ? bySound : byTypo);
+      return;
+    }
     if (verdict.kind === "move") {
       setHeard(`${words} → ${said(verdict.move)}`);
       onMove(verdict.move);
     } else if (verdict.kind === "ask") {
-      const [a, b] = verdict.options as [SpokenMoveInfo, SpokenMoveInfo];
-      suggestion.current = null;
-      tell(`Did you mean ${said(a)} or ${said(b)}?`);
+      askBack(null, verdict.options);
     } else if (verdict.kind === "illegal") {
-      tell(`${writtenMove(verdict.phrase)} is not a legal move here.`);
+      askBack(verdict.phrase, verdict.nearest ? [verdict.nearest] : []);
     } else {
       handlePhrase(words);
     }

@@ -135,12 +135,17 @@ second. On a normal exit the app also kills every engine explicitly.
   (`src/features/blindfold/spokenMoves.ts`): words are normalised (homophones, "Knight f3." as
   speech models write it, the blind-chess and NATO file names) and matched against the legal
   moves of the position only. Ambiguity is asked back, never guessed.
-- **Matching by sound** (`soundMatch.ts`): when the words are not a move ("Rook etched."), every
-  legal move is written out the ways it is said, both sides are turned into speech sounds
-  (IPA from eSpeak NG, the `voice_sounds` command) and the closest legal move is played —
-  only when it is clearly closer than the next (vowels weigh less than consonants). Otherwise
-  the player is asked ("Did you mean rook h8 or rook h2?"; "yes" confirms a single
-  suggestion), and a phrase that clearly names an illegal move is reported as illegal.
+- **Words heard clearly are taken as said.** When every word is chess ("Knight takes e five.")
+  but the move is not legal, the player is told so and offered the nearest legal move ("Knight
+  takes e5 is not a legal move here. Did you mean knight takes e4?"); only "yes" plays it. A
+  move that is not legal is never swapped for one that is.
+- **Matching by sound** (`soundMatch.ts`): only when the words are not chess ("Rook etched."),
+  every legal move is written out the ways it is said, both sides are turned into speech
+  sounds (IPA from eSpeak NG, the `voice_sounds` command) and the closest legal move is played
+  — only when it is clearly closer than the next legal move, and closer than every move that
+  is not legal here (vowels weigh less than consonants). Otherwise the player is asked ("Did
+  you mean rook h8 or rook h2?"; "yes" confirms a single suggestion), and a phrase that
+  clearly names an illegal move is reported as illegal.
 - **Speaking:** once the voice pack is downloaded, Kokoro-82M (int8, the "Heart" voice) speaks
   from Rust on every platform (`speech_say`; phrases cached). Before that, Windows and macOS
   use the webview's `speechSynthesis` and Linux `spd-say`. `speech.ts` picks the route.
