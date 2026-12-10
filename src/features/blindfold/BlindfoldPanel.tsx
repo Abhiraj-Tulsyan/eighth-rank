@@ -2,7 +2,7 @@ import { Button, Group, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { IconEye, IconEyeOff } from "@tabler/icons-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Color, currentFen, type Game } from "@/features/game/game";
-import { announcement, lastMover, useBlindfoldStore } from "./blindfold";
+import { lastMover, lastMoveSaid, useBlindfoldStore } from "./blindfold";
 import { say } from "./speech";
 import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
 
@@ -41,7 +41,9 @@ export function BlindfoldPanel({
   const input = useRef<HTMLInputElement>(null);
   const fen = currentFen(game);
   const legal = useMemo(() => legalMoveInfos(fen), [fen]);
-  const said = announcement(game, playedBy);
+  // Only the move is said ("knight f6"); who played it is shown, not spoken.
+  const last = lastMoveSaid(game);
+  const mover = last ? playedBy(lastMover(game)) : null;
 
   /** Shows a message, and says it when speaking is on. */
   const tell = (message: string) => {
@@ -57,7 +59,7 @@ export function BlindfoldPanel({
   useEffect(() => {
     if (plies > lastPlies.current) {
       setFeedback(null);
-      if (speak && said && speakMove(lastMover(game))) void say(said);
+      if (speak && last && speakMove(lastMover(game))) void say(last.spoken);
     }
     lastPlies.current = plies;
   }, [plies]);
@@ -78,7 +80,8 @@ export function BlindfoldPanel({
         setRevealed(heard.command === "reveal");
         setFeedback(null);
       } else if (heard.command === "repeat") {
-        tell(said ?? "No moves yet.");
+        setFeedback(last?.written ?? "No moves yet.");
+        if (speak) void say(last?.spoken ?? "No moves yet.");
       } else {
         tell(onCommand(heard.command));
       }
@@ -101,9 +104,16 @@ export function BlindfoldPanel({
 
   return (
     <Stack gap="xs" p="sm" data-testid="blindfold-panel">
-      <Text size="lg" fw={700} data-testid="blindfold-announcement">
-        {said ?? "No moves yet."}
-      </Text>
+      <div>
+        {mover && (
+          <Text size="xs" c="dimmed" data-testid="blindfold-mover">
+            {mover} played
+          </Text>
+        )}
+        <Text size="xl" fw={700} data-testid="blindfold-announcement">
+          {last?.written ?? "No moves yet."}
+        </Text>
+      </div>
       <form onSubmit={submit}>
         <TextInput
           ref={input}

@@ -47,9 +47,14 @@ export function writtenMove(spoken: string): string {
   return spoken.replace(/\b([a-h]) ([1-8])\b/g, "$1$2");
 }
 
-/** "Stockfish 19 played knight f3, check", or null before the first move. */
-export function announcement(game: Game, playedBy: (color: Color) => string): string | null {
+/**
+ * The last move in words, null at the start. `spoken` is what the voice says,
+ * squares spaced so every voice reads the digit ("knight f 3, check");
+ * `written` is the same for the screen ("knight f3, check").
+ */
+export function lastMoveSaid(game: Game): { spoken: string; written: string } | null {
   const move = lastMoveInfo(game);
   if (!move) return null;
-  return `${playedBy(lastMover(game))} played ${writtenMove(spokenMove(move))}`;
+  const spoken = spokenMove(move);
+  return { spoken, written: writtenMove(spoken) };
 }

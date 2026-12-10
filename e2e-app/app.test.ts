@@ -143,7 +143,10 @@ describe("the real app", () => {
       timeoutMsg: "the typed move was not played, or Stockfish did not answer",
     });
     expect((await moves(app))[2]).toBe("Nf3");
-    expect(await text(app, '[data-testid="blindfold-announcement"]')).toMatch(/^Stockfish.* played \S/);
+    expect(await text(app, '[data-testid="blindfold-mover"]')).toMatch(/^Stockfish.* played$/);
+    expect(await text(app, '[data-testid="blindfold-announcement"]')).toMatch(
+      /^(king|queen|rook|bishop|knight|[a-h] takes|[a-h][1-8]|short|long)/,
+    );
 
     // The Linux speech command is there (blank text is refused before anything is said).
     const answer = await app.execute(() =>

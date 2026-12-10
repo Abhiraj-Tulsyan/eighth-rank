@@ -280,14 +280,17 @@ describe("blindfold", () => {
     await waitFor(() => expect(pieces()).toBe(0));
     expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
     expect(said()).toHaveTextContent("No moves yet.");
+    expect(screen.queryByTestId("blindfold-mover")).toBeNull();
     const box = screen.getByRole("textbox", { name: "Your move" });
     await waitFor(() => expect(box).toHaveFocus());
 
     await userEvent.type(box, "e four{Enter}");
-    await waitFor(() => expect(said()).toHaveTextContent("White played e4"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^e4$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("White played");
     expect(box).toHaveValue("");
     await userEvent.type(box, "night f six{Enter}"); // misheard "knight"
-    await waitFor(() => expect(said()).toHaveTextContent("Black played knight f6"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight f6$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("Black played");
     expect(sans()).toEqual(["e4", "Nf6"]);
     expect(pieces()).toBe(0);
 
@@ -302,7 +305,7 @@ describe("blindfold", () => {
     await userEvent.type(box, "take it back{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e4"]));
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Taken back.");
-    expect(said()).toHaveTextContent("White played e4");
+    expect(said()).toHaveTextContent(/^e4$/);
 
     await userEvent.type(box, "show board{Enter}");
     await waitFor(() => expect(pieces()).toBe(32));
@@ -330,10 +333,10 @@ describe("blindfold", () => {
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Which one: Nbd2 or Nfd2?");
     await userEvent.clear(box);
     await userEvent.type(box, "knight b d2{Enter}");
-    await waitFor(() => expect(said()).toHaveTextContent("White played knight b1 d2"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight b1 d2$/));
     expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
 
-    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "White played knight b1 d2"]);
+    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "knight b 1 d 2"]);
     useGameStore.getState().loadGame({
       id: "promotion",
       game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
@@ -344,7 +347,7 @@ describe("blindfold", () => {
     });
     await userEvent.type(box, "e8 knight{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e8=N"]));
-    expect(said()).toHaveTextContent("White played e8 promotes to knight");
+    expect(said()).toHaveTextContent(/^e8 promotes to knight$/);
   });
 });
 
@@ -357,19 +360,19 @@ describe("blindfold against the computer", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     const box = screen.getByRole("textbox", { name: "Your move" });
     await userEvent.type(box, "e4{Enter}");
-    await waitFor(() =>
-      expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent("You played e4"),
-    );
+    await waitFor(() => expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("You played"));
     expect(spoken).toEqual([]); // your own move is not read back
 
     const { applyComputerMove, generation } = useGameStore.getState();
     act(() => void applyComputerMove("c7c5", generation));
-    await waitFor(() => expect(spoken).toEqual([expect.stringMatching(/^Stockfish.* played c5$/)]));
-    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^Stockfish.* played c5$/);
+    // Only the move is said, not who played it.
+    await waitFor(() => expect(spoken).toEqual(["c 5"]));
+    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^c5$/);
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent(/^Stockfish.* played$/);
 
     await userEvent.click(screen.getByRole("switch", { name: "Say moves out loud" }));
     await userEvent.type(box, "repeat{Enter}");
-    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/played c5/);
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/^c5$/);
     expect(spoken).toHaveLength(1); // shown, not said
   });
 });
