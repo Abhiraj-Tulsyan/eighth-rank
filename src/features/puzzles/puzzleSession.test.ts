@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { currentFen } from "@/features/game/game";
 import type { Puzzle } from "@/lib/bindings";
+import { lastMoveBy } from "./PuzzlesPage";
 import {
   expectedMove,
   hintSquare,
@@ -11,7 +12,7 @@ import {
   startPuzzle,
 } from "./puzzleSession";
 
-/** Lichess puzzle 00008 (CC0): after 24...Bxg3?? White wins with 25.Re7! (crushing, hanging piece). */
+/** Lichess puzzle 00008 (CC0): after 24...Bxg3?? White wins with 25.Rxe7! (crushing, hanging piece). */
 const LICHESS_00008: Puzzle = {
   id: "00008",
   fen: "r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP2bPP/7K b - - 0 24",
@@ -101,5 +102,15 @@ describe("playing a puzzle", () => {
   it("a reply is only played when it is the opponent's turn", () => {
     const s = startPuzzle(LICHESS_00008);
     expect(playReply(s)).toBe(s);
+  });
+
+  it("says the opponent's last move with its move number", () => {
+    const s = startPuzzle(LICHESS_00008); // the position is from Black's 24th move
+    expect(lastMoveBy(s, "black")).toBe("Black played 24… Bxg3");
+    expect(lastMoveBy(s, "white")).toBeNull();
+    const after = playReply(playYourMove(s, "e6e7").session);
+    expect(lastMoveBy(after, "black")).toBe("Black played 25… Qb1+");
+    expect(lastMoveBy(after, "white")).toBe("White played 25. Rxe7"); // a black rook stands on e7
+    expect(lastMoveBy(startPuzzle(TWO_MATES), "black")).toBe("Black played 1… a6");
   });
 });

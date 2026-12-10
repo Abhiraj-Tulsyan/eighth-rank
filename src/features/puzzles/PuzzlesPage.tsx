@@ -13,7 +13,7 @@ import {
 import { IconBulb, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
 import { parseSquare } from "chessops/util";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Board } from "@/features/board/Board";
+import { Board, type BoardArrow } from "@/features/board/Board";
 import {
   checkedColor,
   currentFen,
@@ -172,6 +172,12 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
   };
 
   const color = session?.you === "black" ? "Black" : "White";
+  // The opponent's last move: an arrow on the board while it is your turn, and in words.
+  const theirs = session ? lastMoveBy(session, session.you === "white" ? "black" : "white") : null;
+  const arrows = useMemo<BoardArrow[]>(
+    () => (yourTurn && last ? [{ from: last.from, to: last.to, brush: "paleBlue" }] : []),
+    [yourTurn, last],
+  );
   const levelStats = stats?.[LEVELS.findIndex((l) => l.name === level)];
   const themeOptions = themes
     .filter((t) => !(PHASES as readonly string[]).includes(t.theme))
@@ -194,6 +200,7 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
             syncToken={sync}
             onMove={onMove}
             marked={hint && session ? ([hintSquare(session)].filter(Boolean) as SquareName[]) : []}
+            arrows={arrows}
           />
         </div>
       </div>
@@ -251,6 +258,11 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
           )}
           {session && (
             <>
+              {theirs && (
+                <Text size="lg" fw={700} data-testid="puzzle-last-move">
+                  {theirs}
+                </Text>
+              )}
               <Text
                 size="sm"
                 fw={600}
@@ -333,6 +345,21 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
       </Paper>
     </div>
   );
+}
+
+/** "Black played 24… Bxg3": the last move `side` made in the puzzle, or null. */
+export function lastMoveBy(session: PuzzleSession, side: "white" | "black"): string | null {
+  const { moves, startFen } = session.game;
+  const start = positionFromFen(startFen);
+  for (let i = moves.length - 1; i >= 0; i--) {
+    const mover = (i % 2 === 0) === (start.turn === "white") ? "white" : "black";
+    if (mover !== side) continue;
+    const number = start.fullmoves + Math.floor((i + (start.turn === "black" ? 1 : 0)) / 2);
+    const move = moves[i];
+    if (!move) return null;
+    return `${side === "white" ? "White" : "Black"} played ${number}${side === "white" ? "." : "…"} ${move.san}`;
+  }
+  return null;
 }
 
 /** Shown while the first puzzle loads. */

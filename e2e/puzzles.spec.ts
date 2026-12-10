@@ -14,6 +14,7 @@ test.describe("puzzles", () => {
   test("a mate in one: the opponent's move is played, you find the mate", async ({ page }) => {
     await openPuzzles(page);
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
+    await expect(page.getByTestId("puzzle-last-move")).toHaveText("Black played 1… a6");
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
     await expect(page.getByTestId("puzzle-stats")).toHaveText("Solved 0 of 2 easy puzzles");
     await clickMove(page, "b1", "b8"); // Rb8#, back-rank mate
@@ -35,7 +36,7 @@ test.describe("puzzles", () => {
     await openPuzzles(page);
     await clickMove(page, "b1", "b8"); // solve the first puzzle
     await page.getByRole("button", { name: "Next puzzle" }).click();
-    // Lichess 00008: after 24...Bxg3, 25.Re7! wins.
+    // Lichess 00008: after 24...Bxg3, 25.Rxe7! wins.
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await page.getByRole("button", { name: "Hint" }).click();
     await expect(page.locator('[data-testid="board"] square.marked').filter({ visible: true })).toHaveCount(
@@ -61,9 +62,15 @@ test.describe("puzzles", () => {
 
   test("the level changes the puzzles; a filter with no puzzle says so", async ({ page }) => {
     await openPuzzles(page);
-    await page.locator("label").filter({ hasText: /^Expert$/ }).click();
+    await page
+      .locator("label")
+      .filter({ hasText: /^Expert$/ })
+      .click();
     await expect(feedback(page)).toHaveText("No puzzle matches these choices.");
-    await page.locator("label").filter({ hasText: /^Easy$/ }).click();
+    await page
+      .locator("label")
+      .filter({ hasText: /^Easy$/ })
+      .click();
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
   });
 });
