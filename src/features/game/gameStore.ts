@@ -45,6 +45,12 @@ interface GameStore {
   /** The human's colour against the computer (white on the free board). */
   playerColor: Color;
   level: number;
+  /**
+   * The choices the last computer game was started with ("random" stays
+   * random), for Play again. Null for a game loaded from the database: Play
+   * again then keeps its colour and level.
+   */
+  lastSettings: ComputerGameSettings | null;
   /** Database id once the game has been saved. */
   savedId: string | null;
   startedAt: number;
@@ -70,6 +76,8 @@ interface GameStore {
   newBoard(): void;
   /** A new game against the computer. */
   startGame(settings: ComputerGameSettings, random?: () => number): void;
+  /** Another game against the computer with the same choices as this one. */
+  playAgain(random?: () => number): void;
   loadGame(loaded: LoadedGame): void;
   takeBack(): void;
   resign(): void;
@@ -92,6 +100,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
   mode: "two_player",
   playerColor: "white",
   level: DEFAULT_LEVEL,
+  lastSettings: null,
   savedId: null,
   startedAt: Date.now(),
   orientation: "white",
@@ -162,6 +171,7 @@ export const useGameStore = create<GameStore>()((set, get) => ({
       mode: "vs_engine",
       playerColor,
       level: settings.level,
+      lastSettings: { color: settings.color, level: settings.level },
       savedId: null,
       startedAt: Date.now(),
       orientation: playerColor,
@@ -174,12 +184,18 @@ export const useGameStore = create<GameStore>()((set, get) => ({
     }));
   },
 
+  playAgain(random = Math.random) {
+    const s = get();
+    get().startGame(s.lastSettings ?? { color: s.playerColor, level: s.level }, random);
+  },
+
   loadGame(loaded) {
     set((s) => ({
       game: loaded.game,
       mode: loaded.mode,
       playerColor: loaded.playerColor,
       level: loaded.level,
+      lastSettings: null,
       savedId: loaded.id,
       startedAt: loaded.startedAt,
       orientation: loaded.mode === "vs_engine" ? loaded.playerColor : "white",

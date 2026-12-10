@@ -26,6 +26,12 @@ All notable changes are listed here. The format follows
   legal move that sounds like it.
 - Commands by voice or typing: take back, new game, resign, show board, repeat.
 
+### Changed
+
+- **When a game against the computer ends:** **Play again** starts the next game at once with
+  the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
+  finished game on the analysis board at its last move.
+
 ## [0.1.0] — 2026-12-10
 
 ### Added (analysis board)

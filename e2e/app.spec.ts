@@ -586,7 +586,7 @@ test.describe("move feedback", () => {
 test.describe("the end of a game", () => {
   const card = (page: import("@playwright/test").Page) => page.getByRole("alertdialog");
 
-  test("checkmating the computer says 'You won!' over the board, then New game starts over", async ({
+  test("checkmating the computer says 'You won!' over the board, then Analyse opens the game", async ({
     page,
   }) => {
     await openApp(page);
@@ -598,12 +598,14 @@ test.describe("the end of a game", () => {
     await expect(card(page)).toBeVisible();
     await expect(card(page).getByRole("heading")).toHaveText("You won!");
     await expect(card(page)).toContainText("Checkmate · 1-0");
-    await card(page).getByRole("button", { name: "New game" }).click();
-    await expect(card(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Play the computer" })).toBeVisible();
+    await expect(card(page).getByRole("button", { name: "New game" })).toHaveCount(0);
+    await card(page).getByRole("button", { name: "Analyse" }).click();
+    // The analysis board, at the mate.
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    await expect(page.getByText("Ra8#")).toBeVisible();
   });
 
-  test("after resigning the computer has won; the card can be closed and Play again opens the dialog", async ({
+  test("after resigning the computer has won; the card can be closed and Play again starts the same game", async ({
     page,
   }) => {
     await openApp(page);
@@ -622,8 +624,18 @@ test.describe("the end of a game", () => {
     await expect(card(page)).toHaveCount(0);
     await expect(page.getByTestId("game-status")).toContainText("White resigned — Black wins (0-1)");
 
+    // Play again (here from the panel): at once, White again, no dialog.
     await page.getByRole("button", { name: "Play again" }).click();
-    await expect(page.getByRole("dialog", { name: "Play the computer" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Play the computer" })).toHaveCount(0);
+    await expectMoves(page, []);
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+    await playMoves(page, [["e2", "e4"]]);
+    await expectMoves(page, ["e4", "a5"]);
+    await page.getByRole("button", { name: "Resign" }).click();
+    // …and from the card.
+    await card(page).getByRole("button", { name: "Play again" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expectMoves(page, []);
   });
 
   test("the computer checkmating you says it won", async ({ page }) => {
@@ -643,7 +655,10 @@ test.describe("the end of a game", () => {
     await playMoves(page, [["g6", "f7"]]);
     await expect(card(page).getByRole("heading")).toHaveText("Draw");
     await expect(card(page)).toContainText("Stalemate · ½-½");
+    // The free board: New game and Analyse, no Play again.
     await expect(card(page).getByRole("button", { name: "Play again" })).toHaveCount(0);
+    await expect(card(page).getByRole("button", { name: "New game" })).toBeVisible();
+    await expect(card(page).getByRole("button", { name: "Analyse" })).toBeVisible();
   });
 });
 

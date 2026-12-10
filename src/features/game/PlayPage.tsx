@@ -27,15 +27,18 @@ import {
   IconPlus,
   IconSettings,
 } from "@tabler/icons-react";
+import { useNavigate } from "@tanstack/react-router";
 import { parseSquare } from "chessops";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, HINT_MIN_DEPTH, lineToSan, useAnalysisStore } from "@/features/analysis/analysis";
+import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields } from "@/features/analysis/EngineSettings";
 import { EvalBar } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, QUALITY_LABEL } from "@/features/analysis/moveQuality";
+import { continuation, ROOT, treeFromGame } from "@/features/analysis/tree";
 import { BlindfoldPanel } from "@/features/blindfold/BlindfoldPanel";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import type { SpokenMoveInfo, VoiceCommand } from "@/features/blindfold/spokenMoves";
@@ -266,12 +269,21 @@ export function PlayPage() {
     return [{ square: move.to, text: label.symbol, color: label.color, name: quality }];
   }, [qualities, view.line, shown.live, shown.ply, game.moves]);
 
+  // The finished game on the analysis board, at its last move, seen from the same side.
+  const navigate = useNavigate();
+  const analyse = () => {
+    const tree = treeFromGame(game);
+    useAnalysisBoard.getState().load(tree, orientation, continuation(tree, ROOT).at(-1) ?? ROOT);
+    void navigate({ to: "/analysis" });
+  };
+
   const gameOver =
     live.outcome && shown.live && !view.line && closedCardFor !== game ? (
       <GameOverCard
         text={gameOverText(live.outcome, vsComputer, playerColor, engineName)}
         onNewGame={store.newBoard}
-        onPlayAgain={vsComputer ? () => setDialogOpen(true) : undefined}
+        onPlayAgain={vsComputer ? () => store.playAgain() : undefined}
+        onAnalyse={analyse}
         onClose={() => setClosedCardFor(game)}
       />
     ) : undefined;
@@ -461,7 +473,7 @@ export function PlayPage() {
                 </Button>
               )}
               {vsComputer && live.outcome && (
-                <Button size="compact-xs" variant="light" onClick={() => setDialogOpen(true)}>
+                <Button size="compact-xs" variant="light" onClick={() => store.playAgain()}>
                   Play again
                 </Button>
               )}
