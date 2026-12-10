@@ -4,16 +4,20 @@
  * real Stockfish 19 handshake.
  */
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
-import { newGame } from "@/features/game/game";
+import { useAnalysisStore } from "@/features/analysis/analysis";
+import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { newTree } from "@/features/analysis/tree";
+import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
+import { SOUND_GAIN } from "@/features/sound/sounds";
 import { type AppInfo_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
@@ -163,7 +167,8 @@ describe("navigation", () => {
     expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeInTheDocument();
 
     await userEvent.click(within(main).getByText("Analysis"));
-    expect(await screen.findByText("Coming in milestone M4")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
   });
 
   it("Engines page lists the engine's real options and the log", async () => {
@@ -384,7 +389,9 @@ describe("move sounds", () => {
     tryMove("d7", "d5");
     await waitFor(() => expect(played).toHaveLength(2));
     tryMove("e4", "d5");
-    await waitFor(() => expect(played).toEqual(["move@0.7", "move@0.7", "capture@0.7"]));
+    await waitFor(() =>
+      expect(played).toEqual(["move@0.7", "move@0.7", `capture@${0.7 * SOUND_GAIN.capture}`]),
+    );
   });
 
   it("plays only the latest sound when a move and an instant reply arrive together", async () => {
@@ -400,7 +407,7 @@ describe("move sounds", () => {
     expect(played).toEqual([]);
     tryMove("g7", "g6");
     tryMove("h5", "g6"); // two at once: one sound, the latest move's (Qxg6+ is check)
-    await waitFor(() => expect(played).toEqual(["check@0.7"]));
+    await waitFor(() => expect(played).toEqual([`check@${0.7 * SOUND_GAIN.check}`]));
   });
 
   it("are silent for a new game and when switched off", async () => {
@@ -429,5 +436,179 @@ describe("move sounds", () => {
       args: { key: "sound.enabled", valueJson: "false" },
     });
     expect(screen.getByRole("button", { name: "Play the move sound" })).toBeDisabled();
+  });
+});
+
+describe("analysis page", () => {
+  beforeEach(() => useAnalysisBoard.getState().load(newTree()));
+
+  /** The move list as text, e.g. "1.e4e5(1...c5)2.Nf3". */
+  const moveText = () => screen.getByRole("region", { name: "Moves" }).textContent;
+
+  async function load(text: string) {
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Load" }));
+    const dialog = await screen.findByRole("dialog", { name: "Load a position or game" });
+    await userEvent.clear(within(dialog).getByLabelText("FEN or PGN"));
+    if (text)
+      await userEvent.type(within(dialog).getByLabelText("FEN or PGN"), text.replace(/[[{]/g, "$&$&"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Load" }));
+    return dialog;
+  }
+
+  /** Loads text that is valid and waits for the dialog to close. */
+  async function loadOk(text: string) {
+    const dialog = await load(text);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  }
+
+  it("loads a game, explains bad text, and steps through the moves with buttons and keys", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    const dialog = await load("not a position");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("That is neither a FEN nor a PGN.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await loadOk("1. e4 e5 2. Nf3");
+    await waitFor(() => expect(moveText()).toBe("1.e4e52.Nf3"));
+    const shown = () => useAnalysisBoard.getState().current;
+    expect(shown()).toBe(""); // a loaded game opens at the start
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Last move" }));
+    expect(shown()).toBe("e2e4 e7e5 g1f3");
+    expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(shown()).toBe("e2e4 e7e5");
+    await userEvent.click(screen.getByRole("button", { name: "First move" }));
+    expect(shown()).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(shown()).toBe("e2e4");
+    await userEvent.keyboard("{End}");
+    expect(shown()).toBe("e2e4 e7e5 g1f3");
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(shown()).toBe("e2e4 e7e5");
+    await userEvent.keyboard("{Home}");
+    expect(shown()).toBe("");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(shown()).toBe("e2e4");
+    await userEvent.keyboard("x"); // other keys do nothing
+    expect(shown()).toBe("e2e4");
+    await userEvent.click(screen.getByRole("button", { name: "Nf3" }));
+    expect(shown()).toBe("e2e4 e7e5 g1f3");
+
+    await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+  });
+
+  it("a FEN with Black to move turns the board to Black", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    await loadOk("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1");
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+  });
+
+  it("side lines can become the main line or be deleted; New board starts over", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    const b = useAnalysisBoard.getState();
+    act(() => {
+      b.play("e2e4");
+      b.play("e7e5");
+      b.select("e2e4");
+      b.play("c7c5");
+    });
+    expect(moveText()).toBe("1.e4e5(1...c5)");
+    await userEvent.click(screen.getByRole("button", { name: "Main line" }));
+    expect(moveText()).toBe("1.e4c5(1...e5)");
+    expect(screen.getByRole("button", { name: "Main line" })).toBeDisabled(); // already on the main line
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(moveText()).toBe("1.e4e5");
+    await userEvent.click(screen.getByRole("button", { name: "New board" }));
+    expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("opens a saved game from the Games page, and explains one that cannot be opened", async () => {
+    backend({
+      gamesGet: ({ id }) => {
+        if (id !== "g1") throw new Error("no such game");
+        return {
+          id,
+          status: "finished",
+          mode: "vs_engine",
+          white: "You",
+          black: "Stockfish 19",
+          engineSetupJson: null,
+          startFen: null,
+          pgn: '[White "You"]\n[Black "Stockfish 19"]\n[Result "0-1"]\n\n1. f3 e5 2. g4 Qh4# 0-1',
+          result: "0-1",
+          termination: "checkmate",
+          plyCount: 4,
+          createdAt: 0,
+          updatedAt: 0,
+        };
+      },
+    });
+    const { router } = renderApp("/analysis?game=g1");
+    await waitFor(() => expect(moveText()).toBe("1.f3e52.g4Qh4#"));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+
+    await act(() => router.navigate({ to: "/analysis", search: { game: "missing" } }));
+    expect(await screen.findByText(/That game could not be opened: no such game/)).toBeInTheDocument();
+  });
+
+  it("says when there is nothing to analyse: checkmate, stalemate, a dead draw", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    await loadOk("1. f3 e5 2. g4 Qh4#"); // fool's mate
+    await userEvent.keyboard("{End}");
+    expect(await screen.findByTestId("analysis-status")).toHaveTextContent("Checkmate: no moves to analyse.");
+    await loadOk("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"); // Black to move, no legal move, not in check (FIDE 5.2.1)
+    expect(await screen.findByTestId("analysis-status")).toHaveTextContent("Stalemate: no moves to analyse.");
+    await loadOk("8/8/8/4k3/8/8/8/4K3 w - - 0 1"); // king against king (FIDE 5.2.2)
+    expect(await screen.findByTestId("analysis-status")).toHaveTextContent("Draw: no moves to analyse.");
+  });
+
+  it("clicking an engine line plays it on the board", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    act(() =>
+      useAnalysisStore.setState({
+        fen: INITIAL_FEN,
+        finished: true,
+        lines: [
+          {
+            depth: 20,
+            multipv: 1,
+            score: { kind: "cp", value: 30 },
+            bound: null,
+            pv: ["e2e4", "e7e5", "g1f3"],
+            nodes: 1,
+          },
+        ],
+      }),
+    );
+    await userEvent.click(await screen.findByTestId("engine-line"));
+    expect(moveText()).toBe("1.e4e52.Nf3");
+    expect(useAnalysisBoard.getState().current).toBe("e2e4");
+  });
+
+  it("the eval bar can be switched off in the settings", async () => {
+    const calls = backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    expect(screen.getByTestId("eval-bar")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Eval bar" }));
+    await waitFor(() => expect(screen.queryByTestId("eval-bar")).not.toBeInTheDocument());
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "display.evalBar", valueJson: "false" },
+    });
   });
 });

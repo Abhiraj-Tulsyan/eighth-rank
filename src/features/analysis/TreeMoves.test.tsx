@@ -1,0 +1,50 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { renderWithMantine } from "@/test/render";
+import { TreeMoves } from "./TreeMoves";
+import { newTree, play, playLine, ROOT } from "./tree";
+
+/** The list as words, e.g. "1. e4 e5 (1... c5) 2. Nf3". */
+function words() {
+  const out: string[] = [];
+  const walk = document.createTreeWalker(screen.getByLabelText("Moves"), NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const t = walk.currentNode.textContent?.trim();
+    if (t) out.push(t);
+  }
+  return out.join(" ").replace(/\( /g, "(").replace(/ \)/g, ")");
+}
+
+function exampleTree() {
+  let { tree } = playLine(newTree(), ROOT, ["e2e4", "e7e5", "g1f3"]);
+  tree = (play(tree, "e2e4", "c7c5") ?? { tree }).tree;
+  tree = (play(tree, "e2e4 c7c5", "g1f3") ?? { tree }).tree;
+  return tree;
+}
+
+describe("TreeMoves", () => {
+  it("says how to start when there are no moves", () => {
+    renderWithMantine(<TreeMoves tree={newTree()} current={ROOT} onSelect={() => undefined} />);
+    expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
+  });
+
+  it("prints side lines in brackets after the move they replace, with move numbers", () => {
+    renderWithMantine(<TreeMoves tree={exampleTree()} current={ROOT} onSelect={() => undefined} />);
+    const list = screen.getByLabelText("Moves");
+    const sans = within(list)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+    expect(sans).toEqual(["e4", "e5", "c5", "Nf3", "Nf3"]);
+    expect(words()).toBe("1. e4 e5 (1... c5 2. Nf3) 2. Nf3");
+  });
+
+  it("marks the current move and reports clicks", async () => {
+    const onSelect = vi.fn();
+    renderWithMantine(<TreeMoves tree={exampleTree()} current="e2e4 c7c5" onSelect={onSelect} />);
+    const marked = screen.getByLabelText("Moves").querySelector("[data-current]");
+    expect(marked?.getAttribute("data-node")).toBe("e2e4 c7c5");
+    await userEvent.click(screen.getAllByRole("button", { name: "Nf3" })[1] as HTMLElement);
+    expect(onSelect).toHaveBeenCalledWith("e2e4 e7e5 g1f3");
+  });
+});

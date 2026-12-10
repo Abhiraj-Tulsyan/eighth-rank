@@ -30,6 +30,11 @@ if (globals.ResizeObserver === undefined) {
   };
 }
 
+// Mantine's growing textarea listens for fonts loading; jsdom has no document.fonts.
+if (!("fonts" in document)) {
+  Object.defineProperty(document, "fonts", { value: new EventTarget() });
+}
+
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => undefined;
 }

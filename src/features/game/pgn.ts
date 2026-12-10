@@ -7,16 +7,7 @@ import { makeFen } from "chessops/fen";
 import { ChildNode, defaultGame, makePgn, type PgnNodeData, parsePgn, startingPosition } from "chessops/pgn";
 import { parseSan } from "chessops/san";
 import { makeUci } from "chessops/util";
-import {
-  describeOutcome,
-  type Game,
-  INITIAL_FEN,
-  newGame,
-  outcomeOf,
-  playUci,
-  resultOf,
-  standardUci,
-} from "./game";
+import { type Game, INITIAL_FEN, newGame, outcomeOf, playUci, resultOf, standardUci } from "./game";
 
 export interface PgnPlayers {
   white: string;
@@ -43,7 +34,8 @@ export function gameToPgn(game: Game, players: PgnPlayers, at: Date = new Date()
     pgn.headers.set("SetUp", "1");
     pgn.headers.set("FEN", game.startFen);
   }
-  if (outcome) pgn.headers.set("Termination", describeOutcome(outcome));
+  // PGN §9.8.1: "normal" for a game ended by the rules or a resignation.
+  if (outcome) pgn.headers.set("Termination", "normal");
 
   let node = pgn.moves;
   for (const move of game.moves) {
@@ -51,7 +43,28 @@ export function gameToPgn(game: Game, players: PgnPlayers, at: Date = new Date()
     node.children.push(child);
     node = child;
   }
-  return makePgn(pgn);
+  return wrapMovetext(makePgn(pgn));
+}
+
+/** PGN export format (§8.2.1): the moves on lines shorter than 80 characters. */
+function wrapMovetext(pgn: string): string {
+  const split = pgn.indexOf("\n\n");
+  const headers = pgn.slice(0, split);
+  const lines: string[] = [];
+  let line = "";
+  for (const word of pgn
+    .slice(split + 2)
+    .trim()
+    .split(/\s+/)) {
+    if (line && line.length + 1 + word.length >= 80) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+  lines.push(line);
+  return `${headers}\n\n${lines.join("\n")}\n`;
 }
 
 export class PgnImportError extends Error {
@@ -74,14 +87,14 @@ export function gameFromPgn(pgn: string): Game {
     const move = parseSan(pos, node.san);
     if (!move) throw new PgnImportError(`illegal move "${node.san}" after ${game.moves.length} plies`);
     const uci = "from" in move ? standardUci(pos, move) : makeUci(move);
-    const next = playUci(game, uci);
+    const next = playUci(game, uci, "fide");
     if (!next) throw new PgnImportError(`could not play "${node.san}"`);
     pos.play(move);
     game = next;
   }
 
   const result = parsed.headers.get("Result");
-  if (!outcomeOf(game) && (result === "1-0" || result === "0-1")) {
+  if (!outcomeOf(game, "fide") && (result === "1-0" || result === "0-1")) {
     game = { ...game, resigned: result === "1-0" ? "black" : "white" };
   }
   return game;

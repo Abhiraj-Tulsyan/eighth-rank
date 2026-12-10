@@ -6,7 +6,7 @@
  * Which sound a move makes, and the files, are in sounds.ts; the recordings
  * and their licences are listed in src/assets/sounds/CREDITS.md.
  */
-import { BUILT_IN_SOUNDS, type SoundKind, soundUrl } from "./sounds";
+import { BUILT_IN_SOUNDS, type SoundKind, soundGain, soundUrl } from "./sounds";
 
 export type { SoundKind } from "./sounds";
 
@@ -19,15 +19,31 @@ export interface Sound {
 }
 
 export interface AudioBackend {
-  /** `volume` is 0–1. */
+  /** `volume` is 0–1, times the sound's own gain (up to about 1.3). */
   play(sound: Sound, volume: number): Promise<void>;
 }
 
 /** The parts of AudioContext we use (so tests can provide a fake). */
 export type MinimalAudioContext = Pick<
   AudioContext,
-  "state" | "resume" | "decodeAudioData" | "createBufferSource" | "createGain" | "destination"
+  | "state"
+  | "resume"
+  | "decodeAudioData"
+  | "createBufferSource"
+  | "createGain"
+  | "createConstantSource"
+  | "destination"
 >;
+
+/**
+ * A signal far below hearing (−120 dB) that the app plays all the time once
+ * sound is used. WebKitGTK (the Linux desktop app) treats stretches of exact
+ * silence specially and dropped the first 5–20 ms of a sound that began in
+ * one; the click's loudest part is its first milliseconds, so moves sounded
+ * weak and dull, each by a different amount. With this the output is never
+ * exactly silent. e2e-app/sound.test.ts records the real app to check it.
+ */
+export const KEEP_ALIVE_LEVEL = 1e-6;
 
 export function createWebAudioBackend(
   createContext: () => MinimalAudioContext,
@@ -39,7 +55,13 @@ export function createWebAudioBackend(
 
   return {
     async play({ url }, volume) {
-      context ??= createContext();
+      if (!context) {
+        context = createContext();
+        const keepAlive = context.createConstantSource();
+        keepAlive.offset.value = KEEP_ALIVE_LEVEL;
+        keepAlive.connect(context.destination);
+        keepAlive.start();
+      }
       const ctx = context;
       let buffer = buffers.get(url);
       if (!buffer) {
@@ -79,7 +101,8 @@ export async function playSound(kind: SoundKind, volumePercent: number): Promise
   try {
     if (backend === undefined) backend = defaultBackend();
     if (!backend) return;
-    await backend.play({ kind, url: soundUrl(kind) }, Math.min(100, volumePercent) / 100);
+    // Every sound as loud as the move sound, then the player's volume.
+    await backend.play({ kind, url: soundUrl(kind) }, (Math.min(100, volumePercent) / 100) * soundGain(kind));
   } catch (err) {
     if (!warned) {
       warned = true;

@@ -1,5 +1,5 @@
 import { Alert, Badge, Button, Group, Modal, ScrollArea, Stack, Table, Text, Title } from "@mantine/core";
-import { IconCopy, IconPlayerPlay, IconTrash } from "@tabler/icons-react";
+import { IconChartLine, IconCopy, IconPlayerPlay, IconTrash } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useGameStore } from "@/features/game/gameStore";
@@ -122,6 +122,15 @@ export function GamesPage() {
                         onClick={() => void open(g)}
                       >
                         {g.status === "in_progress" ? "Continue" : "Open"}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="default"
+                        leftSection={<IconChartLine size={12} />}
+                        onClick={() => void navigate({ to: "/analysis", search: { game: g.id } })}
+                        aria-label={`Analyse the game ${g.white} vs ${g.black}`}
+                      >
+                        Analyse
                       </Button>
                       <Button
                         size="compact-xs"

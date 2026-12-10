@@ -1,6 +1,38 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { newGame, playUci } from "@/features/game/game";
-import { BUILT_IN_SOUNDS, SOUND_KINDS, soundForMove, soundUrl } from "./sounds";
+import { BUILT_IN_SOUNDS, SOUND_GAIN, SOUND_KINDS, soundForMove, soundGain, soundUrl } from "./sounds";
+
+/** The loudest sample of a 16-bit PCM WAV file, from 0 to 1. */
+function wavPeak(kind: string): number {
+  const bytes = readFileSync(join(process.cwd(), "src/assets/sounds", `${kind}.wav`));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  expect(view.getUint16(34, true)).toBe(16); // bits per sample
+  let at = 12;
+  while (bytes.toString("ascii", at, at + 4) !== "data") at += 8 + view.getUint32(at + 4, true);
+  const end = at + 8 + view.getUint32(at + 4, true);
+  let peak = 0;
+  for (let i = at + 8; i < end; i += 2) peak = Math.max(peak, Math.abs(view.getInt16(i, true)));
+  return peak / 32768;
+}
+
+describe("every sound is as loud as the move sound", () => {
+  const dB = (x: number) => 20 * Math.log10(x);
+  it.each(SOUND_KINDS)("%s peaks within 0.1 dB of the move sound", (kind) => {
+    const played = dB(wavPeak(kind) * SOUND_GAIN[kind]);
+    expect(Math.abs(played - dB(wavPeak("move")))).toBeLessThan(0.1);
+  });
+
+  it("no sound is pushed past full scale (no clipping)", () => {
+    for (const kind of SOUND_KINDS) expect(wavPeak(kind) * SOUND_GAIN[kind]).toBeLessThan(1);
+  });
+
+  it("a local file being tried out plays as it is", () => {
+    expect(soundGain("check", { check: "/local/check.wav" })).toBe(1);
+    expect(soundGain("check", {})).toBe(SOUND_GAIN.check);
+  });
+});
 
 describe("which sound a move makes", () => {
   it.each([

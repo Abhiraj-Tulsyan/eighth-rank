@@ -1,0 +1,348 @@
+import {
+  ActionIcon,
+  Alert,
+  Button,
+  Group,
+  Modal,
+  Paper,
+  Popover,
+  Stack,
+  Switch,
+  Text,
+  Textarea,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconArrowsUpDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronsLeft,
+  IconChevronsRight,
+  IconFileImport,
+  IconPlus,
+  IconSettings,
+  IconStar,
+  IconTrash,
+} from "@tabler/icons-react";
+import { useNavigate } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Board } from "@/features/board/Board";
+import { PromotionDialog } from "@/features/board/PromotionDialog";
+import {
+  checkedColor,
+  type Game,
+  gameOutcome,
+  legalDests,
+  needsPromotion,
+  positionFromFen,
+  type Role,
+  type SquareName,
+} from "@/features/game/game";
+import { fromRecord } from "@/features/games/savedGames";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useMoveSounds } from "@/features/sound/useMoveSounds";
+import { commands } from "@/lib/bindings";
+import classes from "./AnalysisPage.module.css";
+import { addAnalysisViewer, useAnalysisStore } from "./analysis";
+import { useAnalysisBoard } from "./analysisBoard";
+import { EngineLines } from "./EngineLines";
+import { EngineSettingsFields } from "./EngineSettings";
+import { EvalBar } from "./EvalBar";
+import { parsePosition } from "./parsePosition";
+import { TreeMoves } from "./TreeMoves";
+import { movesTo, newTree, node, pathTo, ROOT, treeFromGame } from "./tree";
+
+const ROLE_LETTER: Record<Role, string> = {
+  queen: "q",
+  rook: "r",
+  bishop: "b",
+  knight: "n",
+  king: "",
+  pawn: "",
+};
+
+function AnalysisSettings() {
+  const settings = useSettingsStore((s) => s.settings);
+  const update = useSettingsStore((s) => s.update);
+  return (
+    <Popover position="bottom-end" shadow="md" withArrow>
+      <Popover.Target>
+        <ActionIcon variant="subtle" color="gray" aria-label="Analysis settings">
+          <IconSettings size={18} />
+        </ActionIcon>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <Stack gap="sm" w={220}>
+          <Switch
+            label="Eval bar"
+            checked={settings.showEvalBar}
+            onChange={(e) => void update("showEvalBar", e.currentTarget.checked)}
+          />
+          <EngineSettingsFields />
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+function LoadDialog({ opened, onClose }: { opened: boolean; onClose(): void }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (opened) setError(null);
+  }, [opened]);
+  const load = () => {
+    try {
+      const tree = parsePosition(text);
+      const turn = positionFromFen(node(tree, ROOT).fen).turn;
+      useAnalysisBoard.getState().load(tree, turn);
+      setText("");
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <Modal opened={opened} onClose={onClose} title="Load a position or game" centered size="lg">
+      <Stack>
+        <Textarea
+          label="FEN or PGN"
+          placeholder={
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1\n\nor a game: 1. e4 e5 2. Nf3 Nc6 …"
+          }
+          autosize
+          minRows={4}
+          maxRows={12}
+          value={text}
+          onChange={(e) => setText(e.currentTarget.value)}
+          data-autofocus
+        />
+        {error && (
+          <Alert color="red" variant="light" py="xs">
+            {error}
+          </Alert>
+        )}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={load}>Load</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+export function AnalysisPage({ gameId }: { gameId?: string }) {
+  const board = useAnalysisBoard();
+  const { tree, current, orientation } = board;
+  const settings = useSettingsStore((s) => s.settings);
+  const analysis = useAnalysisStore();
+  const navigate = useNavigate();
+  const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [sync, setSync] = useState(0);
+  useEffect(addAnalysisViewer, []);
+
+  const here = node(tree, current);
+  const pos = useMemo(() => positionFromFen(here.fen), [here.fen]);
+  const ended = gameOutcome(pos);
+
+  // The engine follows the position on the board while this page is open.
+  useEffect(() => {
+    useAnalysisStore.setState({
+      board: { startFen: node(tree, ROOT).fen, moves: movesTo(tree, current), fen: here.fen },
+    });
+  }, [tree, current, here.fen]);
+  useEffect(() => () => useAnalysisStore.setState({ board: null }), []);
+
+  // "Analyse" from the Games page: open that game, then drop it from the address.
+  useEffect(() => {
+    if (!gameId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const loaded = fromRecord(await commands.gamesGet(gameId));
+        if (cancelled) return;
+        board.load(treeFromGame(loaded.game), loaded.playerColor);
+        setLoadError(null);
+      } catch (err) {
+        if (!cancelled)
+          setLoadError(`That game could not be opened: ${(err as Error).message ?? String(err)}`);
+      } finally {
+        if (!cancelled) void navigate({ to: "/analysis", search: {}, replace: true });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId, navigate, board.load]);
+
+  // Sounds for moves on the analysis board (the line being looked at).
+  const shownGame = useMemo<Game>(
+    () => ({
+      startFen: node(tree, ROOT).fen,
+      moves: pathTo(tree, current).flatMap((id) => node(tree, id).move ?? []),
+    }),
+    [tree, current],
+  );
+  useMoveSounds(shownGame);
+
+  // Arrow keys step through the moves.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
+      const s = useAnalysisBoard.getState();
+      const action = { ArrowLeft: s.back, ArrowRight: s.forward, Home: s.toStart, End: s.toEnd }[e.key];
+      if (!action) return;
+      e.preventDefault();
+      action();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const best = analysis.fen === here.fen ? analysis.lines[0] : undefined;
+  const onMove = (from: SquareName, to: SquareName) => {
+    if (needsPromotion(pos, from, to)) {
+      setPromotion({ from, to });
+      return;
+    }
+    if (!board.play(`${from}${to}`)) setSync((n) => n + 1);
+  };
+
+  const inSideLine = useMemo(() => {
+    for (let n = here; n.parent !== null; n = node(tree, n.parent)) {
+      if (node(tree, n.parent).children[0] !== n.id) return true;
+    }
+    return false;
+  }, [tree, here]);
+
+  const step = (label: string, icon: ReactNode, onClick: () => void, disabled: boolean) => (
+    <Tooltip label={label} openDelay={400}>
+      <ActionIcon variant="default" size="lg" aria-label={label} disabled={disabled} onClick={onClick}>
+        {icon}
+      </ActionIcon>
+    </Tooltip>
+  );
+
+  return (
+    <div className={classes.page}>
+      <div className={classes.boardArea}>
+        <div className={classes.boardFrame}>
+          <Board
+            fen={here.fen}
+            orientation={orientation}
+            turnColor={pos.turn}
+            dests={ended ? new Map() : legalDests(pos)}
+            lastMove={here.move ? [here.move.from, here.move.to] : undefined}
+            check={checkedColor(pos)}
+            coordinates={settings.boardCoordinates}
+            interactive={!ended}
+            syncToken={sync}
+            onMove={onMove}
+            aside={
+              settings.showEvalBar ? (
+                <EvalBar
+                  score={best?.score ?? null}
+                  turn={pos.turn}
+                  orientation={orientation}
+                  outcome={ended}
+                />
+              ) : undefined
+            }
+          />
+        </div>
+        <Group gap={6} justify="center">
+          {step("First move", <IconChevronsLeft size={18} />, board.toStart, current === ROOT)}
+          {step("Back", <IconChevronLeft size={18} />, board.back, current === ROOT)}
+          {step("Forward", <IconChevronRight size={18} />, board.forward, here.children.length === 0)}
+          {step("Last move", <IconChevronsRight size={18} />, board.toEnd, here.children.length === 0)}
+          <Tooltip label="Flip board" openDelay={400}>
+            <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={board.flip} ml="sm">
+              <IconArrowsUpDown size={18} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
+      </div>
+
+      <Paper className={classes.panel} withBorder radius={0}>
+        <Stack gap={0} h="100%">
+          <Group justify="space-between" wrap="nowrap" className={classes.header}>
+            <Title order={4}>Analysis</Title>
+            <Group gap={4}>
+              <Button
+                size="compact-sm"
+                variant="subtle"
+                leftSection={<IconFileImport size={16} />}
+                onClick={() => setLoading(true)}
+              >
+                Load
+              </Button>
+              <AnalysisSettings />
+            </Group>
+          </Group>
+          {loadError && (
+            <Alert color="red" variant="light" m="xs" py="xs">
+              {loadError}
+            </Alert>
+          )}
+          {ended && (
+            <Text size="sm" className={classes.status} data-testid="analysis-status">
+              {ended.kind === "checkmate" ? "Checkmate" : ended.kind === "stalemate" ? "Stalemate" : "Draw"}:
+              no moves to analyse.
+            </Text>
+          )}
+          <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
+          <TreeMoves tree={tree} current={current} onSelect={board.select} />
+          <Group gap="xs" p="sm" justify="space-between" wrap="nowrap" className={classes.actions}>
+            <Group gap="xs" wrap="nowrap">
+              <Tooltip label="Make this side line the main line" openDelay={400}>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconStar size={14} />}
+                  disabled={!inSideLine}
+                  onClick={board.promote}
+                >
+                  Main line
+                </Button>
+              </Tooltip>
+              <Tooltip label="Delete this move and everything after it" openDelay={400}>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconTrash size={14} />}
+                  disabled={current === ROOT}
+                  onClick={board.removeHere}
+                >
+                  Delete
+                </Button>
+              </Tooltip>
+            </Group>
+            <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => board.load(newTree())}>
+              New board
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
+
+      <PromotionDialog
+        opened={promotion !== null}
+        color={pos.turn}
+        onChoose={(role) => {
+          if (promotion) board.play(`${promotion.from}${promotion.to}${ROLE_LETTER[role]}`);
+          setPromotion(null);
+        }}
+        onCancel={() => {
+          setPromotion(null);
+          setSync((n) => n + 1);
+        }}
+      />
+      <LoadDialog opened={loading} onClose={() => setLoading(false)} />
+    </div>
+  );
+}

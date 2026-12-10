@@ -29,6 +29,25 @@ export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
   checkmate: checkmateUrl,
 };
 
+/**
+ * How loud each built-in recording plays, so that every sound peaks at the
+ * same level as the move sound: the recordings themselves differ by up to
+ * 3 dB (check is the quietest). sounds.test.ts measures the files and checks
+ * these numbers, so a changed file cannot go unnoticed.
+ */
+export const SOUND_GAIN: Readonly<Record<SoundKind, number>> = {
+  move: 1,
+  capture: 0.941,
+  castle: 0.905,
+  check: 1.266,
+  checkmate: 1.056,
+};
+
+/** The gain for a sound: 1 for a local file being tried out, else the built-in one's. */
+export function soundGain(kind: SoundKind, local: Partial<Record<SoundKind, string>> = localSounds): number {
+  return local[kind] ? 1 : SOUND_GAIN[kind];
+}
+
 /** The file each sound plays: a local one when present (development), else the built-in one. */
 export function soundUrl(kind: SoundKind, local: Partial<Record<SoundKind, string>> = localSounds): string {
   return local[kind] ?? BUILT_IN_SOUNDS[kind];

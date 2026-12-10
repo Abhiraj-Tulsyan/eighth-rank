@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 import {
   currentFen,
   currentPosition,
+  type DrawRules,
   type Game,
   gameOutcome,
+  InvalidPositionError,
   legalDests,
   newGame,
   outcomeOf,
@@ -17,9 +19,9 @@ import {
   takeBack,
 } from "./game";
 
-function play(ucis: string[], game: Game): Game {
+function play(ucis: string[], game: Game, rules: DrawRules = "play"): Game {
   return ucis.reduce((g, uci) => {
-    const next = playUci(g, uci);
+    const next = playUci(g, uci, rules);
     if (!next) throw new Error(`illegal move in test setup: ${uci} at ${currentFen(g)}`);
     return next;
   }, game);
@@ -167,7 +169,7 @@ describe("dead positions (insufficient material)", () => {
 describe("repetition and the 50-move rule", () => {
   it("counts repetitions that are not consecutive", () => {
     // Knights out and back by different routes: the start position recurs at
-    // plies 4 and 12, with other positions in between.
+    // plies 4 and 8, with other positions in between.
     const g = play(["g1f3", "g8f6", "f3g1", "f6g8", "b1c3", "b8c6", "c3b1", "c6b8"], newGame());
     expect(outcomeOf(g)).toEqual({ kind: "threefoldRepetition" });
   });
@@ -189,5 +191,113 @@ describe("repetition and the 50-move rule", () => {
     const g = play(["a1a2"], newGame("4k3/8/8/8/8/8/8/R3K3 w - - 99 80"));
     expect(outcomeOf(g)).toEqual({ kind: "fiftyMoveRule" });
     expect(outcomeOf(takeBack(g, 1))).toBeNull();
+  });
+});
+
+/*
+ * FIDE Laws of Chess (2023), https://handbook.fide.com/chapter/E012023
+ * 9.2 / 9.3: threefold repetition and the 50-move rule are draws a player may
+ * *claim*; until then the game goes on. 9.6.1 / 9.6.2: fivefold repetition and
+ * 75 moves end it automatically (unless the last move mated). The play page
+ * ends at the claim points, as most sites do; the analysis board and imported
+ * games follow the Laws ("fide").
+ */
+describe("FIDE draw rules (analysis board and imported games)", () => {
+  const knights = ["g1f3", "g8f6", "f3g1", "f6g8"]; // back to the start position
+
+  it("threefold repetition is only a claim: the game goes on (9.2)", () => {
+    const g = play([...knights, ...knights], newGame(), "fide");
+    expect(outcomeOf(g, "fide")).toBeNull();
+    expect(play(["e2e4"], g, "fide").moves).toHaveLength(9);
+    expect(outcomeOf(g)).toEqual({ kind: "threefoldRepetition" }); // the play page ends here
+  });
+
+  it("the fifth occurrence ends the game (9.6.1)", () => {
+    const four = play([...knights, ...knights, ...knights], newGame(), "fide");
+    expect(outcomeOf(four, "fide")).toBeNull(); // the 4th occurrence
+    const five = play(knights, four, "fide");
+    expect(outcomeOf(five, "fide")).toEqual({ kind: "fivefoldRepetition" });
+    expect(playUci(five, "e2e4", "fide")).toBeNull();
+  });
+
+  it("50 moves without a capture or pawn move is only a claim (9.3)", () => {
+    const g = play(["a1a2", "e8d7"], newGame("4k3/8/8/8/8/8/8/R3K3 w - - 99 80"), "fide");
+    expect(fenField(g, 4)).toBe("101");
+    expect(outcomeOf(g, "fide")).toBeNull();
+  });
+
+  it("75 moves end the game (9.6.2)", () => {
+    const g = play(["a1a2"], newGame("4k3/8/8/8/8/8/8/R3K3 w - - 149 120"), "fide");
+    expect(outcomeOf(g, "fide")).toEqual({ kind: "seventyFiveMoveRule" });
+    expect(playUci(g, "e8d7", "fide")).toBeNull();
+  });
+
+  it("…unless that move mated (9.6.2)", () => {
+    // Ra8 is mate: the e6 king covers d7, e7 and f7; the rook the 8th rank.
+    const g = play(["a1a8"], newGame("4k3/8/4K3/8/8/8/8/R7 w - - 149 120"), "fide");
+    expect(outcomeOf(g, "fide")).toEqual({ kind: "checkmate", winner: "white" });
+  });
+});
+
+describe("famous and tricky positions", () => {
+  it("en passant that uncovers a bishop's check is mate (Benko, Chess Life, April 1982)", () => {
+    // 5. g5+ is a discovered check from h3; 5...f5 blocks; 6. gxf6 e.p. opens the line again.
+    const g = play(
+      ["e2e4", "e7e5", "d1h5", "b8c6", "g2g4", "d7d6", "f1h3", "e8d7", "g4g5", "f7f5", "g5f6"],
+      newGame(),
+    );
+    expect(g.moves.at(-1)?.san).toBe("gxf6#");
+    expect(outcomeOf(g)).toEqual({ kind: "checkmate", winner: "white" });
+  });
+
+  it("en passant as the only legal move is not stalemate (FIDE 3.7.3, 5.2.1)", () => {
+    // Black: Ka8 boxed in by Kc7 and the b6 pawn; b4 is blocked by b3. White has just played c2-c4.
+    const withEp = currentPosition(newGame("k7/2K5/1P6/8/1pP5/1P6/8/8 b - c3 0 1"));
+    expect([...legalDests(withEp)].flatMap(([from, tos]) => tos.map((to) => `${from}${to}`))).toEqual([
+      "b4c3",
+    ]);
+    expect(gameOutcome(withEp)).toBeNull();
+    // Without the en passant right it is stalemate.
+    expect(gameOutcome(positionFromFen("k7/2K5/1P6/8/1pP5/1P6/8/8 b - - 0 1"))).toEqual({
+      kind: "stalemate",
+    });
+  });
+
+  it("the Saavedra position: promoting to a queen only draws, to a rook wins (Saavedra, 1895)", () => {
+    const start = newGame("8/8/1KP5/3r4/8/8/8/k7 w - - 0 1");
+    const line = ["c6c7", "d5d6", "b6b5", "d6d5", "b5b4", "d5d4", "b4b3", "d4d3", "b3c2", "d3d4"];
+    const queen = play([...line, "c7c8q", "d4c4", "c8c4"], start);
+    expect(outcomeOf(queen)).toEqual({ kind: "stalemate" });
+    const rook = play([...line, "c7c8r", "d4a4", "c2b3"], start);
+    expect(outcomeOf(rook)).toBeNull(); // and Rc1# or Kxa4 next
+  });
+});
+
+describe("positions from a FEN", () => {
+  it.each([
+    ["the side not to move is in check (FIDE 3.9)", "4k3/4R3/8/8/8/8/8/4K3 w - - 0 1"],
+    ["the kings touch (FIDE 3.8)", "8/8/8/8/8/8/8/Kk6 w - - 0 1"],
+    ["a pawn on the first or last rank (FIDE 3.7.5)", "P3k3/8/8/8/8/8/8/4K3 w - - 0 1"],
+    // FIDE 3.10.3: a position no series of legal moves can reach. Engines may crash on these.
+    ["two knights give check at once", "8/8/N7/2k5/N7/8/8/3K4 b - - 0 1"],
+    ["three pieces give check", "8/8/8/4k3/8/3N4/1B6/4R1K1 b - - 0 1"],
+    ["White has nine pawns", "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1"],
+    ["White has more promoted pieces than missing pawns", "4k3/8/8/8/8/8/PPPPPPPP/QQQ1K3 w - - 0 1"],
+  ])("is refused when %s", (_why, fen) => {
+    expect(() => newGame(fen)).toThrow(InvalidPositionError);
+  });
+
+  it("accepts a real double check: a knight that uncovered a rook", () => {
+    expect(() => newGame("4k3/8/3N4/8/8/8/8/4RK2 b - - 0 1")).not.toThrow();
+  });
+
+  it("drops castling rights whose rook is gone (FIDE 3.8.2.1; Stockfish 16.1 hung on this FEN)", () => {
+    expect(currentFen(newGame("4k3/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"))).toBe(
+      "4k3/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1",
+    );
+  });
+
+  it("drops an en passant square no pawn could have used", () => {
+    expect(currentFen(newGame("4k3/8/8/8/8/8/8/4K3 w - e3 0 1")).split(" ")[3]).toBe("-");
   });
 });

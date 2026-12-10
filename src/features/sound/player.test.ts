@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AudioBackend,
   createWebAudioBackend,
+  KEEP_ALIVE_LEVEL,
   type MinimalAudioContext,
   MOVE_SOUND_URL,
   playMoveSound,
@@ -11,11 +12,13 @@ import {
   type Sound,
   setAudioBackend,
 } from "./player";
+import { SOUND_GAIN } from "./sounds";
 
 const tap: Sound = { kind: "move", url: MOVE_SOUND_URL };
 
 function fakeContext(state: AudioContextState = "running") {
   const started: { buffer: unknown; volume: number }[] = [];
+  const keepAlive: { level: number; connectedTo: unknown; started: boolean }[] = [];
   const ctx = {
     state,
     destination: {} as AudioDestinationNode,
@@ -40,8 +43,25 @@ function fakeContext(state: AudioContextState = "running") {
       };
       return source as unknown as AudioBufferSourceNode;
     }),
+    createConstantSource: vi.fn(() => {
+      const node = { level: 0, connectedTo: null as unknown, started: false };
+      keepAlive.push(node);
+      return {
+        offset: {
+          set value(v: number) {
+            node.level = v;
+          },
+        },
+        connect: vi.fn((to: unknown) => {
+          node.connectedTo = to;
+        }),
+        start: vi.fn(() => {
+          node.started = true;
+        }),
+      } as unknown as ConstantSourceNode;
+    }),
   };
-  return { ctx: ctx as unknown as MinimalAudioContext, started, raw: ctx };
+  return { ctx: ctx as unknown as MinimalAudioContext, started, keepAlive, raw: ctx };
 }
 
 const loader = () => vi.fn(async () => new ArrayBuffer(8));
@@ -59,6 +79,15 @@ describe("Web Audio backend", () => {
     expect(load.mock.calls).toEqual([[MOVE_SOUND_URL], ["/capture.wav"]]);
     expect(raw.decodeAudioData).toHaveBeenCalledTimes(2);
     expect(started.map((s) => s.volume)).toEqual([0.5, 0.25, 1]);
+  });
+
+  it("keeps the output from ever being exactly silent (WebKitGTK cut the start of sounds after silence)", async () => {
+    const { ctx, keepAlive } = fakeContext();
+    const backend = createWebAudioBackend(() => ctx, loader());
+    await backend.play(tap, 1);
+    await backend.play(tap, 1);
+    expect(keepAlive).toEqual([{ level: KEEP_ALIVE_LEVEL, connectedTo: ctx.destination, started: true }]);
+    expect(20 * Math.log10(KEEP_ALIVE_LEVEL)).toBeLessThanOrEqual(-120); // far below hearing
   });
 
   it("resumes a suspended audio context (browsers start it suspended)", async () => {
@@ -111,6 +140,13 @@ describe("playSound", () => {
     await playSound("checkmate", 50);
     await playMoveSound(50);
     expect(kinds).toEqual(["checkmate", "move"]);
+  });
+
+  it("evens out the recordings: each kind plays at the volume setting times its own gain", async () => {
+    setAudioBackend(recording);
+    await playSound("check", 50);
+    await playSound("castle", 50);
+    expect(calls).toEqual([0.5 * SOUND_GAIN.check, 0.5 * SOUND_GAIN.castle]);
   });
 
   it("stays silent at volume 0", async () => {

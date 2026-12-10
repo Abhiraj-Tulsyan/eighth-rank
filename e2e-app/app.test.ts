@@ -5,7 +5,17 @@
  */
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type App, clickButton, dataDir, launchApp, moves, playMove, stopDriver, text } from "./driver";
+import {
+  type App,
+  clickButton,
+  dataDir,
+  launchApp,
+  moves,
+  playMove,
+  stopDriver,
+  text,
+  treeMoves,
+} from "./driver";
 
 let app: App;
 
@@ -114,6 +124,35 @@ describe("the real app", () => {
     await app.waitUntil(async () => (await moves(app)).length === before.length, { timeout: 10_000 });
     expect(await moves(app)).toEqual(before);
     expect(await text(app, '[data-testid="players"]')).toContain("You");
+  });
+
+  it("the analysis board: both sides move, Stockfish's lines show, a line can be played, side lines branch", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Analysis"]')).click();
+    await (await app.$('//h4[normalize-space(.)="Analysis"]')).waitForDisplayed();
+    await clickButton(app, "New board");
+    await playMove(app, "e2", "e4", treeMoves);
+    await playMove(app, "e7", "e5", treeMoves); // Black moves too: no computer here
+    expect(await treeMoves(app)).toEqual(["e4", "e5"]);
+
+    const line = await app.$('(//*[@data-testid="engine-line"])[1]');
+    await line.waitForDisplayed({ timeout: 20_000, timeoutMsg: "no engine line from the real Stockfish" });
+    let seen = "";
+    const forSecondMove = async () => {
+      seen = await text(app, '[data-testid="engine-line"]');
+      return seen.includes("2. ");
+    };
+    await app.waitUntil(forSecondMove, { timeout: 20_000 }).catch(() => {
+      throw new Error(`the engine line is not for White's second move: "${seen}"`);
+    });
+    await line.click();
+    await app.waitUntil(async () => (await treeMoves(app)).length > 2, { timeout: 5_000 });
+
+    // Back to 1. e4 and another reply: a side line.
+    await (await app.$('[aria-label="Moves"] [data-node="e2e4"]')).click();
+    await playMove(app, "c7", "c5", treeMoves);
+    const shown = await app.execute(() => document.querySelector('[aria-label="Moves"]')?.textContent ?? "");
+    expect(shown).toContain("(1...c5)");
+    if (process.env.SCREENSHOTS) await app.saveScreenshot("screenshots/app-analysis.png");
   });
 
   it("keeps its data in the test folder, never the owner's", async () => {

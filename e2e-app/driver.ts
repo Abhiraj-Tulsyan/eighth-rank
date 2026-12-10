@@ -133,12 +133,23 @@ export async function moves(app: App): Promise<string[]> {
   );
 }
 
-/** Clicks the piece, then its destination, and waits until the move is recorded. */
-export async function playMove(app: App, from: string, to: string): Promise<void> {
-  const before = (await moves(app)).length;
+/** The moves on the analysis board, main line and side lines, in the order shown. */
+export async function treeMoves(app: App): Promise<string[]> {
+  return app.execute(() =>
+    [...document.querySelectorAll('[aria-label="Moves"] [data-node]')].map((el) => el.textContent ?? ""),
+  );
+}
+
+/**
+ * Clicks the piece, then its destination, and waits until the move is
+ * recorded (in the game's move list, or with `count = treeMoves` on the
+ * analysis board).
+ */
+export async function playMove(app: App, from: string, to: string, count = moves): Promise<void> {
+  const before = (await count(app)).length;
   const board = await app.$('[data-testid="board"]');
   for (const square of [from, to]) await board.click(await squareOffset(app, square));
-  await app.waitUntil(async () => (await moves(app)).length > before, {
+  await app.waitUntil(async () => (await count(app)).length > before, {
     timeout: 5_000,
     timeoutMsg: `the move ${from}-${to} was not played`,
   });

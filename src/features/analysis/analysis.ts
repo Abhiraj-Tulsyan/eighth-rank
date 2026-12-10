@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { EngineConnection, errorMessage } from "@/engine/engineService";
 import type { EngineTransport } from "@/engine/transport";
 import type { InfoLine } from "@/engine/uciInfo";
-import { currentFen, currentPosition, type Game, positionFromFen } from "@/features/game/game";
+import { currentFen, type Game, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { type MoveQuality, newJudgements, type PositionEval, positionKey } from "./moveQuality";
@@ -37,6 +37,11 @@ interface AnalysisState {
   hintStep: 0 | 1 | 2;
   /** Play pages currently showing (analysis runs only while one is open). */
   viewers: number;
+  /**
+   * The position the Analysis page shows, while it is open (null otherwise).
+   * It takes precedence over the game on the Play page.
+   */
+  board: { startFen: string; moves: string[]; fen: string } | null;
   /** The engine's view of each position of this game (for move feedback), by positionKey. */
   evals: Record<string, PositionEval>;
   /** How good each move of this game was, by moveKey. Decided once, then never changed. */
@@ -52,6 +57,7 @@ export const useAnalysisStore = create<AnalysisState>()((set) => ({
   finished: false,
   hintStep: 0,
   viewers: 0,
+  board: null,
   evals: {},
   judgements: {},
   requestHint() {
@@ -126,33 +132,39 @@ interface Want {
   target: { key: string; fen: string; startFen: string; moves: string[] } | null;
 }
 
+/** What to search: `moves` from `startFen`, reaching `fen`. */
+function targetFor(multiPv: number, depth: number, startFen: string, moves: string[], fen: string): Want {
+  // Checkmate, stalemate or insufficient material: nothing to analyse.
+  if (positionFromFen(fen).isEnd()) return { multiPv, depth, target: null };
+  return {
+    multiPv,
+    depth,
+    target: { key: `${multiPv}|${depth}|${startFen}|${moves.join(" ")}`, fen, startFen, moves },
+  };
+}
+
 function wanted(): Want | null {
   const { settings } = useSettingsStore.getState();
-  const { viewers, hintStep } = useAnalysisStore.getState();
+  const { viewers, hintStep, board } = useAnalysisStore.getState();
   if (viewers === 0) return null;
+  const depth = settings.analysisDepth;
+  // The analysis board always shows engine lines.
+  if (board) return targetFor(settings.engineLineCount, depth, board.startFen, board.moves, board.fen);
   // The free board is a plain board: the engine only helps during a game.
   if (useGameStore.getState().mode !== "vs_engine") return null;
   if (!settings.showEvalBar && !settings.showEngineLines && !settings.showMoveFeedback && hintStep === 0) {
     return null;
   }
   const multiPv = settings.showEngineLines ? settings.engineLineCount : 1;
-  const depth = settings.analysisDepth;
   const { game } = useGameStore.getState();
-  const fen = currentFen(game);
-  // Checkmate, stalemate or insufficient material: nothing to analyse. (After a
-  // resignation or a draw by rule the position is still worth a look.)
-  if (currentPosition(game).isEnd()) return { multiPv, depth, target: null };
-  const moves = game.moves.map((m) => m.uci);
-  return {
+  // (After a resignation or a draw by rule the position is still worth a look.)
+  return targetFor(
     multiPv,
     depth,
-    target: {
-      key: `${multiPv}|${depth}|${game.startFen}|${moves.join(" ")}`,
-      fen,
-      startFen: game.startFen,
-      moves,
-    },
-  };
+    game.startFen,
+    game.moves.map((m) => m.uci),
+    currentFen(game),
+  );
 }
 
 export interface AnalysisDeps {
@@ -298,7 +310,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     }),
     useSettingsStore.subscribe(() => void reconcile()),
     useAnalysisStore.subscribe((s, prev) => {
-      if (s.viewers !== prev.viewers || s.hintStep !== prev.hintStep) void reconcile();
+      if (s.viewers !== prev.viewers || s.hintStep !== prev.hintStep || s.board !== prev.board)
+        void reconcile();
     }),
     deps.subscribeEngine(() => void reconcile()),
   ];

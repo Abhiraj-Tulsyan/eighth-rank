@@ -31,7 +31,7 @@ Design, data-safety and testing details live in `docs/` (start with
 
 - **Never use `git stash`.** Save work with checkpoint commits on the feature
   branch instead; the history is squashed before it is published.
-- Commit author: Abhiraj Tulsyan <abhirajtulsyan@gmail.com>. Push only when the
+- Commit author: Abhiraj Tulsyan <31121715+Abhiraj-Tulsyan@users.noreply.github.com> (GitHub links this address to the `Abhiraj-Tulsyan` account; the gmail address belongs to a suspended account, so commits made with it show no contributor). Push only when the
   owner says so, as the GitHub account `Abhiraj-Tulsyan` (a repo-local credential
   helper is set up for that).
 - Database migrations are frozen once merged (`migrations.lock`). Never edit

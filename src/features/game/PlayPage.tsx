@@ -8,8 +8,6 @@ import {
   Loader,
   Paper,
   Popover,
-  SegmentedControl,
-  Slider,
   Stack,
   Switch,
   Text,
@@ -34,6 +32,7 @@ import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, HINT_MIN_DEPTH, lineToSan, useAnalysisStore } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
+import { EngineSettingsFields } from "@/features/analysis/EngineSettings";
 import { EvalBar } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, QUALITY_LABEL } from "@/features/analysis/moveQuality";
 import { Board, type BoardArrow, type BoardBadge } from "@/features/board/Board";
@@ -75,9 +74,6 @@ const NO_DESTS = new Map<SquareName, SquareName[]>();
 function ViewSettings() {
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
-  // The slider moves freely; the analysis restarts only when it is let go.
-  const [depth, setDepth] = useState(settings.analysisDepth);
-  useEffect(() => setDepth(settings.analysisDepth), [settings.analysisDepth]);
   return (
     <Popover position="bottom-end" shadow="md" withArrow>
       <Popover.Target>
@@ -113,41 +109,7 @@ function ViewSettings() {
             checked={settings.showEngineLines}
             onChange={(e) => void update("showEngineLines", e.currentTarget.checked)}
           />
-          <div>
-            <Group justify="space-between" mb={4}>
-              <Text size="xs" c="dimmed" id="depth-label">
-                Depth
-              </Text>
-              <Text size="xs" fw={600} data-testid="depth-value">
-                {depth}
-              </Text>
-            </Group>
-            <Slider
-              aria-labelledby="depth-label"
-              min={5}
-              max={40}
-              step={1}
-              value={depth}
-              onChange={setDepth}
-              onChangeEnd={(v) => void update("analysisDepth", v)}
-              marks={[{ value: 10 }, { value: 20 }, { value: 30 }]}
-              label={null}
-            />
-          </div>
-          <div>
-            <Text size="xs" c="dimmed" mb={4} id="line-count-label">
-              Number of lines
-            </Text>
-            <SegmentedControl
-              fullWidth
-              size="xs"
-              aria-labelledby="line-count-label"
-              disabled={!settings.showEngineLines}
-              value={String(settings.engineLineCount)}
-              onChange={(v) => void update("engineLineCount", Number(v))}
-              data={["1", "2", "3", "4", "5"]}
-            />
-          </div>
+          <EngineSettingsFields linesDisabled={!settings.showEngineLines} />
         </Stack>
       </Popover.Dropdown>
     </Popover>

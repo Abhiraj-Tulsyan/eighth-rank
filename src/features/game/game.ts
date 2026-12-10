@@ -40,7 +40,19 @@ export type GameOutcome =
   | { kind: "stalemate" }
   | { kind: "insufficientMaterial" }
   | { kind: "threefoldRepetition" }
-  | { kind: "fiftyMoveRule" };
+  | { kind: "fiftyMoveRule" }
+  | { kind: "fivefoldRepetition" }
+  | { kind: "seventyFiveMoveRule" };
+
+/**
+ * When repetition and long games end a game.
+ * - "play": at threefold repetition and after 50 moves, at once (as most
+ *   online sites do): the play page.
+ * - "fide": as the FIDE Laws say: those two are only draws a player may claim
+ *   (9.2, 9.3); fivefold repetition and 75 moves end the game (9.6.1, 9.6.2).
+ *   The analysis board and imported games, so real games that went on load.
+ */
+export type DrawRules = "play" | "fide";
 
 export class InvalidPositionError extends Error {
   override name = "InvalidPositionError";
@@ -51,7 +63,37 @@ export function positionFromFen(fen: string): Chess {
   if (setup.isErr) throw new InvalidPositionError(`invalid FEN: ${fen}`);
   const pos = Chess.fromSetup(setup.value);
   if (pos.isErr) throw new InvalidPositionError(`impossible position: ${fen}`);
+  const why = unreachable(pos.value);
+  if (why) throw new InvalidPositionError(`impossible position (${why}): ${fen}`);
   return pos.value;
+}
+
+const SLIDERS = new Set<Role>(["bishop", "rook", "queen"]);
+
+/**
+ * Why no series of legal moves can reach `pos` (FIDE 3.10.3), for the cases
+ * chessops lets through and engines can crash on; null if none applies.
+ */
+function unreachable(pos: Chess): string | null {
+  for (const color of ["white", "black"] as const) {
+    const count = (role: Role) => pos.board.pieces(color, role).size();
+    const pawns = count("pawn");
+    // Every piece beyond the starting set was a pawn once.
+    const promoted =
+      Math.max(0, count("queen") - 1) +
+      Math.max(0, count("rook") - 2) +
+      Math.max(0, count("bishop") - 2) +
+      Math.max(0, count("knight") - 2);
+    if (pawns > 8) return `${color} has more than 8 pawns`;
+    if (pawns + promoted > 8) return `${color} has more promoted pieces than missing pawns`;
+  }
+  const checkers = [...pos.ctx().checkers];
+  if (checkers.length > 2) return "more than two pieces give check";
+  // A double check is always a discovered one: one of the two is a long-range piece.
+  if (checkers.length === 2 && !checkers.some((sq) => SLIDERS.has(pos.board.getRole(sq) as Role))) {
+    return "two pieces that cannot uncover each other give check";
+  }
+  return null;
 }
 
 export function newGame(startFen: string = INITIAL_FEN): Game {
@@ -97,8 +139,14 @@ export function standardUci(pos: Chess, move: NormalMove): string {
  * Plays from→to (plus `promotion` for pawn promotions).
  * Returns the new game, or null if the move is not legal.
  */
-export function playMove(game: Game, from: SquareName, to: SquareName, promotion?: Role): Game | null {
-  if (outcomeOf(game)) return null;
+export function playMove(
+  game: Game,
+  from: SquareName,
+  to: SquareName,
+  promotion?: Role,
+  rules: DrawRules = "play",
+): Game | null {
+  if (outcomeOf(game, rules)) return null;
   const pos = currentPosition(game);
   const f = parseSquare(from);
   const t = parseSquare(to);
@@ -126,11 +174,11 @@ export function playMove(game: Game, from: SquareName, to: SquareName, promotion
 }
 
 /** Plays a move given in UCI notation (e.g. from an engine). */
-export function playUci(game: Game, uci: string): Game | null {
+export function playUci(game: Game, uci: string, rules: DrawRules = "play"): Game | null {
   const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
   if (!m) return null;
   const roles: Record<string, Role> = { q: "queen", r: "rook", b: "bishop", n: "knight" };
-  return playMove(game, m[1] as SquareName, m[2] as SquareName, m[3] ? roles[m[3]] : undefined);
+  return playMove(game, m[1] as SquareName, m[2] as SquareName, m[3] ? roles[m[3]] : undefined, rules);
 }
 
 /** Outcome decided by the position alone (checkmate, stalemate, insufficient material). */
@@ -152,10 +200,9 @@ function repetitionKey(fen: string): string {
 
 /**
  * How the game ended, or null while it goes on. Besides the position itself,
- * this applies resignation, threefold repetition and the 50-move rule (both
- * draws are applied automatically, as most online sites do).
+ * this applies resignation, and repetition and long-game draws by `rules`.
  */
-export function outcomeOf(game: Game): GameOutcome | null {
+export function outcomeOf(game: Game, rules: DrawRules = "play"): GameOutcome | null {
   if (game.resigned) return { kind: "resignation", winner: opposite(game.resigned) };
   const pos = currentPosition(game);
   const byPosition = gameOutcome(pos);
@@ -163,6 +210,11 @@ export function outcomeOf(game: Game): GameOutcome | null {
   const key = repetitionKey(currentFen(game));
   let seen = repetitionKey(game.startFen) === key ? 1 : 0;
   for (const move of game.moves) if (repetitionKey(move.fenAfter) === key) seen++;
+  if (rules === "fide") {
+    if (seen >= 5) return { kind: "fivefoldRepetition" };
+    if (pos.halfmoves >= 150) return { kind: "seventyFiveMoveRule" };
+    return null;
+  }
   if (seen >= 3) return { kind: "threefoldRepetition" };
   if (pos.halfmoves >= 100) return { kind: "fiftyMoveRule" };
   return null;
@@ -204,6 +256,10 @@ export function describeOutcome(outcome: GameOutcome): string {
       return "Threefold repetition — draw";
     case "fiftyMoveRule":
       return "50-move rule — draw";
+    case "fivefoldRepetition":
+      return "Fivefold repetition — draw";
+    case "seventyFiveMoveRule":
+      return "75-move rule — draw";
   }
 }
 
@@ -222,6 +278,10 @@ export function outcomeReason(outcome: GameOutcome): string {
       return "Threefold repetition";
     case "fiftyMoveRule":
       return "50-move rule";
+    case "fivefoldRepetition":
+      return "Fivefold repetition";
+    case "seventyFiveMoveRule":
+      return "75-move rule";
   }
 }
 

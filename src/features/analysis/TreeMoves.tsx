@@ -1,0 +1,93 @@
+import { ScrollArea, Text } from "@mantine/core";
+import { type ReactNode, useEffect, useRef } from "react";
+import classes from "./TreeMoves.module.css";
+import { type MoveTree, node, ROOT } from "./tree";
+
+export interface TreeMovesProps {
+  tree: MoveTree;
+  current: string;
+  onSelect(id: string): void;
+}
+
+/** "12." before White's move, "12..." before Black's when it starts a line. */
+function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
+  const [, turn, , , , full] = fenBefore.split(" ");
+  if (turn === "w") return `${full}.`;
+  return forceBlack ? `${full}...` : null;
+}
+
+/**
+ * The moves as chess books print them: the main line, with side lines in
+ * brackets after the move they replace, e.g. "1. e4 e5 (1... c5 2. Nf3) 2. Nf3".
+ */
+export function TreeMoves({ tree, current, onSelect }: TreeMovesProps) {
+  const viewport = useRef<HTMLDivElement>(null);
+
+  // Keep the selected move in view.
+  useEffect(() => {
+    viewport.current?.querySelector(`[data-node="${current}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [current]);
+
+  const move = (id: string, numbered: boolean): ReactNode => {
+    const n = node(tree, id);
+    const parent = node(tree, n.parent ?? ROOT);
+    const number = moveNumber(parent.fen, numbered);
+    // The number and its move stay on one row ("4." never ends a row without "O-O").
+    return (
+      <span key={id} className={classes.pair}>
+        {number && <span className={classes.number}>{number}</span>}
+        <button
+          type="button"
+          className={classes.move}
+          data-node={id}
+          data-current={id === current || undefined}
+          onClick={() => onSelect(id)}
+        >
+          {n.move?.san}
+        </button>
+      </span>
+    );
+  };
+
+  /** A line starting with `first`, following first children; side lines are bracketed. */
+  const line = (first: string, depth: number): ReactNode[] => {
+    const out: ReactNode[] = [];
+    let id: string | undefined = first;
+    let numbered = true;
+    while (id !== undefined) {
+      const n = node(tree, id);
+      out.push(move(id, numbered));
+      numbered = false;
+      const siblings = node(tree, n.parent ?? ROOT).children;
+      // Side lines are shown after the main move they replace.
+      if (siblings[0] === id && siblings.length > 1) {
+        for (const alt of siblings.slice(1)) {
+          out.push(
+            <span key={`v-${alt}`} className={classes.variation} data-depth={depth + 1}>
+              ({line(alt, depth + 1)})
+            </span>,
+          );
+        }
+        numbered = true; // the main line resumes with a move number
+      }
+      id = n.children[0];
+    }
+    return out;
+  };
+
+  const first = node(tree, ROOT).children[0];
+  if (first === undefined) {
+    return (
+      <Text c="dimmed" size="sm" p="sm">
+        Move any piece to start. Click an engine line to add it.
+      </Text>
+    );
+  }
+  return (
+    <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
+      <section className={classes.moves} aria-label="Moves">
+        {line(first, 0)}
+      </section>
+    </ScrollArea>
+  );
+}
