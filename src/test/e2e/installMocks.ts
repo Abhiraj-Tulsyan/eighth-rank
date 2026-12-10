@@ -20,6 +20,7 @@ import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AppInfo_Serialize, type GameRecord_Serialize, mockCommands } from "@/lib/bindings";
+import { TEST_PUZZLES } from "./puzzleFixtures";
 
 declare global {
   interface Window {
@@ -64,6 +65,7 @@ export function installE2eMocks(): void {
   const params = new URLSearchParams(window.location.search);
   const settings = new Map<string, string>();
   const games = new Map<string, GameRecord_Serialize>();
+  const solvedPuzzles = new Set<string>();
   let nextId = 1;
 
   mockCommands({
@@ -129,6 +131,33 @@ export function installE2eMocks(): void {
     gamesDelete: ({ id }) => games.delete(id),
     gamesCountOlderThan: () => 0,
     gamesPurgeOlderThan: () => 0,
+    // Puzzles: a tiny set, unsolved first (like the real store).
+    puzzlesNext: ({ filter }) => {
+      const matching = TEST_PUZZLES.filter(
+        (p) =>
+          p.rating >= filter.minRating &&
+          p.rating <= filter.maxRating &&
+          filter.themes.every((t) => p.themes.includes(t)),
+      );
+      return matching.find((p) => !solvedPuzzles.has(p.id)) ?? matching[0] ?? null;
+    },
+    puzzlesRecord: ({ puzzleId, solved }) => {
+      if (solved) solvedPuzzles.add(puzzleId);
+      return { puzzleId, solved: solvedPuzzles.has(puzzleId), attempts: 1, firstTriedAt: 0, lastTriedAt: 0 };
+    },
+    puzzlesForget: ({ puzzleId }) => solvedPuzzles.delete(puzzleId),
+    puzzlesThemes: () => [
+      { theme: "endgame", count: 1 },
+      { theme: "middlegame", count: 1 },
+      { theme: "mateIn1", count: 1 },
+      { theme: "backRankMate", count: 1 },
+    ],
+    puzzlesStats: ({ levels }) =>
+      levels.map((l) => ({
+        total: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max).length,
+        solved: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max && solvedPuzzles.has(p.id))
+          .length,
+      })),
   });
 
   setTransportFactory(() => {

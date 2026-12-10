@@ -49,8 +49,8 @@ export const commands = {
 	puzzlesThemes: (options?: InvokeOptions) => __TAURI_INVOKE<ThemeCount[]>("puzzles_themes", undefined, options),
 	/** For each rating range: how many puzzles there are and how many you solved. */
 	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
-	/** Forgets all puzzle progress: every puzzle counts as new again. Returns how many were forgotten. */
-	puzzlesForget: (options?: InvokeOptions) => __TAURI_INVOKE<number>("puzzles_forget", undefined, options),
+	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
+	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
 };
 
 /** Built-in Tauri events */
@@ -372,7 +372,7 @@ export type MockCommandHandlers = {
     puzzlesRecord: (args: { puzzleId: string; solved: boolean }) => PuzzleProgress | Promise<PuzzleProgress>,
     puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
     puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
-    puzzlesForget: () => number | Promise<number>,
+    puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
 };
 
 /**

@@ -72,9 +72,12 @@ pub fn solved_ids(conn: &Connection) -> AppResult<Vec<String>> {
     Ok(ids)
 }
 
-/// Forgets all puzzle progress: every puzzle counts as new again. Returns how many were forgotten.
-pub fn forget_all(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute("DELETE FROM puzzle_progress", [])?)
+/// Forgets one puzzle: it counts as new again, so it can come back later. True if it was known.
+pub fn forget(conn: &Connection, puzzle_id: &str) -> AppResult<bool> {
+    Ok(conn.execute(
+        "DELETE FROM puzzle_progress WHERE puzzle_id = ?1",
+        [puzzle_id],
+    )? > 0)
 }
 
 #[cfg(test)]
@@ -103,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn tells_which_puzzles_are_solved_and_forgets_them() {
+    fn tells_which_puzzles_are_solved_and_forgets_one_at_a_time() {
         let conn = migrated_memory_db();
         record(&conn, "a", true, NOW).unwrap();
         record(&conn, "b", false, NOW).unwrap();
@@ -114,7 +117,8 @@ mod tests {
             HashSet::from(["a".to_string()])
         );
         assert_eq!(solved_ids(&conn).unwrap(), ["a", "c"]);
-        assert_eq!(forget_all(&conn).unwrap(), 3);
-        assert!(solved_ids(&conn).unwrap().is_empty());
+        assert!(forget(&conn, "a").unwrap());
+        assert!(!forget(&conn, "a").unwrap()); // already forgotten
+        assert_eq!(solved_ids(&conn).unwrap(), ["c"]); // only that one
     }
 }

@@ -156,14 +156,14 @@ describe("app start-up", () => {
 });
 
 describe("navigation", () => {
-  it("has Play, Analysis, Engines and Settings, with Puzzles and Learn coming soon", async () => {
+  it("has Play, Analysis, Puzzles, Engines and Settings, with Learn coming soon", async () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
 
     const main = screen.getByRole("navigation", { name: "Main" });
     expect(within(main).getByText("Play")).toBeInTheDocument();
-    expect(within(main).getByText("Puzzles").closest("[data-disabled]")).toBeInTheDocument();
+    expect(within(main).getByText("Puzzles").closest("[data-disabled]")).toBeNull();
     expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeInTheDocument();
 
     await userEvent.click(within(main).getByText("Analysis"));
@@ -650,5 +650,92 @@ describe("analysis page", () => {
       command: "settingsSet",
       args: { key: "display.evalBar", valueJson: "false" },
     });
+  });
+});
+
+describe("puzzles page", () => {
+  const puzzle = {
+    id: "00008",
+    fen: "r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP2bPP/7K b - - 0 24",
+    moves: ["f2g3", "e6e7", "b2b1", "b3c1", "b1c1", "h6c1"],
+    rating: 1866,
+    themes: ["crushing", "hangingPiece", "long", "middlegame"],
+  };
+  const puzzleBackend = () =>
+    backend({
+      puzzlesNext: () => puzzle,
+      puzzlesRecord: ({ puzzleId, solved }) => ({
+        puzzleId,
+        solved,
+        attempts: 1,
+        firstTriedAt: 0,
+        lastTriedAt: 0,
+      }),
+      puzzlesForget: () => true,
+      puzzlesThemes: () => [
+        { theme: "middlegame", count: 120 },
+        { theme: "fork", count: 40 },
+      ],
+      puzzlesStats: ({ levels }) => levels.map(() => ({ total: 60000, solved: 3 })),
+    });
+
+  it("asks for a puzzle of the chosen level and phase, and shows whose move it is", async () => {
+    const calls = puzzleBackend();
+    renderApp("/puzzles");
+    expect(await screen.findByTestId("puzzle-feedback")).toHaveTextContent(
+      "Your turn: find the best move for White.",
+    );
+    expect(screen.getByTestId("puzzle-stats")).toHaveTextContent("Solved 3 of 60,000 easy puzzles");
+    const asked = () =>
+      calls.calls
+        .filter((c) => c.command === "puzzlesNext")
+        .map((c) => (c.args as { filter: unknown }).filter);
+    expect(asked().at(-1)).toMatchObject({ minRating: 1000, maxRating: 1399, themes: [] });
+    await userEvent.click(screen.getByLabelText("Hard"));
+    await waitFor(() => expect(asked().at(-1)).toMatchObject({ minRating: 1800, maxRating: 2199 }));
+  });
+
+  it("showing the solution records a miss, and a finished puzzle can come back later", async () => {
+    const calls = puzzleBackend();
+    renderApp("/puzzles");
+    await screen.findByTestId("puzzle-feedback");
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    expect(screen.getByTestId("puzzle-rating")).toHaveTextContent("Rating 1866");
+    await waitFor(() =>
+      expect(calls.calls).toContainEqual({
+        command: "puzzlesRecord",
+        args: { puzzleId: "00008", solved: false },
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Solve again later" }));
+    await waitFor(() =>
+      expect(calls.calls).toContainEqual({ command: "puzzlesForget", args: { puzzleId: "00008" } }),
+    );
+    expect(screen.getByRole("button", { name: "It will come back later" })).toBeDisabled();
+  });
+
+  it("says so when no puzzle matches, and explains a loading error", async () => {
+    backend({
+      puzzlesNext: () => null,
+      puzzlesThemes: () => [],
+      puzzlesStats: ({ levels }) => levels.map(() => ({ total: 0, solved: 0 })),
+    });
+    renderApp("/puzzles");
+    expect(await screen.findByTestId("puzzle-feedback")).toHaveTextContent(
+      "No puzzle matches these choices.",
+    );
+  });
+
+  it("explains a puzzle that cannot be loaded", async () => {
+    backend({
+      puzzlesNext: () => {
+        throw new Error("the puzzle set is missing");
+      },
+      puzzlesThemes: () => [],
+      puzzlesStats: () => [],
+    });
+    renderApp("/puzzles");
+    expect(await screen.findByText(/Could not load a puzzle: the puzzle set is missing/)).toBeInTheDocument();
   });
 });

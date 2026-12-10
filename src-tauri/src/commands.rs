@@ -283,11 +283,13 @@ pub async fn puzzles_stats(
         .collect()
 }
 
-/// Forgets all puzzle progress: every puzzle counts as new again. Returns how many were forgotten.
+/// Forgets one puzzle (it counts as new again and can come back later). True if it was known.
 #[tauri::command]
-pub async fn puzzles_forget(state: State<'_, AppState>) -> Result<u32, CommandError> {
-    let forgotten = db_puzzles::forget_all(&state.db()?.lock())?;
-    Ok(u32::try_from(forgotten).unwrap_or(u32::MAX))
+pub async fn puzzles_forget(
+    state: State<'_, AppState>,
+    puzzle_id: String,
+) -> Result<bool, CommandError> {
+    Ok(db_puzzles::forget(&state.db()?.lock(), &puzzle_id)?)
 }
 
 /// The most recent unfinished game, to continue it.
@@ -749,7 +751,11 @@ mod ipc_tests {
         assert_eq!(stats[1]["solved"], 0);
         assert!(stats[0]["total"].as_i64().unwrap() > 40_000);
 
-        assert_eq!(invoke(&app, "puzzles_forget", json!({})).unwrap(), 1);
+        // Forgetting that one puzzle brings it back.
+        assert_eq!(
+            invoke(&app, "puzzles_forget", json!({ "puzzleId": first["id"] })).unwrap(),
+            true
+        );
         assert_eq!(
             invoke(&app, "puzzles_next", filter).unwrap()["id"],
             first["id"]
