@@ -138,7 +138,7 @@ function GameView({ game, tabs }: { game: ChampionshipGame; tabs: ReactNode }) {
           leftSection={<IconChartLine size={14} />}
           onClick={() => openInAnalysis(moves, ply, orientation)}
         >
-          Open in Analysis
+          Analyse
         </Button>
       </Stack>
     </LearnShell>

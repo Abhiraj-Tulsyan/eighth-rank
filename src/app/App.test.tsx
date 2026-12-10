@@ -13,7 +13,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { movesTo, newTree } from "@/features/analysis/tree";
+import { movesTo, newTree, node, ROOT } from "@/features/analysis/tree";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend, useVoiceStore } from "@/features/blindfold/listening";
@@ -1313,7 +1313,7 @@ describe("learn page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Nf3" }));
     expect(screen.getByRole("button", { name: "Nf3" })).toHaveAttribute("data-current");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("region", { name: "Moves" }).textContent).toBe("1.e4e52.Nf3Nc63.Bb5"),
@@ -1413,6 +1413,35 @@ describe("learn page", () => {
     expect(await screen.findByRole("list", { name: "Endgame positions" })).toBeInTheDocument();
   });
 
+  it("an endgame played out opens on the analysis board: from its position, at the last move, your side", async () => {
+    backend();
+    setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Queen checkmate" }));
+    const fen = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1";
+    act(() =>
+      useLearnStore.setState({
+        endgame: startSession({
+          id: "queen-mate",
+          name: "Queen checkmate",
+          fen,
+          learner: "white",
+          goal: { kind: "mate" },
+          source: "test",
+        }),
+      }),
+    );
+    act(() => void learn().endgameMove("h2", "h8")); // Qh8#
+    expect(await screen.findByTestId("endgame-status")).toHaveTextContent("Goal reached");
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(node(board.tree, ROOT).fen).toBe(fen);
+    expect(movesTo(board.tree, board.current)).toEqual(["h2h8"]);
+    expect(board.orientation).toBe("white");
+  });
+
   it("the computer starts when the learner defends with the side not to move", async () => {
     backend();
     setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
@@ -1441,7 +1470,7 @@ describe("learn page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
     expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     expect(useAnalysisBoard.getState()).toMatchObject({ current: "d2d4 d7d5", orientation: "black" });
     await waitFor(() =>
@@ -1514,6 +1543,22 @@ describe("puzzles page", () => {
       expect(calls.calls).toContainEqual({ command: "puzzlesForget", args: { puzzleId: "00008" } }),
     );
     expect(screen.getByRole("button", { name: "It will come back later" })).toBeDisabled();
+  });
+
+  it("a finished puzzle opens on the analysis board with its whole solution, from your side", async () => {
+    puzzleBackend();
+    renderApp("/puzzles");
+    await screen.findByTestId("puzzle-feedback");
+    // Not while it is being solved: the engine would give it away.
+    expect(screen.queryByRole("button", { name: "Analyse" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(node(board.tree, ROOT).fen).toBe(puzzle.fen);
+    // Lichess 00008: 24...Bxg3, then the solution 25.Rxe7 Qb1+ 26.Nc1 Qxc1+ 27.Qxc1.
+    expect(movesTo(board.tree, board.current)).toEqual(puzzle.moves);
+    expect(board.orientation).toBe("white"); // Black moved first: you are White
   });
 
   it("says so when no puzzle matches, and explains a loading error", async () => {

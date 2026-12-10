@@ -330,7 +330,7 @@ function OpeningView({ opening, tabs }: { opening: Opening; tabs: ReactNode }) {
           leftSection={<IconChartLine size={14} />}
           onClick={() => openInAnalysis(line, shownPly, practice?.color ?? orientation)}
         >
-          Open in Analysis
+          Analyse
         </Button>
       </Stack>
       <PromotionDialog

@@ -71,7 +71,7 @@ test.describe("learn: openings", () => {
   test("opens an opening in Analysis", async ({ page }) => {
     await openLearn(page);
     await openRuyLopez(page);
-    await page.getByRole("button", { name: "Open in Analysis" }).click();
+    await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bb5");
   });
@@ -93,6 +93,19 @@ test.describe("learn: endgames", () => {
     await expectMoves(page, []);
     await page.getByRole("button", { name: "Next position" }).click();
     await expect(page.getByTestId("endgame-name")).toHaveText("Rook checkmate");
+  });
+
+  test("an endgame played out opens in Analysis at its last move", async ({ page }) => {
+    await openLearn(page);
+    await page.getByRole("tab", { name: "Endgames" }).click();
+    await page.getByRole("button", { name: "Queen checkmate" }).click();
+    await clickMove(page, "e1", "e2");
+    await expect.poll(async () => (await moves(page)).length).toBe(2);
+    const played = await moves(page);
+    await page.getByRole("button", { name: "Analyse" }).click();
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    await expect(page.locator('[aria-label="Moves"]')).toContainText(played[0] ?? "");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText(played[1] ?? "");
   });
 
   test("a draw position counts the moves, and the computer starts when it has the move", async ({ page }) => {
@@ -117,7 +130,7 @@ test.describe("learn: World Championship games", () => {
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
-    await page.getByRole("button", { name: "Open in Analysis" }).click();
+    await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
     await page.keyboard.press("End");

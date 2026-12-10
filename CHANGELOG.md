@@ -94,6 +94,9 @@ All notable changes are listed here. The format follows
 - **When a game against the computer ends:** **Play again** starts the next game at once with
   the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
   finished game on the analysis board at its last move.
+- **Analyse** wherever a game is shown, with the same button: an opening line and a World
+  Championship game (at the move shown), an endgame you played out against Stockfish, and a
+  puzzle once it is finished (with its whole solution; not while you are solving it).
 
 ## [0.1.0] — 2026-12-10
 
