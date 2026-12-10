@@ -122,3 +122,51 @@ pub fn record_phrase(
     drop(stream);
     Ok(ends.speech().to_vec())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpal::traits::{DeviceTrait, HostTrait};
+
+    /// A tool, not a test: which microphone the app opens and how loud it is.
+    /// Prints levels only; nothing is kept.
+    #[test]
+    #[ignore]
+    fn microphone_levels() {
+        let host = cpal::default_host();
+        println!("host: {:?}", host.id());
+        let device = host.default_input_device().expect("a default input");
+        println!("default input: {:?}", device.description().map(|d| d.name().to_string()));
+        let config = device.default_input_config().expect("a config");
+        println!("config: {config:?}");
+        for d in host.input_devices().expect("devices") {
+            println!("  input device: {:?}", d.description().map(|d| d.name().to_string()));
+        }
+        // Raw levels, every 250 ms, straight from the stream.
+        let (tx, rx) = mpsc::channel();
+        let channels = usize::from(config.channels());
+        let rate = config.sample_rate();
+        let stream = build::<f32>(&device, config.config(), tx).expect("stream");
+        stream.play().expect("play");
+        let mut window = Vec::new();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                window.extend(to_mono(&chunk, channels));
+                if window.len() >= rate as usize / 4 {
+                    let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
+                    let peak = window.iter().fold(0f32, |m, s| m.max(s.abs()));
+                    println!("level rms {rms:.5} peak {peak:.5}");
+                    window.clear();
+                }
+            }
+        }
+        drop(stream);
+        let cancel = AtomicBool::new(false);
+        let limits = Limits { end_silence_ms: 700, wait_ms: 3_000, max_ms: 3_000 };
+        let started = Instant::now();
+        let audio = record_phrase(&limits, &cancel, |h| println!("{:>5} ms: {h:?}", started.elapsed().as_millis()))
+            .expect("recording");
+        println!("kept {} samples", audio.len());
+    }
+}
