@@ -8,7 +8,8 @@ import { defineConfig, devices } from "@playwright/test";
  *
  * WebKit matters: Tauri renders with WebKit on macOS and Linux.
  */
-const PORT = 1430;
+/** E2E_PORT lets two checkouts run their browser tests at the same time. */
+const PORT = Number(process.env.E2E_PORT ?? 1430);
 const viewport = { width: 1280, height: 820 };
 
 export default defineConfig({
