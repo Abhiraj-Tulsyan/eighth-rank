@@ -14,18 +14,16 @@ import logoUrl from "@/assets/logo.svg";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
-type Destination = "/" | "/games" | "/analysis" | "/engines" | "/settings";
+type Destination = "/" | "/games" | "/analysis" | "/puzzles" | "/engines" | "/settings";
 
 const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Play", icon: <IconChess size={18} /> },
   { to: "/games", label: "Games", icon: <IconHistory size={18} /> },
   { to: "/analysis", label: "Analysis", icon: <IconChartLine size={18} /> },
+  { to: "/puzzles", label: "Puzzles", icon: <IconPuzzle size={18} /> },
 ];
 
-const SOON: { label: string; icon: ReactNode }[] = [
-  { label: "Puzzles", icon: <IconPuzzle size={18} /> },
-  { label: "Learn", icon: <IconSchool size={18} /> },
-];
+const SOON: { label: string; icon: ReactNode }[] = [{ label: "Learn", icon: <IconSchool size={18} /> }];
 
 const BOTTOM: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/engines", label: "Engines", icon: <IconCpu size={18} /> },

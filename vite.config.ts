@@ -11,8 +11,8 @@ const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta
 /**
  * `virtual:local-sounds`: while developing (`pnpm dev`, `pnpm tauri dev`), the
  * sounds in the git-ignored sounds-local/ folder, named move / capture /
- * castle / check / checkmate. Builds and tests always get none, so a local
- * sound can never end up in a published app.
+ * castle / check / checkmate / wrong_move_puzzle. Builds and tests always get
+ * none, so a local sound can never end up in a published app.
  */
 function localSounds(): Plugin {
   const id = "virtual:local-sounds";
@@ -31,8 +31,8 @@ function localSounds(): Plugin {
       const found: Record<string, string> = {};
       if (developing && existsSync(dir)) {
         for (const file of readdirSync(dir)) {
-          const m = /^(move|capture|castle|check|checkmate)\.(wav|mp3|ogg)$/.exec(file);
-          if (m?.[1]) found[m[1]] = `/sounds-local/${file}`;
+          const m = /^(move|capture|castle|check|checkmate|wrong_move_puzzle)\.(wav|mp3|ogg)$/.exec(file);
+          if (m?.[1]) found[m[1] === "wrong_move_puzzle" ? "wrongMove" : m[1]] = `/sounds-local/${file}`;
         }
       }
       return `export default ${JSON.stringify(found)};`;

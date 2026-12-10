@@ -85,7 +85,7 @@ describe("the real app", () => {
   it("plays a move made with the mouse", async () => {
     await playMove(app, "e2", "e4");
     expect(await moves(app)).toEqual(["e4"]);
-    await clickButton(app, "New game");
+    await clickButton(app, "Reset board");
     await app.waitUntil(async () => (await moves(app)).length === 0);
   });
 
@@ -206,6 +206,24 @@ describe("the real app", () => {
       timeoutMsg: "no badge on the board",
     });
     expect(await badge()).toBe("blunder");
+  });
+
+  it("puzzles come from the bundled lichess set: a puzzle loads, its solution plays, the next one differs", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Puzzles"]')).click();
+    const feedback = async () => text(app, '[data-testid="puzzle-feedback"]');
+    // The first time, the puzzle set is loaded into its own database (a few seconds).
+    await app.waitUntil(async () => (await feedback()).startsWith("Your turn"), {
+      timeout: 60_000,
+      timeoutMsg: "no puzzle loaded from the bundled set",
+    });
+    const side = (await feedback()).includes("White") ? "white" : "black";
+    expect(await (await app.$('[data-testid="board"]')).getAttribute("data-orientation")).toBe(side);
+    const first = await text(app, '[data-testid="puzzle-feedback"] ~ div');
+    await clickButton(app, "Show solution");
+    await app.waitUntil(async () => (await feedback()) === "Here is the solution.", { timeout: 5_000 });
+    await clickButton(app, "Next puzzle");
+    await app.waitUntil(async () => (await feedback()).startsWith("Your turn"), { timeout: 10_000 });
+    expect(await text(app, '[data-testid="puzzle-feedback"] ~ div')).not.toBe(first);
   });
 
   it("keeps its data in the test folder, never the owner's", async () => {
