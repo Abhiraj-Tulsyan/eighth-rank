@@ -1,5 +1,6 @@
 import { ScrollArea, Text } from "@mantine/core";
 import { type ReactNode, useEffect, useRef } from "react";
+import { type MoveQuality, QUALITY_LABEL } from "./moveQuality";
 import classes from "./TreeMoves.module.css";
 import { type MoveTree, node, ROOT } from "./tree";
 
@@ -7,6 +8,8 @@ export interface TreeMovesProps {
   tree: MoveTree;
   current: string;
   onSelect(id: string): void;
+  /** How good the move to this node was, once judged (both sides' moves). */
+  qualityOf?: (id: string) => MoveQuality | null;
 }
 
 /** "12." before White's move, "12..." before Black's when it starts a line. */
@@ -20,7 +23,7 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
  * The moves as chess books print them: the main line, with side lines in
  * brackets after the move they replace, e.g. "1. e4 e5 (1... c5 2. Nf3) 2. Nf3".
  */
-export function TreeMoves({ tree, current, onSelect }: TreeMovesProps) {
+export function TreeMoves({ tree, current, onSelect, qualityOf }: TreeMovesProps) {
   const viewport = useRef<HTMLDivElement>(null);
 
   // Keep the selected move in view.
@@ -32,6 +35,7 @@ export function TreeMoves({ tree, current, onSelect }: TreeMovesProps) {
     const n = node(tree, id);
     const parent = node(tree, n.parent ?? ROOT);
     const number = moveNumber(parent.fen, numbered);
+    const quality = qualityOf?.(id) ?? null;
     // The number and its move stay on one row ("4." never ends a row without "O-O").
     return (
       <span key={id} className={classes.pair}>
@@ -45,6 +49,17 @@ export function TreeMoves({ tree, current, onSelect }: TreeMovesProps) {
         >
           {n.move?.san}
         </button>
+        {quality && (
+          <span
+            className={classes.quality}
+            style={{ color: QUALITY_LABEL[quality].color }}
+            data-quality={quality}
+            data-testid="move-quality"
+            title={QUALITY_LABEL[quality].name}
+          >
+            {QUALITY_LABEL[quality].symbol}
+          </span>
+        )}
       </span>
     );
   };

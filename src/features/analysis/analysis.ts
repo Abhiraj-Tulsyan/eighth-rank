@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { EngineConnection, errorMessage } from "@/engine/engineService";
 import type { EngineTransport } from "@/engine/transport";
 import type { InfoLine } from "@/engine/uciInfo";
-import { currentFen, type Game, positionFromFen } from "@/features/game/game";
+import { currentFen, type Game, newGame, playUci, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { type MoveQuality, newJudgements, type PositionEval, positionKey } from "./moveQuality";
@@ -91,10 +91,28 @@ function markFinal(fen: string): void {
   judgeReadyMoves();
 }
 
-/** Judges moves whose two positions are settled; earlier judgements are kept as they are. */
+/** The line shown on the analysis board as a game (built once per line; FIDE draw rules, as the board plays). */
+let boardLine: { board: AnalysisState["board"]; game: Game | null } = { board: null, game: null };
+function analysisBoardGame(): Game | null {
+  const { board } = useAnalysisStore.getState();
+  if (!board) return null;
+  if (boardLine.board !== board) {
+    let game: Game | null = newGame(board.startFen);
+    for (const uci of board.moves) game = game && playUci(game, uci, "fide");
+    boardLine = { board, game };
+  }
+  return boardLine.game;
+}
+
+/**
+ * Judges moves whose two positions are settled: the game's (for your moves) and
+ * the analysis board's line (both sides' moves). Earlier judgements are kept as they are.
+ */
 function judgeReadyMoves(): void {
   const { evals, judgements } = useAnalysisStore.getState();
-  const found = newJudgements(useGameStore.getState().game, evals, judgements);
+  let found = newJudgements(useGameStore.getState().game, evals, judgements);
+  const line = analysisBoardGame();
+  if (line) found = { ...found, ...newJudgements(line, evals, { ...judgements, ...found }) };
   if (Object.keys(found).length > 0) {
     useAnalysisStore.setState((s) => ({ judgements: { ...s.judgements, ...found } }));
   }
@@ -330,6 +348,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     }),
     useSettingsStore.subscribe(() => void reconcile()),
     useAnalysisStore.subscribe((s, prev) => {
+      if (s.board !== prev.board) judgeReadyMoves(); // e.g. back on a line whose positions are known
       if (s.viewers !== prev.viewers || s.hintStep !== prev.hintStep || s.board !== prev.board)
         void reconcile();
     }),

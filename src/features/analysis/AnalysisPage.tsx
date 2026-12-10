@@ -27,9 +27,9 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "@/app/appStore";
-import { Board } from "@/features/board/Board";
+import { Board, type BoardBadge } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import {
   checkedColor,
@@ -51,6 +51,7 @@ import { useAnalysisBoard } from "./analysisBoard";
 import { EngineLines } from "./EngineLines";
 import { EngineSettingsFields } from "./EngineSettings";
 import { EvalBar } from "./EvalBar";
+import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
 import { parsePosition } from "./parsePosition";
 import { TreeMoves } from "./TreeMoves";
 import { movesTo, newTree, node, pathTo, ROOT, treeFromGame } from "./tree";
@@ -93,6 +94,11 @@ function AnalysisSettings() {
             label="Eval bar"
             checked={settings.showEvalBar}
             onChange={(e) => void update("showEvalBar", e.currentTarget.checked)}
+          />
+          <Switch
+            label="Move feedback"
+            checked={settings.showMoveFeedback}
+            onChange={(e) => void update("showMoveFeedback", e.currentTarget.checked)}
           />
           <EngineSettingsFields />
         </Stack>
@@ -221,6 +227,23 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   }, []);
 
   const best = analysis.fen === here.fen ? analysis.lines[0] : undefined;
+
+  // How good each move of the tree was, for both sides, once judged (Settings: Move feedback).
+  const qualityOf = useCallback(
+    (id: string): MoveQuality | null => {
+      const n = node(tree, id);
+      if (!settings.showMoveFeedback || !n.move || n.parent === null) return null;
+      return analysis.judgements[moveKey(node(tree, n.parent).fen, n.move.uci)] ?? null;
+    },
+    [tree, analysis.judgements, settings.showMoveFeedback],
+  );
+  // The badge sits on the square the move being looked at landed on.
+  const badges = useMemo<BoardBadge[]>(() => {
+    const quality = qualityOf(current);
+    if (!quality || !here.move) return [];
+    const label = QUALITY_LABEL[quality];
+    return [{ square: here.move.to, text: label.symbol, color: label.color, name: quality }];
+  }, [qualityOf, current, here.move]);
   const onMove = (from: SquareName, to: SquareName) => {
     if (needsPromotion(pos, from, to)) {
       setPromotion({ from, to });
@@ -259,6 +282,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
             interactive={!ended}
             syncToken={sync}
             onMove={onMove}
+            badges={badges}
             aside={
               settings.showEvalBar ? (
                 <EvalBar
@@ -312,7 +336,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
             </Text>
           )}
           <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
-          <TreeMoves tree={tree} current={current} onSelect={board.select} />
+          <TreeMoves tree={tree} current={current} onSelect={board.select} qualityOf={qualityOf} />
           <Group gap="xs" p="sm" justify="space-between" wrap="nowrap" className={classes.actions}>
             <Group gap="xs" wrap="nowrap">
               <Tooltip label="Make this side line the main line" openDelay={400}>

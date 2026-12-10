@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import type { EngineTransport } from "@/engine/transport";
-import { currentFen, newGame } from "@/features/game/game";
+import { currentFen, newGame, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
 import {
@@ -12,7 +12,7 @@ import {
   startAnalysis,
   useAnalysisStore,
 } from "./analysis";
-import { JUDGE_DEPTH, positionKey } from "./moveQuality";
+import { JUDGE_DEPTH, moveKey, positionKey } from "./moveQuality";
 
 const analysis = () => useAnalysisStore.getState();
 const game = () => useGameStore.getState();
@@ -74,6 +74,8 @@ beforeEach(() => {
     finished: false,
     hintStep: 0,
     evals: {},
+    judgements: {},
+    board: null,
   });
   game().startGame({ color: "white", level: 3 });
 });
@@ -242,6 +244,30 @@ describe("hints", () => {
     expect(analysis().hintStep).toBe(2);
     game().tryMove("e2", "e4");
     expect(analysis().hintStep).toBe(0);
+  });
+});
+
+describe("move feedback on the analysis board", () => {
+  it("judges both sides' moves of the line on the board, as each position is analysed", async () => {
+    start();
+    leave = addAnalysisViewer();
+    const board = (moves: string[]) => {
+      const g = moves.reduce((x, u) => playUci(x, u, "fide") ?? x, newGame());
+      useAnalysisStore.setState({ board: { startFen: g.startFen, moves, fen: currentFen(g) } });
+      return g;
+    };
+    // The fake engine's best move is the first legal one (a2a3, then a7a5); scores are material.
+    for (const moves of [[], ["e2e4"], ["e2e4", "e7e5"], ["e2e4", "e7e5", "a2a3"]]) {
+      const g = board(moves);
+      await vi.waitFor(() => expect(analysis()).toMatchObject({ fen: currentFen(g), finished: true }));
+    }
+    const g = board(["e2e4", "e7e5", "a2a3"]);
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(3));
+    const fenAt = (ply: number) => (ply === 0 ? g.startFen : (g.moves[ply - 1]?.fenAfter ?? ""));
+    const mark = (ply: number) => analysis().judgements[moveKey(fenAt(ply), g.moves[ply]?.uci ?? "")];
+    expect(mark(0)).toBe("excellent"); // White's e4: not the engine's a3, nothing lost
+    expect(mark(1)).toBe("excellent"); // Black's e5 is judged too
+    expect(mark(2)).toBe("best"); // a3 after e4 e5 is the engine's first choice
   });
 });
 

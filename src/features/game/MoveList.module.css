@@ -80,6 +80,10 @@
   color: var(--mantine-color-yellow-7);
 }
 
+.quality[data-quality="miss"] {
+  color: var(--mantine-color-pink-7);
+}
+
 .quality[data-quality="mistake"] {
   color: var(--mantine-color-orange-7);
 }

@@ -49,3 +49,10 @@
 .variation .move {
   font-weight: 500;
 }
+
+/* How good the move was (★ ! ✓ ?! ✕ ? ??), right after it. */
+.quality {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 700;
+  margin-right: 4px;
+}

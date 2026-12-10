@@ -155,6 +155,45 @@ describe("the real app", () => {
     if (process.env.SCREENSHOTS) await app.saveScreenshot("screenshots/app-analysis.png");
   });
 
+  it("marks a real blunder on the analysis board: giving the queen away with 3.Qxf7+ (Kxf7)", async () => {
+    await clickButton(app, "New board");
+    for (const [from, to] of [
+      ["e2", "e4"],
+      ["e7", "e5"],
+      ["d1", "h5"],
+      ["b8", "c6"],
+    ] as const) {
+      await playMove(app, from, to, treeMoves);
+      await new Promise((r) => setTimeout(r, 1500)); // time for the real Stockfish to judge
+    }
+    await playMove(app, "h5", "f7", treeMoves);
+    const mark = async () =>
+      app.execute(
+        () =>
+          document
+            .querySelector(
+              '[aria-label="Moves"] [data-node="e2e4 e7e5 d1h5 b8c6 h5f7"] + [data-testid="move-quality"]',
+            )
+            ?.getAttribute("data-quality") ?? "",
+      );
+    await app.waitUntil(async () => (await mark()) !== "", {
+      timeout: 20_000,
+      timeoutMsg: "Qxf7+ was never judged",
+    });
+    expect(await mark()).toBe("blunder");
+    // The board draws its shapes on the next frame.
+    const badge = async () =>
+      app.execute(
+        () =>
+          document.querySelector('[data-testid="board"] [data-quality]')?.getAttribute("data-quality") ?? "",
+      );
+    await app.waitUntil(async () => (await badge()) !== "", {
+      timeout: 5_000,
+      timeoutMsg: "no badge on the board",
+    });
+    expect(await badge()).toBe("blunder");
+  });
+
   it("keeps its data in the test folder, never the owner's", async () => {
     await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
     await (await app.$("code")).waitForDisplayed();

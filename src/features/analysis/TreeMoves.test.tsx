@@ -47,4 +47,23 @@ describe("TreeMoves", () => {
     await userEvent.click(screen.getAllByRole("button", { name: "Nf3" })[1] as HTMLElement);
     expect(onSelect).toHaveBeenCalledWith("e2e4 e7e5 g1f3");
   });
+
+  it("shows each move's mark right after it, for both sides", () => {
+    const marks: Record<string, "best" | "blunder"> = { e2e4: "best", "e2e4 c7c5": "blunder" };
+    renderWithMantine(
+      <TreeMoves
+        tree={exampleTree()}
+        current={ROOT}
+        onSelect={() => undefined}
+        qualityOf={(id) => marks[id] ?? null}
+      />,
+    );
+    const shown = screen
+      .getAllByTestId("move-quality")
+      .map((m) => [m.previousElementSibling?.textContent, m.textContent]);
+    expect(shown).toEqual([
+      ["e4", "★"],
+      ["c5", "??"],
+    ]);
+  });
 });

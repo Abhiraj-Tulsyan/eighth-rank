@@ -8,6 +8,8 @@ const treeText = (page: Page) =>
     const words: string[] = [];
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
+      // The moves only, not their marks (★ ! ?? …).
+      if (walk.currentNode.parentElement?.closest('[data-testid="move-quality"]')) continue;
       const t = walk.currentNode.textContent?.trim();
       if (t) words.push(t);
     }
@@ -166,5 +168,21 @@ test.describe("analysis board", () => {
     await page.getByRole("button", { name: "Analysis settings" }).click();
     await expect(page.getByRole("switch", { name: "Eval bar" })).toBeAttached();
     await expect(page.getByRole("combobox", { name: "Engine" })).toHaveCount(0);
+  });
+
+  test("marks both sides' moves (move feedback), and puts the badge on the board", async ({ page }) => {
+    await openAnalysis(page);
+    // The test engine's first choices: a3 for White, then a5 for Black.
+    await move(page, "a2", "a3", "a3");
+    await move(page, "a7", "a5", "a5");
+    const marks = page.locator('[aria-label="Moves"] [data-testid="move-quality"]');
+    await expect(marks).toHaveCount(2);
+    await expect(marks.nth(0)).toHaveAttribute("data-quality", "best"); // White's a3
+    await expect(marks.nth(1)).toHaveAttribute("data-quality", "best"); // Black's a5
+    await expect(page.locator('[data-testid="board"] [data-quality="best"]')).toHaveCount(1); // badge on a5
+    // Switched off in the settings: no marks.
+    await page.getByRole("button", { name: "Analysis settings" }).click();
+    await page.getByRole("switch", { name: "Move feedback" }).click({ force: true });
+    await expect(marks).toHaveCount(0);
   });
 });
