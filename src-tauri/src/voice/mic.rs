@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
-use super::audio::{EndPointer, Heard, SAMPLE_RATE, resample, to_mono};
+use super::audio::{Denoiser, EndPointer, Heard, SAMPLE_RATE, resample, to_mono};
 use crate::error::{AppError, AppResult};
 
 /// How long a phrase may be, and how long to wait for it to start.
@@ -19,7 +19,8 @@ pub struct Limits {
 }
 
 pub const LIMITS: Limits = Limits {
-    end_silence_ms: 700,
+    // Long enough for the pause in "knight … f3", short enough not to wait around.
+    end_silence_ms: 550,
     wait_ms: 6_000,
     max_ms: 8_000,
 };
@@ -63,6 +64,7 @@ pub enum MicEvent {
 pub fn record_phrase(
     limits: &Limits,
     cancel: &AtomicBool,
+    denoiser: &mut Denoiser,
     mut on_event: impl FnMut(MicEvent),
 ) -> AppResult<Vec<f32>> {
     let host = cpal::default_host();
@@ -107,7 +109,10 @@ pub fn record_phrase(
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(chunk) => {
                 got_audio = true;
-                let heard = ends.push(&resample(&to_mono(&chunk, channels), rate, SAMPLE_RATE));
+                // Microphone → one channel → noise removed (at 48 kHz) → 16 kHz for Whisper.
+                let mono = resample(&to_mono(&chunk, channels), rate, Denoiser::RATE);
+                let clean = denoiser.process(&mono);
+                let heard = ends.push(&resample(&clean, Denoiser::RATE, SAMPLE_RATE));
                 if level_sent.elapsed() >= Duration::from_millis(100) {
                     level_sent = Instant::now();
                     on_event(MicEvent::Level(ends.level()));
@@ -189,7 +194,7 @@ mod tests {
             max_ms: 3_000,
         };
         let started = Instant::now();
-        let audio = record_phrase(&limits, &cancel, |e| {
+        let audio = record_phrase(&limits, &cancel, &mut Denoiser::default(), |e| {
             if let MicEvent::Heard(h) = e {
                 println!("{:>5} ms: {h:?}", started.elapsed().as_millis());
             }

@@ -5,6 +5,58 @@
 /// Whisper's input rate.
 pub const SAMPLE_RATE: u32 = 16_000;
 
+/// Removes steady background noise (hiss, fans, hum, keyboard clatter) with
+/// RNNoise, a small neural network from the Xiph/Opus project, ported to Rust
+/// (nnnoiseless, BSD licence). It works on 48 kHz mono in 10 ms frames and
+/// costs a few percent of one core. Speech goes through; what is left of the
+/// room is much quieter, so the end of a phrase is found sooner and Whisper
+/// hears the words more clearly.
+///
+/// It learns the room slowly (measured on hiss: −3 dB after 0.5 s, −6 dB
+/// after 1 s, −12 dB after 2–3 s), so one denoiser is kept for the whole
+/// session: what it learned while listening before carries over.
+pub struct Denoiser {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    pending: Vec<f32>,
+}
+
+impl Default for Denoiser {
+    fn default() -> Self {
+        Denoiser {
+            state: nnnoiseless::DenoiseState::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl Denoiser {
+    /// The rate RNNoise works at.
+    pub const RATE: u32 = 48_000;
+    const FRAME: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+
+    /// 48 kHz mono in (−1…1); returns the cleaned audio that is ready (whole
+    /// 10 ms frames; the rest waits for the next call).
+    pub fn process(&mut self, samples: &[f32]) -> Vec<f32> {
+        self.pending.extend_from_slice(samples);
+        let frames = self.pending.len() / Self::FRAME;
+        let mut out = vec![0.0; frames * Self::FRAME];
+        let mut input = [0.0f32; nnnoiseless::DenoiseState::FRAME_SIZE];
+        for (i, chunk) in self.pending.chunks_exact(Self::FRAME).enumerate() {
+            // RNNoise expects 16-bit sample values.
+            for (dst, src) in input.iter_mut().zip(chunk) {
+                *dst = src * 32_768.0;
+            }
+            let frame_out = &mut out[i * Self::FRAME..(i + 1) * Self::FRAME];
+            self.state.process_frame(frame_out, &input);
+            for v in frame_out.iter_mut() {
+                *v /= 32_768.0;
+            }
+        }
+        self.pending.drain(..frames * Self::FRAME);
+        out
+    }
+}
+
 /// Interleaved frames to one channel (the average of the channels).
 pub fn to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
     if channels <= 1 {
@@ -230,6 +282,78 @@ mod tests {
                 amplitude * ((x >> 16) as f32 / 32768.0 - 1.0)
             })
             .collect()
+    }
+
+    /// "knight f three" (espeak-ng, 16 kHz), the speech the noise tests use.
+    fn speech_48k() -> Vec<f32> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/voice/knight-f-three.wav");
+        let mut reader = hound::WavReader::open(path).expect("fixture");
+        let samples: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32_768.0)
+            .collect();
+        resample(&samples, SAMPLE_RATE, Denoiser::RATE)
+    }
+
+    #[test]
+    fn noise_removal_quietens_hiss_and_keeps_speech() {
+        let rate = Denoiser::RATE as usize;
+        let speech = speech_48k();
+        let lead = rate / 2; // half a second of room noise before the speech
+        let len = lead + speech.len() + rate / 2;
+        let hiss_level = 0.02; // a hissy webcam mic
+        let mut x: u32 = 99;
+        let noisy: Vec<f32> = (0..len)
+            .map(|i| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = hiss_level * ((x >> 16) as f32 / 32768.0 - 1.0) * 1.7;
+                let voice = if i >= lead {
+                    speech.get(i - lead).copied().unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                voice + noise
+            })
+            .collect();
+        let mut d = Denoiser::default();
+        // Earlier listening: three seconds of the same room, which it learns from.
+        let mut y: u32 = 7;
+        let earlier: Vec<f32> = (0..rate * 3)
+            .map(|_| {
+                y = y.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                hiss_level * ((y >> 16) as f32 / 32768.0 - 1.0) * 1.7
+            })
+            .collect();
+        d.process(&earlier);
+        let mut clean = Vec::new();
+        for chunk in noisy.chunks(441) {
+            clean.extend(d.process(chunk)); // odd chunk sizes, as a microphone sends
+        }
+        assert!(clean.len() + 480 > noisy.len());
+        let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+        // Measured: before any speech RNNoise takes off about 5 dB of hiss; once it
+        // has heard speech, about 30 dB (the quiet after a phrase is what ends it).
+        let noise_before = rms(&noisy[..lead]);
+        let noise_after = rms(&clean[..lead]);
+        assert!(
+            db(noise_after, noise_before) < -3.0,
+            "noise before speech {noise_before} -> {noise_after}"
+        );
+        let tail = lead + speech.len() + rate / 10..clean.len();
+        let (tail_before, tail_after) = (rms(&noisy[tail.clone()]), rms(&clean[tail]));
+        assert!(
+            db(tail_after, tail_before) < -15.0,
+            "noise after speech {tail_before} -> {tail_after}"
+        );
+        // The speech keeps most of its level (within 6 dB).
+        let words = lead..lead + speech.len();
+        let speech_before = rms(&noisy[words.clone()]);
+        let speech_after = rms(&clean[words]);
+        assert!(
+            db(speech_after, speech_before) > -6.0,
+            "speech {speech_before} -> {speech_after}"
+        );
     }
 
     #[test]

@@ -13,6 +13,8 @@ import { commands } from "@/lib/bindings";
 export interface SpeechBackend {
   /** Says `text`, cutting off anything still being said. */
   say(text: string): Promise<void>;
+  /** Stops speaking (before listening, so the microphone does not hear the app). */
+  stop?(): Promise<void>;
 }
 
 /** The parts of the Web Speech API used here (so tests can provide a fake). */
@@ -45,6 +47,9 @@ export function webSpeechBackend(
       }
       synth.speak(utterance);
     },
+    async stop() {
+      synth.cancel();
+    },
   };
 }
 
@@ -52,6 +57,9 @@ export function webSpeechBackend(
 export const nativeSpeechBackend: SpeechBackend = {
   async say(text) {
     await commands.speechSay(text);
+  },
+  async stop() {
+    await commands.speechStop();
   },
 };
 
@@ -67,6 +75,16 @@ export function setSpeechBackend(next: SpeechBackend | null | undefined): void {
 function defaultBackend(): SpeechBackend {
   const synth = (globalThis as { speechSynthesis?: MinimalSynthesis }).speechSynthesis;
   return synth ? webSpeechBackend(synth) : nativeSpeechBackend;
+}
+
+/** Stops anything being said. Never throws. */
+export async function stopSpeaking(): Promise<void> {
+  try {
+    if (backend === undefined) backend = defaultBackend();
+    await backend?.stop?.();
+  } catch {
+    // nothing was being said, or speech is unavailable: either way, quiet
+  }
 }
 
 /** Says `text` out loud. Never throws. */

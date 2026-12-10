@@ -391,6 +391,15 @@ pub async fn speech_say(text: String) -> Result<(), CommandError> {
     Ok(())
 }
 
+/// Stops what the system speech service is saying (Linux).
+#[tauri::command]
+pub async fn speech_stop() -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(|| crate::speech::stop_with(crate::speech::SPD_SAY))
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
 /// Whether the speech model for listening is on this computer.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -473,9 +482,14 @@ pub async fn voice_listen(
     }
     let cancel = Arc::clone(&state.voice.cancel);
     cancel.store(false, Ordering::Relaxed);
+    let denoiser = Arc::clone(&state.voice.denoiser);
     let heard = tauri::async_runtime::spawn_blocking(move || -> crate::error::AppResult<String> {
-        let audio =
-            crate::voice::mic::record_phrase(&crate::voice::mic::LIMITS, &cancel, |e| match e {
+        let mut denoiser = denoiser.lock().unwrap_or_else(|e| e.into_inner());
+        let audio = crate::voice::mic::record_phrase(
+            &crate::voice::mic::LIMITS,
+            &cancel,
+            &mut denoiser,
+            |e| match e {
                 crate::voice::mic::MicEvent::Heard(crate::voice::audio::Heard::Speaking) => {
                     let _ = on_event.send(ListenEvent::Speaking);
                 }
@@ -483,7 +497,8 @@ pub async fn voice_listen(
                     let _ = on_event.send(ListenEvent::Level { level });
                 }
                 crate::voice::mic::MicEvent::Heard(_) => {}
-            })?;
+            },
+        )?;
         if audio.is_empty() || cancel.load(Ordering::Relaxed) {
             return Ok(String::new());
         }

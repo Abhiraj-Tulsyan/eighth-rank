@@ -56,6 +56,8 @@ export const commands = {
 	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
 	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
 	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
+	/** Stops what the system speech service is saying (Linux). */
+	speechStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_stop", undefined, options),
 	voiceModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceModelStatus>("voice_model_status", undefined, options),
 	/**
 	 * Downloads the speech model once (checked against its published SHA-256).
@@ -426,6 +428,7 @@ export type MockCommandHandlers = {
     puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
     puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
     puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
+    speechStop: () => null | Promise<null>,
     voiceModelStatus: () => VoiceModelStatus | Promise<VoiceModelStatus>,
     voiceModelDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
@@ -535,6 +538,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "puzzles_themes": calls.push({ command: "puzzlesThemes", args }); return mockCommandHandler(mockHandlers.puzzlesThemes, "puzzles_themes", args);
             case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
             case "puzzles_forget": calls.push({ command: "puzzlesForget", args }); return mockCommandHandler(mockHandlers.puzzlesForget, "puzzles_forget", args);
+            case "speech_stop": calls.push({ command: "speechStop", args }); return mockCommandHandler(mockHandlers.speechStop, "speech_stop", args);
             case "voice_model_status": calls.push({ command: "voiceModelStatus", args }); return mockCommandHandler(mockHandlers.voiceModelStatus, "voice_model_status", args);
             case "voice_model_download": calls.push({ command: "voiceModelDownload", args }); return mockCommandHandler(mockHandlers.voiceModelDownload, "voice_model_download", args);
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);

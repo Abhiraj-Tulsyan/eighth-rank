@@ -22,6 +22,8 @@ pub struct VoiceState {
     recognizer: Mutex<Option<Arc<Recognizer>>>,
     pub cancel: Arc<AtomicBool>,
     pub busy: AtomicBool,
+    /// Kept between phrases: it learns the room's noise over a few seconds.
+    pub denoiser: Arc<Mutex<audio::Denoiser>>,
 }
 
 impl VoiceState {

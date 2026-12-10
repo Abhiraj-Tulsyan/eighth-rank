@@ -49,6 +49,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::puzzles_themes,
             commands::puzzles_stats,
             commands::puzzles_forget,
+            commands::speech_stop,
             commands::voice_model_status,
             commands::voice_model_download,
             commands::voice_listen,

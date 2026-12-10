@@ -7,6 +7,7 @@ import {
   pickVoice,
   say,
   setSpeechBackend,
+  stopSpeaking,
   webSpeechBackend,
 } from "./speech";
 
@@ -102,5 +103,33 @@ describe("say", () => {
     expect("speechSynthesis" in globalThis).toBe(false);
     await say("Black played e5");
     expect(said).toEqual(["Black played e5"]);
+  });
+});
+
+describe("stopping speech before listening", () => {
+  it("cancels the webview's speech, and asks the Rust side on Linux", async () => {
+    let cancelled = 0;
+    const synth: MinimalSynthesis = { cancel: () => void cancelled++, speak: () => {}, getVoices: () => [] };
+    setSpeechBackend(webSpeechBackend(synth));
+    await stopSpeaking();
+    expect(cancelled).toBe(1);
+
+    const calls: string[] = [];
+    mockCommands({
+      speechStop: () => {
+        calls.push("stop");
+        return null;
+      },
+    });
+    setSpeechBackend(nativeSpeechBackend);
+    await stopSpeaking();
+    expect(calls).toEqual(["stop"]);
+  });
+
+  it("never throws, and does nothing when speech is off", async () => {
+    setSpeechBackend({ say: async () => {}, stop: () => Promise.reject(new Error("no service")) });
+    await expect(stopSpeaking()).resolves.toBeUndefined();
+    setSpeechBackend(null);
+    await expect(stopSpeaking()).resolves.toBeUndefined();
   });
 });

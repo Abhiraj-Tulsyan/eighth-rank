@@ -21,6 +21,32 @@ pub struct Recognizer {
     ctx: WhisperContext,
 }
 
+/// Speed against accuracy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    /// Beam search width; 1 is greedy (fastest).
+    pub beam: i32,
+    /// Encode only as much of Whisper's 30-second window as the audio needs
+    /// (the encoder is most of the time; a phrase is 1–3 seconds).
+    pub fit_window: bool,
+    /// Retry at higher temperatures when unsure (slower, rarely helps here:
+    /// the legal-move matcher handles a doubtful reading).
+    pub fallback: bool,
+}
+
+/// Measured on 12 recorded phrases (debug build, 8 threads): beam search with
+/// retries took 0.7 s, with spikes to 1.4–2.3 s; greedy without retries 0.68 s
+/// every time, reading the same words. A fitted window made Whisper repeat
+/// itself ("knight f3, knight f3, …"), so the full window stays.
+pub const TUNING: Tuning = Tuning {
+    beam: 1,
+    fit_window: false,
+    fallback: false,
+};
+
+/// Whisper's encoder positions per second of audio (1500 for 30 s).
+const CTX_PER_SECOND: usize = 50;
+
 impl Recognizer {
     pub fn load(model: &Path) -> AppResult<Recognizer> {
         let path = model
@@ -33,6 +59,10 @@ impl Recognizer {
 
     /// The words in `audio` (16 kHz mono), as Whisper wrote them.
     pub fn transcribe(&self, audio: &[f32]) -> AppResult<String> {
+        self.transcribe_with(audio, &TUNING)
+    }
+
+    pub fn transcribe_with(&self, audio: &[f32], tuning: &Tuning) -> AppResult<String> {
         let mut samples = audio.to_vec();
         if samples.len() < MIN_SAMPLES {
             samples.resize(MIN_SAMPLES, 0.0);
@@ -41,10 +71,22 @@ impl Recognizer {
             .ctx
             .create_state()
             .map_err(|e| AppError::Speech(format!("speech recognition failed to start: {e}")))?;
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
+        let mut params = if tuning.beam > 1 {
+            FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: tuning.beam,
+                patience: -1.0,
+            })
+        } else {
+            FullParams::new(SamplingStrategy::Greedy { best_of: 1 })
+        };
+        if tuning.fit_window {
+            // Room for the audio plus a margin; never more than the model's 30 s.
+            let seconds = samples.len().div_ceil(SAMPLE_RATE as usize);
+            params.set_audio_ctx(((seconds + 1) * CTX_PER_SECOND).min(1500) as i32);
+        }
+        if !tuning.fallback {
+            params.set_temperature_inc(0.0);
+        }
         params.set_language(Some("en"));
         params.set_n_threads(threads());
         params.set_initial_prompt(CHESS_PROMPT);
@@ -130,18 +172,51 @@ mod tests {
             .map(|e| e.unwrap().path())
             .collect();
         files.sort();
-        for file in files
-            .iter()
-            .filter(|f| f.extension().is_some_and(|e| e == "wav"))
-        {
-            let audio = read_wav(file);
-            let t = std::time::Instant::now();
-            let text = recognizer.transcribe(&audio).unwrap();
-            println!(
-                "{} {:>5} ms  {text:?}",
-                file.display(),
-                t.elapsed().as_millis()
-            );
+        let variants = [
+            ("now: beam 5, 30 s window, retries", TUNING),
+            (
+                "greedy, fitted window, no retries",
+                Tuning {
+                    beam: 1,
+                    fit_window: true,
+                    fallback: false,
+                },
+            ),
+            (
+                "beam 5, fitted window, no retries",
+                Tuning {
+                    beam: 5,
+                    fit_window: true,
+                    fallback: false,
+                },
+            ),
+            (
+                "greedy, 30 s window, no retries",
+                Tuning {
+                    beam: 1,
+                    fit_window: false,
+                    fallback: false,
+                },
+            ),
+        ];
+        for (name, tuning) in variants {
+            println!("== {name}");
+            let mut total = 0;
+            for file in files
+                .iter()
+                .filter(|f| f.extension().is_some_and(|e| e == "wav"))
+            {
+                let audio = read_wav(file);
+                let t = std::time::Instant::now();
+                let text = recognizer.transcribe_with(&audio, &tuning).unwrap();
+                let ms = t.elapsed().as_millis();
+                total += ms;
+                println!(
+                    "{} {ms:>5} ms  {text:?}",
+                    file.file_name().unwrap().to_string_lossy()
+                );
+            }
+            println!("   total {total} ms");
         }
     }
 }

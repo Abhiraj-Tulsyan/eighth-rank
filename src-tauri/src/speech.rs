@@ -59,6 +59,23 @@ pub fn say_with(program: &str, text: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Stops whatever the speech service is saying (before listening, so the
+/// microphone does not hear the app's own voice).
+pub fn stop_with(program: &str) -> AppResult<()> {
+    Command::new(program)
+        .arg("--cancel")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|_| ())
+        .map_err(|e| {
+            AppError::Speech(format!(
+                "the system speech service ({program}) could not be started: {e}"
+            ))
+        })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -93,6 +110,15 @@ mod tests {
             fs::read_to_string(log).unwrap(),
             "--cancel|\n--|knight f3, check|\n--cancel|\n--|-e takes d5|\n"
         );
+    }
+
+    #[test]
+    fn stopping_cancels_what_is_being_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, log) = fake_spd_say(dir.path(), 0);
+        stop_with(&program).unwrap();
+        assert_eq!(fs::read_to_string(log).unwrap(), "--cancel|\n");
+        assert!(stop_with("/nonexistent/spd-say").is_err());
     }
 
     #[test]
