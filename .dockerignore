@@ -1,0 +1,6 @@
+# The test image (docker/test.Dockerfile) copies in only the files listed
+# below; the repository itself is mounted when the container runs. Leaving
+# everything else out keeps the build context tiny: no node_modules,
+# src-tauri/target, dist*, coverage, test-results, playwright-report or .git.
+*
+!rust-toolchain.toml

@@ -1,0 +1,108 @@
+/**
+ * Plays the computer's moves. Watches the game and the engine; whenever it is
+ * the computer's turn it asks the engine for a move and plays it.
+ *
+ * Safety: every search is tagged with the game's `generation`. A new game, a
+ * take-back or a resignation bumps it, stops the running search, and the late
+ * answer is dropped, so an old move can never land on a new position.
+ */
+import type { EngineConnection } from "@/engine/engineService";
+import { currentPosition, outcomeOf } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
+import { computerLevel } from "./levels";
+
+export interface ComputerOpponentDeps {
+  getConnection: () => EngineConnection | null;
+  /** Re-checks whenever this fires (e.g. the engine becomes ready). */
+  subscribeEngine: (listener: () => void) => () => void;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const store = useGameStore;
+  /** The search in progress; `stopping` once it has been asked to stop (only ever ask once). */
+  let running: { generation: number; connection: EngineConnection; stopping: boolean } | null = null;
+  let configured: { connection: EngineConnection; gameSerial: number; level: number } | null = null;
+  let stopped = false;
+
+  async function think(connection: EngineConnection, generation: number): Promise<void> {
+    const s = store.getState();
+    const level = computerLevel(s.level);
+    running = { generation, connection, stopping: false };
+    s.setThinking(true);
+    s.setEngineError(null);
+    try {
+      if (
+        configured?.connection !== connection ||
+        configured.gameSerial !== s.gameSerial ||
+        configured.level !== s.level
+      ) {
+        if (configured?.connection !== connection || configured.gameSerial !== s.gameSerial) {
+          await connection.newGame();
+        }
+        await connection.configure(level.options);
+        configured = { connection, gameSerial: s.gameSerial, level: s.level };
+      }
+      // Something may have changed while the engine was being prepared.
+      if (stopped || store.getState().generation !== generation) return;
+      const started = now();
+      const move = await connection.bestMove({
+        startFen: s.game.startFen,
+        moves: s.game.moves.map((m) => m.uci),
+        limits: level.limits,
+      });
+      const wait = level.minThinkMs - (now() - started);
+      if (wait > 0) await sleep(wait);
+      if (stopped || store.getState().generation !== generation) return;
+      if (move === null) {
+        store.getState().setEngineError("the engine found no move in this position");
+      } else {
+        store.getState().applyComputerMove(move, generation);
+      }
+    } catch (err) {
+      if (!stopped && store.getState().generation === generation) {
+        store.getState().setEngineError(`the computer could not move: ${(err as Error).message}`);
+      }
+      configured = null;
+    } finally {
+      if (running?.generation === generation) running = null;
+      if (store.getState().generation === generation) store.getState().setThinking(false);
+      // The situation may have changed while this search ran (e.g. a new game
+      // where the computer moves first): look again.
+      queueMicrotask(check);
+    }
+  }
+
+  function check(): void {
+    if (stopped) return;
+    const s = store.getState();
+    // Something invalidated the running search: stop it, the answer will be dropped.
+    if (running && running.generation !== s.generation) {
+      // Ask once. Sending "stop" itself changes things (the engine log), which
+      // calls check() again: asking every time looped until the stack ran out.
+      if (!running.stopping) {
+        running.stopping = true;
+        void running.connection.stop();
+      }
+      return;
+    }
+    if (running || s.mode !== "vs_engine" || outcomeOf(s.game) || s.engineError) return;
+    if (currentPosition(s.game).turn === s.playerColor) return;
+    const connection = deps.getConnection();
+    if (!connection) return; // waits until the engine is ready
+    void think(connection, s.generation);
+  }
+
+  const unsubscribeGame = store.subscribe(check);
+  const unsubscribeEngine = deps.subscribeEngine(check);
+  check();
+  return () => {
+    stopped = true;
+    unsubscribeGame();
+    unsubscribeEngine();
+    if (running) void running.connection.stop();
+  };
+}

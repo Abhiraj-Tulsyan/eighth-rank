@@ -1,0 +1,142 @@
+# Database, migrations and backups
+
+## The upgrade guarantee
+
+> **Installing a new version never loses or corrupts existing user data.**
+
+The guarantee rests on four protections. Each one is enforced by tests, not
+left to good intentions:
+
+1. **Migrations only move forward and only add.** Data from older versions is
+   carried into the new shape and never dropped.
+2. **A verified backup is taken before any migration runs.** If something
+   still goes wrong, the previous state can be restored.
+3. **Each migration runs in a transaction.** If it fails halfway, the
+   database rolls back to exactly where it was, and the app reports the error
+   instead of opening a half-upgraded file.
+4. **Upgrade tests run on every pull request.** CI opens a saved database
+   from *every* released schema version, upgrades it to the latest, and checks
+   that every row is still present and correct.
+
+## Data location
+
+All user data is stored in the OS's per-user app-data folder, which Tauri
+resolves from the app identifier:
+
+| OS | Folder |
+|---|---|
+| Windows | `C:\Users\<name>\AppData\Roaming\<identifier>\` |
+| macOS | `~/Library/Application Support/<identifier>/` |
+| Linux | `~/.local/share/<identifier>/` |
+| Android | the app's private storage |
+
+```
+<app data folder>/
+├── eighth-rank.db       all user data, including settings (one file, one backup)
+├── backups/          default location; the user can choose another folder
+├── engines/          engines the user adds (Stockfish ships inside the app)
+└── logs/
+```
+
+**The identifier must never change after the first public release.** If it
+changes, the app looks in a new folder and the user's data appears lost.
+
+SQLite is a library inside the app, not a server. Nothing to install and no
+open port.
+
+## Connection settings
+
+Every time the database is opened:
+
+```sql
+PRAGMA journal_mode = WAL;     -- crash-safe; readers don't block the writer
+PRAGMA synchronous = FULL;     -- every commit is fully on disk before returning
+PRAGMA foreign_keys = ON;      -- relationships are enforced
+PRAGMA busy_timeout = 5000;    -- wait instead of failing if briefly locked
+```
+
+All tables are `STRICT`, so SQLite rejects values of the wrong type.
+
+## Schema version 1 (`migrations/0001_initial.sql`)
+
+| Table | Purpose |
+|---|---|
+| `settings` | Key/value preferences. Values are JSON. Missing keys fall back to defaults in code, so an upgrade never needs to rewrite them. |
+| `engines` | Engines the user has registered: name, path (`bundled:stockfish` for the built-in one), and only the UCI options the user changed. |
+| `games` | One row per game. Its id is a UUID v7, so games stay unique when merged or synced across devices later. Moves, comments and side lines are stored as PGN. Also stores status, mode, players, engine setup, result and termination. |
+
+The exact SQL is in the migration file. Timestamps are integers (Unix
+milliseconds, UTC).
+
+Planned for later, each added by its own migration: `puzzle_attempts`,
+`puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,
+`opening_reviews`, `lesson_progress`, `position_evals`.
+
+## Migration rules
+
+1. **Numbered SQL files** in `src-tauri/migrations/`: `0001_initial.sql`,
+   `0002_<what>.sql`, and so on. They run in order. The schema version is
+   stored in SQLite's `PRAGMA user_version` (managed by `rusqlite_migration`).
+2. **Each migration runs inside a transaction.** All of it applies or none of
+   it does.
+3. **A migration is frozen once it is merged into `main`.** It is never
+   edited, deleted, renamed or reordered. A mistake is fixed by writing a new
+   migration. While a migration is still in an unmerged pull request it can be
+   edited freely.
+4. **`migrations.lock`** records the SHA-256 of every frozen migration. A Rust
+   test fails if any locked migration changes or disappears. To freeze a new
+   migration, run `pnpm migrations:lock` and commit the updated lock.
+5. **No migration drops user data.** To change a table's shape, the migration
+   creates the new table, copies every row across, then swaps the tables, all
+   in the same transaction. This is SQLite's recommended "12-step" pattern. A
+   test checks the row counts.
+6. **Backup before migrating.** If the database exists and has pending
+   migrations, the app first writes
+   `backups/pre-migration-v<from>-to-v<to>-<timestamp>.db` with
+   `VACUUM INTO`. It then checks the copy with `PRAGMA integrity_check`, and
+   only after that runs the migrations. If the backup fails, nothing is
+   migrated and the app shows an error.
+7. **Newer database, older app:** if `user_version` is higher than the app
+   knows (the user installed an older version), the app refuses to touch the
+   file and explains why. It never "repairs" it.
+8. **After migrating,** the app runs `PRAGMA integrity_check` and
+   `PRAGMA foreign_key_check`.
+
+## Upgrade tests (CI)
+
+- `src-tauri/tests/fixtures/db/v<N>.db` holds a database **for every
+  released schema version**, filled with representative sample data: games
+  with comments and side lines, settings, and a custom engine.
+- **When a release includes a new schema version, its fixture is added in the
+  same pull request.** The fixture is generated by a test helper and committed.
+  Like migrations, fixtures are frozen once merged.
+- The test opens each fixture, runs the app's normal startup path (backup and
+  migrations), then checks:
+  - the version is now the latest;
+  - the pre-migration backup exists and passes `integrity_check`;
+  - every row from the fixture is still there with the same values;
+  - `integrity_check` and `foreign_key_check` both pass.
+- Fresh-install test: an empty folder migrates to the latest version.
+- Downgrade test: a database newer than the app is refused and left untouched
+  (its file hash is unchanged).
+
+## Backups (built in M5; the pre-migration backup is in M1)
+
+- **Method:** `VACUUM INTO '<file>'` gives a consistent, compact copy even
+  while the app is running. Each copy is checked with `integrity_check` before
+  it counts as good.
+- **When:** at launch, and every few hours while the app is open, if the last
+  good backup is older than the chosen interval. Desktop apps aren't always
+  running, so a fixed clock time would be missed.
+- **Settings:**
+  - how often (daily by default, weekly, or off);
+  - how many to keep (default 7; older automatic backups are deleted);
+  - which folder (it can be a synced folder, such as Google Drive or OneDrive).
+- **Safety copies:** taken before every migration and every restore. These are
+  kept separately and never removed by the regular rotation; the last 3 of
+  each kind are kept.
+- **Restore:** Settings → Backups → choose a backup. The current database is
+  saved as a safety copy first, then the backup replaces it and the database
+  reopens.
+- **Corruption check:** every launch runs `PRAGMA quick_check`. If the database
+  is damaged, the app offers to restore the newest good backup.

@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting! Please check that the bug has not been reported already.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: For board problems, the moves (PGN) or the position (FEN) help a lot.
+      placeholder: |
+        1. Start a new game
+        2. Play 1. e4 e5 2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 8th Rank version
+      description: Shown at the bottom right of the window.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS, Linux, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >
+        Optional. The app log is in the app-data folder under `logs/`
+        (Linux: ~/.local/share/org.eighthrank.chess/logs). The Engines page also has an engine log.
+      render: text

@@ -1,0 +1,283 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import type { EngineTransport } from "@/engine/transport";
+import { currentFen, newGame } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
+import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
+import { addAnalysisViewer, lineToSan, numberLine, startAnalysis, useAnalysisStore } from "./analysis";
+import { JUDGE_DEPTH, positionKey } from "./moveQuality";
+
+const analysis = () => useAnalysisStore.getState();
+const game = () => useGameStore.getState();
+
+let stop: (() => void) | null = null;
+let leave: (() => void) | null = null;
+let transports: FakeEngineTransport[] = [];
+
+function settings(changes: Partial<Settings>) {
+  useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, ...changes } });
+}
+
+/** Starts the analysis service with fake engines (one new process per start). */
+function start(
+  opts: { engine?: { id: number } | null; transport?: () => EngineTransport; threads?: number } = {},
+) {
+  const listeners = new Set<() => void>();
+  let engine = opts.engine === undefined ? { id: 1 } : opts.engine;
+  stop = startAnalysis({
+    engine: () => engine,
+    createTransport: () => {
+      if (opts.transport) return opts.transport();
+      const t = new FakeEngineTransport({ thinkMs: 5 });
+      transports.push(t);
+      return t;
+    },
+    subscribeEngine: (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    ...(opts.threads === undefined ? {} : { threads: opts.threads }),
+  });
+  return {
+    setEngine(next: { id: number } | null) {
+      engine = next;
+      for (const l of listeners) l();
+    },
+  };
+}
+
+beforeEach(() => {
+  transports = [];
+  settings({});
+  useAnalysisStore.setState({
+    status: "off",
+    error: null,
+    fen: null,
+    lines: [],
+    finished: false,
+    hintStep: 0,
+    evals: {},
+  });
+  game().startGame({ color: "white", level: 3 });
+});
+
+afterEach(() => {
+  leave?.();
+  leave = null;
+  stop?.();
+  stop = null;
+});
+
+describe("when the analysis runs", () => {
+  it("does nothing until a Play page is open", async () => {
+    start();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transports).toHaveLength(0);
+    expect(analysis().status).toBe("off");
+  });
+
+  it("analyses the live position of a game, with the eval bar on (the default)", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(analysis().status).toBe("running");
+    expect(analysis().fen).toBe(currentFen(game().game));
+    expect(analysis().lines[0]?.pv[0]).toBe("a2a3");
+    expect(transports[0]?.sent).toContain(`go depth ${DEFAULT_SETTINGS.analysisDepth}`);
+  });
+
+  it("never runs on the free board", async () => {
+    game().newBoard();
+    start();
+    leave = addAnalysisViewer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transports).toHaveLength(0);
+  });
+
+  it("closes the engine when nothing needs it any more", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    settings({ showEvalBar: false, showEngineLines: false, showMoveFeedback: false });
+    await vi.waitFor(() => expect(analysis().status).toBe("off"));
+    expect(transports[0]?.stopped).toBe(true);
+    expect(analysis().lines).toEqual([]);
+  });
+
+  it("stops when the Play page closes", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    leave();
+    leave = null;
+    await vi.waitFor(() => expect(transports[0]?.stopped).toBe(true));
+  });
+
+  it("waits for the app to know which engine to use", async () => {
+    const service = start({ engine: null });
+    leave = addAnalysisViewer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(transports).toHaveLength(0);
+    service.setEngine({ id: 1 });
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+  });
+});
+
+describe("what it searches", () => {
+  it("shows as many lines as chosen, to the chosen depth", async () => {
+    settings({ showEngineLines: true, engineLineCount: 2, analysisDepth: 9 });
+    start({ threads: 2 });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(2));
+    const sent = transports[0]?.sent ?? [];
+    expect(sent).toContain("setoption name MultiPV value 2");
+    expect(sent).toContain("setoption name Threads value 2");
+    expect(sent).toContain("go depth 9");
+    expect(analysis().lines.map((l) => l.multipv)).toEqual([1, 2]);
+  });
+
+  it("starts again on the new position after every move", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    game().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(analysis().fen).toBe(currentFen(game().game)));
+    await vi.waitFor(() => expect(analysis().lines[0]?.pv[0]).toBe("a7a5"));
+    expect(transports).toHaveLength(1); // the same engine process
+  });
+
+  it("does not search a finished position", async () => {
+    useGameStore.setState({ game: newGame("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1") }); // stalemate
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(analysis().lines).toEqual([]);
+    expect(transports[0]?.sent.some((l) => l.startsWith("go"))).toBe(false);
+  });
+});
+
+describe("evaluations for move feedback", () => {
+  it("keeps the deepest evaluation of each position, and forgets them in a new game", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    const key = positionKey(currentFen(game().game));
+    expect(analysis().evals[key]).toMatchObject({ turn: "white", depth: 22, best: "a2a3" });
+    game().startGame({ color: "black", level: 3 });
+    await vi.waitFor(() => expect(Object.keys(analysis().evals)).not.toContain(key));
+  });
+});
+
+describe("judging your moves", () => {
+  it("decides once the search is deep enough, and never changes it (no flicker)", async () => {
+    // A deepening engine whose verdict swings with depth. Before the move (the
+    // start, searched to the end) it says 0.0. After 1.e4 (Black to move) it says
+    // Black is +4.00 below depth 14 (a blunder), +1.70 at depths 14–19 (White lost
+    // 15 points: a mistake) and 0.0 from depth 20 (excellent).
+    const scoreAtDepth = (depth: number) => (depth < JUDGE_DEPTH ? 400 : depth < 20 ? 170 : 0);
+    start({
+      transport: () => {
+        const t = new FakeEngineTransport({ thinkMs: 5, scoreAtDepth });
+        transports.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+
+    const seen: string[] = [];
+    const unsubscribe = useAnalysisStore.subscribe((s) => {
+      const value = Object.values(s.judgements).join(",");
+      if (value && seen.at(-1) !== value) seen.push(value);
+    });
+    game().tryMove("e2", "e4"); // not the engine's choice (a2a3)
+    // Wait for the search of the NEW position (the old one's "finished" is still set at first).
+    await vi.waitFor(() => expect(analysis().fen).toBe(currentFen(game().game)));
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(1));
+    unsubscribe();
+    // Decided once, at depth 14, and kept: never the early "blunder", never the later "excellent".
+    expect(seen).toEqual(["mistake"]);
+    expect(Object.values(analysis().judgements)).toEqual(["mistake"]);
+  });
+
+  it("forgets the judgements in a new game", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    game().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(1));
+    game().startGame({ color: "white", level: 3 });
+    await vi.waitFor(() => expect(analysis().judgements).toEqual({}));
+  });
+});
+
+describe("hints", () => {
+  it("come in two steps and start over after a move", async () => {
+    settings({ showEvalBar: false, showMoveFeedback: false });
+    start();
+    leave = addAnalysisViewer();
+    analysis().requestHint();
+    expect(analysis().hintStep).toBe(1);
+    await vi.waitFor(() => expect(analysis().finished).toBe(true)); // a hint alone starts the engine
+    analysis().requestHint();
+    analysis().requestHint();
+    expect(analysis().hintStep).toBe(2);
+    game().tryMove("e2", "e4");
+    expect(analysis().hintStep).toBe(0);
+  });
+});
+
+describe("when the engine fails", () => {
+  it("reports an engine that cannot start, without retrying in a loop", async () => {
+    let attempts = 0;
+    start({
+      transport: () => {
+        attempts++;
+        return {
+          start: () => Promise.reject(new Error("no such program")),
+          send: async () => undefined,
+          stop: async () => undefined,
+        };
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().status).toBe("error"));
+    expect(analysis().error).toContain("could not start");
+    await new Promise((r) => setTimeout(r, 30));
+    game().tryMove("e2", "e4"); // a new position does not retry
+    await new Promise((r) => setTimeout(r, 30));
+    expect(attempts).toBe(1);
+    // Switching the display off and on again tries once more.
+    settings({ showEvalBar: false, showEngineLines: false, showMoveFeedback: false });
+    await vi.waitFor(() => expect(analysis().status).toBe("off"));
+    settings({});
+    await vi.waitFor(() => expect(attempts).toBe(2));
+  });
+
+  it("reports an engine that stops unexpectedly", async () => {
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    transports[0]?.exit(1);
+    await vi.waitFor(() => expect(analysis().status).toBe("error"));
+    expect(analysis().error).toBe("The analysis engine stopped unexpectedly.");
+  });
+});
+
+describe("writing lines", () => {
+  const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+  it("turns UCI into SAN and stops at the first impossible move", () => {
+    expect(lineToSan(start, ["e2e4", "e7e5", "g1f3"])).toEqual(["e4", "e5", "Nf3"]);
+    expect(lineToSan(start, ["e2e4", "e2e4", "g1f3"])).toEqual(["e4"]);
+    expect(lineToSan(start, ["zz"])).toEqual([]);
+    expect(lineToSan(start, ["e2e4", "e7e5", "g1f3", "b8c6"], 2)).toEqual(["e4", "e5"]);
+  });
+
+  it("numbers moves for White and for Black to move", () => {
+    expect(numberLine(start, ["e4", "e5", "Nf3"])).toBe("1. e4 e5 2. Nf3");
+    const blackToMove = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    expect(numberLine(blackToMove, ["e5", "Nf3", "Nc6"])).toBe("1... e5 2. Nf3 Nc6");
+  });
+});

@@ -1,0 +1,169 @@
+name: CI
+
+# Every push to any branch, and every pull request (including from forks).
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the migrations guard compares with the base branch
+
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb webkit2gtk-driver
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # Also keeps the tools installed with `cargo install` below (tauri-driver,
+      # msedgedriver-tool, cargo-llvm-cov) in ~/.cargo/bin between runs. Saved
+      # even when a test fails, so one red run does not mean rebuilding them all.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+      - name: Download and verify engines
+        run: pnpm fetch-engines
+
+      - name: Frozen migrations are unchanged
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            pnpm migrations:lock --check --base "origin/$BASE_REF"
+          elif [ "$BRANCH" = "$DEFAULT_BRANCH" ]; then
+            pnpm migrations:lock --check --base "$BEFORE"
+          else
+            pnpm migrations:lock --check --base "origin/$DEFAULT_BRANCH"
+          fi
+
+      - name: Types, lint, formatting, clippy
+        run: pnpm check
+
+      - name: Frontend tests (with coverage thresholds)
+        run: pnpm test:coverage
+
+      - name: Rust tests (database, upgrades, engines, IPC commands, bindings)
+        run: pnpm test:rust
+
+      - name: Rust coverage (at least 90% of lines)
+        if: runner.os == 'Linux'
+        run: |
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --locked
+          pnpm coverage:rust
+
+      - name: Build the app (debug, no installer)
+        id: build
+        run: pnpm tauri build --debug --no-bundle
+
+      # From here on, each test step runs whenever the app was built, even if an
+      # earlier test step failed, so one run reports every failing layer.
+
+      # Real-app tests: the built app in its real webview (WebKitGTK on Linux,
+      # WebView2 on Windows) through tauri-driver. macOS has no WebDriver for
+      # its webview, so there are none there.
+      # Windows real-app tests are skipped until Microsoft fixes WebView2 automation
+      # (MicrosoftEdge/WebView2Feedback#5415). To try again, set the
+      # repository variable WINDOWS_REAL_APP_TESTS to "true"; no code change needed.
+      - name: Real-app test tools (tauri-driver)
+        if: (runner.os == 'Linux' || (runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true')) && !cancelled() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          cargo install tauri-driver --locked # does nothing when the cached copy is the latest
+          # The tests' temporary data folders (app database and logs) go here, to upload on failure.
+          node -e "require('node:fs').mkdirSync(require('node:path').join(process.env.RUNNER_TEMP, 'e2e-app'), { recursive: true })"
+
+      - name: Microsoft Edge WebDriver matching the installed WebView2 (Windows)
+        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          cargo install msedgedriver-tool --locked --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP msedgedriver
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Set-Location $dir
+          msedgedriver-tool # downloads msedgedriver.exe into the current folder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+      # A failed launch can leave the app running and the test runner waiting
+      # for it, so these steps have a time limit (the job's default is 6 hours).
+      - name: Real-app tests (Linux, WebKitGTK)
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        timeout-minutes: 15
+        env:
+          TMPDIR: ${{ runner.temp }}/e2e-app
+        run: xvfb-run -a pnpm e2e:app --no-build
+
+      - name: Real-app tests (Windows, WebView2)
+        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
+        timeout-minutes: 15
+        env:
+          # Not TEMP: msedgedriver keeps its own profile there (see e2e-app/driver.ts).
+          E2E_APP_TMP: ${{ runner.temp }}/e2e-app
+        run: pnpm e2e:app --no-build
+
+      - name: Smoke test the built app (starts it for real)
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        run: xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank
+
+      - name: End-to-end tests (Chromium + WebKit)
+        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          pnpm exec playwright install --with-deps chromium webkit
+          pnpm e2e
+
+      - name: Upload Playwright report and traces
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload real-app test data (app database and logs)
+        if: failure() && runner.os != 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-app-test-data-${{ runner.os }}
+          path: ${{ runner.temp }}/e2e-app
+          if-no-files-found: ignore
+          retention-days: 14

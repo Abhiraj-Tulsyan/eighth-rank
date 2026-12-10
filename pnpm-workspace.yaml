@@ -1,0 +1,5 @@
+# Install scripts that must not run. WebdriverIO pulls in browser-driver
+# downloaders we never use (the real-app tests use tauri-driver).
+allowBuilds:
+  edgedriver: false
+  geckodriver: false

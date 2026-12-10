@@ -1,0 +1,172 @@
+/**
+ * Browser-only test build (`vite --mode e2e`): stands in for the Rust backend
+ * so Playwright can drive the real UI in Chromium/WebKit. The engine is a
+ * fake that speaks UCI and always plays a legal move (the first one in UCI
+ * order), and games are kept in memory.
+ *
+ * URL switches (before the #):
+ *   ?db=too-new     simulate a database saved by a newer app version
+ *   ?db=corrupt     simulate a database that failed its integrity check
+ *   ?engine=missing simulate a missing engine program
+ *   ?engine=slow    the engine takes 1.5 s per move
+ *
+ * Sound is silent here: the move sound is recorded instead of played (so a
+ * test run makes no noise), and tests read the record through the hooks below.
+ */
+import { setTransportFactory } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { newGame } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
+import { setAudioBackend } from "@/features/sound/player";
+import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
+import { type AppInfo_Serialize, type GameRecord_Serialize, mockCommands } from "@/lib/bindings";
+
+declare global {
+  interface Window {
+    /** Test hooks, present only in the e2e build. */
+    __eighthRankE2e?: {
+      setFen(fen: string): void;
+      /** A game against the computer from `fen`, the person playing `color`. */
+      startComputerGameFrom(fen: string, color: "white" | "black"): void;
+      /** Every sound the app asked for, in order: kind and volume (0–1). */
+      soundsPlayed(): { kind: string; volume: number }[];
+      /** Every built-in sound file, by kind. */
+      soundUrls: Record<string, string>;
+    };
+  }
+}
+
+const DATA_DIR = "/home/tester/.local/share/org.eighthrank.chess";
+
+function appInfo(db: string | null): AppInfo_Serialize {
+  if (db === "too-new" || db === "corrupt") {
+    const kind = db === "too-new" ? "databaseTooNew" : "databaseCorrupt";
+    return {
+      version: "0.1.0",
+      dataDir: DATA_DIR,
+      database: {
+        ok: false,
+        schemaVersion: null,
+        migratedFrom: null,
+        backupPath: null,
+        error: { kind, message: `simulated ${db} database` },
+      },
+    };
+  }
+  return {
+    version: "0.1.0",
+    dataDir: DATA_DIR,
+    database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+  };
+}
+
+export function installE2eMocks(): void {
+  const params = new URLSearchParams(window.location.search);
+  const settings = new Map<string, string>();
+  const games = new Map<string, GameRecord_Serialize>();
+  let nextId = 1;
+
+  mockCommands({
+    appInfo: () => appInfo(params.get("db")),
+    settingsGetAll: () => [...settings].map(([key, valueJson]) => ({ key, valueJson })),
+    settingsSet: ({ key, valueJson }) => {
+      settings.set(key, valueJson);
+      return null;
+    },
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesSave: ({ input }) => {
+      const now = Date.now();
+      const id = input.id ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+      const old = games.get(id);
+      games.set(id, {
+        id,
+        status: input.status,
+        mode: input.mode,
+        white: input.white,
+        black: input.black,
+        engineSetupJson: input.engineSetupJson ?? null,
+        startFen: input.startFen ?? null,
+        pgn: input.pgn,
+        result: input.result,
+        termination: input.termination ?? null,
+        plyCount: input.plyCount,
+        createdAt: old?.createdAt ?? now,
+        updatedAt: now,
+      });
+      return id;
+    },
+    gamesList: ({ limit, offset }) =>
+      [...games.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(offset, offset + limit)
+        .map((g) => ({
+          id: g.id,
+          status: g.status,
+          mode: g.mode,
+          white: g.white,
+          black: g.black,
+          result: g.result,
+          termination: g.termination ?? null,
+          plyCount: g.plyCount,
+          createdAt: g.createdAt,
+          updatedAt: g.updatedAt,
+        })),
+    gamesGet: ({ id }) => {
+      const game = games.get(id);
+      if (!game) throw { kind: "notFound", message: `not found: game ${id}` };
+      return game;
+    },
+    gamesLatestUnfinished: () =>
+      [...games.values()]
+        .filter((g) => g.status === "in_progress")
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
+    gamesDelete: ({ id }) => games.delete(id),
+    gamesCountOlderThan: () => 0,
+    gamesPurgeOlderThan: () => 0,
+  });
+
+  setTransportFactory(() => {
+    if (params.get("engine") === "missing") {
+      return {
+        start: () => Promise.reject(new Error("engine program not found: /opt/8th-rank/stockfish")),
+        send: () => Promise.resolve(),
+        stop: () => Promise.resolve(),
+      };
+    }
+    return new FakeEngineTransport({
+      name: "Stockfish 19",
+      thinkMs: params.get("engine") === "slow" ? 1500 : 30,
+    });
+  });
+}
+
+const soundsPlayed: { kind: string; volume: number }[] = [];
+setAudioBackend({
+  async play(sound, volume) {
+    soundsPlayed.push({ kind: sound.kind, volume });
+  },
+});
+
+window.__eighthRankE2e = {
+  soundsPlayed: () => [...soundsPlayed],
+  soundUrls: { ...BUILT_IN_SOUNDS },
+  startComputerGameFrom(fen, color) {
+    useGameStore.getState().startGame({ color, level: 1 });
+    useGameStore.setState((s) => ({
+      game: newGame(fen),
+      boardSync: s.boardSync + 1,
+      generation: s.generation + 1,
+    }));
+  },
+  setFen(fen) {
+    useGameStore.setState((s) => ({
+      game: newGame(fen),
+      mode: "two_player",
+      pendingPromotion: null,
+      boardSync: s.boardSync + 1,
+      generation: s.generation + 1,
+    }));
+  },
+};

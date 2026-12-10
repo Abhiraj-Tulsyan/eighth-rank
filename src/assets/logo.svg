@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">8th Rank: half pawn, half queen. Every learner starts as a pawn.</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14a38b"/>
+      <stop offset="1" stop-color="#0b5d52"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd76a"/>
+      <stop offset="1" stop-color="#f2a93b"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
+
+  <g transform="translate(256 258) scale(1.1) translate(-256 -258)">
+    <!-- Left: half a pawn (where every player starts) -->
+    <path fill="#ffffff" transform="translate(-10 0)"
+      d="M256 102 A50 50 0 0 0 236.4 198 L236 212 H196 Q180 212 180 224 Q180 236 196 236 H222
+         C214 290 196 330 170 356 H168 Q152 356 152 372 V388 H144 Q132 388 132 400 V408
+         Q132 420 144 420 H256 Z"/>
+
+    <!-- Right: half a queen (what learning turns you into) -->
+    <g fill="url(#gold)" transform="translate(10 0)">
+      <path d="M256 94 A14 14 0 0 1 256 122 Z"/>
+      <circle cx="300" cy="111" r="14"/>
+      <circle cx="344" cy="127" r="14"/>
+      <path d="M256 118 L278 176 L300 124 L322 184 L342 140 L326 228 H330 Q342 228 342 239
+               Q342 250 330 250 H318 C322 296 330 330 342 356 H344 Q360 356 360 372 V388 H368
+               Q380 388 380 400 V408 Q380 420 368 420 H256 Z"/>
+    </g>
+  </g>
+</svg>

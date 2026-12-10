@@ -1,0 +1,111 @@
+import { ScrollArea, Text } from "@mantine/core";
+import { useEffect, useRef } from "react";
+import { type MoveQuality, QUALITY_LABEL } from "@/features/analysis/moveQuality";
+import { type Game, type MoveCell, type MoveRow, moveRows } from "./game";
+import classes from "./MoveList.module.css";
+
+interface CellProps {
+  cell: MoveCell | null;
+  current: boolean;
+  quality: MoveQuality | null | undefined;
+  onSelect?: (ply: number) => void;
+}
+
+function Cell({ cell, current, quality, onSelect }: CellProps) {
+  if (!cell) return <span className={classes.empty}>…</span>;
+  const label = quality ? QUALITY_LABEL[quality] : null;
+  return (
+    <span className={classes.cell}>
+      <button
+        type="button"
+        className={classes.move}
+        data-current={current || undefined}
+        data-ply={cell.ply}
+        onClick={() => onSelect?.(cell.ply)}
+      >
+        {cell.san}
+      </button>
+      {quality && label && (
+        <span
+          className={classes.quality}
+          data-quality={quality}
+          title={label.name}
+          data-testid="move-quality"
+        >
+          {label.symbol}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The judged move of a row (only one side's moves are judged). */
+function rowQuality(row: MoveRow, qualities: readonly (MoveQuality | null)[]): MoveQuality | null {
+  return (row.white && qualities[row.white.ply]) || (row.black && qualities[row.black.ply]) || null;
+}
+
+/** The meaning of the row's mark in words, in the empty space at the end of the row. */
+function RowQuality({ quality }: { quality: MoveQuality | null }) {
+  if (!quality) return <span />;
+  return (
+    <span className={classes.qualityWord} data-quality={quality} data-testid="move-quality-word">
+      {QUALITY_LABEL[quality].word}
+    </span>
+  );
+}
+
+export interface MoveListProps {
+  game: Game;
+  /** Index (0-based) of the move whose position the board shows; default the last one. */
+  shownPly?: number;
+  /** Called with a move's 0-based index when it is clicked. */
+  onSelect?: (ply: number) => void;
+  /** How good each move was, by index (move feedback). */
+  qualities?: readonly (MoveQuality | null)[];
+}
+
+/** The game's moves in standard notation: "1. e4 e5 2. Nf3". Click a move to see its position. */
+export function MoveList({ game, shownPly, onSelect, qualities }: MoveListProps) {
+  const rows = moveRows(game);
+  const lastPly = shownPly ?? game.moves.length - 1;
+  const viewport = useRef<HTMLDivElement>(null);
+
+  // Keep the newest move in view.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the number of moves changes
+  useEffect(() => {
+    viewport.current?.scrollTo({ top: viewport.current.scrollHeight });
+  }, [game.moves.length]);
+
+  if (rows.length === 0) {
+    return (
+      <Text c="dimmed" size="sm" p="sm">
+        No moves yet. Make a move on the board.
+      </Text>
+    );
+  }
+
+  return (
+    <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
+      <ol className={classes.list} aria-label="Moves">
+        {rows.map((row) => (
+          <li key={row.number} className={classes.row} data-with-quality={qualities ? "" : undefined}>
+            <span className={classes.number}>{row.number}.</span>
+            <Cell
+              cell={row.white}
+              current={row.white?.ply === lastPly}
+              quality={row.white ? qualities?.[row.white.ply] : null}
+              onSelect={onSelect}
+            />
+            <Cell
+              cell={row.black}
+              current={row.black?.ply === lastPly}
+              quality={row.black ? qualities?.[row.black.ply] : null}
+              onSelect={onSelect}
+            />
+            {qualities && <RowQuality quality={rowQuality(row, qualities)} />}
+          </li>
+        ))}
+      </ol>
+    </ScrollArea>
+  );
+}

@@ -1,0 +1,452 @@
+//! Saved games. Each game is one row; moves are stored as PGN.
+//!
+//! Retention: the setting `games.keepYears` (a JSON number, 0 = forever, the
+//! default) removes FINISHED games last changed more than that many years
+//! ago. Unfinished games are never removed automatically.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+
+pub const KEEP_YEARS_SETTING: &str = "games.keepYears";
+const MS_PER_YEAR: f64 = 365.25 * 24.0 * 60.0 * 60.0 * 1000.0;
+const MAX_PGN_BYTES: usize = 2 * 1024 * 1024;
+const MAX_NAME_CHARS: usize = 200;
+
+/// A game as the frontend sends it to be saved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameInput {
+    /// `None` for a new game; the id returned by the first save afterwards.
+    pub id: Option<String>,
+    /// "in_progress" or "finished".
+    pub status: String,
+    /// "vs_engine", "two_player" or "analysis".
+    pub mode: String,
+    pub white: String,
+    pub black: String,
+    pub engine_setup_json: Option<String>,
+    /// `None` for the standard starting position.
+    pub start_fen: Option<String>,
+    pub pgn: String,
+    /// "1-0", "0-1", "1/2-1/2" or "*".
+    pub result: String,
+    pub termination: Option<String>,
+    pub ply_count: u32,
+}
+
+/// A stored game, for opening or continuing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRecord {
+    pub id: String,
+    pub status: String,
+    pub mode: String,
+    pub white: String,
+    pub black: String,
+    pub engine_setup_json: Option<String>,
+    pub start_fen: Option<String>,
+    pub pgn: String,
+    pub result: String,
+    pub termination: Option<String>,
+    pub ply_count: u32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A row of the games list (no moves).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSummary {
+    pub id: String,
+    pub status: String,
+    pub mode: String,
+    pub white: String,
+    pub black: String,
+    pub result: String,
+    pub termination: Option<String>,
+    pub ply_count: u32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn invalid(msg: impl Into<String>) -> AppError {
+    AppError::InvalidInput(msg.into())
+}
+
+fn validate(input: &GameInput) -> AppResult<()> {
+    if let Some(id) = &input.id {
+        uuid::Uuid::parse_str(id).map_err(|_| invalid(format!("game id is not a UUID: {id:?}")))?;
+    }
+    if !matches!(input.status.as_str(), "in_progress" | "finished") {
+        return Err(invalid(format!("unknown game status {:?}", input.status)));
+    }
+    if !matches!(input.mode.as_str(), "vs_engine" | "two_player" | "analysis") {
+        return Err(invalid(format!("unknown game mode {:?}", input.mode)));
+    }
+    if !matches!(input.result.as_str(), "1-0" | "0-1" | "1/2-1/2" | "*") {
+        return Err(invalid(format!("unknown result {:?}", input.result)));
+    }
+    if (input.status == "finished") == (input.result == "*") {
+        return Err(invalid(
+            "a finished game needs a result, and only a finished game has one",
+        ));
+    }
+    for (what, text) in [("white", &input.white), ("black", &input.black)] {
+        if text.trim().is_empty() || text.chars().count() > MAX_NAME_CHARS {
+            return Err(invalid(format!(
+                "{what} player name must be 1-{MAX_NAME_CHARS} characters"
+            )));
+        }
+    }
+    if input.pgn.len() > MAX_PGN_BYTES {
+        return Err(invalid("PGN is larger than 2 MB"));
+    }
+    if let Some(setup) = &input.engine_setup_json {
+        serde_json::from_str::<serde_json::Value>(setup)
+            .map_err(|e| invalid(format!("engine setup is not valid JSON: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Saves a game and returns its id. A new game (no id) gets a time-ordered
+/// UUID v7; saving again with that id updates the same row.
+pub fn save(conn: &Connection, input: &GameInput, now_ms: i64) -> AppResult<String> {
+    validate(input)?;
+    let id = input
+        .id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+    conn.execute(
+        "INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)
+         ON CONFLICT (id) DO UPDATE SET
+           status = excluded.status, mode = excluded.mode, white = excluded.white, black = excluded.black,
+           engine_setup = excluded.engine_setup, start_fen = excluded.start_fen, pgn = excluded.pgn,
+           result = excluded.result, termination = excluded.termination, ply_count = excluded.ply_count,
+           updated_at = excluded.updated_at",
+        params![
+            id,
+            input.status,
+            input.mode,
+            input.white,
+            input.black,
+            input.engine_setup_json,
+            input.start_fen,
+            input.pgn,
+            input.result,
+            input.termination,
+            input.ply_count,
+            now_ms
+        ],
+    )?;
+    Ok(id)
+}
+
+const RECORD: &str = "SELECT id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, created_at, updated_at FROM games";
+
+fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
+    Ok(GameRecord {
+        id: r.get(0)?,
+        status: r.get(1)?,
+        mode: r.get(2)?,
+        white: r.get(3)?,
+        black: r.get(4)?,
+        engine_setup_json: r.get(5)?,
+        start_fen: r.get(6)?,
+        pgn: r.get(7)?,
+        result: r.get(8)?,
+        termination: r.get(9)?,
+        ply_count: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+pub fn get(conn: &Connection, id: &str) -> AppResult<GameRecord> {
+    conn.query_row(&format!("{RECORD} WHERE id = ?1"), [id], record)
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("game {id}")))
+}
+
+/// The most recently played unfinished game, if any (to continue it).
+pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "{RECORD} WHERE status = 'in_progress' ORDER BY updated_at DESC, id DESC LIMIT 1"
+            ),
+            [],
+            record,
+        )
+        .optional()?)
+}
+
+/// Games, most recently played first.
+pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSummary>> {
+    let limit = limit.clamp(1, 500);
+    let mut stmt = conn.prepare(
+        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at
+         FROM games ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+    )?;
+    let rows = stmt.query_map([limit, offset], |r| {
+        Ok(GameSummary {
+            id: r.get(0)?,
+            status: r.get(1)?,
+            mode: r.get(2)?,
+            white: r.get(3)?,
+            black: r.get(4)?,
+            result: r.get(5)?,
+            termination: r.get(6)?,
+            ply_count: r.get(7)?,
+            created_at: r.get(8)?,
+            updated_at: r.get(9)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn count(conn: &Connection) -> AppResult<u32> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?)
+}
+
+/// Deletes one game. Returns false if it did not exist.
+pub fn delete(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.execute("DELETE FROM games WHERE id = ?1", [id])? > 0)
+}
+
+fn cutoff(now_ms: i64, years: u32) -> i64 {
+    now_ms - (f64::from(years) * MS_PER_YEAR) as i64
+}
+
+/// How many finished games are older than `years` (0 = none, i.e. keep forever).
+pub fn count_finished_older_than(conn: &Connection, years: u32, now_ms: i64) -> AppResult<u32> {
+    if years == 0 {
+        return Ok(0);
+    }
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM games WHERE status = 'finished' AND updated_at < ?1",
+        [cutoff(now_ms, years)],
+        |r| r.get(0),
+    )?)
+}
+
+/// Deletes finished games older than `years` (0 = keep forever). Returns how many.
+pub fn purge_finished_older_than(conn: &Connection, years: u32, now_ms: i64) -> AppResult<u32> {
+    if years == 0 {
+        return Ok(0);
+    }
+    let n = conn.execute(
+        "DELETE FROM games WHERE status = 'finished' AND updated_at < ?1",
+        [cutoff(now_ms, years)],
+    )?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The retention setting (0 = forever). Unreadable values mean forever: when
+/// in doubt, never delete anything.
+pub fn keep_years(conn: &Connection) -> AppResult<u32> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [KEEP_YEARS_SETTING],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|v| serde_json::from_str::<u32>(&v).ok())
+        .filter(|y| *y <= 100)
+        .unwrap_or(0))
+}
+
+/// Applies the retention setting. Called at startup.
+pub fn apply_retention(conn: &Connection, now_ms: i64) -> AppResult<u32> {
+    purge_finished_older_than(conn, keep_years(conn)?, now_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::settings;
+    use crate::db::test_support::{NOW, migrated_memory_db};
+
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+
+    /// One way to make a game invalid, for the table-driven test.
+    type Breakage = Box<dyn Fn(&mut GameInput)>;
+
+    fn input(status: &str, result: &str) -> GameInput {
+        GameInput {
+            id: None,
+            status: status.into(),
+            mode: "vs_engine".into(),
+            white: "You".into(),
+            black: "Stockfish 19 · Level 4".into(),
+            engine_setup_json: Some(r#"{"level":4,"playerColor":"white"}"#.into()),
+            start_fen: None,
+            pgn: "1. e4 e5 *".into(),
+            result: result.into(),
+            termination: None,
+            ply_count: 2,
+        }
+    }
+
+    #[test]
+    fn a_new_game_gets_a_v7_id_and_saving_again_updates_it() {
+        let conn = migrated_memory_db();
+        let id = save(&conn, &input("in_progress", "*"), NOW).unwrap();
+        let parsed = uuid::Uuid::parse_str(&id).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+
+        let mut later = input("finished", "1-0");
+        later.id = Some(id.clone());
+        later.pgn = "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0".into();
+        later.termination = Some("Checkmate — White wins".into());
+        later.ply_count = 7;
+        assert_eq!(save(&conn, &later, NOW + 5_000).unwrap(), id);
+
+        let got = get(&conn, &id).unwrap();
+        assert_eq!(got.status, "finished");
+        assert_eq!(got.ply_count, 7);
+        assert_eq!(got.created_at, NOW, "created_at is kept");
+        assert_eq!(got.updated_at, NOW + 5_000);
+        assert_eq!(got.termination.as_deref(), Some("Checkmate — White wins"));
+        assert_eq!(count(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn invalid_games_are_refused_with_a_reason() {
+        let conn = migrated_memory_db();
+        let cases: Vec<(&str, Breakage)> = vec![
+            ("not a UUID", Box::new(|g| g.id = Some("abc".into()))),
+            ("status", Box::new(|g| g.status = "paused".into())),
+            ("mode", Box::new(|g| g.mode = "blitz".into())),
+            ("result", Box::new(|g| g.result = "2-0".into())),
+            (
+                "finished game needs a result",
+                Box::new(|g| g.status = "finished".into()),
+            ),
+            ("player name", Box::new(|g| g.white = "  ".into())),
+            ("player name", Box::new(|g| g.black = "x".repeat(201))),
+            ("2 MB", Box::new(|g| g.pgn = "x".repeat(MAX_PGN_BYTES + 1))),
+            (
+                "not valid JSON",
+                Box::new(|g| g.engine_setup_json = Some("{".into())),
+            ),
+        ];
+        for (expected, change) in cases {
+            let mut g = input("in_progress", "*");
+            change(&mut g);
+            let err = save(&conn, &g, NOW).unwrap_err();
+            assert!(
+                matches!(err, AppError::InvalidInput(_)),
+                "{expected}: {err}"
+            );
+            assert!(err.to_string().contains(expected), "{expected}: {err}");
+        }
+        assert_eq!(count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn list_is_newest_first_and_paged() {
+        let conn = migrated_memory_db();
+        let ids: Vec<String> = (0..5)
+            .map(|i| save(&conn, &input("in_progress", "*"), NOW + i * 1000).unwrap())
+            .collect();
+        let page1 = list(&conn, 2, 0).unwrap();
+        let page2 = list(&conn, 2, 2).unwrap();
+        let page3 = list(&conn, 2, 4).unwrap();
+        let order: Vec<&str> = page1
+            .iter()
+            .chain(&page2)
+            .chain(&page3)
+            .map(|g| g.id.as_str())
+            .collect();
+        let expected: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
+        assert_eq!(order, expected);
+        assert_eq!(page1[0].white, "You");
+        assert_eq!(list(&conn, 0, 0).unwrap().len(), 1, "limit is at least 1");
+    }
+
+    #[test]
+    fn get_and_delete_report_missing_games() {
+        let conn = migrated_memory_db();
+        assert!(matches!(get(&conn, "nope"), Err(AppError::NotFound(_))));
+        let id = save(&conn, &input("in_progress", "*"), NOW).unwrap();
+        assert!(delete(&conn, &id).unwrap());
+        assert!(!delete(&conn, &id).unwrap());
+    }
+
+    #[test]
+    fn the_latest_unfinished_game_is_found_to_continue() {
+        let conn = migrated_memory_db();
+        assert_eq!(latest_unfinished(&conn).unwrap(), None);
+        let old = save(&conn, &input("in_progress", "*"), NOW).unwrap();
+        let newer = save(&conn, &input("in_progress", "*"), NOW + 10).unwrap();
+        save(&conn, &input("finished", "0-1"), NOW + 20).unwrap();
+        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, newer);
+        delete(&conn, &newer).unwrap();
+        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, old);
+    }
+
+    #[test]
+    fn retention_removes_only_old_finished_games() {
+        let conn = migrated_memory_db();
+        let year = (MS_PER_YEAR) as i64;
+        let old_finished = save(&conn, &input("finished", "1-0"), NOW - 3 * year).unwrap();
+        let old_unfinished = save(&conn, &input("in_progress", "*"), NOW - 3 * year).unwrap();
+        let recent = save(&conn, &input("finished", "1/2-1/2"), NOW - 30 * DAY).unwrap();
+
+        assert_eq!(count_finished_older_than(&conn, 0, NOW).unwrap(), 0);
+        assert_eq!(count_finished_older_than(&conn, 5, NOW).unwrap(), 0);
+        assert_eq!(count_finished_older_than(&conn, 2, NOW).unwrap(), 1);
+        assert_eq!(purge_finished_older_than(&conn, 0, NOW).unwrap(), 0);
+        assert_eq!(purge_finished_older_than(&conn, 2, NOW).unwrap(), 1);
+
+        assert!(get(&conn, &old_finished).is_err());
+        assert!(
+            get(&conn, &old_unfinished).is_ok(),
+            "unfinished games are never removed"
+        );
+        assert!(get(&conn, &recent).is_ok());
+    }
+
+    #[test]
+    fn retention_follows_the_setting_and_keeps_everything_when_unsure() {
+        let conn = migrated_memory_db();
+        let year = (MS_PER_YEAR) as i64;
+        save(&conn, &input("finished", "1-0"), NOW - 2 * year).unwrap();
+
+        assert_eq!(keep_years(&conn).unwrap(), 0, "default: forever");
+        assert_eq!(apply_retention(&conn, NOW).unwrap(), 0);
+
+        for unreadable in [r#""ten""#, "-1", "2.5", "1000"] {
+            settings::set(&conn, KEEP_YEARS_SETTING, unreadable, NOW).unwrap();
+            assert_eq!(keep_years(&conn).unwrap(), 0, "{unreadable}");
+        }
+        settings::set(&conn, KEEP_YEARS_SETTING, "3", NOW).unwrap();
+        assert_eq!(
+            apply_retention(&conn, NOW).unwrap(),
+            0,
+            "2 years old, keep 3"
+        );
+        settings::set(&conn, KEEP_YEARS_SETTING, "1", NOW).unwrap();
+        assert_eq!(apply_retention(&conn, NOW).unwrap(), 1);
+        assert_eq!(count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn games_saved_by_schema_v1_are_listed() {
+        // The upgrade fixture holds games written by the first schema version.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db/v1.db");
+        let conn = Connection::open(path).unwrap();
+        let games = list(&conn, 10, 0).unwrap();
+        assert_eq!(games.len(), 3);
+        assert!(games.iter().any(|g| g.status == "in_progress"));
+        assert_eq!(
+            latest_unfinished(&conn).unwrap().unwrap().id,
+            "01938a6b-0000-7000-8000-000000000002"
+        );
+    }
+}

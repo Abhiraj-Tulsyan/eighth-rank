@@ -1,0 +1,130 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockCommands } from "@/lib/bindings";
+import {
+  DEFAULT_SETTINGS,
+  SETTING_DEFINITIONS,
+  settingsFromEntries,
+  useSettingsStore,
+} from "./settingsStore";
+
+beforeEach(() => {
+  useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => clearMocks());
+
+describe("settingsFromEntries", () => {
+  it("uses defaults when nothing is stored", () => {
+    expect(settingsFromEntries([])).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("reads stored values", () => {
+    expect(
+      settingsFromEntries([
+        { key: "appearance.colorScheme", valueJson: '"dark"' },
+        { key: "board.coordinates", valueJson: "false" },
+      ]),
+    ).toEqual({ ...DEFAULT_SETTINGS, colorScheme: "dark", boardCoordinates: false });
+  });
+
+  it("falls back to the default for unreadable values, and ignores unknown keys", () => {
+    const settings = settingsFromEntries([
+      { key: "appearance.colorScheme", valueJson: '"purple"' },
+      { key: "board.coordinates", valueJson: "{not json" },
+      { key: "from.a.newer.version", valueJson: "42" },
+    ]);
+    expect(settings).toEqual(DEFAULT_SETTINGS);
+    expect(console.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts only whole-number volumes from 0 to 100", () => {
+    const volume = (valueJson: string) =>
+      settingsFromEntries([{ key: "sound.volume", valueJson }]).soundVolume;
+    expect(volume("0")).toBe(0);
+    expect(volume("100")).toBe(100);
+    expect(volume("35")).toBe(35);
+    for (const bad of ["-1", "101", "50.5", '"loud"', "true", "null"]) {
+      expect(volume(bad)).toBe(DEFAULT_SETTINGS.soundVolume);
+    }
+  });
+
+  it("validates the new-game choices and the retention years", () => {
+    const read = (key: string, valueJson: string) => settingsFromEntries([{ key, valueJson }]);
+    expect(read("play.level", "8").newGameLevel).toBe(8);
+    expect(read("play.level", "9").newGameLevel).toBe(DEFAULT_SETTINGS.newGameLevel);
+    expect(read("play.color", '"random"').newGameColor).toBe("random");
+    expect(read("play.color", '"green"').newGameColor).toBe(DEFAULT_SETTINGS.newGameColor);
+    expect(read("display.evalBar", "false").showEvalBar).toBe(false);
+    expect(read("display.evalBar", '"no"').showEvalBar).toBe(DEFAULT_SETTINGS.showEvalBar);
+    expect(read("display.engineLines", "true").showEngineLines).toBe(true);
+    expect(read("analysis.lines", "5").engineLineCount).toBe(5);
+    expect(read("analysis.lines", "6").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
+    expect(read("analysis.lines", "0").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
+    expect(read("analysis.depth", "30").analysisDepth).toBe(30);
+    expect(read("analysis.depth", "4").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
+    expect(read("analysis.depth", "41").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
+    expect(read("display.moveFeedback", "false").showMoveFeedback).toBe(false);
+    expect(DEFAULT_SETTINGS.showMoveFeedback).toBe(true);
+    expect(read("games.keepYears", "5").gamesKeepYears).toBe(5);
+    expect(read("games.keepYears", "-1").gamesKeepYears).toBe(0);
+    expect(DEFAULT_SETTINGS.gamesKeepYears).toBe(0); // forever by default
+  });
+
+  it("keeps database keys stable", () => {
+    // Changing a key would silently reset users' settings after an update.
+    expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
+      colorScheme: "appearance.colorScheme",
+      boardCoordinates: "board.coordinates",
+      soundEnabled: "sound.enabled",
+      soundVolume: "sound.volume",
+      gamesKeepYears: "games.keepYears",
+      newGameColor: "play.color",
+      newGameLevel: "play.level",
+      showEvalBar: "display.evalBar",
+      showEngineLines: "display.engineLines",
+      engineLineCount: "analysis.lines",
+      analysisDepth: "analysis.depth",
+      showMoveFeedback: "display.moveFeedback",
+    });
+  });
+});
+
+describe("settings store", () => {
+  it("loads from the backend", async () => {
+    mockCommands({ settingsGetAll: () => [{ key: "appearance.colorScheme", valueJson: '"light"' }] });
+    await useSettingsStore.getState().load();
+    expect(useSettingsStore.getState().settings.colorScheme).toBe("light");
+    expect(useSettingsStore.getState().loaded).toBe(true);
+  });
+
+  it("saves a change under its stable key as JSON", async () => {
+    const calls = mockCommands({ settingsSet: () => null });
+    expect(await useSettingsStore.getState().update("colorScheme", "dark")).toBe(true);
+    expect(useSettingsStore.getState().settings.colorScheme).toBe("dark");
+    expect(calls.calls).toEqual([
+      { command: "settingsSet", args: { key: "appearance.colorScheme", valueJson: '"dark"' } },
+    ]);
+  });
+
+  it("reverts and explains when saving fails", async () => {
+    mockCommands({
+      settingsSet: () => {
+        throw { kind: "database", message: "database error: disk full" };
+      },
+    });
+    expect(await useSettingsStore.getState().update("boardCoordinates", false)).toBe(false);
+    expect(useSettingsStore.getState().settings.boardCoordinates).toBe(true);
+    expect(useSettingsStore.getState().saveError).toBe("database error: disk full");
+  });
+
+  it("reports non-object errors too", async () => {
+    mockCommands({
+      settingsSet: () => {
+        throw "offline";
+      },
+    });
+    await useSettingsStore.getState().update("colorScheme", "light");
+    expect(useSettingsStore.getState().saveError).toBe("offline");
+  });
+});

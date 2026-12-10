@@ -1,0 +1,104 @@
+import { AppShell, Badge, Group, Image, NavLink, Stack, Text } from "@mantine/core";
+import {
+  IconChartLine,
+  IconChess,
+  IconCpu,
+  IconHistory,
+  IconPuzzle,
+  IconSchool,
+  IconSettings,
+} from "@tabler/icons-react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import logoUrl from "@/assets/logo.svg";
+import classes from "./AppLayout.module.css";
+import { StatusBar } from "./StatusBar";
+
+type Destination = "/" | "/games" | "/analysis" | "/engines" | "/settings";
+
+const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
+  { to: "/", label: "Play", icon: <IconChess size={18} /> },
+  { to: "/games", label: "Games", icon: <IconHistory size={18} /> },
+  { to: "/analysis", label: "Analysis", icon: <IconChartLine size={18} /> },
+];
+
+const SOON: { label: string; icon: ReactNode }[] = [
+  { label: "Puzzles", icon: <IconPuzzle size={18} /> },
+  { label: "Learn", icon: <IconSchool size={18} /> },
+];
+
+const BOTTOM: { to: Destination; label: string; icon: ReactNode }[] = [
+  { to: "/engines", label: "Engines", icon: <IconCpu size={18} /> },
+  { to: "/settings", label: "Settings", icon: <IconSettings size={18} /> },
+];
+
+function NavItem({
+  to,
+  label,
+  icon,
+  active,
+}: {
+  to: Destination;
+  label: string;
+  icon: ReactNode;
+  active: boolean;
+}) {
+  return (
+    <NavLink
+      label={label}
+      leftSection={icon}
+      active={active}
+      renderRoot={(props) => <Link to={to} {...props} />}
+    />
+  );
+}
+
+export function AppLayout({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+  return (
+    <AppShell navbar={{ width: 196, breakpoint: 0 }} footer={{ height: 30 }} padding={0}>
+      <AppShell.Navbar p="xs">
+        <Stack justify="space-between" h="100%">
+          <div>
+            <Group gap="xs" px="xs" py="sm">
+              <Image src={logoUrl} alt="" w={34} h={34} />
+              <Text fw={700} size="lg">
+                8th Rank
+              </Text>
+            </Group>
+            <nav aria-label="Main">
+              {NAV.map((item) => (
+                <NavItem key={item.to} {...item} active={pathname === item.to} />
+              ))}
+              {SOON.map((item) => (
+                <NavLink
+                  key={item.label}
+                  label={item.label}
+                  leftSection={item.icon}
+                  disabled
+                  rightSection={
+                    <Badge size="xs" variant="light" color="gray">
+                      Soon
+                    </Badge>
+                  }
+                />
+              ))}
+            </nav>
+          </div>
+          <nav aria-label="App">
+            {BOTTOM.map((item) => (
+              <NavItem key={item.to} {...item} active={pathname === item.to} />
+            ))}
+          </nav>
+        </Stack>
+      </AppShell.Navbar>
+
+      <AppShell.Main className={classes.main}>{children}</AppShell.Main>
+
+      <AppShell.Footer>
+        <StatusBar />
+      </AppShell.Footer>
+    </AppShell>
+  );
+}

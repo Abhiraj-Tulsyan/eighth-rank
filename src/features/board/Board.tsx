@@ -1,0 +1,153 @@
+import { Chessground } from "@lichess-org/chessground";
+import type { Api } from "@lichess-org/chessground/api";
+import type { Config } from "@lichess-org/chessground/config";
+import type { DrawShape } from "@lichess-org/chessground/draw";
+import type { Key } from "@lichess-org/chessground/types";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
+import type { Color, SquareName } from "@/features/game/game";
+import classes from "./Board.module.css";
+
+export interface BoardProps {
+  fen: string;
+  orientation: Color;
+  turnColor: Color;
+  /** Legal destinations; only these moves can be made on the board. */
+  dests: Map<SquareName, SquareName[]>;
+  lastMove: [SquareName, SquareName] | undefined;
+  check: Color | false;
+  coordinates: boolean;
+  /** Whether the side to move can move pieces. */
+  interactive: boolean;
+  /** Bump to force a redraw from props (e.g. after an illegal drop). */
+  syncToken: number;
+  onMove(from: SquareName, to: SquareName): void;
+  /** Arrows drawn by the app (a hint's move). */
+  arrows?: readonly BoardArrow[];
+  /** Squares highlighted in green (a hint's piece). */
+  marked?: readonly SquareName[];
+  /** Small round badges in a square's top-right corner (how good a move was). */
+  badges?: readonly BoardBadge[];
+  /** Shown left of the board at its full height (the eval bar). */
+  aside?: ReactNode;
+  /** Shown on top of the board, centred (the game-over card). */
+  overlay?: ReactNode;
+}
+
+export interface BoardBadge {
+  square: SquareName;
+  /** One or two characters, e.g. "??". */
+  text: string;
+  color: string;
+  /** Kept on the badge for tests and tools (e.g. "blunder"). */
+  name: string;
+}
+
+/** The badge as SVG in chessground's 100×100 square box: a circle at the top-right corner. */
+export function badgeSvg(badge: BoardBadge): string {
+  const size = badge.text.length > 1 ? 46 : 56;
+  return (
+    `<g transform="translate(68 -6) scale(0.38)" data-quality="${badge.name}">` +
+    `<circle cx="50" cy="50" r="47" fill="${badge.color}" stroke="#fff" stroke-width="7"/>` +
+    `<text x="50" y="50" dy="0.36em" text-anchor="middle" font-family="system-ui, sans-serif" ` +
+    `font-weight="700" font-size="${size}" fill="#fff">${badge.text}</text></g>`
+  );
+}
+
+export interface BoardArrow {
+  from: SquareName;
+  to: SquareName;
+  /** chessground brush: "green" for hints, "paleBlue" for the engine's choice. */
+  brush: "green" | "paleBlue";
+}
+
+function stateConfig(p: BoardProps): Config {
+  return {
+    fen: p.fen,
+    orientation: p.orientation,
+    turnColor: p.turnColor,
+    // Listed explicitly so chessground clears them when they become empty.
+    lastMove: p.lastMove as Key[] | undefined,
+    check: p.check,
+    movable: {
+      free: false,
+      color: p.interactive ? p.turnColor : undefined,
+      dests: p.dests as Map<Key, Key[]>,
+    },
+  };
+}
+
+/** The chessground board. Chess rules live in the game logic; this only draws and reports moves. */
+export function Board(props: BoardProps) {
+  const element = useRef<HTMLDivElement>(null);
+  const api = useRef<Api | null>(null);
+  const onMove = useRef(props.onMove);
+  onMove.current = props.onMove;
+  const latest = useRef(props);
+  latest.current = props;
+
+  // Coordinates are drawn when chessground is created, so changing them recreates it.
+  useLayoutEffect(() => {
+    const el = element.current;
+    if (!el) return;
+    api.current = Chessground(el, {
+      ...stateConfig(latest.current),
+      coordinates: props.coordinates,
+      animation: { enabled: true, duration: 180 },
+      highlight: { lastMove: true, check: true },
+      premovable: { enabled: false },
+      draggable: { enabled: true, showGhost: true },
+      movable: {
+        ...stateConfig(latest.current).movable,
+        showDests: true,
+        rookCastle: true,
+        events: {
+          // chessground reports moves through setTimeout(…, 1), so for about a
+          // millisecond after a move it already shows the other side to move
+          // but has no legal moves for it (unreachable by a human). flushSync
+          // makes sure we add no React render delay on top of that gap.
+          after: (from, to) => flushSync(() => onMove.current(from as SquareName, to as SquareName)),
+        },
+      },
+    });
+    // chessground watches its own size (ResizeObserver) and moves the pieces
+    // when the board is resized. Do not rebuild the board here: a full redraw
+    // after start-up left WebKitGTK showing an empty board until the next click.
+
+    return () => {
+      api.current?.destroy();
+      api.current = null;
+    };
+  }, [props.coordinates]);
+
+  const { arrows, badges } = props;
+  useLayoutEffect(() => {
+    const shapes: DrawShape[] = [
+      ...(arrows ?? []).map((a) => ({ orig: a.from, dest: a.to, brush: a.brush })),
+      ...(badges ?? []).map((b) => ({ orig: b.square as Key, customSvg: { html: badgeSvg(b) } })),
+    ];
+    api.current?.setAutoShapes(shapes);
+  }, [arrows, badges]);
+
+  const marked = props.marked;
+  useLayoutEffect(() => {
+    api.current?.set({ highlight: { custom: new Map((marked ?? []).map((sq) => [sq as Key, "marked"])) } });
+  }, [marked]);
+
+  const { fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken } = props;
+  // A layout effect, so `flushSync` in the move callback updates chessground synchronously.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: syncToken forces a redraw on purpose
+  useLayoutEffect(() => {
+    api.current?.set(stateConfig(latest.current));
+  }, [fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken]);
+
+  return (
+    <div className={classes.frame} data-aside={props.aside ? "" : undefined}>
+      {props.aside && <div className={classes.aside}>{props.aside}</div>}
+      <div className={classes.boardWrap}>
+        <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
+        {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
+      </div>
+    </div>
+  );
+}

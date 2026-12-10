@@ -1,0 +1,39 @@
+import { defineConfig, devices } from "@playwright/test";
+
+/**
+ * End-to-end tests drive the real UI in real browsers, using a production
+ * build (stable and close to the shipped app). The Rust backend is replaced by
+ * mocks (`--mode e2e`, see src/test/e2e/installMocks.ts) and the engine by a
+ * fake UCI engine that always plays a legal move.
+ *
+ * WebKit matters: Tauri renders with WebKit on macOS and Linux.
+ */
+const PORT = 1430;
+const viewport = { width: 1280, height: 820 };
+
+export default defineConfig({
+  testDir: "e2e",
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
+  use: {
+    baseURL: `http://localhost:${PORT}`,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+  },
+  projects: [
+    {
+      name: "chromium",
+      // The app's sound is already silent in the e2e build; this mutes anything else.
+      use: { ...devices["Desktop Chrome"], viewport, launchOptions: { args: ["--mute-audio"] } },
+    },
+    { name: "webkit", use: { ...devices["Desktop Safari"], viewport } },
+  ],
+  webServer: {
+    command: `pnpm exec vite build --mode e2e --outDir dist-e2e --emptyOutDir --logLevel warn && pnpm exec vite preview --mode e2e --outDir dist-e2e --port ${PORT} --strictPort`,
+    url: `http://localhost:${PORT}`,
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+  },
+});

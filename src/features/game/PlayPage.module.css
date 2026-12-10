@@ -1,0 +1,145 @@
+.page {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Board column: [engine-line strip] board [step controls]. */
+.boardArea {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-md);
+}
+
+.boardFrame {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Looking at an engine line: the board is greyed a little, it is not the game. */
+.boardArea[data-preview] :global(cg-board) {
+  filter: grayscale(0.55) brightness(0.96);
+}
+
+.lineBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: 4px var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+  border: 1px solid var(--mantine-color-default-border);
+}
+
+.lineTitle {
+  flex-shrink: 0;
+}
+
+.lineMoves {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.lineMove {
+  font: inherit;
+  font-size: var(--mantine-font-size-sm);
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 1px 5px;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.lineMove:hover {
+  background: light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+}
+
+.lineMove[data-current] {
+  background: var(--mantine-primary-color-light);
+  color: var(--mantine-primary-color-light-color);
+  font-weight: 600;
+}
+
+.controls {
+  flex-shrink: 0;
+}
+
+.panel {
+  width: 360px;
+  flex-shrink: 0;
+  border-top: 0;
+  border-bottom: 0;
+  border-right: 0;
+}
+
+.header {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  min-height: 44px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.players {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+.side {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--mantine-color-gray-6);
+}
+
+.dot[data-color="white"] {
+  background: #fff;
+}
+
+.dot[data-color="black"] {
+  background: #222;
+}
+
+.vs {
+  color: var(--mantine-color-dimmed);
+  font-weight: 400;
+}
+
+.start {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0;
+}
+
+.status {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.hint {
+  margin-top: 4px;
+  color: var(--mantine-color-teal-7);
+  font-weight: 600;
+}
+
+.actions {
+  border-top: 1px solid var(--mantine-color-default-border);
+}

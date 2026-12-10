@@ -1,0 +1,312 @@
+/**
+ * Live analysis for the eval bar, the engine lines and hints. It uses its own
+ * engine process at full strength (the computer opponent plays weaker on
+ * purpose), runs only while someone looks at it, and closes the engine when
+ * nothing needs it, so it costs no CPU in the background.
+ */
+import { type Color, parseUci } from "chessops";
+import { normalizeMove } from "chessops/chess";
+import { makeSanAndPlay } from "chessops/san";
+import { create } from "zustand";
+import { EngineConnection, errorMessage } from "@/engine/engineService";
+import type { EngineTransport } from "@/engine/transport";
+import type { InfoLine } from "@/engine/uciInfo";
+import { currentFen, currentPosition, type Game, positionFromFen } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { type MoveQuality, newJudgements, type PositionEval, positionKey } from "./moveQuality";
+
+/** A hint is shown once the search is at least this deep (or finished). */
+export const HINT_MIN_DEPTH = 12;
+
+export type AnalysisStatus = "off" | "starting" | "running" | "error";
+
+interface AnalysisState {
+  status: AnalysisStatus;
+  error: string | null;
+  /** The position the lines belong to. */
+  fen: string | null;
+  /** Best line first. Only final scores (no bounds). */
+  lines: InfoLine[];
+  /** True once the search reached the chosen depth. */
+  finished: boolean;
+  /**
+   * Hints come in two steps: 1 = which piece to move, 2 = where it goes.
+   * 0 = no hint asked for in this position.
+   */
+  hintStep: 0 | 1 | 2;
+  /** Play pages currently showing (analysis runs only while one is open). */
+  viewers: number;
+  /** The engine's view of each position of this game (for move feedback), by positionKey. */
+  evals: Record<string, PositionEval>;
+  /** How good each move of this game was, by moveKey. Decided once, then never changed. */
+  judgements: Record<string, MoveQuality>;
+  requestHint(): void;
+}
+
+export const useAnalysisStore = create<AnalysisState>()((set) => ({
+  status: "off",
+  error: null,
+  fen: null,
+  lines: [],
+  finished: false,
+  hintStep: 0,
+  viewers: 0,
+  evals: {},
+  judgements: {},
+  requestHint() {
+    set((s) => ({ hintStep: s.hintStep === 0 ? 1 : 2 }));
+  },
+}));
+
+/** Keeps the deepest evaluation seen for a position, then judges any move that became ready. */
+function recordEval(fen: string, turn: Color, info: InfoLine): void {
+  if (info.multipv !== 1 || info.bound !== null) return;
+  const key = positionKey(fen);
+  const known = useAnalysisStore.getState().evals[key];
+  if (known && (known.final || known.depth > info.depth)) return;
+  const best = info.pv[0];
+  if (!best) return;
+  useAnalysisStore.setState((s) => ({
+    evals: { ...s.evals, [key]: { score: info.score, turn, depth: info.depth, best } },
+  }));
+  judgeReadyMoves();
+}
+
+/** The search of `fen` has ended: its evaluation is as good as it will get. */
+function markFinal(fen: string): void {
+  const key = positionKey(fen);
+  const known = useAnalysisStore.getState().evals[key];
+  if (!known || known.final) return;
+  useAnalysisStore.setState((s) => ({ evals: { ...s.evals, [key]: { ...known, final: true } } }));
+  judgeReadyMoves();
+}
+
+/** Judges moves whose two positions are settled; earlier judgements are kept as they are. */
+function judgeReadyMoves(): void {
+  const { evals, judgements } = useAnalysisStore.getState();
+  const found = newJudgements(useGameStore.getState().game, evals, judgements);
+  if (Object.keys(found).length > 0) {
+    useAnalysisStore.setState((s) => ({ judgements: { ...s.judgements, ...found } }));
+  }
+}
+
+/** Lines in SAN from `fen`, up to `max` moves (stops at anything illegal). */
+export function lineToSan(fen: string, uciMoves: readonly string[], max = 8): string[] {
+  const pos = positionFromFen(fen);
+  const sans: string[] = [];
+  for (const uci of uciMoves.slice(0, max)) {
+    const move = parseUci(uci);
+    if (!move || !pos.isLegal(normalizeMove(pos, move))) break;
+    sans.push(makeSanAndPlay(pos, normalizeMove(pos, move)));
+  }
+  return sans;
+}
+
+/** Moves of a line written with numbers: "12. Nf3 Nc6 13. d4" / "12... Nc6 13. d4". */
+export function numberLine(fen: string, sans: readonly string[]): string {
+  const pos = positionFromFen(fen);
+  let number = pos.fullmoves;
+  let white = pos.turn === "white";
+  const parts: string[] = [];
+  sans.forEach((san, i) => {
+    if (white) parts.push(`${number}. ${san}`);
+    else parts.push(i === 0 ? `${number}... ${san}` : san);
+    if (!white) number++;
+    white = !white;
+  });
+  return parts.join(" ");
+}
+
+interface Want {
+  multiPv: number;
+  /** The search stops at this depth (a setting), and the CPU rests afterwards. */
+  depth: number;
+  /** Null when there is nothing to analyse (the game is over). */
+  target: { key: string; fen: string; startFen: string; moves: string[] } | null;
+}
+
+function wanted(): Want | null {
+  const { settings } = useSettingsStore.getState();
+  const { viewers, hintStep } = useAnalysisStore.getState();
+  if (viewers === 0) return null;
+  // The free board is a plain board: the engine only helps during a game.
+  if (useGameStore.getState().mode !== "vs_engine") return null;
+  if (!settings.showEvalBar && !settings.showEngineLines && !settings.showMoveFeedback && hintStep === 0) {
+    return null;
+  }
+  const multiPv = settings.showEngineLines ? settings.engineLineCount : 1;
+  const depth = settings.analysisDepth;
+  const { game } = useGameStore.getState();
+  const fen = currentFen(game);
+  // Checkmate, stalemate or insufficient material: nothing to analyse. (After a
+  // resignation or a draw by rule the position is still worth a look.)
+  if (currentPosition(game).isEnd()) return { multiPv, depth, target: null };
+  const moves = game.moves.map((m) => m.uci);
+  return {
+    multiPv,
+    depth,
+    target: {
+      key: `${multiPv}|${depth}|${game.startFen}|${moves.join(" ")}`,
+      fen,
+      startFen: game.startFen,
+      moves,
+    },
+  };
+}
+
+export interface AnalysisDeps {
+  /** The engine to analyse with, once the app knows it. */
+  engine(): { id: number } | null;
+  createTransport(engineId: number): EngineTransport;
+  /** Subscribes to anything else that changes `engine()`. */
+  subscribeEngine(listener: () => void): () => void;
+  threads?: number;
+}
+
+/** Counts an open Play page while mounted (analysis runs only while one is open). */
+export function addAnalysisViewer(): () => void {
+  useAnalysisStore.setState((s) => ({ viewers: s.viewers + 1 }));
+  return () => useAnalysisStore.setState((s) => ({ viewers: s.viewers - 1 }));
+}
+
+/** Keeps the analysis in step with the board and the display settings. Returns a stop function. */
+export function startAnalysis(deps: AnalysisDeps): () => void {
+  const set = useAnalysisStore.setState;
+  let connection: EngineConnection | null = null;
+  let configuredLines = 0;
+  let running: { key: string; done: Promise<unknown> } | null = null;
+  let busy = false;
+  let again = false;
+  let stopped = false;
+  let lastGame: Game = useGameStore.getState().game;
+  let lastSerial = useGameStore.getState().gameSerial;
+
+  async function closeEngine(): Promise<void> {
+    const c = connection;
+    connection = null;
+    running = null;
+    if (c) await c.close().catch(() => undefined);
+  }
+
+  async function step(): Promise<void> {
+    const want = stopped ? null : wanted();
+    if (!want) {
+      await closeEngine();
+      set({ status: "off", error: null, lines: [], fen: null, finished: false });
+      return;
+    }
+    if (useAnalysisStore.getState().status === "error" && !connection) return; // no restart loops
+
+    const engine = deps.engine();
+    if (!engine) return;
+    if (!connection) {
+      set({ status: "starting", error: null });
+      try {
+        const c = await EngineConnection.connect(deps.createTransport(engine.id), {
+          onExit: () => {
+            if (connection === c) {
+              connection = null;
+              running = null;
+              set({ status: "error", error: "The analysis engine stopped unexpectedly." });
+            }
+          },
+        });
+        connection = c;
+        configuredLines = 0;
+        const threads = c.info.options.find((o) => o.name === "Threads");
+        if (threads?.type === "spin" && deps.threads && deps.threads > 1) {
+          await c.configure({ Threads: Math.min(deps.threads, threads.max ?? deps.threads) });
+        }
+      } catch (err) {
+        set({ status: "error", error: `The analysis engine could not start: ${errorMessage(err)}` });
+        return;
+      }
+      again = true; // things may have changed while it started
+      return;
+    }
+
+    const key = want.target?.key ?? "game over";
+    if (running && running.key === key) return;
+    if (running) {
+      await connection.stop();
+      await running.done;
+      running = null;
+    }
+    if (!want.target) {
+      set({ status: "running", lines: [], fen: currentFen(useGameStore.getState().game), finished: true });
+      running = { key, done: Promise.resolve() };
+      return;
+    }
+    if (configuredLines !== want.multiPv) {
+      await connection.configure({ MultiPV: want.multiPv });
+      configuredLines = want.multiPv;
+    }
+    const target = want.target;
+    set({ status: "running", error: null, fen: target.fen, lines: [], finished: false });
+    const lines: InfoLine[] = [];
+    const turn = positionFromFen(target.fen).turn;
+    const done = connection
+      .analyse({ startFen: target.startFen, moves: target.moves, depth: want.depth }, (info) => {
+        // Kept even when the board has moved on: a stopped search still says what it found.
+        recordEval(target.fen, turn, info);
+        if (running?.key !== target.key || info.bound !== null || info.multipv > want.multiPv) return;
+        lines[info.multipv - 1] = info;
+        set({ lines: lines.filter(Boolean) });
+      })
+      .then(
+        () => {
+          markFinal(target.fen); // finished or stopped: no deeper result will come
+          if (running?.key === target.key) set({ finished: true });
+        },
+        (err) => {
+          if (running?.key === target.key) set({ status: "error", error: errorMessage(err) });
+        },
+      );
+    running = { key: target.key, done };
+  }
+
+  async function reconcile(): Promise<void> {
+    if (busy) {
+      again = true;
+      return;
+    }
+    busy = true;
+    try {
+      do {
+        again = false;
+        await step();
+      } while (again);
+    } catch (err) {
+      set({ status: "error", error: errorMessage(err) });
+    } finally {
+      busy = false;
+    }
+  }
+
+  const unsubscribers = [
+    useGameStore.subscribe((s) => {
+      if (s.gameSerial !== lastSerial) {
+        lastSerial = s.gameSerial;
+        set({ evals: {}, judgements: {} }); // a different game
+      }
+      if (s.game === lastGame) return;
+      lastGame = s.game;
+      if (useAnalysisStore.getState().hintStep !== 0) set({ hintStep: 0 });
+      judgeReadyMoves(); // e.g. a mating move: nothing to search after it
+      void reconcile();
+    }),
+    useSettingsStore.subscribe(() => void reconcile()),
+    useAnalysisStore.subscribe((s, prev) => {
+      if (s.viewers !== prev.viewers || s.hintStep !== prev.hintStep) void reconcile();
+    }),
+    deps.subscribeEngine(() => void reconcile()),
+  ];
+  void reconcile();
+
+  return () => {
+    stopped = true;
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    void reconcile();
+  };
+}

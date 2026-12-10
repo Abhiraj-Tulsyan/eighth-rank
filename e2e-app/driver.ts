@@ -1,0 +1,151 @@
+/**
+ * Drives the real desktop app (the built binary, its real webview and the
+ * real Stockfish) through tauri-driver, the WebDriver server Tauri provides.
+ * Linux: WebKitGTK through WebKitWebDriver. Windows: WebView2 through
+ * msedgedriver. (macOS has no WebDriver for its webview.)
+ *
+ * Every run uses a fresh, temporary data folder, so the owner's games and
+ * settings are never touched.
+ */
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { remote } from "webdriverio";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const EXE = process.platform === "win32" ? "eighth-rank.exe" : "eighth-rank";
+export const APP_BINARY = process.env.APP_BINARY ?? join(ROOT, "src-tauri", "target", "debug", EXE);
+const PORT = 4444;
+
+export type App = WebdriverIO.Browser;
+
+let driver: ChildProcess | null = null;
+/**
+ * The tests' own data (app database, logs, WebKitGTK files) lives in a fresh
+ * folder under E2E_APP_TMP (CI sets it, to upload on failure) or the system
+ * temp folder. E2E_APP_TMP is separate from TEMP on purpose: on Windows,
+ * Microsoft's WebDriver keeps its own profile in TEMP.
+ */
+const tempRoot = process.env.E2E_APP_TMP ?? tmpdir();
+mkdirSync(tempRoot, { recursive: true });
+export const dataHome = mkdtempSync(join(tempRoot, "eighth-rank-e2e-"));
+
+function portOpen(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = createConnection({ port, host: "127.0.0.1" });
+    socket.once("connect", () => {
+      socket.destroy();
+      done(true);
+    });
+    socket.once("error", () => done(false));
+  });
+}
+
+/** The app's own data-folder switch (see DATA_DIR_ENV in src-tauri/src/lib.rs). */
+export const dataDir = join(dataHome, "data");
+
+/** Starts tauri-driver (once). The app it launches uses the temporary data folder. */
+export async function startDriver(): Promise<void> {
+  if (driver) return;
+  const tauriDriver = process.env.TAURI_DRIVER ?? "tauri-driver";
+  driver = spawn(tauriDriver, ["--port", String(PORT)], {
+    stdio: ["ignore", "inherit", "inherit"],
+    // Its own process group, so stopping it also stops the app and its engines.
+    detached: process.platform !== "win32",
+    env: {
+      ...process.env,
+      // Works on every OS (Windows ignores APPDATA when finding the data folder).
+      EIGHTH_RANK_DATA_DIR: dataDir,
+      // WebKitGTK's own files on Linux.
+      XDG_DATA_HOME: dataHome,
+      XDG_CACHE_HOME: join(dataHome, "cache"),
+    },
+  });
+  for (let i = 0; i < 100; i++) {
+    if (await portOpen(PORT)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  stopDriver();
+  throw new Error("tauri-driver did not start (is WebKitWebDriver / msedgedriver installed?)");
+}
+
+/** Stops tauri-driver and everything it started: the webdriver, the app and its engines. */
+export function stopDriver(): void {
+  const pid = driver?.pid;
+  driver = null;
+  if (pid === undefined) return;
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
+    else process.kill(-pid, "SIGTERM"); // the whole process group
+  } catch {
+    // already gone
+  }
+}
+
+/** Text of the first element matching `selector`, read in the page (WebKitGTK's getText can return ""). */
+export async function text(app: App, selector: string): Promise<string> {
+  return app.execute((sel: string) => document.querySelector(sel)?.textContent ?? "", selector);
+}
+
+/** Launches the app and waits until its engine is ready. Never leaves an app running if that fails. */
+export async function launchApp(): Promise<App> {
+  await startDriver();
+  const app = await remote({
+    hostname: "127.0.0.1",
+    port: PORT,
+    logLevel: "warn",
+    capabilities: { "tauri:options": { application: APP_BINARY } } as WebdriverIO.Capabilities,
+  });
+  try {
+    await app.waitUntil(async () => (await text(app, '[data-testid="engine-status"]')).endsWith("ready"), {
+      timeout: 30_000,
+      timeoutMsg: "the engine did not become ready",
+    });
+  } catch (err) {
+    await app.deleteSession().catch(() => undefined);
+    throw err;
+  }
+  return app;
+}
+
+/** Centre of a square relative to the board's centre (what WebdriverIO's click offsets use). */
+async function squareOffset(app: App, square: string): Promise<{ x: number; y: number }> {
+  const board = await app.$('[data-testid="board"]');
+  const size = await board.getSize();
+  const flipped = (await board.getAttribute("data-orientation")) === "black";
+  const file = square.charCodeAt(0) - "a".charCodeAt(0);
+  const rank = Number(square[1]) - 1;
+  const col = flipped ? 7 - file : file;
+  const row = flipped ? rank : 7 - rank;
+  const cell = size.width / 8;
+  return {
+    x: Math.round((col + 0.5) * cell - size.width / 2),
+    y: Math.round((row + 0.5) * cell - size.height / 2),
+  };
+}
+
+/** The moves in the move list, in order. */
+export async function moves(app: App): Promise<string[]> {
+  return app.execute(() =>
+    [...document.querySelectorAll('[aria-label="Moves"] [data-ply]')].map((el) => el.textContent ?? ""),
+  );
+}
+
+/** Clicks the piece, then its destination, and waits until the move is recorded. */
+export async function playMove(app: App, from: string, to: string): Promise<void> {
+  const before = (await moves(app)).length;
+  const board = await app.$('[data-testid="board"]');
+  for (const square of [from, to]) await board.click(await squareOffset(app, square));
+  await app.waitUntil(async () => (await moves(app)).length > before, {
+    timeout: 5_000,
+    timeoutMsg: `the move ${from}-${to} was not played`,
+  });
+}
+
+export async function clickButton(app: App, name: string): Promise<void> {
+  const button = await app.$(`//button[normalize-space(.)="${name}"]`);
+  await button.waitForClickable({ timeout: 10_000 });
+  await button.click();
+}

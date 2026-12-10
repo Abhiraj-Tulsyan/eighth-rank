@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "8th Rank",
+  "mainBinaryName": "eighth-rank",
+  "version": "0.1.0",
+  "identifier": "org.eighthrank.chess",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "8th Rank",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "BoardGame",
+    "shortDescription": "Open-source, offline chess learning app",
+    "longDescription": "Play, analyse and learn chess on your own computer with Stockfish or any UCI engine. No account, no server.",
+    "copyright": "8th Rank contributors. GPL-3.0-or-later.",
+    "licenseFile": "../LICENSE",
+    "externalBin": [
+      "binaries/stockfish"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/doc/eighth-rank/copyright": "../LICENSE"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/licenses/eighth-rank/LICENSE": "../LICENSE"
+        }
+      }
+    }
+  }
+}

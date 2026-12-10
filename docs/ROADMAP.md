@@ -1,0 +1,92 @@
+# Roadmap
+
+> **Name.** The project is called **8th Rank**: the rank where a pawn becomes a queen, which
+> is also what the logo shows. Code identifiers can't start with a digit, so in code it is
+> `eighth-rank` (repository, package, binary) and the app identifier is `org.eighthrank.chess`.
+> The identifier decides where user data is stored, so it must never change after the first
+> public release.
+
+## Goal
+
+The best open-source chess learning app: play, analyse and learn on your own
+computer, with no account and no server.
+
+## Principles
+
+1. **Offline first.** Everything runs on the user's machine. There is no
+   telemetry. If any is ever added, it must be opt-in.
+2. **Any engine.** Stockfish ships with the app, and any UCI engine can be added.
+3. **User data is never lost.** Upgrades, migrations and crashes must not
+   destroy games or progress. See [database.md](database.md).
+4. **Every feature ships with tests.** See [testing.md](testing.md).
+5. **Desktop first** (Windows, macOS, Linux), then Android. iOS is undecided.
+
+## Version 1
+
+Each milestone ends with a working app and its own tests.
+
+| Milestone | Contents | Status |
+|---|---|---|
+| **M1 Skeleton** | Repo, app shell, two-player board, Stockfish handshake, database with migration system and upgrade safety, all test layers, CI. See [milestones/M1.md](milestones/M1.md). | Done |
+| **M2 Play the computer** | 8 strength levels, colour choice, take-back, resign, draws by rule, game-over card. Two-step hints, eval bar, engine lines (1–5, depth 5–40) with a line preview, move feedback (best to blunder). Autosave and resume, saved games list, retention in years. Free board, step through moves. Sounds for moves, captures, castling, check and mate. Real-app tests (WebKitGTK, WebView2), Docker test image. | Done |
+| **M3 Game** | Move tree with side lines, PGN import, start from FEN, translation setup (i18n, English first) | Planned |
+| **M4 Analysis** | Analysis board page, review a saved game with feedback for every move, best-move arrows, coach mode | Planned |
+| **M5 Data** | Scheduled backups with rotation and restore | Planned |
+| **M6 Polish** | Focus / full-screen board, themes and piece sets, keyboard shortcuts, installers, auto-update, a download website (GitHub Pages) with the latest release | Planned |
+
+## After version 1 (order not decided)
+
+- **Human-like opponents (Maia).** There are 9 levels from 1100 to 1900, each
+  about 1.3 MB, under GPL-3.0. They run on the Lc0 engine. Lc0 publishes
+  builds only for Windows and Android, so CI would have to build it for macOS
+  and Linux. This would be an optional in-app download.
+- **Leela (Lc0) at full strength.** An optional download for users with a GPU.
+  Its networks are large and it is slow on a CPU.
+- **Game review.** Inaccuracy, mistake and blunder labels, plus an accuracy
+  score.
+- **Puzzles.** The Lichess puzzle database (CC0, public domain), stored in a
+  separate read-only `content/puzzles.db`. Attempts, puzzle rating and spaced
+  repetition are stored in the user database. Puzzles from books can be
+  shipped only if the book is in the public domain. Otherwise users import
+  their own copies. Book collections are protected by copyright.
+- **Learn section.** Basics, tactics by theme, checkmate patterns, openings
+  (repertoire plus spaced repetition), endgames (practice against Stockfish),
+  strategy.
+- **Voice.** Spoken moves and blindfold play with local models through
+  sherpa-onnx: Kitten, Piper or Kokoro for speech output, Moonshine for speech
+  recognition.
+- **Android.** Stockfish runs as a native library or WASM, behind the same
+  engine interface.
+- **Public website.** Next.js. It can reuse the app's design.
+
+## Before the first public release
+
+- [x] Final public name and app identifier: 8th Rank, `org.eighthrank.chess` (the identifier can never change afterwards).
+- [x] Own app icon: half pawn, half queen (`src/assets/logo.svg`).
+- [ ] A conduct contact address in CODE_OF_CONDUCT.md, and GitHub's social preview image set to `docs/assets/social-preview.png`.
+- [ ] Third-party notices shipped in the app: Stockfish (GPL-3.0, with a link to
+      the exact source we ship, as the GPL requires), chessground and chessops
+      (GPL-3.0), the cburnett piece set (GPL-2.0-or-later), and Mantine, React
+      and the other MIT/BSD libraries.
+- [x] The GPL licence text inside the Linux packages (done in M1).
+- [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate.
+- [ ] Auto-update (Tauri updater plugin with a signing key).
+
+## Decided against (for now)
+
+- **Syzygy endgame tablebases.** Too large to download. Stockfish is
+  strong enough for endgame practice. Decided 2026-12-10.
+- **Local HTTP server.** Security risks, port conflicts, problems on Android.
+  The app uses Tauri's in-process channel instead. See
+  [architecture.md](architecture.md).
+- **Telemetry on by default.**
+
+## Engine sizes (checked 2026-12-10)
+
+| Engine | Size | Licence | Notes |
+|---|---|---|---|
+| Stockfish 19 | 81 MB download, 103 MB installed (the neural network is inside the binary) | GPL-3.0 | Bundled. Official builds for Windows, macOS, Linux and Android. |
+| Stockfish.js lite (WASM) | about 1.7 MB | GPL-3.0 | Weaker. A possible fallback for web and Android. |
+| Lc0 v0.32.1 | 23–32 MB (Windows CPU), up to 581 MB with CUDA DLLs. Android APK 39 MB. | GPL-3.0 | No official macOS or Linux builds |
+| Maia 1 (1100–1900) | about 1.3 MB per level | GPL-3.0 | Needs Lc0 |
+| Maia-2 / Maia-3 | – | MIT / AGPL-3.0 | Python models, not UCI engines. Research later. |

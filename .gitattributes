@@ -1,0 +1,7 @@
+* text=auto eol=lf
+# Migrations are checksum-locked: their bytes must be identical on every OS.
+src-tauri/migrations/*.sql text eol=lf
+*.db binary
+*.png binary
+*.ico binary
+*.icns binary

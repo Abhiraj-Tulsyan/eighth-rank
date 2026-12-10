@@ -1,0 +1,433 @@
+/**
+ * Whole-app tests: the real routes, stores and components, with the Rust
+ * backend mocked through the generated bindings and the engine replaying a
+ * real Stockfish 19 handshake.
+ */
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
+import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
+import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
+import { newGame } from "@/features/game/game";
+import { useGameStore } from "@/features/game/gameStore";
+import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
+import { setAudioBackend } from "@/features/sound/player";
+import { type AppInfo_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
+import { renderApp } from "@/test/render";
+import { resetAppStore } from "./appStore";
+
+const HEALTHY: AppInfo_Serialize = {
+  version: "0.1.0",
+  dataDir: "/data/org.eighthrank.chess",
+  database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+};
+
+function backend(overrides: Partial<MockCommandHandlers> = {}) {
+  const stored = new Map<string, string>();
+  return mockCommands({
+    appInfo: () => HEALTHY,
+    settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
+    settingsSet: ({ key, valueJson }) => {
+      stored.set(key, valueJson);
+      return null;
+    },
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesLatestUnfinished: () => null,
+    gamesSave: () => "01938a6b-0000-7000-8000-0000000000aa",
+    gamesList: () => [],
+    ...overrides,
+  });
+}
+
+beforeEach(async () => {
+  resetAppStore();
+  await useEngineStore.getState().stop();
+  useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
+  useGameStore.getState().newBoard();
+  setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
+});
+
+afterEach(() => {
+  resetTransportFactory();
+  setAudioBackend(undefined);
+  clearMocks();
+});
+
+describe("app start-up", () => {
+  it("opens on the Play page with a board and a ready engine", async () => {
+    backend();
+    renderApp("/");
+
+    expect(await screen.findByTestId("board")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("engine-status")).toHaveTextContent("Stockfish 19 ready"));
+    expect(screen.getByTestId("app-version")).toHaveTextContent("Data schema v1 · v0.1.0");
+    expect(screen.getByTestId("game-status")).toHaveTextContent("White to move");
+    expect(screen.getByText(/No moves yet/)).toBeInTheDocument();
+  });
+
+  it("explains a database from a newer version and starts nothing else", async () => {
+    const calls = backend({
+      appInfo: () => ({
+        ...HEALTHY,
+        database: {
+          ok: false,
+          schemaVersion: null,
+          migratedFrom: null,
+          backupPath: null,
+          error: { kind: "databaseTooNew", message: "schema 3, this version understands up to 1" },
+        },
+      }),
+    });
+    renderApp("/");
+
+    expect(await screen.findByText("Your data could not be opened safely")).toBeInTheDocument();
+    expect(screen.getByText(/saved by a newer version of 8th Rank/)).toBeInTheDocument();
+    expect(screen.getByText("/data/org.eighthrank.chess")).toBeInTheDocument();
+    expect(calls.calls.map((c) => c.command)).toEqual(["appInfo"]);
+    expect(screen.queryByTestId("board")).not.toBeInTheDocument();
+  });
+
+  it("explains a corrupt database", async () => {
+    backend({
+      appInfo: () => ({
+        ...HEALTHY,
+        database: {
+          ok: false,
+          schemaVersion: null,
+          migratedFrom: null,
+          backupPath: null,
+          error: { kind: "databaseCorrupt", message: "page 3 is never used" },
+        },
+      }),
+    });
+    renderApp("/");
+    expect(await screen.findByText(/failed its safety check/)).toBeInTheDocument();
+    expect(screen.getByText(/page 3 is never used/)).toBeInTheDocument();
+  });
+
+  it("shows a clear error if the backend cannot be reached", async () => {
+    backend({
+      appInfo: () => {
+        throw new Error("IPC unavailable");
+      },
+    });
+    renderApp("/");
+    expect(await screen.findByText("8th Rank could not start")).toBeInTheDocument();
+    expect(screen.getByText(/IPC unavailable/)).toBeInTheDocument();
+  });
+
+  it("shows a clear error if data cannot be loaded", async () => {
+    backend({
+      enginesList: () => {
+        throw { kind: "database", message: "database error: locked" };
+      },
+    });
+    renderApp("/");
+    expect(await screen.findByText(/could not load its data: database error: locked/)).toBeInTheDocument();
+  });
+
+  it("starts normally with no engines registered", async () => {
+    backend({ enginesList: () => [] });
+    renderApp("/");
+    expect(await screen.findByTestId("board")).toBeInTheDocument();
+    expect(screen.getByTestId("engine-status")).toHaveTextContent("No engine running");
+  });
+
+  it("shows an engine that fails to start in the status bar", async () => {
+    backend();
+    setTransportFactory(
+      () => new ScriptedTransport(scriptFromHandshake(handshake), { failStart: "engine program not found" }),
+    );
+    renderApp("/");
+    await waitFor(() =>
+      expect(screen.getByTestId("engine-status")).toHaveTextContent(
+        "Stockfish 19: could not start the engine: engine program not found",
+      ),
+    );
+  });
+});
+
+describe("navigation", () => {
+  it("has Play, Analysis, Engines and Settings, with Puzzles and Learn coming soon", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+
+    const main = screen.getByRole("navigation", { name: "Main" });
+    expect(within(main).getByText("Play")).toBeInTheDocument();
+    expect(within(main).getByText("Puzzles").closest("[data-disabled]")).toBeInTheDocument();
+    expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeInTheDocument();
+
+    await userEvent.click(within(main).getByText("Analysis"));
+    expect(await screen.findByText("Coming in milestone M4")).toBeInTheDocument();
+  });
+
+  it("Engines page lists the engine's real options and the log", async () => {
+    backend();
+    renderApp("/engines");
+    expect(await screen.findByRole("table", { name: "Engine options" })).toBeInTheDocument();
+
+    const options = screen.getByRole("table", { name: "Engine options" });
+    const skill = within(options).getByText("Skill Level").closest("tr");
+    expect(skill).toHaveTextContent("Skill Levelnumber20 (0–20)");
+    expect(within(options).getByText("UCI_LimitStrength").closest("tr")).toHaveTextContent("on/offoff");
+    expect(within(options).getByText("Clear Hash").closest("tr")).toHaveTextContent("action");
+    expect(within(options).getByText("SyzygyPath").closest("tr")).toHaveTextContent("(empty)");
+    expect(screen.getByText("by the Stockfish developers (see AUTHORS file)")).toBeInTheDocument();
+    expect(screen.getByTestId("engine-log")).toHaveTextContent("→ uci");
+    expect(screen.getByTestId("engine-log")).toHaveTextContent("← uciok");
+  });
+
+  it("Engines page restarts the engine", async () => {
+    backend();
+    renderApp("/engines");
+    await screen.findByRole("table", { name: "Engine options" });
+    await userEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await waitFor(() => expect(screen.getByTestId("engines-status")).toHaveTextContent("Stockfish 19 ready"));
+  });
+
+  it("Engines page explains an engine error", async () => {
+    backend();
+    setTransportFactory(
+      () => new ScriptedTransport(scriptFromHandshake(handshake), { exitOn: { command: "uci", code: 1 } }),
+    );
+    renderApp("/engines");
+    expect(await screen.findByText("The engine is not running")).toBeInTheDocument();
+    expect(screen.getAllByText(/exited during startup/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("settings", () => {
+  it("changes the colour scheme and stores it", async () => {
+    const calls = backend();
+    renderApp("/settings");
+    await userEvent.click(await screen.findByText("Dark"));
+
+    await waitFor(() =>
+      expect(document.documentElement).toHaveAttribute("data-mantine-color-scheme", "dark"),
+    );
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "appearance.colorScheme", valueJson: '"dark"' },
+    });
+  });
+
+  it("hides board coordinates", async () => {
+    backend();
+    renderApp("/settings");
+    await userEvent.click(await screen.findByLabelText("Show coordinates (a–h, 1–8)"));
+    expect(useSettingsStore.getState().settings.boardCoordinates).toBe(false);
+  });
+
+  it("shows where data is stored", async () => {
+    backend();
+    renderApp("/settings");
+    expect(await screen.findByText("/data/org.eighthrank.chess")).toBeInTheDocument();
+    expect(screen.getByText(/Database schema version 1/)).toBeInTheDocument();
+  });
+
+  it("shows a save failure", async () => {
+    backend({
+      settingsSet: () => {
+        throw { kind: "database", message: "database error: read-only file system" };
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByText("Light"));
+    expect(await screen.findByText("The setting could not be saved")).toBeInTheDocument();
+    expect(screen.getByText("database error: read-only file system")).toBeInTheDocument();
+  });
+
+  it("applies stored settings at start-up", async () => {
+    backend({ settingsGetAll: () => [{ key: "board.coordinates", valueJson: "false" }] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().settings.boardCoordinates).toBe(false));
+    await waitFor(() => expect(screen.getByTestId("board").querySelectorAll("coords")).toHaveLength(0));
+  });
+});
+
+describe("play page", () => {
+  it("starts on a free board: any move, no game buttons, one way to play the computer", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    expect(screen.getByRole("button", { name: "Play the computer" })).toBeInTheDocument();
+    for (const name of ["Take back", "Resign", "New game", "Hint"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    // Board controls are always there; nothing to step through yet.
+    expect(screen.getByRole("button", { name: "Flip board" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+
+    useGameStore.getState().tryMove("e2", "e4");
+    useGameStore.getState().tryMove("e7", "e5");
+    expect(await screen.findByText("e5")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resign" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    expect(await screen.findByText(/No moves yet/)).toBeInTheDocument();
+  });
+
+  it("plays the computer from the dialog, flips the board, and goes back to the free board", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await userEvent.click(screen.getByRole("button", { name: "Play the computer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Play the computer" });
+    await userEvent.click(within(dialog).getByText("Black"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start game" }));
+
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    const players = screen.getByTestId("players");
+    expect(players).toHaveTextContent(/^You\s*vs\s*Stockfish 19 · Level \d$/);
+    expect(
+      within(players)
+        .getAllByRole("img")
+        .map((dot) => dot.getAttribute("aria-label")),
+    ).toEqual(["Black", "White"]);
+    await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+
+    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    expect(await screen.findByRole("button", { name: "Play the computer" })).toBeInTheDocument();
+    expect(useGameStore.getState().mode).toBe("two_player");
+  });
+
+  it("announces check and checkmate", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    const { tryMove } = useGameStore.getState();
+
+    for (const [from, to] of [
+      ["e2", "e4"],
+      ["e7", "e5"],
+      ["f1", "c4"],
+      ["b8", "c6"],
+      ["d1", "h5"],
+      ["g8", "f6"],
+    ] as const) {
+      tryMove(from, to);
+    }
+    tryMove("h5", "f7");
+    expect(await screen.findByText("Checkmate — White wins (1-0)")).toBeInTheDocument();
+    expect(screen.getByText("Qxf7#")).toBeInTheDocument();
+  });
+
+  it("asks which piece to promote to", async () => {
+    backend();
+    useGameStore.setState({ game: newGame("8/P7/8/8/8/8/7P/k6K w - - 0 1") });
+    renderApp("/");
+    await screen.findByTestId("board");
+
+    useGameStore.getState().tryMove("a7", "a8");
+    await userEvent.click(await screen.findByRole("button", { name: "Promote to queen" }));
+    expect(await screen.findByText("a8=Q+")).toBeInTheDocument();
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Black to move — check!");
+  });
+
+  it("continues the last unfinished game at start-up", async () => {
+    backend({
+      gamesLatestUnfinished: () => ({
+        id: "01938a6b-0000-7000-8000-0000000000bb",
+        status: "in_progress",
+        mode: "vs_engine",
+        white: "You",
+        black: "Stockfish 19 · Level 5",
+        engineSetupJson: '{"engine":"Stockfish 19","level":5,"playerColor":"white"}',
+        startFen: null,
+        pgn: "1. d4 d5 2. c4 *",
+        result: "*",
+        termination: null,
+        plyCount: 3,
+        createdAt: 1,
+        updatedAt: 2,
+      }),
+    });
+    renderApp("/");
+    expect(await screen.findByText("c4")).toBeInTheDocument();
+    expect(screen.getByTestId("players")).toHaveTextContent("Stockfish 19 · Level 5");
+    expect(useGameStore.getState()).toMatchObject({
+      mode: "vs_engine",
+      level: 5,
+      savedId: "01938a6b-0000-7000-8000-0000000000bb",
+    });
+  });
+});
+
+describe("move sounds", () => {
+  function listen() {
+    const played: string[] = [];
+    setAudioBackend({
+      play: async (sound, volume) => {
+        played.push(`${sound.kind}@${volume}`);
+      },
+    });
+    return played;
+  }
+
+  it("play each move's sound at the chosen volume (a capture has its own)", async () => {
+    backend();
+    const played = listen();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true));
+    const { tryMove } = useGameStore.getState();
+
+    // One move at a time, the way people play.
+    tryMove("e2", "e4");
+    await waitFor(() => expect(played).toEqual(["move@0.7"]));
+    tryMove("d7", "d5");
+    await waitFor(() => expect(played).toHaveLength(2));
+    tryMove("e4", "d5");
+    await waitFor(() => expect(played).toEqual(["move@0.7", "move@0.7", "capture@0.7"]));
+  });
+
+  it("plays only the latest sound when a move and an instant reply arrive together", async () => {
+    backend();
+    const played = listen();
+    renderApp("/");
+    await screen.findByTestId("board");
+    const { tryMove } = useGameStore.getState();
+    tryMove("e2", "e4");
+    tryMove("f7", "f6");
+    tryMove("d1", "h5"); // three moves in one render: treated as loading, silent
+    await new Promise((r) => setTimeout(r, 20));
+    expect(played).toEqual([]);
+    tryMove("g7", "g6");
+    tryMove("h5", "g6"); // two at once: one sound, the latest move's (Qxg6+ is check)
+    await waitFor(() => expect(played).toEqual(["check@0.7"]));
+  });
+
+  it("are silent for a new game and when switched off", async () => {
+    backend({ settingsGetAll: () => [{ key: "sound.enabled", valueJson: "false" }] });
+    const played = listen();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().settings.soundEnabled).toBe(false));
+
+    useGameStore.getState().tryMove("e2", "e4");
+    await userEvent.click(await screen.findByRole("button", { name: "New game" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(played).toEqual([]);
+  });
+
+  it("can be previewed and adjusted in Settings", async () => {
+    const calls = backend();
+    const played = listen();
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Play the move sound" }));
+    await waitFor(() => expect(played).toEqual(["move@0.7"]));
+
+    await userEvent.click(screen.getByLabelText("Play sounds for moves"));
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "sound.enabled", valueJson: "false" },
+    });
+    expect(screen.getByRole("button", { name: "Play the move sound" })).toBeDisabled();
+  });
+});

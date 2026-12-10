@@ -1,0 +1,158 @@
+# Architecture
+
+## Stack
+
+| Part | Choice | Why |
+|---|---|---|
+| App shell | **Tauri 2** | One codebase for Windows, macOS, Linux and Android. Installers are about 10 MB before the engine. Electron cannot build for Android. |
+| Screens | **Vite + React 19 + TypeScript** | Tauri loads static files, so the server features of Next.js would go unused. Vite is fast and is Tauri's default. |
+| UI kit | **Mantine 9** | 120+ components (tables, notifications, forms). Mature. En Croissant uses it. Styling is the Mantine theme plus CSS modules, without Tailwind, so there is only one styling system. |
+| Routing | **TanStack Router** (file-based) | Type-safe routes. The `src/routes/` folders work like the Next.js `app/` folder. |
+| State | **Zustand** | Small and well known. |
+| Board | **@lichess-org/chessground** | The Lichess board, used by millions of players. Arrows, animation, premoves. |
+| Chess rules | **chessops** | Legal moves, SAN, FEN and PGN. Same author as chessground. |
+| UCI (engine protocol) | **@echecs/uci**, used only behind our `EngineService` | MIT licence, actively maintained, supports Tauri. Known gaps are listed below. |
+| Backend | **Rust**: tokio, rusqlite, rusqlite_migration | Runs inside the app. Starts engines, stores data, makes backups. |
+| Rust↔TS types | **tauri-specta** (exact version pinned, because 2.0 is still a release candidate) | Generates `src/lib/bindings.ts` from the Rust commands. A mismatch fails at compile time instead of in front of a user. |
+| Tests | Vitest, React Testing Library, Playwright, `cargo test` | See [testing.md](testing.md). |
+| Lint and format | Biome (TypeScript), rustfmt and clippy (Rust) | |
+
+## Processes on the user's machine
+
+```
+User opens the app
+┌─────────────── app executable (one program) ───────────────┐
+│  RUST BACKEND (src-tauri/)                                 │
+│   • engine sessions ──stdin/stdout──►  stockfish (separate │
+│   • database (eighth-rank.db)            process; does the    │
+│   • backups, files, settings          calculating)         │
+│            ▲                                               │
+│            │  commands + channels (in memory, no port)     │
+│            ▼                                               │
+│  WINDOW (WebView): React app (src/), packed in the exe     │
+└────────────────────────────────────────────────────────────┘
+```
+
+- **No local server and no open port.** The frontend calls Rust *commands*,
+  which play the role of API routes, through Tauri's in-memory channel. Rust
+  streams engine output back on a `Channel`. A port would let other programs
+  and websites send requests to the app, and it would cause port conflicts and
+  firewall prompts.
+- **Development only:** Vite runs a dev server on `localhost:1420` so code
+  changes reload quickly. This server is not part of the shipped app.
+
+## Engines
+
+```
+React UI ──► EngineService (our interface, src/engine/)
+                 │  parses and sends UCI through @echecs/uci (one adapter file)
+                 ▼
+            Transport: moves raw text lines both ways
+             ├─ TauriTransport (desktop): Rust spawns the engine and pipes lines
+             └─ WasmTransport (later: web / Android): Stockfish WASM in a Web Worker
+```
+
+- **The UCI parser runs in TypeScript**, so the same code handles the native
+  engine and the WASM engine. Rust does not parse UCI. It moves lines between
+  the window and the engine.
+- **Rust starts only registered engines.** The window sends an *engine id*,
+  never a file path. Rust looks the id up in the database (or resolves the
+  bundled Stockfish) and starts that program. A compromised page therefore
+  cannot run arbitrary programs.
+- On Windows, engines start with `CREATE_NO_WINDOW` so no console window
+  appears.
+- Engine processes are killed when their session ends and when the app exits.
+
+### @echecs/uci: known gaps (review at M3)
+
+Found by reading its README (v5.0.0):
+
+1. Its entry file imports `node:child_process`, so Vite stubs that module.
+2. `InfoCommand` has no `wdl` (win/draw/loss) field. Stockfish reports WDL
+   when `UCI_ShowWDL` is on, and a learning app wants it. Plan: read it from
+   the raw `output` line, or contribute support upstream.
+3. It keeps its own move list (`move()`). We need direct control of the
+   position, so we use `position()` and `execute()` and track the position in
+   our own code.
+4. It does not tag `info` lines with the search they belong to. Our
+   `EngineService` handles stale lines itself: send `stop`, wait for that
+   search's `bestmove`, then start the next search.
+
+Found by our tests against real Stockfish 19 output (M1):
+
+5. **Option values come back as strings** (`"1"`, `"false"`) although its
+   TypeScript types declare numbers and booleans.
+6. **An option type it does not know** (e.g. an engine announcing
+   `type slider`) makes it **throw inside its own event handler**, which
+   surfaces as an unhandled error.
+
+Because of 5 and 6, **we parse `option` lines ourselves** (`parseOptionLine`
+in `src/engine/engineService.ts`, about 30 lines plus tests). The library still
+handles the handshake, `info` and `bestmove`. Both issues are worth reporting
+upstream.
+
+If the M3 test suite shows problems that aren't fixed upstream, we patch a copy
+(MIT allows this) or replace the adapter. Only one file changes.
+
+### When the app crashes
+
+Engines read commands from their standard input. If the app dies, even when it
+is force-killed, that input closes and Stockfish quits by itself. This was
+verified in M1 by killing the app with `kill -9`: Stockfish exited within a
+second. On a normal exit the app also kills every engine explicitly.
+
+## Data
+
+All user data is stored in one SQLite file in the OS's per-user app-data
+folder. SQLite is a library inside the app, not a server. The rules for
+migrations, upgrades and backups are in [database.md](database.md).
+
+## Folder structure
+
+```
+eighth-rank/
+├── src/                        FRONTEND (React + TS)
+│   ├── app/                    shell, providers, Mantine theme
+│   ├── routes/                 pages (TanStack Router, file-based)
+│   ├── features/
+│   │   ├── board/              chessground wrapper, promotion picker
+│   │   ├── game/               game state, SAN move list, game-end rules
+│   │   └── settings/
+│   ├── engine/                 EngineService, transports, UCI adapter
+│   ├── lib/bindings.ts         generated by tauri-specta (never edit by hand)
+│   └── test/                   test setup and helpers
+├── src-tauri/                  BACKEND (Rust)
+│   ├── src/
+│   │   ├── commands.rs         functions the frontend can call
+│   │   ├── engine/             engine registry and process sessions
+│   │   └── db/                 connection, migrations, backups, settings
+│   ├── migrations/             0001_initial.sql … (frozen once merged)
+│   ├── migrations.lock         checksums of frozen migrations
+│   ├── tests/fixtures/db/      saved databases from every released schema version
+│   └── binaries/               Stockfish per OS (downloaded, not in git)
+├── e2e/                        Playwright tests
+├── scripts/                    fetch-engines and other tools
+├── docs/                       these documents
+└── .github/workflows/          CI on 3 OSes, release builds
+```
+
+## Licence
+
+**GPL-3.0-or-later.**
+
+- Anyone may use, change and sell the app. Anyone who distributes a changed
+  version must publish its source under the GPL, so nobody can make a
+  closed-source copy.
+- It is also required: chessground and chessops are GPL-3.0, and they are
+  bundled into the app.
+- The project name and logo are protected by trademark, not by this licence.
+
+## Dependency policy
+
+- Prefer maintained libraries. Check the last release date, the number of
+  maintainers and the licence before adding one.
+- A dependency with a single maintainer must sit behind one of our own
+  interfaces, so it can be replaced by changing one file.
+- Pin exact versions of pre-1.0 and release-candidate packages, such as
+  tauri-specta.
+- Licences must be GPL-3.0 compatible: MIT, BSD, Apache-2.0, LGPL, GPL.

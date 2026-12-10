@@ -1,0 +1,161 @@
+import { create } from "zustand";
+import { commands, type SettingEntry } from "@/lib/bindings";
+
+export type ColorSchemeSetting = "auto" | "light" | "dark";
+
+export interface Settings {
+  colorScheme: ColorSchemeSetting;
+  boardCoordinates: boolean;
+  soundEnabled: boolean;
+  /** 0–100. */
+  soundVolume: number;
+  /** Keep finished games this many years; 0 = forever. */
+  gamesKeepYears: number;
+  /** The last choices in the "Play the computer" dialog. */
+  newGameColor: "white" | "black" | "random";
+  newGameLevel: number;
+  /** Display only: shown or hidden at any time, never part of a game. */
+  showEvalBar: boolean;
+  showEngineLines: boolean;
+  /** How many engine lines to show (1–5). */
+  engineLineCount: number;
+  /** How deep the analysis searches (5–40 plies). */
+  analysisDepth: number;
+  /** Mark your moves as best / good / inaccuracy / mistake / blunder. */
+  showMoveFeedback: boolean;
+}
+
+/** Used for any setting that was never stored (or is unreadable). */
+export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
+  colorScheme: "auto",
+  boardCoordinates: true,
+  soundEnabled: true,
+  soundVolume: 70,
+  gamesKeepYears: 0,
+  newGameColor: "white",
+  newGameLevel: 3,
+  showEvalBar: true,
+  showEngineLines: false,
+  engineLineCount: 3,
+  analysisDepth: 22,
+  showMoveFeedback: true,
+});
+
+type Definitions = {
+  [K in keyof Settings]: { key: string; parse: (value: unknown) => Settings[K] | undefined };
+};
+
+/** Database keys and validators. Keys are stable forever once released. */
+export const SETTING_DEFINITIONS: Definitions = {
+  colorScheme: {
+    key: "appearance.colorScheme",
+    parse: (v) => (v === "auto" || v === "light" || v === "dark" ? v : undefined),
+  },
+  boardCoordinates: {
+    key: "board.coordinates",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  soundEnabled: {
+    key: "sound.enabled",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  soundVolume: {
+    key: "sound.volume",
+    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 100 ? v : undefined),
+  },
+  gamesKeepYears: {
+    // Read by the Rust backend too (src-tauri/src/db/games.rs).
+    key: "games.keepYears",
+    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 100 ? v : undefined),
+  },
+  newGameColor: {
+    key: "play.color",
+    parse: (v) => (v === "white" || v === "black" || v === "random" ? v : undefined),
+  },
+  newGameLevel: {
+    key: "play.level",
+    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 8 ? v : undefined),
+  },
+  // Retired keys must never be reused (an old stored value would be misread):
+  // "play.opponent".
+  showEvalBar: {
+    key: "display.evalBar",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  showEngineLines: {
+    key: "display.engineLines",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  engineLineCount: {
+    key: "analysis.lines",
+    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5 ? v : undefined),
+  },
+  analysisDepth: {
+    key: "analysis.depth",
+    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 40 ? v : undefined),
+  },
+  showMoveFeedback: {
+    key: "display.moveFeedback",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+};
+
+/**
+ * Builds settings from stored entries. Unknown keys are ignored (they may come
+ * from a newer app version) and unreadable values fall back to the default,
+ * so a bad value can never stop the app from starting.
+ */
+export function settingsFromEntries(entries: SettingEntry[]): Settings {
+  const stored = new Map(entries.map((e) => [e.key, e.valueJson]));
+  const result: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  for (const [name, def] of Object.entries(SETTING_DEFINITIONS) as [
+    keyof Settings,
+    Definitions[keyof Settings],
+  ][]) {
+    const raw = stored.get(def.key);
+    if (raw === undefined) continue;
+    let value: unknown;
+    try {
+      value = def.parse(JSON.parse(raw));
+    } catch {
+      value = undefined;
+    }
+    if (value === undefined) console.warn(`ignoring unreadable setting ${def.key}: ${raw}`);
+    else result[name] = value;
+  }
+  return result as unknown as Settings;
+}
+
+interface SettingsStore {
+  settings: Settings;
+  loaded: boolean;
+  /** The last save that failed, for the UI to show. */
+  saveError: string | null;
+  load(): Promise<void>;
+  update<K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean>;
+}
+
+export const useSettingsStore = create<SettingsStore>()((set, get) => ({
+  settings: { ...DEFAULT_SETTINGS },
+  loaded: false,
+  saveError: null,
+
+  async load() {
+    const entries = await commands.settingsGetAll();
+    set({ settings: settingsFromEntries(entries), loaded: true });
+  },
+
+  async update(name, value) {
+    const previous = get().settings;
+    set({ settings: { ...previous, [name]: value }, saveError: null });
+    try {
+      await commands.settingsSet(SETTING_DEFINITIONS[name].key, JSON.stringify(value));
+      return true;
+    } catch (err) {
+      const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+      // Revert only this setting; others may have changed meanwhile.
+      set((s) => ({ settings: { ...s.settings, [name]: previous[name] }, saveError: message }));
+      return false;
+    }
+  },
+}));

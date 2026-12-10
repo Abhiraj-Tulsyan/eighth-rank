@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+/**
+ * Real-app tests: builds the desktop app (debug, no installer), then runs
+ * e2e-app/ against it through tauri-driver. On Linux it uses a virtual
+ * display when one is available, so no windows open on the owner's screen.
+ *
+ *   pnpm e2e:app            build, then test
+ *   pnpm e2e:app --no-build test the existing build
+ */
+import { spawnSync } from "node:child_process";
+
+const run = (cmd, args) => {
+  const r = spawnSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });
+  if (r.status !== 0) process.exit(r.status ?? 1);
+};
+const has = (cmd) => spawnSync(process.platform === "win32" ? "where" : "which", [cmd]).status === 0;
+
+if (!process.argv.includes("--no-build")) run("pnpm", ["tauri", "build", "--debug", "--no-bundle"]);
+
+const vitest = ["exec", "vitest", "run", "-c", "vitest.app.config.ts"];
+if (process.platform === "linux") {
+  if (!has("WebKitWebDriver")) {
+    console.error("WebKitWebDriver is missing. Install it with: sudo apt install webkit2gtk-driver");
+    process.exit(1);
+  }
+  if (has("xvfb-run") && !process.env.E2E_APP_ON_SCREEN) run("xvfb-run", ["-a", "pnpm", ...vitest]);
+  else run("pnpm", vitest);
+} else {
+  run("pnpm", vitest);
+}

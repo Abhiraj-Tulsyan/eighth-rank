@@ -1,0 +1,603 @@
+//! Functions the frontend can call (the app's "API routes").
+//! TypeScript bindings are generated from these signatures into
+//! `src/lib/bindings.ts` — never edit that file by hand.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::State;
+use tauri::ipc::Channel;
+
+use crate::db::{self, Db, StartupReport, engines, games, settings};
+use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
+use crate::error::{CommandError, ErrorKind};
+use crate::now_ms;
+
+/// Everything the commands share. Created once at startup.
+pub struct AppState {
+    /// `Err` if the database could not be opened safely (too new, corrupt, …).
+    /// The app still starts so it can show the user what happened.
+    pub db: Result<Db, CommandError>,
+    pub startup: Option<StartupReport>,
+    pub sessions: EngineSessions,
+    pub data_dir: PathBuf,
+    pub exe_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn open(data_dir: PathBuf, exe_dir: PathBuf, now_ms: i64) -> AppState {
+        let db_path = data_dir.join(db::DB_FILE_NAME);
+        let backups = data_dir.join(db::BACKUPS_DIR_NAME);
+        let opened = db::open(&db_path, &backups, now_ms).and_then(|(conn, report)| {
+            engines::ensure_bundled(&conn, now_ms)?;
+            let removed = games::apply_retention(&conn, now_ms)?;
+            if removed > 0 {
+                log::info!("removed {removed} finished games older than the retention setting");
+            }
+            Ok((conn, report))
+        });
+        let (db, startup) = match opened {
+            Ok((conn, report)) => {
+                log::info!(
+                    "database ready: schema {} (migrated from {:?}, backup {:?})",
+                    report.schema_version,
+                    report.migrated_from,
+                    report.backup
+                );
+                (Ok(Db::new(conn)), Some(report))
+            }
+            Err(err) => {
+                log::error!("database unavailable: {err}");
+                (Err(CommandError::from(err)), None)
+            }
+        };
+        AppState {
+            db,
+            startup,
+            sessions: EngineSessions::new(),
+            data_dir,
+            exe_dir,
+        }
+    }
+
+    fn db(&self) -> Result<&Db, CommandError> {
+        self.db.as_ref().map_err(Clone::clone)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseStatus {
+    pub ok: bool,
+    pub schema_version: Option<u32>,
+    /// Set if migrations ran at this startup (0 = a new database was created).
+    pub migrated_from: Option<u32>,
+    /// The verified backup taken before migrating, if any.
+    pub backup_path: Option<String>,
+    pub error: Option<CommandError>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub data_dir: String,
+    pub database: DatabaseStatus,
+}
+
+fn to_u32(v: usize) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+pub fn app_info_for(state: &AppState) -> AppInfo {
+    let database = match (&state.db, &state.startup) {
+        (Ok(_), Some(report)) => DatabaseStatus {
+            ok: true,
+            schema_version: Some(to_u32(report.schema_version)),
+            migrated_from: report.migrated_from.map(to_u32),
+            backup_path: report.backup.as_ref().map(|p| p.display().to_string()),
+            error: None,
+        },
+        (Err(err), _) => DatabaseStatus {
+            ok: false,
+            schema_version: None,
+            migrated_from: None,
+            backup_path: None,
+            error: Some(err.clone()),
+        },
+        (Ok(_), None) => DatabaseStatus {
+            ok: false,
+            schema_version: None,
+            migrated_from: None,
+            backup_path: None,
+            error: Some(CommandError {
+                kind: ErrorKind::Database,
+                message: "database opened without a startup report".into(),
+            }),
+        },
+    };
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: state.data_dir.display().to_string(),
+        database,
+    }
+}
+
+/// App version, data folder and database health.
+#[tauri::command]
+pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, CommandError> {
+    Ok(app_info_for(&state))
+}
+
+/// All stored settings. Keys without a stored value use the frontend defaults.
+#[tauri::command]
+pub async fn settings_get_all(
+    state: State<'_, AppState>,
+) -> Result<Vec<settings::SettingEntry>, CommandError> {
+    Ok(settings::get_all(&state.db()?.lock())?)
+}
+
+/// Stores one setting. `value_json` must be valid JSON.
+#[tauri::command]
+pub async fn settings_set(
+    state: State<'_, AppState>,
+    key: String,
+    value_json: String,
+) -> Result<(), CommandError> {
+    Ok(settings::set(
+        &state.db()?.lock(),
+        &key,
+        &value_json,
+        now_ms(),
+    )?)
+}
+
+/// Saves a game (new when `id` is empty) and returns its id.
+#[tauri::command]
+pub async fn games_save(
+    state: State<'_, AppState>,
+    input: games::GameInput,
+) -> Result<String, CommandError> {
+    Ok(games::save(&state.db()?.lock(), &input, now_ms())?)
+}
+
+/// Saved games, most recently played first.
+#[tauri::command]
+pub async fn games_list(
+    state: State<'_, AppState>,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<games::GameSummary>, CommandError> {
+    Ok(games::list(&state.db()?.lock(), limit, offset)?)
+}
+
+/// One saved game with its moves (PGN).
+#[tauri::command]
+pub async fn games_get(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<games::GameRecord, CommandError> {
+    Ok(games::get(&state.db()?.lock(), &id)?)
+}
+
+/// The most recent unfinished game, to continue it.
+#[tauri::command]
+pub async fn games_latest_unfinished(
+    state: State<'_, AppState>,
+) -> Result<Option<games::GameRecord>, CommandError> {
+    Ok(games::latest_unfinished(&state.db()?.lock())?)
+}
+
+/// Deletes a saved game. Returns false if it did not exist.
+#[tauri::command]
+pub async fn games_delete(state: State<'_, AppState>, id: String) -> Result<bool, CommandError> {
+    Ok(games::delete(&state.db()?.lock(), &id)?)
+}
+
+/// How many finished games are older than `years` (0 = none).
+#[tauri::command]
+pub async fn games_count_older_than(
+    state: State<'_, AppState>,
+    years: u32,
+) -> Result<u32, CommandError> {
+    Ok(games::count_finished_older_than(
+        &state.db()?.lock(),
+        years,
+        now_ms(),
+    )?)
+}
+
+/// Deletes finished games older than `years` (0 = keep all). Returns how many.
+#[tauri::command]
+pub async fn games_purge_older_than(
+    state: State<'_, AppState>,
+    years: u32,
+) -> Result<u32, CommandError> {
+    Ok(games::purge_finished_older_than(
+        &state.db()?.lock(),
+        years,
+        now_ms(),
+    )?)
+}
+
+/// Registered engines, bundled ones first.
+#[tauri::command]
+pub async fn engines_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<engines::EngineRecord>, CommandError> {
+    Ok(engines::list(&state.db()?.lock())?)
+}
+
+pub fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, CommandError> {
+    let record = engines::get(&state.db()?.lock(), engine_id)?;
+    Ok(engine::paths::program_for(&record, &state.exe_dir)?)
+}
+
+/// Starts a registered engine. Its output is streamed on `on_event`.
+/// Returns the session id used by `engine_send` / `engine_stop`.
+#[tauri::command]
+pub async fn engine_start(
+    state: State<'_, AppState>,
+    engine_id: i64,
+    on_event: Channel<EngineEvent>,
+) -> Result<u32, CommandError> {
+    let program = resolve_engine_program(&state, engine_id)?;
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = on_event.send(event);
+    });
+    log::info!("starting engine {engine_id}: {}", program.display());
+    Ok(state.sessions.start(&program, &[], sink)?)
+}
+
+/// Sends one UCI command line to a running engine.
+#[tauri::command]
+pub async fn engine_send(
+    state: State<'_, AppState>,
+    session_id: u32,
+    line: String,
+) -> Result<(), CommandError> {
+    Ok(state.sessions.send(session_id, &line).await?)
+}
+
+/// Asks an engine to quit (killed if it does not exit within a second).
+#[tauri::command]
+pub async fn engine_stop(state: State<'_, AppState>, session_id: u32) -> Result<(), CommandError> {
+    Ok(state.sessions.stop(session_id, engine::QUIT_GRACE).await?)
+}
+
+/// Directory of the running executable (where bundled engines live).
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_765_372_500_042;
+
+    #[test]
+    fn opening_a_fresh_data_folder_registers_stockfish_and_reports_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(dir.path().join("data"), dir.path().join("bin"), NOW);
+
+        let info = app_info_for(&state);
+        assert!(info.database.ok);
+        assert_eq!(
+            info.database.schema_version,
+            Some(to_u32(db::migrations::LATEST_VERSION))
+        );
+        assert_eq!(info.database.migrated_from, Some(0));
+        assert_eq!(info.database.backup_path, None);
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+
+        let engines = engines::list(&state.db().unwrap().lock()).unwrap();
+        assert_eq!(engines.len(), 1);
+        assert!(engines[0].is_bundled);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_app_keeps_the_app_running_with_a_clear_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        {
+            let state = AppState::open(data.clone(), PathBuf::new(), NOW);
+            state
+                .db()
+                .unwrap()
+                .lock()
+                .pragma_update(None, "user_version", 99)
+                .unwrap();
+        }
+        let state = AppState::open(data, PathBuf::new(), NOW);
+        let info = app_info_for(&state);
+        assert!(!info.database.ok);
+        assert_eq!(
+            info.database.error.as_ref().unwrap().kind,
+            ErrorKind::DatabaseTooNew
+        );
+        assert!(matches!(state.db(), Err(e) if e.kind == ErrorKind::DatabaseTooNew));
+    }
+
+    #[test]
+    fn engine_ids_resolve_to_programs_and_unknown_ids_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("bin");
+        let state = AppState::open(dir.path().join("data"), exe_dir.clone(), NOW);
+        let id = engines::list(&state.db().unwrap().lock()).unwrap()[0].id;
+
+        assert_eq!(
+            resolve_engine_program(&state, id).unwrap(),
+            engine::paths::bundled_program(&exe_dir, "stockfish")
+        );
+        assert_eq!(
+            resolve_engine_program(&state, 12345).unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn exe_dir_is_a_directory() {
+        assert!(exe_dir().is_dir());
+    }
+}
+
+/// Commands called through real IPC on Tauri's mock runtime: argument names,
+/// JSON shapes and error kinds exactly as the frontend sees them.
+#[cfg(test)]
+mod ipc_tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{
+        INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+    };
+    use tauri::webview::InvokeRequest;
+
+    const NOW: i64 = 1_765_372_500_042;
+
+    struct TestApp {
+        _dir: tempfile::TempDir,
+        _app: tauri::App<MockRuntime>,
+        window: tauri::WebviewWindow<MockRuntime>,
+    }
+
+    fn start(prepare: impl FnOnce(&Path)) -> TestApp {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        prepare(&data);
+        let state = AppState::open(data, dir.path().join("bin"), NOW);
+        let app = mock_builder()
+            .invoke_handler(crate::specta_builder::<MockRuntime>().invoke_handler())
+            .manage(state)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        TestApp {
+            _dir: dir,
+            _app: app,
+            window,
+        }
+    }
+
+    fn app() -> TestApp {
+        start(|_| {})
+    }
+
+    fn invoke(app: &TestApp, cmd: &str, args: Value) -> Result<Value, Value> {
+        let url = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        get_ipc_response(
+            &app.window,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(args),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    }
+
+    #[test]
+    fn app_info_reports_a_healthy_database_in_camel_case() {
+        let app = app();
+        let info = invoke(&app, "app_info", json!({})).unwrap();
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(info["database"]["ok"], true);
+        assert_eq!(info["database"]["schemaVersion"], 1);
+        assert_eq!(info["database"]["migratedFrom"], 0);
+        assert_eq!(info["database"]["backupPath"], Value::Null);
+        assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
+    }
+
+    #[test]
+    fn settings_round_trip_through_ipc() {
+        let app = app();
+        invoke(
+            &app,
+            "settings_set",
+            json!({ "key": "sound.volume", "valueJson": "35" }),
+        )
+        .unwrap();
+        let all = invoke(&app, "settings_get_all", json!({})).unwrap();
+        assert_eq!(all, json!([{ "key": "sound.volume", "valueJson": "35" }]));
+    }
+
+    #[test]
+    fn argument_names_are_part_of_the_contract() {
+        // The frontend sends camelCase; a snake_case name must not be accepted silently.
+        let app = app();
+        assert!(
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "a.b", "value_json": "1" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn errors_carry_a_stable_kind_and_a_message() {
+        let app = app();
+        let err = invoke(
+            &app,
+            "settings_set",
+            json!({ "key": "a.b", "valueJson": "{oops" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
+        assert!(err["message"].as_str().unwrap().contains("not valid JSON"));
+
+        let err = invoke(
+            &app,
+            "engine_send",
+            json!({ "sessionId": 42, "line": "uci" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "notFound");
+
+        let err = invoke(&app, "engine_stop", json!({ "sessionId": 42 })).unwrap_err();
+        assert_eq!(err["kind"], "notFound");
+    }
+
+    #[test]
+    fn engines_list_contains_the_bundled_stockfish() {
+        let app = app();
+        let engines = invoke(&app, "engines_list", json!({})).unwrap();
+        assert_eq!(engines[0]["name"], "Stockfish 19");
+        assert_eq!(engines[0]["isBundled"], true);
+        assert_eq!(engines[0]["optionsJson"], "{}");
+    }
+
+    #[test]
+    fn starting_an_unknown_engine_is_refused() {
+        let app = app();
+        let err = invoke(
+            &app,
+            "engine_start",
+            json!({ "engineId": 999, "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "notFound");
+    }
+
+    #[test]
+    fn starting_the_bundled_engine_fails_cleanly_when_the_program_is_missing() {
+        // The test's "bin" folder is empty, so the bundled Stockfish is not there.
+        let app = app();
+        let err = invoke(
+            &app,
+            "engine_start",
+            json!({ "engineId": 1, "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "engine");
+        assert!(err["message"].as_str().unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn games_are_saved_listed_continued_and_deleted_through_ipc() {
+        let app = app();
+        let game = json!({
+            "id": null, "status": "in_progress", "mode": "vs_engine", "white": "You",
+            "black": "Stockfish 19 · Level 3", "engineSetupJson": "{\"level\":3}", "startFen": null,
+            "pgn": "1. e4 *", "result": "*", "termination": null, "plyCount": 1
+        });
+        let id = invoke(&app, "games_save", json!({ "input": game })).unwrap();
+        let id = id.as_str().unwrap().to_string();
+
+        let list = invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 })).unwrap();
+        assert_eq!(list[0]["id"], id.as_str());
+        assert_eq!(list[0]["plyCount"], 1);
+        assert!(
+            list[0].get("pgn").is_none(),
+            "the list leaves the moves out"
+        );
+
+        let latest = invoke(&app, "games_latest_unfinished", json!({})).unwrap();
+        assert_eq!(latest["pgn"], "1. e4 *");
+        assert_eq!(latest["engineSetupJson"], "{\"level\":3}");
+        assert_eq!(
+            invoke(&app, "games_get", json!({ "id": id })).unwrap()["black"],
+            "Stockfish 19 · Level 3"
+        );
+
+        assert_eq!(
+            invoke(&app, "games_count_older_than", json!({ "years": 1 })).unwrap(),
+            0
+        );
+        assert_eq!(
+            invoke(&app, "games_purge_older_than", json!({ "years": 1 })).unwrap(),
+            0
+        );
+        assert_eq!(
+            invoke(&app, "games_delete", json!({ "id": id })).unwrap(),
+            true
+        );
+        assert_eq!(
+            invoke(&app, "games_latest_unfinished", json!({})).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            invoke(&app, "games_get", json!({ "id": id })).unwrap_err()["kind"],
+            "notFound"
+        );
+    }
+
+    #[test]
+    fn retention_is_applied_when_the_app_starts() {
+        let app = start(|data| {
+            let (conn, _) = db::open(&data.join(db::DB_FILE_NAME), data, NOW).unwrap();
+            let old = games::GameInput {
+                id: None,
+                status: "finished".into(),
+                mode: "two_player".into(),
+                white: "White".into(),
+                black: "Black".into(),
+                engine_setup_json: None,
+                start_fen: None,
+                pgn: "1. e4 1-0".into(),
+                result: "1-0".into(),
+                termination: None,
+                ply_count: 1,
+            };
+            games::save(&conn, &old, NOW - 3 * 365 * 24 * 60 * 60 * 1000).unwrap();
+            settings::set(&conn, games::KEEP_YEARS_SETTING, "2", NOW).unwrap();
+        });
+        let list = invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 })).unwrap();
+        assert_eq!(list, json!([]));
+    }
+
+    #[test]
+    fn with_an_unusable_database_every_data_command_explains_why() {
+        let app = start(|data| {
+            let (conn, _) = db::open(&data.join(db::DB_FILE_NAME), data, NOW).unwrap();
+            conn.pragma_update(None, "user_version", 99).unwrap();
+        });
+        let info = invoke(&app, "app_info", json!({})).unwrap();
+        assert_eq!(info["database"]["ok"], false);
+        assert_eq!(info["database"]["error"]["kind"], "databaseTooNew");
+        for (cmd, args) in [
+            ("settings_get_all", json!({})),
+            ("settings_set", json!({ "key": "a", "valueJson": "1" })),
+            ("engines_list", json!({})),
+        ] {
+            let err = invoke(&app, cmd, args).unwrap_err();
+            assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
+        }
+    }
+}

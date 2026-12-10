@@ -1,0 +1,321 @@
+//! The upgrade guarantee (docs/database.md): a database saved by ANY released
+//! version must upgrade to the latest schema with every row intact, and with a
+//! verified backup taken first.
+//!
+//! `src-tauri/tests/fixtures/db/v<N>.db` holds a database for every schema
+//! version, filled with representative data. Fixtures are frozen like
+//! migrations. When you add migration N, generate its fixture in the same PR:
+//!
+//!     cargo test --manifest-path src-tauri/Cargo.toml -- --ignored generate_fixture
+//!
+//! (only missing fixtures are written; existing ones are never overwritten)
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use rusqlite::types::Value;
+
+use super::*;
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db")
+}
+
+fn fixture_path(version: usize) -> PathBuf {
+    fixtures_dir().join(format!("v{version}.db"))
+}
+
+/// Representative data for each schema version. Add a `seed_vN` when a
+/// migration changes what data can be stored.
+fn seed(conn: &Connection, version: usize) {
+    match version {
+        1 => seed_v1(conn),
+        v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
+    }
+}
+
+fn seed_v1(conn: &Connection) {
+    conn.execute_batch(
+        r#"
+        INSERT INTO settings (key, value, updated_at) VALUES
+          ('appearance.colorScheme', '"dark"', 1765000000000),
+          ('board.coordinates', 'true', 1765000000001),
+          ('player.name', '"Ångström ♞ 名前"', 1765000000002);
+        INSERT INTO engines (id, name, path, is_bundled, options, created_at, updated_at) VALUES
+          (1, 'Stockfish 19', 'bundled:stockfish', 1, '{}', 1765000000000, 1765000000000),
+          (2, 'Berserk 13', '/opt/engines/berserk', 0, '{"Threads":2,"Hash":256}', 1765000000000, 1765000000100);
+        "#,
+    )
+    .unwrap();
+    conn.execute_batch(
+        r#"
+        INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, created_at, updated_at) VALUES
+          ('01938a6b-0000-7000-8000-000000000001', 'finished', 'two_player', 'Alice', 'Bob', NULL, NULL,
+           '1. e4 e5 2. Qh5 { risky } Nc6 (2... g6 3. Qf3) 3. Bc4 Nf6?? $4 4. Qxf7# 1-0', '1-0', 'checkmate', 7,
+           1765000000000, 1765000001000),
+          ('01938a6b-0000-7000-8000-000000000002', 'in_progress', 'vs_engine', 'You', 'Stockfish 19 · Level 4',
+           '{"engineId":1,"level":4,"elo":1700,"movetimeMs":500}', NULL, '1. d4 d5 2. c4 *', '*', NULL, 3,
+           1765000000001, 1765000001001),
+          ('01938a6b-0000-7000-8000-000000000003', 'finished', 'analysis', '名前', 'Ångström', NULL,
+           '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', '1. Rd8# 1-0', '1-0', 'checkmate', 1,
+           1765000000002, 1765000001002);
+        "#,
+    )
+    .unwrap();
+}
+
+/// Builds the fixture for `version` by running migrations 1..=version only.
+fn build_fixture(version: usize, dest: &Path) {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrations::migrations()
+        .to_version(&mut conn, version)
+        .unwrap();
+    seed(&conn, version);
+    conn.execute("VACUUM INTO ?1", [dest.to_str().unwrap()])
+        .unwrap();
+}
+
+#[test]
+#[ignore = "run explicitly to create the fixture for a new schema version"]
+fn generate_fixture() {
+    std::fs::create_dir_all(fixtures_dir()).unwrap();
+    for version in 1..=migrations::LATEST_VERSION {
+        let path = fixture_path(version);
+        if path.exists() {
+            println!("{} exists (frozen), skipped", path.display());
+        } else {
+            build_fixture(version, &path);
+            println!("wrote {}", path.display());
+        }
+    }
+}
+
+#[test]
+fn every_schema_version_has_a_committed_fixture() {
+    for version in 1..=migrations::LATEST_VERSION {
+        assert!(
+            fixture_path(version).is_file(),
+            "missing {}: generate it with `cargo test -- --ignored generate_fixture` and commit it",
+            fixture_path(version).display()
+        );
+    }
+}
+
+#[test]
+fn committed_fixtures_have_the_schema_version_in_their_name() {
+    for version in 1..=migrations::LATEST_VERSION {
+        let conn = Connection::open(fixture_path(version)).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), version);
+    }
+}
+
+type Snapshot = BTreeMap<String, (Vec<String>, Vec<Vec<Value>>)>;
+
+/// Every table, its columns, and every row (ordered by rowid / primary key).
+fn snapshot(conn: &Connection) -> Snapshot {
+    let mut tables = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap();
+    let names: Vec<String> = tables
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    names
+        .into_iter()
+        .map(|table| {
+            let rows = select_columns(conn, &table, None);
+            (table, rows)
+        })
+        .collect()
+}
+
+/// Reads `columns` (or all columns) of `table`, ordered by the first column.
+fn select_columns(
+    conn: &Connection,
+    table: &str,
+    columns: Option<&[String]>,
+) -> (Vec<String>, Vec<Vec<Value>>) {
+    let cols: Vec<String> = match columns {
+        Some(c) => c.to_vec(),
+        None => {
+            let mut stmt = conn
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+    };
+    let list = cols
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn
+        .prepare(&format!("SELECT {list} FROM \"{table}\" ORDER BY 1"))
+        .unwrap();
+    let n = cols.len();
+    let rows = stmt
+        .query_map([], |r| {
+            (0..n)
+                .map(|i| r.get::<_, Value>(i))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    (cols, rows)
+}
+
+#[test]
+fn upgrading_every_fixture_keeps_every_row_and_takes_a_verified_backup() {
+    for version in 1..=migrations::LATEST_VERSION {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(DB_FILE_NAME);
+        std::fs::copy(fixture_path(version), &db_path).unwrap();
+        let before = snapshot(&Connection::open(&db_path).unwrap());
+        assert!(
+            before.values().any(|(_, rows)| !rows.is_empty()),
+            "fixture v{version} has no data to protect"
+        );
+
+        let backups = dir.path().join(BACKUPS_DIR_NAME);
+        let (conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+
+        // 1. Now on the latest schema.
+        assert_eq!(
+            report.schema_version,
+            migrations::LATEST_VERSION,
+            "fixture v{version}"
+        );
+        assert_eq!(user_version(&conn).unwrap(), migrations::LATEST_VERSION);
+
+        // 2. A verified backup was taken if (and only if) migrations ran.
+        if version < migrations::LATEST_VERSION {
+            assert_eq!(report.migrated_from, Some(version));
+            let backup = report
+                .backup
+                .as_ref()
+                .expect("a backup must be taken before migrating");
+            backup::verify_backup(backup, version).unwrap();
+            assert_eq!(
+                snapshot(&Connection::open(backup).unwrap()),
+                before,
+                "the backup must equal the pre-upgrade data exactly"
+            );
+        } else {
+            assert_eq!(report.migrated_from, None);
+            assert_eq!(report.backup, None);
+        }
+
+        // 3. Every original row is still there with the same values in its
+        //    original columns. (Migrations may add columns or tables; they may
+        //    never lose rows or change existing values. A migration that has
+        //    to transform data must add an explicit expectation here.)
+        for (table, (columns, rows)) in &before {
+            let (_, after_rows) = select_columns(&conn, table, Some(columns));
+            assert_eq!(
+                &after_rows, rows,
+                "table {table} changed when upgrading from v{version}"
+            );
+        }
+
+        // 4. Healthy afterwards.
+        integrity_check(&conn).unwrap();
+        foreign_key_check(&conn).unwrap();
+    }
+}
+
+#[test]
+fn simulated_upgrade_from_an_older_schema_backs_up_first() {
+    // Exercises the backup path even while only one migration exists: build a
+    // database at v1, pretend the app knows one more migration, and upgrade.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    build_fixture(1, &db_path);
+    let before = snapshot(&Connection::open(&db_path).unwrap());
+
+    let mut extended: Vec<rusqlite_migration::M> = migrations::MIGRATIONS
+        .iter()
+        .map(|(_, sql)| rusqlite_migration::M::up(sql))
+        .collect();
+    extended.push(rusqlite_migration::M::up(
+        "ALTER TABLE games ADD COLUMN opening_name TEXT; CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;",
+    ));
+    let extended = rusqlite_migration::Migrations::new(extended);
+
+    let mut conn = Connection::open(&db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    let dest = backup::backup_path(&conn, &backups, "pre-migration-v1-to-v2", 1).unwrap();
+    backup::backup_verified(&conn, &dest).unwrap();
+    extended.to_latest(&mut conn).unwrap();
+
+    assert_eq!(user_version(&conn).unwrap(), migrations::LATEST_VERSION + 1);
+    assert_eq!(snapshot(&Connection::open(&dest).unwrap()), before);
+    for (table, (columns, rows)) in &before {
+        assert_eq!(
+            &select_columns(&conn, table, Some(columns)).1,
+            rows,
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_failing_migration_rolls_back_completely() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    build_fixture(1, &db_path);
+    let before = snapshot(&Connection::open(&db_path).unwrap());
+
+    let mut broken: Vec<rusqlite_migration::M> = migrations::MIGRATIONS
+        .iter()
+        .map(|(_, sql)| rusqlite_migration::M::up(sql))
+        .collect();
+    // Half succeeds, then fails: the first statement must be undone too.
+    broken.push(rusqlite_migration::M::up(
+        "DELETE FROM games; CREATE TABLE oops (x INTEGER) STRICT; THIS IS NOT SQL;",
+    ));
+    let mut conn = Connection::open(&db_path).unwrap();
+    assert!(
+        rusqlite_migration::Migrations::new(broken)
+            .to_latest(&mut conn)
+            .is_err()
+    );
+
+    assert_eq!(user_version(&conn).unwrap(), 1);
+    assert_eq!(
+        snapshot(&conn),
+        before,
+        "nothing may change when a migration fails"
+    );
+}
+
+#[test]
+fn seed_data_round_trips_through_the_fixture() {
+    // Guards the fixture itself: the values we promise to keep are really there.
+    let conn = Connection::open(fixture_path(1)).unwrap();
+    let name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'player.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "\"Ångström ♞ 名前\"");
+    let pgn: String = conn
+        .query_row(
+            "SELECT pgn FROM games WHERE id = '01938a6b-0000-7000-8000-000000000001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(pgn.contains("{ risky }") && pgn.contains("(2... g6 3. Qf3)") && pgn.contains("$4"));
+    let options: String = conn
+        .query_row("SELECT options FROM engines WHERE id = 2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(options, r#"{"Threads":2,"Hash":256}"#);
+}

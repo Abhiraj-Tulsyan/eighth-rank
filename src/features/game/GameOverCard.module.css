@@ -1,0 +1,32 @@
+.card {
+  position: relative;
+  min-width: 260px;
+  max-width: 80%;
+  border-top: 4px solid var(--mantine-color-gray-5);
+  animation: pop-in 0.18s ease-out;
+}
+
+.card[data-tone="win"] {
+  border-top-color: var(--mantine-color-teal-6);
+}
+
+.card[data-tone="loss"] {
+  border-top-color: var(--mantine-color-red-6);
+}
+
+.card[data-tone="win"] .title {
+  color: var(--mantine-color-teal-7);
+}
+
+.close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}

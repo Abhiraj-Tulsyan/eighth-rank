@@ -1,0 +1,124 @@
+/**
+ * The real desktop app: built binary, real webview (WebKitGTK on Linux,
+ * WebView2 on Windows), real Stockfish, real database in a temporary folder.
+ * Run with `pnpm e2e:app` (it builds the app first).
+ */
+import { PNG } from "pngjs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type App, clickButton, dataDir, launchApp, moves, playMove, stopDriver, text } from "./driver";
+
+let app: App;
+
+/** An element's position and size on the page. */
+async function rect(
+  el: WebdriverIO.Element,
+): Promise<{ x: number; y: number; width: number; height: number }> {
+  const { x, y } = await el.getLocation();
+  const { width, height } = await el.getSize();
+  return { x, y, width, height };
+}
+
+beforeAll(async () => {
+  app = await launchApp();
+});
+
+afterAll(async () => {
+  await app?.deleteSession().catch(() => undefined);
+  stopDriver();
+});
+
+describe("the real app", () => {
+  it("draws the whole board: 32 pieces inside it, and the squares", async () => {
+    await (await app.$('[data-testid="board"]')).waitForDisplayed();
+    // Measured in the page in one go (WebKitGTK's driver will not measure pieces).
+    const { box, pieces } = await app.execute(() => {
+      const r = (el: Element) => {
+        const b = el.getBoundingClientRect();
+        return { x: b.x, y: b.y, width: b.width, height: b.height };
+      };
+      return {
+        box: r(document.querySelector('[data-testid="board"]') as Element),
+        // Not the hidden "ghost" chessground keeps for dragging.
+        pieces: [...document.querySelectorAll('[data-testid="board"] piece:not(.ghost)')].map(r),
+      };
+    });
+    expect(pieces).toHaveLength(32);
+    for (const r of pieces) {
+      expect(r.width).toBeGreaterThan(10);
+      expect(r.x).toBeGreaterThanOrEqual(box.x - 1);
+      expect(r.y).toBeGreaterThanOrEqual(box.y - 1);
+      expect(r.x + r.width).toBeLessThanOrEqual(box.x + box.width + 1);
+      expect(r.y + r.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    }
+    const background = await app.execute(
+      () => getComputedStyle(document.querySelector("cg-board") as Element).backgroundImage,
+    );
+    expect(background).not.toBe("none");
+  });
+
+  it("really shows the board on screen (pixels, not just elements)", async () => {
+    const board = await app.$('[data-testid="board"]');
+    const box = await rect(board);
+    const scale = await app.execute(() => window.devicePixelRatio);
+    const png = PNG.sync.read(Buffer.from(await app.takeScreenshot(), "base64"));
+    // Count the distinct colours inside the board: an empty or blank board has one or two.
+    const colours = new Set<number>();
+    for (let y = box.y; y < box.y + box.height; y += 3) {
+      for (let x = box.x; x < box.x + box.width; x += 3) {
+        const i = (Math.round(y * scale) * png.width + Math.round(x * scale)) * 4;
+        colours.add(((png.data[i] ?? 0) << 16) | ((png.data[i + 1] ?? 0) << 8) | (png.data[i + 2] ?? 0));
+      }
+    }
+    expect(colours.size).toBeGreaterThan(20);
+  });
+
+  it("plays a move made with the mouse", async () => {
+    await playMove(app, "e2", "e4");
+    expect(await moves(app)).toEqual(["e4"]);
+    await clickButton(app, "New game");
+    await app.waitUntil(async () => (await moves(app)).length === 0);
+  });
+
+  it("plays the real Stockfish, and the eval bar shows its evaluation", async () => {
+    await clickButton(app, "Play the computer");
+    const dialog = await app.$('[role="dialog"]');
+    await dialog.waitForDisplayed();
+    await (await dialog.$('//label[normalize-space(.)="White"]')).click();
+    const slider = await dialog.$('[role="slider"]');
+    await slider.click();
+    await app.keys("Home"); // level 1: fast
+    await clickButton(app, "Start game");
+
+    await playMove(app, "e2", "e4");
+    await app.waitUntil(async () => (await moves(app)).length === 2, {
+      timeout: 20_000,
+      timeoutMsg: "Stockfish did not answer",
+    });
+    const reply = (await moves(app))[1] ?? "";
+    expect(reply).toMatch(/^([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?|O-O(-O)?)[+#]?$/);
+
+    const bar = await app.$('[data-testid="eval-bar"]');
+    await app.waitUntil(
+      async () => /^([+-]\d+\.\d|0\.0|#-?\d+)$/.test((await bar.getAttribute("aria-valuetext")) ?? ""),
+      {
+        timeout: 20_000,
+        timeoutMsg: "the eval bar never showed an evaluation",
+      },
+    );
+  });
+
+  it("brings back the unfinished game after a restart", async () => {
+    const before = await moves(app);
+    await app.deleteSession();
+    app = await launchApp();
+    await app.waitUntil(async () => (await moves(app)).length === before.length, { timeout: 10_000 });
+    expect(await moves(app)).toEqual(before);
+    expect(await text(app, '[data-testid="players"]')).toContain("You");
+  });
+
+  it("keeps its data in the test folder, never the owner's", async () => {
+    await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
+    await (await app.$("code")).waitForDisplayed();
+    expect(await text(app, "code")).toBe(dataDir);
+  });
+});

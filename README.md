@@ -1,0 +1,159 @@
+<p align="center">
+  <img src="docs/assets/logo-128.png" width="96" height="96" alt="8th Rank logo: half pawn, half queen" />
+</p>
+
+<h1 align="center">8th Rank</h1>
+
+<p align="center">
+  <b>Open-source chess learning that runs on your own computer.</b><br/>
+  Play the computer, see which moves were good or bad, get hints, and explore ideas on your own board.<br/>
+  Everything stays on your computer: no account, no server, no tracking.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><b>⬇ Download for Windows, macOS and Linux</b></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml"><img src="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml/badge.svg" alt="Tests on Windows, macOS and Linux" /></a>
+  <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><img src="https://img.shields.io/github/v/release/Abhiraj-Tulsyan/eighth-rank?include_prereleases&label=download" alt="Latest version" /></a>
+  <a href="https://buymeacoffee.com/abhiraj_tulsyan"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support-ffdd00?logo=buymeacoffee&logoColor=000" alt="Buy me a coffee" /></a>
+</p>
+
+<p align="center">
+  <a href="LICENSE">GPL-3.0-or-later</a> ·
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="docs/architecture.md">Architecture</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshot-light.png" alt="8th Rank: a game against Stockfish with the eval bar, engine lines and marked moves" width="820" />
+</p>
+
+> **Status: early development (milestone M2 of 6).** You can play Stockfish at eight levels with
+> hints, an eval bar, engine lines and move feedback. Installers come with the first release.
+
+## Why 8th Rank
+
+- **Learning first.** Playing against the computer, analysis with several engine lines, openings,
+  tactics and endgames, all built for improving. ([Roadmap](docs/ROADMAP.md))
+- **Yours, offline.** Everything is stored on your computer in one file. Nothing is sent anywhere.
+- **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
+  Chess Zero and Maia (which plays like a human at your level), and you can add any UCI engine.
+- **Open source for good.** GPL-3.0-or-later, so it stays open source.
+
+The logo is half a pawn and half a queen: every learner starts as a pawn.
+
+## What works today
+
+- **Play the computer:** Stockfish 19 at eight levels, as White, Black or a random colour. Take
+  back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
+  won.
+- **Learn while you play:**
+  - a two-step **hint** (first which piece, then where it goes);
+  - an **eval bar**;
+  - **engine lines** (1–5 lines, depth 5–40). Click a line to step through it on the board.
+- **Move feedback:** your moves are marked Best ★, Excellent !, Good ✓, Inaccuracy ?!, Mistake ?
+  or Blunder ??, by how much they change your winning chances.
+- **Your games, kept:** every game is saved automatically, an unfinished game resumes when you
+  reopen the app, and the Games page lets you continue, copy as PGN or delete. You choose how many
+  years to keep finished games.
+- **A free board** for trying ideas: move any piece for either side.
+- **Any UCI engine:** Stockfish 19 is included. The Engines page shows its options and a live
+  engine log.
+- Light and dark themes, board coordinates, sounds for moves, captures, castling, check and mate.
+- A local database with safe upgrades (see below).
+
+## Download and install
+
+Get the installer for your system from the
+**[latest release](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)**
+(all versions are on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases)):
+
+| System                                  | File to download                                  |
+| --------------------------------------- | ------------------------------------------------- |
+| Windows 10 and 11                       | the `…x64-setup.exe` (or the `.msi`)              |
+| macOS with Apple silicon (M1 and later) | the `…aarch64.dmg`                                |
+| macOS with an Intel processor           | the `…x64.dmg`                                    |
+| Linux: Ubuntu, Debian, Mint             | the `.deb`                                        |
+| Linux: Fedora, openSUSE                 | the `.rpm`                                        |
+| Linux: any other                        | the `.AppImage` (make it executable, then run it) |
+
+Stockfish 19 is included; nothing else to install.
+
+**The installers are not code-signed yet**, so the first start shows a warning:
+
+- **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
+- **macOS:** the first time, right-click (or Control-click) the app → **Open** → **Open**.
+
+Your games and settings stay on your computer, in one database file. Updating keeps them (a
+verified backup is taken before any upgrade changes your data).
+
+## Support 8th Rank
+
+8th Rank is free and open source, with no ads and no tracking. If it helps you, you can
+[**buy me a coffee ☕**](https://buymeacoffee.com/abhiraj_tulsyan). Thank you!
+
+## Build from source
+
+Requirements: [Node.js 24](https://nodejs.org) (see `.nvmrc`), [Rust](https://rustup.rs) (the version
+is pinned in `rust-toolchain.toml`), and on Linux the
+[Tauri system libraries](https://v2.tauri.app/start/prerequisites/).
+
+```bash
+corepack enable pnpm   # once
+pnpm install
+pnpm fetch-engines     # downloads Stockfish 19 (~81 MB) and verifies its checksum
+pnpm tauri dev         # runs the app, reloading as you edit
+pnpm tauri build       # builds an installer for your system
+```
+
+Linux: if `pnpm tauri dev` reports _"OS file watch limit reached"_, raise the limit once:
+`echo fs.inotify.max_user_watches=524288 | sudo tee /etc/sysctl.d/60-inotify.conf && sudo sysctl --system`
+
+## Quality
+
+Every change is tested on Windows, macOS and Linux ([CI](.github/workflows/ci.yml)):
+
+| Command          | What it checks                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`      | Frontend: chess rules (including random legal games), engine layer, UI, settings, sounds                         |
+| `pnpm test:rust` | Backend: database, migrations, upgrades from every released version, backups, engine processes, IPC commands     |
+| `pnpm e2e`       | The real UI in Chromium and WebKit, failing on any page error                                                    |
+| `pnpm e2e:app`   | The built desktop app itself, in its real webview (WebKitGTK on Linux, WebView2 on Windows), with real Stockfish |
+| `pnpm smoke`     | Starts the built app and checks database, engine and crash cleanup                                               |
+| `pnpm check`     | TypeScript, Biome, rustfmt, clippy                                                                               |
+
+Coverage gates: the frontend engine layer stays at 100%, analysis and move feedback at 95%, and the
+Rust backend at 90% or more. Chess rules are checked against published perft counts. `pnpm verify`
+runs everything; `pnpm verify:docker` runs it all in a container with every tool installed.
+Details: [docs/testing.md](docs/testing.md).
+
+## Your data is safe across updates
+
+All data lives in one SQLite file in your user folder. Updates never lose it:
+
+- migrations only add, and released ones are checksum-locked;
+- a verified backup is taken before any migration;
+- a failed migration rolls back completely;
+- CI upgrades a saved database from every past version on every change.
+
+Details: [docs/database.md](docs/database.md).
+
+## Built with
+
+[Tauri 2](https://tauri.app) · [React](https://react.dev) · [Mantine](https://mantine.dev) ·
+[chessground](https://github.com/lichess-org/chessground) and
+[chessops](https://github.com/niklasf/chessops) from Lichess ·
+[Stockfish](https://stockfishchess.org) · [SQLite](https://sqlite.org)
+
+## Contributing
+
+Contributions are welcome: code, testing, translations later, and chess knowledge for the lessons.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## Licence
+
+[GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well.

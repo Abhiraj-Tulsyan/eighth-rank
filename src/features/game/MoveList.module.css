@@ -1,0 +1,124 @@
+.scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: var(--mantine-spacing-xs) 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 2.5rem 1fr 1fr;
+  align-items: center;
+  padding: 2px var(--mantine-spacing-sm);
+}
+
+.row:nth-child(odd) {
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+.number {
+  color: var(--mantine-color-dimmed);
+}
+
+.move {
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--mantine-radius-sm);
+  justify-self: start;
+}
+
+.move:hover {
+  background: light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+}
+
+.move[data-current] {
+  background: var(--mantine-primary-color-light);
+  color: var(--mantine-primary-color-light-color);
+}
+
+.empty {
+  color: var(--mantine-color-dimmed);
+  padding: 2px 6px;
+}
+
+.cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  justify-self: start;
+}
+
+.quality {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 700;
+  min-width: 1.4em;
+}
+
+.quality[data-quality="best"] {
+  color: var(--mantine-color-teal-6);
+}
+
+.quality[data-quality="excellent"] {
+  color: var(--mantine-color-green-7);
+}
+
+.quality[data-quality="good"] {
+  color: var(--mantine-color-lime-7);
+}
+
+.quality[data-quality="inaccuracy"] {
+  color: var(--mantine-color-yellow-7);
+}
+
+.quality[data-quality="mistake"] {
+  color: var(--mantine-color-orange-7);
+}
+
+.quality[data-quality="blunder"] {
+  color: var(--mantine-color-red-7);
+}
+
+/* With move feedback: a fourth column says what the row's mark means. */
+.row[data-with-quality] {
+  grid-template-columns: 2.5rem 1fr 1fr 5.5rem;
+}
+
+.qualityWord {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  justify-self: end;
+}
+
+.qualityWord[data-quality="best"] {
+  color: var(--mantine-color-teal-7);
+}
+
+.qualityWord[data-quality="excellent"] {
+  color: var(--mantine-color-green-7);
+}
+
+.qualityWord[data-quality="good"] {
+  color: var(--mantine-color-lime-8);
+}
+
+.qualityWord[data-quality="inaccuracy"] {
+  color: var(--mantine-color-yellow-8);
+}
+
+.qualityWord[data-quality="mistake"] {
+  color: var(--mantine-color-orange-7);
+}
+
+.qualityWord[data-quality="blunder"] {
+  color: var(--mantine-color-red-7);
+}
