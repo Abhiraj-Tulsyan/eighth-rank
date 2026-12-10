@@ -78,6 +78,9 @@ export function installE2eMocks(): void {
     settings.set("blindfold.voiceReady", "true");
     modelInstalled = true;
   }
+  // The one-time voice download offer at first start: only with `?firstrun=1`
+  // (otherwise it would cover every test's first screen).
+  if (params.get("firstrun") !== "1") settings.set("blindfold.voiceOffered", "true");
   const games = new Map<string, GameRecord_Serialize>();
   const solvedPuzzles = new Set<string>();
   let nextId = 1;

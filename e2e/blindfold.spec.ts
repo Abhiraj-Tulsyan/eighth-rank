@@ -150,6 +150,39 @@ test.describe("blindfold", () => {
     await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “knight f three”");
   });
 
+  test("first start: the one-time voice download is offered; downloaded, it leads to the microphone check", async ({
+    page,
+  }) => {
+    await openApp(page, "/?firstrun=1");
+    const offer = page.getByTestId("voice-offer");
+    await expect(offer).toContainText("downloaded once (241 MB)"); // the fake pack: 148 + 93 MB
+    await expect(offer).toContainText("Cohere Transcribe 2.0 Nano");
+    await expect(offer).toContainText("Kokoro 82M");
+    await offer.getByRole("button", { name: "Download now" }).click();
+    await expect(offer).toContainText("Downloaded. One last step: check your microphone once.");
+    await offer.getByRole("button", { name: "Check the microphone" }).click();
+    await expect(offer).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Voice setup" })).toBeVisible();
+    // The setup goes straight to the microphone: the pack is already there.
+    const setup = page.getByTestId("voice-setup");
+    await setup.getByRole("button", { name: "Set up voice", exact: true }).click();
+    await expect(setup.getByRole("button", { name: "Check the room", exact: true })).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Download", exact: true })).toHaveCount(0);
+  });
+
+  test("first start: 'Not now' closes the offer, and the app works without the voice pack", async ({
+    page,
+  }) => {
+    await openApp(page, "/?firstrun=1");
+    const offer = page.getByTestId("voice-offer");
+    await offer.getByRole("button", { name: "Not now" }).click();
+    await expect(offer).toHaveCount(0);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
+    await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
+    await expect(offer).toHaveCount(0); // asked once
+    await expect(page.getByRole("button", { name: "Play the computer" })).toBeVisible();
+  });
+
   test("a move heard clearly but not legal is said back and offered, and only 'yes' plays the offer", async ({
     page,
   }) => {

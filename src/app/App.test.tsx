@@ -16,7 +16,7 @@ import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { movesTo, newTree } from "@/features/analysis/tree";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
-import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
+import { type ListeningBackend, setListeningBackend, useVoiceStore } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
 import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -448,6 +448,8 @@ function fakeMicrophone(phrases: (string | Error)[], installed = true) {
 
 /** Settings as stored: voice set up, and anything else given. */
 const VOICE_READY = { key: "blindfold.voiceReady", valueJson: "true" };
+/** The one-time download offer at first start was already answered. */
+const VOICE_OFFERED = { key: "blindfold.voiceOffered", valueJson: "true" };
 
 describe("blindfold listening", () => {
   const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
@@ -593,7 +595,7 @@ describe("blindfold listening", () => {
 
   it("without voice set up, the panel offers the setup and I does not open the microphone", async () => {
     const mic = fakeMicrophone(["e4"], false);
-    backend();
+    backend({ settingsGetAll: () => [VOICE_OFFERED] });
     renderApp("/");
     await screen.findByTestId("board");
     playTheComputer();
@@ -634,7 +636,7 @@ describe("blindfold listening", () => {
 describe("voice setup (Settings → Blindfold)", () => {
   it("downloads once, checks the room and three spoken moves, plays the voice, and remembers it", async () => {
     const mic = fakeMicrophone([], false);
-    backend();
+    backend({ settingsGetAll: () => [VOICE_OFFERED] });
     renderApp("/settings");
     const setup = await screen.findByTestId("voice-setup");
     expect(setup).toHaveTextContent("241 MB, one time"); // the fake pack: 148 + 93 MB
@@ -678,6 +680,74 @@ describe("voice setup (Settings → Blindfold)", () => {
     expect(mic.state.calibrations).toBe(1);
   });
 
+  it("at first start the one-time download is offered once; 'Not now' is remembered", async () => {
+    const mic = fakeMicrophone([], false);
+    const calls = backend();
+    renderApp("/");
+    const offer = within(await screen.findByTestId("voice-offer"));
+    expect(offer.getByText(/downloaded once \(241 MB\)/)).toBeInTheDocument(); // 148 + 93 in this fake
+    expect(offer.getByText(/Cohere Transcribe 2\.0 Nano/)).toBeInTheDocument();
+    expect(offer.getByText(/Kokoro 82M/)).toBeInTheDocument();
+    await userEvent.click(offer.getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByTestId("voice-offer")).toBeNull());
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "blindfold.voiceOffered", valueJson: "true" },
+    });
+    expect(mic.state.downloads).toBe(0);
+  });
+
+  it("an answered offer, or a pack already downloaded, is not offered again", async () => {
+    fakeMicrophone([], false);
+    backend({ settingsGetAll: () => [VOICE_OFFERED] });
+    const first = renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useVoiceStore.getState().status).not.toBeNull());
+    expect(screen.queryByTestId("voice-offer")).toBeNull();
+    first.unmount();
+    fakeMicrophone([], true);
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useVoiceStore.getState().status?.listening.installed).toBe(true));
+    expect(screen.queryByTestId("voice-offer")).toBeNull();
+  });
+
+  it("'Download now' goes on in the background; the status bar shows it and Voice setup picks it up", async () => {
+    const mic = fakeMicrophone([], false);
+    let finish = () => {};
+    setListeningBackend({
+      ...(await import("@/features/blindfold/listening")).listening(),
+      async download(onProgress) {
+        mic.state.downloads += 1;
+        onProgress(40);
+        await new Promise<void>((done) => {
+          finish = done;
+        });
+        onProgress(100);
+        mic.state.installed = true;
+      },
+    });
+    backend();
+    renderApp("/");
+    const offer = within(await screen.findByTestId("voice-offer"));
+    await userEvent.click(offer.getByRole("button", { name: "Download now" }));
+    expect(await offer.findByRole("progressbar", { name: "Download progress" })).toBeInTheDocument();
+    await userEvent.click(offer.getByRole("button", { name: "Continue in the background" }));
+    await waitFor(() => expect(screen.queryByTestId("voice-offer")).toBeNull());
+    expect(screen.getByTestId("voice-download-status")).toHaveTextContent("Downloading the voice pack: 40%");
+
+    // Voice setup shows the same download, not a second one.
+    await userEvent.click(within(screen.getByRole("navigation", { name: "App" })).getByText("Settings"));
+    const setup = within(await screen.findByTestId("voice-setup"));
+    await userEvent.click(setup.getByRole("button", { name: "Set up voice" }));
+    expect(setup.getByRole("progressbar", { name: "Download progress" })).toBeInTheDocument();
+    act(() => finish());
+    await waitFor(() => expect(screen.queryByTestId("voice-download-status")).toBeNull());
+    expect(await setup.findByText(/The voice pack is downloaded/)).toBeInTheDocument();
+    expect(mic.state.downloads).toBe(1);
+  });
+
   it("a failed download says why and can be tried again", async () => {
     const mic = fakeMicrophone([], false);
     setListeningBackend({
@@ -685,7 +755,7 @@ describe("voice setup (Settings → Blindfold)", () => {
       download: () =>
         Promise.reject({ kind: "speech", message: "the speech model could not be downloaded: offline" }),
     });
-    backend();
+    backend({ settingsGetAll: () => [VOICE_OFFERED] });
     renderApp("/settings");
     const setup = await screen.findByTestId("voice-setup");
     await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));

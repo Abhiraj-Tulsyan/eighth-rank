@@ -41,6 +41,9 @@ All notable changes are listed here. The format follows
   "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
   Blindfold → Voice setup, and every file is checked
   against its published SHA-256. Your voice is never sent anywhere.
+- **At first start, the voice pack is offered once:** download it now (it goes on in the
+  background, with its progress in the status bar) or later in Settings → Blindfold → Voice
+  setup. Everything else works without it.
 - **Misheard words are matched by sound** to the legal moves ("Rook etched." is rook h8), and
   you are asked when in doubt ("Did you mean …?", answer "yes"). A move heard clearly that is
   not legal is said back ("Knight takes e5 is not a legal move here"), never replaced by a

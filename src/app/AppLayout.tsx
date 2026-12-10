@@ -11,6 +11,7 @@ import {
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import logoUrl from "@/assets/logo.svg";
+import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
@@ -95,6 +96,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </AppShell.Navbar>
 
       <AppShell.Main className={classes.main}>{children}</AppShell.Main>
+      <VoiceOffer />
 
       <AppShell.Footer>
         <StatusBar />

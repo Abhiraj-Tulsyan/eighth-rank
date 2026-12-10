@@ -135,6 +135,8 @@ describe("the real app", () => {
     app = await restartApp(app); // same data folder
     await app.waitUntil(async () => (await moves(app)).length === before.length, { timeout: 10_000 });
     expect(await moves(app)).toEqual(before);
+    // The voice download was offered at the first start and answered: not asked again.
+    expect(await app.$('[data-testid="voice-offer"]').isExisting()).toBe(false);
     expect(await text(app, '[data-testid="players"]')).toContain("You");
   });
 
