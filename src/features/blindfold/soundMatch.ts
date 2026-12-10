@@ -79,10 +79,12 @@ export function movePhrases(move: SpokenMoveInfo): string[] {
   const said = spokenMove(move);
   const core = said.replace(/, (check|mate)$/, "");
   const phrases = new Set([core, said]);
-  if (move.san.startsWith("O-O-O"))
-    ["castles long", "castle long", "castle queenside"].forEach((p) => phrases.add(p));
-  else if (move.san.startsWith("O-O"))
-    ["castles short", "castle short", "castle kingside"].forEach((p) => phrases.add(p));
+  const castling = move.san.startsWith("O-O-O")
+    ? ["castles long", "castle long", "castle queenside"]
+    : move.san.startsWith("O-O")
+      ? ["castles short", "castle short", "castle kingside"]
+      : [];
+  for (const p of castling) phrases.add(p);
   if (move.captured) phrases.add(core.replace(" takes ", " "));
   if (move.piece === "p" && !move.captured) {
     phrases.add(`pawn ${core}`);
@@ -224,7 +226,7 @@ export async function matchBySound(
   const unique = [...new Set(needed)];
   if (unique.length > 0) {
     const sounds = await fetchSounds(unique);
-    unique.forEach((t, i) => known.set(t, sounds[i] ?? ""));
+    for (const [i, t] of unique.entries()) known.set(t, sounds[i] ?? "");
   }
   return decideBySound(heard, legal, (t) => known.get(t) ?? "");
 }
