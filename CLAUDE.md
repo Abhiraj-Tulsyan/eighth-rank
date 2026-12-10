@@ -26,6 +26,12 @@ Design, data-safety and testing details live in `docs/` (start with
    test and the code disagree, find out which one is wrong before changing
    either.
 6. **Tests are silent:** the e2e build records sounds instead of playing them.
+7. **Every test stands alone.** Each test starts from a fresh app and cleans up
+   after itself; no test may depend on, or be broken by, another. Global hooks
+   reset everything before and after every test (`src/test/setup.ts`; the
+   real-app tests launch a new app on a new data folder per test). New
+   module-level state registers a reset with `onTestReset`. Details in
+   `docs/testing.md`, "Every test stands alone".
 
 ## Git
 

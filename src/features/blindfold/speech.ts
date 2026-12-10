@@ -9,6 +9,7 @@
  *   which uses the system speech service (speech-dispatcher).
  */
 import { commands } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 
 export interface SpeechBackend {
   /** Says `text`, cutting off anything still being said. */
@@ -65,6 +66,8 @@ export const nativeSpeechBackend: SpeechBackend = {
 
 let backend: SpeechBackend | null | undefined;
 let warned = false;
+
+onTestReset(() => setSpeechBackend(undefined));
 
 /** Tests swap in a fake; `undefined` restores the default. */
 export function setSpeechBackend(next: SpeechBackend | null | undefined): void {

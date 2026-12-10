@@ -23,14 +23,21 @@ export type App = WebdriverIO.Browser;
 
 let driver: ChildProcess | null = null;
 /**
- * The tests' own data (app database, logs, WebKitGTK files) lives in a fresh
- * folder under E2E_APP_TMP (CI sets it, to upload on failure) or the system
- * temp folder. E2E_APP_TMP is separate from TEMP on purpose: on Windows,
- * Microsoft's WebDriver keeps its own profile in TEMP.
+ * Every app run gets its own new, empty folder for its data (database, logs,
+ * WebKitGTK files), under E2E_APP_TMP (CI sets it, to upload on failure) or
+ * the system temp folder. E2E_APP_TMP is separate from TEMP on purpose: on
+ * Windows, Microsoft's WebDriver keeps its own profile in TEMP.
+ * A fresh folder per test means no test sees another's games or settings.
  */
 const tempRoot = process.env.E2E_APP_TMP ?? tmpdir();
 mkdirSync(tempRoot, { recursive: true });
-export const dataHome = mkdtempSync(join(tempRoot, "eighth-rank-e2e-"));
+
+export function freshDataHome(): string {
+  return mkdtempSync(join(tempRoot, "eighth-rank-e2e-"));
+}
+
+/** The data home of the app tauri-driver launches now. */
+let currentHome: string | null = null;
 
 function portOpen(port: number): Promise<boolean> {
   return new Promise((done) => {
@@ -43,12 +50,22 @@ function portOpen(port: number): Promise<boolean> {
   });
 }
 
-/** The app's own data-folder switch (see DATA_DIR_ENV in src-tauri/src/lib.rs). */
-export const dataDir = join(dataHome, "data");
+/** The running app's data folder (the app's own switch: DATA_DIR_ENV in src-tauri/src/lib.rs). */
+export function appDataDir(): string {
+  if (!currentHome) throw new Error("no app has been launched");
+  return join(currentHome, "data");
+}
 
-/** Starts tauri-driver (once). The app it launches uses the temporary data folder. */
-export async function startDriver(): Promise<void> {
-  if (driver) return;
+/**
+ * Starts tauri-driver for apps that use `dataHome`. The folder is passed in
+ * the environment the driver gives the app, so a new folder means a new driver.
+ */
+export async function startDriver(dataHome: string): Promise<void> {
+  if (driver && currentHome === dataHome) return;
+  await stopDriver();
+  if (await portOpen(PORT)) throw new Error(`port ${PORT} is still in use: another tauri-driver is running`);
+  currentHome = dataHome;
+  const dataDir = join(dataHome, "data");
   const tauriDriver = process.env.TAURI_DRIVER ?? "tauri-driver";
   driver = spawn(tauriDriver, ["--port", String(PORT)], {
     stdio: ["ignore", "inherit", "inherit"],
@@ -67,20 +84,40 @@ export async function startDriver(): Promise<void> {
     if (await portOpen(PORT)) return;
     await new Promise((r) => setTimeout(r, 100));
   }
-  stopDriver();
+  await stopDriver();
   throw new Error("tauri-driver did not start (is WebKitWebDriver / msedgedriver installed?)");
 }
 
 /** Stops tauri-driver and everything it started: the webdriver, the app and its engines. */
-export function stopDriver(): void {
-  const pid = driver?.pid;
+export async function stopDriver(): Promise<void> {
+  const old = driver;
+  const pid = old?.pid;
   driver = null;
-  if (pid === undefined) return;
+  if (!old || pid === undefined) return;
+  const exited =
+    old.exitCode !== null || old.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((done) => old.once("exit", () => done()));
   try {
     if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
     else process.kill(-pid, "SIGTERM"); // the whole process group
   } catch {
     // already gone
+  }
+  // Wait until it has really gone and let go of its port: a new driver started
+  // before that would not get the port, and the next session would reach the
+  // dying one ("UND_ERR_SOCKET").
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
+  for (let i = 0; i < 50 && (await portOpen(PORT)); i++) await new Promise((r) => setTimeout(r, 100));
+  if (await portOpen(PORT)) {
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+    for (let i = 0; i < 30 && (await portOpen(PORT)); i++) await new Promise((r) => setTimeout(r, 100));
   }
 }
 
@@ -89,9 +126,12 @@ export async function text(app: App, selector: string): Promise<string> {
   return app.execute((sel: string) => document.querySelector(sel)?.textContent ?? "", selector);
 }
 
-/** Launches the app and waits until its engine is ready. Never leaves an app running if that fails. */
-export async function launchApp(): Promise<App> {
-  await startDriver();
+/**
+ * Launches the app, by default on a new, empty data folder, and waits until
+ * its engine is ready. Never leaves an app running if that fails.
+ */
+export async function launchApp(dataHome: string = freshDataHome()): Promise<App> {
+  await startDriver(dataHome);
   const app = await remote({
     hostname: "127.0.0.1",
     port: PORT,
@@ -108,6 +148,20 @@ export async function launchApp(): Promise<App> {
     throw err;
   }
   return app;
+}
+
+/** Closes the app and everything tauri-driver started (webdriver, app, engines). */
+export async function closeApp(app: App | undefined): Promise<void> {
+  await app?.deleteSession().catch(() => undefined);
+  await stopDriver();
+}
+
+/** Closes the app and opens it again on the same data folder: a restart. */
+export async function restartApp(app: App): Promise<App> {
+  const home = currentHome;
+  if (!home) throw new Error("no app has been launched");
+  await app.deleteSession().catch(() => undefined);
+  return launchApp(home);
 }
 
 /** Centre of a square relative to the board's centre (what WebdriverIO's click offsets use). */

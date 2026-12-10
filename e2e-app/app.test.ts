@@ -2,17 +2,22 @@
  * The real desktop app: built binary, real webview (WebKitGTK on Linux,
  * WebView2 on Windows), real Stockfish, real database in a temporary folder.
  * Run with `pnpm e2e:app` (it builds the app first).
+ *
+ * Every test launches its own app on a new, empty data folder and closes it
+ * afterwards (docs/testing.md, "Every test stands alone"): a test sets up what
+ * it needs itself and never relies on one that ran before it.
  */
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type App,
+  appDataDir,
   clickButton,
-  dataDir,
+  closeApp,
   launchApp,
   moves,
   playMove,
-  stopDriver,
+  restartApp,
   text,
   treeMoves,
 } from "./driver";
@@ -28,14 +33,30 @@ async function rect(
   return { x, y, width, height };
 }
 
-beforeAll(async () => {
-  app = await launchApp();
+beforeEach(async () => {
+  app = await launchApp(); // a new app on a new, empty data folder
 });
 
-afterAll(async () => {
-  await app?.deleteSession().catch(() => undefined);
-  stopDriver();
+afterEach(async () => {
+  await closeApp(app);
 });
+
+/** Starts a game against the computer at level 1 (fast), playing White. */
+async function startComputerGame(): Promise<void> {
+  await clickButton(app, "Play the computer");
+  const dialog = await app.$('[role="dialog"]');
+  await dialog.waitForDisplayed();
+  await (await dialog.$('//label[normalize-space(.)="White"]')).click();
+  const slider = await dialog.$('[role="slider"]');
+  await slider.click();
+  await app.keys("Home"); // level 1: fast
+  await clickButton(app, "Start game");
+}
+
+/** Waits until the move list has `count` moves (the computer answers by itself). */
+async function waitForMoves(count: number, what: string): Promise<void> {
+  await app.waitUntil(async () => (await moves(app)).length === count, { timeout: 20_000, timeoutMsg: what });
+}
 
 describe("the real app", () => {
   it("draws the whole board: 32 pieces inside it, and the squares", async () => {
@@ -90,20 +111,9 @@ describe("the real app", () => {
   });
 
   it("plays the real Stockfish, and the eval bar shows its evaluation", async () => {
-    await clickButton(app, "Play the computer");
-    const dialog = await app.$('[role="dialog"]');
-    await dialog.waitForDisplayed();
-    await (await dialog.$('//label[normalize-space(.)="White"]')).click();
-    const slider = await dialog.$('[role="slider"]');
-    await slider.click();
-    await app.keys("Home"); // level 1: fast
-    await clickButton(app, "Start game");
-
+    await startComputerGame();
     await playMove(app, "e2", "e4");
-    await app.waitUntil(async () => (await moves(app)).length === 2, {
-      timeout: 20_000,
-      timeoutMsg: "Stockfish did not answer",
-    });
+    await waitForMoves(2, "Stockfish did not answer");
     const reply = (await moves(app))[1] ?? "";
     expect(reply).toMatch(/^([KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?|O-O(-O)?)[+#]?$/);
 
@@ -118,16 +128,18 @@ describe("the real app", () => {
   });
 
   it("brings back the unfinished game after a restart", async () => {
+    await startComputerGame();
+    await playMove(app, "e2", "e4");
+    await waitForMoves(2, "Stockfish did not answer");
     const before = await moves(app);
-    await app.deleteSession();
-    app = await launchApp();
+    app = await restartApp(app); // same data folder
     await app.waitUntil(async () => (await moves(app)).length === before.length, { timeout: 10_000 });
     expect(await moves(app)).toEqual(before);
     expect(await text(app, '[data-testid="players"]')).toContain("You");
   });
 
   it("blindfold: the pieces are hidden, a typed move is played, Stockfish's reply is announced", async () => {
-    // Continues the game above (1.e4 and Stockfish's reply; White to move).
+    await startComputerGame();
     await (await app.$('button[aria-label="Blindfold"]')).click();
     await app.waitUntil(async () => (await app.$$("cg-board piece:not(.ghost)")).length === 0, {
       timeout: 5_000,
@@ -136,13 +148,10 @@ describe("the real app", () => {
     // Tests are silent: speaking is switched off before anything is said.
     await (await app.$('//label[normalize-space(.)="Say moves out loud"]')).click();
     const box = await app.$('[aria-label="Your move"]');
-    await box.setValue("knight f three"); // Nf3 is legal after any first move by Black
+    await box.setValue("knight f three"); // a new game: White to move, Nf3 is legal
     await app.keys("Enter");
-    await app.waitUntil(async () => (await moves(app)).length === 4, {
-      timeout: 20_000,
-      timeoutMsg: "the typed move was not played, or Stockfish did not answer",
-    });
-    expect((await moves(app))[2]).toBe("Nf3");
+    await waitForMoves(2, "the typed move was not played, or Stockfish did not answer");
+    expect((await moves(app))[0]).toBe("Nf3");
     expect(await text(app, '[data-testid="blindfold-mover"]')).toMatch(/^Stockfish.* played$/);
     expect(await text(app, '[data-testid="blindfold-announcement"]')).toMatch(
       /^(king|queen|rook|bishop|knight|[a-h] takes|[a-h][1-8]|short|long)/,
@@ -242,6 +251,8 @@ describe("the real app", () => {
   });
 
   it("marks a real blunder on the analysis board: giving the queen away with 3.Qxf7+ (Kxf7)", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Analysis"]')).click();
+    await (await app.$('//h4[normalize-space(.)="Analysis"]')).waitForDisplayed();
     await clickButton(app, "New board");
     for (const [from, to] of [
       ["e2", "e4"],
@@ -301,6 +312,6 @@ describe("the real app", () => {
   it("keeps its data in the test folder, never the owner's", async () => {
     await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
     await (await app.$("code")).waitForDisplayed();
-    expect(await text(app, "code")).toBe(dataDir);
+    expect(await text(app, "code")).toBe(appDataDir());
   });
 });

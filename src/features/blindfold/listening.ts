@@ -14,6 +14,7 @@ import {
   type ListenEvent,
   type VoiceModelStatus,
 } from "@/lib/bindings";
+import { onTestReset } from "@/lib/resettable";
 
 export type { ListenEvent, VoiceModelStatus };
 export type AudioDevices = AudioDevices_Serialize;
@@ -75,6 +76,8 @@ export const nativeListening: ListeningBackend = {
 };
 
 let backend: ListeningBackend = nativeListening;
+
+onTestReset(() => setListeningBackend(undefined));
 
 /** Tests swap in a fake; `undefined` restores the real one. */
 export function setListeningBackend(next: ListeningBackend | undefined): void {

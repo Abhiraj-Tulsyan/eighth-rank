@@ -6,6 +6,8 @@
  * Which sound a move makes, and the files, are in sounds.ts; the recordings
  * and their licences are listed in src/assets/sounds/CREDITS.md.
  */
+
+import { onTestReset } from "@/lib/resettable";
 import { BUILT_IN_SOUNDS, type SoundKind, soundGain, soundUrl } from "./sounds";
 
 export type { SoundKind } from "./sounds";
@@ -83,6 +85,8 @@ export function createWebAudioBackend(
 
 let backend: AudioBackend | null | undefined;
 let warned = false;
+
+onTestReset(() => setAudioBackend(undefined));
 
 /** Tests swap in a fake backend; `undefined` restores the default. */
 export function setAudioBackend(next: AudioBackend | null | undefined): void {

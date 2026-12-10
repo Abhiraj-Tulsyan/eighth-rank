@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type App, clickButton, launchApp, stopDriver } from "./driver";
+import { type App, clickButton, closeApp, launchApp } from "./driver";
 
 const has = (cmd: string) => spawnSync("which", [cmd]).status === 0;
 const canRecord = process.platform === "linux" && has("pw-cli") && has("pw-record") && has("pw-dump");
@@ -134,8 +134,7 @@ describe.skipIf(!canRecord)("the move sound, recorded from the real app", () => 
 
   afterAll(async () => {
     recorder?.kill();
-    await app?.deleteSession().catch(() => undefined);
-    stopDriver();
+    await closeApp(app);
     for (const id of testSinkIds(SINK)) spawnSync("pw-cli", ["destroy", id]);
     expect(testSinkIds(SINK)).toEqual([]); // nothing left behind
   });
