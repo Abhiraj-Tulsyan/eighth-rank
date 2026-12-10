@@ -8,7 +8,7 @@ All notable changes are listed here. The format follows
 
 ### Added (blindfold)
 
-- **Blindfold mode** on the Play page (the eye button by Flip board): the board shows no pieces.
+- **Blindfold mode** on the Play page (the eye button at the board's bottom-right corner): the board shows no pieces.
   Type a move the way you would say it ("knight f3", "e takes d5", "castles short") or in
   notation; it is matched against the legal moves only, and never guessed: two possible moves
   get "Which one?", a wrong square gets "Did you mean …?".

@@ -685,6 +685,16 @@ describe("play page", () => {
     // Board controls are always there; nothing to step through yet.
     expect(screen.getByRole("button", { name: "Flip board" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+    // In a row right under the board: moving through the game and flipping, then blindfold (the corner).
+    const footer = within(screen.getByTestId("board-footer"));
+    expect(footer.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "First move",
+      "Back",
+      "Forward",
+      "Last move",
+      "Flip board",
+      "Blindfold",
+    ]);
 
     useGameStore.getState().tryMove("e2", "e4");
     useGameStore.getState().tryMove("e7", "e5");

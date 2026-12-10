@@ -43,6 +43,40 @@ test.describe("blindfold", () => {
     await expectMoves(page, []);
   });
 
+  test("the blindfold button sits at the board's bottom-right corner, at any window size", async ({
+    page,
+  }) => {
+    await openApp(page);
+    for (const size of [
+      { width: 1280, height: 800 }, // the board fills the height
+      { width: 1900, height: 900 }, // wide: room on both sides of the board
+      { width: 1100, height: 1000 }, // tall: room above and below
+    ]) {
+      await page.setViewportSize(size);
+      const box = async (name: string) => {
+        const found = await page.getByRole("button", { name, exact: true }).boundingBox();
+        if (!found) throw new Error(`${name} is not on screen`);
+        return found;
+      };
+      const board = await page.getByTestId("board").boundingBox();
+      if (!board) throw new Error("no board");
+      const eye = await box("Blindfold");
+      const label = `${size.width}×${size.height}`;
+      // Flush with the board's right edge, just under it.
+      expect(Math.abs(eye.x + eye.width - (board.x + board.width)), label).toBeLessThan(1.5);
+      expect(eye.y, label).toBeGreaterThan(board.y + board.height);
+      expect(eye.y - (board.y + board.height), label).toBeLessThan(16);
+      // Moving through the game and flipping stay centred under the board, on the same row.
+      const first = await box("First move");
+      const flip = await box("Flip board");
+      expect(Math.abs((first.x + flip.x + flip.width) / 2 - (board.x + board.width / 2)), label).toBeLessThan(
+        1.5,
+      );
+      expect(Math.abs(first.y - eye.y), label).toBeLessThan(1);
+      expect(flip.x + flip.width, label).toBeLessThan(eye.x); // never overlapping
+    }
+  });
+
   test("on the free board both sides are typed, and a wrong square is never guessed", async ({ page }) => {
     await openApp(page);
     await page.getByRole("button", { name: "Blindfold" }).click();

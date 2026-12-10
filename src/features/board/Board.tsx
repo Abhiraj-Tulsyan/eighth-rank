@@ -32,6 +32,8 @@ export interface BoardProps {
   aside?: ReactNode;
   /** Shown on top of the board, centred (the game-over card). */
   overlay?: ReactNode;
+  /** Shown right under the board, exactly as wide as it (the Play page's buttons). */
+  footer?: ReactNode;
 }
 
 export interface BoardBadge {
@@ -150,11 +152,24 @@ export function Board(props: BoardProps) {
   }, [fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken]);
 
   return (
-    <div className={classes.frame} data-aside={props.aside ? "" : undefined}>
-      {props.aside && <div className={classes.aside}>{props.aside}</div>}
-      <div className={classes.boardWrap}>
-        <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
-        {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
+    <div
+      className={classes.frame}
+      data-aside={props.aside ? "" : undefined}
+      data-footer={props.footer ? "" : undefined}
+    >
+      <div className={classes.group}>
+        {props.aside && <div className={classes.aside}>{props.aside}</div>}
+        <div className={classes.column}>
+          <div className={classes.boardWrap}>
+            <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
+            {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
+          </div>
+          {props.footer && (
+            <div className={classes.footer} data-testid="board-footer">
+              {props.footer}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
