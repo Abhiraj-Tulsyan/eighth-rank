@@ -1,0 +1,65 @@
+import { expect, type Page } from "@playwright/test";
+import { test } from "./fixtures";
+import { expectMoves, openApp } from "./helpers";
+
+const spoken = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.spoken() ?? []);
+const announcement = (page: Page) => page.getByTestId("blindfold-announcement");
+const visiblePieces = (page: Page) => page.locator("cg-board piece:not(.ghost)");
+
+test.describe("blindfold", () => {
+  test("against the computer: no pieces, typed moves, the computer's reply said out loud", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: "Play the computer" }).click();
+    const dialog = page.getByRole("dialog", { name: "Play the computer" });
+    await dialog.getByText("White", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Start game" }).click();
+    await expect(dialog).toBeHidden();
+
+    await expect(visiblePieces(page)).toHaveCount(32);
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    await expect(visiblePieces(page)).toHaveCount(0);
+    const box = page.getByRole("textbox", { name: "Your move" });
+    await expect(box).toBeFocused();
+
+    await box.fill("pawn e four");
+    await box.press("Enter");
+    // The fake engine answers at once; its move is announced and said.
+    await expect(announcement(page)).toHaveText(/^Stockfish 19 played /);
+    const said = (await announcement(page).textContent()) ?? "";
+    await expect.poll(() => spoken(page)).toEqual([said]);
+    await expect(visiblePieces(page)).toHaveCount(0);
+
+    await box.fill("show board");
+    await box.press("Enter");
+    await expect(visiblePieces(page)).toHaveCount(32);
+    await page.getByRole("button", { name: "Hide pieces" }).click();
+    await expect(visiblePieces(page)).toHaveCount(0);
+
+    await box.fill("take it back");
+    await box.press("Enter");
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText("Taken back.");
+    await expectMoves(page, []);
+  });
+
+  test("on the free board both sides are typed, and a wrong square is never guessed", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    const box = page.getByRole("textbox", { name: "Your move" });
+    for (const [phrase, said] of [
+      ["e4", "White played e4"],
+      ["night f six", "Black played knight f6"],
+    ] as const) {
+      await box.fill(phrase);
+      await box.press("Enter");
+      await expect(announcement(page)).toHaveText(said);
+    }
+    await box.fill("king e five");
+    await box.press("Enter");
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText(
+      '"king e five" is not a legal move here. Did you mean Ke2?',
+    );
+    await expectMoves(page, ["e4", "Nf6"]);
+  });
+});

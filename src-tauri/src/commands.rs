@@ -266,6 +266,18 @@ pub async fn engine_stop(state: State<'_, AppState>, session_id: u32) -> Result<
     Ok(state.sessions.stop(session_id, engine::QUIT_GRACE).await?)
 }
 
+/// Says `text` out loud with the system speech service. Used on Linux, where
+/// the webview cannot speak; Windows and macOS speak from the webview.
+#[tauri::command]
+pub async fn speech_say(text: String) -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::speech::say_with(crate::speech::SPD_SAY, &text)
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+    Ok(())
+}
+
 /// Directory of the running executable (where bundled engines live).
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()

@@ -126,6 +126,44 @@ describe("the real app", () => {
     expect(await text(app, '[data-testid="players"]')).toContain("You");
   });
 
+  it("blindfold: the pieces are hidden, a typed move is played, Stockfish's reply is announced", async () => {
+    // Continues the game above (1.e4 and Stockfish's reply; White to move).
+    await (await app.$('button[aria-label="Blindfold"]')).click();
+    await app.waitUntil(async () => (await app.$$("cg-board piece:not(.ghost)")).length === 0, {
+      timeout: 5_000,
+      timeoutMsg: "the pieces are still shown",
+    });
+    // Tests are silent: speaking is switched off before anything is said.
+    await (await app.$('//label[normalize-space(.)="Say moves out loud"]')).click();
+    const box = await app.$('[aria-label="Your move"]');
+    await box.setValue("knight f three"); // Nf3 is legal after any first move by Black
+    await app.keys("Enter");
+    await app.waitUntil(async () => (await moves(app)).length === 4, {
+      timeout: 20_000,
+      timeoutMsg: "the typed move was not played, or Stockfish did not answer",
+    });
+    expect((await moves(app))[2]).toBe("Nf3");
+    expect(await text(app, '[data-testid="blindfold-announcement"]')).toMatch(/^Stockfish.* played \S/);
+
+    // The Linux speech command is there (blank text is refused before anything is said).
+    const answer = await app.execute(() =>
+      (
+        window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: object) => Promise<unknown> } }
+      ).__TAURI_INTERNALS__
+        .invoke("speech_say", { text: " " })
+        .then(
+          () => "said",
+          (e: unknown) => JSON.stringify(e),
+        ),
+    );
+    expect(answer).toContain('"kind":"invalidInput"');
+
+    await (await app.$('button[aria-label="Blindfold"]')).click();
+    await app.waitUntil(async () => (await app.$$("cg-board piece:not(.ghost)")).length > 0, {
+      timeout: 5_000,
+    });
+  });
+
   it("the analysis board: both sides move, Stockfish's lines show, a line can be played, side lines branch", async () => {
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Analysis"]')).click();
     await (await app.$('//h4[normalize-space(.)="Analysis"]')).waitForDisplayed();

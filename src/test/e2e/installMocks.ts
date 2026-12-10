@@ -15,6 +15,7 @@
  */
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { setSpeechBackend } from "@/features/blindfold/speech";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -30,6 +31,8 @@ declare global {
       startComputerGameFrom(fen: string, color: "white" | "black"): void;
       /** Every sound the app asked for, in order: kind and volume (0–1). */
       soundsPlayed(): { kind: string; volume: number }[];
+      /** What blindfold mode said out loud (recorded, never played). */
+      spoken(): string[];
       /** Every built-in sound file, by kind. */
       soundUrls: Record<string, string>;
     };
@@ -153,8 +156,16 @@ setAudioBackend({
   },
 });
 
+const spoken: string[] = [];
+setSpeechBackend({
+  async say(text) {
+    spoken.push(text);
+  },
+});
+
 window.__eighthRankE2e = {
   soundsPlayed: () => [...soundsPlayed],
+  spoken: () => [...spoken],
   soundUrls: { ...BUILT_IN_SOUNDS },
   startComputerGameFrom(fen, color) {
     useGameStore.getState().startGame({ color, level: 1 });

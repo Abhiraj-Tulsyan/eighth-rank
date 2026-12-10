@@ -41,6 +41,11 @@ export const commands = {
 	engineSend: (sessionId: number, line: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_send", { sessionId, line }, options),
 	/** Asks an engine to quit (killed if it does not exit within a second). */
 	engineStop: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_stop", { sessionId }, options),
+	/**
+	 * Says `text` out loud with the system speech service. Used on Linux, where
+	 * the webview cannot speak; Windows and macOS speak from the webview.
+	 */
+	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
 };
 
 /** Built-in Tauri events */
@@ -153,7 +158,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech";
 
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
@@ -316,6 +321,7 @@ export type MockCommandHandlers = {
     engineStart: (args: { engineId: number; onEvent: Channel<EngineEvent_Serialize> }) => number | Promise<number>,
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
+    speechSay: (args: { text: string }) => null | Promise<null>,
 };
 
 /**
@@ -414,6 +420,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_start": calls.push({ command: "engineStart", args }); return mockCommandHandler(mockHandlers.engineStart, "engine_start", args);
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
+            case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

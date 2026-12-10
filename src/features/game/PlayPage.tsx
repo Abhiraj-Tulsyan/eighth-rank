@@ -477,6 +477,7 @@ export function PlayPage() {
             <BlindfoldPanel
               game={game}
               playedBy={playedBy}
+              speakMove={(color) => !vsComputer || color !== playerColor}
               canMove={humanTurn && !live.outcome}
               notYourTurn={live.outcome ? "The game is over." : `Wait for ${engineName}'s move.`}
               onMove={playSpokenMove}

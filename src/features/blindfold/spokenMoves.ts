@@ -460,7 +460,8 @@ export function parseSpokenMove(legalMoves: readonly SpokenMoveInfo[], text: str
     if (result.status === "ok") return result;
     if (result.status === "ambiguous" && best.status === "unknown") best = result;
     // A move that was nearly heard is kept as a suggestion to offer back.
-    if (result.status === "unknown" && result.candidates.length > 0 && best.candidates.length === 0) best = result;
+    if (result.status === "unknown" && result.candidates.length > 0 && best.candidates.length === 0)
+      best = result;
   }
   return best;
 }

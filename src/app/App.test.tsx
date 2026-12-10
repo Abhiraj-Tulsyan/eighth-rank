@@ -12,8 +12,9 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { newTree } from "@/features/analysis/tree";
+import { useBlindfoldStore } from "@/features/blindfold/blindfold";
+import { setSpeechBackend } from "@/features/blindfold/speech";
 import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
@@ -48,17 +49,23 @@ function backend(overrides: Partial<MockCommandHandlers> = {}) {
   });
 }
 
+/** What the app said out loud (tests are silent: speech is recorded). */
+const spoken: string[] = [];
+
 beforeEach(async () => {
   resetAppStore();
   await useEngineStore.getState().stop();
   useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
   useGameStore.getState().newBoard();
-  useBlindfoldStore.getState().setOn(false);
+  useBlindfoldStore.setState({ on: false, revealed: false, speak: true });
+  spoken.length = 0;
+  setSpeechBackend({ say: async (text) => void spoken.push(text) });
   setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
 });
 
 afterEach(() => {
   resetTransportFactory();
+  setSpeechBackend(undefined);
   setAudioBackend(undefined);
   clearMocks();
 });
@@ -326,6 +333,7 @@ describe("blindfold", () => {
     await waitFor(() => expect(said()).toHaveTextContent("White played knight b1 d2"));
     expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
 
+    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "White played knight b1 d2"]);
     useGameStore.getState().loadGame({
       id: "promotion",
       game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
@@ -337,6 +345,32 @@ describe("blindfold", () => {
     await userEvent.type(box, "e8 knight{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e8=N"]));
     expect(said()).toHaveTextContent("White played e8 promotes to knight");
+  });
+});
+
+describe("blindfold against the computer", () => {
+  it("says the computer's moves out loud, not yours, and can be kept quiet", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    useGameStore.getState().startGame({ color: "white", level: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "e4{Enter}");
+    await waitFor(() =>
+      expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent("You played e4"),
+    );
+    expect(spoken).toEqual([]); // your own move is not read back
+
+    const { applyComputerMove, generation } = useGameStore.getState();
+    act(() => void applyComputerMove("c7c5", generation));
+    await waitFor(() => expect(spoken).toEqual([expect.stringMatching(/^Stockfish.* played c5$/)]));
+    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^Stockfish.* played c5$/);
+
+    await userEvent.click(screen.getByRole("switch", { name: "Say moves out loud" }));
+    await userEvent.type(box, "repeat{Enter}");
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/played c5/);
+    expect(spoken).toHaveLength(1); // shown, not said
   });
 });
 

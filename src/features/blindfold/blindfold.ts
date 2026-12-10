@@ -13,15 +13,20 @@ interface BlindfoldState {
   on: boolean;
   /** The player asked to see the pieces for a moment. */
   revealed: boolean;
+  /** Moves and answers are said out loud, not only shown. */
+  speak: boolean;
   setOn(on: boolean): void;
   setRevealed(revealed: boolean): void;
+  setSpeak(speak: boolean): void;
 }
 
 export const useBlindfoldStore = create<BlindfoldState>((set) => ({
   on: false,
   revealed: false,
+  speak: true,
   setOn: (on) => set({ on, revealed: false }),
   setRevealed: (revealed) => set({ revealed }),
+  setSpeak: (speak) => set({ speak }),
 }));
 
 /** The last move played in `game`, with what is needed to say it; null at the start. */

@@ -2,6 +2,7 @@ pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod speech;
 
 use std::path::Path;
 
@@ -40,6 +41,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_start,
             commands::engine_send,
             commands::engine_stop,
+            commands::speech_say,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()

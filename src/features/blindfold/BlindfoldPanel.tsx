@@ -1,14 +1,17 @@
-import { Button, Group, Stack, Text, TextInput } from "@mantine/core";
+import { Button, Group, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { IconEye, IconEyeOff } from "@tabler/icons-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Color, currentFen, type Game } from "@/features/game/game";
-import { announcement, useBlindfoldStore } from "./blindfold";
+import { announcement, lastMover, useBlindfoldStore } from "./blindfold";
+import { say } from "./speech";
 import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
 
 interface BlindfoldPanelProps {
   game: Game;
   /** Who played a move of this colour, as it is announced: "You", "Stockfish 19", "White". */
   playedBy: (color: Color) => string;
+  /** Whether a move by this colour is said out loud (the computer's are; yours are not). */
+  speakMove: (color: Color) => boolean;
   /** The player may move now (their turn, and the game is not over). */
   canMove: boolean;
   /** Said when a move is typed out of turn, e.g. "Wait for Stockfish 19's move." */
@@ -26,12 +29,13 @@ interface BlindfoldPanelProps {
 export function BlindfoldPanel({
   game,
   playedBy,
+  speakMove,
   canMove,
   notYourTurn,
   onMove,
   onCommand,
 }: BlindfoldPanelProps) {
-  const { revealed, setRevealed } = useBlindfoldStore();
+  const { revealed, setRevealed, speak, setSpeak } = useBlindfoldStore();
   const [text, setText] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -39,12 +43,22 @@ export function BlindfoldPanel({
   const legal = useMemo(() => legalMoveInfos(fen), [fen]);
   const said = announcement(game, playedBy);
 
-  // A move played (by anyone) clears the last message; a take-back or a reset keeps
-  // it ("Taken back.") until then.
+  /** Shows a message, and says it when speaking is on. */
+  const tell = (message: string) => {
+    setFeedback(message);
+    if (speak) void say(message);
+  };
+
+  // A move played (by anyone) clears the last message, and the move is said; a
+  // take-back or a reset keeps the message ("Taken back.") until then.
   const plies = game.moves.length;
   const lastPlies = useRef(plies);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per new move
   useEffect(() => {
-    if (plies > lastPlies.current) setFeedback(null);
+    if (plies > lastPlies.current) {
+      setFeedback(null);
+      if (speak && said && speakMove(lastMover(game))) void say(said);
+    }
     lastPlies.current = plies;
   }, [plies]);
   // The cursor goes back to the box whenever it is the player's move.
@@ -64,24 +78,24 @@ export function BlindfoldPanel({
         setRevealed(heard.command === "reveal");
         setFeedback(null);
       } else if (heard.command === "repeat") {
-        setFeedback(said ?? "No moves yet.");
+        tell(said ?? "No moves yet.");
       } else {
-        setFeedback(onCommand(heard.command));
+        tell(onCommand(heard.command));
       }
       return;
     }
     if (!canMove) {
-      setFeedback(notYourTurn);
+      tell(notYourTurn);
       return;
     }
     if (heard.kind === "move") {
       setText("");
       onMove(heard.move);
     } else if (heard.kind === "ambiguous") {
-      setFeedback(`Which one: ${heard.candidates.map((m) => m.san).join(" or ")}?`);
+      tell(`Which one: ${heard.candidates.map((m) => m.san).join(" or ")}?`);
     } else {
       const offer = heard.suggestion ? ` Did you mean ${heard.suggestion.san}?` : "";
-      setFeedback(`"${phrase}" is not a legal move here.${offer}`);
+      tell(`"${phrase}" is not a legal move here.${offer}`);
     }
   };
 
@@ -106,10 +120,16 @@ export function BlindfoldPanel({
           {feedback}
         </Text>
       )}
+      <Text size="xs" c="dimmed">
+        Also: take back, new game, resign, show board, repeat
+      </Text>
       <Group justify="space-between" wrap="nowrap">
-        <Text size="xs" c="dimmed">
-          Also: take back, new game, resign, show board, repeat
-        </Text>
+        <Switch
+          size="xs"
+          label="Say moves out loud"
+          checked={speak}
+          onChange={(e) => setSpeak(e.currentTarget.checked)}
+        />
         <Button
           size="compact-xs"
           variant="default"
