@@ -53,6 +53,8 @@ pub struct KokoroVoice {
     /// The speaker: 510 style vectors of 256 floats, one per input length.
     pub style: ModelFile,
     pub licence: &'static str,
+    /// eSpeak's language for the phonemes: "en-us", or "en-gb" for British speakers.
+    pub lang: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +209,7 @@ pub const KOKORO_AF_HEART: KokoroVoice = KokoroVoice {
         size: 522_240,
     },
     licence: "Apache-2.0 (hexgrad/Kokoro-82M)",
+    lang: "en-us",
 };
 
 pub const VOICES: [Voice; 5] = [
@@ -266,7 +269,7 @@ impl Synthesizer {
             Voice::Kokoro(v) => {
                 let styles = read_styles(&std::fs::read(path(&v.style))?)?;
                 let session = Mutex::new(open_session(&path(&v.model))?);
-                ("en-us".to_string(), Engine::Kokoro { session, styles })
+                (v.lang.to_string(), Engine::Kokoro { session, styles })
             }
         };
         let mut phonemizer = Translator::new(&language, Some(&espeak_dir)).map_err(espeak_error)?;
@@ -341,8 +344,16 @@ fn environment() -> AppResult<&'static Environment> {
     Ok(ENVIRONMENT.get_or_init(|| env))
 }
 
+/// Threads for synthesis (a tool can override it to measure).
+pub static TTS_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn open_session(model: &Path) -> AppResult<Session> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+    let chosen = TTS_THREADS.load(std::sync::atomic::Ordering::Relaxed);
+    let threads = if chosen > 0 {
+        chosen
+    } else {
+        std::thread::available_parallelism().map_or(4, |n| n.get().min(4))
+    };
     Session::builder(environment()?)
         .map_err(ort_error)?
         .with_intra_threads(threads)
@@ -1003,6 +1014,218 @@ mod tests {
         "queen h 5, mate",
         "Which one: knight b d 2 or knight f d 2?",
     ];
+
+    /// A tool: the three comparison lines in more Kokoro speakers (same model,
+    /// one 0.5 MB style file each), written as EIGHTH_RANK_TTS_SAMPLES/kokoro-<id>/pN.wav.
+    #[test]
+    #[ignore]
+    fn write_kokoro_speakers() {
+        use std::sync::atomic::AtomicBool;
+        let data =
+            PathBuf::from(std::env::var("EIGHTH_RANK_TTS_DATA").expect("EIGHTH_RANK_TTS_DATA"));
+        let out = PathBuf::from(
+            std::env::var("EIGHTH_RANK_TTS_SAMPLES").expect("EIGHTH_RANK_TTS_SAMPLES"),
+        );
+        const SPEAKERS: [(&str, &str, &str); 8] = [
+            (
+                "af_bella",
+                "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b",
+                "en-us",
+            ),
+            (
+                "af_nicole",
+                "cd2191ab31b914ed7b318416b0e4440fdf392ddad9106a060819aa600a64f59a",
+                "en-us",
+            ),
+            (
+                "af_sarah",
+                "4409fbc125afabacc615d94db5398d847006a737b0247d6892b7a9a0007a2f0a",
+                "en-us",
+            ),
+            (
+                "am_michael",
+                "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1",
+                "en-us",
+            ),
+            (
+                "am_fenrir",
+                "c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43",
+                "en-us",
+            ),
+            (
+                "am_puck",
+                "fcf73c989033e9233e0b98713eca600c8c74dcc1614b37009d5450ff4a2274a0",
+                "en-us",
+            ),
+            (
+                "bf_emma",
+                "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73",
+                "en-gb",
+            ),
+            (
+                "bm_george",
+                "c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc",
+                "en-gb",
+            ),
+        ];
+        const LINES: [&str; 3] = [
+            "knight takes e 5, check",
+            "short castle",
+            "Which one: knight b d 2 or knight f d 2?",
+        ];
+        for (name, sha, lang) in SPEAKERS {
+            let file: &'static str = Box::leak(format!("kokoro-v1.0-{name}.bin").into_boxed_str());
+            let url: &'static str = Box::leak(
+                format!(
+                    "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/{name}.bin"
+                )
+                .into_boxed_str(),
+            );
+            let voice: &'static KokoroVoice = Box::leak(Box::new(KokoroVoice {
+                id: Box::leak(format!("kokoro-{name}").into_boxed_str()),
+                model: KOKORO_AF_HEART.model,
+                style: ModelFile {
+                    name: file,
+                    url,
+                    sha256: sha,
+                    size: 522_240,
+                },
+                licence: KOKORO_AF_HEART.licence,
+                lang,
+            }));
+            if !model::is_installed(&data, &voice.style) {
+                model::download(&data, &voice.style, &AtomicBool::new(false), |_| {}).unwrap();
+            }
+            let synth = Synthesizer::load(&data, Voice::Kokoro(voice)).unwrap();
+            let dir = out.join(voice.id);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (i, line) in LINES.iter().enumerate() {
+                let t = std::time::Instant::now();
+                let speech = synth.synthesize(line).unwrap();
+                println!("{} {:>4} ms {line:?}", voice.id, t.elapsed().as_millis());
+                write_wav(&dir.join(format!("p{}.wav", i + 1)), &speech);
+            }
+        }
+    }
+
+    /// A tool: Kokoro's speed by model file and thread count, on one phrase.
+    #[test]
+    #[ignore]
+    fn kokoro_speed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let data =
+            PathBuf::from(std::env::var("EIGHTH_RANK_TTS_DATA").expect("EIGHTH_RANK_TTS_DATA"));
+        let variants: [(&str, &str, &str, u64); 3] = [
+            (
+                "int8",
+                "onnx/model_quantized.onnx",
+                "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478",
+                92_361_116,
+            ),
+            (
+                "fp16",
+                "onnx/model_fp16.onnx",
+                "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a",
+                163_234_740,
+            ),
+            (
+                "fp32",
+                "onnx/model.onnx",
+                "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb",
+                325_532_232,
+            ),
+        ];
+        for (label, path, sha, size) in variants {
+            let name: &'static str =
+                Box::leak(format!("kokoro-v1.0-{label}.onnx").into_boxed_str());
+            let url: &'static str = Box::leak(
+                format!("https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/{path}")
+                    .into_boxed_str(),
+            );
+            let voice: &'static KokoroVoice = Box::leak(Box::new(KokoroVoice {
+                id: "kokoro-speed",
+                model: ModelFile {
+                    name,
+                    url,
+                    sha256: Box::leak(sha.to_string().into_boxed_str()),
+                    size,
+                },
+                style: KOKORO_AF_HEART.style,
+                licence: "",
+                lang: "en-us",
+            }));
+            if !model::is_installed(&data, &voice.model) {
+                model::download(&data, &voice.model, &AtomicBool::new(false), |_| {}).unwrap();
+            }
+            for threads in [1, 2, 4, 8, 12, 16] {
+                TTS_THREADS.store(threads, Ordering::Relaxed);
+                let synth = Synthesizer::load(&data, Voice::Kokoro(voice)).unwrap();
+                synth.synthesize("e 4").unwrap(); // warm up
+                let mut times = Vec::new();
+                for _ in 0..5 {
+                    let t = std::time::Instant::now();
+                    synth.synthesize("knight takes e 5, check").unwrap();
+                    times.push(t.elapsed().as_millis());
+                }
+                times.sort();
+                println!(
+                    "{label} threads {threads:>2}: median {} ms (min {} max {})",
+                    times[2], times[0], times[4]
+                );
+            }
+        }
+        TTS_THREADS.store(0, Ordering::Relaxed);
+    }
+
+    /// A tool: the comparison lines from each Kokoro model file (same speaker),
+    /// to hear whether int8 loses anything against fp16 / fp32.
+    #[test]
+    #[ignore]
+    fn write_kokoro_variants() {
+        let data =
+            PathBuf::from(std::env::var("EIGHTH_RANK_TTS_DATA").expect("EIGHTH_RANK_TTS_DATA"));
+        let out = PathBuf::from(
+            std::env::var("EIGHTH_RANK_TTS_SAMPLES").expect("EIGHTH_RANK_TTS_SAMPLES"),
+        );
+        const LINES: [&str; 3] = [
+            "knight takes e 5, check",
+            "short castle",
+            "Which one: knight b d 2 or knight f d 2?",
+        ];
+        for (label, size) in [
+            ("int8", 92_361_116u64),
+            ("fp16", 163_234_740),
+            ("fp32", 325_532_232),
+        ] {
+            let file = if label == "int8" {
+                "kokoro-v1.0-int8.onnx".to_string()
+            } else {
+                format!("kokoro-v1.0-{label}.onnx")
+            };
+            let voice: &'static KokoroVoice = Box::leak(Box::new(KokoroVoice {
+                id: "kokoro-variant",
+                model: ModelFile {
+                    name: Box::leak(file.into_boxed_str()),
+                    url: "",
+                    sha256: "",
+                    size,
+                },
+                style: KOKORO_AF_HEART.style,
+                licence: "",
+                lang: "en-us",
+            }));
+            let synth = Synthesizer::load(&data, Voice::Kokoro(voice)).unwrap();
+            let dir = out.join(format!("kokoro-heart-{label}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (i, line) in LINES.iter().enumerate() {
+                write_wav(
+                    &dir.join(format!("p{}.wav", i + 1)),
+                    &synth.synthesize(line).unwrap(),
+                );
+            }
+            println!("{label}: written");
+        }
+    }
 
     fn write_wav(path: &Path, speech: &Speech) {
         let spec = hound::WavSpec {
