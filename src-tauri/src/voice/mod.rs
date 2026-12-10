@@ -3,6 +3,7 @@
 //! same matching serves typed and spoken moves.
 
 pub mod audio;
+pub mod devices;
 pub mod mic;
 pub mod model;
 pub mod recognizer;

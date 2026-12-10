@@ -177,13 +177,14 @@ setListeningBackend({
     modelInstalled = true;
   },
   async listen(onEvent) {
-    onEvent("speaking");
+    onEvent({ kind: "speaking" });
     await new Promise((done) => setTimeout(done, 50));
-    onEvent("thinking");
+    onEvent({ kind: "thinking" });
     return toHear.shift() ?? "";
   },
   cancel: async () => {},
   cue: async () => {},
+  devices: async () => ({ microphone: "Test microphone", speaker: "Test speaker" }),
 });
 
 window.__eighthRankE2e = {

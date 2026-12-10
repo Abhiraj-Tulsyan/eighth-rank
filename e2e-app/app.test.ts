@@ -176,6 +176,15 @@ describe("the real app", () => {
       ]);
     });
     expect(listen[0]).toBe('{"installed":false,"downloadMb":148}');
+    // The device names for the microphone check (CI machines may have no microphone: null).
+    const devices = await app.execute(() =>
+      (
+        window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string) => Promise<unknown> } }
+      ).__TAURI_INTERNALS__
+        .invoke("voice_devices")
+        .then((d) => JSON.stringify(d)),
+    );
+    expect(devices).toMatch(/^\{"microphone":(null|"[^"]+"),"speaker":(null|"[^"]+")\}$/);
     expect(listen[1]).toContain('"kind":"notFound"');
     await (await app.$('button[aria-label="Speak your move"]')).click();
     const dialog = await app.$('//section[@role="dialog"] | //div[@role="dialog"]');

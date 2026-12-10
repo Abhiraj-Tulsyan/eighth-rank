@@ -1,17 +1,24 @@
-import { Button, Group, Kbd, Loader, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Button, Group, Kbd, Loader, Progress, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { IconEye, IconEyeOff, IconMicrophone } from "@tabler/icons-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Color, currentFen, type Game } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { lastMover, lastMoveSaid, useBlindfoldStore } from "./blindfold";
-import { type ListenEvent, listening, listeningError, type VoiceModelStatus } from "./listening";
+import {
+  type ListenEvent,
+  listening,
+  listeningError,
+  meterPercent,
+  type VoiceModelStatus,
+} from "./listening";
 import { keyLabel, startsListening } from "./listenKey";
+import { MicCheckDialog } from "./MicCheckDialog";
 import { say } from "./speech";
 import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
 import { VoiceModelDialog } from "./VoiceModelDialog";
 
 /** The microphone: off, or what it is doing. */
-type Mic = "idle" | "starting" | ListenEvent | "listening";
+type Mic = "idle" | "starting" | "listening" | Exclude<ListenEvent["kind"], "level">;
 
 const MIC_TEXT: Record<Exclude<Mic, "idle">, string> = {
   starting: "Listening… say your move",
@@ -125,6 +132,8 @@ export function BlindfoldPanel({
   const [askDownload, setAskDownload] = useState(false);
   const [mic, setMic] = useState<Mic>("idle");
   const [heard, setHeard] = useState<string | null>(null);
+  const [level, setLevel] = useState(0);
+  const [checking, setChecking] = useState(false);
   const cancelled = useRef(false);
   useEffect(() => {
     listening()
@@ -146,8 +155,12 @@ export function BlindfoldPanel({
     try {
       await listening().cue();
       setMic("listening");
-      const words = await listening().listen((event) => setMic(event));
+      const words = await listening().listen((event) => {
+        if (event.kind === "level") setLevel(meterPercent(event.level));
+        else setMic(event.kind);
+      });
       setMic("idle");
+      setLevel(0);
       if (cancelled.current) return;
       if (!words) {
         tell(`I didn't hear anything. Press ${keyLabel(latest.current.listenKey)} and say your move.`);
@@ -220,7 +233,7 @@ export function BlindfoldPanel({
         >
           Speak
         </Button>
-        <Text size="xs" c="dimmed" data-testid="blindfold-mic">
+        <Text size="xs" c="dimmed" data-testid="blindfold-mic" style={{ flex: 1 }}>
           {mic === "idle" ? (
             <>
               or press <Kbd size="xs">{keyLabel(listenKey)}</Kbd>
@@ -229,7 +242,11 @@ export function BlindfoldPanel({
             MIC_TEXT[mic]
           )}
         </Text>
+        <Button size="compact-xs" variant="subtle" onClick={() => setChecking(true)}>
+          Check microphone
+        </Button>
       </Group>
+      {mic !== "idle" && <Progress value={level} size="sm" aria-label="Microphone level" />}
       {heard && (
         <Text size="sm" data-testid="blindfold-heard">
           Heard: “{heard}”
@@ -259,6 +276,7 @@ export function BlindfoldPanel({
           {revealed ? "Hide pieces" : "Show pieces"}
         </Button>
       </Group>
+      <MicCheckDialog opened={checking} onClose={() => setChecking(false)} />
       <VoiceModelDialog
         opened={askDownload}
         downloadMb={model?.downloadMb ?? 148}
