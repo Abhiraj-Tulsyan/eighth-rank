@@ -136,11 +136,17 @@ mod tests {
         let host = cpal::default_host();
         println!("host: {:?}", host.id());
         let device = host.default_input_device().expect("a default input");
-        println!("default input: {:?}", device.description().map(|d| d.name().to_string()));
+        println!(
+            "default input: {:?}",
+            device.description().map(|d| d.name().to_string())
+        );
         let config = device.default_input_config().expect("a config");
         println!("config: {config:?}");
         for d in host.input_devices().expect("devices") {
-            println!("  input device: {:?}", d.description().map(|d| d.name().to_string()));
+            println!(
+                "  input device: {:?}",
+                d.description().map(|d| d.name().to_string())
+            );
         }
         // Raw levels, every 250 ms, straight from the stream.
         let (tx, rx) = mpsc::channel();
@@ -154,7 +160,8 @@ mod tests {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
                 window.extend(to_mono(&chunk, channels));
                 if window.len() >= rate as usize / 4 {
-                    let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
+                    let rms =
+                        (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
                     let peak = window.iter().fold(0f32, |m, s| m.max(s.abs()));
                     println!("level rms {rms:.5} peak {peak:.5}");
                     window.clear();
@@ -163,10 +170,16 @@ mod tests {
         }
         drop(stream);
         let cancel = AtomicBool::new(false);
-        let limits = Limits { end_silence_ms: 700, wait_ms: 3_000, max_ms: 3_000 };
+        let limits = Limits {
+            end_silence_ms: 700,
+            wait_ms: 3_000,
+            max_ms: 3_000,
+        };
         let started = Instant::now();
-        let audio = record_phrase(&limits, &cancel, |h| println!("{:>5} ms: {h:?}", started.elapsed().as_millis()))
-            .expect("recording");
+        let audio = record_phrase(&limits, &cancel, |h| {
+            println!("{:>5} ms: {h:?}", started.elapsed().as_millis())
+        })
+        .expect("recording");
         println!("kept {} samples", audio.len());
     }
 }
