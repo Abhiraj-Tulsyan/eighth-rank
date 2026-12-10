@@ -7,6 +7,11 @@ pub mod devices;
 pub mod mic;
 pub mod model;
 pub mod recognizer;
+// Speaking with a natural voice (a prototype, not used by the app yet). It
+// needs a prebuilt ONNX Runtime, which `ort` has for every target the app
+// ships except Intel macOS.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+pub mod tts;
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
