@@ -8,7 +8,7 @@ import {
   meterPercent,
   type VoiceModelStatus,
 } from "./listening";
-import { say } from "./speech";
+import { say, stopSpeaking } from "./speech";
 import { legalMoveInfos, routePhrase } from "./spokenMoves";
 
 /** After 1.e4 e5: every one of these moves is legal for White. */
@@ -84,6 +84,7 @@ export function MicCheckDialog({
     setLevel(0);
     setListeningNow(true);
     try {
+      await stopSpeaking();
       await listening().cue();
       const words = await listening().listen((event) => {
         if (event.kind === "level") setLevel(meterPercent(event.level));

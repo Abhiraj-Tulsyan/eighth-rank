@@ -38,6 +38,7 @@ whisper-rs = "0.16"
 cpal = "0.18"
 ureq = "3"
 sha2 = "0.11.3"
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.

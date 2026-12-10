@@ -43,6 +43,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_send,
             commands::engine_stop,
             commands::speech_say,
+            commands::speech_stop,
             commands::voice_model_status,
             commands::voice_model_download,
             commands::voice_listen,

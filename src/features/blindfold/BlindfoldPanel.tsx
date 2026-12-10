@@ -13,7 +13,7 @@ import {
 } from "./listening";
 import { keyLabel, startsListening } from "./listenKey";
 import { MicCheckDialog } from "./MicCheckDialog";
-import { say } from "./speech";
+import { say, stopSpeaking } from "./speech";
 import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
 import { VoiceModelDialog } from "./VoiceModelDialog";
 
@@ -153,6 +153,7 @@ export function BlindfoldPanel({
     setFeedback(null);
     setMic("starting");
     try {
+      await stopSpeaking(); // the microphone must not hear the app's own voice
       await listening().cue();
       setMic("listening");
       const words = await listening().listen((event) => {

@@ -46,6 +46,8 @@ export const commands = {
 	 * the webview cannot speak; Windows and macOS speak from the webview.
 	 */
 	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
+	/** Stops what the system speech service is saying (Linux). */
+	speechStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_stop", undefined, options),
 	voiceModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceModelStatus>("voice_model_status", undefined, options),
 	/**
 	 * Downloads the speech model once (checked against its published SHA-256).
@@ -369,6 +371,7 @@ export type MockCommandHandlers = {
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
     speechSay: (args: { text: string }) => null | Promise<null>,
+    speechStop: () => null | Promise<null>,
     voiceModelStatus: () => VoiceModelStatus | Promise<VoiceModelStatus>,
     voiceModelDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
@@ -473,6 +476,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
             case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
+            case "speech_stop": calls.push({ command: "speechStop", args }); return mockCommandHandler(mockHandlers.speechStop, "speech_stop", args);
             case "voice_model_status": calls.push({ command: "voiceModelStatus", args }); return mockCommandHandler(mockHandlers.voiceModelStatus, "voice_model_status", args);
             case "voice_model_download": calls.push({ command: "voiceModelDownload", args }); return mockCommandHandler(mockHandlers.voiceModelDownload, "voice_model_download", args);
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
