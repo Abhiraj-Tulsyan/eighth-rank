@@ -306,6 +306,44 @@ pub async fn speech_stop(state: State<'_, AppState>) -> Result<(), CommandError>
     Ok(())
 }
 
+/// The speech sounds (IPA, no stress marks) of each phrase, for matching what
+/// was heard to the legal moves by sound. Empty strings where this build has
+/// no phonemizer (Intel macOS): the frontend then matches by words only.
+#[tauri::command]
+pub async fn voice_sounds(
+    state: State<'_, AppState>,
+    texts: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        let sounds = {
+            let mut loaded = state.voice.sounds.lock().unwrap_or_else(|e| e.into_inner());
+            match loaded.as_ref() {
+                Some(s) => Arc::clone(s),
+                None => {
+                    let s = Arc::new(crate::voice::sounds::Sounds::load(&state.data_dir)?);
+                    *loaded = Some(Arc::clone(&s));
+                    s
+                }
+            }
+        };
+        let out = tauri::async_runtime::spawn_blocking(move || {
+            texts
+                .iter()
+                .map(|t| sounds.of(t))
+                .collect::<crate::error::AppResult<Vec<String>>>()
+        })
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+        Ok(out)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = &state;
+        Ok(vec![String::new(); texts.len()])
+    }
+}
+
 /// What blindfold voice has on this computer: listening and speaking.
 #[tauri::command]
 pub async fn voice_status(

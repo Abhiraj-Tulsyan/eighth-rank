@@ -47,6 +47,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::voice_status,
             commands::voice_download,
             commands::voice_calibrate,
+            commands::voice_sounds,
             commands::voice_listen,
             commands::voice_cancel,
             commands::voice_devices,

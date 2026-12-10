@@ -10,6 +10,8 @@ pub mod pack;
 pub mod playback;
 pub mod recognizer;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+pub mod sounds;
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 pub mod speaker;
 // Speaking with a natural voice (a prototype, not used by the app yet). It
 // needs a prebuilt ONNX Runtime, which `ort` has for every target the app
@@ -36,6 +38,9 @@ pub struct VoiceState {
     /// The app's own voice (not on Intel macOS: the system voice speaks there).
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     pub speaker: Arc<speaker::Speaker>,
+    /// Speech sounds of phrases, loaded on first use.
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    pub sounds: Mutex<Option<Arc<sounds::Sounds>>>,
 }
 
 impl VoiceState {
