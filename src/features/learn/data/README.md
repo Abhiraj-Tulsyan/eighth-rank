@@ -1,0 +1,50 @@
+# Learn data
+
+## openings.tsv
+
+The opening names, ECO codes and moves from lichess's
+[chess-openings](https://github.com/lichess-org/chess-openings) repository
+(files `a.tsv` … `e.tsv`, downloaded 2026-12-10), joined into one file with a
+single header line. Columns: `eco`, `name`, `pgn`.
+
+Licence: **CC0 1.0** (public domain dedication) by the lichess contributors.
+No changes besides joining the five files.
+
+To update: download `a.tsv` … `e.tsv` from the repository, then
+
+```sh
+(head -1 a.tsv; tail -qn +2 a.tsv b.tsv c.tsv d.tsv e.tsv) > openings.tsv
+```
+
+`openings.test.ts` checks every line replays legally from the starting
+position.
+
+## world-championships.pgn and world-championships.json
+
+The games of the World Chess Championship matches from 1886 to 2024, the split
+PCA and FIDE title matches of 1993–1996, and the title tournaments of 1948,
+2005 and 2007, from the event files of [pgnmentor.com](https://www.pgnmentor.com/files.html)
+("Events" → "World Championships", downloaded 2026-12-10).
+
+**Only the moves and basic headers are kept**: Event, Site, Date, Round,
+White, Black, Result, and WhiteElo / BlackElo when known. Comments,
+annotations, side lines and all other headers are left out. Game scores are
+records of fact.
+
+Two games that were never played are left out: 1972 game 2 (Fischer
+forfeited) and 2006 game 5 (Kramnik forfeited).
+
+`world-championships.json` lists the matches in the same order as the games
+in the PGN file: year, title (the winner first; for a drawn match, or the
+1984 match that ended without a result, the champion who kept the title
+first) and number of games.
+
+Both files are written by `scripts/build-wcc-games.mjs`, which replays every
+game with chessops and refuses illegal moves:
+
+```sh
+node scripts/build-wcc-games.mjs <folder with the downloaded .pgn files>
+```
+
+`championships.test.ts` checks every game again with the app's PGN reader and
+compares match scores with the published results.

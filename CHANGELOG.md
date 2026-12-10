@@ -6,6 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (Learn)
+
+- **Learn page** (it was "Soon" in the sidebar), with three tabs:
+  - **Openings:** the 3,865 named openings of lichess's opening list (CC0), by family or by
+    search (name or ECO code). Step through a line, open it on the analysis board, or
+    **practise** it as White or Black: the app plays the other side's book moves, and a move
+    that is not the book move goes back ("Show move" draws it).
+  - **Endgames:** 14 standard positions (basic mates, key squares, opposition, Réti, queen
+    against a pawn, Lucena, Philidor, Vancura, Saavedra) to play out against Stockfish at full
+    strength. Each has a goal (checkmate, promote, win, or hold a draw for 20 moves) judged by
+    the rules of chess.
+  - **World Championships:** 1,162 games of the title matches from 1886 to 2024 (and the
+    1948, 2005 and 2007 title tournaments), by year and round; step through a game or open
+    it on the analysis board.
+
+### Fixed
+
+- A game that went on past a fifth repetition or 75 moves, as players could before FIDE's 2014
+  Laws, now loads whole (Zukertort–Steinitz 1886, game 11, stopped at move 29).
+
 ## [0.1.0] — 2026-12-10
 
 ### Added (analysis board)

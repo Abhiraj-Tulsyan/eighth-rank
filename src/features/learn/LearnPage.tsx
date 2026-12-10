@@ -1,0 +1,35 @@
+import { Tabs } from "@mantine/core";
+import { ChampionshipsSection } from "./ChampionshipsSection";
+import { EndgamesSection } from "./EndgamesSection";
+import { type LearnTab, useLearnStore } from "./learnStore";
+import { OpeningsSection } from "./OpeningsSection";
+
+const TABS: { value: LearnTab; label: string }[] = [
+  { value: "openings", label: "Openings" },
+  { value: "endgames", label: "Endgames" },
+  { value: "championships", label: "World Championships" },
+];
+
+/** Learn: openings, endgames, and World Championship games. */
+export function LearnPage() {
+  const tab = useLearnStore((s) => s.tab);
+  const tabs = (
+    <Tabs value={tab} onChange={(value) => value && useLearnStore.setState({ tab: value as LearnTab })}>
+      <Tabs.List grow aria-label="Learn">
+        {TABS.map((t) => (
+          <Tabs.Tab key={t.value} value={t.value} px="xs">
+            {t.label}
+          </Tabs.Tab>
+        ))}
+      </Tabs.List>
+    </Tabs>
+  );
+  switch (tab) {
+    case "openings":
+      return <OpeningsSection tabs={tabs} />;
+    case "endgames":
+      return <EndgamesSection tabs={tabs} />;
+    case "championships":
+      return <ChampionshipsSection tabs={tabs} />;
+  }
+}

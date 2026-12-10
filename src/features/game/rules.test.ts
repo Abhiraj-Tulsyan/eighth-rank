@@ -239,6 +239,35 @@ describe("FIDE draw rules (analysis board and imported games)", () => {
   });
 });
 
+/*
+ * Game records: 9.6 (fivefold repetition, 75 moves) came with the FIDE Laws of
+ * 1 July 2014. Older games were played without it, so reading a record never
+ * stops at those; checkmate, stalemate and a dead position still end a game.
+ */
+describe("reading a game record", () => {
+  const knights = ["g1f3", "g8f6", "f3g1", "f6g8"];
+
+  it("goes on past a fifth repetition and 75 moves", () => {
+    const five = play([...knights, ...knights, ...knights, ...knights], newGame(), "record");
+    expect(outcomeOf(five, "fide")).toEqual({ kind: "fivefoldRepetition" });
+    expect(outcomeOf(five, "record")).toBeNull();
+    expect(play(["e2e4"], five, "record").moves).toHaveLength(17);
+    const long = play(["a1a2", "e8d7"], newGame("4k3/8/8/8/8/8/8/R3K3 w - - 149 120"), "record");
+    expect(long.moves).toHaveLength(2);
+  });
+
+  it("still ends at checkmate, stalemate and a dead position (5.1.1, 5.2.1, 5.2.2)", () => {
+    const mated = play(["f2f3", "e7e5", "g2g4", "d8h4"], newGame(), "record");
+    expect(outcomeOf(mated, "record")).toEqual({ kind: "checkmate", winner: "black" });
+    // Qc7: Black's a8 king has no move and is not in check.
+    const stalemate = play(["h2c7"], newGame("k7/8/1K6/8/8/8/7Q/8 w - - 0 1"), "record");
+    expect(outcomeOf(stalemate, "record")).toEqual({ kind: "stalemate" });
+    const dead = play(["c1c2", "b3c2"], newGame("8/8/8/8/8/1k6/8/K1Q5 w - - 0 1"), "record");
+    expect(outcomeOf(dead, "record")).toEqual({ kind: "insufficientMaterial" });
+    expect(playUci(dead, "a1b1", "record")).toBeNull();
+  });
+});
+
 describe("famous and tricky positions", () => {
   it("en passant that uncovers a bishop's check is mate (Benko, Chess Life, April 1982)", () => {
     // 5. g5+ is a discovered check from h3; 5...f5 blocks; 6. gxf6 e.p. opens the line again.

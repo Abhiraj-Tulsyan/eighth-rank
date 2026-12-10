@@ -9,12 +9,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { newTree } from "@/features/analysis/tree";
 import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
+import { startSession } from "@/features/learn/endgameSession";
+import { resetLearnStore, useLearnStore } from "@/features/learn/learnStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
@@ -156,7 +159,7 @@ describe("app start-up", () => {
 });
 
 describe("navigation", () => {
-  it("has Play, Analysis, Engines and Settings, with Puzzles and Learn coming soon", async () => {
+  it("has Play, Analysis, Learn, Engines and Settings, with Puzzles coming soon", async () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
@@ -164,7 +167,7 @@ describe("navigation", () => {
     const main = screen.getByRole("navigation", { name: "Main" });
     expect(within(main).getByText("Play")).toBeInTheDocument();
     expect(within(main).getByText("Puzzles").closest("[data-disabled]")).toBeInTheDocument();
-    expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeInTheDocument();
+    expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeNull();
 
     await userEvent.click(within(main).getByText("Analysis"));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
@@ -650,5 +653,197 @@ describe("analysis page", () => {
       command: "settingsSet",
       args: { key: "display.evalBar", valueJson: "false" },
     });
+  });
+});
+
+describe("learn page", () => {
+  beforeEach(() => {
+    resetLearnStore();
+    useAnalysisBoard.getState().load(newTree());
+  });
+
+  const learn = () => useLearnStore.getState();
+  /** The move list as text, e.g. "1.e4e52.Nf3…" (… for Black's move still to come). */
+  const moveText = () => screen.getByRole("list", { name: "Moves" }).textContent;
+
+  it("is in the navigation, with openings, endgames and World Championship games", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
+
+    expect(await screen.findByRole("tab", { name: "Openings", selected: true })).toBeInTheDocument();
+    const families = await screen.findByRole("list", { name: "Opening families" });
+    expect(within(families).getByRole("button", { name: "Sicilian Defense" })).toHaveTextContent("400");
+    await userEvent.click(screen.getByRole("tab", { name: "Endgames" }));
+    const endgames = await screen.findByRole("list", { name: "Endgame positions" });
+    expect(within(endgames).getAllByRole("button")).toHaveLength(14);
+    await userEvent.click(screen.getByRole("tab", { name: "World Championships" }));
+    const matches = await screen.findByRole("list", { name: "World Championship matches" });
+    expect(within(matches).getAllByRole("button")).toHaveLength(54);
+    expect(within(matches).getByRole("button", { name: "1886 · Steinitz – Zukertort" })).toBeInTheDocument();
+  });
+
+  it("finds an opening by family or search and shows its moves, step by step", async () => {
+    backend();
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("button", { name: "Ruy Lopez" }));
+    expect(await screen.findByRole("list", { name: "Ruy Lopez" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "All families" }));
+
+    await userEvent.type(screen.getByLabelText("Search openings"), "C60");
+    const results = await screen.findByRole("list", { name: "Search results" });
+    expect(within(results).getAllByRole("button")).toHaveLength(19);
+    await userEvent.click(within(results).getByRole("button", { name: "C60 Ruy Lopez" }));
+
+    expect(await screen.findByTestId("opening-name")).toHaveTextContent("C60 Ruy Lopez");
+    expect(moveText()).toBe("1.e4e52.Nf3Nc63.Bb5…");
+    // It opens at the opening's position; the arrows and buttons step through the line.
+    expect(screen.getByRole("button", { name: "Bb5" })).toHaveAttribute("data-current");
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("button", { name: "Nc6" })).toHaveAttribute("data-current");
+    await userEvent.click(screen.getByRole("button", { name: "First move" }));
+    expect(screen.getByRole("list", { name: "Moves" }).querySelector("[data-current]")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Nf3" }));
+    expect(screen.getByRole("button", { name: "Nf3" })).toHaveAttribute("data-current");
+
+    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Moves" }).textContent).toBe("1.e4e52.Nf3Nc63.Bb5"),
+    );
+    expect(useAnalysisBoard.getState().current).toBe("e2e4 e7e5 g1f3");
+  });
+
+  it("practises an opening: a move that is not the book move is refused, the book answers, the line completes", async () => {
+    backend();
+    renderApp("/learn");
+    await userEvent.type(await screen.findByLabelText("Search openings"), "C60");
+    await userEvent.click(await screen.findByRole("button", { name: "C60 Ruy Lopez" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Practise as White" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+    expect(screen.getByText(/No moves yet/)).toBeInTheDocument();
+
+    let played = true;
+    act(() => {
+      played = learn().practiceMove("d2", "d4");
+    });
+    expect(played).toBe(false);
+    expect(await screen.findByTestId("practice-status")).toHaveTextContent("Not the book move — try again");
+    expect(screen.getByText(/No moves yet/)).toBeInTheDocument(); // d4 was not played
+    await userEvent.click(screen.getByRole("button", { name: "Show move" }));
+
+    act(() => {
+      played = learn().practiceMove("e2", "e4");
+    });
+    expect(played).toBe(true);
+    expect(screen.queryByTestId("practice-status")).toBeNull();
+    await waitFor(() => expect(moveText()).toBe("1.e4e5")); // the book's reply
+    act(() => void learn().practiceMove("g1", "f3"));
+    await waitFor(() => expect(moveText()).toBe("1.e4e52.Nf3Nc6"));
+    act(() => void learn().practiceMove("f1", "b5"));
+    expect(await screen.findByTestId("practice-status")).toHaveTextContent("Line complete");
+
+    await userEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(screen.getByText(/No moves yet/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop practice" }));
+    expect(moveText()).toBe("1.e4e52.Nf3Nc63.Bb5…");
+  });
+
+  it("practising as Black, the book makes White's first move", async () => {
+    backend();
+    renderApp("/learn");
+    await userEvent.type(await screen.findByLabelText("Search openings"), "C60");
+    await userEvent.click(await screen.findByRole("button", { name: "C60 Ruy Lopez" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Practise as Black" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    await waitFor(() => expect(moveText()).toBe("1.e4…"));
+  });
+
+  it("plays an endgame position against the computer, and judges it by the rules", async () => {
+    backend();
+    setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Queen checkmate" }));
+    expect(screen.getByTestId("endgame-name")).toHaveTextContent("Queen checkmate");
+    expect(screen.getAllByTestId("endgame-goal")[0]).toHaveTextContent("Checkmate");
+
+    let played = false;
+    act(() => {
+      played = learn().endgameMove("e1", "e5"); // not a queen move from e1 with the king on e3
+    });
+    expect(played).toBe(false);
+    act(() => {
+      played = learn().endgameMove("e1", "e2");
+    });
+    expect(played).toBe(true);
+    // The computer (the test engine) answers with Black's king.
+    await waitFor(() =>
+      expect(screen.getByRole("list", { name: "Moves" }).querySelectorAll("[data-ply]")).toHaveLength(2),
+    );
+    expect(moveText()).toMatch(/^1\.Qe2K/);
+
+    // A position one move from mate: Qh8 is checkmate (a7, b7, b8 covered).
+    act(() =>
+      useLearnStore.setState({
+        endgame: startSession({
+          id: "queen-mate",
+          name: "Queen checkmate",
+          fen: "k7/8/1K6/8/8/8/7Q/8 w - - 0 1",
+          learner: "white",
+          goal: { kind: "mate" },
+          source: "test",
+        }),
+      }),
+    );
+    act(() => void learn().endgameMove("h2", "h8"));
+    expect(await screen.findByTestId("endgame-status")).toHaveTextContent("Goal reached · Checkmate");
+
+    await userEvent.click(screen.getByRole("button", { name: "Next position" }));
+    expect(screen.getByTestId("endgame-name")).toHaveTextContent("Rook checkmate");
+    expect(screen.queryByTestId("endgame-status")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Back to the endgames" }));
+    expect(await screen.findByRole("list", { name: "Endgame positions" })).toBeInTheDocument();
+  });
+
+  it("the computer starts when the learner defends with the side not to move", async () => {
+    backend();
+    setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Queen vs c-pawn (draw)" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    expect(screen.getByTestId("endgame-moves")).toHaveTextContent("0 / 20");
+    await waitFor(() => expect(learn().endgame?.game.moves).toHaveLength(1)); // White's first move
+  });
+
+  it("opens a World Championship game, steps through it and opens it in Analysis", async () => {
+    backend();
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("tab", { name: "World Championships" }));
+    await userEvent.click(await screen.findByRole("button", { name: "1886 · Steinitz – Zukertort" }));
+    const games = await screen.findByRole("list", { name: "Games" });
+    expect(within(games).getAllByRole("button")).toHaveLength(20);
+    await userEvent.click(within(games).getByRole("button", { name: "Game 1: Zukertort – Steinitz, 0-1" }));
+
+    expect(await screen.findByTestId("wcc-game")).toHaveTextContent("Zukertort – Steinitz · 0-1");
+    expect(moveText()).toMatch(/^1\.d4d52\.c4c63\.e3Bf5/);
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled(); // it opens at the start
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("button", { name: "d5" })).toHaveAttribute("data-current");
+    await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+
+    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    expect(useAnalysisBoard.getState()).toMatchObject({ current: "d2d4 d7d5", orientation: "black" });
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Moves" }).textContent).toMatch(/^1\.d4d52\.c4c6/),
+    );
+
+    // Back on Learn, the game is still open.
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
+    expect(await screen.findByTestId("wcc-game")).toHaveTextContent("Zukertort – Steinitz");
   });
 });

@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import type { EngineTransport } from "@/engine/transport";
+import { INITIAL_FEN } from "@/features/game/game";
+import { bundledEngine, EngineUnavailableError, LearnEngine } from "./learnEngine";
+
+const search = { startFen: INITIAL_FEN, moves: [], limits: { movetime: 300 } };
+
+function source(opts: { engine?: { id: number } | null; fail?: boolean; thinkMs?: number } = {}) {
+  const transports: FakeEngineTransport[] = [];
+  const ids: number[] = [];
+  return {
+    transports,
+    ids,
+    engine: () => (opts.engine === undefined ? { id: 7 } : opts.engine),
+    createTransport(engineId: number): EngineTransport {
+      ids.push(engineId);
+      if (opts.fail) {
+        return {
+          start: () => Promise.reject(new Error("engine program not found")),
+          send: () => Promise.resolve(),
+          stop: () => Promise.resolve(),
+        };
+      }
+      const t = new FakeEngineTransport({ thinkMs: opts.thinkMs ?? 1 });
+      transports.push(t);
+      return t;
+    },
+  };
+}
+
+describe("the bundled engine", () => {
+  it("is the one marked bundled, else the first one installed", () => {
+    const a = { id: 1, isBundled: false };
+    const b = { id: 2, isBundled: true };
+    expect(bundledEngine([a, b])).toBe(b);
+    expect(bundledEngine([a])).toBe(a);
+    expect(bundledEngine([])).toBeNull();
+  });
+});
+
+describe("the endgame engine", () => {
+  it("starts its own process at the first move and keeps it for the next", async () => {
+    const s = source();
+    const engine = new LearnEngine(s);
+    await engine.newGame(); // nothing running yet: nothing to tell
+    expect(s.ids).toEqual([]);
+    expect(await engine.bestMove(search)).toBe("a2a3"); // the test engine's first legal move
+    expect(await engine.bestMove({ ...search, moves: ["a2a3"] })).toBe("a7a5");
+    await engine.newGame();
+    expect(s.ids).toEqual([7]);
+    expect(s.transports[0]?.newGames).toBe(1);
+    expect(s.transports[0]?.sent.filter((l) => l.startsWith("go"))).toEqual([
+      "go movetime 300",
+      "go movetime 300",
+    ]);
+    await engine.close();
+    expect(s.transports[0]?.stopped).toBe(true);
+    await expect(engine.bestMove(search)).rejects.toThrow(EngineUnavailableError);
+  });
+
+  it("says so when no engine is installed", async () => {
+    const engine = new LearnEngine(source({ engine: null }));
+    await expect(engine.bestMove(search)).rejects.toThrow("no engine is installed");
+  });
+
+  it("tries again after the engine failed to start or crashed", async () => {
+    const failing = source({ fail: true });
+    const engine = new LearnEngine(failing);
+    await expect(engine.bestMove(search)).rejects.toThrow(/engine program not found/);
+    await expect(engine.bestMove(search)).rejects.toThrow(/engine program not found/);
+    expect(failing.ids).toEqual([7, 7]);
+
+    const s = source();
+    const crashing = new LearnEngine(s);
+    await crashing.bestMove(search);
+    s.transports[0]?.exit(1);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await crashing.bestMove(search)).toBe("a2a3");
+    expect(s.transports).toHaveLength(2);
+    await crashing.close();
+  });
+
+  it("can stop a search early, and closing before it ever started is fine", async () => {
+    const s = source({ thinkMs: 10_000 });
+    const engine = new LearnEngine(s);
+    const move = engine.bestMove(search);
+    await new Promise((r) => setTimeout(r, 20));
+    await engine.stop();
+    expect(await move).toBe("a2a3");
+    await engine.close();
+    await new LearnEngine(source()).stop();
+    await new LearnEngine(source()).close();
+  });
+});

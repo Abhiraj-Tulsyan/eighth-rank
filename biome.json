@@ -12,6 +12,7 @@
       "!src/routeTree.gen.ts",
       "!src-tauri",
       "!**/__fixtures__",
+      "!src/features/learn/data",
       "!docs",
       "!dist-e2e"
     ]
