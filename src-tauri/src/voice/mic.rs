@@ -188,7 +188,7 @@ pub fn record_phrase(
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(chunk) => {
                 got_audio = true;
-                // Microphone → one channel → noise removed (at 48 kHz) → 16 kHz for Whisper.
+                // Microphone → one channel → noise removed (at 48 kHz) → 16 kHz for the speech model.
                 let mono = resample(&to_mono(&chunk, channels), rate, Denoiser::RATE);
                 let clean = denoiser.process(&mono);
                 let heard = ends.push(&resample(&clean, Denoiser::RATE, SAMPLE_RATE));

@@ -2,14 +2,14 @@
 //! end-of-speech detection: the player presses a key, speaks, and listening
 //! stops by itself shortly after they stop talking.
 
-/// Whisper's input rate.
+/// The speech model's input rate.
 pub const SAMPLE_RATE: u32 = 16_000;
 
 /// Removes steady background noise (hiss, fans, hum, keyboard clatter) with
 /// RNNoise, a small neural network from the Xiph/Opus project, ported to Rust
 /// (nnnoiseless, BSD licence). It works on 48 kHz mono in 10 ms frames and
 /// costs a few percent of one core. Speech goes through; what is left of the
-/// room is much quieter, so the end of a phrase is found sooner and Whisper
+/// room is much quieter, so the end of a phrase is found sooner and the model
 /// hears the words more clearly.
 ///
 /// It learns the room slowly (measured on hiss: −3 dB after 0.5 s, −6 dB
@@ -464,5 +464,31 @@ mod tests {
         assert_eq!(ep.push(&tone(30, 0.5)), Heard::Waiting); // a 30 ms click
         assert_eq!(ep.push(&hiss(300, 0.001)), Heard::Waiting);
         assert_eq!(ep.push(&tone(3_000, 0.2)), Heard::Done); // talking past the 2 s limit
+    }
+}
+
+/// Reading WAV files as 16 kHz mono, for tests and tools.
+#[cfg(test)]
+pub mod tests_support {
+    use super::*;
+
+    pub fn read_wav(path: &std::path::Path) -> Vec<f32> {
+        let mut reader = hound::WavReader::open(path).expect("readable WAV");
+        let spec = reader.spec();
+        let samples: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Int => reader
+                .samples::<i32>()
+                .map(|s| s.expect("sample") as f32 / (1i64 << (spec.bits_per_sample - 1)) as f32)
+                .collect(),
+            hound::SampleFormat::Float => reader
+                .samples::<f32>()
+                .map(|s| s.expect("sample"))
+                .collect(),
+        };
+        resample(
+            &to_mono(&samples, spec.channels as usize),
+            spec.sample_rate,
+            SAMPLE_RATE,
+        )
     }
 }

@@ -13,6 +13,7 @@ import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scripte
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { newTree } from "@/features/analysis/tree";
+import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
@@ -354,6 +355,10 @@ describe("blindfold", () => {
   });
 });
 
+/** Speech sounds as the app's eSpeak NG gives them (fixture), else the plain letters. */
+const fakeSounds = (text: string): string =>
+  (soundFixture as Record<string, string>)[text] ?? text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
 /**
  * A fake microphone and voice pack: listening "hears" the queued phrases, one
  * per listen; `installed` says whether the voice pack is already downloaded.
@@ -388,6 +393,7 @@ function fakeMicrophone(phrases: (string | Error)[], installed = true) {
     cancel: async () => {},
     cue: async () => {},
     devices: async () => ({ microphone: "Test microphone", speaker: "Test speaker" }),
+    sounds: async (texts) => texts.map(fakeSounds),
   };
   setListeningBackend(backend);
   return { state, hear: (...more: string[]) => void phrases.push(...more) };
@@ -438,6 +444,53 @@ describe("blindfold listening", () => {
     await waitFor(() => expect(feedback()).toHaveTextContent("Listening failed: no microphone was found"));
   });
 
+  it("what the model misheard is matched to the legal moves by sound; unsure means a question, illegal is said", async () => {
+    const mic = fakeMicrophone(["Rook etched.", "Rook etched.", "king e five", "yes", "Rook h8"]);
+    backend({ settingsGetAll: () => [VOICE_READY] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    const load = (fen: string) =>
+      act(() =>
+        useGameStore.getState().loadGame({
+          id: fen,
+          game: newGame(fen),
+          mode: "two_player",
+          playerColor: "white",
+          level: 1,
+          startedAt: 0,
+        }),
+      );
+    // A rook on h5 above its own pawn: "Rook etched." (the owner's "rook h8") can only be h8.
+    load("4k3/8/8/7R/7P/8/8/4K3 w - - 0 1");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready."));
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Rh8+"]));
+    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Rook etched. → rook h8, check”");
+
+    // Rooks on a1 and h1: h2 sounds as close as h8, so it asks instead of guessing.
+    load("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^Did you mean rook h\d.* or rook h\d/));
+    expect(feedback()).toHaveTextContent("rook h8");
+    expect(feedback()).toHaveTextContent("rook h2");
+    expect(sans()).toEqual([]);
+
+    // One suggestion ("Did you mean Ke2?"): "yes" plays it.
+    load("rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2");
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean Ke2?"));
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Ke2"]));
+
+    // The Italian game: no rook can reach h8. Said clearly, it is reported, not "corrected".
+    load("r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
+    pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent("rook h8 is not a legal move here."));
+    expect(sans()).toEqual([]);
+    expect(mic.state.listens).toBe(5);
+  });
+
   it("without voice set up, the panel offers the setup and I does not open the microphone", async () => {
     const mic = fakeMicrophone(["e4"], false);
     backend();
@@ -482,11 +535,11 @@ describe("voice setup (Settings → Blindfold)", () => {
     backend();
     renderApp("/settings");
     const setup = await screen.findByTestId("voice-setup");
-    expect(setup).toHaveTextContent("241 MB, one time");
+    expect(setup).toHaveTextContent("241 MB, one time"); // the fake pack: 148 + 93 MB
     await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));
 
     // 1. Download: what and how big, then progress.
-    expect(setup).toHaveTextContent("Speech recognition: Whisper base");
+    expect(setup).toHaveTextContent("Speech recognition: Cohere Transcribe 2.0 Nano");
     expect(setup).toHaveTextContent("Voice: Kokoro 82M");
     await userEvent.click(within(setup).getByRole("button", { name: "Download" }));
     await waitFor(() => expect(mic.state.downloads).toBe(1));

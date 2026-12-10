@@ -184,9 +184,9 @@ describe("the real app", () => {
         ),
       ]);
     });
-    // Linux builds have the app's own voice (Kokoro): 148 MB to listen, 93 MB to speak.
+    // Linux builds have the app's own voice (Kokoro): 880 MB to listen (Cohere Nano), 93 MB to speak.
     expect(listen[0]).toBe(
-      '{"listening":{"installed":false,"downloadMb":148},"speaking":{"installed":false,"downloadMb":93}}',
+      '{"listening":{"installed":false,"downloadMb":880},"speaking":{"installed":false,"downloadMb":93}}',
     );
     // The device names for the microphone check (CI machines may have no microphone: null).
     const devices = await app.execute(() =>
@@ -202,7 +202,7 @@ describe("the real app", () => {
     await clickButton(app, "Set up voice");
     const setup = await app.$('[data-testid="voice-setup"]');
     await setup.waitForDisplayed({ timeout: 5_000 });
-    expect(await text(app, '[data-testid="voice-setup"]')).toContain("241 MB, one time");
+    expect(await text(app, '[data-testid="voice-setup"]')).toContain("973 MB, one time");
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Play"]')).click();
 
     await (await app.$('button[aria-label="Blindfold"]')).click();

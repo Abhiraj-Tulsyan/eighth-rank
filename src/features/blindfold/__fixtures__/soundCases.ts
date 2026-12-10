@@ -7,16 +7,20 @@
 
 /** Positions, chosen so the move the owner said is legal. */
 export const SOUND_POSITIONS = {
-  /** White rook on h1 with an open h-file: Rh8 and the other rook moves are legal (also Re1…). */
+  /** Rooks on a1 and h1, open h-file: both Rh8 and Rh2 are legal ("etched" fits both). */
   rookH8: "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+  /** A rook on h5 above its own pawn: Rh8, Rh7, Rh6 and the fifth rank, but not h2. */
+  rookH5: "4k3/8/8/7R/7P/8/8/4K3 w - - 0 1",
+  /** A rook on d1 with the first rank open: Ra1, Rb1, Rc1… */
+  rookA1: "4k3/8/8/8/8/8/7K/3R4 w - - 0 1",
   /** After 1.d4 d5 2.Nf3 Nf6: Nbd2 and Nfd2 both legal, so "knight b d2" must keep its file. */
   knightBd2: "rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 2 3",
   /** The start: e4, c3, d6-like pawn moves, knight moves. */
   start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
   /** After 1.e4 e5 2.Nf3 Nc6 3.Bc4 Bc5: the queen can reach e2 but not e7. */
   italian: "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
-  /** A queen on d1 with e7 reachable (open file, nothing between): Qe7 is legal. */
-  queenE7: "4k3/8/8/8/8/8/8/3QK3 w - - 0 1",
+  /** A queen on e1 with the e-file open, the black king on d8: Qe7+ is legal. */
+  queenE7: "3k4/8/8/8/8/8/8/4QK2 w - - 0 1",
 } as const;
 
 /** Exactly what the models wrote (punctuation included). */

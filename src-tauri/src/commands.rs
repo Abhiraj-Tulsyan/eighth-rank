@@ -427,7 +427,15 @@ pub async fn voice_listen(
     on_event: Channel<ListenEvent>,
 ) -> Result<String, CommandError> {
     use std::sync::atomic::Ordering;
-    let recognizer = state.voice.recognizer(&state.data_dir)?;
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = (&state, &on_event);
+        return Err(CommandError::from(crate::error::AppError::Speech(
+            "listening is not available on Intel Macs yet".into(),
+        )));
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let listener = state.voice.listener(&state.data_dir)?;
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     state.voice.speaker.player.stop(); // the microphone must not hear the app's own voice
     if state.voice.busy.swap(true, Ordering::SeqCst) {
@@ -454,11 +462,16 @@ pub async fn voice_listen(
                 crate::voice::mic::MicEvent::Heard(_) => {}
             },
         )?;
-        if audio.is_empty() || cancel.load(Ordering::Relaxed) {
+        // Too little speech is not a move: the model invents words from a blip of noise.
+        if audio.len() < crate::voice::cohere::MIN_SPEECH_SAMPLES || cancel.load(Ordering::Relaxed)
+        {
             return Ok(String::new());
         }
         let _ = on_event.send(ListenEvent::Thinking);
-        recognizer.transcribe(&audio)
+        listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .transcribe(&audio)
     })
     .await;
     state.voice.busy.store(false, Ordering::SeqCst);

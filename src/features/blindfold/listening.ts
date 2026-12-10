@@ -1,7 +1,7 @@
 /**
  * Listening for blindfold play: the app's Rust side records one phrase from
  * the microphone (it stops by itself when the player stops talking) and
- * turns it into words with Whisper, on this computer. The words then go
+ * turns it into words with Cohere Transcribe 2.0 Nano, on this computer. The words then go
  * through the same matching as a typed move (spokenMoves.ts).
  *
  * The voice pack (the listening model and the app's own voice) is
@@ -34,6 +34,8 @@ export interface ListeningBackend {
   cancel(): Promise<void>;
   /** The microphone and speaker in use, by name. */
   devices(): Promise<AudioDevices>;
+  /** The speech sounds (IPA) of each phrase, for matching what was heard by sound. */
+  sounds(texts: string[]): Promise<string[]>;
   /** A short tone before listening starts, so it is heard with the board hidden. */
   cue(): Promise<void>;
 }
@@ -85,6 +87,7 @@ export const nativeListening: ListeningBackend = {
     await commands.voiceCancel();
   },
   devices: () => commands.voiceDevices(),
+  sounds: (texts) => commands.voiceSounds(texts),
   cue: playCue,
 };
 

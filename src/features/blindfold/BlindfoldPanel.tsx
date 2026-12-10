@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Color, currentFen, type Game } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { lastMover, lastMoveSaid, useBlindfoldStore } from "./blindfold";
+import { lastMover, lastMoveSaid, useBlindfoldStore, writtenMove } from "./blindfold";
 import {
   type ListenEvent,
   listening,
@@ -15,8 +15,15 @@ import {
 } from "./listening";
 import { keyLabel, startsListening } from "./listenKey";
 import { useRoomCheck } from "./roomCheck";
+import { matchBySound } from "./soundMatch";
 import { say, stopSpeaking } from "./speech";
-import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
+import {
+  legalMoveInfos,
+  routePhrase,
+  type SpokenMoveInfo,
+  spokenMove,
+  type VoiceCommand,
+} from "./spokenMoves";
 
 /** The microphone: off, or what it is doing. */
 type Mic = "idle" | "starting" | "listening" | Exclude<ListenEvent["kind"], "level">;
@@ -91,8 +98,13 @@ export function BlindfoldPanel({
     if (canMove) input.current?.focus();
   }, [fen, canMove]);
 
+  /** A single move offered back ("Did you mean rook h8?"): "yes" plays it. */
+  const suggestion = useRef<SpokenMoveInfo | null>(null);
+  const said = (m: SpokenMoveInfo) => writtenMove(spokenMove(m));
+
   /** A typed or heard phrase: a command, a move, or a question back. */
   const handlePhrase = (phrase: string) => {
+    suggestion.current = null;
     const heard = routePhrase(canMove ? legal : [], phrase);
     if (heard.kind === "command") {
       setText("");
@@ -118,7 +130,46 @@ export function BlindfoldPanel({
       tell(`Which one: ${heard.candidates.map((m) => m.san).join(" or ")}?`);
     } else {
       const offer = heard.suggestion ? ` Did you mean ${heard.suggestion.san}?` : "";
+      if (heard.suggestion) suggestion.current = heard.suggestion;
       tell(`"${phrase}" is not a legal move here.${offer}`);
+    }
+  };
+
+  /**
+   * What the microphone heard. "Yes" answers "Did you mean…?". Clear words go
+   * through the same rules as typing; words that are not a move are matched
+   * to the legal moves by sound ("Rook etched." → rook h8) — only when one
+   * move is clearly closest; when two are close, the player is asked.
+   */
+  const handleHeard = async (words: string) => {
+    const offered = suggestion.current;
+    if (offered && /^\s*(yes|yeah|yep|correct|right|that one)\b/i.test(words)) {
+      suggestion.current = null;
+      onMove(offered);
+      return;
+    }
+    const byWords = routePhrase(canMove ? legal : [], words);
+    if (byWords.kind === "command" || byWords.kind === "move" || !canMove) {
+      handlePhrase(words);
+      return;
+    }
+    let verdict: Awaited<ReturnType<typeof matchBySound>> = { kind: "none" };
+    try {
+      verdict = await matchBySound(words, legal, (texts) => listening().sounds(texts));
+    } catch {
+      // no sounds on this computer: words only
+    }
+    if (verdict.kind === "move") {
+      setHeard(`${words} → ${said(verdict.move)}`);
+      onMove(verdict.move);
+    } else if (verdict.kind === "ask") {
+      const [a, b] = verdict.options as [SpokenMoveInfo, SpokenMoveInfo];
+      suggestion.current = null;
+      tell(`Did you mean ${said(a)} or ${said(b)}?`);
+    } else if (verdict.kind === "illegal") {
+      tell(`${writtenMove(verdict.phrase)} is not a legal move here.`);
+    } else {
+      handlePhrase(words);
     }
   };
 
@@ -187,7 +238,7 @@ export function BlindfoldPanel({
         return;
       }
       setHeard(words);
-      handlePhrase(words);
+      await handleHeard(words);
     } catch (err) {
       setMic("idle");
       tell(listeningError(err));

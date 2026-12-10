@@ -15,6 +15,7 @@
  */
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
 import { newGame } from "@/features/game/game";
@@ -168,6 +169,10 @@ setSpeechBackend({
   },
 });
 
+/** Speech sounds as the app's eSpeak NG gives them (fixture), else the plain letters. */
+const fakeSounds = (text: string): string =>
+  (soundFixture as Record<string, string>)[text] ?? text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
 // No microphone in the browser tests: listening "hears" scripted phrases, and
 // the speech model starts not downloaded (the download is instant).
 const toHear: string[] = [];
@@ -195,6 +200,7 @@ setListeningBackend({
   cancel: async () => {},
   cue: async () => {},
   devices: async () => ({ microphone: "Test microphone", speaker: "Test speaker" }),
+  sounds: async (texts) => texts.map(fakeSounds),
 });
 
 window.__eighthRankE2e = {

@@ -65,6 +65,12 @@ export const commands = {
 	 */
 	voiceCalibrate: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("voice_calibrate", { onEvent }, options),
 	/**
+	 * The speech sounds (IPA, no stress marks) of each phrase, for matching what
+	 * was heard to the legal moves by sound. Empty strings where this build has
+	 * no phonemizer (Intel macOS): the frontend then matches by words only.
+	 */
+	voiceSounds: (texts: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("voice_sounds", { texts }, options),
+	/**
 	 * Listens for one phrase and returns its words ("" if nothing was said or
 	 * listening was cancelled). Stops by itself after the player stops talking.
 	 */
@@ -398,6 +404,7 @@ export type MockCommandHandlers = {
     voiceStatus: () => VoiceStatus_Serialize | Promise<VoiceStatus_Serialize>,
     voiceDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
     voiceCalibrate: (args: { onEvent: Channel<ListenEvent> }) => number | null | Promise<number | null>,
+    voiceSounds: (args: { texts: string[] }) => string[] | Promise<string[]>,
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
     voiceCancel: () => null | Promise<null>,
     voiceDevices: () => AudioDevices_Serialize | Promise<AudioDevices_Serialize>,
@@ -504,6 +511,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "voice_status": calls.push({ command: "voiceStatus", args }); return mockCommandHandler(mockHandlers.voiceStatus, "voice_status", args);
             case "voice_download": calls.push({ command: "voiceDownload", args }); return mockCommandHandler(mockHandlers.voiceDownload, "voice_download", args);
             case "voice_calibrate": calls.push({ command: "voiceCalibrate", args }); return mockCommandHandler(mockHandlers.voiceCalibrate, "voice_calibrate", args);
+            case "voice_sounds": calls.push({ command: "voiceSounds", args }); return mockCommandHandler(mockHandlers.voiceSounds, "voice_sounds", args);
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
             case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
             case "voice_devices": calls.push({ command: "voiceDevices", args }); return mockCommandHandler(mockHandlers.voiceDevices, "voice_devices", args);

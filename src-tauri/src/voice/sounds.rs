@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use espeak_ng::Translator;
 
-use super::tts::espeak_data_dir;
+use super::tts::{espeak_data_dir, say_file_a};
 use crate::error::{AppError, AppResult};
 
 pub struct Sounds {
@@ -51,7 +51,7 @@ impl Sounds {
                 }
             })
             .collect();
-        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean = say_file_a(&clean.split_whitespace().collect::<Vec<_>>().join(" "));
         let ipa = if clean.is_empty() {
             String::new()
         } else {
@@ -116,5 +116,44 @@ mod tests {
         assert_eq!(sounds.of("Rook H 8!").unwrap(), rook_h8);
         assert_eq!(sounds.of("rook h 8").unwrap(), rook_h8);
         assert_eq!(sounds.of("  ").unwrap(), "");
+        // A lone "a" before a rank is the file, said like the letter /eɪ/, not "uh".
+        assert!(
+            sounds.of("rook a 1").unwrap().starts_with("ɹʊkeɪw"),
+            "{}",
+            sounds.of("rook a 1").unwrap()
+        );
+        assert!(sounds.of("Group A one").unwrap().contains("eɪwʌn"));
+        assert!(sounds.of("a pawn").unwrap().starts_with('ɐ')); // the article stays the article
     }
+}
+
+/// A tool, not a test: writes the sounds of every phrase in
+/// EIGHTH_RANK_SOUND_PHRASES (a JSON list) to EIGHTH_RANK_SOUND_FIXTURE as a
+/// JSON object — the fixture the frontend's sound-matching tests use, so they
+/// test with the app's own eSpeak NG.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn write_sound_fixture() {
+    let phrases: Vec<String> = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::env::var("EIGHTH_RANK_SOUND_PHRASES").expect("EIGHTH_RANK_SOUND_PHRASES"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sounds = Sounds::load(dir.path()).unwrap();
+    let map: std::collections::BTreeMap<String, String> = phrases
+        .into_iter()
+        .map(|p| {
+            let s = sounds.of(&p).unwrap();
+            (p, s)
+        })
+        .collect();
+    std::fs::write(
+        std::env::var("EIGHTH_RANK_SOUND_FIXTURE").expect("EIGHTH_RANK_SOUND_FIXTURE"),
+        serde_json::to_string_pretty(&map).unwrap() + "\n",
+    )
+    .unwrap();
 }

@@ -10,9 +10,17 @@ use serde::Serialize;
 use super::model::{self, ModelFile};
 use crate::error::AppResult;
 
-/// Listening: Whisper base, English (MIT).
+/// Listening: Cohere Transcribe 2.0 Nano (Apache-2.0). Not on Intel macOS,
+/// where ONNX Runtime has no build: listening is not offered there yet.
 pub fn listening_files() -> Vec<&'static ModelFile> {
-    vec![&model::WHISPER_BASE_EN]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        super::cohere::FILES.iter().collect()
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Vec::new()
+    }
 }
 
 /// Speaking: Kokoro-82M int8 with its "Heart" voice (Apache-2.0). None where
@@ -108,7 +116,7 @@ pub fn fetch_https(
     cancel: &AtomicBool,
     on_bytes: &mut dyn FnMut(u64),
 ) -> AppResult<()> {
-    model::download(data_dir, file, cancel, |bytes| on_bytes(bytes)).map(|_| ())
+    model::download(data_dir, file, cancel, on_bytes).map(|_| ())
 }
 
 /// Every file of the pack: listening, then speaking.
@@ -215,13 +223,21 @@ mod tests {
     }
 
     #[test]
-    fn the_pack_is_whisper_then_kokoro_where_kokoro_is_built() {
+    fn the_pack_is_cohere_nano_then_kokoro() {
         let names: Vec<_> = all_files().iter().map(|f| f.name).collect();
-        assert_eq!(names[0], "ggml-base.en.bin");
         #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-        assert_eq!(
-            names[1..],
-            ["kokoro-v1.0-int8.onnx", "kokoro-v1.0-af_heart.bin"]
-        );
+        {
+            assert_eq!(names.len(), 8);
+            assert!(
+                names[..6]
+                    .iter()
+                    .all(|n| n.starts_with("cohere-transcribe-2.0-nano/"))
+            );
+            assert_eq!(
+                names[6..],
+                ["kokoro-v1.0-int8.onnx", "kokoro-v1.0-af_heart.bin"]
+            );
+        }
+        let _ = names;
     }
 }

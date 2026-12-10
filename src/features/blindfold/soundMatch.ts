@@ -79,15 +79,50 @@ export function movePhrases(move: SpokenMoveInfo): string[] {
   const said = spokenMove(move);
   const core = said.replace(/, (check|mate)$/, "");
   const phrases = new Set([core, said]);
-  if (move.san.startsWith("O-O-O")) ["castles long", "castle long", "castle queenside"].forEach((p) => phrases.add(p));
-  else if (move.san.startsWith("O-O")) ["castles short", "castle short", "castle kingside"].forEach((p) => phrases.add(p));
+  if (move.san.startsWith("O-O-O"))
+    ["castles long", "castle long", "castle queenside"].forEach((p) => phrases.add(p));
+  else if (move.san.startsWith("O-O"))
+    ["castles short", "castle short", "castle kingside"].forEach((p) => phrases.add(p));
   if (move.captured) phrases.add(core.replace(" takes ", " "));
   if (move.piece === "p" && !move.captured) {
     phrases.add(`pawn ${core}`);
     phrases.add(`pawn to ${core}`);
   }
   if (move.promotion) phrases.add(core.replace(" promotes to ", " "));
+  // "knight b 1 d 2" is also said "knight b d 2" (just the file the notation
+  // names), or "knight 1 d 2" for a rank: how the notation itself reads.
+  const named = /^[KQRBN]([a-h]?[1-8]?)x?[a-h][1-8]/.exec(move.san)?.[1];
+  if (named) {
+    const piece = core.split(" ")[0] as string;
+    const takes = move.captured ? " takes" : "";
+    phrases.add(`${piece} ${named.split("").join(" ")}${takes} ${move.to[0]} ${move.to[1]}`);
+  }
   return [...phrases];
+}
+
+const PIECE_LETTER: Record<string, string> = { king: "k", queen: "q", rook: "r", bishop: "b", knight: "n" };
+
+/** What a vocabulary phrase means, as piece + square: "rook h 8" → "rh8", "e takes d 5" → "pexd5". */
+export function phraseKey(phrase: string): string {
+  if (phrase === "short castle") return "O-O";
+  if (phrase === "long castle") return "O-O-O";
+  const words = phrase.split(" ");
+  const piece = PIECE_LETTER[words[0] as string];
+  if (piece) return `${piece}${words[1]}${words[2]}`;
+  if (words[1] === "takes") return `p${words[0]}x${words[2]}${words[3]}`;
+  return `p${words[0]}${words[1]}`;
+}
+
+/** The same keys for the legal moves, so "knight d 2" counts as legal when a knight can go to d2. */
+function legalKeys(legal: readonly SpokenMoveInfo[]): Set<string> {
+  const keys = new Set<string>();
+  for (const m of legal) {
+    if (m.san.startsWith("O-O-O")) keys.add("O-O-O");
+    else if (m.san.startsWith("O-O")) keys.add("O-O");
+    keys.add(`${m.piece}${m.to}`);
+    if (m.piece === "p" && m.captured) keys.add(`p${m.from[0]}x${m.to}`);
+  }
+  return keys;
 }
 
 const FILES = "abcdefgh";
@@ -121,8 +156,10 @@ export type SoundVerdict =
 export const SOUND_LIMITS = {
   /** Above this, nothing sounds like what was heard. */
   maxScore: 0.55,
-  /** The best move must be at least this much closer than the next one, or the player is asked. */
+  /** The best move must be at least this much closer than the next one, or the player is asked… */
   minGap: 0.1,
+  /** …but only when the best is this close: weak guesses are not offered ("say that again" instead). */
+  askMax: 0.4,
   /** An illegal phrase this close… */
   illegalMax: 0.3,
   /** …and this much closer than any legal move means "not legal here". */
@@ -151,10 +188,10 @@ export function decideBySound(
   const best = ranked[0];
   const second = ranked[1];
 
-  const legalPhrases = new Set(legal.flatMap(movePhrases));
+  const allowed = legalKeys(legal);
   let illegal = { score: Number.POSITIVE_INFINITY, phrase: "" };
   for (const phrase of vocab) {
-    if (legalPhrases.has(phrase)) continue;
+    if (allowed.has(phraseKey(phrase))) continue;
     const score = soundScore(h, soundsOf(phrase));
     if (score < illegal.score) illegal = { score, phrase };
   }
@@ -164,6 +201,7 @@ export function decideBySound(
   }
   if (!best || best.score > SOUND_LIMITS.maxScore) return { kind: "none" };
   if (second && second.score - best.score < SOUND_LIMITS.minGap) {
+    if (best.score > SOUND_LIMITS.askMax) return { kind: "none" };
     return { kind: "ask", options: [best.move, second.move] };
   }
   return { kind: "move", move: best.move, phrase: best.phrase, score: best.score };

@@ -152,6 +152,7 @@ const WORDS: Record<string, string> = {
   di: "d",
   ee: "e",
   eat: "e",
+  if: "e", // speech models write "e four" as "If for."
   eee: "e",
   ea: "e",
   ef: "f",

@@ -16,7 +16,9 @@ All notable changes are listed here. The format follows
   and spoken with the system's voice (switchable).
 - **Speak your moves:** press I (or the key you choose in Settings → Blindfold) and say the
   move; listening stops when you stop talking. Speech is turned into text on your computer by
-  Whisper (whisper.cpp, MIT); the model (148 MB) is downloaded once, after asking, and checked
+  Cohere Transcribe 2.0 Nano (Apache-2.0), and the computer's moves are spoken by Kokoro (the
+  "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
+  Blindfold → Voice setup, and every file is checked
   against its published SHA-256. Your voice is never sent anywhere.
 - Commands by voice or typing: take back, new game, resign, show board, repeat.
 

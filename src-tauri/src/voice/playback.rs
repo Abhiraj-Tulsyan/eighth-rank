@@ -198,7 +198,7 @@ mod tests {
     fn repeated_phrases_are_made_once_and_the_oldest_is_dropped() {
         let mut cache = PhraseCache::new(2);
         let made = std::cell::Cell::new(0);
-        let mut get = |cache: &mut PhraseCache<String>, text: &str| {
+        let get = |cache: &mut PhraseCache<String>, text: &str| {
             cache
                 .get_or_make(text, || {
                     made.set(made.get() + 1);

@@ -10,7 +10,7 @@
 //! - Kokoro-82M (StyleTTS 2, Apache-2.0): 92 MB (int8), 24 kHz.
 //!
 //! The voice files are downloaded once into `<data>/models` and checked
-//! against their published size and SHA-256, like the Whisper model
+//! against their published size and SHA-256, like the speech model
 //! (model.rs). Only voices whose licence allows redistribution and commercial
 //! use are listed here.
 
@@ -325,7 +325,7 @@ fn ort_error(e: impl std::fmt::Display) -> AppError {
 }
 
 /// The one ONNX Runtime environment of the process (it allows only one).
-fn environment() -> AppResult<&'static Environment> {
+pub(crate) fn environment() -> AppResult<&'static Environment> {
     static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
     static CREATING: Mutex<()> = Mutex::new(());
     if let Some(env) = ENVIRONMENT.get() {
@@ -415,11 +415,18 @@ fn clauses(text: &str) -> Vec<(&str, Option<char>)> {
     out
 }
 
-/// eSpeak reads a lone "a" as the article ("uh"); before a rank it is the
-/// file, said like the letter. "eh" is what eSpeak reads as /eɪ/.
-fn say_file_a(text: &str) -> String {
+/// eSpeak reads a lone "a" as the article ("uh"); before a rank ("a 1",
+/// "A one") it is the file, said like the letter. "eh" is what eSpeak reads
+/// as /eɪ/.
+pub(crate) fn say_file_a(text: &str) -> String {
     let words: Vec<&str> = text.split(' ').collect();
-    let is_rank = |w: &&str| w.starts_with(|c: char| ('1'..='8').contains(&c));
+    const RANKS: [&str; 8] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let is_rank = |w: &&str| {
+        w.starts_with(|c: char| ('1'..='8').contains(&c))
+            || RANKS.contains(&w.to_lowercase().as_str())
+    };
     words
         .iter()
         .enumerate()
@@ -1258,8 +1265,8 @@ mod tests {
     /// A tool, not a test: says the sample phrases with every voice into
     /// EIGHTH_RANK_TTS_SAMPLES/<voice>/NN.wav, downloading the voices into
     /// EIGHTH_RANK_TTS_DATA/models first if needed (checked like the app
-    /// does). Prints how long each phrase took and, when a Whisper model is
-    /// at hand, what Whisper hears in it. Silent: it only writes files.
+    /// does). Prints how long each phrase took and, when the speech model is
+    /// at hand, what it hears in it. Silent: it only writes files.
     #[test]
     #[ignore]
     fn write_sample_phrases() {
@@ -1271,8 +1278,8 @@ mod tests {
         let out = PathBuf::from(
             std::env::var("EIGHTH_RANK_TTS_SAMPLES").expect("EIGHTH_RANK_TTS_SAMPLES"),
         );
-        let whisper = super::super::recognizer::tests::test_model()
-            .map(|m| super::super::recognizer::Recognizer::load(&m).unwrap());
+        let mut listener = super::super::cohere::tests::test_data()
+            .map(|d| super::super::cohere::Cohere::load(&d, 8).unwrap());
         for voice in VOICES {
             for file in voice.files() {
                 if !model::is_installed(&data, file) {
@@ -1296,7 +1303,7 @@ mod tests {
                 let took = started.elapsed();
                 let path = dir.join(format!("{:02}.wav", i + 1));
                 write_wav(&path, &speech);
-                let heard = whisper.as_ref().map(|w| {
+                let heard = listener.as_mut().map(|w| {
                     let audio = super::super::audio::resample(
                         &speech.samples,
                         speech.sample_rate,
@@ -1310,7 +1317,7 @@ mod tests {
                     None => "",
                 };
                 println!(
-                    "{:>5} ms  {:.2} s of audio  {phrase:?}  Whisper: {heard:?} {verdict}",
+                    "{:>5} ms  {:.2} s of audio  {phrase:?}  heard: {heard:?} {verdict}",
                     took.as_millis(),
                     speech.seconds(),
                 );
