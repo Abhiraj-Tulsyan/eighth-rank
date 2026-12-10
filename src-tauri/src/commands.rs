@@ -1072,4 +1072,73 @@ mod ipc_tests {
         .unwrap_err();
         assert_eq!(err["kind"], "invalidInput");
     }
+
+    // Blindfold voice, as far as it goes without a microphone, a speaker or
+    // the downloaded models (CI has none of them).
+
+    #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn on_a_new_data_folder_the_voice_pack_is_all_still_to_download() {
+        let app = app();
+        let status = invoke(&app, "voice_status", json!({})).unwrap();
+        // Listening: the pinned files' 879,470,658 bytes; speaking: Kokoro and its voice.
+        assert_eq!(
+            status,
+            json!({
+                "listening": { "installed": false, "downloadMb": 880 },
+                "speaking": { "installed": false, "downloadMb": 93 }
+            })
+        );
+    }
+
+    #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn the_speech_sounds_of_each_phrase_come_back_in_order() {
+        let app = app();
+        let sounds = invoke(
+            &app,
+            "voice_sounds",
+            json!({ "texts": ["knight f 3", "rook h 8", "knight f 3"] }),
+        )
+        .unwrap();
+        let sounds: Vec<&str> = sounds
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect();
+        assert_eq!(sounds.len(), 3);
+        // "knight" is /naɪt/ and "rook" /ɹʊk/ in the dictionaries.
+        assert!(sounds[0].starts_with("naɪt"), "{sounds:?}");
+        assert!(sounds[1].starts_with("ɹʊk"), "{sounds:?}");
+        assert_eq!(sounds[0], sounds[2]); // the same phrase, the same sounds
+    }
+
+    #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn listening_without_the_model_says_so_before_the_microphone_is_opened() {
+        let app = app();
+        let err = invoke(&app, "voice_listen", json!({ "onEvent": "__CHANNEL__:1" })).unwrap_err();
+        assert_eq!(err["kind"], "notFound");
+        assert!(err["message"].as_str().unwrap().contains("not downloaded"));
+    }
+
+    #[test]
+    fn cancelling_stopping_and_naming_the_devices_always_answer() {
+        let app = app();
+        assert_eq!(
+            invoke(&app, "voice_cancel", json!({})).unwrap(),
+            Value::Null
+        );
+        // Nothing is being said: stopping is a quiet no-op.
+        assert_eq!(invoke(&app, "speech_stop", json!({})).unwrap(), Value::Null);
+        // The names of this computer's devices, or null where there are none (CI).
+        let devices = invoke(&app, "voice_devices", json!({})).unwrap();
+        for key in ["microphone", "speaker"] {
+            assert!(
+                devices[key].is_null() || devices[key].is_string(),
+                "{devices}"
+            );
+        }
+    }
 }

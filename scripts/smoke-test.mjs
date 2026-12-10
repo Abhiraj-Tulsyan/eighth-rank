@@ -7,7 +7,7 @@
 //   node scripts/smoke-test.mjs [path/to/eighth-rank]   (default: release build)
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const app = resolve(process.argv[2] ?? join(root, "src-tauri", "target", "release", "eighth-rank"));
 const engine = join(dirname(app), "stockfish");
 const TIMEOUT_MS = 90_000;
+/** The schema a new database reaches: one version per migration file. */
+const SCHEMA = readdirSync(join(root, "src-tauri", "migrations")).filter((f) =>
+  /^\d{4}_.*\.sql$/.test(f),
+).length;
 
 if (process.platform !== "linux") {
   console.log("smoke test: Linux only, skipped");
@@ -80,7 +84,7 @@ try {
 
   // 1. First start: database created and migrated, engine started, UI handshake done.
   const first = await run([
-    "database ready: schema 1 (migrated from Some(0)",
+    `database ready: schema ${SCHEMA} (migrated from Some(0)`,
     "starting engine 1:",
     "engine ready: Stockfish 19",
   ]);
@@ -95,7 +99,7 @@ try {
 
   // 3. Second start: nothing to migrate, no backup, engine ready again.
   const second = await run([
-    "database ready: schema 1 (migrated from None, backup None)",
+    `database ready: schema ${SCHEMA} (migrated from None, backup None)`,
     "engine ready: Stockfish 19",
   ]);
   console.log("✔ second start: database reopened unchanged");
