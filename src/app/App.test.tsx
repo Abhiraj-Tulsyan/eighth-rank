@@ -18,7 +18,7 @@ import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
-import { INITIAL_FEN, newGame } from "@/features/game/game";
+import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { startSession } from "@/features/learn/endgameSession";
 import { resetLearnStore, useLearnStore } from "@/features/learn/learnStore";
@@ -272,18 +272,68 @@ describe("settings", () => {
   });
 });
 
+/**
+ * A game against the computer, where blindfold is offered: from the start, or
+ * from `fen` (you to move). The test engine never moves by itself: the
+ * computer's moves are played with `computerPlays`.
+ */
+function playTheComputer(fen?: string) {
+  act(() => {
+    if (fen)
+      useGameStore.getState().loadGame({
+        id: `test ${fen}`,
+        game: newGame(fen),
+        mode: "vs_engine",
+        playerColor: positionFromFen(fen).turn,
+        level: 1,
+        startedAt: 0,
+      });
+    else useGameStore.getState().startGame({ color: "white", level: 1 });
+  });
+}
+function computerPlays(uci: string) {
+  act(() => {
+    const s = useGameStore.getState();
+    s.applyComputerMove(uci, s.generation);
+    s.setThinking(false); // as the opponent does when its search ends
+  });
+}
+
 describe("blindfold", () => {
   const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
   const said = () => screen.getByTestId("blindfold-announcement");
+
+  it("is offered only in a game: not on the free board", async () => {
+    backend();
+    renderApp("/");
+    const board = await screen.findByTestId("board");
+    expect(screen.queryByRole("button", { name: "Blindfold" })).toBeNull();
+    playTheComputer();
+    // In a game it is the last button under the board (its bottom-right corner).
+    const footer = within(screen.getByTestId("board-footer"));
+    await waitFor(() => expect(footer.getAllByRole("button").at(-1)).toHaveAccessibleName("Blindfold"));
+    await userEvent.click(footer.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(board.querySelectorAll("piece:not(.ghost)")).toHaveLength(0));
+    // Back to the free board: no blindfold there, the pieces are shown, the panel is gone.
+    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    await waitFor(() => expect(board.querySelectorAll("piece:not(.ghost)")).toHaveLength(32));
+    expect(screen.queryByRole("button", { name: "Blindfold" })).toBeNull();
+    expect(screen.queryByTestId("blindfold-panel")).toBeNull();
+    // It stays the choice for the next game.
+    playTheComputer();
+    await waitFor(() => expect(board.querySelectorAll("piece:not(.ghost)")).toHaveLength(0));
+    expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
+  });
 
   it("hides the pieces; moves are typed the way they are said; take back and show board work", async () => {
     backend();
     renderApp("/");
     const board = await screen.findByTestId("board");
     const pieces = () => board.querySelectorAll("piece:not(.ghost)").length;
-    expect(pieces()).toBe(32);
+    playTheComputer();
+    await waitFor(() => expect(pieces()).toBe(32));
 
-    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     await waitFor(() => expect(pieces()).toBe(0));
     expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
     expect(said()).toHaveTextContent("No moves yet.");
@@ -293,11 +343,11 @@ describe("blindfold", () => {
 
     await userEvent.type(box, "e four{Enter}");
     await waitFor(() => expect(said()).toHaveTextContent(/^e4$/));
-    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("White played");
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("You played");
     expect(box).toHaveValue("");
-    await userEvent.type(box, "night f six{Enter}"); // misheard "knight"
+    computerPlays("g8f6");
     await waitFor(() => expect(said()).toHaveTextContent(/^knight f6$/));
-    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("Black played");
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent(/^Stockfish.* played$/);
     expect(sans()).toEqual(["e4", "Nf6"]);
     expect(pieces()).toBe(0);
 
@@ -309,10 +359,15 @@ describe("blindfold", () => {
     expect(sans()).toEqual(["e4", "Nf6"]);
     expect(box).toHaveValue("king e5"); // kept, to correct it
     await userEvent.clear(box);
+    await userEvent.type(box, "night f three{Enter}"); // misheard "knight"
+    await waitFor(() => expect(sans()).toEqual(["e4", "Nf6", "Nf3"]));
+    computerPlays("b8c6");
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight c6$/));
     await userEvent.type(box, "take it back{Enter}");
-    await waitFor(() => expect(sans()).toEqual(["e4"]));
+    // Against the computer a take-back returns to your move: your Nf3 and its reply go.
+    await waitFor(() => expect(sans()).toEqual(["e4", "Nf6"]));
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Taken back.");
-    expect(said()).toHaveTextContent(/^e4$/);
+    expect(said()).toHaveTextContent(/^knight f6$/);
 
     await userEvent.type(box, "show board{Enter}");
     await waitFor(() => expect(pieces()).toBe(32));
@@ -327,14 +382,9 @@ describe("blindfold", () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
-    for (const [from, to] of [
-      ["d2", "d4"],
-      ["d7", "d5"],
-      ["g1", "f3"],
-      ["g8", "f6"],
-    ] as const)
-      useGameStore.getState().tryMove(from, to);
-    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    // After 1.d4 d5 2.Nf3 Nf6: both knights can go to d2.
+    playTheComputer("rnbqkb1r/ppp1pppp/5n2/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 2 3");
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     const box = screen.getByRole("textbox", { name: "Your move" });
     await userEvent.type(box, "knight d2{Enter}");
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Which one: Nbd2 or Nfd2?");
@@ -342,16 +392,10 @@ describe("blindfold", () => {
     await userEvent.type(box, "knight b d2{Enter}");
     await waitFor(() => expect(said()).toHaveTextContent(/^knight b1 d2$/));
     expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
+    // The question is said; your own move is not read back.
+    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?"]);
 
-    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "knight b 1 d 2"]);
-    useGameStore.getState().loadGame({
-      id: "promotion",
-      game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
-      mode: "two_player",
-      playerColor: "white",
-      level: 1,
-      startedAt: 0,
-    });
+    playTheComputer("k7/4P3/8/8/8/8/8/K7 w - - 0 1");
     await userEvent.type(box, "e8 knight{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e8=N"]));
     expect(said()).toHaveTextContent(/^e8 promotes to knight$/);
@@ -422,9 +466,10 @@ describe("blindfold listening", () => {
     renderApp("/");
     await screen.findByTestId("board");
     await waitFor(() => expect(useSettingsStore.getState().settings.voiceReady).toBe(true));
-    useGameStore.getState().tryMove("e2", "e4");
-    useGameStore.getState().tryMove("d7", "d5");
-    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    playTheComputer();
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+    computerPlays("d7d5");
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     // Two seconds of the room before the first move; then it says it is ready.
     await waitFor(() => expect(feedback()).toHaveTextContent("Ready. Press I and say your move."));
     expect(mic.state.calibrations).toBe(1);
@@ -434,11 +479,12 @@ describe("blindfold listening", () => {
     await waitFor(() => expect(sans()).toEqual(["e4", "d5", "Nf3"]));
     expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Knight f3.”");
 
-    // The button does the same. Black to move: "e takes d5" is not a move Black has, so it is refused.
+    // The button does the same. After 3...dxe4 the e-pawn is gone: "e takes d5" is not a move you have.
+    computerPlays("d5e4");
     await userEvent.click(screen.getByRole("button", { name: "Speak your move" }));
-    // Heard clearly, but nothing is on d5 to take: said back, not swapped for another move.
-    await waitFor(() => expect(feedback()).toHaveTextContent(/^E takes d5 is not a legal move here\.$/));
-    expect(sans()).toEqual(["e4", "d5", "Nf3"]);
+    // Heard clearly, but not legal: said back, not swapped for another move.
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^E takes d5 is not a legal move here\./));
+    expect(sans()).toEqual(["e4", "d5", "Nf3", "dxe4"]);
 
     pressKey("I");
     await waitFor(() =>
@@ -458,7 +504,7 @@ describe("blindfold listening", () => {
         useGameStore.getState().loadGame({
           id: fen,
           game: newGame(fen),
-          mode: "two_player",
+          mode: "vs_engine",
           playerColor: "white",
           level: 1,
           startedAt: 0,
@@ -511,7 +557,7 @@ describe("blindfold listening", () => {
       useGameStore.getState().loadGame({
         id: "owner-nxe4",
         game: newGame("rnbqkbnr/ppp2ppp/8/4p3/4p3/2N2P2/PPPP2PP/R1BQKBNR w KQkq - 0 4"),
-        mode: "two_player",
+        mode: "vs_engine",
         playerColor: "white",
         level: 1,
         startedAt: 0,
@@ -550,7 +596,8 @@ describe("blindfold listening", () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
-    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    playTheComputer();
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     expect(await screen.findByTestId("blindfold-voice-off")).toHaveTextContent("set up voice once");
     pressKey("i");
     await waitFor(() =>
@@ -568,7 +615,8 @@ describe("blindfold listening", () => {
     renderApp("/");
     await screen.findByTestId("board");
     await waitFor(() => expect(useSettingsStore.getState().settings.listenKey).toBe("n"));
-    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    playTheComputer();
+    await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     await waitFor(() => expect(feedback()).toHaveTextContent("Ready. Press N and say your move."));
     const box = screen.getByRole("textbox", { name: "Your move" });
     await userEvent.type(box, "n"); // in the box, N types ("knight")
@@ -688,7 +736,8 @@ describe("play page", () => {
     // Board controls are always there; nothing to step through yet.
     expect(screen.getByRole("button", { name: "Flip board" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
-    // In a row right under the board: moving through the game and flipping, then blindfold (the corner).
+    // In a row right under the board: moving through the game and flipping. No blindfold on
+    // the free board: that comes with a game (in the corner, see "blindfold").
     const footer = within(screen.getByTestId("board-footer"));
     expect(footer.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
       "First move",
@@ -696,7 +745,6 @@ describe("play page", () => {
       "Forward",
       "Last move",
       "Flip board",
-      "Blindfold",
     ]);
 
     useGameStore.getState().tryMove("e2", "e4");
