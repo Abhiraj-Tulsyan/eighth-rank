@@ -183,6 +183,11 @@ export function squaresOfItem(item: string): SquareName[] {
   return ALL_SQUARES.includes(item as SquareName) ? [item as SquareName] : [];
 }
 
+/** How an item is written in lists: a square as it is, a diagonal with an en dash ("b1–h7"). */
+export function itemName(item: string): string {
+  return diagonalName(item);
+}
+
 export interface Choice {
   /** Compared with the answer and saved: "e4", "light", "yes", "b1-h7", "3", "never". */
   value: string;

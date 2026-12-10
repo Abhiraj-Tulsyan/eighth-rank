@@ -1128,6 +1128,7 @@ describe("analysis page", () => {
 describe("learn page", () => {
   beforeEach(() => {
     resetLearnStore();
+    useLearnStore.setState({ tab: "openings" }); // these tests start on the openings (Board vision is first)
     useAnalysisBoard.getState().load(newTree());
   });
 
@@ -1135,13 +1136,21 @@ describe("learn page", () => {
   /** The move list as text, e.g. "1.e4e52.Nf3…" (… for Black's move still to come). */
   const moveText = () => screen.getByRole("list", { name: "Moves" }).textContent;
 
-  it("is in the navigation, with openings, endgames and World Championship games", async () => {
+  it("is in the navigation, with board vision, openings, endgames and World Championship games", async () => {
+    resetLearnStore(); // a first visit
     backend();
     renderApp("/");
     await screen.findByTestId("board");
     await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
 
-    expect(await screen.findByRole("tab", { name: "Openings", selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Board vision",
+      "Openings",
+      "Endgames",
+      "World Championships",
+    ]);
+    await userEvent.click(screen.getByRole("tab", { name: "Openings" }));
     const families = await screen.findByRole("list", { name: "Opening families" });
     expect(within(families).getByRole("button", { name: "Sicilian Defense" })).toHaveTextContent("400");
     await userEvent.click(screen.getByRole("tab", { name: "Endgames" }));

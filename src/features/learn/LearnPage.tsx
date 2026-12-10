@@ -3,14 +3,16 @@ import { ChampionshipsSection } from "./ChampionshipsSection";
 import { EndgamesSection } from "./EndgamesSection";
 import { type LearnTab, useLearnStore } from "./learnStore";
 import { OpeningsSection } from "./OpeningsSection";
+import { BoardVisionSection } from "./vision/BoardVisionSection";
 
 const TABS: { value: LearnTab; label: string }[] = [
+  { value: "vision", label: "Board vision" },
   { value: "openings", label: "Openings" },
   { value: "endgames", label: "Endgames" },
   { value: "championships", label: "World Championships" },
 ];
 
-/** Learn: openings, endgames, and World Championship games. */
+/** Learn: board vision, openings, endgames, and World Championship games. */
 export function LearnPage() {
   const tab = useLearnStore((s) => s.tab);
   const tabs = (
@@ -25,6 +27,8 @@ export function LearnPage() {
     </Tabs>
   );
   switch (tab) {
+    case "vision":
+      return <BoardVisionSection tabs={tabs} />;
     case "openings":
       return <OpeningsSection tabs={tabs} />;
     case "endgames":
