@@ -198,7 +198,9 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
     },
 
     stop(now = Date.now()) {
-      update((s) => stop(s, now));
+      // Nothing answered yet: nothing to show or save, back to the drill page.
+      if (get().session?.answers.length === 0) get().closeSession();
+      else update((s) => stop(s, now));
     },
 
     closeSession() {

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { SquareName } from "@/features/game/game";
 import {
   answerOf,
+  choiceForKey,
   colorReason,
   DRILL_GROUPS,
   type DrillId,
@@ -13,8 +14,10 @@ import {
   distanceChoices,
   goesOnByItself,
   groupOf,
+  itemName,
   itemsOf,
   judge,
+  keyOf,
   makeQuestion,
   moveSan,
   moveWords,
@@ -373,6 +376,28 @@ describe("piece distance", () => {
       judge({ ...king, route: ["a1", "b2", "b3", "b4", "b5", "b6", "c7"] as SquareName[] }, "6", "white")
         .sentence,
     ).toBe("A king needs as many moves as the larger of the two distances: 2 files and 6 ranks, so 6.");
+  });
+});
+
+describe("keys for the choices", () => {
+  it("pick by place (1–3), by letter (L/D, Y/N), or a distance by its own number", () => {
+    const name = ask<"name">("name-square", "e4", 1);
+    expect(name.choices.map((c) => keyOf(name.choices, c))).toEqual(["1", "2", "3"]);
+    expect(choiceForKey(name.choices, "2")).toBe(name.choices[1]);
+    expect(choiceForKey(name.choices, "4")).toBeUndefined();
+    const color = ask<"color">("light-dark", "e4", 1);
+    expect(choiceForKey(color.choices, "D")?.value).toBe("dark");
+    expect(choiceForKey(color.choices, "1")).toBeUndefined(); // only L and D
+    const knight = { ...ask<"distance">("distance", "a1", 1, "knight") };
+    const values = knight.choices.map((c) => c.value);
+    for (const v of values) expect(choiceForKey(knight.choices, v)?.value).toBe(v); // "3" picks 3
+    const bishop = ask<"distance">("distance", "a1", 1, "bishop");
+    expect(choiceForKey(bishop.choices, "n")?.value).toBe("never");
+  });
+
+  it("write diagonals with an en dash and squares as they are", () => {
+    expect(itemName("b1-h7")).toBe("b1–h7");
+    expect(itemName("e4")).toBe("e4");
   });
 });
 

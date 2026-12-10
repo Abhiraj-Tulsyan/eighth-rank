@@ -7,9 +7,11 @@ import { LearnShell, PanelHeader } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import {
   answerOf,
+  choiceForKey,
   goesOnByItself,
   hasChoices,
   itemName,
+  keyOf,
   modeOf,
   moveSan,
   moveWords,
@@ -54,30 +56,32 @@ function VisionBoard({ session }: { session: VisionSession }) {
     }
   };
   return (
-    <Board
-      fen={view.fen}
-      orientation={session.side}
-      turnColor={session.side}
-      dests={dests}
-      lastMove={undefined}
-      check={false}
-      coordinates={coordinates}
-      interactive={asking && q.kind === "move"}
-      showDests={false}
-      syncToken={session.answers.length}
-      onMove={(_, to) => vision().answer(to)}
-      onSquare={onSquare}
-      squareSvgs={view.marks}
-      arrows={view.arrows}
-      overlay={
-        view.covered ? (
-          <div className={classes.cover} data-testid="vision-cover">
-            <Text fw={600}>Answer from memory</Text>
-            <Text size="sm">The board shows the square once you have answered.</Text>
-          </div>
-        ) : undefined
-      }
-    />
+    <div className={classes.board}>
+      <Board
+        fen={view.fen}
+        orientation={session.side}
+        turnColor={session.side}
+        dests={dests}
+        lastMove={undefined}
+        check={false}
+        coordinates={coordinates}
+        interactive={asking && q.kind === "move"}
+        showDests={false}
+        syncToken={session.answers.length}
+        onMove={(_, to) => vision().answer(to)}
+        onSquare={onSquare}
+        squareSvgs={view.marks}
+        arrows={view.arrows}
+        overlay={
+          view.covered ? (
+            <div className={classes.cover} data-testid="vision-cover">
+              <Text fw={600}>Answer from memory</Text>
+              <Text size="sm">The board shows the square once you have answered.</Text>
+            </div>
+          ) : undefined
+        }
+      />
+    </div>
   );
 }
 
@@ -135,7 +139,7 @@ function Prompt({ q }: { q: Question }) {
   );
 }
 
-/** Choice buttons: numbered (keys 1–3), Light/Dark (L, D), Yes/No (Y, N). */
+/** Choice buttons, each with its key: 1–3, L and D, Y and N, or the number itself. */
 function Choices({ session }: { session: VisionSession }) {
   const q = session.question;
   if (!hasChoices(q)) return null;
@@ -144,7 +148,7 @@ function Choices({ session }: { session: VisionSession }) {
   const given = session.answers.at(-1)?.given;
   return (
     <div className={classes.choices} style={{ "--choices": q.choices.length } as CSSProperties}>
-      {q.choices.map((c, i) => {
+      {q.choices.map((c) => {
         const result = !answered
           ? undefined
           : c.value === right
@@ -166,13 +170,15 @@ function Choices({ session }: { session: VisionSession }) {
                 <IconX size={18} />
               ) : undefined
             }
-            aria-keyshortcuts={c.key ? `${i + 1} ${c.key.toUpperCase()}` : String(i + 1)}
+            aria-keyshortcuts={keyOf(q.choices, c).toUpperCase()}
             onClick={() => vision().answer(c.value)}
           >
             {c.label}
-            <span className={classes.key} aria-hidden>
-              {c.key ? c.key.toUpperCase() : i + 1}
-            </span>
+            {keyOf(q.choices, c) !== c.label.toLowerCase() && (
+              <span className={classes.key} aria-hidden>
+                {keyOf(q.choices, c).toUpperCase()}
+              </span>
+            )}
           </Button>
         );
       })}
@@ -233,8 +239,7 @@ function useVisionKeys(session: VisionSession) {
         return;
       }
       if (!hasChoices(q)) return;
-      const key = e.key.toLowerCase();
-      const choice = q.choices.find((c, i) => String(i + 1) === key || c.key === key);
+      const choice = choiceForKey(q.choices, e.key);
       if (choice) {
         e.preventDefault();
         vision().answer(choice.value);
@@ -374,7 +379,7 @@ function Results({ session }: { session: VisionSession }) {
             Again
           </Button>
           <Button variant="default" onClick={() => vision().closeSession()}>
-            Back to the drill
+            Done
           </Button>
         </Group>
       </div>

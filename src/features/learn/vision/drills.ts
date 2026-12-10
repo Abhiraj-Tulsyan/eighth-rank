@@ -192,8 +192,18 @@ export interface Choice {
   /** Compared with the answer and saved: "e4", "light", "yes", "b1-h7", "3", "never". */
   value: string;
   label: string;
-  /** The key that picks it (besides its number). */
+  /** The key that picks it; without one, its place (1, 2, 3) does. */
   key?: string;
+}
+
+/** The key that picks a choice: its own, else its place. */
+export function keyOf(choices: readonly Choice[], choice: Choice): string {
+  return choice.key ?? String(choices.indexOf(choice) + 1);
+}
+
+/** The choice a key picks (ignoring case). */
+export function choiceForKey(choices: readonly Choice[], key: string): Choice | undefined {
+  return choices.find((c) => keyOf(choices, c) === key.toLowerCase());
 }
 
 interface Common {
@@ -434,9 +444,11 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
         piece,
         from: square,
         to,
+        // The number keys pick the number itself (3 for "3"), N picks Never.
         choices: distanceChoices(rng, piece, answer).map((n) => ({
           value: countValue(n),
           label: countLabel(n),
+          key: n === null ? "n" : String(n),
         })),
         route: shortestRoute(piece, square, to),
       };
