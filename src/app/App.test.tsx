@@ -616,7 +616,8 @@ describe("analysis page", () => {
     await screen.findByRole("heading", { name: "Analysis" });
     await waitFor(() => expect(screen.getByTestId("engine-name")).toHaveTextContent("Stockfish 19"));
     await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
-    await userEvent.click(await screen.findByRole("combobox", { name: "Engine" }));
+    // jsdom has no layout, so it may count the open menu as hidden: look inside it anyway.
+    await userEvent.click(await screen.findByRole("combobox", { name: "Engine", hidden: true }));
     // jsdom has no layout, so the menu counts as hidden; the option is still there to click.
     await userEvent.click(await screen.findByRole("option", { name: "Second Engine", hidden: true }));
     await waitFor(() =>
@@ -633,8 +634,8 @@ describe("analysis page", () => {
     renderApp("/analysis");
     await screen.findByRole("heading", { name: "Analysis" });
     await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
-    await screen.findByRole("switch", { name: "Eval bar" });
-    expect(screen.queryByRole("combobox", { name: "Engine" })).not.toBeInTheDocument();
+    await screen.findByRole("switch", { name: "Eval bar", hidden: true });
+    expect(screen.queryByRole("combobox", { name: "Engine", hidden: true })).not.toBeInTheDocument();
   });
 
   it("the eval bar can be switched off in the settings", async () => {
@@ -643,7 +644,7 @@ describe("analysis page", () => {
     await screen.findByRole("heading", { name: "Analysis" });
     expect(screen.getByTestId("eval-bar")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
-    await userEvent.click(await screen.findByRole("switch", { name: "Eval bar" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Eval bar", hidden: true }));
     await waitFor(() => expect(screen.queryByTestId("eval-bar")).not.toBeInTheDocument());
     expect(calls.calls).toContainEqual({
       command: "settingsSet",
