@@ -23,6 +23,7 @@ import {
   type SquareName,
 } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { playSound } from "@/features/sound/player";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands, type LevelStats, type ThemeCount } from "@/lib/bindings";
 import { LEVELS, type LevelName, PHASES, themeLabel } from "./levels";
@@ -156,6 +157,8 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
     if (result === "wrong" || result === "illegal") {
       setSession(after);
       setFeedback(result === "wrong" ? "wrong" : feedback);
+      // Not the solution: the wrong-move sound (the piece goes back, so no move sound plays).
+      if (result === "wrong" && settings.soundEnabled) void playSound("wrongMove", settings.soundVolume);
       setSync((n) => n + 1); // put the piece back
       return;
     }

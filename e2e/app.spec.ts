@@ -228,10 +228,18 @@ test.describe("sound and branding", () => {
       }
       return result;
     });
-    expect(Object.keys(decoded).sort()).toEqual(["capture", "castle", "check", "checkmate", "move"]);
+    expect(Object.keys(decoded).sort()).toEqual([
+      "capture",
+      "castle",
+      "check",
+      "checkmate",
+      "move",
+      "wrongMove",
+    ]);
     for (const [kind, { seconds, peak }] of Object.entries(decoded)) {
       expect(seconds, kind).toBeGreaterThan(0.05);
-      expect(seconds, kind).toBeLessThan(0.5);
+      // Move sounds are taps; a puzzle's wrong move is a short cue.
+      expect(seconds, kind).toBeLessThan(kind === "wrongMove" ? 1.5 : 0.5);
       expect(peak, kind).toBeGreaterThan(0.05);
     }
   });

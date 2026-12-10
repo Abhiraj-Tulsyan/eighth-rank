@@ -2,11 +2,20 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { newGame, playUci } from "@/features/game/game";
-import { BUILT_IN_SOUNDS, SOUND_GAIN, SOUND_KINDS, soundForMove, soundGain, soundUrl } from "./sounds";
+import {
+  BUILT_IN_SOUNDS,
+  SOUND_FILES,
+  SOUND_GAIN,
+  SOUND_KINDS,
+  type SoundKind,
+  soundForMove,
+  soundGain,
+  soundUrl,
+} from "./sounds";
 
-/** The loudest sample of a 16-bit PCM WAV file, from 0 to 1. */
-function wavPeak(kind: string): number {
-  const bytes = readFileSync(join(process.cwd(), "src/assets/sounds", `${kind}.wav`));
+/** The loudest sample of a sound's 16-bit PCM WAV file, from 0 to 1. */
+function wavPeak(kind: SoundKind): number {
+  const bytes = readFileSync(join(process.cwd(), "src/assets/sounds", `${SOUND_FILES[kind]}.wav`));
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   expect(view.getUint16(34, true)).toBe(16); // bits per sample
   let at = 12;
@@ -61,9 +70,11 @@ describe("which sound a move makes", () => {
 });
 
 describe("sound files", () => {
-  it("has its own built-in file for each of the five kinds", () => {
-    expect(SOUND_KINDS).toEqual(["move", "capture", "castle", "check", "checkmate"]);
-    for (const kind of SOUND_KINDS) expect(BUILT_IN_SOUNDS[kind]).toMatch(new RegExp(`${kind}.*\\.wav`));
+  it("has its own built-in file for each of the six kinds", () => {
+    expect(SOUND_KINDS).toEqual(["move", "capture", "castle", "check", "checkmate", "wrongMove"]);
+    expect(SOUND_FILES.wrongMove).toBe("wrong_move_puzzle"); // the owner's name for it
+    for (const kind of SOUND_KINDS)
+      expect(BUILT_IN_SOUNDS[kind]).toMatch(new RegExp(`${SOUND_FILES[kind]}.*\\.wav`));
     expect(new Set(Object.values(BUILT_IN_SOUNDS)).size).toBe(SOUND_KINDS.length);
   });
 

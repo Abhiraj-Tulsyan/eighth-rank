@@ -27,11 +27,29 @@ test.describe("puzzles", () => {
 
   test("another checkmate counts too, but a wrong move first means it is not solved", async ({ page }) => {
     await openPuzzles(page);
+    const sounds = () =>
+      page.evaluate(() => (window.__eighthRankE2e?.soundsPlayed() ?? []).map((s) => s.kind));
+    const before = (await sounds()).length;
     await clickMove(page, "b1", "b7"); // not the move
     await expect(feedback(page)).toHaveText("That's not the move. Try again.");
+    // The wrong-move sound, and no move sound: the rook goes back.
+    await expect.poll(async () => (await sounds()).slice(before)).toEqual(["wrongMove"]);
     await clickMove(page, "c1", "c8"); // Rc8# also mates
     await expect(feedback(page)).toHaveText("Done, but with a mistake: it does not count as solved.");
+    await expect.poll(async () => (await sounds()).slice(before)).toEqual(["wrongMove", "checkmate"]);
     await expect(page.getByTestId("puzzle-stats")).toHaveText("Solved 0 of 2 easy puzzles");
+  });
+
+  test("with sounds switched off, a wrong move is silent", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
+    await page.getByLabel("Play sounds for moves").uncheck({ force: true });
+    await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
+    await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
+    await clickMove(page, "b1", "b7"); // not the move
+    await expect(feedback(page)).toHaveText("That's not the move. Try again.");
+    const sounds = await page.evaluate(() => window.__eighthRankE2e?.soundsPlayed() ?? []);
+    expect(sounds.map((s) => s.kind)).not.toContain("wrongMove");
   });
 
   test("a longer lichess puzzle: the hint, your moves and the opponent's replies", async ({ page }) => {
