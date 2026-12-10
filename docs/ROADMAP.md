@@ -38,8 +38,9 @@ Each milestone ends with a working app and its own tests.
 
 - **Human-like opponents (Maia).** There are 9 levels from 1100 to 1900, each
   about 1.3 MB, under GPL-3.0. They run on the Lc0 engine. Lc0 publishes
-  builds only for Windows and Android, so CI would have to build it for macOS
-  and Linux. This would be an optional in-app download.
+  builds for Windows and (since v0.32.0) a universal macOS binary, but none for
+  Linux, so CI would have to build it there. This would be an optional in-app
+  download.
 - **Leela (Lc0) at full strength.** An optional download for users with a GPU.
   Its networks are large and it is slow on a CPU.
 - **Game review.** Inaccuracy, mistake and blunder labels, plus an accuracy
@@ -69,7 +70,9 @@ Each milestone ends with a working app and its own tests.
       (GPL-3.0), the cburnett piece set (GPL-2.0-or-later), and Mantine, React
       and the other MIT/BSD libraries.
 - [x] The GPL licence text inside the Linux packages (done in M1).
-- [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate.
+- [x] Checksums, GitHub build attestations and an ad-hoc macOS signature for every release.
+- [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate
+      (owner's steps in docs/signing.md).
 - [ ] Auto-update (Tauri updater plugin with a signing key).
 
 ## Decided against (for now)
@@ -87,6 +90,6 @@ Each milestone ends with a working app and its own tests.
 |---|---|---|---|
 | Stockfish 19 | 81 MB download, 103 MB installed (the neural network is inside the binary) | GPL-3.0 | Bundled. Official builds for Windows, macOS, Linux and Android. |
 | Stockfish.js lite (WASM) | about 1.7 MB | GPL-3.0 | Weaker. A possible fallback for web and Android. |
-| Lc0 v0.32.1 | 23–32 MB (Windows CPU), up to 581 MB with CUDA DLLs. Android APK 39 MB. | GPL-3.0 | No official macOS or Linux builds |
+| Lc0 v0.32.1 | 23–32 MB (Windows CPU), up to 581 MB with CUDA DLLs. Android APK 39 MB. | GPL-3.0 | No official Linux build. v0.32.0 and v0.33.0-rc0 have a universal macOS binary (5.2 MB) |
 | Maia 1 (1100–1900) | about 1.3 MB per level | GPL-3.0 | Needs Lc0 |
-| Maia-2 / Maia-3 | – | MIT / AGPL-3.0 | Python models, not UCI engines. Research later. |
+| Maia-2 / Maia-3 | – | MIT / AGPL-3.0 | Python. Maia-3 has a UCI wrapper but needs PyTorch. |

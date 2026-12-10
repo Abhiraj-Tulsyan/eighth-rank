@@ -82,10 +82,24 @@ Get the installer for your system from the
 
 Stockfish 19 is included; nothing else to install.
 
-**The installers are not code-signed yet**, so the first start shows a warning:
+**The installers are not code-signed yet** (signing needs paid certificates; see
+[docs/signing.md](docs/signing.md)), so your system warns you the first time you open the app:
 
-- **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
-- **macOS:** the first time, right-click (or Control-click) the app → **Open** → **Open**.
+- **Windows 10 and 11:** "Windows protected your PC" → **More info** → **Run anyway**.
+  If Windows 11's Smart App Control is on, it blocks apps that are not signed.
+- **macOS 15 Sequoia and later:** open the app once (macOS blocks it), then go to
+  **System Settings → Privacy & Security**, scroll down, click **Open Anyway** and then **Open**.
+- **macOS 14 and earlier:** Control-click the app → **Open** → **Open**.
+- **Linux:** no warning.
+
+**Check your download (optional).** Each file's SHA-256 checksum is on the release page and in
+`SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
+`Get-FileHash <file>` (Windows PowerShell). With the [GitHub CLI](https://cli.github.com) you
+can also confirm that a file was built by this repository's release workflow:
+
+```bash
+gh attestation verify <file> --repo Abhiraj-Tulsyan/eighth-rank
+```
 
 Your games and settings stay on your computer, in one database file. Updating keeps them (a
 verified backup is taken before any upgrade changes your data).

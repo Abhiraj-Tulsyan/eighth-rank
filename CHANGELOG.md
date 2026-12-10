@@ -6,6 +6,31 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-10
+
+### Added (analysis board)
+
+- **Analysis board:** move both sides freely; the engine's lines are always shown, under the
+  engine's name, and clicking one plays it on the board. Side lines appear in brackets and can
+  become the main line or be deleted. Load a FEN or PGN, or open a saved game from the Games
+  page. Arrow keys, Home and End step through the moves.
+- **Choose the analysis engine** when more than one is installed.
+- **Check your download:** every release file has a SHA-256 checksum (`SHA256SUMS.txt`) and a
+  GitHub build attestation.
+
+### Fixed
+
+- On Linux, every move sound lost its first 5–20 ms (WebKitGTK), so moves sounded weak and dull.
+  All five sounds now also play at the same level.
+- The Load box no longer reads German, lowercase or figurine notation (`Sf3`) as a different
+  game, and accepts the PGN import format (comment lines, move numbers without periods, several
+  games in one file, `e.p.`, Windows line endings).
+- The analysis board and imported games follow the FIDE draw rules: threefold repetition and
+  the 50-move rule are claims, and fivefold repetition and 75 moves end the game. The Play page
+  still ends a game at the claim points, as most sites do.
+- Positions no game can reach are refused (engines can crash on them). Exported PGN keeps its
+  lines under 80 characters and numbers a game that starts with Black correctly.
+
 ### Added (milestone M2: play the computer)
 
 - **Play Stockfish** at eight levels, as White, Black or a random colour. Take back, resign,

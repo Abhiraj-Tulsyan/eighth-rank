@@ -147,4 +147,24 @@ test.describe("analysis board", () => {
     await expect(current(page)).toHaveText("a8=Q+"); // the queen checks the king on a1 along the file
     expect(await treeText(page)).toBe("1. a8=N (1. a8=Q+)");
   });
+
+  test("with two engines, the analysis engine can be chosen, and the lines say whose they are", async ({
+    page,
+  }) => {
+    await openApp(page, "/?engines=2");
+    await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
+    await expect(page.getByTestId("engine-name")).toHaveText("· Stockfish 19");
+    await page.getByRole("button", { name: "Analysis settings" }).click();
+    await page.getByRole("combobox", { name: "Engine" }).click();
+    await page.getByRole("option", { name: "Second Engine" }).click();
+    await expect(page.getByTestId("engine-name")).toHaveText("· Second Engine");
+    await expect(page.getByTestId("engine-line")).toHaveCount(3);
+  });
+
+  test("with one engine there is no engine to choose", async ({ page }) => {
+    await openAnalysis(page);
+    await page.getByRole("button", { name: "Analysis settings" }).click();
+    await expect(page.getByRole("switch", { name: "Eval bar" })).toBeAttached();
+    await expect(page.getByRole("combobox", { name: "Engine" })).toHaveCount(0);
+  });
 });

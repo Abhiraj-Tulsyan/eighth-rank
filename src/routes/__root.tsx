@@ -4,9 +4,10 @@ import { AppLayout } from "@/app/AppLayout";
 import { useAppStore } from "@/app/appStore";
 import { DatabaseErrorScreen, LoadingScreen, StartupErrorScreen } from "@/app/ErrorScreens";
 import { createTransport, engineDisplayName, useEngineStore } from "@/engine/engineStore";
-import { startAnalysis } from "@/features/analysis/analysis";
+import { analysisEngine, startAnalysis } from "@/features/analysis/analysis";
 import { startAutosave } from "@/features/games/savedGames";
 import { startComputerOpponent } from "@/features/play/computerOpponent";
+import { useSettingsStore } from "@/features/settings/settingsStore";
 
 /** Background services: the computer's moves, automatic saving and live analysis. */
 function GameServices() {
@@ -29,12 +30,19 @@ function GameServices() {
       },
     });
     const stopAnalysis = startAnalysis({
-      engine: () => {
-        const { engines } = useAppStore.getState();
-        return engines.find((e) => e.isBundled) ?? engines[0] ?? null;
-      },
+      engine: () =>
+        analysisEngine(useAppStore.getState().engines, useSettingsStore.getState().settings.analysisEngineId),
       createTransport,
-      subscribeEngine: (listener) => useAppStore.subscribe(listener),
+      subscribeEngine: (listener) => {
+        const stopApp = useAppStore.subscribe(listener);
+        const stopSettings = useSettingsStore.subscribe((s, prev) => {
+          if (s.settings.analysisEngineId !== prev.settings.analysisEngineId) listener();
+        });
+        return () => {
+          stopApp();
+          stopSettings();
+        };
+      },
       threads: Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))),
     });
     return () => {

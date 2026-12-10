@@ -21,6 +21,8 @@ export interface Settings {
   engineLineCount: number;
   /** How deep the analysis searches (5–40 plies). */
   analysisDepth: number;
+  /** The engine the analysis uses (an id in the Engines list); null = the bundled Stockfish. */
+  analysisEngineId: number | null;
   /** Mark your moves as best / good / inaccuracy / mistake / blunder. */
   showMoveFeedback: boolean;
 }
@@ -38,6 +40,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   showEngineLines: false,
   engineLineCount: 3,
   analysisDepth: 22,
+  analysisEngineId: null,
   showMoveFeedback: true,
 });
 
@@ -93,6 +96,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   analysisDepth: {
     key: "analysis.depth",
     parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 40 ? v : undefined),
+  },
+  analysisEngineId: {
+    key: "analysis.engine",
+    parse: (v) => (v === null || (typeof v === "number" && Number.isInteger(v) && v > 0) ? v : undefined),
   },
   showMoveFeedback: {
     key: "display.moveFeedback",

@@ -75,6 +75,10 @@ export function installE2eMocks(): void {
     },
     enginesList: () => [
       { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+      // `?engines=2`: a second engine to choose for analysis.
+      ...(params.get("engines") === "2"
+        ? [{ id: 2, name: "Second Engine", path: "/engines/second", isBundled: false, optionsJson: "{}" }]
+        : []),
     ],
     gamesSave: ({ input }) => {
       const now = Date.now();

@@ -24,6 +24,8 @@ export type AnalysisStatus = "off" | "starting" | "running" | "error";
 interface AnalysisState {
   status: AnalysisStatus;
   error: string | null;
+  /** The engine whose lines these are (its name in the Engines list). */
+  engineName: string | null;
   /** The position the lines belong to. */
   fen: string | null;
   /** Best line first. Only final scores (no bounds). */
@@ -52,6 +54,7 @@ interface AnalysisState {
 export const useAnalysisStore = create<AnalysisState>()((set) => ({
   status: "off",
   error: null,
+  engineName: null,
   fen: null,
   lines: [],
   finished: false,
@@ -168,12 +171,20 @@ function wanted(): Want | null {
 }
 
 export interface AnalysisDeps {
-  /** The engine to analyse with, once the app knows it. */
-  engine(): { id: number } | null;
+  /** The engine to analyse with, once the app knows it (the one chosen in Analysis, or the bundled one). */
+  engine(): { id: number; name?: string } | null;
   createTransport(engineId: number): EngineTransport;
   /** Subscribes to anything else that changes `engine()`. */
   subscribeEngine(listener: () => void): () => void;
   threads?: number;
+}
+
+/** The engine to analyse with: the chosen one if it is still installed, else the bundled one. */
+export function analysisEngine<E extends { id: number; isBundled: boolean }>(
+  engines: readonly E[],
+  chosenId: number | null,
+): E | null {
+  return engines.find((e) => e.id === chosenId) ?? engines.find((e) => e.isBundled) ?? engines[0] ?? null;
 }
 
 /** Counts an open Play page while mounted (analysis runs only while one is open). */
@@ -186,6 +197,9 @@ export function addAnalysisViewer(): () => void {
 export function startAnalysis(deps: AnalysisDeps): () => void {
   const set = useAnalysisStore.setState;
   let connection: EngineConnection | null = null;
+  /** The engine `connection` belongs to, and the last one that failed to start. */
+  let connectedEngine: number | null = null;
+  let failedEngine: number | null = null;
   let configuredLines = 0;
   let running: { key: string; done: Promise<unknown> } | null = null;
   let busy = false;
@@ -197,6 +211,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   async function closeEngine(): Promise<void> {
     const c = connection;
     connection = null;
+    connectedEngine = null;
     running = null;
     if (c) await c.close().catch(() => undefined);
   }
@@ -208,10 +223,11 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       set({ status: "off", error: null, lines: [], fen: null, finished: false });
       return;
     }
-    if (useAnalysisStore.getState().status === "error" && !connection) return; // no restart loops
-
     const engine = deps.engine();
     if (!engine) return;
+    if (connection && connectedEngine !== engine.id) await closeEngine(); // another engine was chosen
+    // No restart loops: an engine that failed is tried again only after the display was switched off and on.
+    if (useAnalysisStore.getState().status === "error" && !connection && failedEngine === engine.id) return;
     if (!connection) {
       set({ status: "starting", error: null });
       try {
@@ -225,12 +241,16 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
           },
         });
         connection = c;
+        connectedEngine = engine.id;
+        failedEngine = null;
+        set({ engineName: engine.name ?? c.info.name });
         configuredLines = 0;
         const threads = c.info.options.find((o) => o.name === "Threads");
         if (threads?.type === "spin" && deps.threads && deps.threads > 1) {
           await c.configure({ Threads: Math.min(deps.threads, threads.max ?? deps.threads) });
         }
       } catch (err) {
+        failedEngine = engine.id;
         set({ status: "error", error: `The analysis engine could not start: ${errorMessage(err)}` });
         return;
       }

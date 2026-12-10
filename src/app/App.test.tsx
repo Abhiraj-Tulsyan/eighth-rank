@@ -605,6 +605,38 @@ describe("analysis page", () => {
     expect(useAnalysisBoard.getState().current).toBe("e2e4");
   });
 
+  it("with two engines installed, the analysis engine can be chosen, and its name is shown", async () => {
+    const calls = backend({
+      enginesList: () => [
+        { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+        { id: 2, name: "Second Engine", path: "/engines/second", isBundled: false, optionsJson: "{}" },
+      ],
+    });
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    await waitFor(() => expect(screen.getByTestId("engine-name")).toHaveTextContent("Stockfish 19"));
+    await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Engine" }));
+    // jsdom has no layout, so the menu counts as hidden; the option is still there to click.
+    await userEvent.click(await screen.findByRole("option", { name: "Second Engine", hidden: true }));
+    await waitFor(() =>
+      expect(calls.calls).toContainEqual({
+        command: "settingsSet",
+        args: { key: "analysis.engine", valueJson: "2" },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("engine-name")).toHaveTextContent("Second Engine"));
+  });
+
+  it("with one engine there is nothing to choose", async () => {
+    backend();
+    renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+    await userEvent.click(screen.getByRole("button", { name: "Analysis settings" }));
+    await screen.findByRole("switch", { name: "Eval bar" });
+    expect(screen.queryByRole("combobox", { name: "Engine" })).not.toBeInTheDocument();
+  });
+
   it("the eval bar can be switched off in the settings", async () => {
     const calls = backend();
     renderApp("/analysis");

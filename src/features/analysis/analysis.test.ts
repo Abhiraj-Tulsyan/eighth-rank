@@ -4,7 +4,14 @@ import type { EngineTransport } from "@/engine/transport";
 import { currentFen, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
-import { addAnalysisViewer, lineToSan, numberLine, startAnalysis, useAnalysisStore } from "./analysis";
+import {
+  addAnalysisViewer,
+  analysisEngine,
+  lineToSan,
+  numberLine,
+  startAnalysis,
+  useAnalysisStore,
+} from "./analysis";
 import { JUDGE_DEPTH, positionKey } from "./moveQuality";
 
 const analysis = () => useAnalysisStore.getState();
@@ -13,21 +20,30 @@ const game = () => useGameStore.getState();
 let stop: (() => void) | null = null;
 let leave: (() => void) | null = null;
 let transports: FakeEngineTransport[] = [];
+/** The engine each process was started for. */
+let engineIds: number[] = [];
 
 function settings(changes: Partial<Settings>) {
   useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, ...changes } });
 }
 
 /** Starts the analysis service with fake engines (one new process per start). */
+type TestEngine = { id: number; name?: string };
+
 function start(
-  opts: { engine?: { id: number } | null; transport?: () => EngineTransport; threads?: number } = {},
+  opts: {
+    engine?: TestEngine | null;
+    transport?: (engineId: number) => EngineTransport;
+    threads?: number;
+  } = {},
 ) {
   const listeners = new Set<() => void>();
   let engine = opts.engine === undefined ? { id: 1 } : opts.engine;
   stop = startAnalysis({
     engine: () => engine,
-    createTransport: () => {
-      if (opts.transport) return opts.transport();
+    createTransport: (engineId) => {
+      engineIds.push(engineId);
+      if (opts.transport) return opts.transport(engineId);
       const t = new FakeEngineTransport({ thinkMs: 5 });
       transports.push(t);
       return t;
@@ -39,7 +55,7 @@ function start(
     ...(opts.threads === undefined ? {} : { threads: opts.threads }),
   });
   return {
-    setEngine(next: { id: number } | null) {
+    setEngine(next: TestEngine | null) {
       engine = next;
       for (const l of listeners) l();
     },
@@ -48,6 +64,7 @@ function start(
 
 beforeEach(() => {
   transports = [];
+  engineIds = [];
   settings({});
   useAnalysisStore.setState({
     status: "off",
@@ -225,6 +242,61 @@ describe("hints", () => {
     expect(analysis().hintStep).toBe(2);
     game().tryMove("e2", "e4");
     expect(analysis().hintStep).toBe(0);
+  });
+});
+
+describe("choosing the engine", () => {
+  it("uses the chosen engine while it is installed, else the bundled one", () => {
+    const engines = [
+      { id: 1, name: "Stockfish 19", isBundled: true },
+      { id: 5, name: "PlentyChess", isBundled: true },
+    ];
+    expect(analysisEngine(engines, 5)?.name).toBe("PlentyChess");
+    expect(analysisEngine(engines, null)?.name).toBe("Stockfish 19");
+    expect(analysisEngine(engines, 99)?.name).toBe("Stockfish 19"); // removed since it was chosen
+    expect(analysisEngine([], null)).toBeNull();
+  });
+
+  it("names the engine whose lines are shown", async () => {
+    start({ engine: { id: 1, name: "Stockfish 19" } });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(analysis().engineName).toBe("Stockfish 19");
+  });
+
+  it("switches to another engine: the old one is closed, the new one analyses", async () => {
+    const service = start({ engine: { id: 1, name: "Stockfish 19" } });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    service.setEngine({ id: 2, name: "Second Engine" });
+    await vi.waitFor(() => expect(engineIds).toEqual([1, 2]));
+    await vi.waitFor(() => expect(transports[0]?.stopped).toBe(true));
+    await vi.waitFor(() => expect(analysis()).toMatchObject({ finished: true, engineName: "Second Engine" }));
+    expect(transports[1]?.sent).toContain("go depth 22");
+  });
+
+  it("after one engine fails to start, choosing another tries that one", async () => {
+    const service = start({
+      engine: { id: 7, name: "Broken" },
+      transport: (id) => {
+        if (id !== 7) {
+          const t = new FakeEngineTransport({ thinkMs: 5 });
+          transports.push(t);
+          return t;
+        }
+        return {
+          start: () => Promise.reject(new Error("no such program")),
+          send: async () => undefined,
+          stop: async () => undefined,
+        };
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().status).toBe("error"));
+    service.setEngine({ id: 1, name: "Stockfish 19" });
+    await vi.waitFor(() =>
+      expect(analysis()).toMatchObject({ status: "running", finished: true, engineName: "Stockfish 19" }),
+    );
   });
 });
 

@@ -6,6 +6,7 @@ import {
   Modal,
   Paper,
   Popover,
+  Select,
   Stack,
   Switch,
   Text,
@@ -27,6 +28,7 @@ import {
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useAppStore } from "@/app/appStore";
 import { Board } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import {
@@ -44,7 +46,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands } from "@/lib/bindings";
 import classes from "./AnalysisPage.module.css";
-import { addAnalysisViewer, useAnalysisStore } from "./analysis";
+import { addAnalysisViewer, analysisEngine, useAnalysisStore } from "./analysis";
 import { useAnalysisBoard } from "./analysisBoard";
 import { EngineLines } from "./EngineLines";
 import { EngineSettingsFields } from "./EngineSettings";
@@ -65,6 +67,8 @@ const ROLE_LETTER: Record<Role, string> = {
 function AnalysisSettings() {
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
+  const engines = useAppStore((s) => s.engines);
+  const chosen = analysisEngine(engines, settings.analysisEngineId);
   return (
     <Popover position="bottom-end" shadow="md" withArrow>
       <Popover.Target>
@@ -74,6 +78,17 @@ function AnalysisSettings() {
       </Popover.Target>
       <Popover.Dropdown>
         <Stack gap="sm" w={220}>
+          {engines.length > 1 && (
+            <Select
+              label="Engine"
+              size="xs"
+              data={engines.map((e) => ({ value: String(e.id), label: e.name }))}
+              value={chosen ? String(chosen.id) : null}
+              onChange={(v) => v && void update("analysisEngineId", Number(v))}
+              allowDeselect={false}
+              comboboxProps={{ withinPortal: false }}
+            />
+          )}
           <Switch
             label="Eval bar"
             checked={settings.showEvalBar}

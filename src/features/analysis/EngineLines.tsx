@@ -13,9 +13,9 @@ export interface EngineLinesProps {
   onSelect(line: InfoLine): void;
 }
 
-/** Stockfish's best lines for the current position. Click one to play it through on the board. */
+/** The analysis engine's best lines for the current position, under its name. Click one to play it through on the board. */
 export function EngineLines({ fen, selected, onSelect }: EngineLinesProps) {
-  const { status, error, lines, finished } = useAnalysisStore();
+  const { status, error, lines, finished, engineName } = useAnalysisStore();
   const current = useAnalysisStore((s) => s.fen === fen);
   const count = useSettingsStore((s) => s.settings.engineLineCount);
   const shown = current ? lines.slice(0, count) : [];
@@ -25,9 +25,16 @@ export function EngineLines({ fen, selected, onSelect }: EngineLinesProps) {
   return (
     <div className={classes.box} data-testid="engine-lines">
       <Group justify="space-between" mb={4}>
-        <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-          Engine lines
-        </Text>
+        <Group gap={6} wrap="nowrap">
+          <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+            Engine lines
+          </Text>
+          {engineName && (
+            <Text size="xs" c="dimmed" data-testid="engine-name">
+              · {engineName}
+            </Text>
+          )}
+        </Group>
         <Group gap={6}>
           {status === "running" && !finished && <Loader size={10} />}
           {depth !== undefined && (

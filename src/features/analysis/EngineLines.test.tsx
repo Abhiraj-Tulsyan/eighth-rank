@@ -21,6 +21,7 @@ beforeEach(() => {
   useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, engineLineCount: 2 } });
   useAnalysisStore.setState({
     status: "running",
+    engineName: null,
     error: null,
     fen: INITIAL_FEN,
     finished: false,
@@ -66,5 +67,11 @@ describe("engine lines", () => {
     useAnalysisStore.setState({ status: "error", error: "The analysis engine stopped unexpectedly." });
     renderWithMantine(<EngineLines fen={INITIAL_FEN} selected={null} onSelect={() => undefined} />);
     expect(screen.getByText("The analysis engine stopped unexpectedly.")).toBeInTheDocument();
+  });
+
+  it("names the engine the lines come from", () => {
+    useAnalysisStore.setState({ engineName: "Stockfish 19" });
+    renderWithMantine(<EngineLines fen={INITIAL_FEN} selected={null} onSelect={() => undefined} />);
+    expect(screen.getByTestId("engine-name")).toHaveTextContent("Stockfish 19");
   });
 });

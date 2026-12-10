@@ -64,6 +64,10 @@ describe("settingsFromEntries", () => {
     expect(read("analysis.depth", "30").analysisDepth).toBe(30);
     expect(read("analysis.depth", "4").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
     expect(read("analysis.depth", "41").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
+    expect(read("analysis.engine", "5").analysisEngineId).toBe(5);
+    expect(read("analysis.engine", "null").analysisEngineId).toBeNull();
+    expect(read("analysis.engine", "-1").analysisEngineId).toBe(DEFAULT_SETTINGS.analysisEngineId);
+    expect(read("analysis.engine", "1.5").analysisEngineId).toBe(DEFAULT_SETTINGS.analysisEngineId);
     expect(read("display.moveFeedback", "false").showMoveFeedback).toBe(false);
     expect(DEFAULT_SETTINGS.showMoveFeedback).toBe(true);
     expect(read("games.keepYears", "5").gamesKeepYears).toBe(5);
@@ -85,6 +89,7 @@ describe("settingsFromEntries", () => {
       showEngineLines: "display.engineLines",
       engineLineCount: "analysis.lines",
       analysisDepth: "analysis.depth",
+      analysisEngineId: "analysis.engine",
       showMoveFeedback: "display.moveFeedback",
     });
   });

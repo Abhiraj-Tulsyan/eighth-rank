@@ -1,8 +1,9 @@
 name: Release
 
 # Push a tag like `v0.1.0` to build installers for every desktop platform.
-# They are attached to a DRAFT GitHub release; publish it by hand after checking.
-# Code signing is not set up yet (see docs/ROADMAP.md).
+# They are attached to a DRAFT GitHub release; publish it after checking.
+# Signing: macOS apps are ad-hoc signed (bundle.macOS.signingIdentity "-");
+# Developer ID / Windows signing need accounts, see docs/signing.md.
 on:
   push:
     tags: ["v*"]
@@ -64,7 +65,47 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 8th Rank ${{ github.ref_name }}
-          releaseBody: See CHANGELOG.md. Installers are not code-signed yet.
+          releaseBody: |
+            See CHANGELOG.md for what is new, and the README for how to install.
+
+            **Check your download** (optional): every file is listed in `SHA256SUMS.txt`,
+            and GitHub attests that it was built by this repository's release workflow:
+            `gh attestation verify <file> --repo ${{ github.repository }}`
           releaseDraft: true
           prerelease: true
           args: ${{ matrix.args }}
+
+      - name: The macOS app is signed (ad-hoc) and its signature is intact
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict --verbose=2 "src-tauri/target/${{ matrix.target }}/release/bundle/macos/8th Rank.app"
+
+  # Free for everyone, on every system: checksums of every file, and GitHub's
+  # build attestations (signed with Sigstore), which prove a file was built by
+  # this workflow from this repository. Users check with
+  # `gh attestation verify <file> --repo <owner>/<repo>`.
+  checksums:
+    name: Checksums and build attestations
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # attach SHA256SUMS.txt to the release
+      id-token: write # sign the attestations
+      attestations: write
+      artifact-metadata: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Download the release's files
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+      - name: SHA-256 checksums
+        working-directory: dist
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      - name: Attach the checksums to the release
+        run: gh release upload "$TAG" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
