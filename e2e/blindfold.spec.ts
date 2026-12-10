@@ -88,4 +88,23 @@ test.describe("blindfold", () => {
     await expect(announcement(page)).toHaveText("knight f6");
     await expectMoves(page, ["e4", "Nf6"]);
   });
+
+  test("the microphone check names the devices and confirms a spoken move", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    await page.getByRole("button", { name: "Check microphone" }).click();
+    const dialog = page.getByRole("dialog", { name: "Check your microphone and voice" });
+    await expect(dialog.getByTestId("mic-check-devices")).toContainText("Microphone: Test microphone");
+    await expect(dialog.getByTestId("mic-check-devices")).toContainText("Speaker: Test speaker");
+    await dialog.getByRole("button", { name: "Download" }).click(); // the model starts missing
+    const asked = ((await dialog.getByTestId("mic-check-target").textContent()) ?? "").slice(1, -1);
+    await page.evaluate((phrase) => window.__eighthRankE2e?.hear(phrase), asked);
+    await dialog.getByRole("button", { name: "Start" }).click();
+    await expect(dialog.getByTestId("mic-check-result")).toHaveText(
+      `Heard “${asked}”. Your microphone works.`,
+    );
+    await dialog.getByRole("button", { name: "Confirm" }).click();
+    await expect(dialog).toBeHidden();
+    await expectMoves(page, []);
+  });
 });

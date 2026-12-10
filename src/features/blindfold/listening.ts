@@ -8,9 +8,15 @@
  * listening on; nothing is sent anywhere while listening.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { commands, type ListenEvent, type VoiceModelStatus } from "@/lib/bindings";
+import {
+  type AudioDevices_Serialize,
+  commands,
+  type ListenEvent,
+  type VoiceModelStatus,
+} from "@/lib/bindings";
 
 export type { ListenEvent, VoiceModelStatus };
+export type AudioDevices = AudioDevices_Serialize;
 
 export interface ListeningBackend {
   modelStatus(): Promise<VoiceModelStatus>;
@@ -19,6 +25,8 @@ export interface ListeningBackend {
   /** One phrase; "" when nothing was said or it was cancelled. */
   listen(onEvent: (event: ListenEvent) => void): Promise<string>;
   cancel(): Promise<void>;
+  /** The microphone and speaker in use, by name. */
+  devices(): Promise<AudioDevices>;
   /** A short tone before listening starts, so it is heard with the board hidden. */
   cue(): Promise<void>;
 }
@@ -62,6 +70,7 @@ export const nativeListening: ListeningBackend = {
   async cancel() {
     await commands.voiceCancel();
   },
+  devices: () => commands.voiceDevices(),
   cue: playCue,
 };
 
@@ -80,4 +89,15 @@ export function listening(): ListeningBackend {
 export function listeningError(err: unknown): string {
   const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
   return `Listening failed: ${message}`;
+}
+
+/**
+ * A microphone level (RMS, 0–1) as a meter position, 0–100, on a decibel
+ * scale: -60 dB (silence) is 0, 0 dB (full scale) is 100. Room hiss sits
+ * around a third, normal speech around the middle.
+ */
+export function meterPercent(level: number | null): number {
+  if (!level || level <= 0) return 0;
+  const db = 20 * Math.log10(level);
+  return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
 }

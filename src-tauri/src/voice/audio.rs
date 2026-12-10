@@ -60,9 +60,12 @@ pub const FRAME: usize = 480;
 
 /// Decides when speech starts and ends, from loudness (16 kHz mono input).
 ///
-/// The first frames set the room's noise level; speech is anything clearly
-/// louder. The recording keeps a little audio from before the speech started
-/// (a soft first consonant is not cut) and ends after `end_silence_ms` of quiet.
+/// The first moments after the microphone opens are skipped (many microphones
+/// start with a loud pop). The next frames set the room's noise level from the
+/// quietest of them, so a player who starts talking at once does not raise
+/// it; speech is anything clearly louder. The recording keeps a little audio
+/// from before the speech started (a soft first consonant is not cut) and
+/// ends after `end_silence_ms` of quiet.
 pub struct EndPointer {
     pending: Vec<f32>,
     kept: Vec<f32>,
@@ -73,17 +76,22 @@ pub struct EndPointer {
     quiet_after_speech: usize,
     speech_started_at: Option<usize>,
     state: Heard,
+    last_level: f32,
     end_silence_frames: usize,
     wait_frames: usize,
     max_frames: usize,
 }
 
+const SKIP_FRAMES: usize = 6; // 180 ms: the microphone's start-up pop
 const CALIBRATION_FRAMES: usize = 5; // 150 ms
 const START_FRAMES: usize = 3; // 90 ms of sound before it counts as speech
 const LEAD_IN_FRAMES: usize = 10; // 300 ms kept from before the speech
-/// Speech must be this many times louder than the room's noise, and above
-/// `MIN_SPEECH_RMS` (so a silent, digital-zero input never counts as speech).
-const SPEECH_FACTOR: f32 = 3.0;
+/// Speech must be this many times louder than the room's noise (8 dB), and
+/// above `MIN_SPEECH_RMS` (so a silent, digital-zero input never counts as
+/// speech). Once speaking, it ends only below `END_FACTOR` times the noise,
+/// so the quieter ends of words do not cut the phrase.
+const SPEECH_FACTOR: f32 = 2.5;
+const END_FACTOR: f32 = 1.8;
 const MIN_SPEECH_RMS: f32 = 0.003;
 
 fn rms(frame: &[f32]) -> f32 {
@@ -105,6 +113,7 @@ impl EndPointer {
             quiet_after_speech: 0,
             speech_started_at: None,
             state: Heard::Waiting,
+            last_level: 0.0,
             end_silence_frames: frames(end_silence_ms),
             wait_frames: frames(wait_ms),
             max_frames: frames(max_ms),
@@ -126,16 +135,24 @@ impl EndPointer {
         self.state
     }
 
+    /// The level of the last frame (root mean square, 0–1), for a level meter.
+    pub fn level(&self) -> f32 {
+        self.last_level
+    }
+
     fn frame(&mut self, frame: &[f32]) {
         self.frames += 1;
-        self.kept.extend_from_slice(frame);
         let level = rms(frame);
+        self.last_level = level;
+        if self.frames <= SKIP_FRAMES {
+            return; // the start-up pop: neither kept nor measured
+        }
+        self.kept.extend_from_slice(frame);
         let Some(noise) = self.noise else {
             self.calibration.push(level);
             if self.calibration.len() == CALIBRATION_FRAMES {
-                let mut levels = self.calibration.clone();
-                levels.sort_by(f32::total_cmp);
-                self.noise = Some(levels[levels.len() / 2]); // the median: one click does not count
+                // The quietest frame: talking straight away does not make the room "loud".
+                self.noise = self.calibration.iter().copied().reduce(f32::min);
             }
             return;
         };
@@ -146,19 +163,28 @@ impl EndPointer {
                     self.loud_frames += 1;
                     if self.loud_frames >= START_FRAMES {
                         self.state = Heard::Speaking;
-                        self.speech_started_at = Some(self.frames - START_FRAMES);
+                        self.speech_started_at = Some(self.kept.len() / FRAME - START_FRAMES);
                     }
                 } else {
                     self.loud_frames = 0;
-                    // The room's level follows slow changes (a fan starting).
-                    self.noise = Some(noise * 0.95 + level * 0.05);
+                    // The room's level follows changes: down at once, up slowly (a fan starting).
+                    self.noise = Some(if level < noise {
+                        level
+                    } else {
+                        noise * 0.97 + level * 0.03
+                    });
                     if self.frames >= self.wait_frames {
                         self.state = Heard::Nothing;
                     }
                 }
             }
             Heard::Speaking => {
-                self.quiet_after_speech = if loud { 0 } else { self.quiet_after_speech + 1 };
+                let quiet = level < (noise * END_FACTOR).max(MIN_SPEECH_RMS);
+                self.quiet_after_speech = if quiet {
+                    self.quiet_after_speech + 1
+                } else {
+                    0
+                };
                 if self.quiet_after_speech >= self.end_silence_frames {
                     self.state = Heard::Done;
                 }
@@ -243,7 +269,7 @@ mod tests {
     #[test]
     fn a_phrase_in_a_quiet_room_ends_after_the_silence() {
         let mut ep = EndPointer::new(600, 5_000, 8_000);
-        assert_eq!(ep.push(&hiss(300, 0.001)), Heard::Waiting);
+        assert_eq!(ep.push(&hiss(400, 0.001)), Heard::Waiting);
         assert_eq!(ep.push(&tone(800, 0.2)), Heard::Speaking);
         assert_eq!(ep.push(&hiss(300, 0.001)), Heard::Speaking); // a pause between words
         assert_eq!(ep.push(&tone(400, 0.2)), Heard::Speaking);
@@ -255,10 +281,43 @@ mod tests {
         assert_eq!(ep.push(&tone(500, 0.2)), Heard::Done);
     }
 
+    /// The owner's webcam microphone, measured: a loud pop as it opens (RMS 0.17),
+    /// then steady hiss at about 0.01. Speech at a normal distance is only a few
+    /// times louder. Measuring the room during the pop made speech "too quiet".
+    #[test]
+    fn a_start_up_pop_and_a_hissy_webcam_mic_still_hear_normal_speech() {
+        let mut ep = EndPointer::new(700, 6_000, 8_000);
+        assert_eq!(ep.push(&tone(200, 0.24)), Heard::Waiting); // the pop (RMS 0.17)
+        assert_eq!(ep.push(&hiss(500, 0.017)), Heard::Waiting); // hiss, RMS about 0.01
+        assert_eq!(ep.push(&tone(900, 0.045)), Heard::Speaking); // "knight f three", RMS about 0.03
+        assert_eq!(ep.push(&hiss(800, 0.017)), Heard::Done);
+    }
+
+    #[test]
+    fn talking_straight_away_does_not_make_the_room_seem_loud() {
+        let mut ep = EndPointer::new(700, 6_000, 8_000);
+        ep.push(&hiss(200, 0.002)); // skipped
+        ep.push(&hiss(60, 0.002)); // one quiet frame or two while the player draws breath
+        assert_eq!(ep.push(&tone(900, 0.1)), Heard::Speaking);
+        assert_eq!(ep.push(&hiss(800, 0.002)), Heard::Done);
+        assert!(!ep.speech().is_empty());
+    }
+
+    #[test]
+    fn the_level_is_reported_for_a_meter() {
+        let mut ep = EndPointer::new(700, 6_000, 8_000);
+        ep.push(&tone(300, 0.1));
+        assert!(
+            (ep.level() - 0.1 / 2f32.sqrt()).abs() < 0.01,
+            "{}",
+            ep.level()
+        );
+    }
+
     #[test]
     fn a_noisy_room_raises_the_bar_for_speech() {
         let mut ep = EndPointer::new(600, 2_000, 8_000);
-        ep.push(&hiss(300, 0.05)); // a loud fan
+        ep.push(&hiss(400, 0.05)); // a loud fan
         assert_eq!(ep.push(&hiss(500, 0.05)), Heard::Waiting); // the fan is not speech
         assert_eq!(ep.push(&tone(500, 0.4)), Heard::Speaking); // a voice over it is
     }
@@ -277,7 +336,7 @@ mod tests {
     #[test]
     fn one_click_is_not_speech_and_a_long_talk_is_cut_at_the_limit() {
         let mut ep = EndPointer::new(600, 5_000, 2_000);
-        ep.push(&hiss(300, 0.001));
+        ep.push(&hiss(400, 0.001));
         assert_eq!(ep.push(&tone(30, 0.5)), Heard::Waiting); // a 30 ms click
         assert_eq!(ep.push(&hiss(300, 0.001)), Heard::Waiting);
         assert_eq!(ep.push(&tone(3_000, 0.2)), Heard::Done); // talking past the 2 s limit

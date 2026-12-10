@@ -49,13 +49,21 @@ where
         .map_err(|e| mic_error("the microphone could not be opened", e))
 }
 
-/// Records one phrase as 16 kHz mono. `on_heard` is told when speech starts
-/// and when it ends. Returns an empty recording if nothing was said or
-/// `cancel` was set.
+/// What happens while recording.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MicEvent {
+    /// Speech started, or ended.
+    Heard(Heard),
+    /// The loudness now (RMS, 0–1), about ten times a second, for a meter.
+    Level(f32),
+}
+
+/// Records one phrase as 16 kHz mono, telling `on_event` what it hears.
+/// Returns an empty recording if nothing was said or `cancel` was set.
 pub fn record_phrase(
     limits: &Limits,
     cancel: &AtomicBool,
-    mut on_heard: impl FnMut(Heard),
+    mut on_event: impl FnMut(MicEvent),
 ) -> AppResult<Vec<f32>> {
     let host = cpal::default_host();
     let device = host
@@ -91,6 +99,7 @@ pub fn record_phrase(
     let deadline =
         Instant::now() + Duration::from_millis(u64::from(limits.wait_ms + limits.max_ms) + 2_000);
     let mut got_audio = false;
+    let mut level_sent = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Vec::new());
@@ -99,8 +108,12 @@ pub fn record_phrase(
             Ok(chunk) => {
                 got_audio = true;
                 let heard = ends.push(&resample(&to_mono(&chunk, channels), rate, SAMPLE_RATE));
+                if level_sent.elapsed() >= Duration::from_millis(100) {
+                    level_sent = Instant::now();
+                    on_event(MicEvent::Level(ends.level()));
+                }
                 if heard != last {
-                    on_heard(heard);
+                    on_event(MicEvent::Heard(heard));
                     last = heard;
                 }
                 if matches!(heard, Heard::Done | Heard::Nothing) {
@@ -136,11 +149,17 @@ mod tests {
         let host = cpal::default_host();
         println!("host: {:?}", host.id());
         let device = host.default_input_device().expect("a default input");
-        println!("default input: {:?}", device.description().map(|d| d.name().to_string()));
+        println!(
+            "default input: {:?}",
+            device.description().map(|d| d.name().to_string())
+        );
         let config = device.default_input_config().expect("a config");
         println!("config: {config:?}");
         for d in host.input_devices().expect("devices") {
-            println!("  input device: {:?}", d.description().map(|d| d.name().to_string()));
+            println!(
+                "  input device: {:?}",
+                d.description().map(|d| d.name().to_string())
+            );
         }
         // Raw levels, every 250 ms, straight from the stream.
         let (tx, rx) = mpsc::channel();
@@ -154,7 +173,8 @@ mod tests {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
                 window.extend(to_mono(&chunk, channels));
                 if window.len() >= rate as usize / 4 {
-                    let rms = (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
+                    let rms =
+                        (window.iter().map(|s| s * s).sum::<f32>() / window.len() as f32).sqrt();
                     let peak = window.iter().fold(0f32, |m, s| m.max(s.abs()));
                     println!("level rms {rms:.5} peak {peak:.5}");
                     window.clear();
@@ -163,10 +183,18 @@ mod tests {
         }
         drop(stream);
         let cancel = AtomicBool::new(false);
-        let limits = Limits { end_silence_ms: 700, wait_ms: 3_000, max_ms: 3_000 };
+        let limits = Limits {
+            end_silence_ms: 700,
+            wait_ms: 3_000,
+            max_ms: 3_000,
+        };
         let started = Instant::now();
-        let audio = record_phrase(&limits, &cancel, |h| println!("{:>5} ms: {h:?}", started.elapsed().as_millis()))
-            .expect("recording");
+        let audio = record_phrase(&limits, &cancel, |e| {
+            if let MicEvent::Heard(h) = e {
+                println!("{:>5} ms: {h:?}", started.elapsed().as_millis());
+            }
+        })
+        .expect("recording");
         println!("kept {} samples", audio.len());
     }
 }

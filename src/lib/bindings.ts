@@ -69,6 +69,8 @@ export const commands = {
 	voiceListen: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("voice_listen", { onEvent }, options),
 	/** Stops listening (or a model download) early. */
 	voiceCancel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_cancel", undefined, options),
+	/** The microphone and speaker in use, for the microphone check. */
+	voiceDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDevices_Serialize>("voice_devices", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -120,6 +122,22 @@ export type AppInfo_Serialize = {
 	version: string,
 	dataDir: string,
 	database: DatabaseStatus_Serialize,
+};
+
+export type AudioDevices = AudioDevices_Serialize | AudioDevices_Deserialize;
+
+export type AudioDevices_Deserialize = {
+	/**  The microphone listening uses; None if there is none. */
+	microphone?: string | null,
+	/**  Where the app's sounds and voice go. */
+	speaker?: string | null,
+};
+
+export type AudioDevices_Serialize = {
+	/**  The microphone listening uses; None if there is none. */
+	microphone: string | null,
+	/**  Where the app's sounds and voice go. */
+	speaker: string | null,
 };
 
 /**  The error shape every command returns to the frontend. */
@@ -302,9 +320,11 @@ export type LevelStats = {
 /**  What the microphone has heard while listening. */
 export type ListenEvent = 
 /**  The player started speaking. */
-"speaking" | 
+{ kind: "speaking" } | 
 /**  They stopped: the words are being worked out. */
-"thinking";
+{ kind: "thinking" } | 
+/**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
+{ kind: "level"; level: number | null };
 
 export type Puzzle = {
 	id: string,
@@ -410,6 +430,7 @@ export type MockCommandHandlers = {
     voiceModelDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
     voiceCancel: () => null | Promise<null>,
+    voiceDevices: () => AudioDevices_Serialize | Promise<AudioDevices_Serialize>,
 };
 
 /**
@@ -518,6 +539,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "voice_model_download": calls.push({ command: "voiceModelDownload", args }); return mockCommandHandler(mockHandlers.voiceModelDownload, "voice_model_download", args);
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
             case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
+            case "voice_devices": calls.push({ command: "voiceDevices", args }); return mockCommandHandler(mockHandlers.voiceDevices, "voice_devices", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

@@ -439,12 +439,22 @@ pub async fn voice_model_download(
 
 /// What the microphone has heard while listening.
 #[derive(Debug, Clone, Copy, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ListenEvent {
     /// The player started speaking.
     Speaking,
     /// They stopped: the words are being worked out.
     Thinking,
+    /// How loud the microphone is now (RMS, 0–1), about ten times a second.
+    Level { level: f32 },
+}
+
+/// The microphone and speaker in use, for the microphone check.
+#[tauri::command]
+pub async fn voice_devices() -> Result<crate::voice::devices::AudioDevices, CommandError> {
+    tauri::async_runtime::spawn_blocking(crate::voice::devices::current)
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))
 }
 
 /// Listens for one phrase and returns its words ("" if nothing was said or
@@ -464,11 +474,16 @@ pub async fn voice_listen(
     let cancel = Arc::clone(&state.voice.cancel);
     cancel.store(false, Ordering::Relaxed);
     let heard = tauri::async_runtime::spawn_blocking(move || -> crate::error::AppResult<String> {
-        let audio = crate::voice::mic::record_phrase(&crate::voice::mic::LIMITS, &cancel, |h| {
-            if h == crate::voice::audio::Heard::Speaking {
-                let _ = on_event.send(ListenEvent::Speaking);
-            }
-        })?;
+        let audio =
+            crate::voice::mic::record_phrase(&crate::voice::mic::LIMITS, &cancel, |e| match e {
+                crate::voice::mic::MicEvent::Heard(crate::voice::audio::Heard::Speaking) => {
+                    let _ = on_event.send(ListenEvent::Speaking);
+                }
+                crate::voice::mic::MicEvent::Level(level) => {
+                    let _ = on_event.send(ListenEvent::Level { level });
+                }
+                crate::voice::mic::MicEvent::Heard(_) => {}
+            })?;
         if audio.is_empty() || cancel.load(Ordering::Relaxed) {
             return Ok(String::new());
         }
