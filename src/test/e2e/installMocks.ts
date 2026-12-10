@@ -73,6 +73,11 @@ function appInfo(db: string | null): AppInfo_Serialize {
 export function installE2eMocks(): void {
   const params = new URLSearchParams(window.location.search);
   const settings = new Map<string, string>();
+  // `?voice=ready`: the voice pack downloaded and set up already.
+  if (params.get("voice") === "ready") {
+    settings.set("blindfold.voiceReady", "true");
+    modelInstalled = true;
+  }
   const games = new Map<string, GameRecord_Serialize>();
   const solvedPuzzles = new Set<string>();
   let nextId = 1;

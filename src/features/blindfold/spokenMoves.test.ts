@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { INITIAL_FEN, newGame, playUci } from "@/features/game/game";
 import {
   legalMoveInfos,
+  moveNamed,
+  namedMoveSaid,
   normalise,
   normaliseVariants,
   parseSpokenMove,
@@ -267,6 +269,54 @@ describe("voice commands", () => {
     const amb = legalMoveInfos("r1bqkbnr/pppppppp/2n5/8/8/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1");
     expect(routePhrase(amb, "knight d two")).toMatchObject({ kind: "ambiguous" });
     expect(routePhrase(moves, "hello")).toMatchObject({ kind: "unknown" });
+  });
+});
+
+describe("words that name a whole move, legal or not", () => {
+  it("reads every word as chess: piece, file, rank, takes, promotion, castling", () => {
+    // What the owner said in a game (2026-12-11), where it was not legal.
+    expect(moveNamed("Knight takes e five.")).toBe("Nxe5");
+    expect(moveNamed("e takes d five")).toBe("exd5");
+    expect(moveNamed("Knight BD2.")).toBe("Nbd2");
+    expect(moveNamed("C three.")).toBe("c3");
+    expect(moveNamed("e eight promotes to queen")).toBe("e8=q");
+    expect(moveNamed("e eight queen")).toBe("e8Q");
+    expect(moveNamed("castles short")).toBe("O-O");
+    expect(moveNamed("castle queenside")).toBe("O-O-O");
+  });
+
+  it("'to' is a word, not a rank, when that reads as a move", () => {
+    expect(moveNamed("rook to h eight")).toBe("Rh8");
+  });
+
+  it("is null when a word is not chess: those are left to sound matching", () => {
+    // What speech models wrote for the owner's moves (live page, 2026-12-10).
+    for (const heard of [
+      "Rook etched.",
+      "Night V D 2.",
+      "Paul to GF.",
+      "Queen Elizabeth.",
+      "Group A one.",
+      "Excellent.",
+    ]) {
+      expect(moveNamed(heard), heard).toBeNull();
+    }
+    expect(moveNamed("Rook h 9")).toBeNull(); // no ninth rank
+    expect(moveNamed("Knight takes e.")).toBeNull(); // no rank
+    expect(moveNamed("")).toBeNull();
+  });
+
+  it("says a named move back in words, squares spaced for the voice", () => {
+    expect(namedMoveSaid("Nxe5")).toBe("knight takes e 5");
+    expect(namedMoveSaid("exd5")).toBe("e takes d 5");
+    expect(namedMoveSaid("Nbd2")).toBe("knight b d 2");
+    expect(namedMoveSaid("R1a3")).toBe("rook 1 a 3");
+    expect(namedMoveSaid("Pe4")).toBe("pawn e 4");
+    expect(namedMoveSaid("e8=q")).toBe("e 8 promotes to queen");
+    expect(namedMoveSaid("e8Q")).toBe("e 8 promotes to queen");
+    expect(namedMoveSaid("O-O")).toBe("short castle");
+    expect(namedMoveSaid("O-O-O")).toBe("long castle");
+    expect(namedMoveSaid("zz")).toBe("zz");
   });
 });
 

@@ -105,4 +105,34 @@ test.describe("blindfold", () => {
     await expect(announcement(page)).toHaveText("knight f6");
     await expectMoves(page, ["e4", "Nf6"]);
   });
+
+  test("a move heard clearly but not legal is said back and offered, and only 'yes' plays the offer", async ({
+    page,
+  }) => {
+    // The owner's game (2026-12-11): 1.f3 e5 2.e4 d5 3.Nc3 dxe4, then "knight
+    // takes e five". The knight can take on e4, not e5.
+    await openApp(page, "/?voice=ready");
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText("Ready. Press I and say your move.");
+    const box = page.getByRole("textbox", { name: "Your move" });
+    for (const move of ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]) {
+      await box.fill(move);
+      await box.press("Enter");
+    }
+    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]);
+
+    await page.evaluate(() => window.__eighthRankE2e?.hear("Knight takes e five.", "yes"));
+    const speakButton = page.getByRole("button", { name: "Speak your move" });
+    await speakButton.click();
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText(
+      "Knight takes e5 is not a legal move here. Did you mean knight takes e4?",
+    );
+    await expect
+      .poll(() => spoken(page))
+      .toContain("Knight takes e 5 is not a legal move here. Did you mean knight takes e 4?");
+    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4"]);
+    await speakButton.click();
+    await expect(announcement(page)).toHaveText("knight takes e4");
+    await expectMoves(page, ["f3", "e5", "e4", "d5", "Nc3", "dxe4", "Nxe4"]);
+  });
 });

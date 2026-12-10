@@ -1,11 +1,15 @@
+import { Chess } from "chessops/chess";
+import { makeFen } from "chessops/fen";
+import { parseSan } from "chessops/san";
 import { describe, expect, it } from "vitest";
-import { SOUND_POSITIONS } from "./__fixtures__/soundCases";
+import { OWNER_NXE4_MOVES, SOUND_POSITIONS } from "./__fixtures__/soundCases";
 import sounds from "./__fixtures__/sounds.json";
 import {
   decideBySound,
   matchBySound,
   movePhrases,
   moveVocabulary,
+  phraseKey,
   type SoundVerdict,
   soundDistance,
   soundScore,
@@ -69,14 +73,29 @@ describe("how moves are said", () => {
     );
   });
 
-  it("the vocabulary has every piece on every square, pawn moves and pawn captures", () => {
+  it("the vocabulary has every piece on every square (moving and taking), pawn moves and pawn captures", () => {
     const vocab = moveVocabulary();
-    // 2 castles + 64 squares × (5 pieces + a pawn) + 84 pawn captures (14 file pairs × ranks 2–7)
-    expect(vocab).toHaveLength(2 + 64 * 6 + 84);
+    // 2 castles + 64 squares × (5 pieces × moving or taking + a pawn) + 84 pawn captures (14 file pairs × ranks 2–7)
+    expect(vocab).toHaveLength(2 + 64 * 11 + 84);
     expect(vocab).toEqual(
-      expect.arrayContaining(["rook h 8", "king a 1", "e 4", "e takes d 5", "a takes b 7"]),
+      expect.arrayContaining([
+        "rook h 8",
+        "king a 1",
+        "knight takes e 5",
+        "e 4",
+        "e takes d 5",
+        "a takes b 7",
+      ]),
     );
     expect(vocab).not.toContain("a takes b 1"); // a pawn never captures onto the first rank
+  });
+
+  it("a vocabulary phrase means a piece and a square, and whether it takes", () => {
+    expect(phraseKey("rook h 8")).toBe("rh8");
+    expect(phraseKey("knight takes e 5")).toBe("nxe5");
+    expect(phraseKey("e takes d 5")).toBe("pexd5");
+    expect(phraseKey("e 4")).toBe("pe4");
+    expect(phraseKey("short castle")).toBe("O-O");
   });
 });
 
@@ -90,8 +109,12 @@ function neverAnotherMove(v: SoundVerdict, truth: string): void {
 }
 
 describe("what the owner said, as speech models wrote it (live page, 2026-12-10)", () => {
-  it("'Rook etched.' is rook h8 when h2 is not possible", () => {
-    expect(san(decide("rookH5", "Rook etched."))).toBe("Rh8+");
+  it("'Rook etched.' fits rook h8 and rook h2 alike: when h2 is not possible, rook h8 is offered, not played", () => {
+    // The player may have said the impossible h2 (2026-12-11: a move that is
+    // not legal is never swapped for one that is).
+    const v = decide("rookH5", "Rook etched.");
+    expect(v.kind).toBe("ask");
+    expect(options(v)).toEqual(["Rh8+"]);
   });
 
   it("…and a question when the rook could go to h2 as well: the trailing 't' fits 'eight' and 'two' alike", () => {
@@ -129,6 +152,46 @@ describe("what the owner said, as speech models wrote it (live page, 2026-12-10)
   });
 });
 
+describe("what the owner said in a game (2026-12-11): heard right, but not legal", () => {
+  it("the position is the one in their game", () => {
+    const pos = Chess.default();
+    for (const san of OWNER_NXE4_MOVES) {
+      const move = parseSan(pos, san);
+      if (!move) throw new Error(`not legal: ${san}`);
+      pos.play(move);
+    }
+    expect(makeFen(pos.toSetup())).toBe(SOUND_POSITIONS.ownerNxe4);
+  });
+
+  it("'Knight takes e five.' is reported as not legal, and knight takes e4 is only offered", () => {
+    // It used to be played as knight takes e4: "knight takes e 5" was missing
+    // from the vocabulary, so the nearest legal move won.
+    const v = decide("ownerNxe4", "Knight takes e five.");
+    expect(v.kind).toBe("illegal");
+    if (v.kind !== "illegal") return;
+    expect(v.phrase).toBe("knight takes e 5");
+    expect(v.nearest?.san).toBe("Nxe4");
+  });
+
+  it("cut short ('Knight takes e.'), it fits e4 and the illegal e5 alike: asked, not played", () => {
+    const v = decide("ownerNxe4", "Knight takes e.");
+    expect(v.kind).toBe("ask");
+    expect(options(v)).toEqual(["Nxe4"]);
+  });
+
+  it("a move that is not legal, heard a little closer than a legal one, is asked about, not played", () => {
+    // "a 4" and "e 4" differ by one vowel: too little to call it illegal, too much to play e4.
+    const v = decide("ownerNxe4", "knight takes a 4");
+    expect(v.kind).toBe("ask");
+    expect(options(v)).toEqual(["Nxe4"]);
+  });
+
+  it("the legal capture said plainly is still played", () => {
+    expect(san(decide("ownerNxe4", "knight takes e 4"))).toBe("Nxe4");
+    expect(san(decide("ownerNxe4", "f takes e 4"))).toBe("fxe4");
+  });
+});
+
 describe("safety", () => {
   it("a move that is not legal here is reported, not 'corrected' to a legal one", () => {
     // In the Italian game no rook can reach h8.
@@ -162,7 +225,7 @@ describe("fetching sounds", () => {
       return texts.map(soundsOf);
     };
     const legal = legalMoveInfos(SOUND_POSITIONS.rookH5);
-    expect(san(await matchBySound("Rook etched.", legal, fetch))).toBe("Rh8+");
+    expect(options(await matchBySound("Rook etched.", legal, fetch))).toEqual(["Rh8+"]);
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain("Rook etched.");
     expect(asked[0]).toContain("rook h 8");

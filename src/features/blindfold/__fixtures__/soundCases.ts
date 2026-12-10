@@ -21,7 +21,15 @@ export const SOUND_POSITIONS = {
   italian: "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
   /** A queen on e1 with the e-file open, the black king on d8: Qe7+ is legal. */
   queenE7: "3k4/8/8/8/8/8/8/4QK2 w - - 0 1",
+  /**
+   * The owner's game, 2026-12-11: 1.f3 e5 2.e4 d5 3.Nc3 dxe4. They said
+   * "knight takes e five"; the knight on c3 can take on e4, not e5.
+   */
+  ownerNxe4: "rnbqkbnr/ppp2ppp/8/4p3/4p3/2N2P2/PPPP2PP/R1BQKBNR w KQkq - 0 4",
 } as const;
+
+/** The owner's game above, move by move, to check its position. */
+export const OWNER_NXE4_MOVES = ["f3", "e5", "e4", "d5", "Nc3", "dxe4"];
 
 /** Exactly what the models wrote (punctuation included). */
 export const HEARD = [
@@ -42,4 +50,6 @@ export const HEARD = [
   "Group A one.",
   "Rook h 9", // an impossible square: must never be "corrected" to a legal move
   "Rook h8", // said in a position where the rook cannot go to h8
+  "Knight takes e five.", // 2026-12-11, in a game: heard right, but the move is not legal
+  "Knight takes e.", // the same cut short: e4 (legal) and e5 (not) fit it alike
 ];

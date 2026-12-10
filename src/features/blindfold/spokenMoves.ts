@@ -571,6 +571,43 @@ const PIECE_SAID: Record<PieceLetter, string> = {
   k: "king",
 };
 
+/** One whole move in notation: every word was chess ("Nxe5", "exd5", "Nbd2", "e8=q", "e8Q", "O-O"). */
+const WHOLE_MOVE = /^(?:([KQRBNP]?)([a-h]?)([1-8]?)(x?)([a-h])([1-8])(?:=?([QRBNqrbn]))?|O-O(?:-O)?)$/;
+
+/**
+ * The move the words name, legal or not, when every word is chess:
+ * "Knight takes e five." → "Nxe5". Null when a word is not ("Rook etched.").
+ * Words this clear are what the player said: a move that is not legal here is
+ * reported, never swapped for a legal one that sounds like it.
+ */
+export function moveNamed(text: string): string | null {
+  const readings = normaliseVariants(text).filter((key) => WHOLE_MOVE.test(key));
+  // "rook to h 8" reads "R2h8" (to = 2) and "Rh8": the shorter is what was meant.
+  return readings.sort((a, b) => a.length - b.length)[0] ?? null;
+}
+
+/** A move named in notation, in words: "Nxe5" → "knight takes e 5", "exd5" → "e takes d 5". */
+export function namedMoveSaid(key: string): string {
+  if (key === "O-O") return "short castle";
+  if (key === "O-O-O") return "long castle";
+  const m = WHOLE_MOVE.exec(key);
+  if (!m) return key;
+  const [, piece, file, rank, takes, toFile, toRank, promotion] = m;
+  const name = (letter: string | undefined) =>
+    letter ? PIECE_SAID[letter.toLowerCase() as PieceLetter] : "";
+  return [
+    name(piece),
+    file,
+    rank,
+    takes ? "takes" : "",
+    toFile,
+    toRank,
+    promotion ? `promotes to ${name(promotion)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export type FileAlphabet = "letters" | "anna" | "nato";
 
 export const FILE_ALPHABETS: Record<FileAlphabet, Record<string, string>> = {

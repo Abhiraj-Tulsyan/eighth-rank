@@ -433,7 +433,8 @@ describe("blindfold listening", () => {
 
     // The button does the same. Black to move: "e takes d5" is not a move Black has, so it is refused.
     await userEvent.click(screen.getByRole("button", { name: "Speak your move" }));
-    await waitFor(() => expect(feedback()).toHaveTextContent('"e takes d5" is not a legal move here.'));
+    // Heard clearly, but nothing is on d5 to take: said back, not swapped for another move.
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^E takes d5 is not a legal move here\.$/));
     expect(sans()).toEqual(["e4", "d5", "Nf3"]);
 
     pressKey("I");
@@ -445,7 +446,7 @@ describe("blindfold listening", () => {
   });
 
   it("what the model misheard is matched to the legal moves by sound; unsure means a question, illegal is said", async () => {
-    const mic = fakeMicrophone(["Rook etched.", "Rook etched.", "king e five", "yes", "Rook h8"]);
+    const mic = fakeMicrophone(["Rook etched.", "yes", "Rook etched.", "king e five", "yes", "Rook h8"]);
     backend({ settingsGetAll: () => [VOICE_READY] });
     renderApp("/");
     await screen.findByTestId("board");
@@ -460,13 +461,16 @@ describe("blindfold listening", () => {
           startedAt: 0,
         }),
       );
-    // A rook on h5 above its own pawn: "Rook etched." (the owner's "rook h8") can only be h8.
+    // A rook on h5 above its own pawn: "Rook etched." (the owner's "rook h8")
+    // sounds as much like the impossible h2 as h8, so h8 is offered; "yes" plays it.
     load("4k3/8/8/7R/7P/8/8/4K3 w - - 0 1");
     await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
     await waitFor(() => expect(feedback()).toHaveTextContent("Ready."));
     pressKey("i");
+    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean rook h8, check?"));
+    expect(sans()).toEqual([]);
+    pressKey("i");
     await waitFor(() => expect(sans()).toEqual(["Rh8+"]));
-    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Rook etched. → rook h8, check”");
 
     // Rooks on a1 and h1: h2 sounds as close as h8, so it asks instead of guessing.
     load("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
@@ -476,19 +480,66 @@ describe("blindfold listening", () => {
     expect(feedback()).toHaveTextContent("rook h2");
     expect(sans()).toEqual([]);
 
-    // One suggestion ("Did you mean Ke2?"): "yes" plays it.
+    // One suggestion ("Did you mean king e2?"): "yes" plays it.
     load("rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2");
     pressKey("i");
-    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean Ke2?"));
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent("King e5 is not a legal move here. Did you mean king e2?"),
+    );
     pressKey("i");
     await waitFor(() => expect(sans()).toEqual(["Ke2"]));
 
     // The Italian game: no rook can reach h8. Said clearly, it is reported, not "corrected".
     load("r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
     pressKey("i");
-    await waitFor(() => expect(feedback()).toHaveTextContent("rook h8 is not a legal move here."));
+    await waitFor(() => expect(feedback()).toHaveTextContent(/^Rook h8 is not a legal move here\.$/));
     expect(sans()).toEqual([]);
-    expect(mic.state.listens).toBe(5);
+    expect(mic.state.listens).toBe(6);
+  });
+
+  it("a move heard clearly but not legal is said back and offered, never swapped (the owner's game, 2026-12-11)", async () => {
+    // 1.f3 e5 2.e4 d5 3.Nc3 dxe4: the owner said "knight takes e five"; the
+    // knight can take on e4, not e5. It used to play knight takes e4.
+    const mic = fakeMicrophone(["Knight takes e five.", "no", "Knight takes e five.", "yes"]);
+    backend({ settingsGetAll: () => [VOICE_READY] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() =>
+      useGameStore.getState().loadGame({
+        id: "owner-nxe4",
+        game: newGame("rnbqkbnr/ppp2ppp/8/4p3/4p3/2N2P2/PPPP2PP/R1BQKBNR w KQkq - 0 4"),
+        mode: "two_player",
+        playerColor: "white",
+        level: 1,
+        startedAt: 0,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Ready."));
+    spoken.length = 0;
+
+    pressKey("i");
+    await waitFor(() =>
+      expect(feedback()).toHaveTextContent(
+        "Knight takes e5 is not a legal move here. Did you mean knight takes e4?",
+      ),
+    );
+    expect(sans()).toEqual([]);
+    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Knight takes e five.”");
+    // Said with the squares spaced, so the voice reads the digit.
+    expect(spoken).toContain("Knight takes e 5 is not a legal move here. Did you mean knight takes e 4?");
+
+    // Anything but "yes" drops the offer.
+    pressKey("i");
+    await waitFor(() => expect(mic.state.listens).toBe(2));
+    await waitFor(() => expect(feedback()).toHaveTextContent('"no" is not a legal move here.'));
+    expect(sans()).toEqual([]);
+
+    pressKey("i");
+    await waitFor(() => expect(mic.state.listens).toBe(3));
+    await waitFor(() => expect(feedback()).toHaveTextContent("Did you mean knight takes e4?"));
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["Nxe4"]));
   });
 
   it("without voice set up, the panel offers the setup and I does not open the microphone", async () => {
