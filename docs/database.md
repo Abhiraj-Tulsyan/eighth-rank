@@ -68,6 +68,13 @@ All tables are `STRICT`, so SQLite rejects values of the wrong type.
 The exact SQL is in the migration file. Timestamps are integers (Unix
 milliseconds, UTC).
 
+Added since:
+
+| Version | Migration | Tables |
+|---|---|---|
+| 2 | `0002_puzzle_progress.sql` | `puzzle_progress`: what you did with each puzzle you tried. |
+| 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, side, coordinates, length, start and end) and `vision_answers` (one row per answer: what was asked, the first answer, right or wrong, the time). |
+
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,
 `opening_reviews`, `lesson_progress`, `position_evals`.

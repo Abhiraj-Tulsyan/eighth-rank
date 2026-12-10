@@ -133,6 +133,25 @@ is force-killed, that input closes and Stockfish quits by itself. This was
 verified in M1 by killing the app with `kill -9`: Stockfish exited within a
 second. On a normal exit the app also kills every engine explicitly.
 
+## Learn: Board vision
+
+- **Pure modules, one board.** `src/features/learn/vision/` holds the drills as pure,
+  seedable code: geometry on an empty board (`geometry.ts`: moves from chessops' attack
+  tables, fewest moves by breadth-first search, the 26 diagonals), the questions and how an
+  answer is judged and explained (`drills.ts`), what comes next (`selection.ts`), a session
+  (`visionSession.ts`) and what the board shows (`marks.ts`, SVG drawn on squares through the
+  shared `Board`'s `squareSvgs`). Every step takes the time and a seed, so tests replay a
+  session exactly. `visionStore.ts` only holds the state.
+- **What comes next** is rebuilt from the saved answers each time, so a round runs across
+  sessions: every square once (in a weighted order: weak squares earlier), then a short review
+  of at most one square in eight, then a new round; never one of the last three. Weakness is
+  smoothed (as if each square also had three quick right answers) and only a square's last
+  eight answers count, so a thin history cannot skew it.
+- **Saved per answer** in the database (`vision_sessions`, `vision_answers`, migration 0003):
+  the item asked, the question in short form, the first answer, right or wrong, and the time.
+  Accuracy, medians and heat maps are worked out from those rows, so they can be shown in
+  other ways later without a migration.
+
 ## Blindfold: speaking and listening
 
 - **Understanding a move** is one piece of frontend code for typed and spoken moves
@@ -179,7 +198,7 @@ eighth-rank/
 │   ├── features/
 │   │   ├── board/              chessground wrapper, promotion picker
 │   │   ├── game/               game state, SAN move list, game-end rules
-│   │   ├── learn/              openings, endgames, World Championship games
+│   │   ├── learn/              board vision (vision/), openings, endgames, World Championship games
 │   │   │   └── data/           the bundled opening list and games (sources in its README)
 │   │   └── settings/
 │   ├── engine/                 EngineService, transports, UCI adapter

@@ -24,8 +24,10 @@ import { ALL_SQUARES } from "./squares";
 import { isOver, plannedQuestions, score, type VisionSession } from "./visionSession";
 import { useVisionStore } from "./visionStore";
 
-/** After a right answer in a quick drill, the next question comes after this pause. */
+/** After a right answer in a quick drill, the next question comes after this pause… */
 export const NEXT_AFTER_RIGHT_MS = 700;
+/** …shorter in a sprint, where the clock is running. */
+export const NEXT_AFTER_RIGHT_SPRINT_MS = 300;
 
 const vision = useVisionStore.getState;
 
@@ -250,11 +252,12 @@ function useVisionKeys(session: VisionSession) {
   }, []);
   // A right answer in a quick drill goes on by itself after a moment.
   const goOn = session.status === "answered" && session.verdict?.correct && goesOnByItself(session.drill);
+  const pause = session.endsAt === null ? NEXT_AFTER_RIGHT_MS : NEXT_AFTER_RIGHT_SPRINT_MS;
   useEffect(() => {
     if (!goOn) return;
-    const timer = setTimeout(() => vision().next(), NEXT_AFTER_RIGHT_MS);
+    const timer = setTimeout(() => vision().next(), pause);
     return () => clearTimeout(timer);
-  }, [goOn]);
+  }, [goOn, pause]);
 }
 
 /** A sprint's time left, in whole seconds; it ends the session when the time is up. */
@@ -354,7 +357,7 @@ function Results({ session }: { session: VisionSession }) {
         <Text size="sm" data-testid="vision-missed">
           {sc.missed.length === 0
             ? "Nothing missed."
-            : `Missed: ${sc.missed.map(itemName).join(", ")}. They come back at the end of the round.`}
+            : `Missed: ${sc.missed.map(itemName).join(", ")}. Squares you miss tend to come up earlier next time.`}
         </Text>
         {save.status === "saving" && (
           <Text size="sm" c="dimmed">

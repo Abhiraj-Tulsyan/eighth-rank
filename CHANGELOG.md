@@ -8,7 +8,30 @@ All notable changes are listed here. The format follows
 
 ### Added (Learn)
 
-- **Learn page** (it was "Soon" in the sidebar), with three tabs:
+- **Board vision** (the first Learn tab): short drills for seeing the board in your head, on the
+  way to blindfold play. Answers are clicks on the board or choices (keys 1–3, L/D, Y/N);
+  never typing.
+  - **Find the square** (click the square named), **Name the square** (one is marked: pick its
+    name from three of its colour, always with the square turned round, e4 ↔ d5), **Light or
+    dark** (answered from memory; the board shows the square afterwards).
+  - **Piece moves:** one piece on an empty board and a move named in words and notation ("Knight
+    to c3", "Nc3") to play by clicking or dragging; or **every square it reaches**, then Check
+    (found, missed and extra squares are shown).
+  - **Diagonals:** are two squares on one diagonal (yes or no, half and half, and many "no"
+    squares share a colour), which of three squares shares a diagonal with a square, and naming
+    the marked diagonal by its end squares.
+  - **Piece distance:** the fewest moves for a knight, bishop, rook, queen or king between two
+    squares; then one shortest route is drawn and the reason given in one sentence.
+  - Right or wrong is shown at once with an icon and words; a wrong answer shows the right one
+    and says what happened ("You clicked d4: one file to the left of e4").
+  - Settings for each session: the side the board is seen from (White, Black or Random),
+    coordinates on the edges, on every square or hidden, and 10 or 20 questions or a 30-second
+    sprint.
+  - Every square comes up once before any comes up again, never one of the last three, and
+    squares you missed or were slow on come a little earlier and once more at the end of a round.
+  - **Progress** per drill and side, kept in the app's database: accuracy at the first try,
+    median time, a heat map of the board (accuracy or speed) and the last sessions.
+- **Learn page** (it was "Soon" in the sidebar), with Board vision (above) and three more tabs:
   - **Openings:** the 3,865 named openings of lichess's opening list (CC0), by family or by
     search (name or ECO code). Step through a line, open it on the analysis board, or
     **practise** it as White or Black: the app plays the other side's book moves, and a move

@@ -36,19 +36,21 @@ export function StillBoard({
   squareSvgs?: Parameters<typeof Board>[0]["squareSvgs"];
 }) {
   return (
-    <Board
-      fen={EMPTY_FEN}
-      orientation={orientation}
-      turnColor="white"
-      dests={NO_DESTS}
-      lastMove={undefined}
-      check={false}
-      coordinates={coordinates}
-      interactive={false}
-      syncToken={0}
-      onMove={() => undefined}
-      squareSvgs={squareSvgs}
-    />
+    <div className={classes.board}>
+      <Board
+        fen={EMPTY_FEN}
+        orientation={orientation}
+        turnColor="white"
+        dests={NO_DESTS}
+        lastMove={undefined}
+        check={false}
+        coordinates={coordinates}
+        interactive={false}
+        syncToken={0}
+        onMove={() => undefined}
+        squareSvgs={squareSvgs}
+      />
+    </div>
   );
 }
 
