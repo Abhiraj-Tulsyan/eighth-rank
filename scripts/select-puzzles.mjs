@@ -117,7 +117,9 @@ async function main() {
 
   const levels = LEVELS.map((l) => `${l.name} ${rows.filter((r) => levelOf(r.rating) === l.name).length}`);
   console.log(`read ${total} puzzles; kept ${rows.length} (${levels.join(", ")})`);
-  console.log(`wrote ${out}: ${(tsv.length / 1e6).toFixed(1)} MB as text, ${(gz.length / 1e6).toFixed(1)} MB compressed`);
+  console.log(
+    `wrote ${out}: ${(tsv.length / 1e6).toFixed(1)} MB as text, ${(gz.length / 1e6).toFixed(1)} MB compressed`,
+  );
 }
 
 await main();

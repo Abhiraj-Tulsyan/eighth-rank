@@ -262,7 +262,7 @@ describe("play page", () => {
     renderApp("/");
     await screen.findByTestId("board");
     expect(screen.getByRole("button", { name: "Play the computer" })).toBeInTheDocument();
-    for (const name of ["Take back", "Resign", "New game", "Hint"]) {
+    for (const name of ["Take back", "Resign", "New game", "Reset board", "Hint"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     // Board controls are always there; nothing to step through yet.
@@ -273,7 +273,9 @@ describe("play page", () => {
     useGameStore.getState().tryMove("e7", "e5");
     expect(await screen.findByText("e5")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Resign" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    // No game is played on the free board, so the button resets the board rather than starting a game.
+    expect(screen.queryByRole("button", { name: "New game" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Reset board" }));
     expect(await screen.findByText(/No moves yet/)).toBeInTheDocument();
   });
 
@@ -410,7 +412,7 @@ describe("move sounds", () => {
     await waitFor(() => expect(played).toEqual([`check@${0.7 * SOUND_GAIN.check}`]));
   });
 
-  it("are silent for a new game and when switched off", async () => {
+  it("are silent when the board is reset and when switched off", async () => {
     backend({ settingsGetAll: () => [{ key: "sound.enabled", valueJson: "false" }] });
     const played = listen();
     renderApp("/");
@@ -418,7 +420,7 @@ describe("move sounds", () => {
     await waitFor(() => expect(useSettingsStore.getState().settings.soundEnabled).toBe(false));
 
     useGameStore.getState().tryMove("e2", "e4");
-    await userEvent.click(await screen.findByRole("button", { name: "New game" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Reset board" }));
     await new Promise((r) => setTimeout(r, 20));
     expect(played).toEqual([]);
   });

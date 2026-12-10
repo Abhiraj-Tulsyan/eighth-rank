@@ -101,12 +101,13 @@ test.describe("playing on the board", () => {
     await expectMoves(page, ["e4", "c5"]);
   });
 
-  test("New game clears the free board", async ({ page }) => {
+  test("Reset board puts the free board back to the start (no game is played there)", async ({ page }) => {
     await openApp(page);
-    await expect(page.getByRole("button", { name: "New game" })).toHaveCount(0); // nothing to clear yet
+    await expect(page.getByRole("button", { name: "Reset board" })).toHaveCount(0); // nothing to reset yet
     await clickMove(page, "e2", "e4");
     await expectMoves(page, ["e4"]);
-    await page.getByRole("button", { name: "New game" }).click();
+    await expect(page.getByRole("button", { name: "New game" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Reset board" }).click();
     await expect(page.getByText("No moves yet")).toBeVisible();
     await expect(page.getByRole("button", { name: "Play the computer" })).toBeVisible();
   });

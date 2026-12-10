@@ -175,7 +175,7 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
   // The opponent's last move: an arrow on the board while it is your turn, and in words.
   const theirs = session ? lastMoveBy(session, session.you === "white" ? "black" : "white") : null;
   const arrows = useMemo<BoardArrow[]>(
-    () => (yourTurn && last ? [{ from: last.from, to: last.to, brush: "paleBlue" }] : []),
+    () => (yourTurn && last ? [{ from: last.from, to: last.to, brush: "lastMove" }] : []),
     [yourTurn, last],
   );
   const levelStats = stats?.[LEVELS.findIndex((l) => l.name === level)];

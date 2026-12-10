@@ -15,6 +15,8 @@ test.describe("puzzles", () => {
     await openPuzzles(page);
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await expect(page.getByTestId("puzzle-last-move")).toHaveText("Black played 1… a6");
+    // The same move as a yellow arrow (a pale blue one looked murky green on the highlighted squares).
+    await expect(page.locator("svg.cg-shapes line")).toHaveAttribute("stroke", "#f5c400");
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
     await expect(page.getByTestId("puzzle-stats")).toHaveText("Solved 0 of 2 easy puzzles");
     await clickMove(page, "b1", "b8"); // Rb8#, back-rank mate

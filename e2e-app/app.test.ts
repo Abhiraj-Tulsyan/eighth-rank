@@ -85,7 +85,7 @@ describe("the real app", () => {
   it("plays a move made with the mouse", async () => {
     await playMove(app, "e2", "e4");
     expect(await moves(app)).toEqual(["e4"]);
-    await clickButton(app, "New game");
+    await clickButton(app, "Reset board");
     await app.waitUntil(async () => (await moves(app)).length === 0);
   });
 
