@@ -12,7 +12,7 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { newTree } from "@/features/analysis/tree";
+import { movesTo, newTree } from "@/features/analysis/tree";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
@@ -704,6 +704,46 @@ describe("play page", () => {
     expect(screen.queryByRole("button", { name: "New game" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Reset board" }));
     expect(await screen.findByText(/No moves yet/)).toBeInTheDocument();
+  });
+
+  it("when a game against the computer ends: Play again starts the same game at once, Analyse opens it", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    // You are Black: the computer opens 1.e4, you answer 1...e5, then resign (it needs a move first).
+    const opening = () =>
+      act(() => {
+        const s = useGameStore.getState();
+        s.applyComputerMove("e2e4", s.generation);
+        useGameStore.getState().tryMove("e7", "e5");
+      });
+    act(() => useGameStore.getState().startGame({ color: "black", level: 3 }));
+    opening();
+    await userEvent.click(await screen.findByRole("button", { name: "Resign" }));
+    const card = within(await screen.findByRole("alertdialog"));
+    expect(card.getByRole("heading")).toHaveTextContent(/won$/);
+    // Play again and Analyse (and Close); no "New game" on the card.
+    expect(card.getByRole("button", { name: "Play again" })).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Analyse" })).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "New game" })).toBeNull();
+
+    // Play again: no dialog, the same colour and level, a fresh game.
+    await userEvent.click(card.getByRole("button", { name: "Play again" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Play the computer" })).toBeNull();
+    expect(useGameStore.getState()).toMatchObject({ mode: "vs_engine", playerColor: "black", level: 3 });
+    expect(useGameStore.getState().game.moves).toEqual([]);
+
+    // The same opening, resign, and analyse the game.
+    opening();
+    await userEvent.click(screen.getByRole("button", { name: "Resign" }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Analyse" }),
+    );
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(movesTo(board.tree, board.current)).toEqual(["e2e4", "e7e5"]); // at the last move
+    expect(board.orientation).toBe("black"); // seen from the player's side
   });
 
   it("plays the computer from the dialog, flips the board, and goes back to the free board", async () => {
