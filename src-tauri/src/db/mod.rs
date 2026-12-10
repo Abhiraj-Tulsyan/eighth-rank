@@ -14,6 +14,7 @@ pub mod games;
 pub mod migrations;
 pub mod puzzles;
 pub mod settings;
+pub mod vision;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -213,7 +214,14 @@ mod tests {
         assert_eq!(user_version(&conn).unwrap(), migrations::LATEST_VERSION);
         assert_eq!(
             table_names(&conn),
-            ["engines", "games", "puzzle_progress", "settings"]
+            [
+                "engines",
+                "games",
+                "puzzle_progress",
+                "settings",
+                "vision_answers",
+                "vision_sessions"
+            ]
         );
         assert!(!backups.exists(), "a brand-new database needs no backup");
     }

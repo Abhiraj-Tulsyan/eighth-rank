@@ -57,6 +57,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::voice_listen,
             commands::voice_cancel,
             commands::voice_devices,
+            commands::vision_save_session,
+            commands::vision_progress,
+            commands::vision_overview,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()
