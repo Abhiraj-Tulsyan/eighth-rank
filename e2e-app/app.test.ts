@@ -148,9 +148,23 @@ describe("the real app", () => {
     await app.waitUntil(async () => (await treeMoves(app)).length > 2, { timeout: 5_000 });
 
     // Back to 1. e4 and another reply: a side line.
-    await (await app.$('[aria-label="Moves"] [data-node="e2e4"]')).click();
+    // Click the move itself: its marks (★ ! …) can appear and shift the line while a robot clicks.
+    await app.execute(() =>
+      (document.querySelector('[aria-label="Moves"] [data-node="e2e4"]') as HTMLElement).click(),
+    );
+    await app.waitUntil(
+      async () =>
+        (await app.execute(() => document.querySelector("[data-current]")?.getAttribute("data-node"))) ===
+        "e2e4",
+      { timeout: 5_000, timeoutMsg: "1. e4 was not selected" },
+    );
     await playMove(app, "c7", "c5", treeMoves);
-    const shown = await app.execute(() => document.querySelector('[aria-label="Moves"]')?.textContent ?? "");
+    // The moves only, without their marks (★ ! ?? …).
+    const shown = await app.execute(() => {
+      const list = document.querySelector('[aria-label="Moves"]')?.cloneNode(true) as HTMLElement | undefined;
+      for (const mark of list?.querySelectorAll('[data-testid="move-quality"]') ?? []) mark.remove();
+      return list?.textContent ?? "";
+    });
     expect(shown).toContain("(1...c5)");
     if (process.env.SCREENSHOTS) await app.saveScreenshot("screenshots/app-analysis.png");
   });

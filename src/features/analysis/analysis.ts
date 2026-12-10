@@ -77,7 +77,10 @@ function recordEval(fen: string, turn: Color, info: InfoLine): void {
   const best = info.pv[0];
   if (!best) return;
   useAnalysisStore.setState((s) => ({
-    evals: { ...s.evals, [key]: { score: info.score, turn, depth: info.depth, best } },
+    evals: {
+      ...s.evals,
+      [key]: { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, 6) },
+    },
   }));
   judgeReadyMoves();
 }

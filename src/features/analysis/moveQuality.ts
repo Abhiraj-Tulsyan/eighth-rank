@@ -17,6 +17,9 @@
  *      Beyond ±15 pawns the game is won either way and the engine's numbers
  *      swing by pawns between depths, so evaluations are capped there for
  *      this measure.
+ * - **A piece given away** (3+ material points lost for good along the
+ *   engine's line after the move) makes a bad move (1.5+ pawns) a blunder:
+ *   in a lost position the engine's number moves less than the material.
  * - **Miss** (as on chess.com): the opponent's previous move was a mistake or
  *   blunder, and this move, an inaccuracy or mistake, let part of that gift
  *   go while leaving the mover no worse off than before the opponent's error.
@@ -29,6 +32,7 @@
  *   as good.
  */
 import type { Color } from "chessops";
+import { parseUci } from "chessops/util";
 import { type Score, winningChances } from "@/engine/uciInfo";
 import { type Game, gameOutcome, positionFromFen } from "@/features/game/game";
 
@@ -40,8 +44,39 @@ export interface PositionEval {
   turn: Color;
   depth: number;
   best: string;
+  /** The engine's best line from here (UCI, a few moves), when known. */
+  line?: string[];
   /** The search of this position has ended (reached its depth or was stopped): no deeper result will come. */
   final?: boolean;
+}
+
+/** Material points: pawn 1, knight and bishop 3, rook 5, queen 9. */
+const PIECE_VALUE: Record<string, number> = { pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: 0 };
+
+function materialBalance(pos: ReturnType<typeof positionFromFen>, side: Color): number {
+  let balance = 0;
+  for (const square of pos.board.occupied) {
+    const piece = pos.board.get(square);
+    if (piece) balance += (piece.color === side ? 1 : -1) * (PIECE_VALUE[piece.role] ?? 0);
+  }
+  return balance;
+}
+
+/**
+ * Material the mover loses for good: their move `played` from `fenBefore`,
+ * then the opponent's best reply and the mover's best answer from `line` (the
+ * engine's line after the move). 5 when a rook is simply taken, 0 for a fair trade.
+ */
+export function materialLost(fenBefore: string, played: string, line: readonly string[] = []): number {
+  const pos = positionFromFen(fenBefore);
+  const mover = pos.turn;
+  const start = materialBalance(pos, mover);
+  for (const uci of [played, ...line.slice(0, 2)]) {
+    const move = parseUci(uci);
+    if (!move || !pos.isLegal(move)) break;
+    pos.play(move);
+  }
+  return start - materialBalance(pos, mover);
 }
 
 /**
@@ -70,11 +105,15 @@ const BANDS: [points: number, quality: MoveQuality][] = [
  * far ahead. Hanging a piece (3 pawns) is a blunder, as chess players use the
  * word, even when the game stays won (owner's rule, 2026-12-10).
  */
+const MISTAKE_PAWNS = 1.5;
 const PAWN_BANDS: [pawns: number, quality: MoveQuality][] = [
   [3, "blunder"],
-  [1.5, "mistake"],
+  [MISTAKE_PAWNS, "mistake"],
   [0.8, "inaccuracy"],
 ];
+
+/** Material lost for good from here (a knight or bishop) makes a bad move a blunder. */
+const HUNG_PIECE = 3;
 
 /** Beyond ±15 pawns the game is decided and engine numbers are noisy: pawns lost are counted up to here. */
 const PAWN_CAP_CP = 1500;
@@ -118,7 +157,13 @@ function mateJudgement(before: Score, after: Score): MoveQuality | null {
 }
 
 /** Judges the move `played` (UCI) from the position `before`, given what the engine saw after it. */
-export function judgeMove(before: PositionEval, after: AfterMove, played: string): MoveQuality | null {
+export function judgeMove(
+  before: PositionEval,
+  after: AfterMove,
+  played: string,
+  /** Material the move loses for good (materialLost), if known. */
+  lostMaterial = 0,
+): MoveQuality | null {
   if (before.depth < MIN_JUDGE_DEPTH) return null;
   if (after === "checkmate") return "best"; // nothing beats mating
   if (played === before.best) return "best";
@@ -136,7 +181,10 @@ export function judgeMove(before: PositionEval, after: AfterMove, played: string
     const byChances = BANDS.find(([points]) => lostPoints >= points)?.[1] ?? "excellent";
     const lostPawns = pawnsLost(beforeScore.value, afterScore.value);
     const byPawns = PAWN_BANDS.find(([pawns]) => lostPawns >= pawns)?.[1] ?? "excellent";
-    return worse(byChances, byPawns);
+    // A piece given away for nothing is a blunder, when the engine agrees the move was bad
+    // (a lost position moves the engine's number less than the material: 31.Ra2 lost a rook, "2.97 pawns").
+    const byMaterial = lostMaterial >= HUNG_PIECE && lostPawns >= MISTAKE_PAWNS ? "blunder" : "excellent";
+    return worse(worse(byChances, byPawns), byMaterial);
   }
   return mateJudgement(beforeScore, afterScore) ?? "good";
 }
@@ -194,7 +242,8 @@ export function newJudgements(
       return;
     }
     if (!after) return;
-    const quality = judgeMove(before, after, move.uci);
+    const lost = typeof after === "string" ? 0 : materialLost(fenBefore, move.uci, after.line);
+    const quality = judgeMove(before, after, move.uci, lost);
     if (!quality) return;
     found[key] = isMiss(game, i, quality, after, evals, { ...judged, ...found }) ? "miss" : quality;
   });
