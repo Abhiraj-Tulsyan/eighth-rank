@@ -22,6 +22,7 @@ import {
   IconChevronsLeft,
   IconChevronsRight,
   IconCpu,
+  IconEyeOff,
   IconFlag,
   IconPlus,
   IconSettings,
@@ -35,6 +36,9 @@ import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields } from "@/features/analysis/EngineSettings";
 import { EvalBar } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, QUALITY_LABEL } from "@/features/analysis/moveQuality";
+import { BlindfoldPanel } from "@/features/blindfold/BlindfoldPanel";
+import { useBlindfoldStore } from "@/features/blindfold/blindfold";
+import type { SpokenMoveInfo, VoiceCommand } from "@/features/blindfold/spokenMoves";
 import { Board, type BoardArrow, type BoardBadge } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import { useAutosaveStore } from "@/features/games/savedGames";
@@ -53,6 +57,7 @@ import {
   legalDests,
   outcomeOf,
   positionFromFen,
+  type Role,
   resultOf,
   type SquareName,
 } from "./game";
@@ -69,6 +74,17 @@ function pieceName(fen: string, uci: string): string {
   return piece?.role ?? "piece";
 }
 const NO_DESTS = new Map<SquareName, SquareName[]>();
+const NO_ARROWS: BoardArrow[] = [];
+const NO_SQUARES: SquareName[] = [];
+const NO_BADGES: BoardBadge[] = [];
+/** What a blindfolded player sees: the squares, no pieces. */
+const EMPTY_BOARD = "8/8/8/8/8/8/8/8 w - - 0 1";
+const PROMOTION_ROLE: Record<"q" | "r" | "b" | "n", Role> = {
+  q: "queen",
+  r: "rook",
+  b: "bishop",
+  n: "knight",
+};
 
 /** Eval bar, engine lines and how many: display only, changeable at any time. */
 function ViewSettings() {
@@ -142,6 +158,9 @@ export function PlayPage() {
   const analysis = useAnalysisStore();
   const view = useBoardView();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const blindfold = useBlindfoldStore();
+  // Blindfold: the board is drawn without pieces (and without anything that gives them away).
+  const piecesHidden = blindfold.on && !blindfold.revealed;
   // The game-over card can be closed to look at the final position.
   const [closedCardFor, setClosedCardFor] = useState<typeof game | null>(null);
   useMoveSounds(game);
@@ -257,6 +276,31 @@ export function PlayPage() {
       />
     ) : undefined;
 
+  const playedBy = (color: Color) =>
+    vsComputer ? (color === playerColor ? "You" : engineName) : color === "white" ? "White" : "Black";
+  const playSpokenMove = (move: SpokenMoveInfo) => {
+    if (store.tryMove(move.from, move.to) === "promotion")
+      store.promote(PROMOTION_ROLE[move.promotion ?? "q"]);
+  };
+  const runCommand = (command: Exclude<VoiceCommand, "reveal" | "hide" | "repeat">): string => {
+    if (command === "take-back") {
+      if (!canTakeBack) return "There is nothing to take back.";
+      store.takeBack();
+      return "Taken back.";
+    }
+    if (command === "resign") {
+      if (!vsComputer || live.outcome) return "There is no game to resign.";
+      store.resign();
+      return "You resigned.";
+    }
+    if (vsComputer) {
+      setDialogOpen(true);
+      return "Choose the new game's settings.";
+    }
+    store.newBoard();
+    return "The board is reset.";
+  };
+
   const levelName = computerLevel(level);
   const computer = `${engineName} · Level ${level}`;
   const header = vsComputer ? (
@@ -326,19 +370,19 @@ export function PlayPage() {
         )}
         <div className={classes.boardFrame}>
           <Board
-            fen={shown.fen}
+            fen={piecesHidden ? EMPTY_BOARD : shown.fen}
             orientation={orientation}
             turnColor={shownPos.turn}
             dests={shown.live ? live.dests : NO_DESTS}
-            lastMove={shown.lastMove}
-            check={checkedColor(shownPos)}
+            lastMove={piecesHidden ? undefined : shown.lastMove}
+            check={piecesHidden ? false : checkedColor(shownPos)}
             coordinates={settings.boardCoordinates}
-            interactive={humanTurn && shown.live}
+            interactive={humanTurn && shown.live && !piecesHidden}
             syncToken={boardSync}
             onMove={store.tryMove}
-            arrows={arrows}
-            marked={marked}
-            badges={badges}
+            arrows={piecesHidden ? NO_ARROWS : arrows}
+            marked={piecesHidden ? NO_SQUARES : marked}
+            badges={piecesHidden ? NO_BADGES : badges}
             aside={evalBar}
             overlay={gameOver}
           />
@@ -348,6 +392,21 @@ export function PlayPage() {
           {stepButton("back", "Back", <IconChevronLeft size={18} />)}
           {stepButton("forward", "Forward", <IconChevronRight size={18} />)}
           {stepButton("last", "Last move", <IconChevronsRight size={18} />)}
+          <Tooltip
+            label={blindfold.on ? "Blindfold off" : "Blindfold: hide the pieces, type your moves"}
+            openDelay={400}
+          >
+            <ActionIcon
+              variant={blindfold.on ? "filled" : "default"}
+              size="lg"
+              aria-label="Blindfold"
+              aria-pressed={blindfold.on}
+              onClick={() => blindfold.setOn(!blindfold.on)}
+              ml="sm"
+            >
+              <IconEyeOff size={18} />
+            </ActionIcon>
+          </Tooltip>
           <Tooltip label="Flip board" openDelay={400}>
             <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={store.flip} ml="sm">
               <IconArrowsUpDown size={18} />
@@ -413,6 +472,17 @@ export function PlayPage() {
               </Alert>
             )}
           </div>
+
+          {blindfold.on && (
+            <BlindfoldPanel
+              game={game}
+              playedBy={playedBy}
+              canMove={humanTurn && !live.outcome}
+              notYourTurn={live.outcome ? "The game is over." : `Wait for ${engineName}'s move.`}
+              onMove={playSpokenMove}
+              onCommand={runCommand}
+            />
+          )}
 
           {vsComputer && settings.showEngineLines && (
             <EngineLines

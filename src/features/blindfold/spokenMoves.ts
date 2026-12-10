@@ -459,6 +459,8 @@ export function parseSpokenMove(legalMoves: readonly SpokenMoveInfo[], text: str
     const result = matchKey(table, squish(variant));
     if (result.status === "ok") return result;
     if (result.status === "ambiguous" && best.status === "unknown") best = result;
+    // A move that was nearly heard is kept as a suggestion to offer back.
+    if (result.status === "unknown" && result.candidates.length > 0 && best.candidates.length === 0) best = result;
   }
   return best;
 }
@@ -499,8 +501,14 @@ function matchKey(table: ({ move: SpokenMoveInfo } & Keys)[], key: string): Pars
         d: Math.min(...[...row.exact, ...row.loose].map((c) => distance(key, c))),
       }))
       .filter((row) => row.d === 1);
-    if (near.length === 1 && near[0])
-      return { move: near[0].move, key, status: "ok", candidates: [near[0].move] };
+    // A slip is forgiven only when the square heard is still the square played:
+    // "king e five" when only Ke2 is legal is a different move, so it is offered, not played.
+    if (near.length === 1 && near[0]) {
+      const move = near[0].move;
+      return key.includes(move.to)
+        ? { move, key, status: "ok", candidates: [move] }
+        : { key, status: "unknown", candidates: [move] };
+    }
   }
 
   return { key, status: "unknown", candidates: [] };
@@ -532,7 +540,8 @@ export type Heard =
   | { kind: "command"; command: VoiceCommand; text: string }
   | { kind: "move"; move: SpokenMoveInfo; text: string }
   | { kind: "ambiguous"; candidates: SpokenMoveInfo[]; text: string }
-  | { kind: "unknown"; text: string };
+  /** `suggestion`: the one legal move nearly heard, to offer back ("Did you mean Ke2?"). */
+  | { kind: "unknown"; text: string; suggestion?: SpokenMoveInfo };
 
 /** What a heard phrase means: a command, a move, a question to ask back, or nothing. */
 export function routePhrase(legalMoves: readonly SpokenMoveInfo[], text: string): Heard {
@@ -541,7 +550,8 @@ export function routePhrase(legalMoves: readonly SpokenMoveInfo[], text: string)
   const parsed = parseSpokenMove(legalMoves, text);
   if (parsed.status === "ok" && parsed.move) return { kind: "move", move: parsed.move, text };
   if (parsed.status === "ambiguous") return { kind: "ambiguous", candidates: parsed.candidates, text };
-  return { kind: "unknown", text };
+  const suggestion = parsed.candidates[0];
+  return suggestion ? { kind: "unknown", text, suggestion } : { kind: "unknown", text };
 }
 
 const PIECE_SAID: Record<PieceLetter, string> = {

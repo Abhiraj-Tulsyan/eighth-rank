@@ -12,6 +12,7 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { newTree } from "@/features/analysis/tree";
 import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -52,6 +53,7 @@ beforeEach(async () => {
   await useEngineStore.getState().stop();
   useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
   useGameStore.getState().newBoard();
+  useBlindfoldStore.getState().setOn(false);
   setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
 });
 
@@ -253,6 +255,88 @@ describe("settings", () => {
     await screen.findByTestId("board");
     await waitFor(() => expect(useSettingsStore.getState().settings.boardCoordinates).toBe(false));
     await waitFor(() => expect(screen.getByTestId("board").querySelectorAll("coords")).toHaveLength(0));
+  });
+});
+
+describe("blindfold", () => {
+  const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
+  const said = () => screen.getByTestId("blindfold-announcement");
+
+  it("hides the pieces; moves are typed the way they are said; take back and show board work", async () => {
+    backend();
+    renderApp("/");
+    const board = await screen.findByTestId("board");
+    const pieces = () => board.querySelectorAll("piece:not(.ghost)").length;
+    expect(pieces()).toBe(32);
+
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(pieces()).toBe(0));
+    expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
+    expect(said()).toHaveTextContent("No moves yet.");
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await waitFor(() => expect(box).toHaveFocus());
+
+    await userEvent.type(box, "e four{Enter}");
+    await waitFor(() => expect(said()).toHaveTextContent("White played e4"));
+    expect(box).toHaveValue("");
+    await userEvent.type(box, "night f six{Enter}"); // misheard "knight"
+    await waitFor(() => expect(said()).toHaveTextContent("Black played knight f6"));
+    expect(sans()).toEqual(["e4", "Nf6"]);
+    expect(pieces()).toBe(0);
+
+    await userEvent.type(box, "king e5{Enter}");
+    // One letter from Ke2, the king's only move, but a different square: offered, not played.
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+      '"king e5" is not a legal move here. Did you mean Ke2?',
+    );
+    expect(sans()).toEqual(["e4", "Nf6"]);
+    expect(box).toHaveValue("king e5"); // kept, to correct it
+    await userEvent.clear(box);
+    await userEvent.type(box, "take it back{Enter}");
+    await waitFor(() => expect(sans()).toEqual(["e4"]));
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Taken back.");
+    expect(said()).toHaveTextContent("White played e4");
+
+    await userEvent.type(box, "show board{Enter}");
+    await waitFor(() => expect(pieces()).toBe(32));
+    await userEvent.click(screen.getByRole("button", { name: "Hide pieces" }));
+    await waitFor(() => expect(pieces()).toBe(0));
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(pieces()).toBe(32));
+    expect(screen.queryByTestId("blindfold-panel")).toBeNull();
+  });
+
+  it("asks which move was meant when two fit, and plays a promotion it was told", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    for (const [from, to] of [
+      ["d2", "d4"],
+      ["d7", "d5"],
+      ["g1", "f3"],
+      ["g8", "f6"],
+    ] as const)
+      useGameStore.getState().tryMove(from, to);
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "knight d2{Enter}");
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Which one: Nbd2 or Nfd2?");
+    await userEvent.clear(box);
+    await userEvent.type(box, "knight b d2{Enter}");
+    await waitFor(() => expect(said()).toHaveTextContent("White played knight b1 d2"));
+    expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
+
+    useGameStore.getState().loadGame({
+      id: "promotion",
+      game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
+      mode: "two_player",
+      playerColor: "white",
+      level: 1,
+      startedAt: 0,
+    });
+    await userEvent.type(box, "e8 knight{Enter}");
+    await waitFor(() => expect(sans()).toEqual(["e8=N"]));
+    expect(said()).toHaveTextContent("White played e8 promotes to knight");
   });
 });
 

@@ -198,6 +198,19 @@ describe("spoken move parsing", () => {
     ]);
     const OPEN = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
     cases(OPEN, [["bishop c five", "Bc5"]]); // and when it can, it plays
+    // A slip is forgiven only when the square heard is the square played. After 1.e4 Nf6
+    // the king's one move is Ke2: "king e five" is one letter from it, but it is a
+    // different square, so it is offered back, never played.
+    const KING = "rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2";
+    cases(KING, [
+      ["king e five", "unknown"],
+      ["king e two", "Ke2"],
+    ]);
+    it("offers the nearly-heard move back instead of playing it", () => {
+      const heard = routePhrase(legalMoveInfos(KING), "king e five");
+      expect(heard).toMatchObject({ kind: "unknown", suggestion: { san: "Ke2" } });
+      expect(routePhrase(legalMoveInfos(START), "blah blah")).toEqual({ kind: "unknown", text: "blah blah" });
+    });
   });
 
   describe("phrases that only make sense as sound, not as spelling", () => {
