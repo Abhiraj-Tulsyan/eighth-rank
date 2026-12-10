@@ -129,6 +129,23 @@ is force-killed, that input closes and Stockfish quits by itself. This was
 verified in M1 by killing the app with `kill -9`: Stockfish exited within a
 second. On a normal exit the app also kills every engine explicitly.
 
+## Blindfold: speaking and listening
+
+- **Understanding a move** is one piece of frontend code for typed and spoken moves
+  (`src/features/blindfold/spokenMoves.ts`): words are normalised (homophones, "Knight f3." as
+  Whisper writes it, the blind-chess and NATO file names) and matched against the legal moves
+  of the position only. Ambiguity is asked back, never guessed.
+- **Speaking:** Windows and macOS use the webview's `speechSynthesis` (the system's voices);
+  WebKitGTK has none, so Linux calls the `speech_say` command, which runs `spd-say`
+  (speech-dispatcher). `src/features/blindfold/speech.ts` picks the route.
+- **Listening** is Rust (`src-tauri/src/voice/`): the microphone through cpal, a loudness-based
+  end-pointer that stops shortly after the player stops talking, and Whisper (whisper.cpp,
+  compiled from source by whisper-rs) with a chess prompt. The model is downloaded once into
+  `<data>/models/` and checked against its published size and SHA-256. Nothing is sent
+  anywhere while listening.
+- The listening key is a setting (`blindfold.listenKey`, I by default); keys the app uses
+  (arrows, Home, End, Escape, Enter, Tab, Space, Backspace) are refused.
+
 ## Data
 
 All user data is stored in one SQLite file in the OS's per-user app-data

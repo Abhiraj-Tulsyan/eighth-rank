@@ -214,7 +214,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   // Arrow keys step through the moves.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof Element ? e.target : null;
       if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
       const s = useAnalysisBoard.getState();
       const action = { ArrowLeft: s.back, ArrowRight: s.forward, Home: s.toStart, End: s.toEnd }[e.key];

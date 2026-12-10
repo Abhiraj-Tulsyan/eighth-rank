@@ -195,6 +195,7 @@ const WORDS: Record<string, string> = {
   pawn: "P",
   porn: "P",
   pon: "P",
+  pong: "P", // Whisper's spelling of a quick "pawn"
   prawn: "P",
 
   // captures
@@ -335,6 +336,11 @@ export function normalise(text: string, { toIsDigit = true } = {}): string {
     const square = SQUARE_WORDS[token];
     if (square) {
       out += square;
+      return;
+    }
+    // Whisper writes "a one" as "at 1": "at" before a rank is the a-file.
+    if (token === "at" && /^[1-8]$/.test(tokens[i + 1] ?? "")) {
+      out += "a";
       return;
     }
     if (token === "to" || token === "too") {

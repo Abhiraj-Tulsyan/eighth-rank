@@ -56,6 +56,19 @@ export const commands = {
 	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
 	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
 	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
+	voiceModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceModelStatus>("voice_model_status", undefined, options),
+	/**
+	 * Downloads the speech model once (checked against its published SHA-256).
+	 * `on_progress` receives the percentage done.
+	 */
+	voiceModelDownload: (onProgress: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_model_download", { onProgress }, options),
+	/**
+	 * Listens for one phrase and returns its words ("" if nothing was said or
+	 * listening was cancelled). Stops by itself after the player stops talking.
+	 */
+	voiceListen: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("voice_listen", { onEvent }, options),
+	/** Stops listening (or a model download) early. */
+	voiceCancel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_cancel", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -286,6 +299,13 @@ export type LevelStats = {
 	solved: number,
 };
 
+/**  What the microphone has heard while listening. */
+export type ListenEvent = 
+/**  The player started speaking. */
+"speaking" | 
+/**  They stopped: the words are being worked out. */
+"thinking";
+
 export type Puzzle = {
 	id: string,
 	/**  The position before the opponent's move that sets the puzzle. */
@@ -327,6 +347,13 @@ export type SettingEntry = {
 export type ThemeCount = {
 	theme: string,
 	count: number,
+};
+
+/**  Whether the speech model for listening is on this computer. */
+export type VoiceModelStatus = {
+	installed: boolean,
+	/**  How big the one-time download is, in megabytes. */
+	downloadMb: number,
 };
 
 /* Tauri Specta runtime */
@@ -379,6 +406,10 @@ export type MockCommandHandlers = {
     puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
     puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
     puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
+    voiceModelStatus: () => VoiceModelStatus | Promise<VoiceModelStatus>,
+    voiceModelDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
+    voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
+    voiceCancel: () => null | Promise<null>,
 };
 
 /**
@@ -483,6 +514,10 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "puzzles_themes": calls.push({ command: "puzzlesThemes", args }); return mockCommandHandler(mockHandlers.puzzlesThemes, "puzzles_themes", args);
             case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
             case "puzzles_forget": calls.push({ command: "puzzlesForget", args }); return mockCommandHandler(mockHandlers.puzzlesForget, "puzzles_forget", args);
+            case "voice_model_status": calls.push({ command: "voiceModelStatus", args }); return mockCommandHandler(mockHandlers.voiceModelStatus, "voice_model_status", args);
+            case "voice_model_download": calls.push({ command: "voiceModelDownload", args }); return mockCommandHandler(mockHandlers.voiceModelDownload, "voice_model_download", args);
+            case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
+            case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

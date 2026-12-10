@@ -14,6 +14,7 @@ import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { newTree } from "@/features/analysis/tree";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
+import { type ListeningBackend, setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
 import { INITIAL_FEN, newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -60,12 +61,14 @@ beforeEach(async () => {
   useBlindfoldStore.setState({ on: false, revealed: false, speak: true });
   spoken.length = 0;
   setSpeechBackend({ say: async (text) => void spoken.push(text) });
+  setListeningBackend(undefined);
   setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
 });
 
 afterEach(() => {
   resetTransportFactory();
   setSpeechBackend(undefined);
+  setListeningBackend(undefined);
   setAudioBackend(undefined);
   clearMocks();
 });
@@ -280,14 +283,17 @@ describe("blindfold", () => {
     await waitFor(() => expect(pieces()).toBe(0));
     expect(screen.getByRole("button", { name: "Blindfold" })).toHaveAttribute("aria-pressed", "true");
     expect(said()).toHaveTextContent("No moves yet.");
+    expect(screen.queryByTestId("blindfold-mover")).toBeNull();
     const box = screen.getByRole("textbox", { name: "Your move" });
     await waitFor(() => expect(box).toHaveFocus());
 
     await userEvent.type(box, "e four{Enter}");
-    await waitFor(() => expect(said()).toHaveTextContent("White played e4"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^e4$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("White played");
     expect(box).toHaveValue("");
     await userEvent.type(box, "night f six{Enter}"); // misheard "knight"
-    await waitFor(() => expect(said()).toHaveTextContent("Black played knight f6"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight f6$/));
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("Black played");
     expect(sans()).toEqual(["e4", "Nf6"]);
     expect(pieces()).toBe(0);
 
@@ -302,7 +308,7 @@ describe("blindfold", () => {
     await userEvent.type(box, "take it back{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e4"]));
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Taken back.");
-    expect(said()).toHaveTextContent("White played e4");
+    expect(said()).toHaveTextContent(/^e4$/);
 
     await userEvent.type(box, "show board{Enter}");
     await waitFor(() => expect(pieces()).toBe(32));
@@ -330,10 +336,10 @@ describe("blindfold", () => {
     expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent("Which one: Nbd2 or Nfd2?");
     await userEvent.clear(box);
     await userEvent.type(box, "knight b d2{Enter}");
-    await waitFor(() => expect(said()).toHaveTextContent("White played knight b1 d2"));
+    await waitFor(() => expect(said()).toHaveTextContent(/^knight b1 d2$/));
     expect(screen.queryByTestId("blindfold-feedback")).toBeNull();
 
-    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "White played knight b1 d2"]);
+    expect(spoken).toEqual(["Which one: Nbd2 or Nfd2?", "knight b 1 d 2"]);
     useGameStore.getState().loadGame({
       id: "promotion",
       game: newGame("k7/4P3/8/8/8/8/8/K7 w - - 0 1"),
@@ -344,7 +350,123 @@ describe("blindfold", () => {
     });
     await userEvent.type(box, "e8 knight{Enter}");
     await waitFor(() => expect(sans()).toEqual(["e8=N"]));
-    expect(said()).toHaveTextContent("White played e8 promotes to knight");
+    expect(said()).toHaveTextContent(/^e8 promotes to knight$/);
+  });
+});
+
+/** A microphone that "hears" the given phrases, one per press of the listening key. */
+function fakeMicrophone(phrases: (string | Error)[], installed = true) {
+  const state = { installed, listens: 0, downloads: 0 };
+  const backend: ListeningBackend = {
+    modelStatus: async () => ({ installed: state.installed, downloadMb: 148 }),
+    async downloadModel(onProgress) {
+      state.downloads += 1;
+      onProgress(50);
+      onProgress(100);
+      state.installed = true;
+    },
+    async listen(onEvent) {
+      state.listens += 1;
+      onEvent("speaking");
+      onEvent("thinking");
+      const next = phrases.shift() ?? "";
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    cancel: async () => {},
+    cue: async () => {},
+  };
+  setListeningBackend(backend);
+  return state;
+}
+
+describe("blindfold listening", () => {
+  const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
+  /** A key press where a real one goes: to the focused element, bubbling up to the window. */
+  const pressKey = (key: string) =>
+    act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true }),
+      );
+    });
+
+  it("press I, say a move: it is played, and what was heard is shown", async () => {
+    fakeMicrophone(["Knight f3.", "e takes d5", "", new Error("no microphone was found")]);
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    useGameStore.getState().tryMove("e2", "e4");
+    useGameStore.getState().tryMove("d7", "d5");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    expect(await screen.findByText("I")).toBeInTheDocument(); // "or press I"
+
+    pressKey("i"); // the move box is focused but empty: I listens rather than types
+    await waitFor(() => expect(sans()).toEqual(["e4", "d5", "Nf3"]));
+    expect(screen.getByTestId("blindfold-heard")).toHaveTextContent("Heard: “Knight f3.”");
+
+    await userEvent.click(screen.getByRole("button", { name: "Speak your move" }));
+    // Black to move: "e takes d5" is not a move Black has, so it is refused.
+    await waitFor(() =>
+      expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+        '"e takes d5" is not a legal move here.',
+      ),
+    );
+    expect(sans()).toEqual(["e4", "d5", "Nf3"]);
+
+    pressKey("I");
+    await waitFor(() =>
+      expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+        "I didn't hear anything. Press I and say your move.",
+      ),
+    );
+    pressKey("i");
+    await waitFor(() =>
+      expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+        "Listening failed: no microphone was found",
+      ),
+    );
+  });
+
+  it("the first time, the speech model is downloaded after asking", async () => {
+    const mic = fakeMicrophone(["e4"], false);
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    pressKey("i");
+    const dialog = await screen.findByRole("dialog", { name: "Listen to your moves" });
+    expect(dialog).toHaveTextContent("148 MB");
+    expect(dialog).toHaveTextContent("your voice never leaves this computer");
+    expect(mic.listens).toBe(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(
+        "Listening is ready. Press I and say your move.",
+      ),
+    );
+    expect(mic.downloads).toBe(1);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Listen to your moves" })).toBeNull());
+    pressKey("i");
+    await waitFor(() => expect(sans()).toEqual(["e4"]));
+  });
+
+  it("listens on the key chosen in Settings; a key that starts a move types in the box", async () => {
+    const mic = fakeMicrophone(["e4"]);
+    backend({ settingsGetAll: () => [{ key: "blindfold.listenKey", valueJson: '"n"' }] });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().settings.listenKey).toBe("n"));
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    const box = screen.getByRole("textbox", { name: "Your move" });
+    await userEvent.type(box, "n"); // in the box, N types ("knight")
+    expect(box).toHaveValue("n");
+    expect(mic.listens).toBe(0);
+    pressKey("i"); // I is no longer the key
+    expect(mic.listens).toBe(0);
+    await userEvent.clear(box);
+    box.blur();
+    pressKey("n"); // outside the box, N listens
+    await waitFor(() => expect(sans()).toEqual(["e4"]));
   });
 });
 
@@ -357,19 +479,19 @@ describe("blindfold against the computer", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Blindfold" }));
     const box = screen.getByRole("textbox", { name: "Your move" });
     await userEvent.type(box, "e4{Enter}");
-    await waitFor(() =>
-      expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent("You played e4"),
-    );
+    await waitFor(() => expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("You played"));
     expect(spoken).toEqual([]); // your own move is not read back
 
     const { applyComputerMove, generation } = useGameStore.getState();
     act(() => void applyComputerMove("c7c5", generation));
-    await waitFor(() => expect(spoken).toEqual([expect.stringMatching(/^Stockfish.* played c5$/)]));
-    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^Stockfish.* played c5$/);
+    // Only the move is said, not who played it.
+    await waitFor(() => expect(spoken).toEqual(["c 5"]));
+    expect(screen.getByTestId("blindfold-announcement")).toHaveTextContent(/^c5$/);
+    expect(screen.getByTestId("blindfold-mover")).toHaveTextContent(/^Stockfish.* played$/);
 
     await userEvent.click(screen.getByRole("switch", { name: "Say moves out loud" }));
     await userEvent.type(box, "repeat{Enter}");
-    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/played c5/);
+    expect(screen.getByTestId("blindfold-feedback")).toHaveTextContent(/^c5$/);
     expect(spoken).toHaveLength(1); // shown, not said
   });
 });

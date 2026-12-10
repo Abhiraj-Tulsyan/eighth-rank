@@ -15,6 +15,7 @@
  */
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -34,6 +35,8 @@ declare global {
       soundsPlayed(): { kind: string; volume: number }[];
       /** What blindfold mode said out loud (recorded, never played). */
       spoken(): string[];
+      /** What the fake microphone "hears" next, one phrase per listen. */
+      hear(...phrases: string[]): void;
       /** Every built-in sound file, by kind. */
       soundUrls: Record<string, string>;
     };
@@ -192,9 +195,30 @@ setSpeechBackend({
   },
 });
 
+// No microphone in the browser tests: listening "hears" scripted phrases, and
+// the speech model starts not downloaded (the download is instant).
+const toHear: string[] = [];
+let modelInstalled = false;
+setListeningBackend({
+  modelStatus: async () => ({ installed: modelInstalled, downloadMb: 148 }),
+  async downloadModel(onProgress) {
+    for (const percent of [0, 40, 100]) onProgress(percent);
+    modelInstalled = true;
+  },
+  async listen(onEvent) {
+    onEvent("speaking");
+    await new Promise((done) => setTimeout(done, 50));
+    onEvent("thinking");
+    return toHear.shift() ?? "";
+  },
+  cancel: async () => {},
+  cue: async () => {},
+});
+
 window.__eighthRankE2e = {
   soundsPlayed: () => [...soundsPlayed],
   spoken: () => [...spoken],
+  hear: (...phrases) => void toHear.push(...phrases),
   soundUrls: { ...BUILT_IN_SOUNDS },
   startComputerGameFrom(fen, color) {
     useGameStore.getState().startGame({ color, level: 1 });

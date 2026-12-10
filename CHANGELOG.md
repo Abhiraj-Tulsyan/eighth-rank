@@ -6,6 +6,20 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (blindfold)
+
+- **Blindfold mode** on the Play page (the eye button by Flip board): the board shows no pieces.
+  Type a move the way you would say it ("knight f3", "e takes d5", "castles short") or in
+  notation; it is matched against the legal moves only, and never guessed: two possible moves
+  get "Which one?", a wrong square gets "Did you mean …?".
+- **Moves said out loud:** the computer's move is announced in words ("knight f 6"), shown large
+  and spoken with the system's voice (switchable).
+- **Speak your moves:** press I (or the key you choose in Settings → Blindfold) and say the
+  move; listening stops when you stop talking. Speech is turned into text on your computer by
+  Whisper (whisper.cpp, MIT); the model (148 MB) is downloaded once, after asking, and checked
+  against its published SHA-256. Your voice is never sent anywhere.
+- Commands by voice or typing: take back, new game, resign, show board, repeat.
+
 ## [0.1.0] — 2026-12-10
 
 ### Added (analysis board)

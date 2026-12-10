@@ -25,10 +25,10 @@ test.describe("blindfold", () => {
 
     await box.fill("pawn e four");
     await box.press("Enter");
-    // The fake engine answers at once; its move is announced and said.
-    await expect(announcement(page)).toHaveText(/^Stockfish 19 played /);
-    const said = (await announcement(page).textContent()) ?? "";
-    await expect.poll(() => spoken(page)).toEqual([said]);
+    // The fake engine answers at once. Only its move is said ("e 5"), and shown ("e5").
+    await expect(page.getByTestId("blindfold-mover")).toHaveText("Stockfish 19 played");
+    const shown = (await announcement(page).textContent()) ?? "";
+    await expect.poll(() => spoken(page)).toEqual([shown.replace(/([a-h])([1-8])/g, "$1 $2")]);
     await expect(visiblePieces(page)).toHaveCount(0);
 
     await box.fill("show board");
@@ -47,19 +47,45 @@ test.describe("blindfold", () => {
     await openApp(page);
     await page.getByRole("button", { name: "Blindfold" }).click();
     const box = page.getByRole("textbox", { name: "Your move" });
-    for (const [phrase, said] of [
-      ["e4", "White played e4"],
-      ["night f six", "Black played knight f6"],
+    for (const [phrase, mover, said] of [
+      ["e4", "White played", "e4"],
+      ["night f six", "Black played", "knight f6"],
     ] as const) {
       await box.fill(phrase);
       await box.press("Enter");
       await expect(announcement(page)).toHaveText(said);
+      await expect(page.getByTestId("blindfold-mover")).toHaveText(mover);
     }
+    await expect.poll(() => spoken(page)).toEqual(["e 4", "knight f 6"]); // the free board says both sides
     await box.fill("king e five");
     await box.press("Enter");
     await expect(page.getByTestId("blindfold-feedback")).toHaveText(
       '"king e five" is not a legal move here. Did you mean Ke2?',
     );
+    await expectMoves(page, ["e4", "Nf6"]);
+  });
+
+  test("listening: press I, the model is downloaded once, then a spoken move is played", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("button", { name: "Blindfold" }).click();
+    await page.evaluate(() => window.__eighthRankE2e?.hear("e four", "knight f six"));
+    const box = page.getByRole("textbox", { name: "Your move" });
+    await expect(box).toBeFocused();
+    await page.keyboard.press("i"); // the box is empty, so I listens instead of typing
+    const dialog = page.getByRole("dialog", { name: "Listen to your moves" });
+    await expect(dialog).toContainText("148 MB");
+    await dialog.getByRole("button", { name: "Download" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText(
+      "Listening is ready. Press I and say your move.",
+    );
+
+    await page.keyboard.press("i");
+    await expect(announcement(page)).toHaveText("e4");
+    await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “e four”");
+    await expect(box).toHaveValue("");
+    await page.getByRole("button", { name: "Speak your move" }).click();
+    await expect(announcement(page)).toHaveText("knight f6");
     await expectMoves(page, ["e4", "Nf6"]);
   });
 });

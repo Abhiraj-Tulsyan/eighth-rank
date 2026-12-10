@@ -194,7 +194,7 @@ export function PlayPage() {
       End: "last",
     };
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof Element ? e.target : null;
       if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
       if (e.key === "Escape" && useBoardView.getState().line) {
         useBoardView.getState().closeLine();

@@ -91,7 +91,20 @@ describe("settingsFromEntries", () => {
       analysisDepth: "analysis.depth",
       analysisEngineId: "analysis.engine",
       showMoveFeedback: "display.moveFeedback",
+      listenKey: "blindfold.listenKey",
     });
+  });
+
+  it("the listening key is any key the app does not use, stored in lower case", () => {
+    const read = (value: string) =>
+      settingsFromEntries([{ key: "blindfold.listenKey", valueJson: JSON.stringify(value) }]).listenKey;
+    expect(DEFAULT_SETTINGS.listenKey).toBe("i");
+    expect(read("j")).toBe("j");
+    expect(read("F2")).toBe("F2");
+    expect(read("`")).toBe("`");
+    for (const taken of ["ArrowLeft", "Home", "End", "Escape", "Enter", " ", "Tab", "J", ""]) {
+      expect(read(taken)).toBe("i"); // refused: the default stays
+    }
   });
 });
 
