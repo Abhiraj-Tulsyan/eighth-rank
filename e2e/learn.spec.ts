@@ -157,6 +157,24 @@ async function pieceSquare(page: Page): Promise<string> {
 }
 
 test.describe("learn: board vision", () => {
+  test("every control on a drill page and every choice is at least 24 px each way", async ({ page }) => {
+    await openDrill(page, "Piece distance");
+    const sizes = async (selector: string) =>
+      page.locator(selector).evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return Math.min(r.width, r.height);
+        }),
+      );
+    const segments = await sizes(".mantine-SegmentedControl-label");
+    expect(segments.length).toBeGreaterThan(10);
+    for (const size of segments) expect(size).toBeGreaterThanOrEqual(24);
+    await page.getByRole("button", { name: "Start" }).click();
+    const choices = await sizes('[data-testid="vision-prompt"] ~ * button, .mantine-ScrollArea-root button');
+    expect(choices.length).toBeGreaterThanOrEqual(3);
+    for (const size of choices) expect(size).toBeGreaterThanOrEqual(24);
+  });
+
   test("find the square: a click on the right square goes on; a miss shows it, and clicking it goes on", async ({
     page,
   }) => {

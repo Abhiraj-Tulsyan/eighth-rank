@@ -33,6 +33,13 @@
   color: var(--mantine-color-dimmed);
 }
 
+/* Small text, but targets at least 24 px high (WCAG 2.5.8). */
+.segment {
+  min-height: 26px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
 .drillRow {
   align-items: flex-start;
   padding-top: var(--mantine-spacing-xs);

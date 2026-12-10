@@ -85,6 +85,7 @@ function Segmented<T extends string>({
           aria-labelledby={id}
           fullWidth
           size="xs"
+          classNames={{ label: classes.segment }}
           value={value}
           data={data}
           onChange={(v) => onChange(v as T)}
