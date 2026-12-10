@@ -168,14 +168,17 @@ describe("the real app", () => {
         window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a?: object) => Promise<unknown> } }
       ).__TAURI_INTERNALS__;
       return Promise.all([
-        ipc.invoke("voice_model_status").then((s) => JSON.stringify(s)),
+        ipc.invoke("voice_status").then((s) => JSON.stringify(s)),
         ipc.invoke("voice_listen", { onEvent: "__CHANNEL__:0" }).then(
           () => "listened",
           (e: unknown) => JSON.stringify(e),
         ),
       ]);
     });
-    expect(listen[0]).toBe('{"installed":false,"downloadMb":148}');
+    // Linux builds have the app's own voice (Kokoro): 148 MB to listen, 93 MB to speak.
+    expect(listen[0]).toBe(
+      '{"listening":{"installed":false,"downloadMb":148},"speaking":{"installed":false,"downloadMb":93}}',
+    );
     // The device names for the microphone check (CI machines may have no microphone: null).
     const devices = await app.execute(() =>
       (
@@ -186,11 +189,12 @@ describe("the real app", () => {
     );
     expect(devices).toMatch(/^\{"microphone":(null|"[^"]+"),"speaker":(null|"[^"]+")\}$/);
     expect(listen[1]).toContain('"kind":"notFound"');
-    await (await app.$('button[aria-label="Speak your move"]')).click();
-    const dialog = await app.$('//section[@role="dialog"] | //div[@role="dialog"]');
-    await dialog.waitForDisplayed({ timeout: 5_000 });
-    expect(await dialog.getText()).toContain("148 MB");
-    await clickButton(app, "Not now");
+    // Not set up: the panel offers the setup, which shows what it will download.
+    await clickButton(app, "Set up voice");
+    const setup = await app.$('[data-testid="voice-setup"]');
+    await setup.waitForDisplayed({ timeout: 5_000 });
+    expect(await text(app, '[data-testid="voice-setup"]')).toContain("241 MB, one time");
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Play"]')).click();
 
     await (await app.$('button[aria-label="Blindfold"]')).click();
     await app.waitUntil(async () => (await app.$$("cg-board piece:not(.ghost)")).length > 0, {

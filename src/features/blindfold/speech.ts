@@ -3,12 +3,15 @@
  * and the same words are always on screen.
  *
  * Where the voice comes from:
- * - Windows (WebView2) and macOS (WKWebView): the webview's speechSynthesis,
- *   which uses the system's own offline voices.
- * - Linux (WebKitGTK has no speechSynthesis): the app asks its Rust side,
- *   which uses the system speech service (speech-dispatcher).
+ * - Once the voice pack is downloaded (Settings → Blindfold → Voice setup):
+ *   the app's own voice, Kokoro, made and played by the Rust side, the same
+ *   on every computer.
+ * - Before that, Windows (WebView2) and macOS (WKWebView): the webview's
+ *   speechSynthesis, the system's own offline voices; Linux (WebKitGTK has no
+ *   speechSynthesis): the Rust side, which uses speech-dispatcher.
  */
 import { commands } from "@/lib/bindings";
+import { useVoiceStore } from "./listening";
 
 export interface SpeechBackend {
   /** Says `text`, cutting off anything still being said. */
@@ -72,9 +75,21 @@ export function setSpeechBackend(next: SpeechBackend | null | undefined): void {
   warned = false;
 }
 
-function defaultBackend(): SpeechBackend {
+/** Which voice speaks now: the app's own once downloaded, else the system's. */
+export function currentSpeechBackend(): SpeechBackend {
+  if (useVoiceStore.getState().status?.speaking?.installed) return nativeSpeechBackend;
   const synth = (globalThis as { speechSynthesis?: MinimalSynthesis }).speechSynthesis;
   return synth ? webSpeechBackend(synth) : nativeSpeechBackend;
+}
+
+/** Decides at each phrase, so downloading the voice pack takes effect at once. */
+function defaultBackend(): SpeechBackend {
+  return {
+    say: (text) => currentSpeechBackend().say(text),
+    stop: async () => {
+      await currentSpeechBackend().stop?.();
+    },
+  };
 }
 
 /** Stops anything being said. Never throws. */

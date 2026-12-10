@@ -65,46 +65,44 @@ test.describe("blindfold", () => {
     await expectMoves(page, ["e4", "Nf6"]);
   });
 
-  test("listening: press I, the model is downloaded once, then a spoken move is played", async ({ page }) => {
+  test("voice setup once in Settings, then blindfold checks the room and a spoken move is played", async ({
+    page,
+  }) => {
     await openApp(page);
     await page.getByRole("button", { name: "Blindfold" }).click();
+    // Not set up yet: the panel sends the player to the setup.
+    await page.getByRole("button", { name: "Set up voice" }).click();
+    const setup = page.getByTestId("voice-setup");
+    await expect(page.getByRole("heading", { name: "Voice setup" })).toBeVisible();
+    await setup.getByRole("button", { name: "Set up voice", exact: true }).click();
+    await expect(setup).toContainText("Voice: Kokoro 82M");
+    await setup.getByRole("button", { name: "Download", exact: true }).click();
+    await expect(setup.getByTestId("voice-devices")).toContainText("Microphone: Test microphone");
+    await setup.getByRole("button", { name: "Check the room", exact: true }).click();
+    await expect(setup.getByTestId("room-result")).toContainText("Room: some noise.");
+    for (const check of await setup.getByTestId("say-move-check").all()) {
+      const target = ((await check.getByTestId("say-move-target").textContent()) ?? "").slice(1, -1);
+      await page.evaluate((phrase) => window.__eighthRankE2e?.hear(phrase), target);
+      await check.getByRole("button", { name: "Start", exact: true }).click();
+      await expect(check.getByTestId("say-move-result")).toContainText(": right.");
+    }
+    await setup.getByRole("button", { name: "Next", exact: true }).last().click();
+    await setup.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => spoken(page)).toEqual(["knight takes e 5, check"]);
+    await setup.getByRole("button", { name: "Finish", exact: true }).click();
+    await expect(setup).toContainText("Voice is set up");
+
+    // Back to the game: the room is checked as blindfold starts, then I listens.
+    await page.getByRole("navigation", { name: "Main" }).getByText("Play").click();
+    await expect(page.getByTestId("blindfold-feedback")).toHaveText("Ready. Press I and say your move.");
     await page.evaluate(() => window.__eighthRankE2e?.hear("e four", "knight f six"));
     const box = page.getByRole("textbox", { name: "Your move" });
-    await expect(box).toBeFocused();
+    await box.focus();
     await page.keyboard.press("i"); // the box is empty, so I listens instead of typing
-    const dialog = page.getByRole("dialog", { name: "Listen to your moves" });
-    await expect(dialog).toContainText("148 MB");
-    await dialog.getByRole("button", { name: "Download" }).click();
-    await expect(dialog).toBeHidden();
-    await expect(page.getByTestId("blindfold-feedback")).toHaveText(
-      "Listening is ready. Press I and say your move.",
-    );
-
-    await page.keyboard.press("i");
     await expect(announcement(page)).toHaveText("e4");
     await expect(page.getByTestId("blindfold-heard")).toHaveText("Heard: “e four”");
-    await expect(box).toHaveValue("");
     await page.getByRole("button", { name: "Speak your move" }).click();
     await expect(announcement(page)).toHaveText("knight f6");
     await expectMoves(page, ["e4", "Nf6"]);
-  });
-
-  test("the microphone check names the devices and confirms a spoken move", async ({ page }) => {
-    await openApp(page);
-    await page.getByRole("button", { name: "Blindfold" }).click();
-    await page.getByRole("button", { name: "Check microphone" }).click();
-    const dialog = page.getByRole("dialog", { name: "Check your microphone and voice" });
-    await expect(dialog.getByTestId("mic-check-devices")).toContainText("Microphone: Test microphone");
-    await expect(dialog.getByTestId("mic-check-devices")).toContainText("Speaker: Test speaker");
-    await dialog.getByRole("button", { name: "Download" }).click(); // the model starts missing
-    const asked = ((await dialog.getByTestId("mic-check-target").textContent()) ?? "").slice(1, -1);
-    await page.evaluate((phrase) => window.__eighthRankE2e?.hear(phrase), asked);
-    await dialog.getByRole("button", { name: "Start" }).click();
-    await expect(dialog.getByTestId("mic-check-result")).toHaveText(
-      `Heard “${asked}”. Your microphone works.`,
-    );
-    await dialog.getByRole("button", { name: "Confirm" }).click();
-    await expect(dialog).toBeHidden();
-    await expectMoves(page, []);
   });
 });

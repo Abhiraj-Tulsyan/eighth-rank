@@ -28,6 +28,8 @@ export interface Settings {
   showMoveFeedback: boolean;
   /** Blindfold: the key that starts listening (KeyboardEvent.key, single characters in lower case). */
   listenKey: string;
+  /** Blindfold: voice setup was completed (downloaded, microphone checked, voice heard). */
+  voiceReady: boolean;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -46,6 +48,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   analysisEngineId: null,
   showMoveFeedback: true,
   listenKey: DEFAULT_LISTEN_KEY,
+  voiceReady: false,
 });
 
 type Definitions = {
@@ -112,6 +115,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   listenKey: {
     key: "blindfold.listenKey",
     parse: (v) => (typeof v === "string" && isAllowedListenKey(v) ? v : undefined),
+  },
+  voiceReady: {
+    key: "blindfold.voiceReady",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };
 

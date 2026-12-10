@@ -36,6 +36,8 @@ declare global {
       spoken(): string[];
       /** What the fake microphone "hears" next, one phrase per listen. */
       hear(...phrases: string[]): void;
+      /** As if the voice pack had been downloaded earlier. */
+      installVoicePack(): void;
       /** Every built-in sound file, by kind. */
       soundUrls: Record<string, string>;
     };
@@ -171,10 +173,18 @@ setSpeechBackend({
 const toHear: string[] = [];
 let modelInstalled = false;
 setListeningBackend({
-  modelStatus: async () => ({ installed: modelInstalled, downloadMb: 148 }),
-  async downloadModel(onProgress) {
+  status: async () => ({
+    listening: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 148 },
+    speaking: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 93 },
+  }),
+  async download(onProgress) {
     for (const percent of [0, 40, 100]) onProgress(percent);
     modelInstalled = true;
+  },
+  async calibrate(onLevel) {
+    for (const level of [0.012, 0.009, 0.008]) onLevel(level);
+    await new Promise((done) => setTimeout(done, 50));
+    return 0.008; // a quiet room with a little hiss
   },
   async listen(onEvent) {
     onEvent({ kind: "speaking" });
@@ -191,6 +201,9 @@ window.__eighthRankE2e = {
   soundsPlayed: () => [...soundsPlayed],
   spoken: () => [...spoken],
   hear: (...phrases) => void toHear.push(...phrases),
+  installVoicePack() {
+    modelInstalled = true;
+  },
   soundUrls: { ...BUILT_IN_SOUNDS },
   startComputerGameFrom(fen, color) {
     useGameStore.getState().startGame({ color, level: 1 });
