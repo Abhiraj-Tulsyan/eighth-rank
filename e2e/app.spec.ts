@@ -665,10 +665,12 @@ test.describe("the end of a game", () => {
     await playMoves(page, [["g6", "f7"]]);
     await expect(card(page).getByRole("heading")).toHaveText("Draw");
     await expect(card(page)).toContainText("Stalemate · ½-½");
-    // The free board: New game and Analyse, no Play again.
+    // The free board: Reset board (as in the panel) and Analyse, no Play again.
     await expect(card(page).getByRole("button", { name: "Play again" })).toHaveCount(0);
-    await expect(card(page).getByRole("button", { name: "New game" })).toBeVisible();
     await expect(card(page).getByRole("button", { name: "Analyse" })).toBeVisible();
+    await card(page).getByRole("button", { name: "Reset board" }).click();
+    await expect(card(page)).toHaveCount(0);
+    await expectMoves(page, []);
   });
 });
 

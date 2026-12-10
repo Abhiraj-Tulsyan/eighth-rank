@@ -1,5 +1,5 @@
 import { Button, CloseButton, Group, Paper, Text, Title } from "@mantine/core";
-import { IconChartLine, IconPlayerPlay, IconPlus } from "@tabler/icons-react";
+import { IconChartLine, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
 import classes from "./GameOverCard.module.css";
 import { type Color, type GameOutcome, outcomeReason, resultOf, winnerOf } from "./game";
 
@@ -33,7 +33,7 @@ export function gameOverText(
 
 export interface GameOverCardProps {
   text: GameOverText;
-  /** On the free board: start over. (Against the computer, Play again takes its place.) */
+  /** On the free board: back to the start (Reset board). Against the computer, Play again takes its place. */
   onNewGame(): void;
   /** Only against the computer: a new game with the same choices, at once. */
   onPlayAgain?: () => void;
@@ -68,8 +68,8 @@ export function GameOverCard({ text, onNewGame, onPlayAgain, onAnalyse, onClose 
             Play again
           </Button>
         ) : (
-          <Button leftSection={<IconPlus size={16} />} onClick={onNewGame}>
-            New game
+          <Button leftSection={<IconRefresh size={16} />} onClick={onNewGame}>
+            Reset board
           </Button>
         )}
         <Button variant="default" leftSection={<IconChartLine size={16} />} onClick={onAnalyse}>
