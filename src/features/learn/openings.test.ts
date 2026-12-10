@@ -32,6 +32,7 @@ describe("the opening list", () => {
     expect(openings.every((o, i) => o.id === i)).toBe(true);
   });
 
+  // All 3,865 lines are replayed: about 10 s on a CI runner with coverage on.
   it("every line replays legally from the starting position, with the same moves as written", () => {
     for (const opening of openings) {
       const game = openingGame(opening);
@@ -42,7 +43,7 @@ describe("the opening list", () => {
         opening.name,
       ).toEqual(written);
     }
-  });
+  }, 60_000);
 
   it("knows 1. e4 e5 2. Nf3 Nc6 3. Bb5 as the Ruy Lopez, C60", () => {
     const ruy = openings.filter((o) => o.pgn === "1. e4 e5 2. Nf3 Nc6 3. Bb5");

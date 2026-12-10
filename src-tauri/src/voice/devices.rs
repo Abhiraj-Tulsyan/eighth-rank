@@ -21,6 +21,7 @@ fn name(device: Option<cpal::Device>) -> Option<String> {
 }
 
 /// ALSA's names for "whatever the system chose", which say nothing to a person.
+#[cfg(any(target_os = "linux", test))]
 fn is_generic(name: &str) -> bool {
     name.starts_with("Default") || name.contains("PipeWire") || name.contains("PulseAudio")
 }
@@ -49,22 +50,22 @@ fn pipewire_name(target: &str) -> Option<String> {
     description_from_wpctl(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// On Linux, a generic ALSA name is replaced by the device PipeWire chose
+/// (`target`: its default source or sink); elsewhere the name stays.
+fn person_readable(found: Option<String>, target: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if found.as_deref().is_some_and(is_generic) {
+        return pipewire_name(target).or(found);
+    }
+    let _ = target;
+    found
+}
+
 pub fn current() -> AudioDevices {
     let host = cpal::default_host();
-    let mut microphone = name(host.default_input_device());
-    let mut speaker = name(host.default_output_device());
-    #[cfg(target_os = "linux")]
-    {
-        if microphone.as_deref().is_some_and(is_generic) {
-            microphone = pipewire_name("@DEFAULT_AUDIO_SOURCE@").or(microphone);
-        }
-        if speaker.as_deref().is_some_and(is_generic) {
-            speaker = pipewire_name("@DEFAULT_AUDIO_SINK@").or(speaker);
-        }
-    }
     AudioDevices {
-        microphone,
-        speaker,
+        microphone: person_readable(name(host.default_input_device()), "@DEFAULT_AUDIO_SOURCE@"),
+        speaker: person_readable(name(host.default_output_device()), "@DEFAULT_AUDIO_SINK@"),
     }
 }
 
