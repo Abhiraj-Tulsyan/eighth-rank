@@ -100,7 +100,7 @@ pub fn read_wav(path: &Path) -> Vec<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The model for tests: EIGHTH_RANK_WHISPER_MODEL, or the developer cache.

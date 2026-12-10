@@ -13,7 +13,7 @@ pub const MAX_CHARS: usize = 300;
 /// The program that speaks on Linux.
 pub const SPD_SAY: &str = "spd-say";
 
-fn check_text(text: &str) -> AppResult<&str> {
+pub(crate) fn check_text(text: &str) -> AppResult<&str> {
     let text = text.trim();
     if text.is_empty() {
         return Err(AppError::InvalidInput("nothing to say".into()));
