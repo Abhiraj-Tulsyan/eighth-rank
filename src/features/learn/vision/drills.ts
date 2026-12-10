@@ -71,7 +71,9 @@ export const DRILL_GROUPS: readonly DrillGroup[] = [
     id: "find-square",
     title: "Find the square",
     summary: "A square is named: click it.",
-    modes: [{ drill: "find-square", label: "Find the square", how: "A square is named: click it on the board." }],
+    modes: [
+      { drill: "find-square", label: "Find the square", how: "A square is named: click it on the board." },
+    ],
     pieces: false,
   },
   {
@@ -341,14 +343,27 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
     case "find-square":
       return { ...common, code: square, kind: "find", square };
     case "name-square":
-      return { ...common, code: square, kind: "name", square, choices: squareChoices(nameChoices(rng, square)) };
+      return {
+        ...common,
+        code: square,
+        kind: "name",
+        square,
+        choices: squareChoices(nameChoices(rng, square)),
+      };
     case "light-dark":
       return { ...common, code: square, kind: "color", square, choices: LIGHT_DARK };
     case "piece-move": {
       // The target is where the piece goes; it starts on a square it can come from.
       const piece = pieceFor(ctx);
       const from = rng.pick(reach(piece, square));
-      return { ...common, code: `${PIECE_LETTER[piece]}${from}-${square}`, kind: "move", piece, from, to: square };
+      return {
+        ...common,
+        code: `${PIECE_LETTER[piece]}${from}-${square}`,
+        kind: "move",
+        piece,
+        from,
+        to: square,
+      };
     }
     case "piece-reach": {
       const piece = pieceFor(ctx);
@@ -369,7 +384,9 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
       } else if (rng.next() < 2 / 3) {
         other = rng.pick(nearMisses(square)); // same colour, so the colour gives nothing away
       } else {
-        other = rng.pick(ALL_SQUARES.filter((x) => offDiagonal(square, x) && squareColor(x) !== squareColor(square)));
+        other = rng.pick(
+          ALL_SQUARES.filter((x) => offDiagonal(square, x) && squareColor(x) !== squareColor(square)),
+        );
       }
       const [a, b] = rng.next() < 0.5 ? [square, other] : [other, square];
       return { ...common, code: `${a} ${b}`, kind: "same-diagonal", a, b, choices: YES_NO };
@@ -412,7 +429,10 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
         piece,
         from: square,
         to,
-        choices: distanceChoices(rng, piece, answer).map((n) => ({ value: countValue(n), label: countLabel(n) })),
+        choices: distanceChoices(rng, piece, answer).map((n) => ({
+          value: countValue(n),
+          label: countLabel(n),
+        })),
         route: shortestRoute(piece, square, to),
       };
     }
@@ -451,7 +471,10 @@ export interface ReachResult {
   extra: SquareName[];
 }
 
-export function reachResult(q: Extract<Question, { kind: "reach" }>, clicked: readonly SquareName[]): ReachResult {
+export function reachResult(
+  q: Extract<Question, { kind: "reach" }>,
+  clicked: readonly SquareName[],
+): ReachResult {
   const picked = new Set(clicked);
   return {
     found: q.squares.filter((sq) => picked.has(sq)),
@@ -528,7 +551,8 @@ export function distanceReason(q: Extract<Question, { kind: "distance" }>): stri
         ? `${from} and ${to} are on one diagonal.`
         : `${from} and ${to} are the same colour but not on one diagonal, so the bishop goes by way of ${via}.`;
     case "rook":
-      if (n === 1) return `${from} and ${to} are on the same ${fileOf(from) === fileOf(to) ? "file" : "rank"}.`;
+      if (n === 1)
+        return `${from} and ${to} are on the same ${fileOf(from) === fileOf(to) ? "file" : "rank"}.`;
       return `${from} and ${to} share no file or rank, so the rook turns once, at ${via}.`;
     case "queen":
       if (n === 1) return `${from} and ${to} are on one file, rank or diagonal.`;
@@ -571,8 +595,11 @@ export function judge(q: Question, given: string | readonly SquareName[], side: 
     const parts = [`You found ${r.found.length} of ${q.squares.length} squares`];
     if (r.missed.length > 0) parts.push(`missed ${list(r.missed)}`);
     if (r.extra.length > 0) {
+      const piece = PIECE_NAME[q.piece].toLowerCase();
       parts.push(
-        `${list(r.extra)} ${r.extra.length === 1 ? "is" : "are"} not ${PIECE_NAME[q.piece].toLowerCase()} moves from ${q.from}`,
+        r.extra.length === 1
+          ? `${list(r.extra)} is not a ${piece} move from ${q.from}`
+          : `${list(r.extra)} are not ${piece} moves from ${q.from}`,
       );
     }
     return {

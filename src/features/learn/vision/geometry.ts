@@ -158,11 +158,15 @@ export function diagonalNeighbours(square: SquareName): SquareName[] {
 /** The same diagonal on a board turned round (b1–h7 ↔ a2–g8). */
 export function rotateDiagonal(d: Diagonal): Diagonal {
   const ends = d.squares.map((sq) => squareAt(9 - fileOf(sq), 9 - rankOf(sq)) as SquareName);
-  return DIAGONALS.find((x) => x.squares.length === ends.length && ends.every((sq) => x.squares.includes(sq))) as Diagonal;
+  return DIAGONALS.find(
+    (x) => x.squares.length === ends.length && ends.every((sq) => x.squares.includes(sq)),
+  ) as Diagonal;
 }
 
 /** The diagonal seen in a mirror between the d- and e-files (b1–h7 ↔ a7–g1). */
 export function mirrorDiagonal(d: Diagonal): Diagonal {
   const ends = d.squares.map((sq) => squareAt(9 - fileOf(sq), rankOf(sq)) as SquareName);
-  return DIAGONALS.find((x) => x.squares.length === ends.length && ends.every((sq) => x.squares.includes(sq))) as Diagonal;
+  return DIAGONALS.find(
+    (x) => x.squares.length === ends.length && ends.every((sq) => x.squares.includes(sq)),
+  ) as Diagonal;
 }

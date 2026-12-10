@@ -17,7 +17,7 @@
  *     also had `PRIOR` quick right answers, and only an item's last `WINDOW`
  *     answers count: one early miss gives a small, temporary nudge.
  */
-import { Rng } from "./random";
+import type { Rng } from "./random";
 
 /** One answer from the past, oldest first. `review`: asked again as a weak item. */
 export interface PastAnswer {

@@ -65,7 +65,8 @@ export function placeFrom(other: SquareName, target: SquareName, side: Color): s
   const sign = side === "white" ? 1 : -1;
   const right = (fileOf(other) - fileOf(target)) * sign;
   const up = (rankOf(other) - rankOf(target)) * sign;
-  const across = right === 0 ? "" : count(Math.abs(right), "file") + (right > 0 ? " to the right" : " to the left");
+  const across =
+    right === 0 ? "" : count(Math.abs(right), "file") + (right > 0 ? " to the right" : " to the left");
   const along = up === 0 ? "" : count(Math.abs(up), "rank") + (up > 0 ? " above" : " below");
   if (across && along) return `${across} and ${along} ${target}`;
   if (across) return `${across} of ${target}`;
