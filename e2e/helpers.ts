@@ -14,6 +14,12 @@ async function squareCenter(page: Page, square: string): Promise<{ x: number; y:
   return { x: box.x + (col + 0.5) * size, y: box.y + (row + 0.5) * size };
 }
 
+/** Clicks one square (an empty one too), honouring the board's orientation. */
+export async function clickSquare(page: Page, square: string): Promise<void> {
+  const { x, y } = await squareCenter(page, square);
+  await page.mouse.click(x, y);
+}
+
 /** Moves by clicking the piece, then its destination. */
 export async function clickMove(page: Page, from: string, to: string): Promise<void> {
   for (const square of [from, to]) {

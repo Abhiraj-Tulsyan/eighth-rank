@@ -33,6 +33,27 @@
   flex-shrink: 0;
 }
 
+/*
+ * Four tabs in one row: the short names keep their width, and the long last one
+ * ("World Championships") wraps inside its tab instead of moving to a second row.
+ */
+.tabList {
+  flex-wrap: nowrap;
+}
+
+.tab {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.tab:last-child {
+  flex: 1 1 auto;
+  min-width: min-content;
+  white-space: normal;
+  text-align: center;
+}
+
 .header {
   flex-shrink: 0;
   display: flex;

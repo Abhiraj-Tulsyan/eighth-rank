@@ -89,6 +89,12 @@ export const commands = {
 	voiceCancel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_cancel", undefined, options),
 	/** The microphone and speaker in use, for the microphone check. */
 	voiceDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDevices_Serialize>("voice_devices", undefined, options),
+	/** Saves a finished (or stopped) Board vision session with its answers. */
+	visionSaveSession: (session: VisionSessionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<VisionSessionSummary_Serialize>("vision_save_session", { session }, options),
+	/** A Board vision drill's recent answers (oldest first) and last sessions (newest first). */
+	visionProgress: (drill: string, options?: InvokeOptions) => __TAURI_INVOKE<VisionProgress_Serialize>("vision_progress", { drill }, options),
+	/** The latest session of every Board vision drill tried. */
+	visionOverview: (options?: InvokeOptions) => __TAURI_INVOKE<VisionSessionSummary_Serialize[]>("vision_overview", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -393,6 +399,135 @@ export type ThemeCount = {
 	count: number,
 };
 
+/**  One saved answer, with the side its session was played from. */
+export type VisionAnswer = {
+	sessionId: string,
+	side: string,
+	target: string,
+	prompt: string,
+	given: string,
+	correct: boolean,
+	review: boolean,
+	ms: number,
+	/**  When its session ended. */
+	endedAt: number,
+};
+
+export type VisionAnswerInput = {
+	/**  A square ("e4") or a diagonal ("b1-h7"). */
+	target: string,
+	/**  The question in short form ("Nb1-c3"). */
+	prompt: string,
+	/**  The first answer given. */
+	given: string,
+	/**  Right at the first try. */
+	correct: boolean,
+	/**  Asked again as a weak item. */
+	review: boolean,
+	ms: number,
+};
+
+/**  A drill's recent answers (oldest first) and its last sessions (newest first). */
+export type VisionProgress = VisionProgress_Serialize | VisionProgress_Deserialize;
+
+/**  A drill's recent answers (oldest first) and its last sessions (newest first). */
+export type VisionProgress_Deserialize = {
+	answers: VisionAnswer[],
+	sessions: VisionSessionSummary_Deserialize[],
+};
+
+/**  A drill's recent answers (oldest first) and its last sessions (newest first). */
+export type VisionProgress_Serialize = {
+	answers: VisionAnswer[],
+	sessions: VisionSessionSummary_Serialize[],
+};
+
+/**  A session as the frontend sends it to be saved, with its answers in the order asked. */
+export type VisionSessionInput = VisionSessionInput_Serialize | VisionSessionInput_Deserialize;
+
+/**  A session as the frontend sends it to be saved, with its answers in the order asked. */
+export type VisionSessionInput_Deserialize = {
+	/**  e.g. "find-square". */
+	drill: string,
+	/**  The drill's own choice, e.g. the piece ("knight", "all"); "" if none. */
+	variant: string,
+	/**  "white" or "black": the side the board was seen from. */
+	side: string,
+	/**  "edges", "squares" or "hidden". */
+	coordinates: string,
+	/**  Set for a session of so many questions… */
+	plannedQuestions?: number | null,
+	/**  …or for a sprint (exactly one of the two). */
+	sprintSeconds?: number | null,
+	startedAt: number,
+	endedAt: number,
+	/**  False if the session was stopped before the end. */
+	completed: boolean,
+	answers: VisionAnswerInput[],
+};
+
+/**  A session as the frontend sends it to be saved, with its answers in the order asked. */
+export type VisionSessionInput_Serialize = {
+	/**  e.g. "find-square". */
+	drill: string,
+	/**  The drill's own choice, e.g. the piece ("knight", "all"); "" if none. */
+	variant: string,
+	/**  "white" or "black": the side the board was seen from. */
+	side: string,
+	/**  "edges", "squares" or "hidden". */
+	coordinates: string,
+	/**  Set for a session of so many questions… */
+	plannedQuestions: number | null,
+	/**  …or for a sprint (exactly one of the two). */
+	sprintSeconds: number | null,
+	startedAt: number,
+	endedAt: number,
+	/**  False if the session was stopped before the end. */
+	completed: boolean,
+	answers: VisionAnswerInput[],
+};
+
+/**  A saved session and its score. */
+export type VisionSessionSummary = VisionSessionSummary_Serialize | VisionSessionSummary_Deserialize;
+
+/**  A saved session and its score. */
+export type VisionSessionSummary_Deserialize = {
+	id: string,
+	drill: string,
+	variant: string,
+	side: string,
+	coordinates: string,
+	plannedQuestions?: number | null,
+	sprintSeconds?: number | null,
+	startedAt: number,
+	endedAt: number,
+	completed: boolean,
+	answers: number,
+	/**  Right at the first try. */
+	correct: number,
+	/**  The median time to answer. */
+	medianMs?: number | null,
+};
+
+/**  A saved session and its score. */
+export type VisionSessionSummary_Serialize = {
+	id: string,
+	drill: string,
+	variant: string,
+	side: string,
+	coordinates: string,
+	plannedQuestions: number | null,
+	sprintSeconds: number | null,
+	startedAt: number,
+	endedAt: number,
+	completed: boolean,
+	answers: number,
+	/**  Right at the first try. */
+	correct: number,
+	/**  The median time to answer. */
+	medianMs: number | null,
+};
+
 export type VoiceStatus = VoiceStatus_Serialize | VoiceStatus_Deserialize;
 
 export type VoiceStatus_Deserialize = {
@@ -465,6 +600,9 @@ export type MockCommandHandlers = {
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
     voiceCancel: () => null | Promise<null>,
     voiceDevices: () => AudioDevices_Serialize | Promise<AudioDevices_Serialize>,
+    visionSaveSession: (args: { session: VisionSessionInput_Deserialize }) => VisionSessionSummary_Serialize | Promise<VisionSessionSummary_Serialize>,
+    visionProgress: (args: { drill: string }) => VisionProgress_Serialize | Promise<VisionProgress_Serialize>,
+    visionOverview: () => VisionSessionSummary_Serialize[] | Promise<VisionSessionSummary_Serialize[]>,
 };
 
 /**
@@ -577,6 +715,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
             case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
             case "voice_devices": calls.push({ command: "voiceDevices", args }); return mockCommandHandler(mockHandlers.voiceDevices, "voice_devices", args);
+            case "vision_save_session": calls.push({ command: "visionSaveSession", args }); return mockCommandHandler(mockHandlers.visionSaveSession, "vision_save_session", args);
+            case "vision_progress": calls.push({ command: "visionProgress", args }); return mockCommandHandler(mockHandlers.visionProgress, "vision_progress", args);
+            case "vision_overview": calls.push({ command: "visionOverview", args }); return mockCommandHandler(mockHandlers.visionOverview, "vision_overview", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

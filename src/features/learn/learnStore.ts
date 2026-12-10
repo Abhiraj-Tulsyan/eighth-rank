@@ -1,6 +1,7 @@
 /**
  * What the Learn page shows: the tab, the item picked in each tab, the opening
- * being practised and the endgame being played. Kept while the app runs, so
+ * being practised and the endgame being played (Board vision keeps its own
+ * state in vision/visionStore.ts). Kept while the app runs, so
  * leaving the page and coming back returns to it. The rules live in the pure
  * modules (openingPractice.ts, endgameSession.ts); this only holds the state.
  */
@@ -10,7 +11,7 @@ import { type EndgameSession, playLearnerMove, startSession } from "./endgameSes
 import { ENDGAMES, endgameById } from "./endgames";
 import { type Practice, playBookMove, startPractice, tryMove } from "./openingPractice";
 
-export type LearnTab = "openings" | "endgames" | "championships";
+export type LearnTab = "vision" | "openings" | "endgames" | "championships";
 
 interface LearnState {
   tab: LearnTab;
@@ -46,7 +47,7 @@ interface LearnActions {
 }
 
 export const LEARN_START: LearnState = {
-  tab: "openings",
+  tab: "vision",
   query: "",
   family: null,
   openingId: null,

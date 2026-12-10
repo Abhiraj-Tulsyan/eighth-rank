@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { currentPosition, legalDests, newGame } from "@/features/game/game";
 import { renderWithMantine } from "@/test/render";
@@ -67,6 +67,33 @@ describe("Board", () => {
     const { unmount } = renderWithMantine(<Board {...props()} />);
     unmount();
     expect(screen.queryByTestId("board")).not.toBeInTheDocument();
+  });
+});
+
+describe("square drawings, square presses and coordinates", () => {
+  it("draws SVG on squares under the pieces, and replaces them", async () => {
+    const svg = (square: "e4" | "d5") => ({
+      square,
+      svg: `<g data-mark="target" data-square="${square}"></g>`,
+    });
+    const { rerender } = renderWithMantine(<Board {...props({ squareSvgs: [svg("e4")] })} />);
+    const marks = () =>
+      [...screen.getByTestId("board").querySelectorAll(".cg-custom-below [data-mark]")].map((m) =>
+        m.getAttribute("data-square"),
+      );
+    await waitFor(() => expect(marks()).toEqual(["e4"]));
+    rerender(<Board {...props({ squareSvgs: [svg("d5")] })} />);
+    await waitFor(() => expect(marks()).toEqual(["d5"]));
+    // Recreated with other coordinates, the board still shows them.
+    rerender(<Board {...props({ squareSvgs: [svg("d5")], coordinates: false })} />);
+    await waitFor(() => expect(marks()).toEqual(["d5"]));
+  });
+
+  it("puts coordinates on every square when asked", () => {
+    renderWithMantine(<Board {...props({ coordinates: "squares" })} />);
+    const board = screen.getByTestId("board");
+    expect(board.querySelectorAll("coords.squares")).toHaveLength(8);
+    expect(board.querySelectorAll("coords.files")).toHaveLength(0);
   });
 });
 

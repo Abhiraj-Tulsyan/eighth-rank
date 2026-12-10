@@ -35,6 +35,11 @@ fn seed(conn: &Connection, version: usize) {
             seed_v1(conn);
             seed_v2(conn);
         }
+        3 => {
+            seed_v1(conn);
+            seed_v2(conn);
+            seed_v3(conn);
+        }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
 }
@@ -76,6 +81,25 @@ fn seed_v2(conn: &Connection) {
           ('00008', 1, 1, 1765000000000, 1765000000000),
           ('0000D', 0, 3, 1765000000100, 1765000009000),
           ('zZ9xY', 1, 2, 1765000000200, 1765000005000);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v3(conn: &Connection) {
+    conn.execute_batch(
+        r#"
+        INSERT INTO vision_sessions (id, drill, variant, side, coordinates, planned_questions, sprint_seconds, started_at, ended_at, completed) VALUES
+          ('01938a6b-0000-7000-8000-0000000000b1', 'find-square', '', 'white', 'edges', 10, NULL, 1765000000000, 1765000030000, 1),
+          ('01938a6b-0000-7000-8000-0000000000b2', 'distance', 'knight', 'black', 'hidden', NULL, 30, 1765000100000, 1765000130000, 1),
+          ('01938a6b-0000-7000-8000-0000000000b3', 'diagonal-name', '', 'white', 'squares', 20, NULL, 1765000200000, 1765000210000, 0);
+        INSERT INTO vision_answers (session_id, ordinal, target, prompt, given, correct, review, ms) VALUES
+          ('01938a6b-0000-7000-8000-0000000000b1', 0, 'e4', 'e4', 'e4', 1, 0, 1234),
+          ('01938a6b-0000-7000-8000-0000000000b1', 1, 'd5', 'd5', 'e4', 0, 0, 2950),
+          ('01938a6b-0000-7000-8000-0000000000b1', 2, 'a1', 'a1', 'a1', 1, 1, 0),
+          ('01938a6b-0000-7000-8000-0000000000b2', 0, 'a1', 'Na1-b2', '2', 0, 0, 4100),
+          ('01938a6b-0000-7000-8000-0000000000b2', 1, 'h8', 'Nh8-g6', '1', 1, 0, 3600000),
+          ('01938a6b-0000-7000-8000-0000000000b3', 0, 'b1-h7', 'b1-h7', 'a2-g8', 0, 0, 5000);
         "#,
     )
     .unwrap();

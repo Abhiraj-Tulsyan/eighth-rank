@@ -1,10 +1,13 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { clickMove, expectMoves, moves, openApp } from "./helpers";
+import { clickMove, clickSquare, dragMove, expectMoves, moves, openApp } from "./helpers";
 
+/** Opens the Learn page on the Openings tab (Board vision is the first tab). */
 async function openLearn(page: Page) {
   await openApp(page);
   await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
+  await expect(page.getByRole("tab", { name: "Board vision" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Openings" }).click();
   await expect(page.getByRole("tab", { name: "Openings" })).toHaveAttribute("aria-selected", "true");
 }
 
@@ -119,5 +122,235 @@ test.describe("learn: World Championship games", () => {
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
     await page.keyboard.press("End");
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bf4"); // 46...Bf4, 0-1
+  });
+});
+
+// ---------------------------------------------------------------- Board vision
+
+/** Opens a Board vision drill's page. */
+async function openDrill(page: Page, title: string) {
+  await openApp(page);
+  await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
+  await expect(page.getByRole("tab", { name: "Board vision" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("list", { name: "Board vision drills" }).getByRole("button", { name: title }).click();
+  await expect(page.getByTestId("vision-drill")).toHaveText(title);
+}
+
+/** Picks an option of a labelled setting (the radio itself is hidden under its label). */
+async function choose(page: Page, group: string, label: string) {
+  await page.getByRole("radiogroup", { name: group }).getByText(label, { exact: true }).click();
+}
+
+const prompt = async (page: Page) => (await page.getByTestId("vision-prompt").textContent()) ?? "";
+const feedback = (page: Page) => page.getByTestId("vision-feedback");
+const mark = (page: Page, kind: string) => page.locator(`[data-testid="board"] [data-mark="${kind}"]`);
+const fileNo = (sq: string) => sq.charCodeAt(0) - 96;
+const rankNo = (sq: string) => Number(sq[1]);
+/** FIDE Laws Art. 2.1: h1 is light, so a square is dark when file + rank is even. */
+const colourOf = (sq: string) => ((fileNo(sq) + rankNo(sq)) % 2 === 0 ? "dark" : "light");
+
+/** The square of the one piece on the board (chessground keeps it on the element). */
+async function pieceSquare(page: Page): Promise<string> {
+  return page
+    .locator('[data-testid="board"] piece:not(.ghost)')
+    .evaluate((el) => (el as HTMLElement & { cgKey: string }).cgKey);
+}
+
+test.describe("learn: board vision", () => {
+  test("every control on a drill page and every choice is at least 24 px each way", async ({ page }) => {
+    await openDrill(page, "Piece distance");
+    const sizes = async (selector: string) =>
+      page.locator(selector).evaluateAll((els) =>
+        els.map((e) => {
+          const r = e.getBoundingClientRect();
+          return Math.min(r.width, r.height);
+        }),
+      );
+    const segments = await sizes(".mantine-SegmentedControl-label");
+    expect(segments.length).toBeGreaterThan(10);
+    for (const size of segments) expect(size).toBeGreaterThanOrEqual(24);
+    await page.getByRole("button", { name: "Start" }).click();
+    const choices = await sizes('[data-testid="vision-prompt"] ~ * button, .mantine-ScrollArea-root button');
+    expect(choices.length).toBeGreaterThanOrEqual(3);
+    for (const size of choices) expect(size).toBeGreaterThanOrEqual(24);
+  });
+
+  test("find the square: a click on the right square goes on; a miss shows it, and clicking it goes on", async ({
+    page,
+  }) => {
+    await openDrill(page, "Find the square");
+    await choose(page, "Board seen from", "White");
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByTestId("vision-counter")).toHaveText("1 / 10");
+
+    await clickSquare(page, await prompt(page));
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+    await expect(page.getByTestId("vision-counter")).toHaveText("2 / 10"); // on by itself
+
+    const target = await prompt(page);
+    const wrong = target === "a1" ? "h8" : "a1";
+    await clickSquare(page, wrong);
+    await expect(feedback(page)).toHaveAttribute("data-correct", "false");
+    await expect(page.getByTestId("vision-sentence")).toContainText(`You clicked ${wrong}`);
+    await expect(mark(page, "wrong")).toHaveAttribute("data-square", wrong);
+    await expect(mark(page, "target")).toHaveAttribute("data-square", target);
+    await clickSquare(page, target); // the right square, shown: on to the next question
+    await expect(page.getByTestId("vision-counter")).toHaveText("3 / 10");
+    await expect(page.getByTestId("vision-score")).toHaveText("1 of 2 right at the first try");
+  });
+
+  test("find the square from Black's side, then the session's results, progress and heat map", async ({
+    page,
+  }) => {
+    await openDrill(page, "Find the square");
+    await choose(page, "Board seen from", "Black");
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    for (let i = 1; i <= 10; i++) {
+      await expect(page.getByTestId("vision-counter")).toHaveText(`${i} / 10`);
+      await clickSquare(page, await prompt(page));
+      await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+      await page.keyboard.press("Enter"); // no need to wait for it to go on
+      if (i < 10) await expect(feedback(page)).toHaveCount(0);
+    }
+    await expect(page.getByTestId("vision-result-score")).toHaveText("10 / 10");
+    await expect(page.getByTestId("vision-saved")).toBeVisible();
+    await expect(mark(page, "right")).toHaveCount(10);
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByTestId("vision-summary")).toContainText(
+      "Your last 10 answers as Black: 100% right first time",
+    );
+    await expect(mark(page, "heat")).toHaveCount(10);
+    await expect(page.getByRole("list", { name: "Last sessions" })).toContainText("10/10");
+    await page.getByRole("button", { name: "Back to the drills" }).click();
+    await expect(page.getByRole("button", { name: "Find the square" })).toContainText("10/10");
+  });
+
+  test("name the square: the marked square's name is picked by its number key", async ({ page }) => {
+    await openDrill(page, "Name the square");
+    await page.getByRole("button", { name: "Start" }).click();
+    const target = (await mark(page, "target").getAttribute("data-square")) ?? "";
+    const labels = await page
+      .locator("[data-result], button")
+      .filter({ hasText: /^[a-h][1-8]/ })
+      .allTextContents();
+    const place = labels.findIndex((l) => l.startsWith(target)) + 1;
+    expect(place).toBeGreaterThan(0);
+    await page.keyboard.press(String(place));
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+    await expect(mark(page, "right")).toHaveAttribute("data-square", target);
+  });
+
+  test("light or dark: the board stays covered until the answer (L or D)", async ({ page }) => {
+    await openDrill(page, "Light or dark");
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByTestId("vision-cover")).toBeVisible();
+    const square = await prompt(page);
+    await page.keyboard.press(colourOf(square) === "light" ? "l" : "d");
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+    await expect(page.getByTestId("vision-cover")).toHaveCount(0);
+    await expect(page.getByTestId("vision-counter")).toHaveText("2 / 10");
+    const next = await prompt(page);
+    await page.getByRole("button", { name: colourOf(next) === "light" ? /^Dark/ : /^Light/ }).click();
+    await expect(page.getByTestId("vision-sentence")).toContainText(`${next} is ${colourOf(next)}:`);
+  });
+
+  test("piece moves: the move named is played by dragging or clicking; a wrong one goes back with an arrow", async ({
+    page,
+  }) => {
+    await openDrill(page, "Piece moves");
+    await choose(page, "Piece", "Knight");
+    await choose(page, "Board seen from", "White");
+    await page.getByRole("button", { name: "Start" }).click();
+    const to = (await prompt(page)).slice(1); // "Nc3"
+    await expect(page.getByTestId("vision-words")).toHaveText(`Knight to ${to}: play it on the board.`);
+    await dragMove(page, await pieceSquare(page), to);
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+    await expect(page.getByTestId("vision-counter")).toHaveText("2 / 10");
+
+    const from = await pieceSquare(page);
+    const next = (await prompt(page)).slice(1);
+    const wrong = ["a1", "h8", "a8"].find((sq) => sq !== next && sq !== from) as string;
+    await clickMove(page, from, wrong);
+    await expect(feedback(page)).toHaveAttribute("data-correct", "false");
+    await expect(page.getByTestId("vision-sentence")).toContainText(`You moved to ${wrong},`);
+    await expect.poll(() => pieceSquare(page)).toBe(from); // the piece went back
+    await expect(page.locator('[data-testid="board"] svg.cg-shapes line')).toHaveCount(1);
+  });
+
+  test("every square it reaches: squares are clicked, then Check shows what was missed", async ({ page }) => {
+    await openDrill(page, "Piece moves");
+    await choose(page, "Mode", "Every square it reaches");
+    await choose(page, "Piece", "Knight");
+    await page.getByRole("button", { name: "Start" }).click();
+    const from = await pieceSquare(page);
+    // A knight's moves, counted here: one file and two ranks away, or two files and one rank.
+    const reach: string[] = [];
+    for (let f = 1; f <= 8; f++) {
+      for (let r = 1; r <= 8; r++) {
+        const [x, y] = [Math.abs(f - fileNo(from)), Math.abs(r - rankNo(from))];
+        if ((x === 1 && y === 2) || (x === 2 && y === 1)) reach.push(`${String.fromCharCode(96 + f)}${r}`);
+      }
+    }
+    const [left, ...rest] = reach;
+    for (const sq of rest) await clickSquare(page, sq);
+    await expect(mark(page, "picked")).toHaveCount(rest.length);
+    await page.getByRole("button", { name: /^Check/ }).click();
+    await expect(feedback(page)).toHaveAttribute("data-correct", "false");
+    await expect(mark(page, "missed")).toHaveAttribute("data-square", left as string);
+    await expect(page.getByTestId("vision-sentence")).toContainText(
+      `You found ${rest.length} of ${reach.length} squares; missed ${left}`,
+    );
+  });
+
+  test("diagonals: yes or no by key, and the marked diagonal named by its ends", async ({ page }) => {
+    await openDrill(page, "Diagonals");
+    await page.getByRole("button", { name: "Start" }).click();
+    const [a, b] = (await page.getByTestId("vision-words").textContent())?.match(/[a-h][1-8]/g) ?? [];
+    const same =
+      Math.abs(fileNo(a as string) - fileNo(b as string)) ===
+      Math.abs(rankNo(a as string) - rankNo(b as string));
+    await page.keyboard.press(same ? "y" : "n");
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+    await page.getByRole("button", { name: "Stop the session" }).click();
+    await page.getByRole("button", { name: "Done" }).click();
+
+    await choose(page, "Mode", "Name the diagonal");
+    await page.getByRole("button", { name: "Start" }).click();
+    const squares = await mark(page, "line").evaluateAll((els) =>
+      els.map((e) => e.getAttribute("data-square") ?? ""),
+    );
+    // Named by its ends, the left end (lower file) first.
+    squares.sort();
+    const name = `${squares[0]}–${squares.at(-1)}`;
+    await page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+    await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+  });
+
+  test("piece distance: a wrong number draws a shortest route and gives the reason; a sprint counts down", async ({
+    page,
+  }) => {
+    await openDrill(page, "Piece distance");
+    await choose(page, "Piece", "Bishop");
+    await choose(page, "Length", "30 s sprint");
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByTestId("vision-counter")).toHaveText(/^0:(30|29|28)$/);
+    const [from, to] = (await page.getByTestId("vision-words").textContent())?.match(/[a-h][1-8]/g) ?? [];
+    // A bishop: never to the other colour, one move on a shared diagonal, else two.
+    const answer =
+      colourOf(from as string) !== colourOf(to as string)
+        ? "never"
+        : Math.abs(fileNo(from as string) - fileNo(to as string)) ===
+            Math.abs(rankNo(from as string) - rankNo(to as string))
+          ? "1"
+          : "2";
+    const wrong = answer === "1" ? "2" : "1";
+    await page.keyboard.press(wrong);
+    await expect(feedback(page)).toHaveAttribute("data-correct", "false");
+    await expect(page.getByTestId("vision-sentence")).toContainText(from as string);
+    await expect(page.locator('[data-testid="board"] svg.cg-shapes line')).toHaveCount(
+      answer === "never" ? 0 : Number(answer),
+    );
+    await expect(page.getByRole("button", { name: /^Next/ })).toBeVisible();
   });
 });

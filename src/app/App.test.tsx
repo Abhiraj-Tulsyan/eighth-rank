@@ -22,10 +22,20 @@ import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { startSession } from "@/features/learn/endgameSession";
 import { resetLearnStore, useLearnStore } from "@/features/learn/learnStore";
+import { answerOf } from "@/features/learn/vision/drills";
+import { rotate180 } from "@/features/learn/vision/squares";
+import { useVisionStore } from "@/features/learn/vision/visionStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
-import { type AppInfo_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
+import {
+  type AppInfo_Serialize,
+  type MockCommandHandlers,
+  mockCommands,
+  type VisionAnswer,
+  type VisionSessionInput_Deserialize,
+  type VisionSessionSummary_Serialize,
+} from "@/lib/bindings";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
 
@@ -1246,6 +1256,7 @@ describe("analysis page", () => {
 describe("learn page", () => {
   beforeEach(() => {
     resetLearnStore();
+    useLearnStore.setState({ tab: "openings" }); // these tests start on the openings (Board vision is first)
     useAnalysisBoard.getState().load(newTree());
   });
 
@@ -1253,13 +1264,21 @@ describe("learn page", () => {
   /** The move list as text, e.g. "1.e4e52.Nf3…" (… for Black's move still to come). */
   const moveText = () => screen.getByRole("list", { name: "Moves" }).textContent;
 
-  it("is in the navigation, with openings, endgames and World Championship games", async () => {
+  it("is in the navigation, with board vision, openings, endgames and World Championship games", async () => {
+    resetLearnStore(); // a first visit
     backend();
     renderApp("/");
     await screen.findByTestId("board");
     await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
 
-    expect(await screen.findByRole("tab", { name: "Openings", selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Board vision",
+      "Openings",
+      "Endgames",
+      "World Championships",
+    ]);
+    await userEvent.click(screen.getByRole("tab", { name: "Openings" }));
     const families = await screen.findByRole("list", { name: "Opening families" });
     expect(within(families).getByRole("button", { name: "Sicilian Defense" })).toHaveTextContent("400");
     await userEvent.click(screen.getByRole("tab", { name: "Endgames" }));
@@ -1519,5 +1538,490 @@ describe("puzzles page", () => {
     });
     renderApp("/puzzles");
     expect(await screen.findByText(/Could not load a puzzle: the puzzle set is missing/)).toBeInTheDocument();
+  });
+});
+
+describe("board vision (Learn)", () => {
+  const vision = () => useVisionStore.getState();
+  const current = () => {
+    const s = vision().session;
+    if (!s) throw new Error("no session");
+    return s;
+  };
+  const marks = (kind: string) =>
+    [...document.querySelectorAll(`[data-testid="board"] [data-mark="${kind}"]`)].map((m) =>
+      m.getAttribute("data-square"),
+    );
+  const feedback = () => screen.getByTestId("vision-feedback");
+
+  /** The backend with Board vision sessions kept in memory, as the database would. */
+  function visionBackend(overrides: Partial<MockCommandHandlers> = {}) {
+    const sessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
+    const saved: VisionSessionInput_Deserialize[] = [];
+    backend({
+      visionSaveSession: ({ session }) => {
+        saved.push(session);
+        const id = `01938a6b-0000-7000-8000-${String(sessions.length + 1).padStart(12, "0")}`;
+        const summary: VisionSessionSummary_Serialize = {
+          id,
+          drill: session.drill,
+          variant: session.variant,
+          side: session.side,
+          coordinates: session.coordinates,
+          plannedQuestions: session.plannedQuestions ?? null,
+          sprintSeconds: session.sprintSeconds ?? null,
+          startedAt: session.startedAt,
+          endedAt: session.endedAt,
+          completed: session.completed,
+          answers: session.answers.length,
+          correct: session.answers.filter((a) => a.correct).length,
+          medianMs: 1000,
+        };
+        sessions.push({
+          summary,
+          answers: session.answers.map((a) => ({
+            ...a,
+            sessionId: id,
+            side: session.side,
+            endedAt: session.endedAt,
+          })),
+        });
+        return summary;
+      },
+      visionProgress: ({ drill }) => {
+        const mine = sessions.filter((s) => s.summary.drill === drill);
+        return { answers: mine.flatMap((s) => s.answers), sessions: mine.map((s) => s.summary).reverse() };
+      },
+      visionOverview: () => sessions.map((s) => s.summary),
+      ...overrides,
+    });
+    return { saved };
+  }
+
+  async function openDrill(title: string) {
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("button", { name: title }));
+    expect(await screen.findByTestId("vision-drill")).toHaveTextContent(title);
+  }
+
+  async function choose(group: string, label: string) {
+    await userEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByLabelText(label));
+  }
+
+  /** Answers the question on screen rightly (or with `given`) and goes on. */
+  function play(given?: string) {
+    const q = current().question;
+    act(() => vision().answer(given ?? (q.kind === "reach" ? q.squares : answerOf(q))));
+    act(() => vision().next());
+  }
+
+  it("is the first Learn tab: six drills, each with its settings and progress", async () => {
+    visionBackend();
+    renderApp("/learn");
+    expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "Board vision drills" });
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual([
+      "Find the square",
+      "Name the square",
+      "Light or dark",
+      "Piece moves",
+      "Diagonals",
+      "Piece distance",
+    ]);
+    await userEvent.click(within(list).getByRole("button", { name: "Piece moves" }));
+    expect(screen.getByTestId("vision-how")).toHaveTextContent("play it on the board");
+    for (const group of ["Mode", "Piece", "Board seen from", "Coordinates", "Length", "Show progress"]) {
+      expect(screen.getByRole("radiogroup", { name: group })).toBeInTheDocument();
+    }
+    // Random side by default; untimed ten questions; coordinates on the edges.
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Board seen from" })).getByLabelText("Random"),
+    ).toBeChecked();
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Length" })).getByLabelText("10 questions"),
+    ).toBeChecked();
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+    await choose("Mode", "Every square it reaches");
+    expect(screen.getByTestId("vision-how")).toHaveTextContent("Click every square the piece can move to");
+    await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
+    expect(await screen.findByRole("list", { name: "Board vision drills" })).toBeInTheDocument();
+  });
+
+  it("find the square: a right click goes on by itself; a miss shows the square, says where the click was and waits", async () => {
+    visionBackend();
+    await openDrill("Find the square");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+    const first = current().question;
+    if (first.kind !== "find") throw new Error("not a find question");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent(first.square);
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("1 / 10");
+
+    act(() => vision().answer(first.square));
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+    expect(feedback()).toHaveTextContent("Right");
+    await waitFor(() => expect(marks("right")).toEqual([first.square]));
+    await waitFor(() => expect(current().status).toBe("asking"), { timeout: 2000 }); // on by itself
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("2 / 10");
+
+    const second = current().question;
+    if (second.kind !== "find") throw new Error("not a find question");
+    const turned = rotate180(second.square);
+    act(() => vision().answer(turned));
+    expect(feedback()).toHaveAttribute("data-correct", "false");
+    expect(feedback()).toHaveTextContent(`Wrong`);
+    expect(feedback()).toHaveTextContent(`The answer: ${second.square}`);
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(
+      `You clicked ${turned}: that is where ${second.square} would be if the board were turned round.`,
+    );
+    await waitFor(() => expect(marks("wrong")).toEqual([turned]));
+    expect(marks("target")).toEqual([second.square]);
+    await new Promise((done) => setTimeout(done, 900));
+    expect(current().status).toBe("answered"); // a miss waits for the learner
+    await userEvent.keyboard("{Enter}");
+    expect(current().status).toBe("asking");
+    expect(screen.getByTestId("vision-score")).toHaveTextContent("1 of 2 right at the first try");
+  });
+
+  it("a session of ten is scored, saved, and shown in the progress with its heat map and in the list", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Find the square");
+    await choose("Board seen from", "Black");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    let missed = "";
+    for (let i = 0; i < 10; i++) {
+      const q = current().question;
+      if (q.kind !== "find") throw new Error("not a find question");
+      if (i === 4) {
+        missed = q.square;
+        play(q.square === "a1" ? "b1" : "a1");
+      } else {
+        play();
+      }
+    }
+    const results = await screen.findByTestId("vision-results");
+    expect(within(results).getByTestId("vision-result-score")).toHaveTextContent("9 / 10");
+    expect(within(results).getByTestId("vision-missed")).toHaveTextContent(`Missed: ${missed}.`);
+    expect(await screen.findByTestId("vision-saved")).toHaveTextContent("Saved to your progress.");
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      drill: "find-square",
+      variant: "",
+      side: "black",
+      coordinates: "edges",
+      plannedQuestions: 10,
+      sprintSeconds: null,
+      completed: true,
+    });
+    expect(saved[0]?.answers).toHaveLength(10);
+    expect(saved[0]?.answers[4]).toMatchObject({ target: missed, correct: false });
+    // The results board: every square asked, right or wrong.
+    await waitFor(() => expect(marks("wrong")).toEqual([missed]));
+    expect(marks("right")).toHaveLength(9);
+
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByTestId("vision-summary")).toHaveTextContent(
+      "Your last 10 answers as Black: 90% right first time",
+    );
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Show progress" })).getByLabelText("As Black"),
+    ).toBeChecked();
+    await waitFor(() => expect(marks("heat")).toHaveLength(10));
+    const heat = document.querySelector(`[data-mark="heat"][data-square="${missed}"]`);
+    expect(heat).toHaveAttribute("data-value", "0");
+    expect(heat).toHaveAttribute("data-step", "4"); // the darkest
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    expect(within(screen.getByRole("list", { name: "Last sessions" })).getByText("9/10")).toBeInTheDocument();
+    await choose("Heat map on the board", "Speed");
+    await waitFor(() =>
+      expect(document.querySelector('[data-mark="heat"]')?.getAttribute("data-value")).toMatch(/^\d+\.\d$/),
+    );
+    expect(screen.getByTestId("heat-legend")).toHaveTextContent("Median time:");
+    await choose("Show progress", "As White");
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
+    const list = await screen.findByRole("list", { name: "Board vision drills" });
+    expect(await within(list).findByText("9/10")).toBeInTheDocument();
+  });
+
+  it("the next session goes on with the squares not yet asked in the round", async () => {
+    visionBackend();
+    await openDrill("Find the square");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const asked = new Set<string>();
+    for (let i = 0; i < 10; i++) {
+      asked.add(current().question.target);
+      play();
+    }
+    await screen.findByTestId("vision-saved");
+    // "Again" at once, before the progress has been read back: still no square twice.
+    await userEvent.click(screen.getByRole("button", { name: "Again" }));
+    for (let i = 0; i < 10; i++) {
+      expect(asked.has(current().question.target)).toBe(false);
+      asked.add(current().question.target);
+      play();
+    }
+    expect(asked.size).toBe(20);
+  });
+
+  it("name the square: three names, by click or number key; a wrong pick is explained", async () => {
+    visionBackend();
+    await openDrill("Name the square");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const q = current().question;
+    if (q.kind !== "name") throw new Error("not a name question");
+    await waitFor(() => expect(marks("target")).toEqual([q.square]));
+    const buttons = q.choices.map((c) => screen.getByRole("button", { name: new RegExp(`^${c.label}`) }));
+    expect(buttons).toHaveLength(3);
+    const turned = rotate180(q.square);
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${turned}`) }));
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(
+      `You chose ${turned}: that would be this square's name with the board turned round.`,
+    );
+    expect(screen.getByRole("button", { name: new RegExp(`^${turned}`) })).toHaveAttribute(
+      "data-result",
+      "wrong",
+    );
+    expect(screen.getByRole("button", { name: new RegExp(`^${q.square}`) })).toHaveAttribute(
+      "data-result",
+      "right",
+    );
+    await userEvent.keyboard("{Enter}");
+
+    const next = current().question;
+    if (next.kind !== "name") throw new Error("not a name question");
+    const place = next.choices.findIndex((c) => c.value === next.square) + 1;
+    await userEvent.keyboard(String(place));
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+  });
+
+  it("light or dark: answered from memory with L and D; the board shows the square afterwards", async () => {
+    visionBackend();
+    await openDrill("Light or dark");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const q = current().question;
+    if (q.kind !== "color") throw new Error("not a colour question");
+    expect(screen.getByTestId("vision-cover")).toHaveTextContent("Answer from memory");
+    const right = answerOf(q);
+    await userEvent.keyboard(right === "light" ? "l" : "d");
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+    expect(screen.queryByTestId("vision-cover")).toBeNull();
+    await waitFor(() => expect(marks("right")).toEqual([q.square]));
+
+    await waitFor(() => expect(current().status).toBe("asking"), { timeout: 2000 });
+    const next = current().question;
+    if (next.kind !== "color") throw new Error("not a colour question");
+    await userEvent.keyboard(answerOf(next) === "light" ? "d" : "l");
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(`${next.square} is ${answerOf(next)}:`);
+  });
+
+  it("piece moves: the move named in words and notation is played; a wrong square sends the piece back", async () => {
+    visionBackend();
+    await openDrill("Piece moves");
+    await choose("Piece", "Knight");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const q = current().question;
+    if (q.kind !== "move") throw new Error("not a move question");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent(`N${q.to}`);
+    expect(screen.getByTestId("vision-words")).toHaveTextContent(`Knight to ${q.to}: play it on the board.`);
+    expect(screen.getByTestId("board").querySelectorAll("piece.knight.white")).toHaveLength(1);
+    act(() => vision().answer(q.to));
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+
+    await waitFor(() => expect(current().status).toBe("asking"), { timeout: 2000 });
+    const next = current().question;
+    if (next.kind !== "move") throw new Error("not a move question");
+    const wrong = next.to === "h8" ? "h7" : "h8";
+    act(() => vision().answer(wrong));
+    expect(feedback()).toHaveTextContent(`The answer: ${next.to}`);
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(`You moved to ${wrong},`);
+    await waitFor(() =>
+      expect(screen.getByTestId("board").querySelectorAll(".cg-shapes line")).toHaveLength(1),
+    );
+  });
+
+  it("every square it reaches: squares are clicked on and off, and Check counts found, missed and extra ones", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Piece moves");
+    await choose("Mode", "Every square it reaches");
+    await choose("Piece", "Knight");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const q = current().question;
+    if (q.kind !== "reach") throw new Error("not a reach question");
+    const [left, ...found] = q.squares;
+    const extra = q.from === "h8" || q.squares.includes("h8") ? "a8" : "h8";
+    act(() => {
+      for (const sq of found) vision().pick(sq);
+      vision().pick(extra);
+    });
+    await waitFor(() => expect(marks("picked")).toHaveLength(found.length + 1));
+    expect(screen.getByRole("button", { name: /^Check/ })).toHaveTextContent(
+      `Check (${found.length + 1} squares)`,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^Check/ }));
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(
+      `You found ${found.length} of ${q.squares.length} squares; missed ${left}; ${extra} is not a knight move from ${q.from}.`,
+    );
+    await waitFor(() => expect(marks("missed")).toEqual([left]));
+    expect(marks("wrong")).toEqual([extra]);
+    expect(marks("right")).toHaveLength(found.length);
+    await new Promise((done) => setTimeout(done, 900));
+    expect(current().status).toBe("answered"); // waits for Next
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    expect(await screen.findByText("Stopped early")).toBeInTheDocument();
+    await screen.findByTestId("vision-saved");
+    expect(saved[0]).toMatchObject({ drill: "piece-reach", variant: "knight", completed: false });
+  });
+
+  it("diagonals: same diagonal or not, which square shares one, and the marked diagonal's name", async () => {
+    visionBackend();
+    await openDrill("Diagonals");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    let q = current().question;
+    if (q.kind !== "same-diagonal") throw new Error("not a same-diagonal question");
+    expect(screen.getByTestId("vision-words")).toHaveTextContent(
+      `Are ${q.a} and ${q.b} on the same diagonal?`,
+    );
+    await userEvent.keyboard(answerOf(q) === "yes" ? "y" : "n");
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Done" }));
+
+    await choose("Mode", "Which shares it?");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    q = current().question;
+    if (q.kind !== "pick-diagonal") throw new Error("not a pick question");
+    const answer = answerOf(q);
+    const wrong = q.choices.find((c) => c.value !== answer)?.value as string;
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${wrong}`) }));
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(`You chose ${wrong},`);
+    await waitFor(() => expect(marks("right")).toEqual([answer]));
+    expect(marks("target")).toEqual([q.anchor]);
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Done" }));
+
+    await choose("Mode", "Name the diagonal");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    q = current().question;
+    if (q.kind !== "name-diagonal") throw new Error("not a name-diagonal question");
+    await waitFor(() => expect(marks("line")).toHaveLength(q.diagonal.squares.length));
+    const right = q.choices.find((c) => c.value === answerOf(q));
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${right?.label}`) }));
+    expect(feedback()).toHaveAttribute("data-correct", "true");
+  });
+
+  it("piece distance: numbers around the answer, then one shortest route and the reason, until Next", async () => {
+    visionBackend();
+    await openDrill("Piece distance");
+    await choose("Piece", "Knight");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const q = current().question;
+    if (q.kind !== "distance") throw new Error("not a distance question");
+    expect(screen.getByTestId("vision-words")).toHaveTextContent(
+      `Fewest moves for a knight from ${q.from} to ${q.to}?`,
+    );
+    await waitFor(() => expect(marks("target")).toEqual([q.to]));
+    const answer = answerOf(q);
+    const wrong = q.choices.find((c) => c.value !== answer)?.value as string;
+    await userEvent.keyboard(wrong); // the number key picks that number
+    expect(feedback()).toHaveTextContent(`The answer: ${answer}`);
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent("a knight changes colour on every move");
+    await waitFor(() =>
+      expect(screen.getByTestId("board").querySelectorAll(".cg-shapes line")).toHaveLength(Number(answer)),
+    );
+    expect(screen.getByRole("button", { name: /^Next/ })).toBeInTheDocument();
+  });
+
+  it("settings: the side, the coordinates and the length apply; stopping before any answer goes back", async () => {
+    visionBackend();
+    await openDrill("Find the square");
+    await choose("Board seen from", "Black");
+    await choose("Coordinates", "Hidden");
+    await choose("Length", "20 questions");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    expect(screen.getByTestId("board").querySelectorAll("coords")).toHaveLength(0);
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("1 / 20");
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    expect(await screen.findByRole("button", { name: "Start" })).toBeInTheDocument(); // nothing to show
+
+    await choose("Coordinates", "On every square");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByTestId("board").querySelectorAll("coords.squares")).toHaveLength(8);
+  });
+
+  it("a sprint runs for thirty seconds and ends by itself", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Light or dark");
+    await choose("Length", "30 s sprint");
+    act(() => vision().start({ now: Date.now() - 28_000 }));
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent(/^0:0[12]$/);
+    play();
+    expect(await screen.findByTestId("vision-results", {}, { timeout: 4000 })).toHaveTextContent(
+      "1 answered in 30 seconds.",
+    );
+    await screen.findByTestId("vision-saved");
+    expect(saved[0]).toMatchObject({ plannedQuestions: null, sprintSeconds: 30, completed: true });
+  });
+
+  it("a session that could not be saved says so, and can be saved again", async () => {
+    let fail = true;
+    const tried: string[] = [];
+    visionBackend({
+      visionSaveSession: ({ session }) => {
+        tried.push(session.drill);
+        if (fail) {
+          fail = false;
+          throw { kind: "database", message: "database error: disk is full" };
+        }
+        return {
+          id: "01938a6b-0000-7000-8000-000000000001",
+          drill: session.drill,
+          variant: session.variant,
+          side: session.side,
+          coordinates: session.coordinates,
+          plannedQuestions: session.plannedQuestions ?? null,
+          sprintSeconds: session.sprintSeconds ?? null,
+          startedAt: session.startedAt,
+          endedAt: session.endedAt,
+          completed: session.completed,
+          answers: session.answers.length,
+          correct: session.answers.filter((a) => a.correct).length,
+          medianMs: null,
+        };
+      },
+    });
+    await openDrill("Find the square");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    play();
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    expect(await screen.findByText("Not saved")).toBeInTheDocument();
+    expect(screen.getByText("database error: disk is full")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("vision-saved")).toBeInTheDocument();
+    expect(tried).toEqual(["find-square", "find-square"]);
+  });
+
+  it("says so when the progress cannot be loaded, and the drill still works", async () => {
+    visionBackend({
+      visionProgress: () => {
+        throw { kind: "databaseTooNew", message: "this data was saved by a newer version of the app" };
+      },
+    });
+    await openDrill("Find the square");
+    expect(
+      await screen.findByText(/Your progress could not be loaded: this data was saved/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent(/^[a-h][1-8]$/);
   });
 });

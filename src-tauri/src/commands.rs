@@ -10,6 +10,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::db::puzzles as db_puzzles;
+use crate::db::vision;
 use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
@@ -292,6 +293,32 @@ pub async fn puzzles_forget(
     puzzle_id: String,
 ) -> Result<bool, CommandError> {
     Ok(db_puzzles::forget(&state.db()?.lock(), &puzzle_id)?)
+}
+
+/// Saves a finished (or stopped) Board vision session with its answers.
+#[tauri::command]
+pub async fn vision_save_session(
+    state: State<'_, AppState>,
+    session: vision::VisionSessionInput,
+) -> Result<vision::VisionSessionSummary, CommandError> {
+    Ok(vision::save(&state.db()?.lock(), &session)?)
+}
+
+/// A Board vision drill's recent answers (oldest first) and last sessions (newest first).
+#[tauri::command]
+pub async fn vision_progress(
+    state: State<'_, AppState>,
+    drill: String,
+) -> Result<vision::VisionProgress, CommandError> {
+    Ok(vision::progress(&state.db()?.lock(), &drill)?)
+}
+
+/// The latest session of every Board vision drill tried.
+#[tauri::command]
+pub async fn vision_overview(
+    state: State<'_, AppState>,
+) -> Result<Vec<vision::VisionSessionSummary>, CommandError> {
+    Ok(vision::latest_per_drill(&state.db()?.lock())?)
 }
 
 /// The most recent unfinished game, to continue it.
@@ -752,7 +779,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 2);
+        assert_eq!(info["database"]["schemaVersion"], 3);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -930,6 +957,8 @@ mod ipc_tests {
             ("settings_get_all", json!({})),
             ("settings_set", json!({ "key": "a", "valueJson": "1" })),
             ("engines_list", json!({})),
+            ("vision_progress", json!({ "drill": "find-square" })),
+            ("vision_overview", json!({})),
         ] {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
@@ -996,5 +1025,51 @@ mod ipc_tests {
         )
         .unwrap();
         assert_eq!(none, Value::Null);
+    }
+
+    #[test]
+    fn board_vision_sessions_are_saved_and_read_back_through_ipc() {
+        let app = app();
+        let session = json!({ "session": {
+            "drill": "find-square", "variant": "", "side": "black", "coordinates": "hidden",
+            "plannedQuestions": 10, "sprintSeconds": null,
+            "startedAt": NOW - 30_000, "endedAt": NOW, "completed": true,
+            "answers": [
+                { "target": "e4", "prompt": "e4", "given": "e4", "correct": true, "review": false, "ms": 1500 },
+                { "target": "d5", "prompt": "d5", "given": "e4", "correct": false, "review": true, "ms": 2500 }
+            ]
+        }});
+        let saved = invoke(&app, "vision_save_session", session).unwrap();
+        assert_eq!(saved["answers"], 2);
+        assert_eq!(saved["correct"], 1);
+        assert_eq!(saved["medianMs"], 2000);
+        assert_eq!(saved["plannedQuestions"], 10);
+        assert_eq!(saved["sprintSeconds"], Value::Null);
+        assert_eq!(saved["coordinates"], "hidden");
+
+        let progress = invoke(&app, "vision_progress", json!({ "drill": "find-square" })).unwrap();
+        assert_eq!(progress["sessions"][0]["id"], saved["id"]);
+        assert_eq!(progress["answers"][1]["target"], "d5");
+        assert_eq!(progress["answers"][1]["given"], "e4");
+        assert_eq!(progress["answers"][1]["review"], true);
+        assert_eq!(progress["answers"][1]["side"], "black");
+        assert_eq!(progress["answers"][1]["sessionId"], saved["id"]);
+        assert_eq!(progress["answers"][1]["endedAt"], NOW);
+
+        let overview = invoke(&app, "vision_overview", json!({})).unwrap();
+        assert_eq!(overview.as_array().unwrap().len(), 1);
+        assert_eq!(overview[0]["drill"], "find-square");
+
+        let err = invoke(
+            &app,
+            "vision_save_session",
+            json!({ "session": {
+                "drill": "find-square", "variant": "", "side": "sideways", "coordinates": "edges",
+                "plannedQuestions": 10, "sprintSeconds": null, "startedAt": 1, "endedAt": 2,
+                "completed": true, "answers": []
+            }}),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
     }
 }

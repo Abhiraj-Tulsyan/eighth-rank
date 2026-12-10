@@ -1,0 +1,204 @@
+.scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The drill's board: coordinates in lower case, as squares are written ("e4"). */
+.board {
+  width: 100%;
+  height: 100%;
+}
+
+.board :global(.cg-wrap) :global(.files),
+.board :global(.cg-wrap) :global(.squares) {
+  text-transform: none;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm);
+}
+
+.section + .section {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.fieldLabel {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  color: var(--mantine-color-dimmed);
+}
+
+/* Small text, but targets at least 24 px high (WCAG 2.5.8). */
+.segment {
+  min-height: 26px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.drillRow {
+  align-items: flex-start;
+  padding-top: var(--mantine-spacing-xs);
+  padding-bottom: var(--mantine-spacing-xs);
+}
+
+.drillSummary {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.prompt {
+  flex-shrink: 0;
+  padding: var(--mantine-spacing-md) var(--mantine-spacing-sm);
+  text-align: center;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.promptBig {
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.promptWords {
+  margin-top: 4px;
+  font-size: var(--mantine-font-size-md);
+  color: var(--mantine-color-dimmed);
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(var(--choices, 3), 1fr);
+  gap: var(--mantine-spacing-xs);
+}
+
+.key {
+  margin-left: 6px;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 400;
+  opacity: 0.65;
+}
+
+.choice {
+  position: relative;
+  min-height: 52px;
+  padding-left: 8px;
+  padding-right: 8px;
+  font-size: var(--mantine-font-size-lg);
+}
+
+/* The key that picks a choice, in the button's top-right corner. */
+.choice .key {
+  position: absolute;
+  top: 3px;
+  right: 6px;
+  margin: 0;
+}
+
+.choice[data-result="right"] {
+  outline: 3px solid var(--mantine-color-teal-7);
+  outline-offset: 1px;
+}
+
+.choice[data-result="wrong"] {
+  outline: 3px dashed var(--mantine-color-red-7);
+  outline-offset: 1px;
+}
+
+.feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  border-left: 4px solid var(--mantine-color-teal-7);
+}
+
+.feedback[data-correct="false"] {
+  border-left-color: var(--mantine-color-red-7);
+}
+
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.counter {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.cover {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-lg);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+  color: var(--mantine-color-dimmed);
+  text-align: center;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+}
+
+.sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.sessions li {
+  display: flex;
+  gap: var(--mantine-spacing-xs);
+  padding: 3px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sessionDate {
+  flex: 1;
+  color: var(--mantine-color-dimmed);
+}
+
+.stat {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
