@@ -220,6 +220,7 @@ describe("spoken move parsing", () => {
       expect(normalise("Pong to g4.", { toIsDigit: false })).toBe("Pg4");
       expect(normalise("Knight bd2")).toBe("Nbd2");
       expect(normalise("queen d8, check.")).toBe("Qd8");
+      expect(normalise("If for.")).toBe("e4"); // the owner's "e four", as Cohere wrote it
     });
   });
 

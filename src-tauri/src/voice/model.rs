@@ -18,14 +18,6 @@ pub struct ModelFile {
     pub size: u64,
 }
 
-/// Whisper base, English only (MIT licence), from the whisper.cpp project.
-pub const WHISPER_BASE_EN: ModelFile = ModelFile {
-    name: "ggml-base.en.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
-    sha256: "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
-    size: 147_964_211,
-};
-
 pub fn models_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models")
 }
@@ -53,10 +45,20 @@ pub fn install_from(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64),
 ) -> AppResult<PathBuf> {
-    let dir = models_dir(data_dir);
-    fs::create_dir_all(&dir)?;
     let target = model_path(data_dir, model);
-    let part = dir.join(format!("{}.part", model.name));
+    // A model's files may sit in their own folder ("cohere-transcribe-2.0-nano/…").
+    let dir = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| models_dir(data_dir));
+    fs::create_dir_all(&dir)?;
+    let part = target.with_file_name(format!(
+        "{}.part",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("model")
+    ));
     let result = (|| {
         let mut file = File::create(&part)?;
         let mut hasher = Sha256::new();
@@ -188,17 +190,5 @@ mod tests {
                 "left a file"
             );
         }
-    }
-
-    #[test]
-    fn the_whisper_model_is_pinned_to_its_published_size_and_hash() {
-        assert_eq!(WHISPER_BASE_EN.size, 147_964_211);
-        assert_eq!(WHISPER_BASE_EN.sha256.len(), 64);
-        assert!(
-            WHISPER_BASE_EN
-                .url
-                .starts_with("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/")
-        );
-        assert!(WHISPER_BASE_EN.url.ends_with(WHISPER_BASE_EN.name));
     }
 }

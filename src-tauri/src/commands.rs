@@ -379,11 +379,20 @@ pub async fn engine_stop(state: State<'_, AppState>, session_id: u32) -> Result<
     Ok(state.sessions.stop(session_id, engine::QUIT_GRACE).await?)
 }
 
-/// Says `text` out loud with the system speech service. Used on Linux, where
-/// the webview cannot speak; Windows and macOS speak from the webview.
+/// Says `text` out loud: in the app's own voice once the voice pack is
+/// downloaded, otherwise with the system speech service (Linux; Windows and
+/// macOS speak from the webview until then).
 #[tauri::command]
-pub async fn speech_say(text: String) -> Result<(), CommandError> {
+pub async fn speech_say(state: State<'_, AppState>, text: String) -> Result<(), CommandError> {
+    let data_dir = state.data_dir.clone();
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let speaker = Arc::clone(&state.voice.speaker);
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+        if speaker.say(&data_dir, &text)? {
+            return Ok(());
+        }
+        let _ = &data_dir;
         crate::speech::say_with(crate::speech::SPD_SAY, &text)
     })
     .await
@@ -391,59 +400,114 @@ pub async fn speech_say(text: String) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// Stops what the system speech service is saying (Linux).
+/// Stops anything being said (before listening, so the microphone does not
+/// hear the app).
 #[tauri::command]
-pub async fn speech_stop() -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(|| crate::speech::stop_with(crate::speech::SPD_SAY))
-        .await
-        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+pub async fn speech_stop(state: State<'_, AppState>) -> Result<(), CommandError> {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    state.voice.speaker.player.stop();
+    let _ = &state;
+    if cfg!(target_os = "linux") {
+        // The system voice, if it is the one speaking; nothing to stop is fine.
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            crate::speech::stop_with(crate::speech::SPD_SAY)
+        })
+        .await;
+    }
     Ok(())
 }
 
-/// Whether the speech model for listening is on this computer.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceModelStatus {
-    pub installed: bool,
-    /// How big the one-time download is, in megabytes.
-    pub download_mb: u32,
-}
-
+/// The speech sounds (IPA, no stress marks) of each phrase, for matching what
+/// was heard to the legal moves by sound. Empty strings where this build has
+/// no phonemizer (Intel macOS): the frontend then matches by words only.
 #[tauri::command]
-pub async fn voice_model_status(
+pub async fn voice_sounds(
     state: State<'_, AppState>,
-) -> Result<VoiceModelStatus, CommandError> {
-    let model = &crate::voice::model::WHISPER_BASE_EN;
-    Ok(VoiceModelStatus {
-        installed: crate::voice::model::is_installed(&state.data_dir, model),
-        download_mb: u32::try_from(model.size.div_ceil(1_000_000)).unwrap_or(u32::MAX),
-    })
+    texts: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        let sounds = {
+            let mut loaded = state.voice.sounds.lock().unwrap_or_else(|e| e.into_inner());
+            match loaded.as_ref() {
+                Some(s) => Arc::clone(s),
+                None => {
+                    let s = Arc::new(crate::voice::sounds::Sounds::load(&state.data_dir)?);
+                    *loaded = Some(Arc::clone(&s));
+                    s
+                }
+            }
+        };
+        let out = tauri::async_runtime::spawn_blocking(move || {
+            texts
+                .iter()
+                .map(|t| sounds.of(t))
+                .collect::<crate::error::AppResult<Vec<String>>>()
+        })
+        .await
+        .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
+        Ok(out)
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = &state;
+        Ok(vec![String::new(); texts.len()])
+    }
 }
 
-/// Downloads the speech model once (checked against its published SHA-256).
-/// `on_progress` receives the percentage done.
+/// What blindfold voice has on this computer: listening and speaking.
 #[tauri::command]
-pub async fn voice_model_download(
+pub async fn voice_status(
+    state: State<'_, AppState>,
+) -> Result<crate::voice::pack::VoiceStatus, CommandError> {
+    Ok(crate::voice::pack::status(&state.data_dir))
+}
+
+/// Downloads what blindfold voice still needs, once; every file is checked
+/// against its published size and SHA-256. `on_progress` gets the overall percentage.
+#[tauri::command]
+pub async fn voice_download(
     state: State<'_, AppState>,
     on_progress: Channel<u32>,
 ) -> Result<(), CommandError> {
     let data_dir = state.data_dir.clone();
     let cancel = Arc::clone(&state.voice.cancel);
     cancel.store(false, std::sync::atomic::Ordering::Relaxed);
-    let model = &crate::voice::model::WHISPER_BASE_EN;
-    let mut last = u32::MAX;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::voice::model::download(&data_dir, model, &cancel, |done| {
-            let percent = u32::try_from(done * 100 / model.size).unwrap_or(100);
-            if percent != last {
-                last = percent;
+        crate::voice::pack::download_missing(
+            &data_dir,
+            &crate::voice::pack::all_files(),
+            &cancel,
+            |percent| {
                 let _ = on_progress.send(percent);
-            }
-        })
+            },
+            crate::voice::pack::fetch_https,
+        )
     })
     .await
     .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))??;
     Ok(())
+}
+
+/// Listens to the room for two seconds while the player stays quiet: the
+/// noise removal learns the room, and the room's level (RMS, 0–1) is returned.
+#[tauri::command]
+pub async fn voice_calibrate(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<f32, CommandError> {
+    let cancel = Arc::clone(&state.voice.cancel);
+    cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+    let denoiser = Arc::clone(&state.voice.denoiser);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut denoiser = denoiser.lock().unwrap_or_else(|e| e.into_inner());
+        crate::voice::mic::measure_room(2_000, &cancel, &mut denoiser, |level| {
+            let _ = on_event.send(ListenEvent::Level { level });
+        })
+    })
+    .await
+    .map_err(|e| CommandError::from(crate::error::AppError::Speech(e.to_string())))?
+    .map_err(CommandError::from)
 }
 
 /// What the microphone has heard while listening.
@@ -474,7 +538,17 @@ pub async fn voice_listen(
     on_event: Channel<ListenEvent>,
 ) -> Result<String, CommandError> {
     use std::sync::atomic::Ordering;
-    let recognizer = state.voice.recognizer(&state.data_dir)?;
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        let _ = (&state, &on_event);
+        return Err(CommandError::from(crate::error::AppError::Speech(
+            "listening is not available on Intel Macs yet".into(),
+        )));
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let listener = state.voice.listener(&state.data_dir)?;
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    state.voice.speaker.player.stop(); // the microphone must not hear the app's own voice
     if state.voice.busy.swap(true, Ordering::SeqCst) {
         return Err(CommandError::from(crate::error::AppError::InvalidInput(
             "already listening".into(),
@@ -499,11 +573,16 @@ pub async fn voice_listen(
                 crate::voice::mic::MicEvent::Heard(_) => {}
             },
         )?;
-        if audio.is_empty() || cancel.load(Ordering::Relaxed) {
+        // Too little speech is not a move: the model invents words from a blip of noise.
+        if audio.len() < crate::voice::cohere::MIN_SPEECH_SAMPLES || cancel.load(Ordering::Relaxed)
+        {
             return Ok(String::new());
         }
         let _ = on_event.send(ListenEvent::Thinking);
-        recognizer.transcribe(&audio)
+        listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .transcribe(&audio)
     })
     .await;
     state.voice.busy.store(false, Ordering::SeqCst);

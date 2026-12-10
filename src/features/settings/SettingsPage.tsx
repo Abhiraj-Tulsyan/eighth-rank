@@ -2,6 +2,7 @@ import {
   Alert,
   Button,
   Code,
+  Divider,
   Group,
   Modal,
   Paper,
@@ -15,8 +16,10 @@ import {
   Title,
 } from "@mantine/core";
 import { IconPlayerPlay } from "@tabler/icons-react";
-import { useState } from "react";
+import { useLocation } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
+import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
 import { playMoveSound } from "@/features/sound/player";
 import { commands } from "@/lib/bindings";
 import { ListenKeySetting } from "./ListenKeySetting";
@@ -38,6 +41,11 @@ export function SettingsPage() {
   const info = useAppStore((s) => s.info);
   const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
+  // "Set up voice" in a blindfold game comes here: show that section.
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash === "blindfold") document.getElementById("blindfold")?.scrollIntoView({ block: "start" });
+  }, [hash]);
 
   const chooseKeep = async (value: string | null) => {
     const years = Number(value ?? 0);
@@ -138,10 +146,15 @@ export function SettingsPage() {
           </Button>
         </Paper>
 
-        <Paper withBorder p="md">
+        <Paper withBorder p="md" id="blindfold">
           <Title order={4} mb="sm">
             Blindfold
           </Title>
+          <Title order={5} mb={6}>
+            Voice setup
+          </Title>
+          <VoiceSetup />
+          <Divider my="md" />
           <ListenKeySetting />
         </Paper>
 

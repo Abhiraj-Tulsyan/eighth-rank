@@ -7,7 +7,6 @@ import {
   normaliseKey,
   RESERVED_KEYS,
 } from "@/features/blindfold/listenKey";
-import { MicCheckDialog } from "@/features/blindfold/MicCheckDialog";
 import { useSettingsStore } from "./settingsStore";
 
 /** Blindfold's listening key: press "Change", then the key you want. */
@@ -16,7 +15,6 @@ export function ListenKeySetting() {
   const update = useSettingsStore((s) => s.update);
   const [waiting, setWaiting] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     if (!waiting) return;
@@ -66,10 +64,6 @@ export function ListenKeySetting() {
           {refused}
         </Text>
       )}
-      <Button mt="sm" size="xs" variant="default" onClick={() => setChecking(true)}>
-        Check microphone and voice
-      </Button>
-      <MicCheckDialog opened={checking} onClose={() => setChecking(false)} />
       <Text size="xs" c="dimmed" mt={6}>
         The arrow keys, Home, End, Escape, Enter, Tab, Space and Backspace are taken. In the move box a key
         that can start a move (like E or N) types instead; I, J, M, V, Y, Z and the F keys work there too.

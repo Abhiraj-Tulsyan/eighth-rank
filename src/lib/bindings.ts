@@ -42,8 +42,9 @@ export const commands = {
 	/** Asks an engine to quit (killed if it does not exit within a second). */
 	engineStop: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_stop", { sessionId }, options),
 	/**
-	 * Says `text` out loud with the system speech service. Used on Linux, where
-	 * the webview cannot speak; Windows and macOS speak from the webview.
+	 * Says `text` out loud: in the app's own voice once the voice pack is
+	 * downloaded, otherwise with the system speech service (Linux; Windows and
+	 * macOS speak from the webview until then).
 	 */
 	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
 	/** The next puzzle to play: unsolved ones first. `None` if nothing matches the filter. */
@@ -56,14 +57,29 @@ export const commands = {
 	puzzlesStats: (levels: RatingRange[], options?: InvokeOptions) => __TAURI_INVOKE<LevelStats[]>("puzzles_stats", { levels }, options),
 	/** Forgets one puzzle (it counts as new again and can come back later). True if it was known. */
 	puzzlesForget: (puzzleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("puzzles_forget", { puzzleId }, options),
-	/** Stops what the system speech service is saying (Linux). */
-	speechStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_stop", undefined, options),
-	voiceModelStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceModelStatus>("voice_model_status", undefined, options),
 	/**
-	 * Downloads the speech model once (checked against its published SHA-256).
-	 * `on_progress` receives the percentage done.
+	 * Stops anything being said (before listening, so the microphone does not
+	 * hear the app).
 	 */
-	voiceModelDownload: (onProgress: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_model_download", { onProgress }, options),
+	speechStop: (options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_stop", undefined, options),
+	/** What blindfold voice has on this computer: listening and speaking. */
+	voiceStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceStatus_Serialize>("voice_status", undefined, options),
+	/**
+	 * Downloads what blindfold voice still needs, once; every file is checked
+	 * against its published size and SHA-256. `on_progress` gets the overall percentage.
+	 */
+	voiceDownload: (onProgress: Channel<number>, options?: InvokeOptions) => __TAURI_INVOKE<null>("voice_download", { onProgress }, options),
+	/**
+	 * Listens to the room for two seconds while the player stays quiet: the
+	 * noise removal learns the room, and the room's level (RMS, 0–1) is returned.
+	 */
+	voiceCalibrate: (onEvent: Channel<ListenEvent>, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("voice_calibrate", { onEvent }, options),
+	/**
+	 * The speech sounds (IPA, no stress marks) of each phrase, for matching what
+	 * was heard to the legal moves by sound. Empty strings where this build has
+	 * no phonemizer (Intel macOS): the frontend then matches by words only.
+	 */
+	voiceSounds: (texts: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("voice_sounds", { texts }, options),
 	/**
 	 * Listens for one phrase and returns its words ("" if nothing was said or
 	 * listening was cancelled). Stops by itself after the player stops talking.
@@ -328,6 +344,12 @@ export type ListenEvent =
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
 
+export type PartStatus = {
+	installed: boolean,
+	/**  What is still to download, in megabytes (0 when installed). */
+	downloadMb: number,
+};
+
 export type Puzzle = {
 	id: string,
 	/**  The position before the opponent's move that sets the puzzle. */
@@ -371,11 +393,18 @@ export type ThemeCount = {
 	count: number,
 };
 
-/**  Whether the speech model for listening is on this computer. */
-export type VoiceModelStatus = {
-	installed: boolean,
-	/**  How big the one-time download is, in megabytes. */
-	downloadMb: number,
+export type VoiceStatus = VoiceStatus_Serialize | VoiceStatus_Deserialize;
+
+export type VoiceStatus_Deserialize = {
+	listening: PartStatus,
+	/**  None where the app has no voice of its own (the system voice speaks). */
+	speaking?: PartStatus | null,
+};
+
+export type VoiceStatus_Serialize = {
+	listening: PartStatus,
+	/**  None where the app has no voice of its own (the system voice speaks). */
+	speaking: PartStatus | null,
 };
 
 /* Tauri Specta runtime */
@@ -429,8 +458,10 @@ export type MockCommandHandlers = {
     puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
     puzzlesForget: (args: { puzzleId: string }) => boolean | Promise<boolean>,
     speechStop: () => null | Promise<null>,
-    voiceModelStatus: () => VoiceModelStatus | Promise<VoiceModelStatus>,
-    voiceModelDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
+    voiceStatus: () => VoiceStatus_Serialize | Promise<VoiceStatus_Serialize>,
+    voiceDownload: (args: { onProgress: Channel<number> }) => null | Promise<null>,
+    voiceCalibrate: (args: { onEvent: Channel<ListenEvent> }) => number | null | Promise<number | null>,
+    voiceSounds: (args: { texts: string[] }) => string[] | Promise<string[]>,
     voiceListen: (args: { onEvent: Channel<ListenEvent> }) => string | Promise<string>,
     voiceCancel: () => null | Promise<null>,
     voiceDevices: () => AudioDevices_Serialize | Promise<AudioDevices_Serialize>,
@@ -539,8 +570,10 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
             case "puzzles_forget": calls.push({ command: "puzzlesForget", args }); return mockCommandHandler(mockHandlers.puzzlesForget, "puzzles_forget", args);
             case "speech_stop": calls.push({ command: "speechStop", args }); return mockCommandHandler(mockHandlers.speechStop, "speech_stop", args);
-            case "voice_model_status": calls.push({ command: "voiceModelStatus", args }); return mockCommandHandler(mockHandlers.voiceModelStatus, "voice_model_status", args);
-            case "voice_model_download": calls.push({ command: "voiceModelDownload", args }); return mockCommandHandler(mockHandlers.voiceModelDownload, "voice_model_download", args);
+            case "voice_status": calls.push({ command: "voiceStatus", args }); return mockCommandHandler(mockHandlers.voiceStatus, "voice_status", args);
+            case "voice_download": calls.push({ command: "voiceDownload", args }); return mockCommandHandler(mockHandlers.voiceDownload, "voice_download", args);
+            case "voice_calibrate": calls.push({ command: "voiceCalibrate", args }); return mockCommandHandler(mockHandlers.voiceCalibrate, "voice_calibrate", args);
+            case "voice_sounds": calls.push({ command: "voiceSounds", args }); return mockCommandHandler(mockHandlers.voiceSounds, "voice_sounds", args);
             case "voice_listen": calls.push({ command: "voiceListen", args }); return mockCommandHandler(mockHandlers.voiceListen, "voice_listen", args);
             case "voice_cancel": calls.push({ command: "voiceCancel", args }); return mockCommandHandler(mockHandlers.voiceCancel, "voice_cancel", args);
             case "voice_devices": calls.push({ command: "voiceDevices", args }); return mockCommandHandler(mockHandlers.voiceDevices, "voice_devices", args);

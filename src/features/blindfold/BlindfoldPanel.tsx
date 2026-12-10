@@ -1,21 +1,29 @@
-import { Button, Group, Kbd, Loader, Progress, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Button, Group, Kbd, Loader, Modal, Progress, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { IconEye, IconEyeOff, IconMicrophone } from "@tabler/icons-react";
+import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { type Color, currentFen, type Game } from "@/features/game/game";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { lastMover, lastMoveSaid, useBlindfoldStore } from "./blindfold";
+import { lastMover, lastMoveSaid, useBlindfoldStore, writtenMove } from "./blindfold";
 import {
   type ListenEvent,
   listening,
   listeningError,
   meterPercent,
-  type VoiceModelStatus,
+  useVoiceStore,
+  voicePackInstalled,
 } from "./listening";
 import { keyLabel, startsListening } from "./listenKey";
-import { MicCheckDialog } from "./MicCheckDialog";
+import { useRoomCheck } from "./roomCheck";
+import { matchBySound } from "./soundMatch";
 import { say, stopSpeaking } from "./speech";
-import { legalMoveInfos, routePhrase, type SpokenMoveInfo, type VoiceCommand } from "./spokenMoves";
-import { VoiceModelDialog } from "./VoiceModelDialog";
+import {
+  legalMoveInfos,
+  routePhrase,
+  type SpokenMoveInfo,
+  spokenMove,
+  type VoiceCommand,
+} from "./spokenMoves";
 
 /** The microphone: off, or what it is doing. */
 type Mic = "idle" | "starting" | "listening" | Exclude<ListenEvent["kind"], "level">;
@@ -90,8 +98,13 @@ export function BlindfoldPanel({
     if (canMove) input.current?.focus();
   }, [fen, canMove]);
 
+  /** A single move offered back ("Did you mean rook h8?"): "yes" plays it. */
+  const suggestion = useRef<SpokenMoveInfo | null>(null);
+  const said = (m: SpokenMoveInfo) => writtenMove(spokenMove(m));
+
   /** A typed or heard phrase: a command, a move, or a question back. */
   const handlePhrase = (phrase: string) => {
+    suggestion.current = null;
     const heard = routePhrase(canMove ? legal : [], phrase);
     if (heard.kind === "command") {
       setText("");
@@ -117,7 +130,46 @@ export function BlindfoldPanel({
       tell(`Which one: ${heard.candidates.map((m) => m.san).join(" or ")}?`);
     } else {
       const offer = heard.suggestion ? ` Did you mean ${heard.suggestion.san}?` : "";
+      if (heard.suggestion) suggestion.current = heard.suggestion;
       tell(`"${phrase}" is not a legal move here.${offer}`);
+    }
+  };
+
+  /**
+   * What the microphone heard. "Yes" answers "Did you mean…?". Clear words go
+   * through the same rules as typing; words that are not a move are matched
+   * to the legal moves by sound ("Rook etched." → rook h8) — only when one
+   * move is clearly closest; when two are close, the player is asked.
+   */
+  const handleHeard = async (words: string) => {
+    const offered = suggestion.current;
+    if (offered && /^\s*(yes|yeah|yep|correct|right|that one)\b/i.test(words)) {
+      suggestion.current = null;
+      onMove(offered);
+      return;
+    }
+    const byWords = routePhrase(canMove ? legal : [], words);
+    if (byWords.kind === "command" || byWords.kind === "move" || !canMove) {
+      handlePhrase(words);
+      return;
+    }
+    let verdict: Awaited<ReturnType<typeof matchBySound>> = { kind: "none" };
+    try {
+      verdict = await matchBySound(words, legal, (texts) => listening().sounds(texts));
+    } catch {
+      // no sounds on this computer: words only
+    }
+    if (verdict.kind === "move") {
+      setHeard(`${words} → ${said(verdict.move)}`);
+      onMove(verdict.move);
+    } else if (verdict.kind === "ask") {
+      const [a, b] = verdict.options as [SpokenMoveInfo, SpokenMoveInfo];
+      suggestion.current = null;
+      tell(`Did you mean ${said(a)} or ${said(b)}?`);
+    } else if (verdict.kind === "illegal") {
+      tell(`${writtenMove(verdict.phrase)} is not a legal move here.`);
+    } else {
+      handlePhrase(words);
     }
   };
 
@@ -128,24 +180,42 @@ export function BlindfoldPanel({
   };
 
   // Listening: press I (or the button), speak; it stops when you stop talking.
-  const [model, setModel] = useState<VoiceModelStatus | null>(null);
-  const [askDownload, setAskDownload] = useState(false);
+  // It needs the voice set up once (Settings → Blindfold → Voice setup).
+  const navigate = useNavigate();
+  const status = useVoiceStore((s) => s.status);
+  const refreshVoice = useVoiceStore((s) => s.refresh);
+  const voiceReady = useSettingsStore((s) => s.settings.voiceReady) && voicePackInstalled(status);
   const [mic, setMic] = useState<Mic>("idle");
   const [heard, setHeard] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
-  const [checking, setChecking] = useState(false);
   const cancelled = useRef(false);
+  const openSetup = () => void navigate({ to: "/settings", hash: "blindfold" });
   useEffect(() => {
-    listening()
-      .modelStatus()
-      .then(setModel)
-      .catch(() => setModel(null));
-  }, []);
+    void refreshVoice();
+  }, [refreshVoice]);
+
+  // Each time blindfold starts with voice set up: two seconds of the room, so
+  // the noise removal knows it before the first move.
+  const room = useRoomCheck();
+  const [roomOpen, setRoomOpen] = useState(false);
+  const roomChecked = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when voice is known to be ready
+  useEffect(() => {
+    if (!voiceReady || roomChecked.current) return;
+    roomChecked.current = true;
+    setRoomOpen(true);
+    void room.run().then((result) => {
+      if (result.kind === "done") {
+        setRoomOpen(false);
+        tell(`Ready. Press ${keyLabel(listenKey)} and say your move.`);
+      }
+    });
+  }, [voiceReady]);
 
   const startListening = async () => {
     if (mic !== "idle") return;
-    if (!model?.installed) {
-      setAskDownload(true);
+    if (!voiceReady) {
+      tell("Set up voice first: Settings, Blindfold, Voice setup.");
       return;
     }
     cancelled.current = false;
@@ -168,7 +238,7 @@ export function BlindfoldPanel({
         return;
       }
       setHeard(words);
-      handlePhrase(words);
+      await handleHeard(words);
     } catch (err) {
       setMic("idle");
       tell(listeningError(err));
@@ -224,29 +294,40 @@ export function BlindfoldPanel({
           spellCheck={false}
         />
       </form>
-      <Group gap="xs" wrap="nowrap">
-        <Button
-          size="xs"
-          variant={mic === "idle" ? "light" : "filled"}
-          leftSection={mic === "idle" ? <IconMicrophone size={14} /> : <Loader size={12} color="white" />}
-          onClick={() => void startListening()}
-          aria-label="Speak your move"
-        >
-          Speak
-        </Button>
-        <Text size="xs" c="dimmed" data-testid="blindfold-mic" style={{ flex: 1 }}>
-          {mic === "idle" ? (
-            <>
-              or press <Kbd size="xs">{keyLabel(listenKey)}</Kbd>
-            </>
-          ) : (
-            MIC_TEXT[mic]
-          )}
-        </Text>
-        <Button size="compact-xs" variant="subtle" onClick={() => setChecking(true)}>
-          Check microphone
-        </Button>
-      </Group>
+      {voiceReady ? (
+        <Group gap="xs" wrap="nowrap">
+          <Button
+            size="xs"
+            variant={mic === "idle" ? "light" : "filled"}
+            leftSection={mic === "idle" ? <IconMicrophone size={14} /> : <Loader size={12} color="white" />}
+            onClick={() => void startListening()}
+            aria-label="Speak your move"
+          >
+            Speak
+          </Button>
+          <Text size="xs" c="dimmed" data-testid="blindfold-mic" style={{ flex: 1 }}>
+            {mic === "idle" ? (
+              <>
+                or press <Kbd size="xs">{keyLabel(listenKey)}</Kbd>
+              </>
+            ) : (
+              MIC_TEXT[mic]
+            )}
+          </Text>
+          <Button size="compact-xs" variant="subtle" onClick={openSetup}>
+            Voice setup
+          </Button>
+        </Group>
+      ) : (
+        <Group gap="xs" wrap="nowrap" data-testid="blindfold-voice-off">
+          <Text size="xs" c="dimmed" style={{ flex: 1 }}>
+            Speak your moves instead of typing: set up voice once (a download and a microphone check).
+          </Text>
+          <Button size="xs" variant="light" leftSection={<IconMicrophone size={14} />} onClick={openSetup}>
+            Set up voice
+          </Button>
+        </Group>
+      )}
       {mic !== "idle" && <Progress value={level} size="sm" aria-label="Microphone level" />}
       {heard && (
         <Text size="sm" data-testid="blindfold-heard">
@@ -277,17 +358,27 @@ export function BlindfoldPanel({
           {revealed ? "Hide pieces" : "Show pieces"}
         </Button>
       </Group>
-      <MicCheckDialog opened={checking} onClose={() => setChecking(false)} />
-      <VoiceModelDialog
-        opened={askDownload}
-        downloadMb={model?.downloadMb ?? 148}
-        onClose={() => setAskDownload(false)}
-        onInstalled={() => {
-          setAskDownload(false);
-          setModel((m) => (m ? { ...m, installed: true } : m));
-          tell(`Listening is ready. Press ${keyLabel(listenKey)} and say your move.`);
-        }}
-      />
+      <Modal opened={roomOpen} onClose={() => setRoomOpen(false)} title="Getting ready" centered size="sm">
+        <Stack gap="sm" data-testid="room-check">
+          <Text size="sm">Stay quiet for 2 seconds while the microphone learns the room.</Text>
+          <Progress value={room.meter} aria-label="Room level" color="gray" animated={room.busy} />
+          {room.result?.kind === "error" && (
+            <Text size="sm" c="red">
+              {room.result.message}
+            </Text>
+          )}
+          {room.result?.kind === "error" && (
+            <Group justify="flex-end">
+              <Button size="xs" variant="default" onClick={openSetup}>
+                Voice setup
+              </Button>
+              <Button size="xs" onClick={() => setRoomOpen(false)}>
+                Close
+              </Button>
+            </Group>
+          )}
+        </Stack>
+      </Modal>
     </Stack>
   );
 }

@@ -92,6 +92,7 @@ describe("settingsFromEntries", () => {
       analysisEngineId: "analysis.engine",
       showMoveFeedback: "display.moveFeedback",
       listenKey: "blindfold.listenKey",
+      voiceReady: "blindfold.voiceReady",
     });
   });
 
