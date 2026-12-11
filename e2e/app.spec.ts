@@ -706,7 +706,8 @@ test.describe("about 8th Rank", () => {
     await expect(page.locator("#about")).toContainText(
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
     );
-    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(2);
+    await expect(page.locator("#about")).toContainText("https://buymeacoffee.com/abhiraj_tulsyan");
   });
 });
 

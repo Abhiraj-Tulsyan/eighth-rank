@@ -38,13 +38,41 @@ const yearsLabel = (y: number) => (y === 1 ? "1 year" : `${y} years`);
 
 /** Where new versions are published. */
 export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
+/** Where people who like 8th Rank can support it (as in the README). */
+export const SUPPORT_URL = "https://buymeacoffee.com/abhiraj_tulsyan";
+
+/** A web address and a button that copies it (opening the browser comes with in-app updates). */
+function CopyableLink({ url, testId }: { url: string; testId: string }) {
+  const [notice, setNotice] = useState<string | null>(null);
+  return (
+    <Group mt="xs" gap="xs" wrap="nowrap">
+      <Code>{url}</Code>
+      <Button
+        size="xs"
+        variant="default"
+        onClick={() =>
+          navigator.clipboard.writeText(url).then(
+            () => setNotice("Link copied."),
+            () => setNotice("Could not copy: select the address instead."),
+          )
+        }
+      >
+        Copy link
+      </Button>
+      {notice && (
+        <Text size="xs" c="dimmed" data-testid={testId}>
+          {notice}
+        </Text>
+      )}
+    </Group>
+  );
+}
 
 export function SettingsPage() {
   const { settings, update, saveError } = useSettingsStore();
   const info = useAppStore((s) => s.info);
   const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
-  const [linkNotice, setLinkNotice] = useState<string | null>(null);
   // "Set up voice" in a blindfold game comes here: show that section.
   const { hash } = useLocation();
   useEffect(() => {
@@ -212,28 +240,17 @@ export function SettingsPage() {
               Version {info.version}
             </Text>
             <Text size="sm" c="dimmed" mt={4}>
-              New versions are published on <Code>{RELEASES_URL}</Code>. Updating from inside the app comes in
-              a later version.
+              New versions are published on GitHub. Updating from inside the app comes in a later version.
             </Text>
-            <Group mt="xs" gap="xs">
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() =>
-                  navigator.clipboard.writeText(RELEASES_URL).then(
-                    () => setLinkNotice("Link copied."),
-                    () => setLinkNotice("Could not copy: select the address above instead."),
-                  )
-                }
-              >
-                Copy link
-              </Button>
-              {linkNotice && (
-                <Text size="xs" c="dimmed" data-testid="settings-link-notice">
-                  {linkNotice}
-                </Text>
-              )}
-            </Group>
+            <CopyableLink url={RELEASES_URL} testId="settings-link-notice" />
+            <Title order={5} mt="md" mb={4}>
+              Support 8th Rank
+            </Title>
+            <Text size="sm" c="dimmed" data-testid="settings-support">
+              8th Rank is free and open source, made in spare time. If it helps you, you can support it with a
+              coffee ☕. Thank you!
+            </Text>
+            <CopyableLink url={SUPPORT_URL} testId="settings-support-notice" />
           </Paper>
         )}
 

@@ -97,8 +97,9 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
-- **Settings → About 8th Rank** shows the app's version and where new versions are published
-  (with a button to copy the address). Updating from inside the app comes in a later version.
+- **Settings → About 8th Rank** shows the app's version, where new versions are published, and
+  how to support 8th Rank (Buy Me a Coffee), each address with a button to copy it. Updating
+  from inside the app comes in a later version.
 - **When a game against the computer ends:** **Play again** starts the next game at once with
   the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
   finished game on the analysis board at its last move.

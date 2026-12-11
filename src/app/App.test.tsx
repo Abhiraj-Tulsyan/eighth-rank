@@ -233,7 +233,7 @@ describe("navigation", () => {
 });
 
 describe("settings", () => {
-  it("shows the app's version and copies the address of the releases page", async () => {
+  it("shows the app's version, and copies the releases page and the support page addresses", async () => {
     backend();
     const copied: string[] = [];
     Object.defineProperty(navigator, "clipboard", {
@@ -243,9 +243,20 @@ describe("settings", () => {
     try {
       renderApp("/settings");
       expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
-      await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      const [releases, support] = screen.getAllByRole("button", { name: "Copy link" }) as [
+        HTMLElement,
+        HTMLElement,
+      ];
+      await userEvent.click(releases);
       expect(await screen.findByTestId("settings-link-notice")).toHaveTextContent("Link copied.");
-      expect(copied).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases"]);
+      // Support 8th Rank: the owner's Buy Me a Coffee page, as in the README.
+      expect(screen.getByTestId("settings-support")).toHaveTextContent("support it with a coffee");
+      await userEvent.click(support);
+      expect(await screen.findByTestId("settings-support-notice")).toHaveTextContent("Link copied.");
+      expect(copied).toEqual([
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
+        "https://buymeacoffee.com/abhiraj_tulsyan",
+      ]);
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
