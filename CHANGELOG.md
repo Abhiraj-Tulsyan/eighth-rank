@@ -71,6 +71,16 @@ All notable changes are listed here. The format follows
   the board stays covered until you answer (with the piece and the square in sight it was only
   counting); then it shows the piece, the square and one shortest route.
 
+### Fixed
+
+- **Sound in the Linux AppImage:** 0.3.2's AppImage carried none of the GStreamer plugins that
+  play sounds, so it was silent. It now carries exactly the ones the app uses, and every release
+  checks they are inside it.
+- **Linux with an NVIDIA graphics card:** the window no longer stays blank or white (WebKitGTK's
+  DMABUF renderer is turned off on those machines only).
+- **macOS microphone:** the app now declares the microphone, so macOS asks for it and blindfold
+  listening hears you.
+
 ## [0.3.2] — 2026-12-11
 
 ### Fixed

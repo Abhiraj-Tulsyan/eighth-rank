@@ -31,10 +31,12 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
-          # The oldest Ubuntu still supported: the AppImage and the .deb need
-          # the glibc they were built with or newer, so building on 22.04
-          # (glibc 2.35) lets them run on Ubuntu 22.04, Mint 21 and Debian 12.
-          - os: ubuntu-22.04
+          # Ubuntu 24.04: the voice's ONNX Runtime comes as a prebuilt library
+          # that needs glibc 2.38 and GCC 13's C++ library, so it does not even
+          # link on 22.04 (tried for 0.4.0). The AppImage and the .deb need the
+          # glibc they were built with or newer: Ubuntu 24.04, Mint 22,
+          # Debian 13, Fedora 39 and later.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: --bundles deb,rpm,appimage
           - os: windows-latest
@@ -130,13 +132,14 @@ jobs:
           plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
 
       # Every sound plugin inside the AppImage, each with its libraries, and
-      # nothing that needs a newer glibc than Ubuntu 22.04's.
-      - name: The AppImage carries its sound plugins and runs on Ubuntu 22.04
+      # nothing that needs a newer glibc than Ubuntu 24.04's (it would not
+      # start on the systems the README promises).
+      - name: The AppImage carries its sound plugins and runs on Ubuntu 24.04
         if: runner.os == 'Linux'
         shell: bash
         run: |
           for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
-            node scripts/appimage-gstreamer.mjs check "$f" --max-glibc 2.35
+            node scripts/appimage-gstreamer.mjs check "$f" --max-glibc 2.39
           done
 
   # After every build: the update manifest (latest.json) with every signature

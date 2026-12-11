@@ -71,11 +71,11 @@ describe("the oldest glibc the AppImage runs on", () => {
     expect(compareGlibc("2.2.5", "2.2")).toBeGreaterThan(0);
   });
 
-  it("the release builds Linux on Ubuntu 22.04 (glibc 2.35) and checks the AppImage against it", () => {
+  it("the release builds Linux on Ubuntu 24.04 (glibc 2.39, which ONNX Runtime needs) and checks the AppImage against it", () => {
     const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
-    expect(release).toMatch(/- os: ubuntu-22\.04\s+target: x86_64-unknown-linux-gnu/);
+    expect(release).toMatch(/- os: ubuntu-24\.04\s+target: x86_64-unknown-linux-gnu/);
     expect(release).toContain("appimage-gstreamer.mjs check");
-    expect(release).toContain("--max-glibc 2.35");
+    expect(release).toContain("--max-glibc 2.39");
   });
 });
 

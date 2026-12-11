@@ -7,11 +7,11 @@
  *     Copies the plugins from this system into <folder>; the AppImage build
  *     takes them from there (GSTREAMER_PLUGINS_DIR=<folder>), so it carries
  *     exactly these, whatever else is installed.
- *   node scripts/appimage-gstreamer.mjs check <file.AppImage> [--max-glibc 2.35]
+ *   node scripts/appimage-gstreamer.mjs check <file.AppImage> [--max-glibc 2.39]
  *     Opens the AppImage and checks that every plugin is inside, that each
  *     finds its libraries, and that the AppImage points GStreamer at them;
  *     with --max-glibc, that nothing in it needs a newer glibc (the oldest
- *     system it is meant to run on: the release builds on Ubuntu 22.04).
+ *     system it is meant to run on: the release builds on Ubuntu 24.04).
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";

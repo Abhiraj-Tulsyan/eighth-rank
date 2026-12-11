@@ -106,7 +106,7 @@ Get the installer for your system from the
 | Windows 10 and 11                          | the `…x64-setup.exe` (or the `.msi`)              |
 | macOS with Apple silicon (M1 and later)    | the `…aarch64.dmg`                                |
 | macOS with an Intel processor              | the `…x64.dmg`                                    |
-| Linux: Ubuntu 22.04+, Debian 12+, Mint 21+ | the `.deb`                                        |
+| Linux: Ubuntu 24.04+, Debian 13+, Mint 22+ | the `.deb`                                        |
 | Linux: Fedora, openSUSE                    | the `.rpm`                                        |
 | Linux: any other                           | the `.AppImage` (make it executable, then run it) |
 
