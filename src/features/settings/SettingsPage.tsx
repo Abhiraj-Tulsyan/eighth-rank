@@ -36,11 +36,15 @@ const KEEP_OPTIONS = [
 
 const yearsLabel = (y: number) => (y === 1 ? "1 year" : `${y} years`);
 
+/** Where new versions are published. */
+export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
+
 export function SettingsPage() {
   const { settings, update, saveError } = useSettingsStore();
   const info = useAppStore((s) => s.info);
   const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
   // "Set up voice" in a blindfold game comes here: show that section.
   const { hash } = useLocation();
   useEffect(() => {
@@ -198,6 +202,40 @@ export function SettingsPage() {
             </Button>
           </Group>
         </Modal>
+
+        {info && (
+          <Paper withBorder p="md" id="about">
+            <Title order={4} mb="sm">
+              About 8th Rank
+            </Title>
+            <Text size="sm" data-testid="settings-version">
+              Version {info.version}
+            </Text>
+            <Text size="sm" c="dimmed" mt={4}>
+              New versions are published on <Code>{RELEASES_URL}</Code>. Updating from inside the app comes in
+              a later version.
+            </Text>
+            <Group mt="xs" gap="xs">
+              <Button
+                size="xs"
+                variant="default"
+                onClick={() =>
+                  navigator.clipboard.writeText(RELEASES_URL).then(
+                    () => setLinkNotice("Link copied."),
+                    () => setLinkNotice("Could not copy: select the address above instead."),
+                  )
+                }
+              >
+                Copy link
+              </Button>
+              {linkNotice && (
+                <Text size="xs" c="dimmed" data-testid="settings-link-notice">
+                  {linkNotice}
+                </Text>
+              )}
+            </Group>
+          </Paper>
+        )}
 
         {info && (
           <Paper withBorder p="md">

@@ -233,6 +233,24 @@ describe("navigation", () => {
 });
 
 describe("settings", () => {
+  it("shows the app's version and copies the address of the releases page", async () => {
+    backend();
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    try {
+      renderApp("/settings");
+      expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
+      await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      expect(await screen.findByTestId("settings-link-notice")).toHaveTextContent("Link copied.");
+      expect(copied).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases"]);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("changes the colour scheme and stores it", async () => {
     const calls = backend();
     renderApp("/settings");
