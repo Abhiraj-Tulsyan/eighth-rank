@@ -178,7 +178,7 @@ second. On a normal exit the app also kills every engine explicitly.
   use the webview's `speechSynthesis` and Linux `spd-say`. `speech.ts` picks the route.
 - **Listening** is Rust (`src-tauri/src/voice/`): the microphone through cpal, a loudness-based
   end-pointer that stops shortly after the player stops talking, RNNoise noise removal, and
-  Cohere Transcribe 2.0 Nano (Apache-2.0; fp16 encoder + int8 decoder) on ONNX Runtime, the
+  Cohere Transcribe 2.0 Nano (Apache-2.0; fp16 encoder + fp32 decoder: the partly 8-bit decoder misheard on CPUs without VNNI) on ONNX Runtime, the
   same runtime as the Kokoro voice. Chosen in a live test of twelve models with the owner's
   voice (2026-12-10). The model is downloaded once into
   `<data>/models/` and checked against its published size and SHA-256. Nothing is sent

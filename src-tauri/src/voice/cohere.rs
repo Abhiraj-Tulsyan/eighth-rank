@@ -8,6 +8,12 @@
 //! cross-attention keys and values) and a decoder run one token at a time
 //! with its own key/value cache. The prompt asks for verbatim English with
 //! punctuation; decoding is greedy and stops at <|endoftext|>.
+//!
+//! The decoder is the full-precision (fp32) one. The export's smaller decoder
+//! is partly 8-bit, and on CPUs without the VNNI instructions (most AMD chips
+//! before Zen 4, Intel desktop chips before 12th gen) it hears nonsense:
+//! measured on a CI runner's AMD EPYC 7763, "Knight f3." became "formation.";
+//! the fp32 decoder hears it right on every CPU tried. The encoder stays fp16.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,7 +49,7 @@ macro_rules! augmented {
 /// weights file must sit side by side under the names the export uses.
 const DIR: &str = "cohere-transcribe-2.0-nano";
 
-/// fp16 encoder + int8 decoder (the owner's choice), the preprocessor and the vocabulary.
+/// fp16 encoder + fp32 decoder (works on every CPU; see above), the preprocessor and the vocabulary.
 pub const FILES: [ModelFile; 6] = [
     ModelFile {
         name: "cohere-transcribe-2.0-nano/encoder_model_fp16.onnx",
@@ -58,16 +64,16 @@ pub const FILES: [ModelFile; 6] = [
         size: 733_889_024,
     },
     ModelFile {
-        name: "cohere-transcribe-2.0-nano/decoder_model_merged_fp16.onnx",
-        url: masterx!("decoder_model_merged_fp16.onnx"),
-        sha256: "b47d5bc68890f237609849a7b6d78c1bbd304bab5d4941b4f012a8aaed7a0505",
-        size: 564_381,
+        name: "cohere-transcribe-2.0-nano/decoder_model_merged.onnx",
+        url: masterx!("decoder_model_merged.onnx"),
+        sha256: "2e104abfdb442fae74550de28a20e129b9283f25b51bb6edae8f9e10807fec30",
+        size: 138_976,
     },
     ModelFile {
-        name: "cohere-transcribe-2.0-nano/decoder_model_merged_fp16.onnx_data",
-        url: masterx!("decoder_model_merged_fp16.onnx_data"),
-        sha256: "55036fc206fad17e8b4b9f40072d384c148610f4b4e80a40bc3ebaeb9add1b2e",
-        size: 142_659_584,
+        name: "cohere-transcribe-2.0-nano/decoder_model_merged.onnx_data",
+        url: masterx!("decoder_model_merged.onnx_data"),
+        sha256: "20f1f5dbfc215309aa828423591c9ee5c25bde79bcc75982d65c581af9b4de35",
+        size: 369_152_000,
     },
     ModelFile {
         name: "cohere-transcribe-2.0-nano/preprocessor.onnx",
@@ -202,7 +208,7 @@ impl Cohere {
         let mut cohere = Cohere {
             pre: session(&dir.join("preprocessor.onnx"), threads)?,
             encoder,
-            decoder: session(&dir.join("decoder_model_merged_fp16.onnx"), threads)?,
+            decoder: session(&dir.join("decoder_model_merged.onnx"), threads)?,
             layers,
             pieces,
             prompt,
@@ -329,7 +335,7 @@ mod tests {
     #[test]
     fn the_files_are_pinned_to_one_revision_with_sizes_and_hashes() {
         let total: u64 = FILES.iter().map(|f| f.size).sum();
-        assert_eq!(total, 879_470_658);
+        assert_eq!(total, 1_105_537_669); // about 1.1 GB
         for f in &FILES {
             assert_eq!(f.sha256.len(), 64, "{}", f.name);
             assert!(f.name.starts_with(DIR), "{}", f.name);

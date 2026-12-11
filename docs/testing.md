@@ -106,7 +106,7 @@ Blindfold voice is tested with the real models and real sound, in Rust
 
 - **The models.** `pnpm voice-pack` downloads the voice pack (Cohere
   Transcribe for listening, Kokoro and its Heart voice for speaking; about
-  970 MB) into the data folder `EIGHTH_RANK_VOICE_PACK`, with the app's own
+  1.2 GB) into the data folder `EIGHTH_RANK_VOICE_PACK`, with the app's own
   downloader: each file must match the size and SHA-256 it is pinned to.
   `src-tauri/voice-pack.lock` lists the pins (a test keeps it equal to the
   code), and CI caches the pack under that file's hash, so it downloads again
