@@ -7,8 +7,9 @@
  * app's sound to a silent virtual speaker, records it, and checks that every
  * click arrives whole, its first milliseconds as loud as the rest.
  *
- * Needs `pw-cli` and `pw-record` (PipeWire); skipped where they are missing
- * (CI runners have no sound server).
+ * Needs `pw-cli` and `pw-record` and a running PipeWire; skipped where there
+ * is none (CI installs the tools for the Rust voice tests, but runs no sound
+ * server outside them).
  */
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -18,7 +19,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type App, clickButton, closeApp, launchApp } from "./driver";
 
 const has = (cmd: string) => spawnSync("which", [cmd]).status === 0;
-const canRecord = process.platform === "linux" && has("pw-cli") && has("pw-record") && has("pw-dump");
+const soundServer = () => spawnSync("pw-cli", ["info", "0"], { timeout: 5_000 }).status === 0;
+const canRecord =
+  process.platform === "linux" && has("pw-cli") && has("pw-record") && has("pw-dump") && soundServer();
 
 const SINK = `eighth-rank-test-${process.pid}`;
 const dir = mkdtempSync(join(tmpdir(), "eighth-rank-sound-"));

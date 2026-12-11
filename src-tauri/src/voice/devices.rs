@@ -94,4 +94,22 @@ mod tests {
         assert!(!is_generic("USB Webcam, USB Audio"));
         assert!(!is_generic("Microphone (Realtek(R) Audio)"));
     }
+
+    /// ALSA calls both "Default ALSA Output (currently PipeWire Media
+    /// Server)"; the names shown are the ones the sound server gives the
+    /// devices it routes to (scripts/virtual-audio.mjs names them).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_devices_are_named_as_the_sound_server_names_them() {
+        let Some(_audio) = crate::voice::testing::virtual_audio() else {
+            return; // needs the virtual devices
+        };
+        assert_eq!(
+            current(),
+            AudioDevices {
+                microphone: Some("8th Rank test microphone".into()),
+                speaker: Some("8th Rank test speaker".into()),
+            }
+        );
+    }
 }

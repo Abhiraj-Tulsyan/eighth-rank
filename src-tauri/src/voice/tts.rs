@@ -979,8 +979,10 @@ mod tests {
     #[test]
     fn every_voice_file_is_pinned_to_a_revision_size_and_hash() {
         let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
         for voice in VOICES {
             assert!(!voice.licence().is_empty());
+            assert!(ids.insert(voice.id()), "{} twice", voice.id());
             for file in voice.files() {
                 assert!(names.insert(file.name), "{} twice", file.name);
                 assert_eq!(file.sha256.len(), 64);
@@ -1007,11 +1009,164 @@ mod tests {
         }
     }
 
+    /// A damaged download (the right size, the wrong content) is reported as
+    /// an error, never a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_voice_is_reported_not_crashed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in Voice::Kokoro(&KOKORO_AF_HEART).files() {
+            let path = model::model_path(dir.path(), file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Zeros, without using the disk.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
+        let err = Synthesizer::load(dir.path(), Voice::Kokoro(&KOKORO_AF_HEART))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("the voice failed"), "{err}");
+    }
+
     #[test]
     fn synthesizer_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<Synthesizer>();
     }
+
+    // With the voice downloaded (EIGHTH_RANK_TTS_DATA, a data folder with the
+    // voice pack; CI caches it). Without it these return at once.
+
+    use crate::voice::testing::{self, rms, speaking_models};
+
+    /// The app's voice: Kokoro with "Heart", in a data folder of its own.
+    fn heart() -> Option<(tempfile::TempDir, Synthesizer)> {
+        let data = speaking_models()?.data();
+        let synth = Synthesizer::load(data.path(), Voice::Kokoro(&KOKORO_AF_HEART)).unwrap();
+        Some((data, synth))
+    }
+
+    /// Speech at Kokoro's 24 kHz, clearly audible, and as long as the words
+    /// take to say: five words and a pause, at a natural 2–4 words a second,
+    /// take 1 to 3.5 s; more words take longer.
+    #[test]
+    fn kokoro_says_a_move_as_speech_of_a_natural_length() {
+        let Some((_data, heart)) = heart() else {
+            return; // needs the downloaded voice
+        };
+        let speech = heart.synthesize("knight takes e 5, check").unwrap();
+        println!("{} s, RMS {}", speech.seconds(), rms(&speech.samples));
+        assert_eq!(speech.sample_rate, 24_000);
+        assert!(
+            (1.0..3.5).contains(&speech.seconds()),
+            "{} s",
+            speech.seconds()
+        );
+        assert!(speech.samples.iter().all(|s| s.is_finite()));
+        assert!(rms(&speech.samples) > 0.02, "{}", rms(&speech.samples));
+        let short = heart.synthesize("e 4").unwrap();
+        let long = heart
+            .synthesize("Which one: knight b d 2 or knight f d 2?")
+            .unwrap();
+        assert!(short.seconds() < speech.seconds() && speech.seconds() < long.seconds());
+        // Two sentences are said one after the other.
+        let castle = heart.synthesize("short castle").unwrap();
+        let castle_check = heart.synthesize("short castle. Check!").unwrap();
+        assert!(castle_check.seconds() > castle.seconds() + 0.2);
+    }
+
+    /// "Heart" is a U.S. English woman's voice: its pitch is in the range of
+    /// women's speaking voices (typically 165–255 Hz; men's 85–155 Hz).
+    #[test]
+    fn the_heart_voice_speaks_at_a_womans_pitch() {
+        let Some((_data, heart)) = heart() else {
+            return;
+        };
+        let speech = heart.synthesize("knight takes e 5, check").unwrap();
+        let f0 = testing::pitch(&speech.samples, speech.sample_rate).unwrap();
+        println!("pitch {f0} Hz");
+        assert!((160.0..300.0).contains(&f0), "{f0} Hz");
+    }
+
+    /// The voice's language decides the accent. British English says
+    /// "short" without its r and "castle" without the vowel of "cat"
+    /// (Cambridge Dictionary: UK /ʃɔːt/, /ˈkɑː.səl/; US /ʃɔːrt/, /ˈkæs.əl/).
+    #[test]
+    fn the_language_setting_decides_the_accent() {
+        static BRITISH_HEART: KokoroVoice = KokoroVoice {
+            id: "kokoro-af_heart-en-gb",
+            lang: "en-gb",
+            ..KOKORO_AF_HEART
+        };
+        let Some(models) = speaking_models() else {
+            return;
+        };
+        let data = models.data();
+        let said = |voice: &'static KokoroVoice, text: &str| {
+            let synth = Synthesizer::load(data.path(), Voice::Kokoro(voice)).unwrap();
+            let phonemes = kokoro_phonemes(&phonemize(&synth.phonemizer, text).unwrap().join(" "));
+            (phonemes, synth.synthesize(text).unwrap())
+        };
+        let (us, us_speech) = said(&KOKORO_AF_HEART, "short castle");
+        let (uk, uk_speech) = said(&BRITISH_HEART, "short castle");
+        assert_eq!(us, "ʃˈɔɹt kˈæsᵊl");
+        assert!(!uk.contains('ɹ') && !uk.contains('æ'), "{uk}");
+        assert!(us_speech.seconds() > 0.4 && uk_speech.seconds() > 0.4);
+        assert_ne!(us_speech.samples, uk_speech.samples);
+    }
+
+    #[test]
+    fn text_kokoro_cannot_say_at_once_is_refused() {
+        let Some((_data, heart)) = heart() else {
+            return;
+        };
+        // 150 times "double-u" (/ˈdʌbəljuː/, nine sounds): far over the 510 the model reads.
+        let err = heart.synthesize(&"w ".repeat(150)).err().unwrap();
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
+        let err = heart.synthesize(" ").err().unwrap();
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
+    }
+
+    /// What Kokoro says, the speech model hears (with both downloaded).
+    #[test]
+    fn the_speech_model_hears_what_kokoro_says() {
+        let Some((_data, heart)) = heart() else {
+            return;
+        };
+        let Some(listening) = testing::listening_models() else {
+            return;
+        };
+        let data = listening.data();
+        let mut cohere = super::super::cohere::Cohere::load(data.path(), 4).unwrap();
+        let mut hear = |text: &str| {
+            let speech = heart.synthesize(text).unwrap();
+            let audio = super::super::audio::resample(
+                &speech.samples,
+                speech.sample_rate,
+                super::super::audio::SAMPLE_RATE,
+            );
+            cohere.transcribe(&audio).unwrap()
+        };
+        let text = hear("knight f 3");
+        assert!(testing::names_knight_f3(&text), "{text}");
+        let text = hear("short castle").to_lowercase();
+        assert!(text.contains("short castle"), "{text}");
+    }
+}
+
+/// Hand-run tools (the `dev-tools` feature), not tests: they write voice
+/// samples to listen to, or measure speed. Each takes its folders from
+/// EIGHTH_RANK_TTS_DATA (a data folder; voices are downloaded into its
+/// models/ folder when missing) and EIGHTH_RANK_TTS_SAMPLES (where the WAV
+/// files go), e.g.
+///
+///     EIGHTH_RANK_TTS_DATA=<data> EIGHTH_RANK_TTS_SAMPLES=<out> cargo test --release \
+///       --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored --nocapture write_sample_phrases
+#[cfg(all(test, feature = "dev-tools"))]
+mod tools {
+    use super::*;
 
     /// The phrases the owner compares the voices with.
     const SAMPLE_PHRASES: [&str; 6] = [
@@ -1278,8 +1433,10 @@ mod tests {
         let out = PathBuf::from(
             std::env::var("EIGHTH_RANK_TTS_SAMPLES").expect("EIGHTH_RANK_TTS_SAMPLES"),
         );
-        let mut listener = super::super::cohere::tests::test_data()
-            .map(|d| super::super::cohere::Cohere::load(&d, 8).unwrap());
+        let mut listener = crate::voice::testing::listening_models().map(|models| {
+            let data = models.data();
+            super::super::cohere::Cohere::load(data.path(), 8).unwrap()
+        });
         for voice in VOICES {
             for file in voice.files() {
                 if !model::is_installed(&data, file) {

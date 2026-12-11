@@ -20,7 +20,9 @@ Rust tests, browser tests in Chromium and WebKit (`pnpm e2e`) and tests of the r
   `sudo apt install build-essential libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev webkit2gtk-driver xvfb` (libasound2-dev is the microphone for blindfold listening).
   On other distributions, install the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/), the WebKitGTK WebDriver
-  (`WebKitWebDriver`) and Xvfb.
+  (`WebKitWebDriver`) and Xvfb. Optional, for the voice tests with real (silent, virtual) sound:
+  `sudo apt install pipewire pipewire-bin pipewire-alsa wireplumber`
+  ([docs/testing.md](docs/testing.md#voice)).
 - **Windows:** the Microsoft Edge WebDriver that matches your WebView2 version, on your `PATH`:
   `cargo install --git https://github.com/chippers/msedgedriver-tool`, then run `msedgedriver-tool`
   in a folder on your `PATH`.
@@ -77,7 +79,7 @@ These are enforced by tests, and they matter more than anything else here.
   - an entry in `MIGRATIONS` in `src-tauri/src/db/migrations.rs`;
   - `pnpm migrations:lock`;
   - a fixture for the new schema version
-    (`cargo test --manifest-path src-tauri/Cargo.toml -- --ignored generate_fixture`) with seed data
+    (`cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored generate_fixture`) with seed data
     in `upgrade_tests.rs`.
 - **Never drop user data.** Changing a table's shape means copying every row across, in the same
   migration.
