@@ -156,7 +156,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
             event(json!({ "event": "progress", "step": step }));
         }
     };
-    let result = updates::install(app, state, progress, || {
+    let result = updates::install(app, state, false, progress, || {
         // On Windows the installer closes this process: the next start (the
         // new version, opened by the installer) reports.
         set_command("report");

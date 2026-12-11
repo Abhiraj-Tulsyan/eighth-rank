@@ -5,9 +5,10 @@
 <h1 align="center">8th Rank</h1>
 
 <p align="center">
-  <b>Open-source chess learning that runs on your own computer.</b><br/>
-  Play the computer, see which moves were good or bad, get hints, and explore ideas on your own board.<br/>
-  Everything stays on your computer: no account, no server, no tracking.
+  <b>A free, open-source chess trainer for Windows, macOS and Linux.</b><br/>
+  Play Stockfish, solve 290,000 puzzles, train board vision and blindfold chess by voice,<br/>
+  learn openings and endgames, and analyse your games.<br/>
+  Everything stays on your computer: offline, no account, no ads, no tracking.
 </p>
 
 <p align="center">

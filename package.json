@@ -1,7 +1,7 @@
 {
   "name": "eighth-rank",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open-source, offline chess learning app: play, analyse and learn with any UCI engine.",
   "license": "GPL-3.0-or-later",
   "type": "module",

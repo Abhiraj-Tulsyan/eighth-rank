@@ -40,8 +40,13 @@ interface UpdateStore {
   check(): Promise<void>;
   /** The background check, once per start (see the module comment). */
   checkOnStart(): Promise<void>;
-  /** "Download and install": the version the last check found. */
-  install(): Promise<void>;
+  /**
+   * "Download and install": the version the last check found. `withoutBackup`
+   * ("Install without a backup") counts only right after a backup failed and
+   * the person was told: the backup is still tried, and the update goes in
+   * without it only if it fails again.
+   */
+  install(withoutBackup?: boolean): Promise<void>;
   /** "Restart now", after an install. */
   restart(): Promise<void>;
   dismissNotice(): void;
@@ -101,22 +106,25 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
     }
   },
 
-  async install() {
+  async install(withoutBackup = false) {
     const status = get().status;
     if (status.kind !== "available" && status.kind !== "installFailed") return;
     const update = status.update;
     if (!update.install.canInstall) return;
+    const installIfBackupFails = withoutBackup && status.kind === "installFailed" && status.backupFailed;
     set({ status: { kind: "installing", update, step: "downloading", percent: null } });
     try {
-      const result = await updater().install((step) =>
-        set({
-          status: {
-            kind: "installing",
-            update,
-            step: step.step,
-            percent: step.step === "downloading" ? (step.percent ?? null) : 100,
-          },
-        }),
+      const result = await updater().install(
+        (step) =>
+          set({
+            status: {
+              kind: "installing",
+              update,
+              step: step.step,
+              percent: step.step === "downloading" ? (step.percent ?? null) : 100,
+            },
+          }),
+        installIfBackupFails,
       );
       set({ status: { kind: "installed", result }, notice: null });
     } catch (err) {

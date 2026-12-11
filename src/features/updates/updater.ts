@@ -9,7 +9,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import {
   type AvailableUpdate_Serialize,
   commands,
-  type InstalledUpdate,
+  type InstalledUpdate_Serialize,
   type InstallProgress_Serialize,
   type UpdateCheck_Serialize,
 } from "@/lib/bindings";
@@ -18,23 +18,31 @@ import { onTestReset } from "@/lib/resettable";
 export type UpdateCheck = UpdateCheck_Serialize;
 export type AvailableUpdate = AvailableUpdate_Serialize;
 export type InstallProgress = InstallProgress_Serialize;
-export type { InstalledUpdate };
+/** `backupPath` is null when the person chose to install without the backup. */
+export type InstalledUpdate = InstalledUpdate_Serialize;
 
 export interface UpdaterBackend {
   /** Asks GitHub for the newest version. Network trouble comes back as `unreachable`, not an error. */
   check(): Promise<UpdateCheck>;
-  /** Installs what the last check found: download (verified), backup, install. */
-  install(onProgress: (step: InstallProgress) => void): Promise<InstalledUpdate>;
+  /**
+   * Installs what the last check found: download (verified), backup, install.
+   * Nothing is installed if the backup fails, unless `installIfBackupFails`
+   * (the person's choice after being told it failed).
+   */
+  install(
+    onProgress: (step: InstallProgress) => void,
+    installIfBackupFails: boolean,
+  ): Promise<InstalledUpdate>;
   /** Closes the app and opens the newly installed version. */
   restart(): Promise<void>;
 }
 
 export const nativeUpdater: UpdaterBackend = {
   check: () => commands.updateCheck(),
-  install(onProgress) {
+  install(onProgress, installIfBackupFails) {
     const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;
-    return commands.updateInstall(channel);
+    return commands.updateInstall(installIfBackupFails, channel);
   },
   restart: () => relaunch(),
 };

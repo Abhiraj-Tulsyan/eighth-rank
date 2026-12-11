@@ -35,6 +35,7 @@ function Available({
   failure?: Extract<UpdateStatus, { kind: "installFailed" }>;
 }) {
   const install = useUpdateStore((s) => s.install);
+  const backupFailed = failure?.backupFailed ?? false;
   return (
     <Paper withBorder p="sm" data-testid="update-available">
       <Title order={5}>Version {update.version} is available</Title>
@@ -68,7 +69,7 @@ function Available({
           </ScrollArea.Autosize>
         </>
       )}
-      {failure && (
+      {failure && !backupFailed && (
         <Alert
           color="yellow"
           mt="sm"
@@ -76,10 +77,32 @@ function Available({
           title="The update was not installed"
         >
           <Text size="sm" data-testid="update-failure">
-            {failure.backupFailed
-              ? `A backup of your data could not be made first, so nothing was installed. ${failure.message}`
-              : `Nothing was changed. ${failure.message}`}
+            Nothing was changed. {failure.message}
           </Text>
+        </Alert>
+      )}
+      {failure && backupFailed && (
+        <Alert
+          color="orange"
+          mt="sm"
+          icon={<IconAlertTriangle size={16} />}
+          title="Your data could not be backed up"
+          data-testid="update-backup-failed"
+        >
+          <Stack gap={6}>
+            <Text size="sm" data-testid="update-failure">
+              Before every update, 8th Rank makes a copy of your games and progress. This time the copy could
+              not be made, so nothing has been installed yet.
+            </Text>
+            <Text size="sm">
+              You can try again (for example after freeing some disk space), or install without this backup.
+              Installing does not change your games or progress, and the new version makes its own backup
+              before it changes how they are stored.
+            </Text>
+            <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+              What went wrong: {failure.message}
+            </Text>
+          </Stack>
         </Alert>
       )}
       {update.install.canInstall ? (
@@ -88,10 +111,16 @@ function Available({
             <Button leftSection={<IconDownload size={16} />} onClick={() => void install()}>
               {failure ? "Try again" : "Download and install"}
             </Button>
+            {backupFailed && (
+              <Button variant="light" color="orange" onClick={() => void install(true)}>
+                Install without a backup
+              </Button>
+            )}
           </Group>
-          <Text size="xs" c="dimmed">
-            The download is checked against 8th Rank's signature, and your data is backed up, before anything
-            is installed.
+          <Text size="xs" c="dimmed" data-testid="update-safety">
+            {backupFailed
+              ? "Either way, the download is checked against 8th Rank's signature before anything is installed."
+              : "The download is checked against 8th Rank's signature, and your data is backed up, before anything is installed."}
           </Text>
         </Stack>
       ) : (
@@ -156,11 +185,19 @@ function Installed({ status }: { status: Extract<UpdateStatus, { kind: "installe
             8th Rank could not restart itself ({status.message}). Close it and open it again.
           </Text>
         )}
-        <Text size="xs" c="dimmed" data-testid="update-backup">
-          Your data was backed up first: <Code>{result.backupPath}</Code>
-        </Text>
+        {result.backupPath ? (
+          <Text size="xs" c="dimmed" data-testid="update-backup">
+            Your data was backed up first: <Code>{result.backupPath}</Code>
+          </Text>
+        ) : (
+          <Text size="xs" c="dimmed" data-testid="update-backup">
+            No backup was made before this update (you chose to install without one). The new version still
+            backs up your data before it changes how it is stored.
+          </Text>
+        )}
         <Text size="xs" c="dimmed">
-          If the new version gives you trouble, the backup holds your data as it was, and{" "}
+          If the new version gives you trouble,{" "}
+          {result.backupPath ? "the backup holds your data as it was, and " : ""}
           <ExternalLink url={result.previousReleaseUrl} size="xs">
             version {result.previousVersion}
           </ExternalLink>{" "}

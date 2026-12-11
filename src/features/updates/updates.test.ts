@@ -34,15 +34,16 @@ const INSTALLED = {
 };
 
 function fake(parts: Partial<UpdaterBackend>) {
-  const counts = { checks: 0, installs: 0, restarts: 0 };
+  const counts = { checks: 0, installs: 0, restarts: 0, installIfBackupFails: [] as boolean[] };
   setUpdaterBackend({
     async check() {
       counts.checks += 1;
       return (parts.check ?? (async (): Promise<UpdateCheck> => ({ kind: "upToDate", current: "0.3.0" })))();
     },
-    async install(onProgress) {
+    async install(onProgress, installIfBackupFails) {
       counts.installs += 1;
-      return (parts.install ?? (async () => INSTALLED))(onProgress);
+      counts.installIfBackupFails.push(installIfBackupFails);
+      return (parts.install ?? (async () => INSTALLED))(onProgress, installIfBackupFails);
     },
     async restart() {
       counts.restarts += 1;
@@ -169,6 +170,45 @@ describe("installing", () => {
     });
   });
 
+  it("after a failed backup, the person may install without one; never before being told", async () => {
+    const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    await store().check();
+    // Not offered yet: a plain install always stops if the backup fails.
+    await store().install(true);
+    expect(counts.installIfBackupFails).toEqual([false]);
+
+    fake({
+      check: async () => ({ kind: "available", ...OFFERED }),
+      install: async () => {
+        throw { kind: "backup", message: "disk full" };
+      },
+    });
+    await store().check();
+    await store().install();
+    expect(store().status).toMatchObject({ kind: "installFailed", backupFailed: true });
+
+    const noBackup = { ...INSTALLED, backupPath: null };
+    const after = fake({ install: async () => noBackup });
+    await store().install(true); // "Install without a backup"
+    expect(after.installIfBackupFails).toEqual([true]);
+    expect(store().status).toEqual({ kind: "installed", result: noBackup });
+  });
+
+  it("after another kind of failure, installing without a backup is not offered", async () => {
+    fake({
+      check: async () => ({ kind: "available", ...OFFERED }),
+      install: async () => {
+        throw new Error("signature verification failed");
+      },
+    });
+    await store().check();
+    await store().install();
+    expect(store().status).toMatchObject({ kind: "installFailed", backupFailed: false });
+    const counts = fake({});
+    await store().install(true);
+    expect(counts.installIfBackupFails).toEqual([false]);
+  });
+
   it("restarts only after an install", async () => {
     const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
     await store().restart();
@@ -204,6 +244,9 @@ describe("the real backend", () => {
       calls.push(cmd);
       if (cmd === "update_check") return { kind: "upToDate", current: "0.3.0" };
       if (cmd === "update_install") {
+        calls.push(
+          `installIfBackupFails=${(args as { installIfBackupFails: boolean }).installIfBackupFails}`,
+        );
         const channel = (args as { onProgress: Channel<InstallProgress> }).onProgress;
         channel.onmessage({ step: "downloading", percent: 10 });
         channel.onmessage({ step: "backingUp" });
@@ -213,10 +256,18 @@ describe("the real backend", () => {
     });
     expect(await nativeUpdater.check()).toEqual({ kind: "upToDate", current: "0.3.0" });
     const steps: InstallProgress[] = [];
-    expect(await nativeUpdater.install((s) => steps.push(s))).toEqual(INSTALLED);
+    expect(await nativeUpdater.install((s) => steps.push(s), false)).toEqual(INSTALLED);
     expect(steps).toEqual([{ step: "downloading", percent: 10 }, { step: "backingUp" }]);
+    await nativeUpdater.install(() => {}, true);
     await nativeUpdater.restart();
-    expect(calls).toEqual(["update_check", "update_install", "plugin:process|restart"]);
+    expect(calls).toEqual([
+      "update_check",
+      "update_install",
+      "installIfBackupFails=false",
+      "update_install",
+      "installIfBackupFails=true",
+      "plugin:process|restart",
+    ]);
   });
 });
 

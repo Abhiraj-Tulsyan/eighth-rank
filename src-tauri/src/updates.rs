@@ -10,7 +10,10 @@
 //!    is refused before anything else happens.
 //! 3. **Back up:** a verified copy of the database is written to
 //!    `backups/pre-update-<from>-to-<to>-<time>.db` (the last few are kept). If
-//!    the backup fails, nothing is installed.
+//!    the backup fails, nothing is installed and the person is told why; they
+//!    may then choose to install without it (`install_if_backup_fails`). The
+//!    new version still backs up the database before it changes how it is
+//!    stored (docs/database.md, "Backup before migrating").
 //! 4. **Install:** Windows runs the new installer (per-user NSIS, passive: a
 //!    progress bar, no questions) and the app closes and reopens by itself;
 //!    macOS replaces the `.app` in place and Linux replaces the AppImage file,
@@ -223,8 +226,9 @@ pub enum InstallProgress {
 pub struct InstalledUpdate {
     pub version: String,
     pub previous_version: String,
-    /// The verified database backup taken just before installing.
-    pub backup_path: String,
+    /// The verified database backup taken just before installing; `None` when
+    /// it could not be made and the person chose to install without it.
+    pub backup_path: Option<String>,
     /// The page of the version that was replaced, to go back to it.
     pub previous_release_url: String,
 }
@@ -375,13 +379,17 @@ pub fn pre_update_backup(
 
 /// The order that keeps data safe: download (and verify), then back up, then
 /// install. A failed download or verification takes no backup and installs
-/// nothing; a failed backup installs nothing.
+/// nothing. A failed backup installs nothing, unless the person chose to
+/// install anyway (`install_if_backup_fails`, offered after a backup failed):
+/// then the backup is still tried, and the update goes in without one only if
+/// it fails again. Returns the backup made, if any.
 pub(crate) async fn download_backup_install<D, B, I, F>(
     download: D,
     backup: B,
+    install_if_backup_fails: bool,
     install: I,
     progress: &(dyn Fn(InstallProgress) + Send + Sync),
-) -> AppResult<PathBuf>
+) -> AppResult<Option<PathBuf>>
 where
     D: Future<Output = AppResult<Vec<u8>>>,
     B: FnOnce() -> AppResult<PathBuf>,
@@ -390,23 +398,32 @@ where
 {
     let bytes = download.await?;
     progress(InstallProgress::BackingUp);
-    let backup_path = backup().map_err(|err| {
-        AppError::Backup(format!(
-            "the update was not installed, because a backup of your data could not be made first: {err}"
-        ))
-    })?;
+    let backup_path = match backup() {
+        Ok(path) => Some(path),
+        Err(err) if install_if_backup_fails => {
+            log::warn!("no backup before the update ({err}); installing anyway, as chosen");
+            None
+        }
+        Err(err) => {
+            return Err(AppError::Backup(format!(
+                "the update was not installed, because a backup of your data could not be made first: {err}"
+            )));
+        }
+    };
     progress(InstallProgress::Installing);
     install(bytes).await?;
     Ok(backup_path)
 }
 
 /// Downloads the update found by the last [`check`], checks its signature,
-/// backs up the database and installs it. `before_install` runs just before
+/// backs up the database and installs it (without the backup only when it
+/// fails and `install_if_backup_fails`). `before_install` runs just before
 /// the new version is put in place. On Windows a successful install closes
 /// the app (the installer reopens it), so this only returns on failure there.
 pub async fn install<R: Runtime>(
     app: &AppHandle<R>,
     state: &AppState,
+    install_if_backup_fails: bool,
     progress: impl Fn(InstallProgress) + Send + Sync + 'static,
     before_install: impl FnOnce() + Send,
 ) -> AppResult<InstalledUpdate> {
@@ -416,7 +433,7 @@ pub async fn install<R: Runtime>(
             "this copy of 8th Rank cannot update itself".into()
         })));
     }
-    run_install(state, progress, |update, bytes| async move {
+    run_install(state, install_if_backup_fails, progress, |update, bytes| async move {
         before_install();
         #[cfg(windows)]
         {
@@ -439,6 +456,7 @@ pub async fn install<R: Runtime>(
 /// pass a fake). Refuses a second install while one runs.
 pub(crate) async fn run_install<P, I, F>(
     state: &AppState,
+    install_if_backup_fails: bool,
     progress: P,
     put_in_place: I,
 ) -> AppResult<InstalledUpdate>
@@ -457,12 +475,6 @@ where
         ));
     }
     let result = async {
-        let db = state.db.as_ref().map_err(|e| {
-            AppError::Backup(format!(
-                "the update was not installed, because the database is not available to back up: {}",
-                e.message
-            ))
-        })?;
         let backups_dir = state.data_dir.join(db::BACKUPS_DIR_NAME);
         let (from, to) = (update.current_version.clone(), update.version.clone());
 
@@ -494,7 +506,13 @@ where
         };
         let backup_path = download_backup_install(
             download,
-            || pre_update_backup(db, &backups_dir, &from, &to, crate::now_ms()),
+            || {
+                let db = state.db.as_ref().map_err(|e| {
+                    AppError::Backup(format!("the database could not be opened: {}", e.message))
+                })?;
+                pre_update_backup(db, &backups_dir, &from, &to, crate::now_ms())
+            },
+            install_if_backup_fails,
             |bytes| put_in_place(update.clone(), bytes),
             &progress,
         )
@@ -504,7 +522,7 @@ where
             version: to,
             previous_release_url: release_page(&from),
             previous_version: from,
-            backup_path: backup_path.display().to_string(),
+            backup_path: backup_path.map(|path| path.display().to_string()),
         })
     }
     .await;

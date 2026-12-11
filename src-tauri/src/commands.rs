@@ -662,17 +662,21 @@ pub async fn update_check<R: tauri::Runtime>(
 
 /// Installs the version found by the last `update_check`: download, verify its
 /// signature, back up the database (verified), then install. Nothing is
-/// installed if the backup fails. On Windows the app closes and the installer
-/// reopens it; elsewhere the app restarts when the person chooses.
+/// installed if the backup fails, unless `install_if_backup_fails` (the
+/// person's choice after being told the backup failed). On Windows the app
+/// closes and the installer reopens it; elsewhere the app restarts when the
+/// person chooses.
 #[tauri::command]
 pub async fn update_install<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
+    install_if_backup_fails: bool,
     on_progress: Channel<crate::updates::InstallProgress>,
 ) -> Result<crate::updates::InstalledUpdate, CommandError> {
     Ok(crate::updates::install(
         &app,
         &state,
+        install_if_backup_fails,
         move |step| {
             let _ = on_progress.send(step);
         },

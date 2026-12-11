@@ -151,7 +151,9 @@ In-app updates are tested at every layer:
 - **Rust** (`src-tauri/src/updates/tests.rs`): which install types update themselves; the
   pre-update backup (verified, named by versions, the last three kept); the order download →
   backup → install, and that nothing is installed after a failed download, signature check or
-  backup; real checks and downloads through tauri-plugin-updater against a local server with
+  backup, unless the person then chooses to install without a backup (the backup is still tried,
+  the signature check never skipped, and a database that could not be opened counts as a failed
+  backup); real checks and downloads through tauri-plugin-updater against a local server with
   keys made in the test (newer, same, older, offline, error pages, a broken file, a changed
   file, another key, an older file announced as newer); the commands through IPC; and the
   shipped configuration (the release key, HTTPS, passive per-user Windows setup, the window's

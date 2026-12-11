@@ -234,7 +234,17 @@ fn run_steps(
     download: AppResult<Vec<u8>>,
     backup: AppResult<PathBuf>,
     install: AppResult<()>,
-) -> (AppResult<PathBuf>, Vec<String>) {
+) -> (AppResult<Option<PathBuf>>, Vec<String>) {
+    run_steps_choosing(download, backup, false, install)
+}
+
+/// [`run_steps`], with the person's choice to install if the backup fails.
+fn run_steps_choosing(
+    download: AppResult<Vec<u8>>,
+    backup: AppResult<PathBuf>,
+    install_if_backup_fails: bool,
+    install: AppResult<()>,
+) -> (AppResult<Option<PathBuf>>, Vec<String>) {
     let steps: Steps = Arc::default();
     let progress_steps = steps.clone();
     let progress = move |p: InstallProgress| record(&progress_steps, &format!("progress {p:?}"));
@@ -247,6 +257,7 @@ fn run_steps(
             record(&steps, "backup");
             backup
         },
+        install_if_backup_fails,
         |bytes| {
             record(&steps, &format!("install {} bytes", bytes.len()));
             async { install }
@@ -260,7 +271,7 @@ fn run_steps(
 #[test]
 fn a_verified_download_is_backed_up_before_it_is_installed() {
     let (result, steps) = run_steps(Ok(vec![1, 2, 3]), Ok(PathBuf::from("b.db")), Ok(()));
-    assert_eq!(result.unwrap(), PathBuf::from("b.db"));
+    assert_eq!(result.unwrap(), Some(PathBuf::from("b.db")));
     assert_eq!(
         steps,
         [
@@ -297,6 +308,47 @@ fn nothing_is_installed_when_the_backup_fails() {
     assert!(message.contains("was not installed"), "{message}");
     assert!(message.contains("disk full"), "{message}");
     assert_eq!(steps, ["download", "progress BackingUp", "backup"]);
+}
+
+#[test]
+fn chosen_after_a_failed_backup_the_update_installs_without_one() {
+    let (result, steps) = run_steps_choosing(
+        Ok(vec![1, 2]),
+        Err(AppError::Backup("disk full".into())),
+        true,
+        Ok(()),
+    );
+    assert_eq!(result.unwrap(), None, "no backup to report");
+    // The backup is still tried first.
+    assert_eq!(
+        steps,
+        [
+            "download",
+            "progress BackingUp",
+            "backup",
+            "progress Installing",
+            "install 2 bytes"
+        ]
+    );
+}
+
+#[test]
+fn chosen_after_a_failed_backup_a_backup_that_now_works_is_still_made() {
+    let (result, steps) = run_steps_choosing(Ok(vec![1]), Ok(PathBuf::from("b.db")), true, Ok(()));
+    assert_eq!(result.unwrap(), Some(PathBuf::from("b.db")));
+    assert_eq!(steps.last().unwrap(), "install 1 bytes");
+}
+
+#[test]
+fn choosing_to_install_without_a_backup_does_not_skip_the_signature_check() {
+    let (result, steps) = run_steps_choosing(
+        Err(AppError::Update("signature verification failed".into())),
+        Err(AppError::Backup("disk full".into())),
+        true,
+        Ok(()),
+    );
+    assert!(matches!(result, Err(AppError::Update(_))));
+    assert_eq!(steps, ["download"]);
 }
 
 #[test]
@@ -483,11 +535,24 @@ impl TestApp {
         Option<Vec<u8>>,
         Vec<InstallProgress>,
     ) {
+        self.install_choosing(false)
+    }
+
+    /// [`TestApp::install`], with the person's choice to install if the backup fails.
+    fn install_choosing(
+        &self,
+        install_if_backup_fails: bool,
+    ) -> (
+        AppResult<InstalledUpdate>,
+        Option<Vec<u8>>,
+        Vec<InstallProgress>,
+    ) {
         let installed: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
         let steps: Arc<std::sync::Mutex<Vec<InstallProgress>>> = Arc::default();
         let (into, steps_into) = (installed.clone(), steps.clone());
         let result = tauri::async_runtime::block_on(run_install(
             &self.state(),
+            install_if_backup_fails,
             move |p| steps_into.lock().unwrap().push(p),
             |_update, bytes| async move {
                 *into.lock().unwrap() = Some(bytes);
@@ -526,6 +591,11 @@ impl TestApp {
 fn app_checking(endpoint: &str, key: &Key) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let state = state_with_marker(dir.path());
+    app_with(dir, state, endpoint, key)
+}
+
+/// An app with the given state (in `dir`), checking `endpoint` and trusting `key`.
+fn app_with(dir: tempfile::TempDir, state: AppState, endpoint: &str, key: &Key) -> TestApp {
     let mut context = mock_context(noop_assets());
     context.config_mut().plugins.0.insert(
         "updater".into(),
@@ -687,7 +757,7 @@ fn a_verified_update_is_backed_up_and_then_installed() {
         done.previous_release_url,
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0"
     );
-    let backup = PathBuf::from(&done.backup_path);
+    let backup = PathBuf::from(done.backup_path.as_deref().expect("a backup was made"));
     assert!(
         backup
             .file_name()
@@ -792,6 +862,71 @@ fn nothing_is_installed_without_a_backup() {
 }
 
 #[test]
+fn chosen_after_a_failed_backup_the_real_update_installs_without_one() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+    let backups = app.state().data_dir.join(crate::db::BACKUPS_DIR_NAME);
+    std::fs::write(&backups, b"not a folder").unwrap();
+
+    // First the person is told; then they choose to install anyway.
+    let (refused, _, _) = app.install();
+    assert!(matches!(refused, Err(AppError::Backup(_))), "{refused:?}");
+    let (result, installed, steps) = app.install_choosing(true);
+    let done = result.unwrap();
+    assert_eq!(done.backup_path, None);
+    assert_eq!(done.version, "0.2.0");
+    assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+    assert_eq!(
+        &steps[steps.len() - 2..],
+        [InstallProgress::BackingUp, InstallProgress::Installing]
+    );
+    // Still a file, not a folder: nothing was written there.
+    assert!(backups.is_file());
+}
+
+#[test]
+fn chosen_after_a_failed_backup_a_working_backup_is_still_made() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (result, _, _) = app.install_choosing(true);
+    let done = result.unwrap();
+    let backup = PathBuf::from(done.backup_path.as_deref().expect("a backup was made"));
+    assert_eq!(marker_in(&backup), "\"kept\"");
+    assert_eq!(app.backups().len(), 1);
+}
+
+#[test]
+fn a_database_that_could_not_be_opened_counts_as_a_failed_backup() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let dir = tempfile::tempdir().unwrap();
+    // Not a database: the app opens without one.
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(crate::db::DB_FILE_NAME), b"this is not a database file").unwrap();
+    let state = AppState::open(data, dir.path().join("bin"), NOW);
+    assert!(state.db.is_err(), "the app runs without its database");
+    let app = app_with(dir, state, &server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (refused, installed, _) = app.install();
+    let err = refused.unwrap_err();
+    assert!(matches!(err, AppError::Backup(_)), "{err}");
+    assert!(err.to_string().contains("could not be opened"), "{err}");
+    assert_eq!(installed, None);
+
+    // A new version may be what fixes it: the person can install anyway.
+    let (result, installed, _) = app.install_choosing(true);
+    assert_eq!(result.unwrap().backup_path, None);
+    assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+}
+
+#[test]
 fn installing_needs_a_check_first_and_runs_once_at_a_time() {
     let key = Key::new();
     let server = offering(b"new version", &key, "0.2.0");
@@ -860,7 +995,10 @@ fn the_update_commands_speak_camel_case_through_ipc() {
 
     // This test program cannot update itself: refused with the reason, nothing installed.
     let err = app
-        .invoke("update_install", json!({ "onProgress": "__CHANNEL__:1" }))
+        .invoke(
+            "update_install",
+            json!({ "installIfBackupFails": false, "onProgress": "__CHANNEL__:1" }),
+        )
         .unwrap_err();
     assert_eq!(err["kind"], "update");
     assert!(app.backups().is_empty());

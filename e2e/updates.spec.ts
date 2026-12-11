@@ -110,16 +110,23 @@ test.describe("about 8th Rank", () => {
     ]);
   });
 
-  test("nothing is installed when the backup fails", async ({ page }) => {
+  test("nothing is installed when the backup fails, until the person chooses to", async ({ page }) => {
     await openApp(page, "/?update=backup-fails");
     await openSettings(page);
     await page.getByRole("button", { name: "Download and install" }).click();
-    await expect(page.getByTestId("update-failure")).toContainText(
-      "A backup of your data could not be made first, so nothing was installed.",
-    );
+    const warning = page.getByTestId("update-backup-failed");
+    await expect(warning).toContainText("Your data could not be backed up");
+    await expect(page.getByTestId("update-failure")).toContainText("so nothing has been installed yet.");
+    await expect(warning).toContainText("disk full");
     await expect(page.getByText("Version 0.3.1 is installed")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
     expect(await e2e(page).restarts()).toBe(0);
+
+    await page.getByRole("button", { name: "Install without a backup" }).click();
+    await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
+    await expect(page.getByTestId("update-backup")).toContainText(
+      "No backup was made before this update (you chose to install without one).",
+    );
   });
 
   test("a download that does not match its signature installs nothing", async ({ page }) => {

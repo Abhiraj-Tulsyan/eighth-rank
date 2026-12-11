@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.3.0] — 2026-12-11
 
 ### Added
 
@@ -20,7 +20,10 @@ All notable changes are listed here. The format follows
   up to date, and a small notice in the status bar appears when a new version is out. The
   only thing 8th Rank fetches on its own is GitHub's small file naming the newest version.
 - **A backup before every update:** a verified copy of your data in the backups folder
-  (`pre-update-<old>-to-<new>-<time>.db`; the last three are kept). If a new version gives
+  (`pre-update-<old>-to-<new>-<time>.db`; the last three are kept). If that copy cannot be
+  made (a full disk, say), nothing is installed and you are told why; you can try again or
+  choose **Install without a backup** (the new version still backs up your data before it
+  changes how it is stored). If a new version gives
   you trouble, the backup and the previous version's release page take you back (see the
   README). Updating from inside the app starts with 0.3.0: from 0.2.0 or older, download
   0.3.0 once from the Releases page.
@@ -28,6 +31,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Backups taken before a new version changes how your data is stored no longer pile up: the
+  newest three are kept.
 - The Releases and Support addresses in Settings are links that open your browser (they
   were copy buttons).
 - Releases are published as full releases (not pre-releases), with signed update files,

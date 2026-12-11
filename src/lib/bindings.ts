@@ -103,10 +103,12 @@ export const commands = {
 	/**
 	 * Installs the version found by the last `update_check`: download, verify its
 	 * signature, back up the database (verified), then install. Nothing is
-	 * installed if the backup fails. On Windows the app closes and the installer
-	 * reopens it; elsewhere the app restarts when the person chooses.
+	 * installed if the backup fails, unless `install_if_backup_fails` (the
+	 * person's choice after being told the backup failed). On Windows the app
+	 * closes and the installer reopens it; elsewhere the app restarts when the
+	 * person chooses.
 	 */
-	updateInstall: (onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate>("update_install", { onProgress }, options),
+	updateInstall: (installIfBackupFails: boolean, onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { installIfBackupFails, onProgress }, options),
 };
 
 /** Built-in Tauri events */
@@ -438,11 +440,30 @@ export type InstallSupport_Serialize = {
 };
 
 /**  A finished install (macOS and Linux; on Windows the app closes instead). */
-export type InstalledUpdate = {
+export type InstalledUpdate = InstalledUpdate_Serialize | InstalledUpdate_Deserialize;
+
+/**  A finished install (macOS and Linux; on Windows the app closes instead). */
+export type InstalledUpdate_Deserialize = {
 	version: string,
 	previousVersion: string,
-	/**  The verified database backup taken just before installing. */
-	backupPath: string,
+	/**
+	 *  The verified database backup taken just before installing; `None` when
+	 *  it could not be made and the person chose to install without it.
+	 */
+	backupPath?: string | null,
+	/**  The page of the version that was replaced, to go back to it. */
+	previousReleaseUrl: string,
+};
+
+/**  A finished install (macOS and Linux; on Windows the app closes instead). */
+export type InstalledUpdate_Serialize = {
+	version: string,
+	previousVersion: string,
+	/**
+	 *  The verified database backup taken just before installing; `None` when
+	 *  it could not be made and the person chose to install without it.
+	 */
+	backupPath: string | null,
 	/**  The page of the version that was replaced, to go back to it. */
 	previousReleaseUrl: string,
 };
@@ -748,7 +769,7 @@ export type MockCommandHandlers = {
     visionProgress: (args: { drill: string }) => VisionProgress_Serialize | Promise<VisionProgress_Serialize>,
     visionOverview: () => VisionSessionSummary_Serialize[] | Promise<VisionSessionSummary_Serialize[]>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
-    updateInstall: (args: { onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate | Promise<InstalledUpdate>,
+    updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
 };
 
 /**

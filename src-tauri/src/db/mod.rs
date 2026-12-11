@@ -77,8 +77,30 @@ pub fn startup(conn: &mut Connection, backups_dir: &Path, now_ms: i64) -> AppRes
         foreign_key_check(conn)?;
         report.migrated_from = Some(found);
         report.schema_version = supported;
+        if report.backup.is_some() {
+            prune_pre_migration_backups(backups_dir);
+        }
     }
     Ok(report)
+}
+
+/// Name of the backups taken before a migration (`pre-migration-v<from>-to-v<to>-<time>.db`).
+pub const PRE_MIGRATION_KIND: &str = "pre-migration";
+/// How many pre-migration backups are kept (the newest); older ones are deleted.
+pub const PRE_MIGRATION_KEPT: usize = 3;
+
+/// After a successful migration, keeps only the newest [`PRE_MIGRATION_KEPT`]
+/// pre-migration backups so they never pile up. Housekeeping only: a failure
+/// is logged and never stops the app from starting.
+fn prune_pre_migration_backups(backups_dir: &Path) {
+    match backup::prune(backups_dir, PRE_MIGRATION_KIND, PRE_MIGRATION_KEPT) {
+        Ok(removed) => {
+            for path in removed {
+                log::info!("removed an older pre-migration backup: {}", path.display());
+            }
+        }
+        Err(err) => log::warn!("could not remove older pre-migration backups: {err}"),
+    }
 }
 
 pub fn apply_connection_pragmas(conn: &Connection) -> AppResult<()> {

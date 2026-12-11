@@ -1,6 +1,6 @@
 [package]
 name = "eighth-rank"
-version = "0.2.0"
+version = "0.3.0"
 description = "Open-source, offline chess learning app"
 authors = ["8th Rank contributors"]
 license = "GPL-3.0-or-later"

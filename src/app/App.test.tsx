@@ -30,6 +30,7 @@ import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
 import {
   type AvailableUpdate,
+  type InstalledUpdate,
   type InstallProgress,
   setUpdaterBackend,
   type UpdateCheck,
@@ -96,7 +97,10 @@ beforeEach(async () => {
 function updates(
   parts: {
     check?: () => Promise<UpdateCheck>;
-    install?: (onProgress: (step: InstallProgress) => void) => ReturnType<typeof installed>;
+    install?: (
+      onProgress: (step: InstallProgress) => void,
+      installIfBackupFails: boolean,
+    ) => Promise<InstalledUpdate>;
     restart?: () => Promise<void>;
   } = {},
 ) {
@@ -107,10 +111,10 @@ function updates(
       if (!parts.check) throw new Error("no update check expected");
       return parts.check();
     },
-    async install(onProgress) {
+    async install(onProgress, installIfBackupFails) {
       counts.installs += 1;
       if (!parts.install) throw new Error("no install expected");
-      return parts.install(onProgress);
+      return parts.install(onProgress, installIfBackupFails);
     },
     async restart() {
       counts.restarts += 1;
@@ -132,7 +136,7 @@ const OFFERED: AvailableUpdate = {
 
 const available = async (): Promise<UpdateCheck> => ({ kind: "available", ...OFFERED });
 
-async function installed() {
+async function installed(): Promise<InstalledUpdate> {
   return {
     version: "0.3.1",
     previousVersion: "0.1.0",
@@ -541,30 +545,71 @@ describe("updates (Settings → About 8th Rank)", () => {
     await screen.findByText("Version 0.3.1 is installed");
   });
 
-  it("nothing is installed when the backup fails, and it says so", async () => {
+  it("nothing is installed when the backup fails: it says why, and the person chooses", async () => {
     backend();
+    const chosen: boolean[] = [];
     const counts = updates({
       check: available,
-      async install(onProgress) {
+      async install(onProgress, installIfBackupFails) {
+        chosen.push(installIfBackupFails);
         onProgress({ step: "backingUp" });
-        throw {
-          kind: "backup",
-          message:
-            "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
-        };
+        if (!installIfBackupFails) {
+          throw {
+            kind: "backup",
+            message:
+              "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
+          };
+        }
+        return { ...(await installed()), backupPath: null };
       },
     });
     renderApp("/settings");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
-    const failure = await screen.findByTestId("update-failure");
-    expect(failure).toHaveTextContent(
-      "A backup of your data could not be made first, so nothing was installed.",
+    const warning = await screen.findByTestId("update-backup-failed");
+    expect(warning).toHaveTextContent("Your data could not be backed up");
+    expect(screen.getByTestId("update-failure")).toHaveTextContent(
+      "This time the copy could not be made, so nothing has been installed yet.",
     );
-    expect(failure).toHaveTextContent("disk full");
+    expect(warning).toHaveTextContent(
+      "the new version makes its own backup before it changes how they are stored",
+    );
+    expect(warning).toHaveTextContent("What went wrong: backup failed:");
+    expect(warning).toHaveTextContent("disk full");
+    expect(screen.getByTestId("update-safety")).toHaveTextContent(
+      "Either way, the download is checked against 8th Rank's signature before anything is installed.",
+    );
     expect(screen.queryByText("Version 0.3.1 is installed")).not.toBeInTheDocument();
-    // It can be tried again.
+
+    // Try again: still the backup first.
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(counts.installs).toBe(2));
+    await screen.findByTestId("update-backup-failed");
+
+    // Install without a backup: the person's choice, said plainly afterwards.
+    await userEvent.click(screen.getByRole("button", { name: "Install without a backup" }));
+    expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(chosen).toEqual([false, false, true]);
+    expect(screen.getByTestId("update-backup")).toHaveTextContent(
+      "No backup was made before this update (you chose to install without one).",
+    );
+    expect(screen.getByRole("link", { name: "version 0.1.0" })).toBeInTheDocument();
+  });
+
+  it("installing without a backup is offered only after a failed backup", async () => {
+    backend();
+    updates({
+      check: available,
+      async install() {
+        throw { kind: "update", message: "update error: signature verification failed" };
+      },
+    });
+    renderApp("/settings");
+    await screen.findByRole("button", { name: "Download and install" });
+    expect(screen.queryByRole("button", { name: "Install without a backup" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download and install" }));
+    await screen.findByTestId("update-failure");
+    expect(screen.queryByRole("button", { name: "Install without a backup" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("update-backup-failed")).not.toBeInTheDocument();
   });
 
   it("a download that does not match its signature installs nothing", async () => {

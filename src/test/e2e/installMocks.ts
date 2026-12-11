@@ -13,7 +13,8 @@
  *                   none (default: up to date), available (0.3.1, installs
  *                   itself), manual (0.3.1, a .deb install: download page),
  *                   offline (GitHub unreachable), error (the check fails),
- *                   backup-fails (the install stops: no backup), bad-signature
+ *                   backup-fails (the install stops: no backup; "Install without
+ *                   a backup" then installs), bad-signature
  *                   (the install stops: the download does not match)
  *
  * Links open nothing here: the addresses asked for are recorded.
@@ -356,7 +357,7 @@ setUpdaterBackend({
         return { kind: "upToDate", current: "0.1.0" };
     }
   },
-  async install(onProgress) {
+  async install(onProgress, installIfBackupFails) {
     for (const percent of [0, 40]) {
       onProgress({ step: "downloading", percent });
       await pause(30);
@@ -368,7 +369,7 @@ setUpdaterBackend({
     onProgress({ step: "downloading", percent: 100 });
     onProgress({ step: "backingUp" });
     await pause(30);
-    if (updateMode === "backup-fails") {
+    if (updateMode === "backup-fails" && !installIfBackupFails) {
       throw {
         kind: "backup",
         message:
@@ -380,7 +381,10 @@ setUpdaterBackend({
     return {
       version: "0.3.1",
       previousVersion: "0.1.0",
-      backupPath: `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
+      backupPath:
+        updateMode === "backup-fails"
+          ? null
+          : `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
       previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
     };
   },
