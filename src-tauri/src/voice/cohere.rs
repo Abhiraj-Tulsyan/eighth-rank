@@ -340,6 +340,48 @@ mod tests {
         }
     }
 
+    /// A damaged download (every file the right size, the wrong content) is
+    /// reported as an error, never a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_model_is_reported_not_crashed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let vocab = model::model_path(dir.path(), &FILES[5]);
+        for file in &FILES {
+            let path = model::model_path(dir.path(), file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Zeros, without using the disk.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
+        let write_vocab = |pieces: &[&str]| {
+            let mut text: String = pieces
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("{p} {i}\n"))
+                .collect();
+            let fill = FILES[5].size as usize - text.len() - " 99\n".len();
+            text.push_str(&format!("{} 99\n", "a".repeat(fill)));
+            std::fs::write(&vocab, text).unwrap();
+        };
+        let control = [
+            "▁",
+            "<|startofcontext|>",
+            "<|startoftranscript|>",
+            "<|verbatim|>",
+            "<|en|>",
+            "<|endoftext|>",
+        ];
+        write_vocab(&control);
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("has no <|pnc|>"), "{err}");
+        write_vocab(&[&control[..], &["<|pnc|>"]].concat());
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("speech recognition ("), "{err}");
+    }
+
     #[test]
     fn listening_needs_the_model_downloaded_first() {
         let dir = tempfile::tempdir().unwrap();

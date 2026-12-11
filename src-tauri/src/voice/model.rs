@@ -125,7 +125,7 @@ pub fn download(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const TINY: ModelFile = ModelFile {
@@ -140,7 +140,7 @@ mod tests {
     }
 
     /// A one-request web server on this computer: serves `status` and `body` once.
-    fn serve_once(status: &'static str, body: Vec<u8>) -> String {
+    pub(crate) fn serve_once(status: &'static str, body: Vec<u8>) -> String {
         use std::io::{BufRead, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -162,7 +162,7 @@ mod tests {
         format!("http://{address}/model.bin")
     }
 
-    fn served_model(url: String, body: &[u8], sha256: Option<&str>) -> ModelFile {
+    pub(crate) fn served_model(url: String, body: &[u8], sha256: Option<&str>) -> ModelFile {
         ModelFile {
             name: "served/model.bin",
             url: Box::leak(url.into_boxed_str()),

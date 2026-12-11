@@ -979,8 +979,10 @@ mod tests {
     #[test]
     fn every_voice_file_is_pinned_to_a_revision_size_and_hash() {
         let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
         for voice in VOICES {
             assert!(!voice.licence().is_empty());
+            assert!(ids.insert(voice.id()), "{} twice", voice.id());
             for file in voice.files() {
                 assert!(names.insert(file.name), "{} twice", file.name);
                 assert_eq!(file.sha256.len(), 64);
@@ -1005,6 +1007,27 @@ mod tests {
                 assert!(v.config.url.ends_with(v.config.name));
             }
         }
+    }
+
+    /// A damaged download (the right size, the wrong content) is reported as
+    /// an error, never a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_voice_is_reported_not_crashed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in Voice::Kokoro(&KOKORO_AF_HEART).files() {
+            let path = model::model_path(dir.path(), file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Zeros, without using the disk.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
+        let err = Synthesizer::load(dir.path(), Voice::Kokoro(&KOKORO_AF_HEART))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("the voice failed"), "{err}");
     }
 
     #[test]

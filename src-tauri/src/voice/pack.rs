@@ -223,6 +223,43 @@ mod tests {
     }
 
     #[test]
+    fn the_real_download_fetches_over_https_and_checks_each_file() {
+        use crate::voice::model::tests::{serve_once, served_model};
+        let body = b"a very small voice".to_vec();
+        let file = served_model(serve_once("200 OK", body.clone()), &body, None);
+        let dir = tempfile::tempdir().unwrap();
+        let mut seen = 0;
+        fetch_https(dir.path(), &file, &AtomicBool::new(false), &mut |b| {
+            seen = b
+        })
+        .unwrap();
+        assert!(model::is_installed(dir.path(), &file));
+        assert_eq!(seen, body.len() as u64);
+    }
+
+    /// CI caches the downloaded pack under the hash of voice-pack.lock, so the
+    /// file must list exactly the pinned files.
+    #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn the_lock_file_lists_exactly_the_pinned_pack() {
+        let lock =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("voice-pack.lock"))
+                .unwrap();
+        let listed: Vec<&str> = lock
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .collect();
+        let pinned: Vec<String> = all_files()
+            .iter()
+            .map(|f| format!("{}  {}  {}", f.sha256, f.size, f.name))
+            .collect();
+        assert_eq!(
+            listed, pinned,
+            "src-tauri/voice-pack.lock must list the pinned files (SHA-256, size, name)"
+        );
+    }
+
+    #[test]
     fn the_pack_is_cohere_nano_then_kokoro() {
         let names: Vec<_> = all_files().iter().map(|f| f.name).collect();
         #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -239,5 +276,45 @@ mod tests {
             );
         }
         let _ = names;
+    }
+}
+
+/// Hand-run tools (the `dev-tools` feature), not tests.
+#[cfg(all(test, feature = "dev-tools"))]
+mod tools {
+    use super::*;
+
+    /// Downloads the voice pack into the data folder EIGHTH_RANK_VOICE_PACK
+    /// (its models/ folder) with the app's own downloader and checks: each
+    /// file's size and SHA-256 must match its pin. Files already there are
+    /// kept. CI runs it to fill its cache for the voice tests:
+    ///
+    ///     EIGHTH_RANK_VOICE_PACK=<folder> pnpm voice-pack
+    #[test]
+    #[ignore]
+    fn download_voice_pack() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("EIGHTH_RANK_VOICE_PACK")
+                .expect("EIGHTH_RANK_VOICE_PACK: the folder to download the voice pack into"),
+        );
+        let files = all_files();
+        let mut shown = None;
+        download_missing(
+            &dir,
+            &files,
+            &AtomicBool::new(false),
+            |percent| {
+                if shown != Some(percent / 10) {
+                    shown = Some(percent / 10);
+                    println!("voice pack: {percent} %");
+                }
+            },
+            fetch_https,
+        )
+        .unwrap();
+        for file in files {
+            assert!(model::is_installed(&dir, file), "{}", file.name);
+        }
+        println!("voice pack: ready in {}", dir.display());
     }
 }

@@ -349,6 +349,14 @@ mod virtual_audio {
                 || linked(&format!("{SPEAKER}:monitor")),
                 Duration::from_secs(5),
             );
+            // Linked is not yet recording: wait for the first 50 ms of sound
+            // in the file (a busy computer starts the recorder late).
+            let started = 8 * RECORDING_RATE as u64 / 20;
+            wait_until(
+                "the speaker recording starting",
+                || std::fs::metadata(&recording.file).is_ok_and(|m| m.len() > 4_096 + started),
+                Duration::from_secs(5),
+            );
             recording
         }
     }
