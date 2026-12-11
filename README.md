@@ -44,7 +44,8 @@
   GitHub that names the newest version, once per start and only when you are online; you can
   switch that off in Settings.
 - **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
-  Chess Zero and Maia (which plays like a human at your level), and you can add any UCI engine.
+  Chess Zero and Maia (which plays like a human at your level), and adding any UCI engine of
+  your own.
 - **Open source for good.** GPL-3.0-or-later, so it stays open source.
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
@@ -94,8 +95,8 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />
 </p>
 
-- **Any UCI engine:** Stockfish 19 is included. The Engines page shows its options and a live
-  engine log.
+- **Engines:** Stockfish 19 is included (adding your own UCI engine comes in a later version).
+  The Engines page shows its options and a live engine log.
 - Light and dark themes, board coordinates, sounds for moves, captures, castling, check and mate.
 - **Updates from inside the app** (see below), with a backup of your data before each one.
 - A local database with safe upgrades (see below).
