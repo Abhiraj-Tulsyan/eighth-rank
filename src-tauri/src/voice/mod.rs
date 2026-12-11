@@ -22,10 +22,12 @@ pub mod testing;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 pub mod tts;
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use crate::error::AppResult;
 
 /// What the listening commands share: the loaded speech model (loaded on

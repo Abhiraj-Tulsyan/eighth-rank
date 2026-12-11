@@ -564,17 +564,28 @@ pub async fn voice_listen(
     state: State<'_, AppState>,
     on_event: Channel<ListenEvent>,
 ) -> Result<String, CommandError> {
-    use std::sync::atomic::Ordering;
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
         let _ = (&state, &on_event);
-        return Err(CommandError::from(crate::error::AppError::Speech(
+        Err(CommandError::from(crate::error::AppError::Speech(
             "listening is not available on Intel Macs yet".into(),
-        )));
+        )))
     }
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        listen_with_model(state, on_event).await
+    }
+}
+
+/// `voice_listen` where the speech model runs (everywhere but Intel macOS,
+/// which has no prebuilt ONNX Runtime): none of this is compiled there.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+async fn listen_with_model(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<String, CommandError> {
+    use std::sync::atomic::Ordering;
     let listener = state.voice.listener(&state.data_dir)?;
-    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     state.voice.speaker.player.stop(); // the microphone must not hear the app's own voice
     if state.voice.busy.swap(true, Ordering::SeqCst) {
         return Err(CommandError::from(crate::error::AppError::InvalidInput(
