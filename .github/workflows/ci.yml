@@ -13,6 +13,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Three kinds of job run at the same time; a run takes as long as the longest:
+#   test      on Linux, Windows and macOS: types, lint, unit tests, Rust tests
+#             (on Linux: Rust coverage with the voice models), a debug build
+#             (Windows and macOS; Linux builds in real-app);
+#   real-app  on Linux: the built app in WebKitGTK through tauri-driver, and
+#             the smoke test;
+#   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust).
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -53,6 +60,13 @@ jobs:
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
+      # Stockfish, pinned with its checksum in scripts/engines.lock.json: a
+      # cached copy is the verified download of the same pin.
+      - name: Engines from the cache
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/engines.lock.json') }}
       - name: Download and verify engines
         run: pnpm fetch-engines
 
@@ -79,7 +93,10 @@ jobs:
       - name: Frontend tests (with coverage thresholds)
         run: pnpm test:coverage
 
+      # On Linux the coverage step below runs every Rust test (with the voice
+      # models), so they are not run twice there.
       - name: Rust tests (database, upgrades, engines, IPC commands, bindings)
+        if: runner.os != 'Linux'
         run: pnpm test:rust
 
       # Intel Macs get a build without the speech engine (ONNX Runtime has no
@@ -128,20 +145,15 @@ jobs:
           pnpm virtual-audio pnpm coverage:rust
 
       - name: Build the app (debug, no installer)
+        if: runner.os != 'Linux'
         id: build
         run: pnpm tauri build --debug --no-bundle
 
-      # From here on, each test step runs whenever the app was built, even if an
-      # earlier test step failed, so one run reports every failing layer.
-
-      # Real-app tests: the built app in its real webview (WebKitGTK on Linux,
-      # WebView2 on Windows) through tauri-driver. macOS has no WebDriver for
-      # its webview, so there are none there.
       # Windows real-app tests are skipped until Microsoft fixes WebView2 automation
       # (MicrosoftEdge/WebView2Feedback#5415). To try again, set the
       # repository variable WINDOWS_REAL_APP_TESTS to "true"; no code change needed.
       - name: Real-app test tools (tauri-driver)
-        if: (runner.os == 'Linux' || (runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true')) && !cancelled() && steps.build.outcome == 'success'
+        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
         shell: bash
         run: |
           cargo install tauri-driver --locked # does nothing when the cached copy is the latest
@@ -161,15 +173,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value $dir
 
-      # A failed launch can leave the app running and the test runner waiting
-      # for it, so these steps have a time limit (the job's default is 6 hours).
-      - name: Real-app tests (Linux, WebKitGTK)
-        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
-        timeout-minutes: 15
-        env:
-          TMPDIR: ${{ runner.temp }}/e2e-app
-        run: xvfb-run -a pnpm e2e:app --no-build
-
       - name: Real-app tests (Windows, WebView2)
         if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
         timeout-minutes: 15
@@ -178,32 +181,133 @@ jobs:
           E2E_APP_TMP: ${{ runner.temp }}/e2e-app
         run: pnpm e2e:app --no-build
 
+      - name: Upload real-app test data (app database and logs)
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-app-test-data-Windows
+          path: ${{ runner.temp }}/e2e-app
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The built app in its real webview (WebKitGTK) through tauri-driver, then
+  # the smoke test. macOS has no WebDriver for its webview, so there are none
+  # there; Windows' are in the test job, switched off for now (see above).
+  real-app:
+    name: Real app (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev xvfb webkit2gtk-driver
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # Also keeps tauri-driver (installed below) in ~/.cargo/bin between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+      - name: Engines from the cache
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/engines.lock.json') }}
+      - name: Download and verify engines
+        run: pnpm fetch-engines
+
+      - name: Build the app (debug, no installer)
+        id: build
+        run: pnpm tauri build --debug --no-bundle
+
+      # From here on, each test step runs whenever the app was built, even if an
+      # earlier test step failed, so one run reports every failing layer.
+      - name: Real-app test tools (tauri-driver)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cargo install tauri-driver --locked # does nothing when the cached copy is the latest
+          # The tests' temporary data folders (app database and logs) go here, to upload on failure.
+          mkdir -p "$RUNNER_TEMP/e2e-app"
+
+      # A failed launch can leave the app running and the test runner waiting
+      # for it, so these steps have a time limit (the job's default is 6 hours).
+      - name: Real-app tests (Linux, WebKitGTK)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          TMPDIR: ${{ runner.temp }}/e2e-app
+          # How long each part of starting and stopping the app takes, per test.
+          E2E_APP_TIMINGS: "1"
+        run: xvfb-run -a pnpm e2e:app --no-build
+
       - name: Smoke test the built app (starts it for real)
-        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
         run: xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank
 
+      - name: Upload real-app test data (app database and logs)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-app-test-data-Linux
+          path: ${{ runner.temp }}/e2e-app
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The window in Chromium and WebKit through Playwright, against a browser
+  # build with the backend mocked (src/test/e2e/installMocks.ts): no Rust.
+  browser:
+    name: Browser (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # The browsers themselves, under the Playwright version in the lockfile;
+      # their system libraries come from apt each time (install-deps).
+      - name: Playwright browsers from the cache
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Playwright browsers
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install chromium webkit
+      - name: Playwright system libraries
+        run: pnpm exec playwright install-deps chromium webkit
+
       - name: End-to-end tests (Chromium + WebKit)
-        if: runner.os == 'Linux' && !cancelled() && steps.build.outcome == 'success'
-        run: |
-          pnpm exec playwright install --with-deps chromium webkit
-          pnpm e2e
+        run: pnpm e2e
 
       - name: Upload Playwright report and traces
-        if: failure() && runner.os == 'Linux'
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: |
             playwright-report
             test-results
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Upload real-app test data (app database and logs)
-        if: failure() && runner.os != 'macOS'
-        uses: actions/upload-artifact@v7
-        with:
-          name: real-app-test-data-${{ runner.os }}
-          path: ${{ runner.temp }}/e2e-app
           if-no-files-found: ignore
           retention-days: 14

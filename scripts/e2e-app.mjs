@@ -18,6 +18,9 @@ const has = (cmd) => spawnSync(process.platform === "win32" ? "where" : "which",
 if (!process.argv.includes("--no-build")) run("pnpm", ["tauri", "build", "--debug", "--no-bundle"]);
 
 const vitest = ["exec", "vitest", "run", "-c", "vitest.app.config.ts"];
+// E2E_APP_TIMINGS (CI sets it): show the driver's timings, which Vitest would
+// otherwise hide for passing tests (e2e-app/driver.ts).
+if (process.env.E2E_APP_TIMINGS) vitest.push("--silent=false");
 if (process.platform === "linux") {
   if (!has("WebKitWebDriver")) {
     console.error("WebKitWebDriver is missing. Install it with: sudo apt install webkit2gtk-driver");

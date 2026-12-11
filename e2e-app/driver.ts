@@ -44,6 +44,20 @@ export function freshDataHome(): string {
 /** The data home of the app tauri-driver launches now. */
 let currentHome: string | null = null;
 
+/**
+ * With E2E_APP_TIMINGS set (CI sets it), how long each part of starting and
+ * stopping the app took is printed, to see where a slow machine spends it.
+ */
+async function timed<T>(label: string, work: () => Promise<T>): Promise<T> {
+  if (!process.env.E2E_APP_TIMINGS) return work();
+  const start = performance.now();
+  try {
+    return await work();
+  } finally {
+    console.warn(`[real-app timing] ${label}: ${Math.round(performance.now() - start)} ms`);
+  }
+}
+
 function portOpen(port: number): Promise<boolean> {
   return new Promise((done) => {
     const socket = createConnection({ port, host: "127.0.0.1" });
@@ -67,6 +81,10 @@ export function appDataDir(): string {
  */
 export async function startDriver(dataHome: string): Promise<void> {
   if (driver && currentHome === dataHome) return;
+  await timed("start tauri-driver", () => startNewDriver(dataHome));
+}
+
+async function startNewDriver(dataHome: string): Promise<void> {
   await stopDriver();
   if (await anyOpen())
     throw new Error(
@@ -102,6 +120,10 @@ export async function startDriver(dataHome: string): Promise<void> {
 
 /** Stops tauri-driver and everything it started: the webdriver, the app and its engines. */
 export async function stopDriver(): Promise<void> {
+  if (driver) await timed("stop tauri-driver", stopCurrentDriver);
+}
+
+async function stopCurrentDriver(): Promise<void> {
   const old = driver;
   const pid = old?.pid;
   driver = null;
@@ -147,17 +169,21 @@ export async function text(app: App, selector: string): Promise<string> {
  */
 export async function launchApp(dataHome: string = freshDataHome(), firstStart = true): Promise<App> {
   await startDriver(dataHome);
-  const app = await remote({
-    hostname: "127.0.0.1",
-    port: PORT,
-    logLevel: "warn",
-    capabilities: { "tauri:options": { application: APP_BINARY } } as WebdriverIO.Capabilities,
-  });
+  const app = await timed("open the app (WebDriver session)", () =>
+    remote({
+      hostname: "127.0.0.1",
+      port: PORT,
+      logLevel: "warn",
+      capabilities: { "tauri:options": { application: APP_BINARY } } as WebdriverIO.Capabilities,
+    }),
+  );
   try {
-    await app.waitUntil(async () => (await text(app, '[data-testid="engine-status"]')).endsWith("ready"), {
-      timeout: 30_000,
-      timeoutMsg: "the engine did not become ready",
-    });
+    await timed("engine ready", () =>
+      app.waitUntil(async () => (await text(app, '[data-testid="engine-status"]')).endsWith("ready"), {
+        timeout: 30_000,
+        timeoutMsg: "the engine did not become ready",
+      }),
+    );
     if (firstStart) {
       const notNow = await app.$('//*[@data-testid="voice-offer"]//button[normalize-space(.)="Not now"]');
       await notNow.waitForClickable({ timeout: 10_000, timeoutMsg: "the voice download was not offered" });
@@ -176,7 +202,7 @@ export async function launchApp(dataHome: string = freshDataHome(), firstStart =
 
 /** Closes the app and everything tauri-driver started (webdriver, app, engines). */
 export async function closeApp(app: App | undefined): Promise<void> {
-  await app?.deleteSession().catch(() => undefined);
+  await timed("close the app (end the session)", async () => app?.deleteSession().catch(() => undefined));
   await stopDriver();
 }
 
@@ -184,7 +210,7 @@ export async function closeApp(app: App | undefined): Promise<void> {
 export async function restartApp(app: App): Promise<App> {
   const home = currentHome;
   if (!home) throw new Error("no app has been launched");
-  await app.deleteSession().catch(() => undefined);
+  await timed("close the app (end the session)", async () => app.deleteSession().catch(() => undefined));
   return launchApp(home, false);
 }
 
