@@ -34,10 +34,24 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 
 | | Linux | Windows | macOS |
 |---|---|---|---|
-| Migrations guard, `pnpm check`, `pnpm test:coverage`, `pnpm test:rust`, app build | yes | yes | yes |
-| Rust coverage (with the voice pack and a virtual microphone and speaker), smoke test, Playwright | yes | | |
-| Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2 | not possible |
+| Migrations guard, `pnpm check`, `pnpm test:coverage` | yes | yes | yes |
+| Rust tests | in the coverage run | yes | yes |
+| Rust coverage (with the voice pack and a virtual microphone and speaker) | yes | | |
+| App build (debug) | in the real-app job | yes | yes |
+| Real-app tests (`pnpm e2e:app`) and the smoke test | WebKitGTK | WebView2 (switched off: see CLAUDE.md) | not possible |
+| Playwright (Chromium and WebKit) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
+
+On Linux the work runs as three jobs at the same time (a run takes as long
+as the longest, about 10 minutes instead of 20): **test** (checks, unit
+tests, Rust coverage), **real-app** (the debug build, the real-app tests and
+the smoke test) and **browser** (Playwright; no Rust). Stockfish (pinned
+with its checksum) and Playwright's browsers are cached. The real-app tests
+and the smoke test run in a private D-Bus session with no services
+(`e2e-app/dbus-session.conf`): on a machine with no desktop, WebKitGTK's
+question to the settings portal otherwise waits 25 s for a keyring at every
+app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints
+how long each part of starting and stopping the app took.
 
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs), as artefacts of the run.
