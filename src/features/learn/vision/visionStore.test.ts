@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mockCommands, type VisionSessionSummary_Serialize } from "@/lib/bindings";
 import { answerOf } from "./drills";
+import { SIDE_FLASH_MS } from "./visionSession";
 import { drillOf, useVisionStore, VISION_START } from "./visionStore";
 
 const vision = () => useVisionStore.getState();
@@ -81,14 +82,19 @@ describe("the Board vision store", () => {
     vision().start({ seed: 2, now: 1000 });
     const q = vision().session?.question;
     if (!q) throw new Error("no question");
-    vision().answer(answerOf(q), 1500);
-    vision().answer(answerOf(q) === "light" ? "dark" : "light", 1600); // ignored
+    // Started at 1000; the first question shows its side for SIDE_FLASH_MS, then its time starts.
+    vision().answer(answerOf(q), 1000 + SIDE_FLASH_MS + 500);
+    vision().answer(answerOf(q) === "light" ? "dark" : "light", 1000 + SIDE_FLASH_MS + 600); // ignored
     expect(vision().session?.answers).toEqual([expect.objectContaining({ correct: true, ms: 500 })]);
-    vision().stop(3000);
+    vision().stop(5000);
     await new Promise((done) => setTimeout(done, 0));
     expect(calls.calls.filter((c) => c.command === "visionSaveSession")).toHaveLength(1);
     expect(vision().save).toEqual({ status: "saved" });
-    expect(vision().lastEnded).toMatchObject({ drill: "light-dark", side: "white", savedId: "saved" });
+    expect(vision().lastEnded).toMatchObject({
+      drill: "light-dark",
+      answers: [expect.objectContaining({ side: "white", correct: true })],
+      savedId: "saved",
+    });
     vision().closeSession();
     expect(vision().session).toBeNull();
   });

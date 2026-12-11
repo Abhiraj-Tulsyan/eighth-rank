@@ -170,6 +170,9 @@ const LENGTHS: { value: LengthSetting; label: string }[] = [
   { value: "sprint", label: "30 s sprint" },
 ];
 
+/** A session's side setting, as listed. */
+const SIDE_LABEL: Record<string, string> = { white: "White", black: "Black", random: "Random" };
+
 const DATE = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
@@ -227,7 +230,7 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
     <LearnShell
       tabs={tabs}
       board={<StillBoard orientation={statsSide} coordinates squareSvgs={marks} />}
-      controls={<HeatLegend kind={heat} />}
+      controls={summary.answers > 0 ? <HeatLegend kind={heat} /> : undefined}
     >
       <PanelHeader
         title={<span data-testid="vision-drill">{group.title}</span>}
@@ -294,21 +297,28 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
             ]}
             onChange={(s) => useVisionStore.setState({ statsSide: s })}
           />
-          <Text size="sm" data-testid="vision-summary">
-            {summary.answers === 0
-              ? `No answers yet as ${side}.`
-              : `Your last ${summary.answers} ${summary.answers === 1 ? "answer" : "answers"} as ${side}: ` +
-                `${percent(summary.accuracy)} right first time, median time ${seconds(summary.medianMs)}.`}
-          </Text>
-          <Segmented
-            label="Heat map on the board"
-            value={heat}
-            data={[
-              { value: "accuracy" as const, label: "Accuracy" },
-              { value: "speed" as const, label: "Speed" },
-            ]}
-            onChange={(h) => useVisionStore.setState({ heat: h })}
-          />
+          {summary.answers === 0 ? (
+            // Nothing to show from this side yet: no heat map switch, no legend.
+            <Text size="sm" c="dimmed" data-testid="vision-summary">
+              Do a session from this side to see your progress here.
+            </Text>
+          ) : (
+            <>
+              <Text size="sm" data-testid="vision-summary">
+                {`Your last ${summary.answers} ${summary.answers === 1 ? "answer" : "answers"} as ${side}: ` +
+                  `${percent(summary.accuracy)} right first time, median time ${seconds(summary.medianMs)}.`}
+              </Text>
+              <Segmented
+                label="Heat map on the board"
+                value={heat}
+                data={[
+                  { value: "accuracy" as const, label: "Accuracy" },
+                  { value: "speed" as const, label: "Speed" },
+                ]}
+                onChange={(h) => useVisionStore.setState({ heat: h })}
+              />
+            </>
+          )}
           {weakest.length > 0 && (
             <Text size="sm" data-testid="vision-weakest">
               Weakest squares:{" "}
@@ -322,8 +332,7 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
                 {sessions.slice(0, 10).map((s) => (
                   <li key={s.id}>
                     <span className={classes.sessionDate}>
-                      {DATE.format(new Date(s.endedAt))} · {s.side === "white" ? "White" : "Black"} ·{" "}
-                      {sessionLine(s)}
+                      {DATE.format(new Date(s.endedAt))} · {SIDE_LABEL[s.side] ?? s.side} · {sessionLine(s)}
                     </span>
                     <span>
                       {s.correct}/{s.answers}

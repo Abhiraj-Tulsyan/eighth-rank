@@ -147,8 +147,12 @@ second. On a normal exit the app also kills every engine explicitly.
   of at most one square in eight, then a new round; never one of the last three. Weakness is
   smoothed (as if each square also had three quick right answers) and only a square's last
   eight answers count, so a thin history cannot skew it.
+- **The side** is drawn for each question when the setting is Random (each side as likely,
+  never more than three in a row), and always shown: a tag and the prompt in the side's colour,
+  a strip under the board, and a one-second flash on the board when the side changes. The flash
+  never blocks the board; the answer's time starts when it ends.
 - **Saved per answer** in the database (`vision_sessions`, `vision_answers`, migration 0003):
-  the item asked, the question in short form, the first answer, right or wrong, and the time.
+  the side, the item asked, the question in short form, the first answer, right or wrong, and the time.
   Accuracy, medians and heat maps are worked out from those rows, so they can be shown in
   other ways later without a migration.
 

@@ -204,8 +204,7 @@ export function installE2eMocks(): void {
         answers: session.answers.map((a) => ({
           ...a,
           sessionId: id,
-          side: session.side,
-          endedAt: session.endedAt,
+          endedAt: session.endedAt, // each answer keeps its own side
         })),
       });
       return summary;

@@ -81,6 +81,15 @@ describe("question selection", () => {
     }
   });
 
+  it("also avoids the last items asked from the other side (a change of side does not bring a square straight back)", () => {
+    for (let seed = 0; seed < 200; seed++) {
+      const pick = pickNext(["a1", "b1", "c1", "d1", "e1"], [], new Rng(seed), ["a1", "b1", "c1"]);
+      expect(["d1", "e1"]).toContain(pick.target);
+    }
+    // With nothing else left, the oldest of them is allowed again.
+    expect(pickNext(["a1", "b1"], [], new Rng(1), ["a1", "b1"]).target).toBe("a1");
+  });
+
   it("covers the 26 diagonals the same way", () => {
     const ids = DIAGONALS.map((d) => d.id);
     const asked = simulate(ids, 26 * 3, 4);

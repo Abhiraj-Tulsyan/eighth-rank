@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { SquareName } from "@/features/game/game";
 import { answerOf } from "./drills";
+import { Rng } from "./random";
 import type { PastAnswer } from "./selection";
 import {
   answer,
+  chooseSide,
   DEFAULT_VISION_SETTINGS,
   isOver,
+  MAX_SAME_SIDE,
   next,
   plannedQuestions,
+  SIDE_FLASH_MS,
   type StartOptions,
   score,
   startVisionSession,
@@ -63,26 +67,111 @@ describe("a Board vision session", () => {
     let s = start();
     const target = s.question.target;
     const wrong = target === "a1" ? "b1" : "a1";
-    s = answer(s, wrong, T0 + 2345);
+    s = answer(s, wrong, s.askedAt + 2345);
     expect(s.status).toBe("answered");
     expect(s.verdict).toMatchObject({ correct: false, given: wrong, answer: target });
-    const again = answer(s, target, T0 + 3000);
+    const again = answer(s, target, s.askedAt + 3000);
     expect(again).toBe(s); // ignored
     expect(s.answers).toEqual([
-      { target, code: target, given: wrong, correct: false, review: false, ms: 2345 },
+      { side: "white", target, code: target, given: wrong, correct: false, review: false, ms: 2345 },
     ]);
-    expect(s.history.at(-1)).toEqual({ target, correct: false, ms: 2345, review: false });
+    expect(s.history.white.at(-1)).toEqual({ target, correct: false, ms: 2345, review: false });
+    expect(s.history.black).toEqual([]);
   });
 
-  it("chooses the side at random when asked to, and keeps it all session", () => {
-    const sides = new Set<string>();
-    for (let seed = 0; seed < 20; seed++) {
-      const s = start({ seed, settings: { ...DEFAULT_VISION_SETTINGS, side: "random" } });
-      sides.add(s.side);
-      expect(play(s, 500).side).toBe(s.side);
+  it("with a fixed side, every question is seen from it, and only the first one flashes it", () => {
+    for (const side of ["white", "black"] as const) {
+      let s = start({ settings: { ...DEFAULT_VISION_SETTINGS, side, length: "20" } });
+      const flashes: boolean[] = [];
+      while (s.status !== "done") {
+        expect(s.side).toBe(side);
+        flashes.push(s.flash);
+        s = play(s, 700);
+      }
+      expect(flashes).toEqual([true, ...Array(19).fill(false)]);
+      expect(new Set(s.answers.map((a) => a.side))).toEqual(new Set([side]));
     }
-    expect([...sides].sort()).toEqual(["black", "white"]);
-    expect(start({ settings: { ...DEFAULT_VISION_SETTINGS, side: "black" } }).side).toBe("black");
+  });
+
+  it("with Random, each question draws its side: both come up, about half each, never more than 3 in a row", () => {
+    const all: string[] = [];
+    for (let seed = 0; seed < 50; seed++) {
+      let s = start({ seed, settings: { ...DEFAULT_VISION_SETTINGS, side: "random", length: "20" } });
+      const sides: string[] = [];
+      while (s.status !== "done") {
+        sides.push(s.side);
+        s = play(s, 700);
+      }
+      expect(s.answers.map((a) => a.side)).toEqual(sides);
+      let run = 1;
+      for (let i = 1; i < sides.length; i++) {
+        run = sides[i] === sides[i - 1] ? run + 1 : 1;
+        expect(run, `seed ${seed}: ${sides.join(" ")}`).toBeLessThanOrEqual(MAX_SAME_SIDE);
+      }
+      all.push(...sides);
+    }
+    const white = all.filter((x) => x === "white").length / all.length;
+    expect(white).toBeGreaterThan(0.45);
+    expect(white).toBeLessThan(0.55);
+  });
+
+  it("flashes the side at the start and on every change of side, never when it stays", () => {
+    let s = start({ seed: 9, settings: { ...DEFAULT_VISION_SETTINGS, side: "random", length: "20" } });
+    let previous: string | null = null;
+    let changes = 0;
+    while (s.status !== "done") {
+      expect(s.flash).toBe(s.side !== previous);
+      if (previous !== null && s.side !== previous) changes++;
+      previous = s.side;
+      s = play(s, 700);
+    }
+    expect(changes).toBeGreaterThan(0);
+  });
+
+  it("does not count the flash in the time to answer: the time starts when the side label has gone", () => {
+    let s = start(); // the first question flashes its side
+    expect(s.flash).toBe(true);
+    expect(s.shownAt).toBe(T0);
+    expect(s.askedAt).toBe(T0 + SIDE_FLASH_MS);
+    const late = answer(s, answerOf(s.question), T0 + SIDE_FLASH_MS + 1500);
+    expect(late.answers[0]?.ms).toBe(1500);
+    const early = answer(s, answerOf(s.question), T0 + 400); // answered while the label still shows
+    expect(early.answers[0]?.ms).toBe(0);
+    // A question without a flash is timed from when it appears.
+    s = next(late, T0 + 5000);
+    expect(s.flash).toBe(false);
+    expect(s.askedAt).toBe(T0 + 5000);
+    expect(answer(s, answerOf(s.question), T0 + 6200).answers[1]?.ms).toBe(1200);
+  });
+
+  it("chooses sides by the rule: the setting's own, or after three of one side the other", () => {
+    const rng = new Rng(1);
+    expect(chooseSide("black", ["black", "black", "black"], rng)).toBe("black");
+    expect(chooseSide("white", [], rng)).toBe("white");
+    expect(chooseSide("random", ["white", "white", "white"], rng)).toBe("black");
+    expect(chooseSide("random", ["white", "black", "black", "black"], rng)).toBe("white");
+  });
+
+  it("asks from each side's own history, and does not repeat a square across a change of side", () => {
+    const white: PastAnswer[] = ["a1", "b1", "c1"].map((t) => ({
+      target: t,
+      correct: true,
+      ms: 1,
+      review: false,
+    }));
+    let s = start({
+      seed: 4,
+      history: { white, black: [] },
+      settings: { ...DEFAULT_VISION_SETTINGS, side: "random", length: "20" },
+    });
+    const asked: string[] = [];
+    while (s.status !== "done") {
+      if (s.side === "white") expect(["a1", "b1", "c1"]).not.toContain(s.question.target);
+      expect(asked.slice(-3)).not.toContain(s.question.target);
+      asked.push(s.question.target);
+      s = play(s, 600);
+    }
+    expect(s.history.white.length + s.history.black.length).toBe(23);
   });
 
   it("continues from the history of the side it is played from", () => {

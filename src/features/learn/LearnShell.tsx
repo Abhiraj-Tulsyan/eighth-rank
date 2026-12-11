@@ -50,7 +50,7 @@ export function LearnShell({
         <div className={classes.boardFrame}>{board}</div>
         {controls}
       </div>
-      <Paper className={classes.panel} withBorder radius={0}>
+      <Paper className={classes.panel} withBorder radius={0} data-testid="learn-panel">
         <div className={classes.tabs}>{tabs}</div>
         {children}
       </Paper>

@@ -1035,8 +1035,8 @@ mod ipc_tests {
             "plannedQuestions": 10, "sprintSeconds": null,
             "startedAt": NOW - 30_000, "endedAt": NOW, "completed": true,
             "answers": [
-                { "target": "e4", "prompt": "e4", "given": "e4", "correct": true, "review": false, "ms": 1500 },
-                { "target": "d5", "prompt": "d5", "given": "e4", "correct": false, "review": true, "ms": 2500 }
+                { "side": "black", "target": "e4", "prompt": "e4", "given": "e4", "correct": true, "review": false, "ms": 1500 },
+                { "side": "black", "target": "d5", "prompt": "d5", "given": "e4", "correct": false, "review": true, "ms": 2500 }
             ]
         }});
         let saved = invoke(&app, "vision_save_session", session).unwrap();
@@ -1059,6 +1059,24 @@ mod ipc_tests {
         let overview = invoke(&app, "vision_overview", json!({})).unwrap();
         assert_eq!(overview.as_array().unwrap().len(), 1);
         assert_eq!(overview[0]["drill"], "find-square");
+
+        // A random session: each answer has its own side, and progress reads it back.
+        let random = json!({ "session": {
+            "drill": "light-dark", "variant": "", "side": "random", "coordinates": "edges",
+            "plannedQuestions": null, "sprintSeconds": 30,
+            "startedAt": NOW - 30_000, "endedAt": NOW, "completed": true,
+            "answers": [
+                { "side": "white", "target": "a1", "prompt": "a1", "given": "dark", "correct": true, "review": false, "ms": 700 },
+                { "side": "black", "target": "h1", "prompt": "h1", "given": "light", "correct": true, "review": false, "ms": 800 }
+            ]
+        }});
+        assert_eq!(
+            invoke(&app, "vision_save_session", random).unwrap()["side"],
+            "random"
+        );
+        let progress = invoke(&app, "vision_progress", json!({ "drill": "light-dark" })).unwrap();
+        assert_eq!(progress["answers"][0]["side"], "white");
+        assert_eq!(progress["answers"][1]["side"], "black");
 
         let err = invoke(
             &app,

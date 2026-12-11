@@ -399,7 +399,7 @@ export type ThemeCount = {
 	count: number,
 };
 
-/**  One saved answer, with the side its session was played from. */
+/**  One saved answer, with the side the board was seen from for it. */
 export type VisionAnswer = {
 	sessionId: string,
 	side: string,
@@ -414,6 +414,8 @@ export type VisionAnswer = {
 };
 
 export type VisionAnswerInput = {
+	/**  "white" or "black": the side the board was seen from for this question. */
+	side: string,
 	/**  A square ("e4") or a diagonal ("b1-h7"). */
 	target: string,
 	/**  The question in short form ("Nb1-c3"). */
@@ -451,7 +453,7 @@ export type VisionSessionInput_Deserialize = {
 	drill: string,
 	/**  The drill's own choice, e.g. the piece ("knight", "all"); "" if none. */
 	variant: string,
-	/**  "white" or "black": the side the board was seen from. */
+	/**  The setting: "white" or "black" for the whole session, or "random" (a side drawn for each question). */
 	side: string,
 	/**  "edges", "squares" or "hidden". */
 	coordinates: string,
@@ -472,7 +474,7 @@ export type VisionSessionInput_Serialize = {
 	drill: string,
 	/**  The drill's own choice, e.g. the piece ("knight", "all"); "" if none. */
 	variant: string,
-	/**  "white" or "black": the side the board was seen from. */
+	/**  The setting: "white" or "black" for the whole session, or "random" (a side drawn for each question). */
 	side: string,
 	/**  "edges", "squares" or "hidden". */
 	coordinates: string,

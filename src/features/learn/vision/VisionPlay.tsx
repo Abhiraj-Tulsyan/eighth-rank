@@ -2,7 +2,7 @@ import { Alert, Button, Group, ScrollArea, Text } from "@mantine/core";
 import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay, IconX } from "@tabler/icons-react";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
 import { Board } from "@/features/board/Board";
-import type { SquareName } from "@/features/game/game";
+import type { Color, SquareName } from "@/features/game/game";
 import { LearnShell, PanelHeader } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import {
@@ -30,6 +30,51 @@ export const NEXT_AFTER_RIGHT_MS = 700;
 export const NEXT_AFTER_RIGHT_SPRINT_MS = 300;
 
 const vision = useVisionStore.getState;
+
+const sideName = (side: Color) => (side === "white" ? "White" : "Black");
+
+/**
+ * "White at the bottom" or "Black at the bottom", large on the board in that
+ * side's colour, when a session starts and whenever the side changes. It
+ * never blocks the board (clicks go through) and goes after `SIDE_FLASH_MS`;
+ * with reduced motion it is shown and hidden without fading.
+ */
+function SideFlash({ session }: { session: VisionSession }) {
+  const { flash, shownAt, askedAt, side, status } = session;
+  const [until, setUntil] = useState<number | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new question (shownAt) starts its own flash
+  useEffect(() => {
+    const left = askedAt - Date.now();
+    if (!flash || left <= 0) {
+      setUntil(null);
+      return;
+    }
+    setUntil(askedAt);
+    const timer = setTimeout(() => setUntil(null), left);
+    return () => clearTimeout(timer);
+  }, [flash, shownAt, askedAt]);
+  if (until === null || status !== "asking") return null;
+  return (
+    <div
+      className={classes.flash}
+      data-side={side}
+      data-testid="vision-side-flash"
+      role="status"
+      style={{ animationDuration: `${Math.max(0, until - shownAt)}ms` }}
+    >
+      {sideName(side)} at the bottom
+    </div>
+  );
+}
+
+/** The question's side in its colour: "Seen from White" (a white pill) or "Seen from Black" (a black pill). */
+function SideTag({ side }: { side: Color }) {
+  return (
+    <span className={classes.sideTag} data-side={side} data-testid="vision-side-tag">
+      Seen from {sideName(side)}
+    </span>
+  );
+}
 
 /** The board for the question on screen: click a square, play a move, or just look. */
 function VisionBoard({ session }: { session: VisionSession }) {
@@ -75,20 +120,33 @@ function VisionBoard({ session }: { session: VisionSession }) {
         squareSvgs={view.marks}
         arrows={view.arrows}
         overlay={
-          view.covered ? (
-            <div className={classes.cover} data-testid="vision-cover">
-              <Text fw={600}>Answer from memory</Text>
-              <Text size="sm">The board shows the square once you have answered.</Text>
-            </div>
-          ) : undefined
+          <div className={classes.overlayStack}>
+            {view.covered && (
+              <div className={classes.cover} data-testid="vision-cover">
+                <Text fw={600}>Answer from memory</Text>
+                <Text size="sm">The board shows the square once you have answered.</Text>
+              </div>
+            )}
+            <SideFlash session={session} />
+          </div>
+        }
+        footer={
+          session.status === "done" ? undefined : (
+            <div
+              className={classes.sideStrip}
+              data-side={session.side}
+              data-testid="vision-side-strip"
+              aria-hidden
+            />
+          )
         }
       />
     </div>
   );
 }
 
-/** The question in big letters and in words. */
-function Prompt({ q }: { q: Question }) {
+/** The question in big letters, in a pill of the side's colour, with the side named; then in words. */
+function Prompt({ q, side }: { q: Question; side: Color }) {
   let big: ReactNode;
   let words: string;
   switch (q.kind) {
@@ -131,8 +189,11 @@ function Prompt({ q }: { q: Question }) {
   }
   return (
     <div className={classes.prompt}>
-      <div className={classes.promptBig} data-testid="vision-prompt">
-        {big}
+      <SideTag side={side} />
+      <div className={classes.promptPill} data-side={side}>
+        <span className={classes.promptBig} data-testid="vision-prompt">
+          {big}
+        </span>
       </div>
       <div className={classes.promptWords} data-testid="vision-words">
         {words}
@@ -165,16 +226,15 @@ function Choices({ session }: { session: VisionSession }) {
             variant={result === "right" ? "light" : "default"}
             color={result === "right" ? "teal" : result === "wrong" ? "red" : undefined}
             data-result={result}
-            leftSection={
-              result === "right" ? (
-                <IconCheck size={18} />
-              ) : result === "wrong" ? (
-                <IconX size={18} />
-              ) : undefined
-            }
             aria-keyshortcuts={keyOf(q.choices, c).toUpperCase()}
             onClick={() => vision().answer(c.value)}
           >
+            {/* In the top-left corner, so the label keeps the button's whole width. */}
+            {result && (
+              <span className={classes.resultIcon} data-result={result}>
+                {result === "right" ? <IconCheck size={16} stroke={3} /> : <IconX size={16} stroke={3} />}
+              </span>
+            )}
             {c.label}
             {keyOf(q.choices, c) !== c.label.toLowerCase() && (
               <span className={classes.key} aria-hidden>
@@ -282,7 +342,7 @@ function QuestionPanel({ session }: { session: VisionSession }) {
   const last = answered && isOver(session, Date.now());
   return (
     <>
-      <Prompt q={q} />
+      <Prompt q={q} side={session.side} />
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
           <Choices session={session} />

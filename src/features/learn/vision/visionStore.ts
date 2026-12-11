@@ -55,7 +55,7 @@ interface VisionState {
    * (saving and reloading take a moment, and saving can fail): the next
    * session must still know what it asked.
    */
-  lastEnded: { drill: DrillId; side: Color; answers: PastAnswer[]; savedId: string | null } | null;
+  lastEnded: { drill: DrillId; answers: (PastAnswer & { side: Color })[]; savedId: string | null } | null;
 }
 
 interface VisionActions {
@@ -116,8 +116,13 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
       set({
         lastEnded: {
           drill: after.drill,
-          side: after.side,
-          answers: after.history.slice(after.history.length - after.answers.length),
+          answers: after.answers.map((a) => ({
+            side: a.side,
+            target: a.target,
+            correct: a.correct,
+            ms: a.ms,
+            review: a.review,
+          })),
           savedId: null,
         },
       });
@@ -162,7 +167,7 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
       const history = { white: historyFor(answers, "white"), black: historyFor(answers, "black") };
       const loaded = lastEnded?.savedId && answers.some((a) => a.sessionId === lastEnded.savedId);
       if (lastEnded && lastEnded.drill === drill && !loaded) {
-        history[lastEnded.side] = [...history[lastEnded.side], ...lastEnded.answers];
+        for (const { side, ...answer } of lastEnded.answers) history[side] = [...history[side], answer];
       }
       set({
         session: startVisionSession({
@@ -204,8 +209,9 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
     },
 
     closeSession() {
-      const { session } = get();
-      set({ session: null, statsSide: session?.side ?? get().statsSide });
+      // Progress follows a fixed side; after a Random session it stays where it was.
+      const side = get().session?.settings.side;
+      set({ session: null, statsSide: side === "white" || side === "black" ? side : get().statsSide });
     },
 
     async saveSession() {
