@@ -364,9 +364,14 @@ describe("board vision (Learn)", () => {
         (await text(app, '[data-testid="vision-summary"]')).startsWith("Your last 10 answers as White: 100%"),
       { timeout: 10_000, timeoutMsg: "the saved session is not in the progress after a restart" },
     );
-    const heat = await app.execute(
-      () => document.querySelectorAll('[data-testid="board"] [data-mark="heat"]').length,
-    );
-    expect(heat).toBe(10);
+    // The heat map is drawn on the board just after the progress text shows (later on a slow
+    // machine): wait for its ten squares rather than counting once.
+    const heat = () =>
+      app.execute(() => document.querySelectorAll('[data-testid="board"] [data-mark="heat"]').length);
+    await app.waitUntil(async () => (await heat()) === 10, {
+      timeout: 10_000,
+      timeoutMsg: "the heat map does not show the ten squares answered",
+    });
+    expect(await heat()).toBe(10);
   });
 });
