@@ -16,7 +16,7 @@
         { "url": "https://buymeacoffee.com/abhiraj_tulsyan" }
       ],
       "deny": [
-        { "url": "*[?#@%\\ ]*" },
+        { "url": "*[?#@% ]*" },
         { "url": "*..*" },
         { "url": "*/tag/v*/*" }
       ]

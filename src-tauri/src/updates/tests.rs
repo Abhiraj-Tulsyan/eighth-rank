@@ -93,11 +93,10 @@ fn a_mac_app_updates_itself_only_from_a_writable_place() {
 #[test]
 fn an_appimage_updates_itself_only_when_it_runs_from_its_file() {
     let exe = Path::new("/tmp/.mount_8thRanXYZ/usr/bin/eighth-rank");
-    let running = install_support(
-        InstallKind::AppImage,
-        exe,
-        Some(Path::new("/home/someone/Apps/8th Rank.AppImage")),
-    );
+    // The AppImage runtime gives an absolute path (a path that is absolute
+    // wherever the test runs: "/home/…" has no drive letter on Windows).
+    let file = std::env::temp_dir().join("8th Rank.AppImage");
+    let running = install_support(InstallKind::AppImage, exe, Some(&file));
     assert!(running.can_install);
     assert_eq!(running.reason, None);
 
@@ -1072,7 +1071,20 @@ fn the_app_checks_github_over_https_and_trusts_only_the_release_key() {
 
 /// The opener plugin's URL check (tauri-plugin-opener 2.7.3, src/scope.rs):
 /// a URL is allowed when no `deny` pattern matches it and an `allow` one does.
+/// Checked both as here and as on Windows, where the glob library counts `\`
+/// and `/` as the same character (glob 0.3, `chars_eq`); both must agree.
 fn opener_allows(capability: &Value, url: &str) -> bool {
+    let here = opener_allows_with(capability, url, |s| s.to_owned());
+    let on_windows = opener_allows_with(capability, url, |s| s.replace('\\', "/"));
+    assert_eq!(
+        here, on_windows,
+        "{url}: allowed here {here}, on Windows {on_windows}"
+    );
+    here
+}
+
+fn opener_allows_with(capability: &Value, url: &str, separators: impl Fn(&str) -> String) -> bool {
+    let url = &separators(url);
     let opener = capability["permissions"]
         .as_array()
         .unwrap()
@@ -1082,7 +1094,7 @@ fn opener_allows(capability: &Value, url: &str) -> bool {
     let matches = |list: &str| {
         opener[list].as_array().is_some_and(|entries| {
             entries.iter().any(|e| {
-                glob::Pattern::new(e["url"].as_str().unwrap())
+                glob::Pattern::new(&separators(e["url"].as_str().unwrap()))
                     .unwrap()
                     .matches(url)
             })
@@ -1115,7 +1127,7 @@ fn the_window_may_open_only_the_releases_and_support_pages() {
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/vx",
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1%2F..%2Fx",
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1 x",
-        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1\\x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1\\..\\..\\x",
         "https://github.com/Abhiraj-Tulsyan/other/releases",
         "https://github.com@evil.example/Abhiraj-Tulsyan/eighth-rank/releases",
         "http://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
@@ -1129,6 +1141,30 @@ fn the_window_may_open_only_the_releases_and_support_pages() {
             !opener_allows(&capability, denied),
             "{denied} must not open"
         );
+    }
+}
+
+#[test]
+fn no_denied_link_pattern_has_a_backslash() {
+    // On Windows the glob library the opener plugin matches with treats `\`
+    // and `/` as the same character, so a `\` in a deny pattern refuses every
+    // address with a `/` in it: no link would open on Windows (CI caught
+    // this). Backslash tricks such as `\..\` are refused by the `..` rule.
+    let capability = read_json("capabilities/default.json");
+    let opener = capability["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["identifier"] == "opener:allow-open-url")
+        .unwrap();
+    for list in ["allow", "deny"] {
+        for entry in opener[list].as_array().unwrap() {
+            let url = entry["url"].as_str().unwrap();
+            assert!(
+                !url.contains('\\'),
+                "{list} pattern {url:?} has a backslash"
+            );
+        }
     }
 }
 
