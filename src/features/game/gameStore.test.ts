@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { currentFen, INITIAL_FEN, newGame, outcomeOf } from "./game";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { timeLeft } from "./clock";
+import { currentFen, flag, INITIAL_FEN, newGame, outcomeOf } from "./game";
 import { isHumanTurn, useGameStore } from "./gameStore";
 
 const store = () => useGameStore.getState();
@@ -186,5 +187,284 @@ describe("against the computer", () => {
     expect(store().orientation).toBe("black");
     store().setEngineError("x");
     expect(store().engineError).toBe("x");
+  });
+});
+
+describe("two people on this computer", () => {
+  const fiveThree = { timeControl: { minutes: 5, increment: 3 }, turnBoard: false };
+  /** Fake time: every step of the test says exactly when it happens (in ms from the start). */
+  const at = (ms: number) => vi.setSystemTime(ms);
+  const left = (color: "white" | "black") => {
+    const clock = store().clock;
+    if (!clock) throw new Error("no clock");
+    return timeLeft(clock, color, Date.now());
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    at(0);
+  });
+
+  it("starts a game with the chosen clock, White to move, nothing running yet", () => {
+    store().tryMove("e2", "e4"); // on the free board first
+    const serial = store().gameSerial;
+    store().startFriendGame(fiveThree);
+    expect(store()).toMatchObject({
+      mode: "vs_friend",
+      friend: fiveThree,
+      orientation: "white",
+      drawOffer: null,
+    });
+    expect(store().game.moves).toEqual([]);
+    expect(store().gameSerial).toBe(serial + 1);
+    expect(store().clock?.running).toBeNull();
+    at(60_000); // a minute before the first move: not counted
+    expect(left("white")).toBe(300_000);
+    expect(isHumanTurn(store())).toBe(true);
+  });
+
+  it("the clocks start after White's first move; each move adds the increment and starts the other clock", () => {
+    store().startFriendGame(fiveThree);
+    at(10_000);
+    store().tryMove("e2", "e4");
+    expect(left("white")).toBe(303_000); // the first move is not timed, and earns 3 s
+    expect(store().clock?.running).toEqual({ color: "black", since: 10_000 });
+    at(17_500);
+    expect(left("black")).toBe(292_500);
+    expect(left("white")).toBe(303_000);
+    store().tryMove("e7", "e5");
+    expect(left("black")).toBe(295_500); // 7.5 s spent, 3 s added
+    expect(store().clock?.running?.color).toBe("white");
+    at(27_500);
+    store().tryMove("g1", "f3");
+    expect(left("white")).toBe(296_000);
+    expect(store().clock?.history).toEqual([303_000, 295_500, 296_000]);
+  });
+
+  it("a promotion's clock runs while the piece is chosen", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    useGameStore.setState({ game: newGame("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") });
+    store().tryMove("e1", "d1"); // the clocks start; Black's runs
+    at(2_000);
+    store().tryMove("e8", "e7"); // White's runs
+    at(5_000);
+    expect(store().tryMove("a7", "a8")).toBe("promotion");
+    at(9_000);
+    expect(store().promote("queen")).toBe(true);
+    expect(left("white")).toBe(53_000);
+    expect(store().clock?.running?.color).toBe("black");
+  });
+
+  it("the flag falling while the piece is chosen ends the game; the choice comes too late", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    useGameStore.setState({ game: newGame("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") });
+    store().tryMove("e1", "d1");
+    store().tryMove("e8", "e7"); // White's clock runs from 0
+    store().tryMove("a7", "a8");
+    at(60_000);
+    expect(store().checkFlag()).toBe(true);
+    expect(store().pendingPromotion).toBeNull();
+    expect(store().promote("queen")).toBe(false);
+    // White ran out; Black has a lone king and cannot checkmate: a draw (FIDE 6.9).
+    expect(outcomeOf(store().game)).toEqual({ kind: "timeoutDraw", flagged: "white" });
+  });
+
+  it("the flag falls at zero: the game is lost on time and the clocks stop", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    store().tryMove("e2", "e4"); // Black's clock runs from 0
+    at(59_999);
+    expect(store().checkFlag()).toBe(false);
+    expect(outcomeOf(store().game)).toBeNull();
+    at(60_000);
+    expect(store().checkFlag()).toBe(true);
+    expect(outcomeOf(store().game)).toEqual({ kind: "timeout", winner: "white" });
+    expect(store().clock?.running).toBeNull();
+    expect(store().clock?.left.black).toBe(0);
+    expect(store().checkFlag()).toBe(true); // already over on time
+    expect(store().tryMove("e7", "e5")).toBe("illegal");
+    expect(isHumanTurn(store())).toBe(false);
+  });
+
+  it("a move made after the time ran out does not count", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    store().tryMove("e2", "e4");
+    at(61_000); // the flag fell a second ago; nobody looked
+    expect(store().tryMove("e7", "e5")).toBe("illegal");
+    expect(store().game.moves).toHaveLength(1);
+    expect(outcomeOf(store().game)).toEqual({ kind: "timeout", winner: "white" });
+  });
+
+  it("running out of time is a draw when the opponent cannot checkmate (FIDE 6.9)", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    // White has king and queen, Black a lone king.
+    useGameStore.setState({ game: newGame("4k3/8/8/8/8/8/8/3QK3 w - - 0 1") });
+    store().tryMove("d1", "d2"); // Black's clock runs
+    at(1_000);
+    store().tryMove("e8", "f7"); // White's clock runs
+    at(62_000);
+    expect(store().checkFlag()).toBe(true);
+    expect(outcomeOf(store().game)).toEqual({ kind: "timeoutDraw", flagged: "white" });
+  });
+
+  it("without a clock nobody runs out of time", () => {
+    store().startFriendGame({ timeControl: null, turnBoard: false });
+    expect(store().clock).toBeNull();
+    store().tryMove("e2", "e4");
+    at(10 * 3_600_000);
+    expect(store().checkFlag()).toBe(false);
+    expect(store().tryMove("e7", "e5")).toBe("played");
+  });
+
+  it("either side can resign at any moment; the clocks stop", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    at(4_000);
+    store().resign("white"); // White resigns while Black's clock runs
+    expect(outcomeOf(store().game)).toEqual({ kind: "resignation", winner: "black" });
+    expect(store().clock?.running).toBeNull();
+    expect(store().clock?.left.black).toBe(296_000);
+    store().resign("black"); // over already
+    expect(outcomeOf(store().game)).toEqual({ kind: "resignation", winner: "black" });
+  });
+
+  it("resigning without saying who resigns for the side to move", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    store().resign();
+    expect(outcomeOf(store().game)).toEqual({ kind: "resignation", winner: "white" });
+  });
+
+  it("a draw offer: the other player accepts, and the game is drawn", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    store().offerDraw(); // Black, to move, offers
+    expect(store().drawOffer).toBe("black");
+    store().offerDraw(); // one offer at a time
+    expect(store().drawOffer).toBe("black");
+    at(2_000);
+    store().answerDraw(true);
+    expect(outcomeOf(store().game)).toEqual({ kind: "drawAgreed" });
+    expect(store().drawOffer).toBeNull();
+    expect(store().clock?.running).toBeNull();
+    store().offerDraw(); // the game is over
+    expect(store().drawOffer).toBeNull();
+  });
+
+  it("a draw offer declined, or answered with a move, and the game goes on (FIDE 9.1.2)", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    store().offerDraw();
+    store().answerDraw(false);
+    expect(store().drawOffer).toBeNull();
+    expect(outcomeOf(store().game)).toBeNull();
+    store().answerDraw(true); // nothing offered: nothing happens
+    expect(outcomeOf(store().game)).toBeNull();
+    // Black offers, then moves: the offer stands for White, whose move declines it.
+    store().offerDraw();
+    store().tryMove("e7", "e5");
+    expect(store().drawOffer).toBe("black");
+    store().tryMove("g1", "f3");
+    expect(store().drawOffer).toBeNull();
+  });
+
+  it("the flag falling during a draw offer ends the game on time, not as a draw", () => {
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    store().tryMove("e2", "e4");
+    store().offerDraw();
+    at(60_000);
+    store().answerDraw(true);
+    expect(outcomeOf(store().game)).toEqual({ kind: "timeout", winner: "white" });
+  });
+
+  it("has no take-backs", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    store().takeBack();
+    expect(store().game.moves).toHaveLength(1);
+  });
+
+  it("turns the board for each player when asked, and not otherwise", () => {
+    store().startFriendGame({ ...fiveThree, turnBoard: true });
+    expect(store().orientation).toBe("white");
+    store().tryMove("e2", "e4");
+    expect(store().orientation).toBe("black");
+    store().tryMove("e7", "e5");
+    expect(store().orientation).toBe("white");
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    expect(store().orientation).toBe("white");
+  });
+
+  it("plays again with the same clock and board setting", () => {
+    store().startFriendGame({ timeControl: { minutes: 3, increment: 2 }, turnBoard: true });
+    store().tryMove("e2", "e4");
+    store().resign("black");
+    store().playAgain();
+    expect(store()).toMatchObject({
+      mode: "vs_friend",
+      friend: { timeControl: { minutes: 3, increment: 2 }, turnBoard: true },
+    });
+    expect(store().game.moves).toEqual([]);
+    expect(store().clock?.left).toEqual({ white: 180_000, black: 180_000 });
+  });
+
+  it("a saved game goes on with its clocks: the side to move's runs from when it is opened", () => {
+    const played = useGameStore.getState();
+    played.startFriendGame(fiveThree);
+    played.tryMove("e2", "e4");
+    store().tryMove("e7", "e5");
+    const { game } = store();
+    at(1_000_000);
+    store().loadGame({
+      id: "abc",
+      game,
+      mode: "vs_friend",
+      playerColor: "white",
+      level: 3,
+      startedAt: 5,
+      friend: { ...fiveThree, turnBoard: true, clocks: [303_000, 250_000] },
+    });
+    expect(store()).toMatchObject({ mode: "vs_friend", savedId: "abc", orientation: "white" });
+    expect(store().friend).toEqual({ timeControl: { minutes: 5, increment: 3 }, turnBoard: true });
+    expect(store().clock?.running).toEqual({ color: "white", since: 1_000_000 });
+    at(1_010_000);
+    expect(left("white")).toBe(293_000);
+    expect(left("black")).toBe(250_000);
+    // Lost on time: nothing runs, and the clock that ran out shows zero.
+    store().loadGame({
+      id: "ghi",
+      game: flag(game),
+      mode: "vs_friend",
+      playerColor: "white",
+      level: 3,
+      startedAt: 5,
+      friend: { ...fiveThree, clocks: [303_000, 250_000] },
+    });
+    expect(store().clock?.running).toBeNull();
+    expect(store().clock?.left).toEqual({ white: 0, black: 250_000 });
+    // Without a clock: no clock.
+    store().loadGame({
+      id: "def",
+      game: store().game,
+      mode: "vs_friend",
+      playerColor: "white",
+      level: 3,
+      startedAt: 5,
+      friend: { timeControl: null, turnBoard: false, clocks: [null, null] },
+    });
+    expect(store().clock).toBeNull();
+  });
+
+  it("leaving for another game or the free board forgets the clock and any offer", () => {
+    store().startFriendGame(fiveThree);
+    store().tryMove("e2", "e4");
+    store().offerDraw();
+    store().newBoard();
+    expect(store()).toMatchObject({ mode: "two_player", clock: null, drawOffer: null });
+    store().startFriendGame(fiveThree);
+    store().startGame({ color: "white", level: 3 });
+    expect(store()).toMatchObject({ mode: "vs_engine", clock: null });
+    expect(store().checkFlag()).toBe(false);
+    store().offerDraw(); // only between two people
+    expect(store().drawOffer).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type Game, type GameOutcome, newGame, playUci, resign } from "@/features/game/game";
+import { agreeDraw, flag, type Game, type GameOutcome, newGame, playUci, resign } from "@/features/game/game";
 import {
   BUILT_IN_SOUNDS,
   GAME_OVER_GAP_MS,
@@ -112,6 +112,9 @@ describe("the end of a game", () => {
     // Checkmate already has its own sound on the mating move.
     ["checkmate", { kind: "checkmate", winner: "white" }, null],
     ["a resignation", { kind: "resignation", winner: "black" }, "gameOver"],
+    ["a loss on time", { kind: "timeout", winner: "black" }, "gameOver"],
+    ["a draw on time", { kind: "timeoutDraw", flagged: "white" }, "gameOver"],
+    ["an agreed draw", { kind: "drawAgreed" }, "gameOver"],
     ["stalemate", { kind: "stalemate" }, "gameOver"],
     ["a dead position", { kind: "insufficientMaterial" }, "gameOver"],
     ["threefold repetition", { kind: "threefoldRepetition" }, "gameOver"],
@@ -122,8 +125,10 @@ describe("the end of a game", () => {
     expect(soundForGameEnd(outcome)).toBe(kind);
   });
 
-  it("after a resignation the sound starts at once: no move was made", () => {
+  it("after a resignation, a time-out or an agreed draw the sound starts at once: no move was made", () => {
     expect(gameOverDelayMs(resign(play("e2e4", "e7e5"), "white"))).toBe(0);
+    expect(gameOverDelayMs(flag(play("e2e4", "e7e5")))).toBe(0);
+    expect(gameOverDelayMs(agreeDraw(play("e2e4", "e7e5")))).toBe(0);
   });
 
   it("after a move that ends the game, it starts once that move's sound has finished", () => {

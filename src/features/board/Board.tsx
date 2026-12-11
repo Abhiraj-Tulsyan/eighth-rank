@@ -41,6 +41,9 @@ export interface BoardProps {
   overlay?: ReactNode;
   /** Shown right under the board, exactly as wide as it (the Play page's buttons). */
   footer?: ReactNode;
+  /** Bars right above and right under the board, exactly as wide as it (the players' clocks). */
+  above?: ReactNode;
+  below?: ReactNode;
 }
 
 export interface BoardBadge {
@@ -185,14 +188,26 @@ export function Board(props: BoardProps) {
       className={classes.frame}
       data-aside={props.aside ? "" : undefined}
       data-footer={props.footer ? "" : undefined}
+      data-above={props.above ? "" : undefined}
+      data-below={props.below ? "" : undefined}
     >
       <div className={classes.group}>
         {props.aside && <div className={classes.aside}>{props.aside}</div>}
         <div className={classes.column}>
+          {props.above && (
+            <div className={classes.above} data-testid="board-above">
+              {props.above}
+            </div>
+          )}
           <div className={classes.boardWrap}>
             <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
             {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
           </div>
+          {props.below && (
+            <div className={classes.below} data-testid="board-below">
+              {props.below}
+            </div>
+          )}
           {props.footer && (
             <div className={classes.footer} data-testid="board-footer">
               {props.footer}

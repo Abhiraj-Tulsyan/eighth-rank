@@ -1,0 +1,82 @@
+/* A player's bar above or under the board: the side on the left, the clock on the right. */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  height: 100%;
+  min-width: 0;
+}
+
+.side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  color: var(--mantine-color-dimmed);
+}
+
+.bar[data-to-move] .side {
+  color: var(--mantine-color-text);
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--mantine-color-gray-6);
+}
+
+.dot[data-color="white"] {
+  background: #fff;
+}
+
+.dot[data-color="black"] {
+  background: #222;
+}
+
+/* The clock: a rectangle with the time in even-width digits. The side to move's is filled. */
+.time {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  height: 100%;
+  min-width: 6.5ch;
+  padding: 0 0.6rem;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  background: var(--mantine-color-default);
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 1.35rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.bar[data-to-move] .time {
+  background: var(--mantine-primary-color-filled);
+  border-color: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-white);
+}
+
+/* A clock that ran out stays red; under ten seconds the clock of the side to move turns red. */
+.bar[data-out] .time {
+  color: var(--mantine-color-red-text);
+}
+
+.bar[data-to-move][data-low] .time {
+  background: var(--mantine-color-red-filled);
+  border-color: var(--mantine-color-red-filled);
+}
+
+.bar[data-to-move][data-out] .time {
+  color: var(--mantine-color-white);
+}

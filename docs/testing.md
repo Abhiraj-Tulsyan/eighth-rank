@@ -137,6 +137,9 @@ bug in the test setup: fix the isolation, never the order.
   folder). There is no shared test database and nothing to set up or clean up.
 - **Tests never touch the real user data folder.**
 - **A bug fix starts with a failing test** that reproduces the bug.
+- **Clocks are tested with fake time, never by waiting:** Vitest's fake timers in unit and app
+  tests, and Playwright's `page.clock` in the browser (stopped with `pauseAt`, then moved on with
+  `fastForward`, so every clock shows exactly what the rules say).
 - **End-to-end tests act like a person.** Use `playMoves` for move sequences:
   it waits until each move is recorded before making the next.
   chessground reports moves about 1 ms after the mouse is released. In the
@@ -254,15 +257,23 @@ In-app updates are tested at every layer:
 - **Frontend** (`src/app/App.test.tsx`, `src/features/updates/updates.test.ts`,
   `src/lib/links.test.ts`) and **browser** (`e2e/updates.spec.ts`, Chromium and WebKit) with
   the updater mocked at its boundary: every state of Settings → Updates, the start-up check (once,
-  only when on, nothing when offline, silent unless a newer version exists, the notice), a
-  failed backup, and links that open only the allowed pages.
+  only when on, nothing when offline, silent unless a newer version exists, the notice), the
+  start-up dialog (what is new, Later remembered for that version, Update now running the usual
+  install, a critical release at every start, waiting during a game against the computer and
+  its review, not needed on Settings → Updates, a .deb install sent to the release page;
+  `?update=critical` and `?updateCheck=held` in the browser build), a failed backup, and links
+  that open only the allowed pages. Rust reads `critical` from `latest.json` (true only for
+  `true`; a critical release is verified and backed up like any other).
 - **The release's manifest** (`scripts/lib/updater-manifest.test.ts`): signature checks against
-  a signature the Tauri CLI wrote, release file names to manifest entries, the notes.
+  a signature the Tauri CLI wrote, release file names to manifest entries, the notes, the
+  `critical` flag from a `### Critical` heading in the version's own section (and the command
+  that writes it).
 - **The published release** (`scripts/lib/published-update.test.ts`): the check run after
   publishing, against a local server laid out like GitHub's release downloads (redirects
   included) with a key made in the test: a good release (served after a first 404), and each
   way installed copies could fail to update: no `latest.json` after the wait, another version,
-  a file the app cannot read, a missing platform, an entry pointing at another version's,
+  a file the app cannot read (a `critical` that is not true or false too), a `critical` flag
+  that disagrees with the CHANGELOG, a missing platform, an entry pointing at another version's,
   repository's or platform's file, changed bytes, another key, a signature for another
   version; and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a

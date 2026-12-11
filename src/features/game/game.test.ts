@@ -4,11 +4,14 @@ import { makeSquare } from "chessops/util";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  agreeDraw,
   checkedColor,
   currentFen,
   currentPosition,
   describeOutcome,
+  flag,
   type Game,
+  type GameOutcome,
   gameOutcome,
   INITIAL_FEN,
   InvalidPositionError,
@@ -17,6 +20,7 @@ import {
   needsPromotion,
   newGame,
   outcomeOf,
+  outcomeReason,
   PROMOTION_ROLES,
   playMove,
   playUci,
@@ -25,6 +29,7 @@ import {
   resultOf,
   type SquareName,
   takeBack,
+  winnerOf,
 } from "./game";
 
 /** Plays a list of UCI moves, failing the test on any illegal one. */
@@ -321,5 +326,76 @@ describe("draws by rule, resignation and take-back", () => {
     expect(back.resigned).toBeUndefined();
     expect(takeBack(g, 99).moves).toEqual([]);
     expect(takeBack(g, -1).moves).toHaveLength(3);
+  });
+});
+
+describe("time-outs (FIDE 6.9) and agreed draws", () => {
+  /** The side to move in `fen` runs out of time. */
+  const outOfTime = (fen: string) => outcomeOf(flag(newGame(fen)));
+
+  it("a player whose time runs out loses when the opponent can still checkmate", () => {
+    // Black's lone king runs out against king and queen.
+    expect(outOfTime("4k3/8/8/8/8/8/8/3QK3 b - - 0 1")).toEqual({ kind: "timeout", winner: "white" });
+    // A pawn can still become a queen.
+    expect(outOfTime("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1")).toEqual({ kind: "timeout", winner: "white" });
+    // Two knights cannot force mate, but a mate is possible: not a draw.
+    expect(outOfTime("4k3/8/8/8/8/8/8/1N2KN2 b - - 0 1")).toEqual({ kind: "timeout", winner: "white" });
+    // A knight against a rook: the rook can block its own king's square (Kh8 Rg8, Kh6 Nf7#).
+    expect(outOfTime("4k3/8/8/2n5/8/8/8/R3K3 w - - 0 1")).toEqual({ kind: "timeout", winner: "black" });
+    // Bishops on opposite colours: a mate is possible (Kh1 Bh2 against Kf2 Be4#).
+    expect(outOfTime("4k3/8/8/8/3b4/8/8/4KB2 w - - 0 1")).toEqual({ kind: "timeout", winner: "black" });
+  });
+
+  it("is a draw when the opponent cannot checkmate by any series of legal moves", () => {
+    // King and queen run out of time against a lone king.
+    expect(outOfTime("4k3/8/8/8/8/8/8/3QK3 w - - 0 1")).toEqual({ kind: "timeoutDraw", flagged: "white" });
+    // King and pawn against a lone king.
+    expect(outOfTime("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")).toEqual({ kind: "timeoutDraw", flagged: "white" });
+    // A lone knight against queens only: the queen could always take the checking knight
+    // (chessops' rule, as lichess applies it).
+    expect(outOfTime("4k3/8/8/2q5/8/8/8/1N2K3 b - - 0 1")).toEqual({ kind: "timeoutDraw", flagged: "black" });
+  });
+
+  it("a dead position is already a draw: a clock running out no longer matters", () => {
+    const dead = newGame("4k3/8/8/8/8/8/8/1N2K3 b - - 0 1"); // king and knight against a king
+    expect(outcomeOf(dead)).toEqual({ kind: "insufficientMaterial" });
+    expect(flag(dead)).toBe(dead);
+  });
+
+  it("ends the game: no more moves, the result and the words", () => {
+    const lost = flag(play(["e2e4"])); // Black's time ran out after 1.e4
+    expect(lost.flagged).toBe("black");
+    expect(playUci(lost, "e7e5")).toBeNull();
+    const outcome = outcomeOf(lost);
+    if (!outcome) throw new Error("the game should be over");
+    expect(resultOf(outcome)).toBe("1-0");
+    expect(winnerOf(outcome)).toBe("white");
+    expect(describeOutcome(outcome)).toBe("Black ran out of time — White wins");
+    expect(outcomeReason(outcome)).toBe("Black ran out of time");
+    expect(flag(lost)).toBe(lost); // already over
+
+    const drawn: GameOutcome = { kind: "timeoutDraw", flagged: "white" };
+    expect(resultOf(drawn)).toBe("1/2-1/2");
+    expect(winnerOf(drawn)).toBeNull();
+    expect(describeOutcome(drawn)).toBe("White ran out of time, but Black cannot checkmate — draw");
+    expect(outcomeReason(drawn)).toBe("White out of time; Black cannot checkmate");
+  });
+
+  it("an agreed draw ends the game as a draw", () => {
+    const g = agreeDraw(play(["e2e4", "e7e5"]));
+    expect(outcomeOf(g)).toEqual({ kind: "drawAgreed" });
+    expect(resultOf(outcomeOf(g))).toBe("1/2-1/2");
+    expect(describeOutcome({ kind: "drawAgreed" })).toBe("Draw agreed");
+    expect(outcomeReason({ kind: "drawAgreed" })).toBe("Draw agreed");
+    expect(playUci(g, "g1f3")).toBeNull();
+    expect(agreeDraw(g)).toBe(g);
+    const mated = play(["f2f3", "e7e5", "g2g4", "d8h4"]); // fool's mate
+    expect(agreeDraw(mated)).toBe(mated);
+  });
+
+  it("take-back removes a time-out or an agreed draw", () => {
+    const g = play(["e2e4", "e7e5"]);
+    expect(takeBack(flag(g), 1).flagged).toBeUndefined();
+    expect(takeBack(agreeDraw(g), 1).drawAgreed).toBeUndefined();
   });
 });

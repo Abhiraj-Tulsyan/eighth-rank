@@ -78,6 +78,34 @@ describe("settingsFromEntries", () => {
     expect(DEFAULT_SETTINGS.gamesKeepYears).toBe(0); // forever by default
   });
 
+  it("validates the choices for a game between two people: minutes 1–180, seconds 0–60, or no clock", () => {
+    const time = (valueJson: string) =>
+      settingsFromEntries([{ key: "play.friend.timeControl", valueJson }]).friendTimeControl;
+    expect(DEFAULT_SETTINGS.friendTimeControl).toEqual({ minutes: 10, increment: 0 });
+    expect(time('{"minutes":5,"increment":3}')).toEqual({ minutes: 5, increment: 3 });
+    expect(time('{"minutes":180,"increment":60}')).toEqual({ minutes: 180, increment: 60 });
+    expect(time('{"minutes":1,"increment":0}')).toEqual({ minutes: 1, increment: 0 });
+    expect(time("null")).toBeNull(); // no clock
+    for (const bad of [
+      '{"minutes":0,"increment":0}',
+      '{"minutes":181,"increment":0}',
+      '{"minutes":2.5,"increment":0}',
+      '{"minutes":5,"increment":61}',
+      '{"minutes":5,"increment":-1}',
+      '{"minutes":"5","increment":3}',
+      '{"minutes":5}',
+      '"5+3"',
+      "300",
+    ]) {
+      expect(time(bad), bad).toEqual(DEFAULT_SETTINGS.friendTimeControl);
+    }
+    const turn = (valueJson: string) =>
+      settingsFromEntries([{ key: "play.friend.turnBoard", valueJson }]).friendTurnBoard;
+    expect(DEFAULT_SETTINGS.friendTurnBoard).toBe(false); // off by default (owner, 2026-12-11)
+    expect(turn("true")).toBe(true);
+    expect(turn('"yes"')).toBe(false);
+  });
+
   it("keeps database keys stable", () => {
     // Changing a key would silently reset users' settings after an update.
     expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
@@ -88,6 +116,8 @@ describe("settingsFromEntries", () => {
       gamesKeepYears: "games.keepYears",
       newGameColor: "play.color",
       newGameLevel: "play.level",
+      friendTimeControl: "play.friend.timeControl",
+      friendTurnBoard: "play.friend.turnBoard",
       showEvalBar: "display.evalBar",
       showEngineLines: "display.engineLines",
       engineLineCount: "analysis.lines",
@@ -99,6 +129,7 @@ describe("settingsFromEntries", () => {
       voiceReady: "blindfold.voiceReady",
       voiceOffered: "blindfold.voiceOffered",
       updatesCheckOnStart: "updates.checkOnStart",
+      updatesLaterVersion: "updates.laterVersion",
       errorReportsAutoSend: "errorReports.autoSend",
       basicsProgress: "learn.basics",
       tacticsProgress: "learn.tactics",
@@ -164,6 +195,18 @@ describe("settingsFromEntries", () => {
     expect(read("false")).toBe(false);
     expect(read("true")).toBe(true);
     expect(read('"no"')).toBe(true); // unreadable: the default
+  });
+
+  it("remembers which version's update dialog was answered Later", () => {
+    expect(DEFAULT_SETTINGS.updatesLaterVersion).toBeNull();
+    const read = (raw: string) =>
+      settingsFromEntries([{ key: "updates.laterVersion", valueJson: raw }]).updatesLaterVersion;
+    expect(read('"0.5.1"')).toBe("0.5.1");
+    expect(read("null")).toBeNull();
+    // Unreadable: the default (no version answered).
+    expect(read('""')).toBeNull();
+    expect(read("5")).toBeNull();
+    expect(read(JSON.stringify("9".repeat(65)))).toBeNull();
   });
 
   it("the listening key is any key the app does not use, stored in lower case", () => {

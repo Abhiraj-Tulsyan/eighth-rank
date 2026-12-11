@@ -32,11 +32,20 @@ export interface Game {
   moves: PlayedMove[];
   /** Set when a player resigned. */
   resigned?: Color;
+  /** Set when a player's time ran out (the side to move: only a running clock runs out). */
+  flagged?: Color;
+  /** Set when the players agreed to a draw. */
+  drawAgreed?: true;
 }
 
 export type GameOutcome =
   | { kind: "checkmate"; winner: Color }
   | { kind: "resignation"; winner: Color }
+  /** The loser's time ran out. */
+  | { kind: "timeout"; winner: Color }
+  /** `flagged`'s time ran out, but the opponent cannot checkmate by any series of legal moves (FIDE 6.9). */
+  | { kind: "timeoutDraw"; flagged: Color }
+  | { kind: "drawAgreed" }
   | { kind: "stalemate" }
   | { kind: "insufficientMaterial" }
   | { kind: "threefoldRepetition" }
@@ -209,7 +218,17 @@ function repetitionKey(fen: string): string {
  */
 export function outcomeOf(game: Game, rules: DrawRules = "play"): GameOutcome | null {
   if (game.resigned) return { kind: "resignation", winner: opposite(game.resigned) };
+  if (game.drawAgreed) return { kind: "drawAgreed" };
   const pos = currentPosition(game);
+  if (game.flagged) {
+    // FIDE 6.9: a draw if the opponent cannot checkmate by any series of legal moves
+    // (chessops' rule, as lichess applies it: a lone king, a king and one knight against
+    // no more than queens, or bishops all on one colour with no pawns or knights left).
+    const opponent = opposite(game.flagged);
+    return pos.hasInsufficientMaterial(opponent)
+      ? { kind: "timeoutDraw", flagged: game.flagged }
+      : { kind: "timeout", winner: opponent };
+  }
   const byPosition = gameOutcome(pos);
   if (byPosition) return byPosition;
   if (rules === "record") return null;
@@ -231,7 +250,20 @@ export function resign(game: Game, color: Color): Game {
   return outcomeOf(game) ? game : { ...game, resigned: color };
 }
 
-/** The game with its last `plies` moves taken back (and any resignation undone). */
+/**
+ * The game lost (or drawn) on time by the side to move, whose time ran out
+ * (unchanged if it is already over).
+ */
+export function flag(game: Game): Game {
+  return outcomeOf(game) ? game : { ...game, flagged: currentPosition(game).turn };
+}
+
+/** The game drawn by agreement (unchanged if it is already over). */
+export function agreeDraw(game: Game): Game {
+  return outcomeOf(game) ? game : { ...game, drawAgreed: true };
+}
+
+/** The game with its last `plies` moves taken back (and any resignation, time-out or agreed draw undone). */
 export function takeBack(game: Game, plies: number): Game {
   const keep = Math.max(0, game.moves.length - Math.max(0, plies));
   return { startFen: game.startFen, moves: game.moves.slice(0, keep) };
@@ -240,9 +272,8 @@ export function takeBack(game: Game, plies: number): Game {
 /** PGN result for an outcome ("*" while the game is still going). */
 export function resultOf(outcome: GameOutcome | null): "1-0" | "0-1" | "1/2-1/2" | "*" {
   if (!outcome) return "*";
-  if (outcome.kind === "checkmate" || outcome.kind === "resignation") {
-    return outcome.winner === "white" ? "1-0" : "0-1";
-  }
+  const winner = winnerOf(outcome);
+  if (winner) return winner === "white" ? "1-0" : "0-1";
   return "1/2-1/2";
 }
 
@@ -254,6 +285,12 @@ export function describeOutcome(outcome: GameOutcome): string {
       return `Checkmate — ${side(outcome.winner)} wins`;
     case "resignation":
       return `${side(opposite(outcome.winner))} resigned — ${side(outcome.winner)} wins`;
+    case "timeout":
+      return `${side(opposite(outcome.winner))} ran out of time — ${side(outcome.winner)} wins`;
+    case "timeoutDraw":
+      return `${side(outcome.flagged)} ran out of time, but ${side(opposite(outcome.flagged))} cannot checkmate — draw`;
+    case "drawAgreed":
+      return "Draw agreed";
     case "stalemate":
       return "Stalemate — draw";
     case "insufficientMaterial":
@@ -276,6 +313,12 @@ export function outcomeReason(outcome: GameOutcome): string {
       return "Checkmate";
     case "resignation":
       return `${side(opposite(outcome.winner))} resigned`;
+    case "timeout":
+      return `${side(opposite(outcome.winner))} ran out of time`;
+    case "timeoutDraw":
+      return `${side(outcome.flagged)} out of time; ${side(opposite(outcome.flagged))} cannot checkmate`;
+    case "drawAgreed":
+      return "Draw agreed";
     case "stalemate":
       return "Stalemate";
     case "insufficientMaterial":
@@ -293,7 +336,9 @@ export function outcomeReason(outcome: GameOutcome): string {
 
 /** The winner, or null for a draw. */
 export function winnerOf(outcome: GameOutcome): Color | null {
-  return outcome.kind === "checkmate" || outcome.kind === "resignation" ? outcome.winner : null;
+  return outcome.kind === "checkmate" || outcome.kind === "resignation" || outcome.kind === "timeout"
+    ? outcome.winner
+    : null;
 }
 
 /** The king in check, if any (for highlighting). */

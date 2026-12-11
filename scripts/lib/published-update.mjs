@@ -12,6 +12,9 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  CRITICAL_HEADING,
+  changelogSection,
+  isCritical,
   missingPlatforms,
   parsePublicKey,
   platformsFor,
@@ -64,6 +67,12 @@ export function readManifest(bytes) {
   }
   if (manifest.notes != null && typeof manifest.notes !== "string") {
     throw new Error("latest.json's notes are not text: installed copies cannot read it");
+  }
+  // Read by 0.5.0 and later (older copies ignore it): anything but true or false counts as false.
+  if (manifest.critical != null && typeof manifest.critical !== "boolean") {
+    throw new Error(
+      `latest.json's critical ${JSON.stringify(manifest.critical)} is not true or false: installed copies read it as not critical`,
+    );
   }
   if (
     manifest.pub_date != null &&
@@ -215,14 +224,47 @@ export async function verifyFiles(manifest, { version, pubkey, log = () => {} })
 }
 
 /**
+ * Whether latest.json marks the release critical as its CHANGELOG section
+ * says (a `### Critical` heading). `changelog`: CHANGELOG.md's text, or null
+ * to skip the comparison. A version without a section is not compared (its
+ * notes are empty; the release workflow warned about it).
+ */
+export function checkCritical(manifest, { version, changelog = null, log = () => {} }) {
+  const critical = manifest.critical === true;
+  log(
+    critical
+      ? "  critical: yes (installed copies show this update at every start until it is installed)"
+      : "  critical: no",
+  );
+  if (changelog === null) return critical;
+  const section = changelogSection(changelog, version);
+  if (section === null) {
+    log(`  the CHANGELOG has no "## [${version}]" section: the critical flag is not compared`);
+    return critical;
+  }
+  const marked = isCritical(section);
+  if (marked !== critical) {
+    throw new Error(
+      marked
+        ? `the CHANGELOG section of ${version} has "${CRITICAL_HEADING}", but latest.json does not mark it critical: installed copies show it as an ordinary update`
+        : `latest.json marks ${version} critical, but its CHANGELOG section has no "${CRITICAL_HEADING}": installed copies would ask at every start`,
+    );
+  }
+  log(`  the critical flag matches the CHANGELOG section of ${version}`);
+  return critical;
+}
+
+/**
  * The whole check, in the order the app meets each part: latest.json
- * (waiting for it right after publishing), its entries, then every file and
- * signature. Throws with the first problem found.
+ * (waiting for it right after publishing), its critical flag (against the
+ * CHANGELOG, when given), its entries, then every file and signature. Throws
+ * with the first problem found.
  */
 export async function checkPublishedUpdate({
   endpoint,
   version,
   pubkey,
+  changelog = null,
   required = RELEASE_PLATFORMS,
   retryFor,
   firstDelay,
@@ -235,8 +277,9 @@ export async function checkPublishedUpdate({
   log(`latest.json from ${endpoint}`);
   const manifest = await fetchManifest(endpoint, version, { retryFor, firstDelay, log });
   log(`  version ${manifest.version}, ${Object.keys(manifest.platforms).length} entries`);
+  const critical = checkCritical(manifest, { version, changelog, log });
   checkEntries(manifest, { version, base, required });
   log(`  every entry is a file of v${version} (${base})`);
   const files = await verifyFiles(manifest, { version, pubkey, log });
-  return { version: manifest.version, base, platforms: Object.keys(manifest.platforms), files };
+  return { version: manifest.version, base, critical, platforms: Object.keys(manifest.platforms), files };
 }

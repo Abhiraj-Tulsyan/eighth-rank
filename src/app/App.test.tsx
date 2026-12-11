@@ -6,7 +6,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
@@ -19,6 +19,7 @@ import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend, useVoiceStore } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
+import { useVoiceOfferStore } from "@/features/blindfold/VoiceOffer";
 import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useBasicsStore } from "@/features/learn/basics/basicsStore";
@@ -29,6 +30,7 @@ import { answerOf, makeQuestion } from "@/features/learn/vision/drills";
 import { Rng } from "@/features/learn/vision/random";
 import { rotate180 } from "@/features/learn/vision/squares";
 import { useVisionStore } from "@/features/learn/vision/visionStore";
+import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
@@ -42,6 +44,7 @@ import {
 import { useUpdateStore } from "@/features/updates/updateStore";
 import {
   type AppInfo_Serialize,
+  type GameInput,
   type MockCommandHandlers,
   mockCommands,
   type VisionAnswer,
@@ -136,6 +139,7 @@ const OFFERED: AvailableUpdate = {
   date: "2026-12-20T10:00:00Z",
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install: { kind: "appImage", canInstall: true, reason: null },
+  critical: false,
 };
 
 const available = async (): Promise<UpdateCheck> => ({ kind: "available", ...OFFERED });
@@ -692,6 +696,8 @@ describe("the start-up update check", () => {
     const notice = await screen.findByTestId("update-notice");
     expect(notice).toHaveTextContent("Version 0.3.1 is available");
     expect(counts.checks).toBe(1);
+    // The dialog that comes with it (below) answered first.
+    await userEvent.click(await screen.findByRole("button", { name: "Later" }));
 
     await userEvent.click(notice);
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
@@ -715,6 +721,7 @@ describe("the start-up update check", () => {
       await screen.findByTestId("board");
       await waitFor(() => expect(counts.checks).toBe(1));
       expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       view.unmount();
       resetAppStore();
       useUpdateStore.setState({ status: { kind: "idle" }, notice: null, startupCheckDone: false });
@@ -732,6 +739,7 @@ describe("the start-up update check", () => {
     await waitFor(() => expect(useUpdateStore.getState().startupCheckDone).toBe(true));
     expect(counts.checks).toBe(0);
     expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("can be switched off, and is stored", async () => {
@@ -757,9 +765,240 @@ describe("the start-up update check", () => {
       await waitFor(() => expect(useUpdateStore.getState().startupCheckDone).toBe(true));
       expect(counts.checks).toBe(0);
       expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       Reflect.deleteProperty(navigator, "onLine");
     }
+  });
+});
+
+describe("the start-up update dialog", () => {
+  const dialog = (version = "0.3.1") =>
+    screen.findByRole("dialog", { name: `8th Rank ${version} is available` });
+  /** The app closed: the next render is a new start, with the settings as stored. */
+  const quit = (view: { unmount(): void }) => {
+    view.unmount();
+    resetAppStore();
+    useUpdateStore.setState({
+      status: { kind: "idle" },
+      notice: null,
+      startupCheckDone: false,
+      dialog: null,
+    });
+  };
+
+  it("offers a newer version with what is new; Later closes it for this start, the notice stays", async () => {
+    const calls = backend();
+    const counts = updates({ check: available });
+    renderApp("/");
+    const shown = await dialog();
+    expect(shown).toHaveTextContent("You have version 0.1.0.");
+    expect(shown).toHaveTextContent("What is new");
+    const notes = within(shown).getByTestId("update-dialog-notes");
+    expect(within(notes).getByText("Added")).toBeInTheDocument();
+    expect(within(notes).getByText("• In-app updates.")).toBeInTheDocument();
+    expect(shown).toHaveTextContent("checked against 8th Rank's signature, and your data is backed up");
+    expect(within(shown).queryByTestId("update-dialog-critical")).not.toBeInTheDocument();
+    expect(within(shown).getByRole("button", { name: "Update now" })).toBeInTheDocument();
+
+    await userEvent.click(within(shown).getByRole("button", { name: "Later" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("update-notice")).toHaveTextContent("Version 0.3.1 is available");
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "updates.laterVersion", valueJson: '"0.3.1"' },
+    });
+    // At most once per start.
+    await act(() => useUpdateStore.getState().checkOnStart());
+    expect(counts.checks).toBe(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(counts.installs).toBe(0);
+  });
+
+  it("closing it is Later; at the next start that version comes only as the notice, a newer one with the dialog", async () => {
+    const stored = new Map<string, string>();
+    const remembering = () =>
+      backend({
+        settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
+        settingsSet: ({ key, valueJson }) => {
+          stored.set(key, valueJson);
+          return null;
+        },
+      });
+    remembering();
+    updates({ check: available });
+    let view = renderApp("/");
+    await dialog();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(stored.get("updates.laterVersion")).toBe('"0.3.1"');
+    quit(view);
+
+    remembering();
+    const again = updates({ check: available });
+    view = renderApp("/");
+    expect(await screen.findByTestId("update-notice")).toHaveTextContent("Version 0.3.1 is available");
+    expect(again.checks).toBe(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    quit(view);
+
+    remembering();
+    updates({ check: async () => ({ kind: "available", ...OFFERED, version: "0.3.2" }) });
+    renderApp("/");
+    expect(await dialog("0.3.2")).toBeInTheDocument();
+  });
+
+  it("Update now installs as Settings → Updates does: progress, backup, then the restart offer", async () => {
+    const calls = backend();
+    const download = gate();
+    const counts = updates({
+      check: available,
+      async install(onProgress, installIfBackupFails) {
+        expect(installIfBackupFails).toBe(false);
+        onProgress({ step: "downloading", percent: 40 });
+        await download.promise;
+        onProgress({ step: "backingUp" });
+        onProgress({ step: "installing" });
+        return installed();
+      },
+      restart: async () => {},
+    });
+    const { router } = renderApp("/");
+    await userEvent.click(within(await dialog()).getByRole("button", { name: "Update now" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
+    expect(router.state.location.hash).toBe("updates");
+    expect(await screen.findByTestId("update-installing")).toHaveTextContent(
+      "Downloading version 0.3.1… 40%",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    download.open();
+    expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(screen.getByTestId("update-backup")).toHaveTextContent("pre-update-0.1.0-to-0.3.1");
+    await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(counts.installs).toBe(1);
+    expect(counts.restarts).toBe(1);
+    // Not a "Later": nothing remembered.
+    expect(calls.calls.filter((c) => c.command === "settingsSet")).toEqual([]);
+  });
+
+  it("a critical release says so, and comes at every start, even after Later", async () => {
+    const critical = async (): Promise<UpdateCheck> => ({
+      kind: "available",
+      ...OFFERED,
+      critical: true,
+      notes: "### Critical\n\n- Fixes a problem that could lose the games of the last day.",
+    });
+    for (const start of [1, 2]) {
+      // Later was answered for this version before.
+      backend({ settingsGetAll: () => [{ key: "updates.laterVersion", valueJson: '"0.3.1"' }] });
+      updates({ check: critical });
+      const view = renderApp("/");
+      const shown = await dialog();
+      expect(within(shown).getByTestId("update-dialog-critical")).toHaveTextContent(
+        "Important update: it fixes a serious problem. Please update.",
+      );
+      expect(within(shown).getByTestId("update-dialog-notes")).toHaveTextContent(
+        "Critical• Fixes a problem that could lose the games of the last day.",
+      );
+      // Later is still possible: the app is never blocked.
+      await userEvent.click(within(shown).getByRole("button", { name: "Later" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(screen.getByTestId("update-notice")).toBeInTheDocument();
+      expect(screen.getByTestId("game-status"), `start ${start}`).toBeInTheDocument();
+      quit(view);
+    }
+  });
+
+  it("waits while a game against the computer is played, and comes when it is over", async () => {
+    backend();
+    const answer = gate<UpdateCheck>();
+    updates({ check: () => answer.promise });
+    renderApp("/");
+    await screen.findByTestId("board");
+    playTheComputer();
+    answer.open({ kind: "available", ...OFFERED });
+    // The check has answered (the notice shows), but the game goes on undisturbed.
+    expect(await screen.findByTestId("update-notice")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // The game ends while the game review is open: it still waits...
+    act(() => {
+      useReviewStore.setState({ phase: "analysing" });
+      useGameStore.getState().resign();
+    });
+    expect(await screen.findByText(/You resigned/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /8th Rank/ })).not.toBeInTheDocument();
+    // ...until the review is closed.
+    act(() => useReviewStore.getState().close());
+    expect(await dialog()).toBeInTheDocument();
+  });
+
+  it("waits while another dialog the app opened by itself is open", async () => {
+    backend();
+    const answer = gate<UpdateCheck>();
+    updates({ check: () => answer.promise });
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() => useVoiceOfferStore.setState({ open: true }));
+    answer.open({ kind: "available", ...OFFERED });
+    await screen.findByTestId("update-notice");
+    expect(screen.queryByRole("dialog", { name: /8th Rank/ })).not.toBeInTheDocument();
+    act(() => useVoiceOfferStore.setState({ open: false }));
+    expect(await dialog()).toBeInTheDocument();
+  });
+
+  it("waits during a game until another page is opened", async () => {
+    backend();
+    const answer = gate<UpdateCheck>();
+    updates({ check: () => answer.promise });
+    const { router } = renderApp("/");
+    await screen.findByTestId("board");
+    playTheComputer();
+    answer.open({ kind: "available", ...OFFERED });
+    await screen.findByTestId("update-notice");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await act(() => router.navigate({ to: "/games" }));
+    expect(await dialog()).toBeInTheDocument();
+  });
+
+  it("is not needed on Settings → Updates, which shows the same update", async () => {
+    backend();
+    updates({ check: available });
+    const { router } = renderApp("/settings#updates");
+    expect(await screen.findByTestId("update-available")).toHaveTextContent("Version 0.3.1 is available");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Nor later in this start.
+    await act(() => router.navigate({ to: "/" }));
+    await screen.findByTestId("board");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(useUpdateStore.getState().dialog).toBeNull();
+  });
+
+  it("a .deb install is given the reason and the release page instead of Update now", async () => {
+    backend();
+    const opened = browser();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...OFFERED,
+        install: {
+          kind: "deb",
+          canInstall: false,
+          reason:
+            "8th Rank was installed from its .deb package, which only your system's package manager can update.",
+        },
+      }),
+    });
+    renderApp("/");
+    const shown = await dialog();
+    expect(within(shown).getByTestId("update-dialog-manual")).toHaveTextContent(
+      "installed from its .deb package",
+    );
+    expect(within(shown).queryByRole("button", { name: "Update now" })).not.toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("link", { name: "Open the page of version 0.3.1" }));
+    expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1"]);
+    expect(counts.installs).toBe(0);
   });
 });
 
@@ -1416,6 +1655,242 @@ describe("play page", () => {
       level: 5,
       savedId: "01938a6b-0000-7000-8000-0000000000bb",
     });
+  });
+});
+
+describe("two people on this computer", () => {
+  /** The players' clock bars, top to bottom, as shown: "Black 1:00". */
+  const clocks = () =>
+    ["board-above", "board-below"].map((id) => screen.queryByTestId(id)?.textContent ?? null);
+
+  it("the free board offers a friend game next to the computer; the dialog's choices are remembered", async () => {
+    const calls = backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true));
+    expect(screen.getByRole("button", { name: "Play the computer" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Play a friend here" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Play a friend here" }));
+    // The common time controls, one of your own, or none; 10+0 the first time.
+    const tiles = dialog.getAllByRole("radio");
+    expect(tiles.map((t) => t.textContent)).toEqual([
+      "3+2Blitz",
+      "5+0Blitz",
+      "5+3Blitz",
+      "10+0Rapid",
+      "10+5Rapid",
+      "15+10Rapid",
+      "30+0Classical",
+      "CustomYour own",
+      "No clockTake your time",
+    ]);
+    expect(dialog.getByRole("radio", { name: /^10\+0/ })).toHaveAttribute("aria-checked", "true");
+    expect(dialog.getByRole("switch", { name: /^Turn the board for each player/ })).not.toBeChecked();
+    expect(dialog.queryByRole("textbox", { name: "Minutes" })).toBeNull();
+
+    // A time control of their own: 7 minutes and 2 seconds a move, the board turning.
+    await userEvent.click(dialog.getByRole("radio", { name: /^Custom/ }));
+    const minutes = dialog.getByRole("textbox", { name: "Minutes" });
+    await userEvent.clear(minutes);
+    expect(dialog.getByRole("button", { name: "Start game" })).toBeDisabled(); // no minutes yet
+    await userEvent.type(minutes, "7");
+    const seconds = dialog.getByRole("textbox", { name: "Seconds per move" });
+    await userEvent.clear(seconds);
+    await userEvent.type(seconds, "2");
+    await userEvent.click(dialog.getByRole("switch", { name: /^Turn the board for each player/ }));
+    await userEvent.click(dialog.getByRole("button", { name: "Start game" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Play a friend here" })).toBeNull());
+
+    expect(useGameStore.getState()).toMatchObject({
+      mode: "vs_friend",
+      friend: { timeControl: { minutes: 7, increment: 2 }, turnBoard: true },
+    });
+    expect(screen.getByTestId("players")).toHaveTextContent(/^White\s*vs\s*Black\s*7\+2$/);
+    expect(clocks()).toEqual(["Black7:00", "White7:00"]);
+    expect(screen.getByTestId("game-status")).toHaveTextContent(
+      "White to moveThe clocks start after White's first move.",
+    );
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "play.friend.timeControl", valueJson: '{"minutes":7,"increment":2}' },
+    });
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "play.friend.turnBoard", valueJson: "true" },
+    });
+
+    // The board turns to the player to move, and the clocks go with their sides.
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
+    expect(clocks()).toEqual(["White7:02", expect.stringMatching(/^Black(7:00|6:59)$/)]);
+
+    // Back to the free board; the dialog opens with the same choices.
+    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Play a friend here" }));
+    const again = within(await screen.findByRole("dialog", { name: "Play a friend here" }));
+    expect(again.getByRole("radio", { name: /^Custom/ })).toHaveAttribute("aria-checked", "true");
+    expect(again.getByRole("textbox", { name: "Minutes" })).toHaveValue("7");
+    expect(again.getByRole("textbox", { name: "Seconds per move" })).toHaveValue("2");
+    expect(again.getByRole("switch", { name: /^Turn the board for each player/ })).toBeChecked();
+    // No clock: no clock bars.
+    await userEvent.click(again.getByRole("radio", { name: /^No clock/ }));
+    await userEvent.click(again.getByRole("button", { name: "Start game" }));
+    await waitFor(() => expect(useGameStore.getState().mode).toBe("vs_friend"));
+    expect(clocks()).toEqual([null, null]);
+    expect(screen.getByTestId("players")).toHaveTextContent(/No clock$/);
+    await userEvent.click(screen.getByRole("button", { name: "New game" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Play a friend here" }));
+    await userEvent.click(
+      within(await screen.findByRole("dialog", { name: "Play a friend here" })).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    expect(useGameStore.getState().mode).toBe("two_player");
+  });
+
+  it("no help from the engine: no eval bar, hints, take-backs, view settings, safety view or blindfold", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() =>
+      useGameStore
+        .getState()
+        .startFriendGame({ timeControl: { minutes: 5, increment: 3 }, turnBoard: false }),
+    );
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+    expect(await screen.findByText("e4")).toBeInTheDocument();
+    expect(screen.queryByTestId("eval-bar")).toBeNull();
+    for (const name of ["Hint", "Take back", "View settings", "Blindfold", "Play the computer"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByRole("switch", { name: /safety/i })).toBeNull();
+    const footer = within(screen.getByTestId("board-footer"));
+    expect(footer.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "First move",
+      "Back",
+      "Forward",
+      "Last move",
+      "Flip board",
+    ]);
+    expect(screen.getByRole("button", { name: "Offer draw" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resign" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "New game" })).toBeEnabled();
+    // No engine runs for this game.
+    expect(useAnalysisStore.getState().status).toBe("off");
+  });
+
+  it("the clock of the side to move runs, shows tenths under ten seconds, and the flag ends the game", async () => {
+    backend();
+    const played: string[] = [];
+    setAudioBackend({ play: async (sound) => void played.push(sound.kind) });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    act(() =>
+      useGameStore
+        .getState()
+        .startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false }),
+    );
+    const white = () => screen.getByTestId("clock-white");
+    const black = () => screen.getByTestId("clock-black");
+    expect(white()).toHaveAttribute("data-to-move");
+    expect(white()).not.toHaveAttribute("data-running"); // not before White's first move
+    expect(clocks()).toEqual(["Black1:00", "White1:00"]);
+
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+    expect(black()).toHaveAttribute("data-running");
+    expect(black()).toHaveAttribute("data-to-move");
+    expect(white()).not.toHaveAttribute("data-to-move");
+    await act(() => vi.advanceTimersByTimeAsync(50_500));
+    expect(within(black()).getByRole("timer", { name: "Black's clock" })).toHaveTextContent(/^0:09\.[45]$/);
+    expect(black()).toHaveAttribute("data-low");
+    expect(within(white()).getByRole("timer", { name: "White's clock" })).toHaveTextContent("1:00");
+
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    const card = within(await screen.findByRole("alertdialog"));
+    expect(card.getByRole("heading")).toHaveTextContent("White wins");
+    expect(card.getByText("Black ran out of time · 1-0")).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Play again" })).toBeInTheDocument();
+    expect(card.getByRole("button", { name: "Analyse" })).toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "Review this game" })).toBeNull();
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Black ran out of time — White wins (1-0)");
+    expect(black()).toHaveTextContent("0:00.0");
+    expect(black()).toHaveAttribute("data-out");
+    expect(black()).not.toHaveAttribute("data-running");
+    await waitFor(() => expect(played).toEqual(["move", "gameOver"]));
+
+    // Play again: the same clock, a fresh game.
+    await userEvent.click(card.getByRole("button", { name: "Play again" }));
+    expect(useGameStore.getState().game.moves).toEqual([]);
+    expect(clocks()).toEqual(["Black1:00", "White1:00"]);
+  });
+
+  it("resigning asks who resigns; a draw offer is accepted or declined on the same screen", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() =>
+      useGameStore
+        .getState()
+        .startFriendGame({ timeControl: { minutes: 5, increment: 3 }, turnBoard: false }),
+    );
+    // Nothing to resign or offer before the first move.
+    expect(screen.getByRole("button", { name: "Resign" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Offer draw" })).toBeDisabled();
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+
+    // Black offers a draw; White declines it.
+    await userEvent.click(screen.getByRole("button", { name: "Offer draw" }));
+    const offer = within(screen.getByTestId("draw-offer"));
+    expect(offer.getByText("Black offers a draw.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Offer draw" })).toBeDisabled();
+    await userEvent.click(offer.getByRole("button", { name: "Decline" }));
+    expect(screen.queryByTestId("draw-offer")).toBeNull();
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Black to move");
+
+    // Again; this time it is accepted.
+    await userEvent.click(screen.getByRole("button", { name: "Offer draw" }));
+    await userEvent.click(
+      within(screen.getByTestId("draw-offer")).getByRole("button", { name: "Accept draw" }),
+    );
+    let card = within(await screen.findByRole("alertdialog"));
+    expect(card.getByRole("heading")).toHaveTextContent("Draw");
+    expect(card.getByText("Draw agreed · ½-½")).toBeInTheDocument();
+
+    // A new game: White resigns while it is Black's move.
+    await userEvent.click(card.getByRole("button", { name: "Play again" }));
+    act(() => void useGameStore.getState().tryMove("d2", "d4"));
+    await userEvent.click(screen.getByRole("button", { name: "Resign" }));
+    expect(await screen.findByText("Who resigns?")).toBeInTheDocument();
+    // (Mantine's menus never finish opening in jsdom: their content counts as hidden here.)
+    await userEvent.click(await screen.findByRole("menuitem", { name: "White resigns", hidden: true }));
+    card = within(await screen.findByRole("alertdialog"));
+    expect(card.getByRole("heading")).toHaveTextContent("Black wins");
+    expect(card.getByText("White resigned · 0-1")).toBeInTheDocument();
+    expect(useGameStore.getState().clock?.running).toBeNull();
+  });
+
+  it("is saved like any game and opens again with its clock", async () => {
+    const saved: GameInput[] = [];
+    backend({
+      gamesSave: ({ input }) => {
+        saved.push(input);
+        return "01938a6b-0000-7000-8000-0000000000cc";
+      },
+    });
+    renderApp("/");
+    await screen.findByTestId("board");
+    act(() =>
+      useGameStore
+        .getState()
+        .startFriendGame({ timeControl: { minutes: 3, increment: 2 }, turnBoard: false }),
+    );
+    act(() => void useGameStore.getState().tryMove("e2", "e4"));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ mode: "two_player", white: "White", black: "Black", plyCount: 1 });
+    expect(saved[0]?.pgn).toContain('[TimeControl "180+2"]');
+    expect(saved[0]?.pgn).toContain("1. e4 { [%clk 0:03:02] } *");
   });
 });
 

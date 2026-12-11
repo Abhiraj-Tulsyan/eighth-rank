@@ -20,6 +20,15 @@
   --footer: 42px;
 }
 
+/* Room taken from the height by a bar above or under the board (2.5rem, growing with the text, + gap). */
+.frame[data-above] {
+  --above: calc(2.5rem + 8px);
+}
+
+.frame[data-below] {
+  --below: calc(2.5rem + 8px);
+}
+
 /* The side bar, then the board with its buttons under it; centred together. */
 .group {
   display: flex;
@@ -31,17 +40,42 @@
   flex-direction: column;
 }
 
+.frame {
+  --side: min(
+    calc(100cqw - var(--aside, 0px)),
+    calc(100cqh - var(--footer, 0px) - var(--above, 0px) - var(--below, 0px))
+  );
+}
+
 .aside {
   width: 22px;
   margin-right: 10px;
-  height: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
+  /* Level with the board, below a bar above it. */
+  margin-top: var(--above, 0px);
+  height: var(--side);
   flex-shrink: 0;
 }
 
 .boardWrap {
   position: relative;
-  width: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
-  height: min(calc(100cqw - var(--aside, 0px)), calc(100cqh - var(--footer, 0px)));
+  width: var(--side);
+  height: var(--side);
+}
+
+/* Exactly as wide as the board: their content never widens the column. */
+.above,
+.below {
+  width: 0;
+  min-width: 100%;
+  height: 2.5rem;
+}
+
+.above {
+  margin-bottom: 8px;
+}
+
+.below {
+  margin-top: 8px;
 }
 
 /* Exactly as wide as the board: its content never widens the column. */

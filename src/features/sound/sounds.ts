@@ -109,8 +109,9 @@ export function soundForMove(san: string): SoundKind {
 /**
  * The sound for the end of a game, or null. Checkmate has its own sound on
  * the mating move, which already says the game is over; every other end
- * (resigning, stalemate, a draw by repetition, by the 50-move rule or for
- * lack of material) plays the game-over sound.
+ * (resigning, running out of time, an agreed draw, stalemate, a draw by
+ * repetition, by the 50-move rule or for lack of material) plays the
+ * game-over sound.
  */
 export function soundForGameEnd(outcome: GameOutcome): SoundKind | null {
   return outcome.kind === "checkmate" ? null : "gameOver";
@@ -122,10 +123,11 @@ export const GAME_OVER_GAP_MS = 60;
 /**
  * When the game-over sound starts, in milliseconds after the game ended, so
  * that it never plays over the last move's sound: at once after a
- * resignation (no move was made), else once the move's sound has finished.
+ * resignation, a time-out or an agreed draw (no move was made), else once
+ * the move's sound has finished.
  */
 export function gameOverDelayMs(game: Game): number {
   const last = game.moves.at(-1);
-  if (game.resigned || !last) return 0;
+  if (game.resigned || game.flagged || game.drawAgreed || !last) return 0;
   return SOUND_LENGTH_MS[soundForMove(last.san)] + GAME_OVER_GAP_MS;
 }

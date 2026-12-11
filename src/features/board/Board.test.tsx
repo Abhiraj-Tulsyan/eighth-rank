@@ -34,6 +34,22 @@ describe("Board", () => {
     expect(screen.getByTestId("board").querySelectorAll("coords")).toHaveLength(2);
   });
 
+  it("puts bars right above and under the board when given (the players' clocks), and none otherwise", () => {
+    const { rerender } = renderWithMantine(<Board {...props()} />);
+    expect(screen.queryByTestId("board-above")).toBeNull();
+    expect(screen.queryByTestId("board-below")).toBeNull();
+    rerender(<Board {...props({ above: <span>Black 5:00</span>, below: <span>White 5:00</span> })} />);
+    const column = screen.getByTestId("board").parentElement?.parentElement;
+    const parts = [...(column?.children ?? [])].map(
+      (el) => el.getAttribute("data-testid") ?? el.firstElementChild?.getAttribute("data-testid"),
+    );
+    expect(parts).toEqual(["board-above", "board", "board-below"]);
+    expect(screen.getByTestId("board-above")).toHaveTextContent("Black 5:00");
+    expect(screen.getByTestId("board-below")).toHaveTextContent("White 5:00");
+    // The board leaves room for them: the frame says they are there.
+    expect(column?.closest("[data-above]")?.hasAttribute("data-below")).toBe(true);
+  });
+
   it("follows the orientation prop", () => {
     const { rerender } = renderWithMantine(<Board {...props()} />);
     expect(wrap()).toHaveClass("orientation-white");

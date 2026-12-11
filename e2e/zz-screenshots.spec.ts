@@ -132,3 +132,18 @@ test("coach and safety view screens", async ({ page }) => {
   await page.waitForTimeout(600);
   await shot(page, "16-analysis-coach-and-safety-view");
 });
+
+test("update dialog", async ({ page }) => {
+  // The dialog a newer version found at start-up opens, ordinary and critical.
+  for (const [mode, name] of [
+    ["available", "17-update-dialog"],
+    ["critical", "18-update-dialog-critical"],
+  ] as const) {
+    await openApp(page, `/?update=${mode}`);
+    const dialog = page.getByRole("dialog", { name: "8th Rank 0.3.1 is available" });
+    await expect(dialog.getByRole("button", { name: "Update now" })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(600); // the dialog's opening animation
+    await shot(page, name);
+  }
+});

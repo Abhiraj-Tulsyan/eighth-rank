@@ -3,16 +3,16 @@
  * saving it automatically after every move.
  */
 import { create } from "zustand";
+import { parseTimeControl } from "@/features/game/clock";
 import { describeOutcome, INITIAL_FEN, outcomeOf, resultOf } from "@/features/game/game";
 import { type GameMode, type LoadedGame, useGameStore } from "@/features/game/gameStore";
-import { gameFromPgn, gameToPgn, type PgnPlayers } from "@/features/game/pgn";
+import { clocksFromPgn, gameFromPgn, gameToPgn, type PgnPlayers } from "@/features/game/pgn";
 import { computerLevel, DEFAULT_LEVEL } from "@/features/play/levels";
 import { commands, type GameInput, type GameRecord } from "@/lib/bindings";
 
-type PlaySession = Pick<
-  ReturnType<typeof useGameStore.getState>,
-  "game" | "mode" | "playerColor" | "level" | "savedId" | "startedAt"
->;
+type Store = ReturnType<typeof useGameStore.getState>;
+type PlaySession = Pick<Store, "game" | "mode" | "playerColor" | "level" | "savedId" | "startedAt"> &
+  Partial<Pick<Store, "friend" | "clock">>;
 
 export function playerNames(
   mode: GameMode,
@@ -20,26 +20,44 @@ export function playerNames(
   level: number,
   engineName: string,
 ): PgnPlayers {
-  if (mode === "two_player") return { white: "White", black: "Black" };
+  if (mode !== "vs_engine") return { white: "White", black: "Black" };
   const computer = `${engineName} · Level ${level}`;
   return playerColor === "white" ? { white: "You", black: computer } : { white: computer, black: "You" };
 }
 
+/**
+ * The game's database record. A game between two people is stored as a
+ * "two_player" game (the database's name for it) whose setup says so:
+ * `{"opponent":"friend","timeControl":{"minutes":5,"increment":3}|null,"turnBoard":false}`
+ * (no migration needed); its PGN has the TimeControl tag and the clock after each move.
+ */
 export function toGameInput(s: PlaySession, engineName: string): GameInput {
   const outcome = outcomeOf(s.game);
   const players = playerNames(s.mode, s.playerColor, s.level, engineName);
+  const friend = s.mode === "vs_friend" ? (s.friend ?? { timeControl: null, turnBoard: false }) : null;
   return {
     id: s.savedId,
     status: outcome ? "finished" : "in_progress",
-    mode: s.mode,
+    mode: s.mode === "vs_friend" ? "two_player" : s.mode,
     white: players.white,
     black: players.black,
     engineSetupJson:
       s.mode === "vs_engine"
         ? JSON.stringify({ engine: engineName, level: s.level, playerColor: s.playerColor })
-        : null,
+        : friend
+          ? JSON.stringify({
+              opponent: "friend",
+              timeControl: friend.timeControl,
+              turnBoard: friend.turnBoard,
+            })
+          : null,
     startFen: s.game.startFen === INITIAL_FEN ? null : s.game.startFen,
-    pgn: gameToPgn(s.game, players, new Date(s.startedAt)),
+    pgn: gameToPgn(
+      s.game,
+      players,
+      new Date(s.startedAt),
+      friend ? { control: friend.timeControl, history: s.clock?.history } : undefined,
+    ),
     result: resultOf(outcome),
     termination: outcome ? describeOutcome(outcome) : null,
     plyCount: s.game.moves.length,
@@ -48,9 +66,16 @@ export function toGameInput(s: PlaySession, engineName: string): GameInput {
 
 /** Rebuilds a playable game from its record. Throws if the PGN cannot be read. */
 export function fromRecord(record: GameRecord): LoadedGame {
-  let setup: { level?: unknown; playerColor?: unknown } = {};
+  let setup: {
+    level?: unknown;
+    playerColor?: unknown;
+    opponent?: unknown;
+    timeControl?: unknown;
+    turnBoard?: unknown;
+  } = {};
   try {
-    setup = record.engineSetupJson ? JSON.parse(record.engineSetupJson) : {};
+    const parsed: unknown = record.engineSetupJson ? JSON.parse(record.engineSetupJson) : {};
+    setup = parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     setup = {};
   }
@@ -58,13 +83,21 @@ export function fromRecord(record: GameRecord): LoadedGame {
     typeof setup.level === "number" && Number.isInteger(setup.level) && setup.level >= 1 && setup.level <= 8
       ? computerLevel(setup.level).level
       : DEFAULT_LEVEL;
+  const friendGame = record.mode === "two_player" && setup.opponent === "friend";
   return {
     id: record.id,
     game: gameFromPgn(record.pgn),
-    mode: record.mode === "vs_engine" ? "vs_engine" : "two_player",
+    mode: record.mode === "vs_engine" ? "vs_engine" : friendGame ? "vs_friend" : "two_player",
     playerColor: setup.playerColor === "black" ? "black" : "white",
     level,
     startedAt: record.createdAt,
+    ...(friendGame && {
+      friend: {
+        timeControl: parseTimeControl(setup.timeControl) ?? null,
+        turnBoard: setup.turnBoard === true,
+        clocks: clocksFromPgn(record.pgn),
+      },
+    }),
   };
 }
 

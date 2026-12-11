@@ -64,7 +64,7 @@ All tables are `STRICT`, so SQLite rejects values of the wrong type.
 |---|---|
 | `settings` | Key/value preferences. Values are JSON. Missing keys fall back to defaults in code, so an upgrade never needs to rewrite them. |
 | `engines` | Engines the user has registered: name, path (`bundled:stockfish` for the built-in one), and only the UCI options the user changed. |
-| `games` | One row per game. Its id is a UUID v7, so games stay unique when merged or synced across devices later. Moves, comments and side lines are stored as PGN. Also stores status, mode, players, engine setup, result and termination. |
+| `games` | One row per game. Its id is a UUID v7, so games stay unique when merged or synced across devices later. Moves, comments and side lines are stored as PGN. Also stores status, mode, players, engine setup, result and termination. A game between two people on this computer (0.5.0) is a `two_player` row whose `engine_setup` is `{"opponent":"friend","timeControl":{"minutes":5,"increment":3}` (or `null` for no clock)`,"turnBoard":false}`; its PGN has the `TimeControl` tag and the clock after each move as `[%clk h:mm:ss.t]` comments, so no migration was needed. Other `two_player` rows are free-board games from early versions. |
 
 The exact SQL is in the migration file. Timestamps are integers (Unix
 milliseconds, UTC).
