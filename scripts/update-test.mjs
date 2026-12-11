@@ -297,6 +297,31 @@ const alive = (pid) => {
   }
 };
 
+/** The program running as `pid` ("" when none): Windows and macOS reuse process ids. */
+function programOf(pid) {
+  if (process.platform === "win32") {
+    const r = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8" });
+    const first = (r.stdout ?? "").trim().split(/\r?\n/)[0] ?? "";
+    return first.startsWith('"') ? first.split('","')[0].replace(/^"/, "") : "";
+  }
+  if (process.platform === "linux") {
+    try {
+      return readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+    } catch {
+      return "";
+    }
+  }
+  const r = spawnSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" });
+  return (r.stdout ?? "").trim().split("/").pop() ?? "";
+}
+
+/**
+ * Whether `pid` is still one of ours: alive, and 8th Rank, its AppImage or
+ * Stockfish. A process id that now belongs to another program (Windows reuses
+ * them quickly) is not ours: never waited for, never stopped.
+ */
+const ours = (pid) => alive(pid) && /^(eighth-rank|8th[ _-]?rank|stockfish)/i.test(programOf(pid));
+
 /** Every app process this test started or saw, to stop any left over. */
 const seenPids = new Set();
 
@@ -310,10 +335,9 @@ async function waitFor(what, test, timeoutMs) {
   throw new Error(`timed out after ${timeoutMs / 1000} s waiting for ${what}`);
 }
 
-/** Waits until every app process that reported in has exited. */
-async function allExited(timeoutMs = 60_000) {
-  for (const e of events()) if (e.event === "started") seenPids.add(e.pid);
-  await waitFor("the app to exit", () => [...seenPids].every((pid) => !alive(pid)), timeoutMs);
+/** Waits until every one of `pids` (one run's app processes) has exited. */
+async function allExited(pids, timeoutMs = 60_000) {
+  await waitFor("the app to exit", () => [...pids].every((pid) => !ours(pid)), timeoutMs);
 }
 
 let runCount = 0;
@@ -343,7 +367,11 @@ async function runApp(command, done, timeoutMs = 120_000) {
   if (child.pid) seenPids.add(child.pid);
   try {
     await waitFor(`"${command}" to finish`, () => done(events().slice(before)), timeoutMs);
-    await allExited();
+    // This run's processes only: the one started, and each that reported in.
+    const runPids = new Set(child.pid ? [child.pid] : []);
+    for (const e of events().slice(before)) if (e.event === "started") runPids.add(e.pid);
+    for (const pid of runPids) seenPids.add(pid);
+    await allExited(runPids);
   } catch (err) {
     console.log(
       `  events so far:\n${events()
@@ -572,7 +600,7 @@ async function main() {
   if (engine?.pid) {
     // Windows: stopped by the app before the installer runs; elsewhere it
     // ends with the old app.
-    const stopped = await waitFor("the engine to stop", () => !alive(engine.pid), 30_000).then(
+    const stopped = await waitFor("the engine to stop", () => !ours(engine.pid), 30_000).then(
       () => true,
       () => false,
     );
@@ -649,7 +677,7 @@ try {
   server?.close();
   for (const e of events()) if (e.event === "started") seenPids.add(e.pid);
   for (const pid of [...seenPids, ...enginePids]) {
-    if (alive(pid)) {
+    if (ours(pid)) {
       console.log(`  stopping process ${pid}, still running`);
       try {
         process.kill(pid);
@@ -657,7 +685,7 @@ try {
     }
   }
   if (placedOutside) {
-    await waitFor("the app to exit", () => [...seenPids].every((pid) => !alive(pid)), 30_000).catch(() => {});
+    await waitFor("the app to exit", () => [...seenPids].every((pid) => !ours(pid)), 30_000).catch(() => {});
     console.log(`  removing ${placedOutside}`);
     rmSync(placedOutside, { recursive: true, force: true });
   }

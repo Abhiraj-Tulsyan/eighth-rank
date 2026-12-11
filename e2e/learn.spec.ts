@@ -183,6 +183,7 @@ test.describe("learn: board vision", () => {
     expect(segments.length).toBeGreaterThan(10);
     for (const size of segments) expect(size).toBeGreaterThanOrEqual(24);
     await page.getByRole("button", { name: "Start" }).click();
+    await expect(page.getByTestId("vision-prompt")).toBeVisible();
     const choices = await sizes('[data-testid="vision-prompt"] ~ * button, .mantine-ScrollArea-root button');
     expect(choices.length).toBeGreaterThanOrEqual(3);
     for (const size of choices) expect(size).toBeGreaterThanOrEqual(24);
@@ -330,6 +331,9 @@ test.describe("learn: board vision", () => {
 
     await choose(page, "Mode", "Name the diagonal");
     await page.getByRole("button", { name: "Start" }).click();
+    // The board draws the diagonal on its next frame: wait for it (a diagonal
+    // has at least two squares) before reading its squares.
+    await expect.poll(() => mark(page, "line").count()).toBeGreaterThanOrEqual(2);
     const squares = await mark(page, "line").evaluateAll((els) =>
       els.map((e) => e.getAttribute("data-square") ?? ""),
     );
