@@ -50,10 +50,12 @@ async function startComputerGame(): Promise<void> {
   // It slides in: a click sent meanwhile lands beside the control it was meant for.
   await waitUntilStill(app, dialog, "the new game dialog");
   await (await dialog.$('//label[normalize-space(.)="White"]')).click();
-  // Level 1 (fast): its mark under the slider. (In WebKitGTK the Home key once
-  // pressed here after clicking the slider's thumb did nothing, so these games
-  // were played at the default level 3.)
-  await (await app.$('//*[@role="dialog"]//*[normalize-space(text())="1"]')).click();
+  // Level 1 (fast): the slider dragged all the way left, past its start. (In
+  // WebKitGTK the Home key once pressed here after clicking the slider's thumb
+  // did nothing, so these games were played at the default level 3.)
+  const thumb = await dialog.$('[role="slider"]');
+  const [at, size, edge] = [await thumb.getLocation(), await thumb.getSize(), await dialog.getLocation()];
+  await thumb.dragAndDrop({ x: Math.round(edge.x + 4 - (at.x + size.width / 2)), y: 0 });
   await app.waitUntil(async () => (await text(app, '[data-testid="level-description"]')).startsWith("1 ·"), {
     timeout: 5_000,
     timeoutMsg: "level 1 was not chosen",
