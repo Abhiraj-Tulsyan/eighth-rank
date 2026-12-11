@@ -388,6 +388,7 @@ eighth-rank/
 │   ├── src/
 │   │   ├── commands.rs         functions the frontend can call
 │   │   ├── updates.rs          in-app updates: check, verify, back up, install
+│   │   ├── window_fit.rs       the window fitted to its screen before it is shown
 │   │   ├── engine/             engine registry and process sessions
 │   │   └── db/                 connection, migrations, backups, settings
 │   ├── migrations/             0001_initial.sql … (frozen once merged)

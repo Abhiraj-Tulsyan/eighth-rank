@@ -11,6 +11,7 @@ pub mod startup_env;
 pub mod update_test;
 pub mod updates;
 pub mod voice;
+pub mod window_fit;
 
 use std::path::Path;
 
@@ -161,6 +162,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
+            // First: the window was made hidden; fit it to its screen and show it.
+            window_fit::show_main(app);
             let data_dir = match data_dir_override {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,

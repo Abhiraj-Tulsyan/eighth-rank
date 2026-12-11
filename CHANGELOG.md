@@ -4,6 +4,18 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- **The window opens wholly on small screens.** It used to open at 1280×820, centred, on any
+  screen: on a Mac narrower than 1280 points (GitHub's 1024×768 Macs, a MacBook on "Larger
+  Text") it hung off the left edge with the sidebar cut off, and on a 1366×768 laptop its bottom
+  went under the taskbar. It now fits the screen it opens on, without the menu bar, Dock or
+  taskbar: the usual size where it fits with a small margin, otherwise smaller but not below
+  900×600, centred. Only a screen smaller than that gets the whole free area. The window is sized
+  before it appears, so it never jumps.
+
 ## [0.5.0] — 2026-12-11
 
 ### Added
