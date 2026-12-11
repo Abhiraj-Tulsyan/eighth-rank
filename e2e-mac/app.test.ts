@@ -80,6 +80,12 @@ function bundledPuzzle(id: string): { fen: string; moves: string[] } {
 }
 
 describe("the real app on macOS", () => {
+  // TODO(0.6.0, the window fix): the app opens its window 128 points off the left edge of a
+  // 1024×768 screen (it is centred at 1280 wide before macOS fits it to the screen), and
+  // launchApp moves it back (driver.ts, wholeWindowOnScreen). Once the app opens the window
+  // wholly on small screens, assert here that the window fits the main display as opened
+  // (macos: listWindows against macos: listDisplays), and make wholeWindowOnScreen fail
+  // instead of moving it.
   it("opens: the window, the sidebar (Play, Games, Analysis, Puzzles, Learn), the version", async () => {
     const root = await waitFor(app, "the sidebar", (r) => {
       const nav = area(r, "Main");
