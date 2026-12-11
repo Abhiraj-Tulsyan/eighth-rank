@@ -1,9 +1,11 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useErrorReportStore } from "@/features/errors/errorReportStore";
 import {
   type AudioBackend,
   createWebAudioBackend,
+  isAutoplayRefusal,
   KEEP_ALIVE_LEVEL,
   type MinimalAudioContext,
   MOVE_SOUND_URL,
@@ -128,6 +130,17 @@ describe("playSound", () => {
   });
   afterEach(() => setAudioBackend(undefined));
 
+  /** The reports offered (errorReportStore's capture), as kind, module and message. */
+  function captured() {
+    const offered: string[] = [];
+    useErrorReportStore.setState({
+      capture: async (kind, module, error) => {
+        offered.push(`${kind} ${module} ${(error as Error).message}`);
+      },
+    });
+    return offered;
+  }
+
   it("converts the 0–100 volume setting and caps it", async () => {
     setAudioBackend(recording);
     await playMoveSound(70);
@@ -156,10 +169,35 @@ describe("playSound", () => {
   });
 
   it("never throws, and warns only once, when audio fails", async () => {
+    const offered = captured();
     setAudioBackend({ play: () => Promise.reject(new Error("no audio device")) });
     await expect(playMoveSound(50)).resolves.toBeUndefined();
     await expect(playMoveSound(50)).resolves.toBeUndefined();
     expect(console.warn).toHaveBeenCalledOnce();
+    expect(offered).toHaveLength(1);
+  });
+
+  it("a sound that cannot be played is offered as an error report, once per start (0.3.2's silent AppImage)", async () => {
+    const offered = captured();
+    setAudioBackend({
+      play: () => Promise.reject(new DOMException("Unable to decode audio data", "EncodingError")),
+    });
+    await playSound("capture", 50);
+    await playMoveSound(50);
+    expect(offered).toEqual([
+      "js sound The capture sound could not be played: EncodingError: Unable to decode audio data",
+    ]);
+  });
+
+  it("the browser refusing to play before a click is not a fault, and is not reported", async () => {
+    const offered = captured();
+    setAudioBackend({
+      play: () => Promise.reject(new DOMException("play() needs a user gesture", "NotAllowedError")),
+    });
+    await playMoveSound(50);
+    expect(offered).toEqual([]);
+    expect(isAutoplayRefusal(new DOMException("x", "NotAllowedError"))).toBe(true);
+    expect(isAutoplayRefusal(new DOMException("x", "EncodingError"))).toBe(false);
   });
 
   it("does nothing where there is no Web Audio", async () => {

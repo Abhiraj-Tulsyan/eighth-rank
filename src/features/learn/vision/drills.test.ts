@@ -22,6 +22,7 @@ import {
   moveSan,
   moveWords,
   nameChoices,
+  OWN_SESSION_DRILLS,
   type Question,
   squaresOfItem,
   yesChance,
@@ -48,7 +49,7 @@ function ask<K extends Question["kind"]>(
 }
 
 describe("the drills", () => {
-  it("are six on the tab, the piece and diagonal drills with several modes", () => {
+  it("are nine in the section, the piece and diagonal drills with several modes", () => {
     expect(DRILL_GROUPS.map((g) => g.title)).toEqual([
       "Find the square",
       "Name the square",
@@ -56,6 +57,9 @@ describe("the drills", () => {
       "Piece moves",
       "Diagonals",
       "Piece distance",
+      "Checks and captures",
+      "Remember a position",
+      "Moves in your head",
     ]);
     expect(groupOf("piece-reach").modes.map((m) => m.drill)).toEqual(["piece-move", "piece-reach"]);
     expect(groupOf("diagonal-name").modes).toHaveLength(3);
@@ -64,6 +68,16 @@ describe("the drills", () => {
     expect(goesOnByItself("find-square")).toBe(true);
     expect(goesOnByItself("distance")).toBe(false); // the route and the reason need reading
     expect(goesOnByItself("piece-reach")).toBe(false);
+    expect(goesOnByItself("checks-captures")).toBe(false); // what was missed needs reading
+    // Checks and captures: the positions with that side to move.
+    expect(itemsOf("checks-captures", "white")).toHaveLength(250);
+    expect(itemsOf("checks-captures", "black")).toHaveLength(250);
+    expect(squaresOfItem(itemsOf("checks-captures", "white")[0] ?? "")).toEqual([]); // no heat map
+  });
+
+  it("leave Remember a position and Moves in your head to sessions of their own", () => {
+    expect(OWN_SESSION_DRILLS).toEqual(["remember-position", "moves-in-head"]);
+    for (const drill of OWN_SESSION_DRILLS) expect(() => ask(drill, "e4", 1)).toThrow(/its own session/);
   });
 
   it("map items to the squares of the heat map", () => {
@@ -412,5 +426,43 @@ describe("questions", () => {
     ] as DrillId[]) {
       expect(ask(drill, "c3", 42)).toEqual(ask(drill, "c3", 42));
     }
+  });
+});
+
+describe("checks and captures", () => {
+  // OKR9A, White to move (Kf3, Ra1; Black Kc3, Rc6, pawns a6, f4), worked out by hand:
+  // checks Ra3+ and Rc1+, captures Kxf4 and Rxa6.
+  const q = makeQuestion(
+    "checks-captures",
+    { target: "OKR9A", review: false },
+    { rng: new Rng(1), pieces: "all", yesNo: { yes: 0, no: 0 } },
+  );
+
+  it("asks about a real position, and knows its checks and captures", () => {
+    if (q.kind !== "checks-captures") throw new Error("not a position");
+    expect(q.code).toBe("OKR9A");
+    expect(q.position).toEqual({
+      id: "OKR9A",
+      fen: "8/8/p1r5/8/5p2/2k2K2/8/R7 w - - 0 65",
+      last: ["c4", "c3"],
+      side: "white",
+    });
+    expect(q.checks.map((m) => m.san).sort()).toEqual(["Ra3+", "Rc1+"]);
+    expect(q.captures.map((m) => m.san).sort()).toEqual(["Kxf4", "Rxa6"]);
+    expect(answerOf(q)).toBe("2 checks, 2 captures");
+  });
+
+  it("judges what was found: right only with nothing missed and no wrong try", () => {
+    expect(judge(q, "checks a1a3 a1c1; captures f3f4 a1a6; wrong 0", "white")).toEqual({
+      correct: true,
+      given: "checks a1a3 a1c1; captures f3f4 a1a6; wrong 0",
+      answer: "2 checks, 2 captures",
+      sentence: "You found both checks and both captures.",
+    });
+    expect(judge(q, "checks a1a3 a1c1; captures f3f4 a1a6; wrong 1", "white").correct).toBe(false);
+    expect(judge(q, "checks a1c1; captures a1a6; wrong 0", "white").sentence).toBe(
+      "You found 1 of 2 checks and 1 of 2 captures; you missed Ra3+ and Kxf4.",
+    );
+    expect(judge(q, ["a1"], "white").given).toBe(""); // squares are not an answer here
   });
 });

@@ -85,10 +85,16 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Learn:**
   - **The basics:** the rules of chess in 16 short lessons, every step done on the board, every
     mistake explained with its rule;
+  - **Tactics and mates:** a puzzle path for beginners (mate in 1, hanging pieces, forks, pins,
+    skewers, discovered attacks, mate in 2) and 10 checkmate patterns, in rounds of 10 puzzles;
   - **Board vision** drills: find a square, name a square, light or dark, piece moves,
-    diagonals and piece distance, with your progress and a map of your weak squares;
+    diagonals, piece distance, and every check and capture in a real position, with your
+    progress and a map of your weak squares; remember a position and put its pieces back;
+    follow moves in your head with the board covered;
   - 3,865 **opening** lines to browse and practise;
   - 14 **endgame** positions to play out against Stockfish;
+  - **Theoretical draws:** 10 lessons on the endings that hold, then hold them yourself against
+    the computer, every move judged by Stockfish's evaluation;
   - 1,162 **World Championship** games, 1886 to 2024.
 
 <p align="center">

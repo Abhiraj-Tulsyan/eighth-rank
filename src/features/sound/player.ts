@@ -1,12 +1,15 @@
 /**
  * Plays the game's sounds with the Web Audio API (low latency, and fast moves
- * can overlap). Sound must never break the game: every failure is swallowed
- * and reported once on the console.
+ * can overlap). Sound must never break the game, but a failure must not go
+ * unnoticed either (0.3.2's AppImage was silent and nobody was told): the
+ * first failure in a start is offered as an error report (errorReportStore),
+ * except the browser's refusal to play before a click, which is not a fault.
  *
  * Which sound a move makes, and the files, are in sounds.ts; the recordings
  * and their licences are listed in src/assets/sounds/CREDITS.md.
  */
 
+import { useErrorReportStore } from "@/features/errors/errorReportStore";
 import { onTestReset } from "@/lib/resettable";
 import { BUILT_IN_SOUNDS, type SoundKind, soundGain, soundUrl } from "./sounds";
 
@@ -99,7 +102,30 @@ function defaultBackend(): AudioBackend | null {
   return Ctor ? createWebAudioBackend(() => new Ctor()) : null;
 }
 
-/** Plays a sound at `volumePercent` (0–100). Never throws. */
+/** The browser refusing to start audio before a click or key (autoplay rules): not a fault of the app. */
+export function isAutoplayRefusal(err: unknown): boolean {
+  return typeof err === "object" && err !== null && "name" in err && err.name === "NotAllowedError";
+}
+
+let soundReported = false;
+onTestReset(() => {
+  soundReported = false;
+});
+
+/**
+ * Offers a sound that could not be played as an error report: the first one
+ * in a start only (the start-up check and a move's sound failing are one problem).
+ */
+export function reportSoundFailure(what: string, err: unknown): void {
+  if (soundReported) return;
+  soundReported = true;
+  const cause = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  const error = new Error(`${what}: ${cause}`);
+  if (err instanceof Error && err.stack) error.stack = `${error.name}: ${error.message}\n${err.stack}`;
+  void useErrorReportStore.getState().capture("js", "sound", error);
+}
+
+/** Plays a sound at `volumePercent` (0–100). Never throws; the first failure is reported. */
 export async function playSound(kind: SoundKind, volumePercent: number): Promise<void> {
   if (volumePercent <= 0) return;
   try {
@@ -111,6 +137,7 @@ export async function playSound(kind: SoundKind, volumePercent: number): Promise
     if (!warned) {
       warned = true;
       console.warn("sound effects are unavailable:", err);
+      if (!isAutoplayRefusal(err)) reportSoundFailure(`The ${kind} sound could not be played`, err);
     }
   }
 }

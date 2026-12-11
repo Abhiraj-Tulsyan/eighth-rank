@@ -48,3 +48,28 @@ node scripts/build-wcc-games.mjs <folder with the downloaded .pgn files>
 
 `championships.test.ts` checks every game again with the app's PGN reader and
 compares match scores with the published results.
+
+## checks-captures.tsv
+
+The positions of the Board vision drill "Checks and captures": 500 starting
+positions of lichess puzzles (the position after the opponent's first move,
+so the side to move is the one solving), taken from the puzzle set the app
+ships (`src-tauri/resources/puzzles.tsv.gz`, from the
+[lichess puzzle database](https://database.lichess.org/#puzzles)). Columns:
+`id` (the lichess puzzle id), `fen`, and `last` (the opponent's move just
+played, in UCI, shown as the last move on the board).
+
+Licence: **CC0 1.0** (public domain dedication) by lichess.org.
+
+Kept: the side to move is not in check, it has 2 to 6 moves that give check
+and 2 to 8 captures (a move counted once per from-to pair), 250 positions
+with White to move and 250 with Black to move, each 20% opening, 50%
+middlegame and 30% endgame puzzles, never the same placement twice, picked
+by a fixed hash of the id. Written by
+
+```sh
+node scripts/select-checks-captures.mjs
+```
+
+`vision/checksCaptures.test.ts` checks every position again with the app's
+own rules.

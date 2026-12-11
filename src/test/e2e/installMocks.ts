@@ -47,6 +47,7 @@ import { useGameStore } from "@/features/game/gameStore";
 import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
 import { localDay } from "@/features/myPuzzles/days";
 import { setAudioBackend } from "@/features/sound/player";
+import { setStartDecoder } from "@/features/sound/soundCheck";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
 import {
@@ -62,6 +63,7 @@ import { setLinkOpener } from "@/lib/links";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
 import { TEST_PUZZLES } from "./puzzleFixtures";
+import { roundFrom, TACTICS_TEST_PUZZLES } from "./tacticsPuzzles";
 
 declare global {
   interface Window {
@@ -274,6 +276,8 @@ export function installE2eMocks(): void {
       );
       return matching.find((p) => !solvedPuzzles.has(p.id)) ?? matching[0] ?? null;
     },
+    // Learn → Tactics and mates: the first rounds of three topics (real lichess puzzles).
+    puzzlesRound: ({ filter }) => roundFrom(TACTICS_TEST_PUZZLES, filter),
     puzzlesRecord: ({ puzzleId, solved }) => {
       if (solved) solvedPuzzles.add(puzzleId);
       return { puzzleId, solved: solvedPuzzles.has(puzzleId), attempts: 1, firstTriedAt: 0, lastTriedAt: 0 };
@@ -420,12 +424,26 @@ const testHooks: { myPuzzleTries: () => { id: string; result: ReviewResult; toda
 const soundsPlayed: { kind: string; volume: number }[] = [];
 /** When each sound was asked for (performance.now()), to check order and gaps. */
 const soundTimes: { kind: string; at: number }[] = [];
+/**
+ * `?sound=broken`: as on a system whose audio cannot decode the app's sounds
+ * (0.3.2's AppImage): the start-up check and every sound fail.
+ */
+const soundBroken = new URLSearchParams(window.location.search).get("sound") === "broken";
+const decodeFailure = () => new DOMException("Unable to decode audio data", "EncodingError");
 setAudioBackend({
   async play(sound, volume) {
+    if (soundBroken) throw decodeFailure();
     soundsPlayed.push({ kind: sound.kind, volume });
     soundTimes.push({ kind: sound.kind, at: performance.now() });
   },
 });
+setStartDecoder(
+  soundBroken
+    ? async () => {
+        throw decodeFailure();
+      }
+    : async () => undefined, // the real files are decoded by "this browser can decode every shipped sound"
+);
 
 const spoken: string[] = [];
 setSpeechBackend({

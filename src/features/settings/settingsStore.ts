@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { DEFAULT_LISTEN_KEY, isAllowedListenKey } from "@/features/blindfold/listenKey";
 import { type BasicsProgress, NO_PROGRESS, parseProgress } from "@/features/learn/basics/progress";
+import {
+  NO_TACTICS_PROGRESS,
+  parseTacticsProgress,
+  type TacticsProgress,
+} from "@/features/learn/tactics/progress";
 import { commands, type SettingEntry } from "@/lib/bindings";
 
 export type ColorSchemeSetting = "auto" | "light" | "dark";
@@ -41,6 +46,10 @@ export interface Settings {
   errorReportsAutoSend: boolean;
   /** Learn → Basics: the lessons and steps done (kept as a setting, so no database change is needed). */
   basicsProgress: BasicsProgress;
+  /** Learn → Tactics and mates: the rounds played and the topics done (a setting: no database change). */
+  tacticsProgress: TacticsProgress;
+  /** Learn → Theoretical draws: the lessons and steps done (the same shape as the Basics'). */
+  drawsProgress: BasicsProgress;
   /** Open the review (turning points, puzzles from your mistakes) by itself when a game against the computer ends. */
   reviewOfferAfterGame: boolean;
 }
@@ -67,6 +76,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   updatesCheckOnStart: true,
   errorReportsAutoSend: false,
   basicsProgress: NO_PROGRESS,
+  tacticsProgress: NO_TACTICS_PROGRESS,
+  drawsProgress: NO_PROGRESS,
   // On: the review is how mistakes become practice, and a learner who never
   // finds the button gets nothing from it. One click closes it, and it can be
   // switched off right there.
@@ -160,6 +171,14 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   basicsProgress: {
     key: "learn.basics",
+    parse: parseProgress,
+  },
+  tacticsProgress: {
+    key: "learn.tactics",
+    parse: parseTacticsProgress,
+  },
+  drawsProgress: {
+    key: "learn.draws",
     parse: parseProgress,
   },
   reviewOfferAfterGame: {

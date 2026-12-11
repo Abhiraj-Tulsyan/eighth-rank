@@ -179,7 +179,7 @@ test.describe("pages", () => {
     await expect(page.getByRole("tab", { name: "Lichess puzzles" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tab", { name: "My puzzles" })).toBeVisible();
     await nav.getByRole("link", { name: "Learn" }).click();
-    await expect(page.getByRole("tab", { name: "Openings" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Openings" })).toBeVisible();
   });
 });
 

@@ -552,6 +552,61 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_drills_save_as_the_frontend_sends_them() {
+        // Remember a position: one answer per square judged; the prompt is the position's
+        // number and the piece there ("-": an empty square), the given piece "" when missing.
+        let conn = migrated_memory_db();
+        let square = |target: &str, prompt: &str, given: &str, correct: bool| VisionAnswerInput {
+            side: "white".into(),
+            target: target.into(),
+            prompt: prompt.into(),
+            given: given.into(),
+            correct,
+            review: false,
+            ms: 3_600_000,
+        };
+        let mut memory = session(
+            "remember-position",
+            "random",
+            NOW,
+            vec![
+                square("e1", "1 K", "K", true),
+                square("a7", "1 p", "", false),
+                square("h5", "1 -", "P", false),
+            ],
+        );
+        memory.variant = "twelve-thirty".into();
+        memory.planned_questions = Some(5);
+        let saved = save(&conn, &memory).unwrap();
+        assert_eq!(
+            (saved.variant.as_str(), saved.answers, saved.correct),
+            ("twelve-thirty", 3, 1)
+        );
+        let back = progress(&conn, "remember-position").unwrap();
+        assert_eq!(
+            back.answers
+                .iter()
+                .map(|a| (a.prompt.as_str(), a.given.as_str()))
+                .collect::<Vec<_>>(),
+            [("1 K", "K"), ("1 p", ""), ("1 -", "P")]
+        );
+
+        // Moves in your head: the level first in the prompt, choices' values as given.
+        let mut moves = session(
+            "moves-in-head",
+            "black",
+            NOW,
+            vec![square("c6", "10 attacked n", "gone", true)],
+        );
+        moves.variant = String::new();
+        assert_eq!(save(&conn, &moves).unwrap().answers, 1);
+        assert_eq!(
+            progress(&conn, "moves-in-head").unwrap().answers[0].prompt,
+            "10 attacked n"
+        );
+    }
+
+    #[test]
     fn invalid_sessions_are_refused_and_nothing_is_written() {
         let conn = migrated_memory_db();
         let good = session("find-square", "white", NOW, vec![answer("e4", true, 1000)]);

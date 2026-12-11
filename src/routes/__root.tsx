@@ -1,5 +1,5 @@
 import { createRootRoute, Outlet } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AppLayout } from "@/app/AppLayout";
 import { useAppStore } from "@/app/appStore";
 import { DatabaseErrorScreen, LoadingScreen, StartupErrorScreen } from "@/app/ErrorScreens";
@@ -8,6 +8,7 @@ import { analysisEngine, startAnalysis } from "@/features/analysis/analysis";
 import { startAutosave } from "@/features/games/savedGames";
 import { startComputerOpponent } from "@/features/play/computerOpponent";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { checkSoundAtStart } from "@/features/sound/soundCheck";
 
 /** Background services: the computer's moves, automatic saving and live analysis. */
 function GameServices() {
@@ -54,6 +55,18 @@ function GameServices() {
   return null;
 }
 
+/** Checks run once at start; a problem is offered as an error report (soundCheck.ts). */
+function StartupChecks() {
+  const loaded = useSettingsStore((s) => s.loaded);
+  const done = useRef(false);
+  useEffect(() => {
+    if (!loaded || done.current) return;
+    done.current = true;
+    void checkSoundAtStart(useSettingsStore.getState().settings.soundEnabled);
+  }, [loaded]);
+  return null;
+}
+
 function RootLayout() {
   const info = useAppStore((s) => s.info);
   const startupError = useAppStore((s) => s.startupError);
@@ -68,6 +81,7 @@ function RootLayout() {
   return (
     <AppLayout>
       <GameServices />
+      <StartupChecks />
       <Outlet />
     </AppLayout>
   );

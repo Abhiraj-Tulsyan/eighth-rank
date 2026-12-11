@@ -6,7 +6,7 @@
  * tested in src-tauri/src/updates/tests.rs), and `openLink` refuses anything
  * else before asking.
  */
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { commands } from "./bindings";
 import { onTestReset } from "./resettable";
 
 /** Where every version is published. */
@@ -41,8 +41,14 @@ export function isAllowedLink(url: string): boolean {
 
 type Opener = (url: string) => Promise<void>;
 
-/** The system's browser, through tauri-plugin-opener. */
-const browser: Opener = (url) => openUrl(url);
+/**
+ * The system's browser, through the app's `open_link` command: it checks the
+ * page again, and from a Linux AppImage starts the browser without the
+ * AppImage's own library paths (src-tauri/src/links.rs).
+ */
+const browser: Opener = async (url) => {
+  await commands.openLink(url);
+};
 let opener: Opener = browser;
 
 onTestReset(() => setLinkOpener(undefined));

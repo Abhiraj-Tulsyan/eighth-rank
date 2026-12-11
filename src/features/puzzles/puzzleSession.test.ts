@@ -9,7 +9,9 @@ import {
   playReply,
   playYourMove,
   showSolution,
+  solvedAtFirstTry,
   startPuzzle,
+  takeHint,
 } from "./puzzleSession";
 
 /** Lichess puzzle 00008 (CC0): after 24...Bxg3?? White wins with 25.Rxe7! (crushing, hanging piece). */
@@ -112,5 +114,25 @@ describe("playing a puzzle", () => {
     expect(lastMoveBy(after, "black")).toBe("Black played 25… Qb1+");
     expect(lastMoveBy(after, "white")).toBe("White played 25. Rxe7"); // a black rook stands on e7
     expect(lastMoveBy(startPuzzle(TWO_MATES), "black")).toBe("Black played 1… a6");
+  });
+
+  it("solved at the first try: no wrong move, no hint, the solution not shown", () => {
+    const clean = playYourMove(startPuzzle(TWO_MATES), "b1b8").session;
+    expect(clean.status).toBe("solved");
+    expect(solvedAtFirstTry(clean)).toBe(true);
+    // With the hint: still solved (as on lichess), but not at the first try.
+    const hinted = takeHint(startPuzzle(TWO_MATES));
+    expect(hinted.hinted).toBe(true);
+    expect(takeHint(hinted)).toBe(hinted);
+    const withHint = playYourMove(hinted, "b1b8").session;
+    expect(withHint.status).toBe("solved");
+    expect(solvedAtFirstTry(withHint)).toBe(false);
+    // A wrong move first, or the solution shown: not solved at all.
+    const wrong = playYourMove(playYourMove(startPuzzle(TWO_MATES), "b1b7").session, "b1b8").session;
+    expect(wrong.status).toBe("failed");
+    expect(solvedAtFirstTry(wrong)).toBe(false);
+    expect(solvedAtFirstTry(showSolution(startPuzzle(TWO_MATES)))).toBe(false);
+    // No hint once the puzzle is over (nothing is left to find).
+    expect(takeHint(clean)).toBe(clean);
   });
 });

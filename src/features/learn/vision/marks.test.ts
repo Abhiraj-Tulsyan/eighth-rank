@@ -4,11 +4,14 @@
  */
 import { describe, expect, it } from "vitest";
 import type { SquareName } from "@/features/game/game";
-import { answerOf, type Question } from "./drills";
+import { answerOf, makeQuestion, type Question } from "./drills";
 import { boardView, EMPTY_FEN, heatMark, mark, pieceFen } from "./marks";
+import { Rng } from "./random";
 import {
   answer,
   DEFAULT_VISION_SETTINGS,
+  huntDone,
+  huntTry,
   next,
   startVisionSession,
   stop,
@@ -156,6 +159,43 @@ describe("the drill board", () => {
       return;
     }
     throw new Error("no 'never' question in 400 seeds");
+  });
+
+  it("checks and captures: the position and the last move; the moves found and a wrong try; then all, found or missed", () => {
+    // OKR9A, White to move (Kf3, Ra1; Black Kc3, Rc6, pawns a6, f4): checks Ra3+ and Rc1+, captures Kxf4 and Rxa6.
+    let s: VisionSession = {
+      ...session("checks-captures"),
+      question: makeQuestion(
+        "checks-captures",
+        { target: "OKR9A", review: false },
+        { rng: new Rng(1), pieces: "all", yesNo: { yes: 0, no: 0 } },
+      ),
+    };
+    expect(boardView(s)).toMatchObject({
+      fen: "8/8/p1r5/8/5p2/2k2K2/8/R7 w - - 0 65",
+      lastMove: ["c4", "c3"],
+      arrows: [],
+      marks: [],
+    });
+    s = huntTry(huntTry(s, "a1", "a3"), "a1", "a2");
+    expect(boardView(s).arrows).toEqual([
+      { from: "a1", to: "a3", brush: "green" },
+      { from: "a1", to: "a2", brush: "red" },
+    ]);
+    expect(shown(s)).toEqual(["wrong a2"]);
+    s = huntTry(s, "a1", "c1"); // a check: the red try goes
+    expect(shown(s)).toEqual([]);
+    s = huntDone(s, T0 + 1000);
+    expect(boardView(s).arrows).toEqual([]); // the captures start with none found
+    s = huntDone(huntTry(s, "f3", "f4"), T0 + 2000);
+    expect(boardView(s).arrows).toEqual([
+      { from: "a1", to: "c1", brush: "green" },
+      { from: "a1", to: "a3", brush: "green" },
+      { from: "f3", to: "f4", brush: "green" },
+      { from: "a1", to: "a6", brush: "lastMove" },
+    ]);
+    expect(shown(s)).toEqual(["missed a6", "right a3", "right c1", "right f4"]);
+    expect(boardView(s).lastMove).toBeUndefined();
   });
 
   it("a finished session shows each square asked, right or wrong", () => {

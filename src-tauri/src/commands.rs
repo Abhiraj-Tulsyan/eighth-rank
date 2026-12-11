@@ -16,7 +16,7 @@ use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
-use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleStore, ThemeCount};
+use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleRound, PuzzleStore, RoundFilter, ThemeCount};
 
 /// Everything the commands share. Created once at startup.
 pub struct AppState {
@@ -250,6 +250,20 @@ pub async fn puzzles_record(
         solved,
         now_ms(),
     )?)
+}
+
+/// Learn → Tactics and mates: one round of puzzles of a step, easiest first
+/// (no puzzle twice in a round, and none shared by two rounds).
+#[tauri::command]
+pub async fn puzzles_round(
+    state: State<'_, AppState>,
+    filter: RoundFilter,
+) -> Result<PuzzleRound, CommandError> {
+    Ok(state
+        .puzzles()?
+        .as_ref()
+        .expect("opened above")
+        .round(&filter)?)
 }
 
 /// Every theme of the puzzle set and how many puzzles have it.
@@ -800,6 +814,16 @@ pub async fn error_report_send(
     Ok(sent)
 }
 
+/// Opens one of 8th Rank's pages in the browser (src/links.rs: from an
+/// AppImage, without the AppImage's own library paths); anything else is refused.
+#[tauri::command]
+pub async fn open_link(url: String) -> Result<(), CommandError> {
+    tauri::async_runtime::spawn_blocking(move || crate::links::open(&url))
+        .await
+        .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()))??;
+    Ok(())
+}
+
 /// Reports waiting for the person's choice (Rust panics), oldest first.
 #[tauri::command]
 pub fn error_reports_pending(state: State<'_, AppState>) -> Vec<crate::error_reports::Report> {
@@ -1313,6 +1337,56 @@ mod ipc_tests {
         );
         let themes = invoke(&app, "puzzles_themes", json!({})).unwrap();
         assert_eq!(themes.as_array().unwrap().len(), 73);
+    }
+
+    #[test]
+    fn a_tactics_round_comes_from_the_bundled_set_easiest_first_without_repeats() {
+        let app = app();
+        let round = |n: u32| {
+            invoke(
+                &app,
+                "puzzles_round",
+                json!({ "filter": {
+                    "themes": ["fork"], "without": ["mate"], "maxRating": 999, "round": n, "size": 10
+                } }),
+            )
+            .unwrap()
+        };
+        let (first, second) = (round(0), round(1));
+        let mut seen = std::collections::HashSet::new();
+        let mut last = (0, String::new());
+        for puzzle in first["puzzles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(second["puzzles"].as_array().unwrap())
+        {
+            let themes = puzzle["themes"].as_array().unwrap();
+            assert!(themes.contains(&json!("fork")) && !themes.contains(&json!("mate")));
+            let key = (
+                puzzle["rating"].as_i64().unwrap(),
+                puzzle["id"].as_str().unwrap().to_string(),
+            );
+            assert!(
+                key.0 <= 999 && key > last,
+                "easiest first: {key:?} after {last:?}"
+            );
+            assert!(seen.insert(key.1.clone()), "{} twice", key.1);
+            last = key;
+        }
+        assert_eq!(seen.len(), 20);
+        // Thousands of beginner forks: hundreds of rounds before one comes back.
+        assert!(first["rounds"].as_u64().unwrap() > 500);
+        assert_eq!(first["rounds"], second["rounds"]);
+        let err = invoke(
+            &app,
+            "puzzles_round",
+            json!({ "filter": {
+                "themes": ["fork"], "without": [], "maxRating": 999, "round": 0, "size": 0
+            } }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Loader, ScrollArea, Text } from "@mantine/core";
 import { IconChartLine, IconPlayerTrackNext, IconRefresh } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { errorMessage } from "@/engine/engineService";
 import { createTransport } from "@/engine/engineStore";
@@ -58,9 +58,9 @@ function GoalBadge({ goal }: { goal: EndgameGoal }) {
   );
 }
 
-function EndgameList({ tabs }: { tabs: ReactNode }) {
+function EndgameList() {
   return (
-    <LearnShell tabs={tabs} board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
       <ScrollArea className={classes.scroll} type="auto">
         <ul className={classes.list} aria-label="Endgame positions">
           {ENDGAMES.map((e) => (
@@ -82,7 +82,7 @@ function EndgameList({ tabs }: { tabs: ReactNode }) {
   );
 }
 
-function EndgamePlay({ session, tabs }: { session: EndgameSession; tabs: ReactNode }) {
+function EndgamePlay({ session }: { session: EndgameSession }) {
   const { position, game } = session;
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const [thinking, setThinking] = useState(false);
@@ -153,7 +153,6 @@ function EndgamePlay({ session, tabs }: { session: EndgameSession; tabs: ReactNo
 
   return (
     <LearnShell
-      tabs={tabs}
       board={
         <Board
           fen={fen}
@@ -260,8 +259,8 @@ function EndgamePlay({ session, tabs }: { session: EndgameSession; tabs: ReactNo
 }
 
 /** Endgames: standard positions to play out against the computer. */
-export function EndgamesSection({ tabs }: { tabs: ReactNode }) {
+export function EndgamesSection() {
   const session = useLearnStore((s) => s.endgame);
-  if (!session) return <EndgameList tabs={tabs} />;
-  return <EndgamePlay session={session} tabs={tabs} />;
+  if (!session) return <EndgameList />;
+  return <EndgamePlay session={session} />;
 }

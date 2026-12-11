@@ -10,9 +10,9 @@ const ruyLopez = gameFromPgn("1. e4 e5 2. Nf3 Nc6 3. Bb5");
 beforeEach(resetLearnStore);
 
 describe("the Learn store", () => {
-  it("starts on Basics (the first tab) with nothing picked", () => {
+  it("starts on Basics (the first section) with nothing picked", () => {
     expect(learn()).toMatchObject(LEARN_START);
-    expect(learn().tab).toBe("basics");
+    expect(learn().section).toBe("basics");
   });
 
   it("showing another opening ends the practice of the last one", () => {

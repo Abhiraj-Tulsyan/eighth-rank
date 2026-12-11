@@ -1,44 +1,47 @@
-import { Tabs } from "@mantine/core";
+import { useEffect } from "react";
 import { BasicsSection } from "./basics/BasicsSection";
 import { ChampionshipsSection } from "./ChampionshipsSection";
+import { DrawsSection } from "./draws/DrawsSection";
 import { EndgamesSection } from "./EndgamesSection";
-import classes from "./LearnPage.module.css";
-import { type LearnTab, useLearnStore } from "./learnStore";
+import { type LearnSection, useLearnStore } from "./learnStore";
 import { OpeningsSection } from "./OpeningsSection";
+import { TacticsSection } from "./tactics/TacticsSection";
 import { BoardVisionSection } from "./vision/BoardVisionSection";
 
-const TABS: { value: LearnTab; label: string }[] = [
-  { value: "basics", label: "Basics" },
-  { value: "vision", label: "Board vision" },
-  { value: "openings", label: "Openings" },
-  { value: "endgames", label: "Endgames" },
-  { value: "championships", label: "World Championships" },
-];
+/** The Learn sections in menu order, each at its own address. */
+export const LEARN_SECTIONS = [
+  { id: "basics", to: "/learn/basics", label: "Basics" },
+  { id: "tactics", to: "/learn/tactics", label: "Tactics and mates" },
+  { id: "vision", to: "/learn/vision", label: "Board vision" },
+  { id: "openings", to: "/learn/openings", label: "Openings" },
+  { id: "endgames", to: "/learn/endgames", label: "Endgames" },
+  { id: "draws", to: "/learn/draws", label: "Theoretical draws" },
+  { id: "championships", to: "/learn/championships", label: "World Championships" },
+] as const satisfies readonly { id: LearnSection; to: `/learn/${LearnSection}`; label: string }[];
 
-/** Learn: the basics, board vision, openings, endgames, and World Championship games. */
-export function LearnPage() {
-  const tab = useLearnStore((s) => s.tab);
-  const tabs = (
-    <Tabs value={tab} onChange={(value) => value && useLearnStore.setState({ tab: value as LearnTab })}>
-      <Tabs.List aria-label="Learn" className={classes.tabList}>
-        {TABS.map((t) => (
-          <Tabs.Tab key={t.value} value={t.value} px={6} className={classes.tab}>
-            {t.label}
-          </Tabs.Tab>
-        ))}
-      </Tabs.List>
-    </Tabs>
-  );
-  switch (tab) {
+/**
+ * One Learn section: the basics, tactics and mates, board vision, openings,
+ * endgames, theoretical draws, or World Championship games. It is remembered as the one opened
+ * last, so Learn in the menu comes back to it; each keeps its own state in its store.
+ */
+export function LearnPage({ section }: { section: LearnSection }) {
+  useEffect(() => {
+    useLearnStore.setState({ section });
+  }, [section]);
+  switch (section) {
     case "basics":
-      return <BasicsSection tabs={tabs} />;
+      return <BasicsSection />;
+    case "tactics":
+      return <TacticsSection />;
     case "vision":
-      return <BoardVisionSection tabs={tabs} />;
+      return <BoardVisionSection />;
     case "openings":
-      return <OpeningsSection tabs={tabs} />;
+      return <OpeningsSection />;
     case "endgames":
-      return <EndgamesSection tabs={tabs} />;
+      return <EndgamesSection />;
+    case "draws":
+      return <DrawsSection />;
     case "championships":
-      return <ChampionshipsSection tabs={tabs} />;
+      return <ChampionshipsSection />;
   }
 }

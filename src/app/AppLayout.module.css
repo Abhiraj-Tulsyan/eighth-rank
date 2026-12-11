@@ -8,3 +8,35 @@
   flex: 1;
   min-height: 0;
 }
+
+/* The main menu scrolls inside the sidebar when it is taller than the window. */
+.mainNav {
+  min-height: 0;
+}
+
+/* Learn's chevron: pointing right while its sections are folded away, down while they are shown. */
+.chevron {
+  transform: rotate(-90deg);
+}
+
+.chevron[data-open] {
+  transform: none;
+}
+
+/* Learn's sections: under Learn's label, joined by a line on the left. */
+.subItems {
+  margin-left: calc(var(--mantine-spacing-xs) + 9px);
+  padding-left: 4px;
+  border-left: 1px solid var(--mantine-color-default-border);
+}
+
+.subItem {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  min-height: 30px;
+}
+
+.subItem :global(.mantine-NavLink-label) {
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.25;
+}

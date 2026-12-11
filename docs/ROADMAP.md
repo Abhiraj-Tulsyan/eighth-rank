@@ -61,9 +61,11 @@ Each milestone ends with a working app and its own tests.
   moves, diagonals, piece distance) with saved progress, the lichess opening
   list (browse, search, practise a line), 14 standard endgame positions to
   play out against Stockfish, and the World Championship games from 1886 to
-  2024. Next for Board vision: moves played in your head, attack maps with
-  blockers, the knight tour, checks and captures, the square of the pawn,
-  remembering a position. *Shipped in 0.4.0:* Learn the basics, 16 interactive
+  2024. Next for Board vision: attack maps with blockers, the knight tour,
+  checks and captures, the square of the pawn. *Done for the next release:*
+  remember a position (put the pieces back from memory) and moves in your head
+  (questions after opening moves read with the board covered, the number of
+  moves growing as you get them right). *Shipped in 0.4.0:* Learn the basics, 16 interactive
   lessons on the rules (each piece, capturing, check, mate, castling, en
   passant, promotion, stalemate, draws), every step done on the board and
   every mistake explained with its FIDE article; progress kept in a setting.
@@ -100,7 +102,10 @@ Each milestone ends with a working app and its own tests.
 ## Decided against (for now)
 
 - **Syzygy endgame tablebases.** Too large to download. Stockfish is
-  strong enough for endgame practice. Decided 2026-12-10.
+  strong enough for endgame practice. Decided 2026-12-10, and again for
+  Learn → Theoretical draws (0.4.1): its moves are judged by Stockfish's
+  evaluation, as the eval bar shows it, not by the 38.8 MB of tables its
+  lessons would need.
 - **Local HTTP server.** Security risks, port conflicts, problems on Android.
   The app uses Tauri's in-process channel instead. See
   [architecture.md](architecture.md).

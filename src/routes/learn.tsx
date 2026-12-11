@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { LearnPage } from "@/features/learn/LearnPage";
+import { createFileRoute, Outlet } from "@tanstack/react-router";
 
-export const Route = createFileRoute("/learn")({ component: LearnPage });
+/** Learn: one page per section (/learn/basics, /learn/vision …), listed under Learn in the menu. */
+export const Route = createFileRoute("/learn")({ component: Outlet });

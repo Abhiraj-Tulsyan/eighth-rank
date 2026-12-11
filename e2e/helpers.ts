@@ -94,6 +94,19 @@ export async function setPosition(page: Page, fen: string): Promise<void> {
 }
 
 /**
+ * Opens Learn in the menu, then one of its sections there ("Board vision"),
+ * and waits until it is the page shown.
+ */
+export async function openLearnSection(page: Page, section: string): Promise<void> {
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await nav.getByRole("link", { name: "Learn", exact: true }).click();
+  // The sections unfold under Learn; the click waits until this one can be clicked.
+  const link = nav.getByRole("link", { name: section, exact: true });
+  await link.click();
+  await expect(link).toHaveAttribute("aria-current", "page");
+}
+
+/**
  * Elements in the Learn panel reaching outside it sideways, or cut off
  * sideways inside it (empty when everything fits).
  */

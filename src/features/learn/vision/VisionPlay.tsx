@@ -5,6 +5,8 @@ import { Board } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
 import { LearnShell, PanelHeader } from "../LearnShell";
 import classes from "./BoardVision.module.css";
+import { HuntPanel, HuntResultLists, huntPrompt, huntVerdict } from "./ChecksCapturesPanel";
+import { anywhereDests, type HuntPhase, missedMoves } from "./checksCaptures";
 import {
   answerOf,
   choiceForKey,
@@ -68,7 +70,7 @@ function SideFlash({ session }: { session: VisionSession }) {
 }
 
 /** The question's side in its colour: "Seen from White" (a white pill) or "Seen from Black" (a black pill). */
-function SideTag({ side }: { side: Color }) {
+export function SideTag({ side }: { side: Color }) {
   return (
     <span className={classes.sideTag} data-side={side} data-testid="vision-side-tag">
       Seen from {sideName(side)}
@@ -84,13 +86,17 @@ function VisionBoard({ session }: { session: VisionSession }) {
   const coordinates =
     session.settings.coordinates === "squares" ? "squares" : session.settings.coordinates === "edges";
   // The piece may be dropped anywhere (no dots give its moves away); a square it cannot reach is a wrong answer.
+  // Checks and captures: any piece of the side to move, anywhere but on its own pieces.
   const dests = useMemo(
     () =>
       q.kind === "move"
         ? new Map([[q.from, ALL_SQUARES.filter((sq) => sq !== q.from)]])
-        : new Map<SquareName, SquareName[]>(),
+        : q.kind === "checks-captures"
+          ? anywhereDests(q.position.fen)
+          : new Map<SquareName, SquareName[]>(),
     [q],
   );
+  const hunting = q.kind === "checks-captures";
   const onSquare = (square: SquareName) => {
     const s = vision().session;
     if (!s) return;
@@ -103,19 +109,25 @@ function VisionBoard({ session }: { session: VisionSession }) {
     }
   };
   return (
-    <div className={classes.board}>
+    <div
+      className={classes.board}
+      // The position asked (lichess puzzle id and FEN), for tools and tests.
+      data-position={hunting ? q.position.id : undefined}
+      data-fen={hunting ? q.position.fen : undefined}
+    >
       <Board
         fen={view.fen}
         orientation={session.side}
-        turnColor={session.side}
+        turnColor={hunting ? q.position.side : session.side}
         dests={dests}
-        lastMove={undefined}
+        lastMove={view.lastMove}
         check={false}
         coordinates={coordinates}
-        interactive={asking && q.kind === "move"}
+        interactive={asking && (q.kind === "move" || hunting)}
         showDests={false}
-        syncToken={session.answers.length}
-        onMove={(_, to) => vision().answer(to)}
+        // Every try goes back, so each one redraws the position.
+        syncToken={session.answers.length * 1000 + (session.hunt?.tries.length ?? 0)}
+        onMove={(from, to) => (hunting ? vision().huntTry(from, to) : vision().answer(to))}
         onSquare={onSquare}
         squareSvgs={view.marks}
         arrows={view.arrows}
@@ -150,7 +162,7 @@ function VisionBoard({ session }: { session: VisionSession }) {
 }
 
 /** The question in big letters, in a pill of the side's colour, with the side named; then in words. */
-function Prompt({ q, side }: { q: Question; side: Color }) {
+function Prompt({ q, side, phase }: { q: Question; side: Color; phase?: HuntPhase | "result" }) {
   let big: ReactNode;
   let words: string;
   switch (q.kind) {
@@ -189,6 +201,9 @@ function Prompt({ q, side }: { q: Question; side: Color }) {
     case "distance":
       big = `${PIECE_NAME[q.piece]} ${q.from} → ${q.to}`;
       words = `Fewest moves for a ${q.piece} from ${q.from} to ${q.to}?`;
+      break;
+    case "checks-captures":
+      ({ big, words } = huntPrompt(q, phase ?? "checks"));
       break;
   }
   return (
@@ -265,10 +280,16 @@ function Feedback({ session }: { session: VisionSession }) {
             ) : (
               <IconCircleX size={22} color="var(--mantine-color-red-7)" aria-hidden />
             )}
-            <span>{v.correct ? "Right" : "Wrong"}</span>
+            <span>
+              {session.question.kind === "checks-captures"
+                ? huntVerdict(session)
+                : v.correct
+                  ? "Right"
+                  : "Wrong"}
+            </span>
             <span className={classes.counter}>{seconds(last.ms)}</span>
           </div>
-          {!v.correct && session.question.kind !== "reach" && (
+          {!v.correct && session.question.kind !== "reach" && session.question.kind !== "checks-captures" && (
             <Text size="sm">
               The answer: <b>{v.answer}</b>
             </Text>
@@ -302,6 +323,11 @@ function useVisionKeys(session: VisionSession) {
       if (q.kind === "reach" && e.key === "Enter") {
         e.preventDefault();
         vision().check();
+        return;
+      }
+      if (q.kind === "checks-captures" && e.key === "Enter") {
+        e.preventDefault(); // not also a click on the focused Done button
+        vision().huntDone();
         return;
       }
       if (!hasChoices(q)) return;
@@ -346,7 +372,7 @@ function QuestionPanel({ session }: { session: VisionSession }) {
   const last = answered && isOver(session, Date.now());
   return (
     <>
-      <Prompt q={q} side={session.side} />
+      <Prompt q={q} side={session.side} phase={answered ? "result" : session.hunt?.phase} />
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
           <Choices session={session} />
@@ -365,16 +391,22 @@ function QuestionPanel({ session }: { session: VisionSession }) {
               Check ({session.picked.length} {session.picked.length === 1 ? "square" : "squares"})
             </Button>
           )}
+          {q.kind === "checks-captures" && !answered && <HuntPanel session={session} />}
           <Feedback session={session} />
+          {q.kind === "checks-captures" && answered && <HuntResultLists session={session} />}
           {answered && (
             <Button onClick={() => vision().next()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
               {last ? "See the results" : "Next"}
             </Button>
           )}
           <Text size="sm" c="dimmed" data-testid="vision-score">
-            {sc.answered === 0
-              ? "Score: right at the first try."
-              : `${sc.correct} of ${sc.answered} right at the first try`}
+            {q.kind === "checks-captures"
+              ? sc.answered === 0
+                ? "Score: positions with everything found and no wrong try."
+                : `${sc.correct} of ${sc.answered} positions with everything found and no wrong try`
+              : sc.answered === 0
+                ? "Score: right at the first try."
+                : `${sc.correct} of ${sc.answered} right at the first try`}
           </Text>
         </div>
       </ScrollArea>
@@ -382,7 +414,7 @@ function QuestionPanel({ session }: { session: VisionSession }) {
   );
 }
 
-function Kbd() {
+export function Kbd() {
   return (
     <span className={classes.key} aria-hidden>
       Enter
@@ -393,6 +425,8 @@ function Kbd() {
 function Results({ session }: { session: VisionSession }) {
   const sc = score(session);
   const save = useVisionStore((s) => s.save);
+  const hunting = session.drill === "checks-captures";
+  const missed = hunting ? missedMoves(session.answers) : sc.missed.map(itemName);
   return (
     <ScrollArea className={classes.scroll} type="auto">
       <div className={classes.section} data-testid="vision-results">
@@ -403,7 +437,8 @@ function Results({ session }: { session: VisionSession }) {
               {sc.correct} / {sc.answered}
             </div>
             <Text size="xs" c="dimmed">
-              right at the first try ({percent(sc.accuracy)})
+              {hunting ? "positions with everything found" : "right at the first try"} ({percent(sc.accuracy)}
+              )
             </Text>
           </div>
           <div>
@@ -411,7 +446,7 @@ function Results({ session }: { session: VisionSession }) {
               {seconds(sc.medianMs)}
             </div>
             <Text size="xs" c="dimmed">
-              median time to answer
+              {hunting ? "median time per position" : "median time to answer"}
             </Text>
           </div>
         </Group>
@@ -419,9 +454,11 @@ function Results({ session }: { session: VisionSession }) {
           <Text size="sm">{`${sc.answered} answered in ${(session.endsAt - session.startedAt) / 1000} seconds.`}</Text>
         )}
         <Text size="sm" data-testid="vision-missed">
-          {sc.missed.length === 0
+          {missed.length === 0
             ? "Nothing missed."
-            : `Missed: ${sc.missed.map(itemName).join(", ")}. Squares you miss tend to come up earlier next time.`}
+            : hunting
+              ? `You missed ${missed.join(", ")}.`
+              : `Missed: ${missed.join(", ")}. Squares you miss tend to come up earlier next time.`}
         </Text>
         {save.status === "saving" && (
           <Text size="sm" c="dimmed">
@@ -455,7 +492,7 @@ function Results({ session }: { session: VisionSession }) {
 }
 
 /** A Board vision session: the question, the board, and the results at the end. */
-export function VisionPlay({ session, tabs }: { session: VisionSession; tabs: ReactNode }) {
+export function VisionPlay({ session }: { session: VisionSession }) {
   useVisionKeys(session);
   const left = useSprintClock(session);
   const done = session.status === "done";
@@ -470,7 +507,7 @@ export function VisionPlay({ session, tabs }: { session: VisionSession; tabs: Re
       ? `0:${String(left).padStart(2, "0")}`
       : `${Math.max(1, number)} / ${planned}`;
   return (
-    <LearnShell tabs={tabs} board={<VisionBoard session={session} />}>
+    <LearnShell board={<VisionBoard session={session} />}>
       <PanelHeader
         title={<span data-testid="vision-drill">{modeOf(session.drill).label}</span>}
         backLabel={done ? "Back to the drill" : "Stop the session"}

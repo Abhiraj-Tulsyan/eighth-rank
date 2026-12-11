@@ -49,14 +49,21 @@ describe("links that open in the browser", () => {
     }
   });
 
-  it("go to the browser through the opener plugin, with the address only", async () => {
+  it("go to the browser through the app's open_link command, with the address only", async () => {
     const calls: { cmd: string; args: unknown }[] = [];
     mockIPC((cmd, args) => {
       calls.push({ cmd, args });
       return null;
     });
     await openLink(SUPPORT_URL);
-    expect(calls).toEqual([{ cmd: "plugin:opener|open_url", args: { url: SUPPORT_URL } }]);
+    expect(calls).toEqual([{ cmd: "open_link", args: { url: SUPPORT_URL } }]);
+  });
+
+  it("a browser that could not be opened is an error, not a silent success", async () => {
+    mockIPC(() => {
+      throw new Error("the browser could not be opened (xdg-open ended with exit status: 4)");
+    });
+    await expect(openLink(SUPPORT_URL)).rejects.toThrow("the browser could not be opened");
   });
 
   it("anything else is refused before the browser is asked", async () => {

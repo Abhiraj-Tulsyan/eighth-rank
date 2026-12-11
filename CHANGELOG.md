@@ -4,12 +4,89 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.4.1] — 2026-12-11
+
+### Added
+
+- **Tactics and mates** (Learn → Tactics and mates), in two parts:
+  - **The puzzle path**: seven steps for beginners, in a suggested order: Mate in 1, Hanging
+    pieces, Forks, Pins, Skewers, Discovered attacks and Mate in 2. Each step explains its idea
+    in a few plain sentences and shows it in an example position (its move as a green arrow,
+    played by stepping forward), then gives 10 puzzles of that kind from the lichess puzzles the
+    app ships, easiest first (rated up to 999; the tactics leave out puzzles that end in mate).
+  - **Checkmate patterns**: ten mates that come up again and again: back-rank, smothered,
+    Anastasia's, Arabian, hook, Opera (the end of Morphy's 1858 game), Boden's, double bishop,
+    dovetail and swallow's tail. Each shows its final position, says how to spot it coming,
+    then gives 10 puzzles of that pattern (rated up to 1399).
+  - **The rule**: a step or pattern is done when you solve 8 of its 10 puzzles at the first try
+    (no wrong move, no hint, no solution shown). Boxes above the puzzle show how the round is
+    going; after the tenth, your score, and either the next step or 10 new puzzles (the next
+    easiest; none comes back until every round of that kind has been played). Everything
+    opens in any order; the suggested next one is marked and done ones are ticked. Progress is
+    kept between starts, even halfway through a round (a setting: no database change). A puzzle
+    solved here counts as solved in Puzzles → Lichess puzzles too.
+- **Board vision → Checks and captures**, the habit coaches teach before every move: look at
+  all your checks, then all your captures. A position from a real game (500 lichess puzzle
+  starts, half with White to move and half with Black) is shown with the side you see the board
+  from to move. You play every move that gives check, then Done (or Enter), then every capture,
+  then Done; each move goes back once it is counted, and a move that is neither is a wrong try
+  with the reason ("Nf3 is not a check.", "Moving your knight from e4 to f6 would leave your
+  king in check, so it is not a legal move."). Then both lists: what you found, and what you
+  missed, named ("You missed Bxf7+") and drawn on the board. A move that checks and captures is
+  in both lists; en passant is a capture, castling never is, and a pawn reaching the last rank
+  is one move whatever it becomes. Sessions of 5 or 10 positions are saved with your progress
+  like the other drills.
+- **Remember a position** (Learn → Board vision): a position is shown for 5, 10, 20 or 30
+  seconds with a countdown, then hidden; you put the pieces back (pick a piece, then click its
+  squares; click a placed piece to take it off; K Q R B N P pick White's pieces with Shift,
+  Black's without), then Check. Every square is marked: a tick when the piece is right, a cross
+  when another piece (or one on an empty square) was put there, a dashed square when a piece is
+  missing, with the score ("9 of 12 placed right") and the real position; you can switch the
+  board to the pieces you placed. Positions have 5, 8 or 12 pieces (always legal: one king each,
+  no pawn on the first or last rank, no king in check) or come from the World Championship games,
+  between moves 10 and 40, and then say which game. Five positions a session, seen from White,
+  Black or either.
+- **Moves in your head** (Learn → Board vision): a few moves of a real opening from the starting
+  position, in notation and in words ("2. Nf3, knight to f3"), with the board covered; then one
+  question with three choices (keys 1–3): which piece is on a square now, is a piece attacked
+  (yes, no, or it is not there any more), or which of three squares a piece can go to. After the
+  answer the board shows the position with the last move, and a wrong answer gets one sentence
+  saying why. It starts at 2 moves (each side's move counts as one), goes up one after two right
+  answers in a row and down one after a miss, up to 10, and the next session starts where the last
+  one ended. Ten questions a session.
+- **Theoretical draws** (Learn → Theoretical draws): ten lessons on the endings the side behind can hold —
+  not enough material to mate (two knights included), king and pawn against king (the king in
+  front of the pawn, the opposition), the rook pawn, the wrong bishop, rook against bishop (the
+  right corner) and against knight, queen against a bishop or rook pawn on the seventh, the
+  Philidor position, opposite-coloured bishops, and stalemate and perpetual-check tricks. Each
+  explains the idea on a position, asks "Can White win this?", has you find the move that holds,
+  and ends with **hold the draw** against the computer. Every move is judged by Stockfish's
+  evaluation, as the eval bar shows it: "Stockfish: still a draw (+0.2)" while the side trying to
+  win is at most 1.5 pawns ahead with no forced mate, else "Stockfish: this loses (+6.3)" or "(mate
+  in 6)", with its best reply and the move it preferred ("After Ke7, Stockfish's best reply is
+  Ke5, taking the opposition. Stockfish preferred Kd6."); a losing move can be taken back. A draw
+  by the rules (stalemate, insufficient material, repetition, the 50-move rule) or ten moves
+  without a losing one count as held. Progress is kept like the Basics'.
 
 ### Changed
 
+- **Learn's sections are in the menu.** Basics, Tactics and mates, Board vision, Openings,
+  Endgames, Theoretical draws and World Championships are listed under Learn in the left menu while Learn is open, each a page of its
+  own, instead of tabs on the panel. Learn takes you back to the section you used last, and
+  each section keeps its place. The menu scrolls when a small window or large text does not
+  fit it.
 - The safety view's button says **Turn the safety view off** while it is on (it said "Safety
   view off", which read like the state).
+
+### Fixed
+
+- **Sound problems are no longer silent.** At start, with sound on, the app checks quietly that
+  it can decode its sounds; if it cannot (as with 0.3.2's AppImage), or a sound fails later, the
+  error-report window appears once, so the problem can be reported instead of going unnoticed.
+- **Links from the Linux AppImage open your browser reliably.** The AppImage handed the
+  browser its own library paths, which can keep a browser from starting; links now open with
+  your system's own settings, and if the browser still cannot be opened, the app says so and
+  shows the address.
 
 ## [0.4.0] — 2026-12-11
 

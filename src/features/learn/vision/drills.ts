@@ -5,6 +5,16 @@
  */
 import type { Color, SquareName } from "@/features/game/game";
 import {
+  decodeHunt,
+  type HuntMove,
+  type HuntPosition,
+  huntItems,
+  huntPosition,
+  huntResult,
+  huntSentence,
+  huntSets,
+} from "./checksCaptures";
+import {
   DIAGONALS,
   type Diagonal,
   diagonalById,
@@ -43,7 +53,10 @@ export type DrillId =
   | "diagonal-same"
   | "diagonal-pick"
   | "diagonal-name"
-  | "distance";
+  | "distance"
+  | "checks-captures"
+  | "remember-position"
+  | "moves-in-head";
 
 /** Which pieces a piece drill uses: one of them, or any (a new one each question). */
 export type PieceChoice = VisionPiece | "all";
@@ -56,7 +69,7 @@ export interface DrillMode {
   how: string;
 }
 
-/** A drill as listed on the Board vision tab; some have more than one mode. */
+/** A drill as listed in Learn → Board vision; some have more than one mode. */
 export interface DrillGroup {
   id: string;
   title: string;
@@ -158,7 +171,57 @@ export const DRILL_GROUPS: readonly DrillGroup[] = [
     ],
     pieces: true,
   },
+  {
+    id: "checks-captures",
+    title: "Checks and captures",
+    summary: "Before every move, look at all your checks, then all your captures.",
+    modes: [
+      {
+        drill: "checks-captures",
+        label: "Checks and captures",
+        how:
+          "A position from a real game, with the side the board is seen from to move. Play every move " +
+          "that gives check, then Done; then every capture, then Done. Each move goes back once it is " +
+          "counted, and the end shows what you missed.",
+      },
+    ],
+    pieces: false,
+  },
+  {
+    id: "remember-position",
+    title: "Remember a position",
+    summary: "A position is shown for a few seconds: put the pieces back from memory.",
+    modes: [
+      {
+        drill: "remember-position",
+        label: "Remember a position",
+        how:
+          "A position is shown for the time you choose, then hidden: put every piece back on its square " +
+          "(pick a piece, then click its squares), then Check. Five positions.",
+      },
+    ],
+    pieces: false,
+  },
+  {
+    id: "moves-in-head",
+    title: "Moves in your head",
+    summary: "A few moves from the start, the board covered: then one question about the position.",
+    modes: [
+      {
+        drill: "moves-in-head",
+        label: "Moves in your head",
+        how:
+          "From the starting position a few moves of a real opening are shown in words, with the board " +
+          "covered: answer one question about the position they lead to. It starts at 2 moves (each " +
+          "side's move counts as one) and grows to 10 as you get them right.",
+      },
+    ],
+    pieces: false,
+  },
 ];
+
+/** Drills played as a session of their own (memoryStore.ts), not one question at a time here. */
+export const OWN_SESSION_DRILLS: readonly DrillId[] = ["remember-position", "moves-in-head"];
 
 export function groupOf(drill: DrillId): DrillGroup {
   return DRILL_GROUPS.find((g) => g.modes.some((m) => m.drill === drill)) as DrillGroup;
@@ -170,11 +233,15 @@ export function modeOf(drill: DrillId): DrillMode {
 
 /** Drills answered by a quick click, where a right answer goes on by itself. */
 export function goesOnByItself(drill: DrillId): boolean {
-  return drill !== "piece-reach" && drill !== "distance";
+  return drill !== "piece-reach" && drill !== "distance" && drill !== "checks-captures";
 }
 
-/** What a drill covers round by round: the squares, or the diagonals. */
-export function itemsOf(drill: DrillId): readonly string[] {
+/**
+ * What a drill covers round by round: the squares, the diagonals, or (checks
+ * and captures) the positions with `side` to move.
+ */
+export function itemsOf(drill: DrillId, side: Color = "white"): readonly string[] {
+  if (drill === "checks-captures") return huntItems(side);
   return drill === "diagonal-name" ? DIAGONALS.map((d) => d.id) : ALL_SQUARES;
 }
 
@@ -235,6 +302,14 @@ export type Question = Common &
         choices: Choice[];
         /** One shortest route, both ends included; null when the piece can never get there. */
         route: SquareName[] | null;
+      }
+    | {
+        kind: "checks-captures";
+        position: HuntPosition;
+        /** Every legal move, one per from-to pair; then those that give check, and the captures. */
+        moves: HuntMove[];
+        checks: HuntMove[];
+        captures: HuntMove[];
       }
   );
 
@@ -357,6 +432,9 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
   const common = { drill, target: pick.target, review: pick.review };
   const square = pick.target as SquareName;
   switch (drill) {
+    case "remember-position":
+    case "moves-in-head":
+      throw new Error(`${drill} has its own session (memoryStore.ts)`);
     case "find-square":
       return { ...common, code: square, kind: "find", square };
     case "name-square":
@@ -455,6 +533,11 @@ export function makeQuestion(drill: DrillId, pick: Pick, ctx: AskContext): Quest
         route: shortestRoute(piece, square, to),
       };
     }
+    case "checks-captures": {
+      const position = huntPosition(pick.target) as HuntPosition;
+      const { moves, checks, captures } = huntSets(position.fen);
+      return { ...common, code: position.id, kind: "checks-captures", position, moves, checks, captures };
+    }
   }
 }
 
@@ -479,6 +562,8 @@ export function answerOf(q: Question): string {
     case "distance": {
       return countValue(q.route ? q.route.length - 1 : null);
     }
+    case "checks-captures":
+      return `${q.checks.length} checks, ${q.captures.length} captures`;
   }
 }
 
@@ -626,6 +711,17 @@ export function judge(q: Question, given: string | readonly SquareName[], side: 
       given: [...clicked].sort((x, y) => ALL_SQUARES.indexOf(x) - ALL_SQUARES.indexOf(y)).join(" "),
       answer: `${q.squares.length} squares`,
       sentence: `${parts.join("; ")}.`,
+    };
+  }
+
+  if (q.kind === "checks-captures") {
+    const found = decodeHunt(typeof given === "string" ? given : "");
+    const result = huntResult(q, found);
+    return {
+      correct: result.perfect,
+      given: typeof given === "string" ? given : "",
+      answer: answerOf(q),
+      sentence: huntSentence(result),
     };
   }
 

@@ -407,10 +407,14 @@ describe("learn the basics (Learn)", () => {
 describe("board vision (Learn)", () => {
   async function openLightOrDark(): Promise<void> {
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
-    // Basics is the first tab: Board vision is the second.
-    const tab = await app.$('//button[@role="tab"][normalize-space(.)="Board vision"]');
-    await tab.waitForClickable({ timeout: 10_000 });
-    await tab.click();
+    // Learn opens Basics, and its sections are listed under it in the menu: Board vision is the second.
+    const section = await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Board vision"]');
+    await section.waitForClickable({ timeout: 10_000 });
+    await section.click();
+    await app.waitUntil(async () => (await section.getAttribute("aria-current")) === "page", {
+      timeout: 5_000,
+      timeoutMsg: "Board vision did not open",
+    });
     const drill = await app.$('//button[@aria-label="Light or dark"]');
     await drill.waitForClickable({ timeout: 10_000 });
     await drill.click();

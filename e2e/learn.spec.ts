@@ -8,16 +8,21 @@ import {
   expectMoves,
   moves,
   openApp,
+  openLearnSection,
   panelOverflow,
 } from "./helpers";
 
-/** Opens the Learn page on the Openings tab (Basics is the first tab). */
+/** Opens Learn → Openings (Basics opens first). */
 async function openLearn(page: Page) {
   await openApp(page);
-  await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
-  await expect(page.getByRole("tab", { name: "Basics" })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "Openings" }).click();
-  await expect(page.getByRole("tab", { name: "Openings" })).toHaveAttribute("aria-selected", "true");
+  await openLearnSection(page, "Openings");
+}
+
+/** Another Learn section, from the menu (Learn is open, so its sections are shown). */
+async function openSection(page: Page, name: string) {
+  const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true });
+  await link.click();
+  await expect(link).toHaveAttribute("aria-current", "page");
 }
 
 async function openRuyLopez(page: Page) {
@@ -27,6 +32,88 @@ async function openRuyLopez(page: Page) {
 }
 
 const arrows = (page: Page) => page.locator('[data-testid="board"] svg.cg-shapes line');
+
+test.describe("learn: the menu", () => {
+  test("Learn's sections are listed under it while Learn is open, each a page of its own", async ({
+    page,
+  }) => {
+    await openApp(page);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    const learn = nav.getByRole("link", { name: "Learn", exact: true });
+    const section = (name: string) => nav.getByRole("link", { name, exact: true });
+    const names = [
+      "Basics",
+      "Tactics and mates",
+      "Board vision",
+      "Openings",
+      "Endgames",
+      "World Championships",
+    ];
+    await expect(learn).toHaveAttribute("aria-expanded", "false");
+    await expect(section("Basics")).toHaveCount(0); // folded away: not shown, not reachable
+
+    await learn.click();
+    await expect(page).toHaveURL(/#\/learn\/basics$/);
+    await expect(page.getByRole("list", { name: "Basics lessons" })).toBeVisible();
+    await expect(learn).toHaveAttribute("aria-expanded", "true");
+    for (const name of names) await expect(section(name)).toBeVisible();
+    await expect(nav.locator('[aria-current="page"]')).toHaveText(["Basics"]);
+    await expect(page.getByTestId("learn-panel").getByRole("tab")).toHaveCount(0);
+
+    // By keyboard: from Learn, Tab goes down the sections; Enter opens one.
+    await learn.focus();
+    await page.keyboard.press("Tab");
+    await expect(section("Basics")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(section("Tactics and mates")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(section("Board vision")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("list", { name: "Board vision drills" })).toBeVisible();
+    await expect(page).toHaveURL(/#\/learn\/vision$/);
+    await expect(nav.locator('[aria-current="page"]')).toHaveText(["Board vision"]);
+
+    // Away and back: Learn comes back to the section left last, which keeps its place.
+    await page.getByRole("button", { name: "Diagonals" }).click();
+    await nav.getByRole("link", { name: "Play", exact: true }).click();
+    await expect(learn).toHaveAttribute("aria-expanded", "false");
+    await expect(section("Board vision")).toHaveCount(0);
+    await learn.click();
+    await expect(page.getByTestId("vision-drill")).toHaveText("Diagonals");
+    await expect(page).toHaveURL(/#\/learn\/vision$/);
+  });
+
+  for (const [width, height, fontScale] of [
+    [900, 600, 1], // the app's smallest window
+    [1280, 800, 1.3], // a wider system font, or larger text
+  ] as const) {
+    test(`the sections fit in the menu at ${width}×${height}, text ×${fontScale}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((scale) => {
+        document.addEventListener("DOMContentLoaded", () => {
+          document.documentElement.style.fontSize = `${16 * scale}px`;
+        });
+      }, fontScale);
+      await openApp(page);
+      await openLearnSection(page, "World Championships");
+      const nav = page.getByRole("navigation", { name: "Main" });
+      // Every label inside the menu's width (a long one wraps) and every link at least 24 px high.
+      const outside = await nav.evaluate((el) => {
+        const menu = (el.closest("nav") as HTMLElement).getBoundingClientRect();
+        return [...el.querySelectorAll<HTMLElement>("a, a *")]
+          .filter((e) => {
+            const r = e.getBoundingClientRect();
+            return r.width > 0 && (r.left < menu.left - 0.5 || r.right > menu.right + 0.5);
+          })
+          .map((e) => e.textContent);
+      });
+      expect(outside).toEqual([]);
+      for (const size of await controlSizes(page, 'nav[aria-label="Main"] a')) {
+        expect(size).toBeGreaterThanOrEqual(24);
+      }
+    });
+  }
+});
 
 test.describe("learn: openings", () => {
   test("browses the families and steps through an opening's moves", async ({ page }) => {
@@ -89,7 +176,7 @@ test.describe("learn: openings", () => {
 test.describe("learn: endgames", () => {
   test("plays a position against the computer, then starts it again", async ({ page }) => {
     await openLearn(page);
-    await page.getByRole("tab", { name: "Endgames" }).click();
+    await openSection(page, "Endgames");
     await page.getByRole("button", { name: "Queen checkmate" }).click();
     await expect(page.getByTestId("endgame-name")).toHaveText("Queen checkmate");
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
@@ -106,7 +193,7 @@ test.describe("learn: endgames", () => {
 
   test("an endgame played out opens in Analysis at its last move", async ({ page }) => {
     await openLearn(page);
-    await page.getByRole("tab", { name: "Endgames" }).click();
+    await openSection(page, "Endgames");
     await page.getByRole("button", { name: "Queen checkmate" }).click();
     await clickMove(page, "e1", "e2");
     await expect.poll(async () => (await moves(page)).length).toBe(2);
@@ -119,7 +206,7 @@ test.describe("learn: endgames", () => {
 
   test("a draw position counts the moves, and the computer starts when it has the move", async ({ page }) => {
     await openLearn(page);
-    await page.getByRole("tab", { name: "Endgames" }).click();
+    await openSection(page, "Endgames");
     await page.getByRole("button", { name: "Queen vs c-pawn (draw)" }).click();
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     await expect.poll(async () => (await moves(page)).length).toBe(1); // White's first move
@@ -130,7 +217,7 @@ test.describe("learn: endgames", () => {
 test.describe("learn: World Championship games", () => {
   test("opens a game, steps through it, and opens it in Analysis", async ({ page }) => {
     await openLearn(page);
-    await page.getByRole("tab", { name: "World Championships" }).click();
+    await openSection(page, "World Championships");
     await page.getByRole("button", { name: "1886 · Steinitz – Zukertort" }).click();
     await page.getByRole("button", { name: "Game 1: Zukertort – Steinitz, 0-1" }).click();
     await expect(page.getByTestId("wcc-game")).toHaveText("Zukertort – Steinitz · 0-1");
@@ -152,9 +239,7 @@ test.describe("learn: World Championship games", () => {
 /** Opens a Board vision drill's page. */
 async function openDrill(page: Page, title: string) {
   await openApp(page);
-  await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
-  await page.getByRole("tab", { name: "Board vision" }).click();
-  await expect(page.getByRole("tab", { name: "Board vision" })).toHaveAttribute("aria-selected", "true");
+  await openLearnSection(page, "Board vision");
   await page.getByRole("list", { name: "Board vision drills" }).getByRole("button", { name: title }).click();
   await expect(page.getByTestId("vision-drill")).toHaveText(title);
 }
@@ -453,8 +538,7 @@ test.describe("learn: board vision", () => {
       /** Elements reaching outside the panel, or cut off sideways inside it. */
       const overflowing = () => panelOverflow(page);
       await openApp(page);
-      await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
-      await page.getByRole("tab", { name: "Board vision" }).click();
+      await openLearnSection(page, "Board vision");
       await expect(page.getByRole("list", { name: "Board vision drills" })).toBeVisible();
       expect(await overflowing(), "the list of drills").toEqual([]);
       await page.getByRole("button", { name: "Diagonals" }).click();

@@ -32,4 +32,14 @@ describe("Unix-style paths in Rust code", () => {
     expect(unmarkedPathLiterals('// e.g. "/home/someone/file"')).toEqual([]);
     expect(unmarkedPathLiterals('f("relative/engine"); f("/x");')).toEqual([]);
   });
+
+  it("a whole file may give one reason, but it must say something", () => {
+    const file = [
+      "//! path-ok-file: environment text inside an AppImage, Linux only",
+      'f("/tmp/.mount_x/usr/lib");',
+    ];
+    expect(unmarkedPathLiterals(file.join("\n"))).toEqual([]);
+    const empty = ["// path-ok-file:", 'f("/tmp/.mount_x/usr/lib");'];
+    expect(unmarkedPathLiterals(empty.join("\n"))).toHaveLength(1);
+  });
 });

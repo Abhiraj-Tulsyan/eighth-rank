@@ -101,8 +101,22 @@ describe("settingsFromEntries", () => {
       updatesCheckOnStart: "updates.checkOnStart",
       errorReportsAutoSend: "errorReports.autoSend",
       basicsProgress: "learn.basics",
+      tacticsProgress: "learn.tactics",
+      drawsProgress: "learn.draws",
       reviewOfferAfterGame: "review.offerAfterGame",
     });
+  });
+
+  it("Learn → Tactics and mates progress: read when well formed, else no progress", () => {
+    const read = (valueJson: string) =>
+      settingsFromEntries([{ key: "learn.tactics", valueJson }]).tacticsProgress;
+    expect(DEFAULT_SETTINGS.tacticsProgress).toEqual({ done: [], topics: {} });
+    expect(read('{"done":["forks"],"topics":{"pins":{"round":2,"results":[true,false],"best":7}}}')).toEqual({
+      done: ["forks"],
+      topics: { pins: { round: 2, results: [true, false], best: 7 } },
+    });
+    expect(read('{"done":"forks","topics":{}}')).toEqual({ done: [], topics: {} });
+    expect(read("null")).toEqual({ done: [], topics: {} });
   });
 
   it("Learn → Basics progress: read when well formed, else no progress", () => {
@@ -115,6 +129,23 @@ describe("settingsFromEntries", () => {
     });
     expect(read('{"done":"board"}')).toEqual({ done: [], steps: {} });
     expect(read("[1,2]")).toEqual({ done: [], steps: {} });
+  });
+
+  it("Learn → Theoretical draws progress: its own key, read like the Basics'", () => {
+    const entries = [
+      { key: "learn.draws", valueJson: '{"done":["rook-pawn"],"steps":{"philidor":["third-rank"]}}' },
+      { key: "learn.basics", valueJson: '{"done":["board"],"steps":{}}' },
+    ];
+    expect(DEFAULT_SETTINGS.drawsProgress).toEqual({ done: [], steps: {} });
+    expect(settingsFromEntries(entries).drawsProgress).toEqual({
+      done: ["rook-pawn"],
+      steps: { philidor: ["third-rank"] },
+    });
+    expect(settingsFromEntries(entries).basicsProgress.done).toEqual(["board"]);
+    expect(settingsFromEntries([{ key: "learn.draws", valueJson: "7" }]).drawsProgress).toEqual({
+      done: [],
+      steps: {},
+    });
   });
 
   it("offers the game review after every game unless switched off", () => {

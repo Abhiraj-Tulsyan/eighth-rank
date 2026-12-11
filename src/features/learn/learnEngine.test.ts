@@ -81,6 +81,32 @@ describe("the endgame engine", () => {
     await crashing.close();
   });
 
+  it("evaluates a position from a fresh start: the best line's score and the best move", async () => {
+    const s = source();
+    const engine = new LearnEngine(s);
+    // The test engine scores its first legal move by material for the side to move: level here.
+    expect(await engine.evaluate({ startFen: INITIAL_FEN, moves: [], depth: 16 })).toEqual({
+      score: { kind: "cp", value: 0 },
+      best: "a2a3",
+    });
+    const after = await engine.evaluate({ startFen: INITIAL_FEN, moves: ["e2e4"], depth: 16 });
+    expect(after.best).toBe("a7a5");
+    expect(s.transports[0]?.newGames).toBe(2); // a fresh start for each
+    expect(s.transports[0]?.sent).toContain("go depth 16");
+    await engine.close();
+  });
+
+  it("has no best move, and no scored line, where the game is over", async () => {
+    const engine = new LearnEngine(source());
+    // Fool's mate: White is checkmated.
+    const mated = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+    expect(await engine.evaluate({ startFen: mated, moves: [], depth: 16 })).toEqual({
+      score: null,
+      best: null,
+    });
+    await engine.close();
+  });
+
   it("can stop a search early, and closing before it ever started is fine", async () => {
     const s = source({ thinkMs: 10_000 });
     const engine = new LearnEngine(s);

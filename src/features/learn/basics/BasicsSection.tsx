@@ -10,7 +10,7 @@ import {
   IconRotate,
   IconX,
 } from "@tabler/icons-react";
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Board } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import type { Color, SquareName } from "@/features/game/game";
@@ -52,12 +52,12 @@ function SideTag({ side }: { side: Color }) {
   );
 }
 
-function LessonList({ tabs }: { tabs: ReactNode }) {
+function LessonList() {
   const progress = useSettingsStore((s) => s.settings.basicsProgress);
   const next = suggestedLesson(progress, LESSONS);
   const finished = LESSONS.filter((l) => isFinished(progress, l.id)).length;
   return (
-    <LearnShell tabs={tabs} board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
       <ScrollArea className={vision.scroll} type="auto">
         <Text size="sm" c="dimmed" px="sm" pt="sm">
           The rules of chess in short lessons. You make every move on the board and are told at once whether
@@ -508,7 +508,7 @@ function useReply(state: StepState | null) {
   }, [waitingAt]);
 }
 
-function LessonPlay({ lesson, tabs }: { lesson: Lesson; tabs: ReactNode }) {
+function LessonPlay({ lesson }: { lesson: Lesson }) {
   const index = useBasicsStore((s) => s.index);
   const state = useBasicsStore((s) => s.step);
   const ended = useBasicsStore((s) => s.ended);
@@ -519,7 +519,7 @@ function LessonPlay({ lesson, tabs }: { lesson: Lesson; tabs: ReactNode }) {
   if (!step || !state) return null;
   const number = LESSONS.findIndex((l) => l.id === lesson.id) + 1;
   return (
-    <LearnShell tabs={tabs} board={<LessonBoard step={step} state={state} />}>
+    <LearnShell board={<LessonBoard step={step} state={state} />}>
       <PanelHeader
         title={
           <span data-testid="basics-lesson">
@@ -547,9 +547,9 @@ function LessonPlay({ lesson, tabs }: { lesson: Lesson; tabs: ReactNode }) {
 }
 
 /** Learn the basics: the rules of chess in short lessons, each step done on the board. */
-export function BasicsSection({ tabs }: { tabs: ReactNode }) {
+export function BasicsSection() {
   const id = useBasicsStore((s) => s.lesson);
   const lesson = id ? LESSONS.find((l) => l.id === id) : undefined;
-  if (lesson) return <LessonPlay key={lesson.id} lesson={lesson} tabs={tabs} />;
-  return <LessonList tabs={tabs} />;
+  if (lesson) return <LessonPlay key={lesson.id} lesson={lesson} />;
+  return <LessonList />;
 }

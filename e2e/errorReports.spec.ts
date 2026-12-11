@@ -62,6 +62,25 @@ async function ready(page: Page, path = "/analysis", mode = "") {
 }
 
 test.describe("error reports", () => {
+  test("sound that cannot be decoded is offered as a report at start, once (0.3.2's AppImage was silent)", async ({
+    page,
+  }) => {
+    await openApp(page, "/?sound=broken");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Something went wrong in Sound");
+    await dialog.getByRole("button", { name: "What will be sent" }).click();
+    await expect(page.getByTestId("error-report-json")).toContainText(
+      "the move sound could not be decoded at start: EncodingError: Unable to decode audio data",
+    );
+    await dialog.getByRole("button", { name: "Don't send" }).click();
+    await expect(dialog).toHaveCount(0);
+    // A move's sound failing too is the same problem: no second report.
+    await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
+    await page.getByRole("button", { name: "Play the move sound" }).click();
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
   test("an error is offered as a report: exactly what is sent is shown, then sent, then the issue", async ({
     page,
   }) => {

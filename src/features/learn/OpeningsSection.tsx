@@ -185,7 +185,7 @@ function PracticeBoard({
   );
 }
 
-function OpeningView({ opening, tabs }: { opening: Opening; tabs: ReactNode }) {
+function OpeningView({ opening }: { opening: Opening }) {
   const line = useMemo(() => openingGame(opening), [opening]);
   const [ply, setPly] = useState(line.moves.length);
   const [orientation, setOrientation] = useState<Color>("white");
@@ -234,7 +234,6 @@ function OpeningView({ opening, tabs }: { opening: Opening; tabs: ReactNode }) {
 
   return (
     <LearnShell
-      tabs={tabs}
       board={
         practice ? (
           <PracticeBoard practice={practice} sync={sync} arrows={arrows} onMove={onMove} />
@@ -350,15 +349,15 @@ function OpeningView({ opening, tabs }: { opening: Opening; tabs: ReactNode }) {
 }
 
 /** Openings: browse by family or search, step through a line, practise it. */
-export function OpeningsSection({ tabs }: { tabs: ReactNode }) {
+export function OpeningsSection() {
   const { data: openings, error } = useLoaded(loadOpenings);
   const openingId = useLearnStore((s) => s.openingId);
   const opening = openingId === null ? undefined : openings?.[openingId];
 
   // Keyed, so another opening starts at its position, not practising.
-  if (opening) return <OpeningView key={opening.id} opening={opening} tabs={tabs} />;
+  if (opening) return <OpeningView key={opening.id} opening={opening} />;
   return (
-    <LearnShell tabs={tabs} board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
       {error && (
         <Alert color="red" variant="light" m="xs">
           The openings could not be loaded: {error}

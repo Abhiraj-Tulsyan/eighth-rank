@@ -105,11 +105,16 @@ bug in the test setup: fix the isolation, never the order.
 - **Coverage gates (enforced in CI):**
   - the frontend engine layer (`src/engine/**`) stays at 100% of lines,
     functions and statements, and 95% of branches (`pnpm test:coverage`);
-  - the analysis (`src/features/analysis/**`) and Learn → Basics
-    (`src/features/learn/basics/**`) stay at 95% of lines, functions and
+  - the analysis (`src/features/analysis/**`), Learn → Basics
+    (`src/features/learn/basics/**`) and Learn → Tactics and mates
+    (`src/features/learn/tactics/**`) stay at 95% of lines, functions and
     statements, and 90% of branches. Every Basics position, every move a
     lesson calls legal or illegal, and every step's solution is checked with
-    chessops against the FIDE Laws (`lessons.test.ts`);
+    chessops against the FIDE Laws (`lessons.test.ts`); every Tactics and
+    mates example is legal and shows its tactic or mate (`topics.test.ts`);
+  - Learn → Theoretical draws (`src/features/learn/draws/**`) likewise. Every
+    lesson position, question, set of holding moves and quoted line is checked
+    with the real Stockfish as the app asks it (see [Theoretical draws](#theoretical-draws));
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
     needs `cargo-llvm-cov`), every file counted, the voice code included. CI
     runs it with the voice pack and the virtual microphone and speaker (see
@@ -167,6 +172,23 @@ Blindfold voice is tested with the real models and real sound, in Rust
   the pack download) are `#[ignore]` tests compiled only with the `dev-tools`
   feature, so test and coverage runs leave them out:
   `cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored <name>`.
+
+## Theoretical draws
+
+Theoretical draws judges a defending move by Stockfish's evaluation at depth 16 (at most 1.5 pawns
+for the side trying to win, and no forced mate, is still a draw). Its tests:
+
+- **By the rules** (`lessons.test.ts`, no engine): every position legal, every move a lesson
+  names legal, every quoted line playable, and what the rules decide by themselves (a dead
+  position, stalemate, a mate in a line) as the lesson says.
+- **With the real Stockfish** (`realEngineDraws.test.ts`, skipped when it is not downloaded; CI
+  has it): every lesson judged exactly as the app judges (`LearnEngine.evaluate` at the same
+  depth, a fresh start each time, one thread, so the result is the same on every run): positions
+  shown as draws read as draws, each question's answer is Stockfish's, each hold step lists
+  exactly the moves Stockfish judges to hold, and each quoted line ends as the text says.
+- **The verdict, the wording and the practice rules** with made-up evaluations (`verdict.test.ts`,
+  `explain.test.ts`, `practice.test.ts`, `drawsStore.test.ts`), and **the page** with the test
+  engine (`DrawsSection.test.tsx`, `e2e/draws.spec.ts`): what is asked, shown and played.
 
 ## Update test
 

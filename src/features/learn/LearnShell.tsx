@@ -1,5 +1,5 @@
 /**
- * Pieces shared by the Learn tabs: the page layout (board on the left, panel
+ * Pieces shared by the Learn sections: the page layout (board on the left, panel
  * on the right), a board that replays a game, step buttons and keys, and
  * opening a line on the analysis board (the shared useOpenInAnalysis).
  */
@@ -31,12 +31,10 @@ import type { DataLoader } from "./loadOnce";
 export const START: Game = { startFen: INITIAL_FEN, moves: [] };
 
 export function LearnShell({
-  tabs,
   board,
   controls,
   children,
 }: {
-  tabs: ReactNode;
   board: ReactNode;
   controls?: ReactNode;
   children: ReactNode;
@@ -48,7 +46,6 @@ export function LearnShell({
         {controls}
       </div>
       <Paper className={classes.panel} withBorder radius={0} data-testid="learn-panel">
-        <div className={classes.tabs}>{tabs}</div>
         {children}
       </Paper>
     </div>

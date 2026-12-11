@@ -8,8 +8,15 @@
  * finished yet. Ids are the lessons' and steps' own (lessons.ts), so editing
  * a lesson never moves progress onto another step. Ids this version does not
  * know (from a newer version) are kept.
+ *
+ * Learn → Theoretical draws keeps its progress the same way (`learn.draws`).
  */
-import type { Lesson } from "./lessons";
+
+/** What progress needs of a lesson: its id and its steps' ids. */
+export interface Lesson {
+  id: string;
+  steps: readonly { id: string }[];
+}
 
 export interface BasicsProgress {
   done: string[];
@@ -76,7 +83,7 @@ export function withStepDone(progress: BasicsProgress, lesson: Lesson, stepId: s
 }
 
 /** The suggested next lesson: the first one, in order, not finished yet (null when all are). */
-export function suggestedLesson(progress: BasicsProgress, lessons: readonly Lesson[]): Lesson | null {
+export function suggestedLesson<L extends Lesson>(progress: BasicsProgress, lessons: readonly L[]): L | null {
   return lessons.find((l) => !isFinished(progress, l.id)) ?? null;
 }
 

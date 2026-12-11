@@ -12,6 +12,7 @@ import { makeBoardFen } from "chessops/fen";
 import { parseSquare } from "chessops/util";
 import type { BoardArrow, SquareSvg } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
+import { decodeHunt, huntResult } from "./checksCaptures";
 import { answerOf, type Question, reachResult } from "./drills";
 import { diagonalById, sharedDiagonal, type VisionPiece } from "./geometry";
 import { accuracyStep, HEAT_STEPS, type HeatKind, type Summary, speedStep } from "./progress";
@@ -81,6 +82,8 @@ export interface VisionBoardView {
   arrows: BoardArrow[];
   /** The board is covered while the question is answered from memory. */
   covered: boolean;
+  /** The move just played before the position (checks and captures: the opponent's). */
+  lastMove?: [SquareName, SquareName];
 }
 
 /** The marks for the squares answered in a finished session (right or wrong). */
@@ -187,6 +190,46 @@ export function boardView(session: VisionSession): VisionBoardView {
         }
       }
       break;
+    case "checks-captures": {
+      view.fen = q.position.fen;
+      const hunt = session.hunt;
+      if (!answered && hunt) {
+        // While looking: the opponent's last move, the moves found in this phase (green), and the
+        // last try if it was wrong (red, with a cross on where it went).
+        view.lastMove = q.position.last;
+        const list = hunt.phase === "checks" ? q.checks : q.captures;
+        for (const m of list.filter((x) => hunt.found[hunt.phase].includes(x.key))) {
+          view.arrows.push({ from: m.from, to: m.to, brush: "green" });
+        }
+        const last = hunt.tries.at(-1);
+        if (last?.verdict === "wrong" && last.phase === hunt.phase) {
+          view.arrows.push({ from: last.from, to: last.to, brush: "red" });
+          view.marks.push(mark(last.to, "wrong"));
+        }
+      } else if (answered) {
+        // The result: every check and capture, found (green, a tick where it goes) or missed
+        // (yellow, a dashed outline where it goes).
+        const r = huntResult(q, decodeHunt(given ?? ""));
+        const missed = [...r.missed.checks, ...r.missed.captures];
+        const found = [...r.found.checks, ...r.found.captures].filter(
+          (m) => !missed.some((x) => x.key === m.key),
+        );
+        const seen = new Set<string>();
+        const marked = new Set<string>();
+        const all = [
+          ...found.map((m) => [m, "right"] as const),
+          ...missed.map((m) => [m, "missed"] as const),
+        ];
+        for (const [m, kind] of all) {
+          if (seen.has(m.key)) continue;
+          seen.add(m.key);
+          view.arrows.push({ from: m.from, to: m.to, brush: kind === "right" ? "green" : "lastMove" });
+          if (!marked.has(`${m.to} ${kind}`)) view.marks.push(mark(m.to, kind));
+          marked.add(`${m.to} ${kind}`);
+        }
+      }
+      break;
+    }
   }
   return view;
 }

@@ -22,6 +22,8 @@ export interface PuzzleSession {
   status: PuzzleStatus;
   /** A wrong move or the solution was used: it will not count as solved. */
   missed: boolean;
+  /** The hint was shown (still solved, but not at the first try). */
+  hinted: boolean;
 }
 
 export type MoveResult = "correct" | "solved" | "wrong" | "illegal";
@@ -39,6 +41,7 @@ export function startPuzzle(puzzle: Puzzle): PuzzleSession {
     you: positionFromFen(currentFen(game)).turn,
     status: "playing",
     missed: false,
+    hinted: false,
   };
 }
 
@@ -83,4 +86,14 @@ export function showSolution(s: PuzzleSession): PuzzleSession {
 /** The square of the piece to move now (the hint). */
 export function hintSquare(s: PuzzleSession): string | null {
   return expectedMove(s)?.slice(0, 2) ?? null;
+}
+
+/** The hint is shown: remembered, as a puzzle solved with it was not solved at the first try. */
+export function takeHint(s: PuzzleSession): PuzzleSession {
+  return expectedMove(s) === null || s.hinted ? s : { ...s, hinted: true };
+}
+
+/** Solved at the first try: no wrong move, no hint, the solution not shown. */
+export function solvedAtFirstTry(s: PuzzleSession): boolean {
+  return s.status === "solved" && !s.hinted;
 }

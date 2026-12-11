@@ -4,7 +4,7 @@
  * real Stockfish 19 handshake.
  */
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
@@ -25,7 +25,8 @@ import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { lessonById } from "@/features/learn/basics/lessons";
 import { startSession } from "@/features/learn/endgameSession";
 import { resetLearnStore, useLearnStore } from "@/features/learn/learnStore";
-import { answerOf } from "@/features/learn/vision/drills";
+import { answerOf, makeQuestion } from "@/features/learn/vision/drills";
+import { Rng } from "@/features/learn/vision/random";
 import { rotate180 } from "@/features/learn/vision/squares";
 import { useVisionStore } from "@/features/learn/vision/visionStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
@@ -1710,7 +1711,6 @@ describe("analysis page", () => {
 describe("learn page", () => {
   beforeEach(() => {
     resetLearnStore();
-    useLearnStore.setState({ tab: "openings" }); // these tests start on the openings (Basics is first)
     useAnalysisBoard.getState().load(newTree());
   });
 
@@ -1718,36 +1718,119 @@ describe("learn page", () => {
   /** The move list as text, e.g. "1.e4e52.Nf3…" (… for Black's move still to come). */
   const moveText = () => screen.getByRole("list", { name: "Moves" }).textContent;
 
-  it("is in the navigation, with the basics, board vision, openings, endgames and World Championship games", async () => {
+  it("is in the menu with its sections under it, each a page of its own; no tabs on the page", async () => {
     resetLearnStore(); // a first visit
     backend();
-    renderApp("/");
+    const { router } = renderApp("/");
     await screen.findByTestId("board");
-    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
+    const main = screen.getByRole("navigation", { name: "Main" });
+    const learnLink = within(main).getByRole("link", { name: "Learn" });
+    // Elsewhere the sections are folded away under Learn, out of reach of the keyboard.
+    expect(learnLink).toHaveAttribute("aria-expanded", "false");
+    expect(within(main).queryByRole("link", { name: "Basics" })).toBeNull();
 
-    expect(await screen.findByRole("tab", { name: "Basics", selected: true })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+    await userEvent.click(learnLink);
+    expect(await screen.findByRole("list", { name: "Basics lessons" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/learn/basics");
+    expect(learnLink).toHaveAttribute("aria-expanded", "true");
+    const sections = () => within(screen.getByRole("navigation", { name: "Main" }));
+    const sectionLinks = [
       "Basics",
+      "Tactics and mates",
       "Board vision",
       "Openings",
       "Endgames",
+      "Theoretical draws",
       "World Championships",
-    ]);
-    await userEvent.click(screen.getByRole("tab", { name: "Openings" }));
+    ];
+    // They unfold in the next frames.
+    for (const name of sectionLinks)
+      expect(await sections().findByRole("link", { name })).toBeInTheDocument();
+    // Learn names the part it shows and hides: the sections, in this order.
+    const controlled = document.getElementById(learnLink.getAttribute("aria-controls") ?? "") as HTMLElement;
+    expect(
+      within(controlled)
+        .getAllByRole("link")
+        .map((a) => a.textContent),
+    ).toEqual(sectionLinks);
+    /** The links marked as the page shown: exactly the section's own. */
+    const current = () =>
+      within(main)
+        .getAllByRole("link")
+        .filter((a) => a.getAttribute("aria-current") === "page")
+        .map((a) => a.textContent);
+    expect(current()).toEqual(["Basics"]);
+    expect(screen.queryAllByRole("tab")).toEqual([]);
+
+    await userEvent.click(sections().getByRole("link", { name: "Openings" }));
     const families = await screen.findByRole("list", { name: "Opening families" });
     expect(within(families).getByRole("button", { name: "Sicilian Defense" })).toHaveTextContent("400");
-    await userEvent.click(screen.getByRole("tab", { name: "Endgames" }));
+    expect(router.state.location.pathname).toBe("/learn/openings");
+    expect(current()).toEqual(["Openings"]);
+    await userEvent.click(sections().getByRole("link", { name: "Endgames" }));
     const endgames = await screen.findByRole("list", { name: "Endgame positions" });
     expect(within(endgames).getAllByRole("button")).toHaveLength(14);
-    await userEvent.click(screen.getByRole("tab", { name: "World Championships" }));
+    await userEvent.click(sections().getByRole("link", { name: "World Championships" }));
     const matches = await screen.findByRole("list", { name: "World Championship matches" });
     expect(within(matches).getAllByRole("button")).toHaveLength(54);
     expect(within(matches).getByRole("button", { name: "1886 · Steinitz – Zukertort" })).toBeInTheDocument();
+    expect(current()).toEqual(["World Championships"]);
+
+    // Away and back: Learn opens the section left last.
+    await userEvent.click(within(main).getByRole("link", { name: "Play" }));
+    await screen.findByTestId("board");
+    await waitFor(() => expect(within(main).queryByRole("link", { name: "Basics" })).toBeNull());
+    expect(learnLink).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(within(main).getByRole("link", { name: "Learn" }));
+    expect(await screen.findByRole("list", { name: "World Championship matches" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/learn/championships");
+    await waitFor(() => expect(current()).toEqual(["World Championships"])); // once unfolded
+  });
+
+  it("the address /learn opens Basics", async () => {
+    backend();
+    const { router } = renderApp("/learn");
+    expect(await screen.findByRole("list", { name: "Basics lessons" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/learn/basics");
+  });
+
+  it("the menu works from the keyboard: Learn, then each section, by Tab and Enter", async () => {
+    backend();
+    const { router } = renderApp("/learn/vision");
+    await screen.findByRole("list", { name: "Board vision drills" });
+    const main = screen.getByRole("navigation", { name: "Main" });
+    within(main).getByRole("link", { name: "Learn" }).focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(main).getByRole("link", { name: "Basics" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(main).getByRole("link", { name: "Tactics and mates" }));
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(main).getByRole("link", { name: "Openings" }));
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("list", { name: "Opening families" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/learn/openings");
+  });
+
+  it("each section keeps its place when another section is opened and this one again", async () => {
+    backend();
+    renderApp("/learn/openings");
+    await userEvent.type(await screen.findByLabelText("Search openings"), "C60");
+    await userEvent.click(await screen.findByRole("button", { name: "C60 Ruy Lopez" }));
+    expect(await screen.findByTestId("opening-name")).toHaveTextContent("C60 Ruy Lopez");
+    const main = screen.getByRole("navigation", { name: "Main" });
+    await userEvent.click(within(main).getByRole("link", { name: "Board vision" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Diagonals" }));
+    expect(await screen.findByTestId("vision-drill")).toHaveTextContent("Diagonals");
+    await userEvent.click(within(main).getByRole("link", { name: "Openings" }));
+    expect(await screen.findByTestId("opening-name")).toHaveTextContent("C60 Ruy Lopez");
+    await userEvent.click(within(main).getByRole("link", { name: "Board vision" }));
+    expect(await screen.findByTestId("vision-drill")).toHaveTextContent("Diagonals");
   });
 
   it("finds an opening by family or search and shows its moves, step by step", async () => {
     backend();
-    renderApp("/learn");
+    renderApp("/learn/openings");
     await userEvent.click(await screen.findByRole("button", { name: "Ruy Lopez" }));
     expect(await screen.findByRole("list", { name: "Ruy Lopez" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "All families" }));
@@ -1778,7 +1861,7 @@ describe("learn page", () => {
 
   it("practises an opening: a move that is not the book move is refused, the book answers, the line completes", async () => {
     backend();
-    renderApp("/learn");
+    renderApp("/learn/openings");
     await userEvent.type(await screen.findByLabelText("Search openings"), "C60");
     await userEvent.click(await screen.findByRole("button", { name: "C60 Ruy Lopez" }));
     await userEvent.click(await screen.findByRole("button", { name: "Practise as White" }));
@@ -1813,7 +1896,7 @@ describe("learn page", () => {
 
   it("practising as Black, the book makes White's first move", async () => {
     backend();
-    renderApp("/learn");
+    renderApp("/learn/openings");
     await userEvent.type(await screen.findByLabelText("Search openings"), "C60");
     await userEvent.click(await screen.findByRole("button", { name: "C60 Ruy Lopez" }));
     await userEvent.click(await screen.findByRole("button", { name: "Practise as Black" }));
@@ -1824,8 +1907,7 @@ describe("learn page", () => {
   it("plays an endgame position against the computer, and judges it by the rules", async () => {
     backend();
     setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
-    renderApp("/learn");
-    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    renderApp("/learn/endgames");
     await userEvent.click(await screen.findByRole("button", { name: "Queen checkmate" }));
     expect(screen.getByTestId("endgame-name")).toHaveTextContent("Queen checkmate");
     expect(screen.getAllByTestId("endgame-goal")[0]).toHaveTextContent("Checkmate");
@@ -1871,8 +1953,7 @@ describe("learn page", () => {
   it("an endgame played out opens on the analysis board: from its position, at the last move, your side", async () => {
     backend();
     setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
-    renderApp("/learn");
-    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    renderApp("/learn/endgames");
     await userEvent.click(await screen.findByRole("button", { name: "Queen checkmate" }));
     const fen = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1";
     act(() =>
@@ -1900,8 +1981,7 @@ describe("learn page", () => {
   it("the computer starts when the learner defends with the side not to move", async () => {
     backend();
     setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
-    renderApp("/learn");
-    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    renderApp("/learn/endgames");
     await userEvent.click(await screen.findByRole("button", { name: "Queen vs c-pawn (draw)" }));
     expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     expect(screen.getByTestId("endgame-moves")).toHaveTextContent("0 / 20");
@@ -1910,8 +1990,7 @@ describe("learn page", () => {
 
   it("opens a World Championship game, steps through it and opens it in Analysis", async () => {
     backend();
-    renderApp("/learn");
-    await userEvent.click(await screen.findByRole("tab", { name: "World Championships" }));
+    renderApp("/learn/championships");
     await userEvent.click(await screen.findByRole("button", { name: "1886 · Steinitz – Zukertort" }));
     const games = await screen.findByRole("list", { name: "Games" });
     expect(within(games).getAllByRole("button")).toHaveLength(20);
@@ -2042,8 +2121,6 @@ describe("puzzles page", () => {
 });
 
 describe("board vision (Learn)", () => {
-  // These tests start on the Board vision tab (Basics is the first).
-  beforeEach(() => useLearnStore.setState({ tab: "vision" }));
   const vision = () => useVisionStore.getState();
   const current = () => {
     const s = vision().session;
@@ -2100,7 +2177,7 @@ describe("board vision (Learn)", () => {
   }
 
   async function openDrill(title: string) {
-    renderApp("/learn");
+    renderApp("/learn/vision");
     await userEvent.click(await screen.findByRole("button", { name: title }));
     expect(await screen.findByTestId("vision-drill")).toHaveTextContent(title);
   }
@@ -2116,10 +2193,14 @@ describe("board vision (Learn)", () => {
     act(() => vision().next());
   }
 
-  it("is the second Learn tab: six drills, each with its settings and progress", async () => {
+  it("is the third Learn section: nine drills, each with its settings and progress", async () => {
     visionBackend();
-    renderApp("/learn");
-    expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
+    renderApp("/learn/vision");
+    const main = await screen.findByRole("navigation", { name: "Main" });
+    expect(await within(main).findByRole("link", { name: "Board vision" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     const list = await screen.findByRole("list", { name: "Board vision drills" });
     expect(
       within(list)
@@ -2132,6 +2213,9 @@ describe("board vision (Learn)", () => {
       "Piece moves",
       "Diagonals",
       "Piece distance",
+      "Checks and captures",
+      "Remember a position",
+      "Moves in your head",
     ]);
     await userEvent.click(within(list).getByRole("button", { name: "Piece moves" }));
     expect(screen.getByTestId("vision-how")).toHaveTextContent("play it on the board");
@@ -2459,6 +2543,138 @@ describe("board vision (Learn)", () => {
     expect(screen.getByRole("button", { name: /^Next/ })).toBeInTheDocument();
   });
 
+  /**
+   * Puts OKR9A on screen (a lichess puzzle's start), White to move: White Kf3
+   * and Ra1, Black Kc3, Rc6 and pawns a6 and f4. By hand: the checks are Ra3+
+   * (3rd rank) and Rc1+ (c-file); the captures Kxf4 (f4 is not defended) and
+   * Rxa6; e3 and g3 are guarded by the f4 pawn.
+   */
+  function showOKR9A() {
+    const question = makeQuestion(
+      "checks-captures",
+      { target: "OKR9A", review: false },
+      { rng: new Rng(1), pieces: "all", yesNo: { yes: 0, no: 0 } },
+    );
+    act(() => useVisionStore.setState({ session: { ...current(), question } }));
+  }
+
+  it("checks and captures: every check, then every capture, played on the board; then what was missed, named and drawn", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Checks and captures");
+    expect(screen.getByTestId("vision-how")).toHaveTextContent("Play every move that gives check");
+    expect(screen.queryByRole("radiogroup", { name: "Piece" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Mode" })).toBeNull();
+    const lengths = within(screen.getByRole("radiogroup", { name: "Length" }));
+    expect(lengths.getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["5", "10"]);
+    await choose("Board seen from", "White");
+    await choose("Length", "5 positions");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(current().question.kind).toBe("checks-captures");
+    showOKR9A();
+    expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+    expect(screen.getByTestId("board").closest("[data-fen]")).toHaveAttribute(
+      "data-fen",
+      "8/8/p1r5/8/5p2/2k2K2/8/R7 w - - 0 65",
+    );
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("1 / 5");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent("Every check");
+    expect(screen.getByTestId("vision-words")).toHaveTextContent(
+      "White to move. Step 1 of 2: play every move that gives check, then Done.",
+    );
+    expect(screen.getByTestId("hunt-found")).toHaveTextContent("Checks found (0)None yet.");
+
+    act(() => vision().huntTry("a1", "a3"));
+    expect(screen.getByTestId("hunt-try")).toHaveTextContent("Ra3+ gives check.");
+    expect(screen.getByTestId("hunt-try")).toHaveAttribute("data-verdict", "found");
+    expect(screen.getByTestId("hunt-found")).toHaveTextContent("Checks found (1)Ra3+");
+    act(() => vision().huntTry("a1", "a2"));
+    expect(screen.getByTestId("hunt-try")).toHaveTextContent("Ra2 is not a check.");
+    expect(screen.getByTestId("hunt-try")).toHaveAttribute("data-verdict", "wrong");
+    await waitFor(() => expect(marks("wrong")).toEqual(["a2"])); // with a cross, not colour alone
+
+    await userEvent.keyboard("{Enter}"); // Done with the checks
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent("Every capture");
+    expect(screen.queryByTestId("hunt-try")).toBeNull(); // the last try was in the checks
+    expect(screen.getByTestId("hunt-found")).toHaveTextContent("Captures found (0)None yet.");
+    act(() => vision().huntTry("f3", "f4"));
+    expect(screen.getByTestId("hunt-try")).toHaveTextContent("Kxf4 takes the pawn on f4.");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Done: no more captures/ }));
+    expect(feedback()).toHaveAttribute("data-correct", "false");
+    expect(feedback()).toHaveTextContent("Not all found");
+    expect(screen.getByTestId("vision-sentence")).toHaveTextContent(
+      "You found 1 of 2 checks and 1 of 2 captures; you missed Rc1+ and Rxa6; 1 wrong try.",
+    );
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent("Result");
+    expect(
+      within(screen.getByRole("list", { name: "Checks" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Ra3+", "You missed Rc1+"]);
+    expect(
+      within(screen.getByRole("list", { name: "Captures" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Kxf4", "You missed Rxa6"]);
+    expect(screen.getByTestId("hunt-wrong")).toHaveTextContent("Ra2 is not a check.");
+    await waitFor(() => expect(marks("right").sort()).toEqual(["a3", "f4"]));
+    expect(marks("missed").sort()).toEqual(["a6", "c1"]);
+
+    await userEvent.keyboard("{Enter}"); // the next position
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("2 / 5");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent("Every check");
+    await userEvent.click(screen.getByRole("button", { name: "Stop the session" }));
+    expect(await screen.findByTestId("vision-results")).toHaveTextContent("Stopped early");
+    expect(screen.getByTestId("vision-missed")).toHaveTextContent("You missed Rc1+, Rxa6.");
+    await screen.findByTestId("vision-saved");
+    expect(saved[0]).toMatchObject({
+      drill: "checks-captures",
+      variant: "",
+      side: "white",
+      plannedQuestions: 5,
+      completed: false,
+      answers: [
+        { target: "OKR9A", prompt: "OKR9A", given: "checks a1a3; captures f3f4; wrong 1", correct: false },
+      ],
+    });
+
+    // Its progress counts positions, with no heat map (it asks about positions, not squares).
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(await screen.findByTestId("vision-summary")).toHaveTextContent(
+      "Your last 1 position as White: 0% right first time",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Heat map on the board" })).toBeNull();
+    expect(screen.queryByTestId("heat-legend")).toBeNull();
+    expect(
+      within(screen.getByRole("list", { name: "Last sessions" })).getByRole("listitem"),
+    ).toHaveTextContent("White · 5 positions, stopped");
+  });
+
+  it("checks and captures: a second click of a double click on Done does not end the captures too", async () => {
+    visionBackend();
+    await openDrill("Checks and captures");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const done = screen.getByRole("button", { name: /^Done: no more checks/ });
+    fireEvent.click(done, { detail: 1 });
+    expect(current().hunt?.phase).toBe("captures");
+    fireEvent.click(screen.getByRole("button", { name: /^Done: no more captures/ }), { detail: 2 });
+    expect(current().status).toBe("asking");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent("Every capture");
+  });
+
+  it("checks and captures offers five or ten positions; a sprint chosen in another drill becomes five", async () => {
+    visionBackend();
+    await openDrill("Light or dark");
+    await choose("Length", "30 s sprint");
+    await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Checks and captures" }));
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Length" })).getByLabelText("5 positions"),
+    ).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByTestId("vision-counter")).toHaveTextContent("1 / 5");
+  });
+
   it("settings: the side, the coordinates and the length apply; stopping before any answer goes back", async () => {
     visionBackend();
     await openDrill("Find the square");
@@ -2685,11 +2901,12 @@ describe("learn the basics (Learn)", () => {
     expect(await screen.findByTestId("basics-lesson")).toHaveTextContent(title);
   }
 
-  it("is the first Learn tab: sixteen lessons, the first one suggested", async () => {
+  it("is the first Learn section: sixteen lessons, the first one suggested", async () => {
     resetLearnStore();
     basicsBackend();
     renderApp("/learn");
-    expect(await screen.findByRole("tab", { name: "Basics", selected: true })).toBeInTheDocument();
+    const main = await screen.findByRole("navigation", { name: "Main" });
+    expect(await within(main).findByRole("link", { name: "Basics" })).toHaveAttribute("aria-current", "page");
     const list = await screen.findByRole("list", { name: "Basics lessons" });
     const rows = within(list).getAllByRole("button");
     expect(rows.map((b) => b.getAttribute("aria-label"))).toEqual([

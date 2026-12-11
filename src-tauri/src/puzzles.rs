@@ -43,6 +43,35 @@ pub struct PuzzleFilter {
     pub seed: u32,
 }
 
+/// Learn → Tactics and mates: one round of a step's puzzles, easiest first.
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundFilter {
+    /// Every one of these themes (lichess names, e.g. "fork").
+    pub themes: Vec<String>,
+    /// None of these themes (e.g. "mate", so a fork puzzle is about winning material).
+    pub without: Vec<String>,
+    /// The highest rating taken (the beginner range).
+    pub max_rating: i64,
+    /// Which round: 0 is the easiest `size` puzzles, 1 the next `size`, and so on.
+    pub round: u32,
+    /// Puzzles in a round (1 to 50).
+    pub size: u32,
+}
+
+/// The most puzzles one round can have.
+pub const MAX_ROUND_SIZE: u32 = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PuzzleRound {
+    /// The round's puzzles, easiest first (by rating, then id); never the same puzzle twice.
+    pub puzzles: Vec<Puzzle>,
+    /// How many full rounds the matching puzzles make. A round past the last
+    /// starts from the first again.
+    pub rounds: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeCount {
@@ -107,25 +136,65 @@ impl PuzzleStore {
         values.extend(filter.themes.iter().map(|t| t.clone().into()));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                Ok(Puzzle {
-                    id: r.get(0)?,
-                    fen: r.get(1)?,
-                    moves: r
-                        .get::<_, String>(2)?
-                        .split(' ')
-                        .map(String::from)
-                        .collect(),
-                    rating: r.get(3)?,
-                    themes: r
-                        .get::<_, String>(4)?
-                        .split(' ')
-                        .map(String::from)
-                        .collect(),
-                })
-            })?
+            .query_map(rusqlite::params_from_iter(values), puzzle_from_row)?
             .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    /// One round of puzzles with every theme in `filter.themes` and none in
+    /// `filter.without`, rated up to `filter.max_rating`: the matching puzzles
+    /// are ordered easiest first (by rating, then id) and cut into rounds of
+    /// `filter.size`; round `filter.round` is returned (counting from the
+    /// first again after the last full round). Only full rounds are made, so
+    /// no round repeats a puzzle and no two rounds share one, until the count
+    /// starts again. Fewer matching puzzles than one round: they all, as round 0.
+    pub fn round(&self, filter: &RoundFilter) -> AppResult<PuzzleRound> {
+        if filter.size == 0 || filter.size > MAX_ROUND_SIZE {
+            return Err(AppError::InvalidInput(format!(
+                "a round has 1 to {MAX_ROUND_SIZE} puzzles, not {}",
+                filter.size
+            )));
+        }
+        let mut conditions = String::from("rating <= ?1");
+        let mut values: Vec<rusqlite::types::Value> = vec![filter.max_rating.into()];
+        for (theme, wanted) in filter
+            .themes
+            .iter()
+            .map(|t| (t, true))
+            .chain(filter.without.iter().map(|t| (t, false)))
+        {
+            values.push(theme.clone().into());
+            let test = if wanted { "> 0" } else { "= 0" };
+            conditions.push_str(&format!(
+                " AND instr(' ' || themes || ' ', ' ' || ?{} || ' ') {test}",
+                values.len()
+            ));
+        }
+        let matching: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM puzzles WHERE {conditions}"),
+            rusqlite::params_from_iter(values.iter()),
+            |r| r.get(0),
+        )?;
+        if matching == 0 {
+            return Ok(PuzzleRound {
+                puzzles: Vec::new(),
+                rounds: 0,
+            });
+        }
+        let size = i64::from(filter.size);
+        let rounds = (matching / size).max(1);
+        let offset = (i64::from(filter.round) % rounds) * size;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, fen, moves, rating, themes FROM puzzles WHERE {conditions}
+             ORDER BY rating, id LIMIT {size} OFFSET {offset}"
+        ))?;
+        let puzzles = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), puzzle_from_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(PuzzleRound {
+            puzzles,
+            rounds: u32::try_from(rounds).unwrap_or(u32::MAX),
+        })
     }
 
     /// The first puzzle matching `filter` that is not in `solved` (or the first one, if all are).
@@ -182,6 +251,25 @@ impl PuzzleStore {
         }
         Ok(ratings)
     }
+}
+
+/// A puzzle from a row of `id, fen, moves, rating, themes`.
+fn puzzle_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Puzzle> {
+    Ok(Puzzle {
+        id: r.get(0)?,
+        fen: r.get(1)?,
+        moves: r
+            .get::<_, String>(2)?
+            .split(' ')
+            .map(String::from)
+            .collect(),
+        rating: r.get(3)?,
+        themes: r
+            .get::<_, String>(4)?
+            .split(' ')
+            .map(String::from)
+            .collect(),
+    })
 }
 
 fn sha256_of(path: &Path) -> AppResult<String> {
@@ -458,6 +546,154 @@ p4\tr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\tf1b5 a7a6 
                 .unwrap(),
             [2300, 600]
         );
+    }
+
+    /// `(id, rating, themes)` rows for the round tests; the position does not matter there.
+    fn set_of(rows: &[(&str, i64, &str)]) -> String {
+        let mut text = String::from(HEADER);
+        for (id, rating, themes) in rows {
+            text.push_str(&format!(
+                "\n{id}\t6k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 1\th7h6 a1a8\t{rating}\t{themes}"
+            ));
+        }
+        text + "\n"
+    }
+
+    fn round_filter(themes: &[&str], without: &[&str], max: i64, round: u32) -> RoundFilter {
+        RoundFilter {
+            themes: themes.iter().map(|t| t.to_string()).collect(),
+            without: without.iter().map(|t| t.to_string()).collect(),
+            max_rating: max,
+            round,
+            size: 5,
+        }
+    }
+
+    #[test]
+    fn a_round_is_the_easiest_puzzles_of_its_themes_and_rounds_never_share_one() {
+        // 23 beginner forks (ratings with ties), forks that mate, harder forks, pins.
+        let mut rows: Vec<(String, i64, &str)> = (0..23)
+            .map(|i| {
+                (
+                    format!("f{i:02}"),
+                    900 - (i / 2) * 25,
+                    "fork short middlegame",
+                )
+            })
+            .collect();
+        rows.extend((0..3).map(|i| (format!("m{i}"), 400, "fork mate mateIn2")));
+        rows.extend((0..4).map(|i| (format!("h{i}"), 1200, "fork short")));
+        rows.extend((0..5).map(|i| (format!("p{i}"), 500, "pin short")));
+        let borrowed: Vec<(&str, i64, &str)> = rows
+            .iter()
+            .map(|(id, r, t)| (id.as_str(), *r, *t))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let store = PuzzleStore::open(
+            &dir.path().join(STORE_FILE_NAME),
+            &gz(&set_of(&borrowed), dir.path(), "s.gz"),
+        )
+        .unwrap();
+
+        let rounds: Vec<PuzzleRound> = (0..4)
+            .map(|r| {
+                store
+                    .round(&round_filter(&["fork"], &["mate"], 999, r))
+                    .unwrap()
+            })
+            .collect();
+        // 23 matching puzzles make 4 full rounds of 5 (the last 3 are never shown).
+        assert!(rounds.iter().all(|r| r.rounds == 4 && r.puzzles.len() == 5));
+        let all: Vec<&Puzzle> = rounds.iter().flat_map(|r| &r.puzzles).collect();
+        // No repeats within a round or across rounds.
+        assert_eq!(all.iter().map(|p| &p.id).collect::<HashSet<_>>().len(), 20);
+        // Easiest first: ratings never go down, ties by id; only beginner forks without mate.
+        for pair in all.windows(2) {
+            assert!((pair[0].rating, &pair[0].id) < (pair[1].rating, &pair[1].id));
+        }
+        assert!(all.iter().all(|p| p.rating <= 999
+            && p.themes.contains(&"fork".to_string())
+            && !p.themes.contains(&"mate".to_string())));
+        // The easiest: f22 (rating 625), then f21 and f20 (650, by id), …
+        assert_eq!(
+            rounds[0]
+                .puzzles
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            ["f22", "f20", "f21", "f18", "f19"]
+        );
+        // After the last full round, the first comes again.
+        assert_eq!(
+            store
+                .round(&round_filter(&["fork"], &["mate"], 999, 4))
+                .unwrap(),
+            rounds[0]
+        );
+        // Without the exclusion, the forks that mate (rated 400) come first.
+        let with_mates = store.round(&round_filter(&["fork"], &[], 999, 0)).unwrap();
+        assert_eq!(with_mates.puzzles[0].id, "m0");
+        assert_eq!(with_mates.rounds, 5); // 26 puzzles
+        // A higher limit lets the harder forks in, after the others.
+        let harder = store
+            .round(&round_filter(&["fork"], &["mate"], 1399, 4))
+            .unwrap();
+        assert_eq!(harder.rounds, 5); // 27 puzzles
+        assert_eq!(
+            harder
+                .puzzles
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            ["f03", "f00", "f01", "h0", "h1"]
+        );
+    }
+
+    #[test]
+    fn a_small_or_empty_match_and_a_wrong_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PuzzleStore::open(
+            &dir.path().join(STORE_FILE_NAME),
+            &gz(SET, dir.path(), "s.gz"),
+        )
+        .unwrap();
+        // Fewer than a round: all of them, as the only round.
+        let forks = store.round(&round_filter(&["fork"], &[], 9999, 3)).unwrap();
+        assert_eq!(forks.rounds, 1);
+        assert_eq!(
+            forks.puzzles.iter().map(|p| &p.id).collect::<Vec<_>>(),
+            ["p2", "p4"]
+        );
+        // Whole theme names only, and nothing at all.
+        let none = store.round(&round_filter(&["mate"], &[], 9999, 0)).unwrap();
+        assert_eq!(
+            none,
+            PuzzleRound {
+                puzzles: vec![],
+                rounds: 0
+            }
+        );
+        // Every theme must match; a theme left out removes its puzzles.
+        let both = store
+            .round(&round_filter(
+                &["fork", "opening"],
+                &["middlegame"],
+                9999,
+                0,
+            ))
+            .unwrap();
+        assert_eq!(both.puzzles.len(), 1);
+        assert_eq!(both.puzzles[0].id, "p2");
+        for size in [0, MAX_ROUND_SIZE + 1] {
+            let filter = RoundFilter {
+                size,
+                ..round_filter(&["fork"], &[], 9999, 0)
+            };
+            assert!(matches!(
+                store.round(&filter),
+                Err(AppError::InvalidInput(_))
+            ));
+        }
     }
 
     #[test]

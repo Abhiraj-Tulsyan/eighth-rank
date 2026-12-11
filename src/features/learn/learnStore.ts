@@ -1,9 +1,10 @@
 /**
- * What the Learn page shows: the tab, the item picked in each tab, the opening
- * being practised and the endgame being played (Basics and Board vision keep
- * their own state, in basics/basicsStore.ts and vision/visionStore.ts). Kept while the app runs, so
- * leaving the page and coming back returns to it. The rules live in the pure
- * modules (openingPractice.ts, endgameSession.ts); this only holds the state.
+ * What the Learn sections show: the section opened last, the item picked in
+ * each section, the opening being practised and the endgame being played
+ * (Basics and Board vision keep their own state, in basics/basicsStore.ts and
+ * vision/visionStore.ts). Kept while the app runs, so leaving a section and
+ * coming back returns to it. The rules live in the pure modules
+ * (openingPractice.ts, endgameSession.ts); this only holds the state.
  */
 import { create } from "zustand";
 import type { Color, Game, Role, SquareName } from "@/features/game/game";
@@ -11,10 +12,19 @@ import { type EndgameSession, playLearnerMove, startSession } from "./endgameSes
 import { ENDGAMES, endgameById } from "./endgames";
 import { type Practice, playBookMove, startPractice, tryMove } from "./openingPractice";
 
-export type LearnTab = "basics" | "vision" | "openings" | "endgames" | "championships";
+/** The Learn sections, each a page of its own under Learn in the menu (/learn/basics …). */
+export type LearnSection =
+  | "basics"
+  | "tactics"
+  | "vision"
+  | "openings"
+  | "endgames"
+  | "draws"
+  | "championships";
 
 interface LearnState {
-  tab: LearnTab;
+  /** The section opened last: Learn in the menu goes back to it. */
+  section: LearnSection;
   /** Openings: the search text, the family being browsed and the opening shown. */
   query: string;
   family: string | null;
@@ -47,7 +57,7 @@ interface LearnActions {
 }
 
 export const LEARN_START: LearnState = {
-  tab: "basics",
+  section: "basics",
   query: "",
   family: null,
   openingId: null,

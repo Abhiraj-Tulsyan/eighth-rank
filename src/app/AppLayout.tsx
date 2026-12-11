@@ -1,25 +1,36 @@
-import { AppShell, Badge, Group, Image, NavLink, Stack, Text } from "@mantine/core";
+import { AppShell, Badge, Group, Image, NavLink, ScrollArea, Text } from "@mantine/core";
 import {
   IconChartLine,
   IconChess,
+  IconChevronDown,
   IconCpu,
   IconHistory,
   IconPuzzle,
   IconSchool,
   IconSettings,
 } from "@tabler/icons-react";
-import { Link, useRouterState } from "@tanstack/react-router";
-import { type ReactNode, useEffect } from "react";
+import { Link, useLinkProps, useRouterState } from "@tanstack/react-router";
+import { type ReactNode, useEffect, useId } from "react";
 import logoUrl from "@/assets/logo.svg";
 import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
 import { ErrorReportDialog } from "@/features/errors/ErrorReportDialog";
 import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/TestErrors";
+import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
+import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
-type Destination = "/" | "/games" | "/analysis" | "/puzzles" | "/learn" | "/engines" | "/settings";
+type Destination =
+  | "/"
+  | "/games"
+  | "/analysis"
+  | "/puzzles"
+  | "/learn"
+  | "/engines"
+  | "/settings"
+  | (typeof LEARN_SECTIONS)[number]["to"];
 
 const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Play", icon: <IconChess size={18} /> },
@@ -43,12 +54,15 @@ function NavItem({
   icon,
   active,
   badge,
+  sub = false,
 }: {
   to: Destination;
   label: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   active: boolean;
   badge?: ReactNode;
+  /** A section under another item (Learn's): smaller, under the item's label. */
+  sub?: boolean;
 }) {
   return (
     <NavLink
@@ -56,8 +70,48 @@ function NavItem({
       leftSection={icon}
       rightSection={badge}
       active={active}
+      className={sub ? classes.subItem : undefined}
       renderRoot={(props) => <Link to={to} {...props} />}
     />
+  );
+}
+
+/**
+ * Learn, and its sections under it while a Learn section is open (nothing is
+ * in the page while they are folded away). Learn itself goes back to the
+ * section opened last (Basics at first). Only the section shown is the
+ * current page (aria-current); Learn says whether its sections are shown
+ * (aria-expanded) and where they are (aria-controls). They appear at once,
+ * without an unfolding animation, so nothing moves under the pointer.
+ */
+function LearnNav({ pathname, icon }: { pathname: string; icon: ReactNode }) {
+  const last = useLearnStore((s) => s.section);
+  const open = pathname === "/learn" || pathname.startsWith("/learn/");
+  const target = LEARN_SECTIONS.find((s) => s.id === last)?.to ?? "/learn/basics";
+  // A link to the last section, without the "current page" mark the router gives the link to the page shown.
+  const { "aria-current": _current, ...link } = useLinkProps({ to: target });
+  const sectionsId = useId();
+  return (
+    <>
+      <NavLink
+        label="Learn"
+        leftSection={icon}
+        rightSection={
+          <IconChevronDown size={16} className={classes.chevron} data-open={open || undefined} aria-hidden />
+        }
+        href={link.href}
+        onClick={link.onClick}
+        aria-expanded={open}
+        aria-controls={sectionsId}
+        data-testid="nav-learn"
+      />
+      <div id={sectionsId} className={classes.subItems} hidden={!open}>
+        {open &&
+          LEARN_SECTIONS.map((s) => (
+            <NavItem key={s.to} to={s.to} label={s.label} active={pathname === s.to} sub />
+          ))}
+      </div>
+    </>
   );
 }
 
@@ -83,44 +137,57 @@ export function AppLayout({ children }: { children: ReactNode }) {
   return (
     <AppShell navbar={{ width: 196, breakpoint: 0 }} footer={{ height: 30 }} padding={0}>
       <AppShell.Navbar p="xs">
-        <Stack justify="space-between" h="100%">
-          <div>
-            <Group gap="xs" px="xs" py="sm">
-              <Image src={logoUrl} alt="" w={34} h={34} />
-              <Text fw={700} size="lg">
-                8th Rank
-              </Text>
-            </Group>
-            <nav aria-label="Main">
-              {NAV.map((item) => (
+        <AppShell.Section>
+          <Group gap="xs" px="xs" py="sm">
+            <Image src={logoUrl} alt="" w={34} h={34} />
+            <Text fw={700} size="lg">
+              8th Rank
+            </Text>
+          </Group>
+        </AppShell.Section>
+        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines and Settings stay below. */}
+        <AppShell.Section
+          grow
+          component={ScrollArea}
+          type="auto"
+          offsetScrollbars="y"
+          className={classes.mainNav}
+        >
+          <nav aria-label="Main">
+            {NAV.map((item) =>
+              item.to === "/learn" ? (
+                <LearnNav key={item.to} pathname={pathname} icon={item.icon} />
+              ) : (
                 <NavItem
                   key={item.to}
                   {...item}
                   active={pathname === item.to}
                   badge={item.to === "/puzzles" ? <DueBadge /> : undefined}
                 />
-              ))}
-              {SOON.map((item) => (
-                <NavLink
-                  key={item.label}
-                  label={item.label}
-                  leftSection={item.icon}
-                  disabled
-                  rightSection={
-                    <Badge size="xs" variant="light" color="gray">
-                      Soon
-                    </Badge>
-                  }
-                />
-              ))}
-            </nav>
-          </div>
+              ),
+            )}
+            {SOON.map((item) => (
+              <NavLink
+                key={item.label}
+                label={item.label}
+                leftSection={item.icon}
+                disabled
+                rightSection={
+                  <Badge size="xs" variant="light" color="gray">
+                    Soon
+                  </Badge>
+                }
+              />
+            ))}
+          </nav>
+        </AppShell.Section>
+        <AppShell.Section>
           <nav aria-label="App">
             {BOTTOM.map((item) => (
               <NavItem key={item.to} {...item} active={pathname === item.to} />
             ))}
           </nav>
-        </Stack>
+        </AppShell.Section>
       </AppShell.Navbar>
 
       <AppShell.Main className={classes.main}>

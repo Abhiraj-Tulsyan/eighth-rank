@@ -3,6 +3,7 @@ pub mod db;
 pub mod engine;
 pub mod error;
 pub mod error_reports;
+pub mod links;
 pub mod puzzles;
 pub mod speech;
 pub mod startup_env;
@@ -50,6 +51,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_stop,
             commands::speech_say,
             commands::puzzles_next,
+            commands::puzzles_round,
             commands::puzzles_record,
             commands::puzzles_themes,
             commands::puzzles_stats,
@@ -74,6 +76,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::update_install::<R>,
             commands::error_report_prepare,
             commands::error_report_send,
+            commands::open_link,
             commands::error_reports_pending,
             commands::error_report_forget,
             commands::error_reports_test_mode,

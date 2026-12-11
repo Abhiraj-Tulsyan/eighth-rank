@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { SquareName } from "@/features/game/game";
-import { answerOf } from "./drills";
+import { missedMoves } from "./checksCaptures";
+import { answerOf, makeQuestion } from "./drills";
 import { Rng } from "./random";
 import type { PastAnswer } from "./selection";
 import {
   answer,
   chooseSide,
   DEFAULT_VISION_SETTINGS,
+  huntDone,
+  huntTry,
   isOver,
+  lengthFor,
+  lengthsOf,
+  MAX_ANSWER_MS,
   MAX_SAME_SIDE,
   next,
   plannedQuestions,
@@ -274,5 +280,136 @@ describe("a Board vision session", () => {
       return s.answers.map((a) => a.code);
     };
     expect(run(5)).toEqual(run(5));
+  });
+});
+
+/**
+ * OKR9A (a lichess puzzle's start), White to move: White Kf3 and Ra1, Black
+ * Kc3, Rc6 and pawns a6 and f4. Worked out by hand: the checks are Ra3+ (along
+ * the 3rd rank) and Rc1+ (up the c-file); the captures Kxf4 (f4 is not
+ * defended) and Rxa6. Kf3's e3 and g3 are guarded by the f4 pawn.
+ */
+function onOKR9A(): VisionSession {
+  const s = start({
+    drill: "checks-captures",
+    settings: { ...DEFAULT_VISION_SETTINGS, side: "white", length: "5" },
+  });
+  const question = makeQuestion(
+    "checks-captures",
+    { target: "OKR9A", review: false },
+    { rng: new Rng(1), pieces: "all", yesNo: { yes: 0, no: 0 } },
+  );
+  return { ...s, question };
+}
+
+describe("checks and captures", () => {
+  it("asks positions with the side the board is seen from to move; five or ten of them, never a sprint", () => {
+    for (const side of ["white", "black"] as const) {
+      let s = start({
+        drill: "checks-captures",
+        settings: { ...DEFAULT_VISION_SETTINGS, side, length: "5" },
+      });
+      expect(plannedQuestions(s.settings)).toBe(5);
+      for (let i = 0; i < 5; i++) {
+        const q = s.question;
+        if (q.kind !== "checks-captures") throw new Error("not a position");
+        expect(q.position.side).toBe(side);
+        expect(s.hunt).toEqual({ phase: "checks", found: { checks: [], captures: [] }, tries: [] });
+        s = huntDone(huntDone(s, s.askedAt + 1000), s.askedAt + 2000);
+        expect(s.status).toBe("answered");
+        s = next(s, s.askedAt + 3000);
+      }
+      expect(s.status).toBe("done");
+      expect(new Set(s.answers.map((a) => a.target)).size).toBe(5);
+    }
+    expect(lengthsOf("checks-captures")).toEqual(["5", "10"]);
+    expect(lengthsOf("find-square")).toEqual(["10", "20", "sprint"]);
+    expect(lengthFor("checks-captures", "sprint")).toBe("5");
+    expect(lengthFor("checks-captures", "10")).toBe("10");
+    expect(lengthFor("find-square", "5")).toBe("10");
+  });
+
+  it("first every check, then every capture: each found once, the rest wrong tries, Done goes on", () => {
+    let s = onOKR9A();
+    s = huntTry(s, "a1", "a3");
+    expect(s.hunt?.tries.at(-1)).toMatchObject({ verdict: "found", text: "Ra3+ gives check." });
+    s = huntTry(s, "a1", "a3");
+    expect(s.hunt?.tries.at(-1)).toMatchObject({ verdict: "again", text: "You found Ra3+ already." });
+    s = huntTry(s, "f3", "f4");
+    expect(s.hunt?.tries.at(-1)?.text).toBe("Kxf4 is a capture, not a check. Captures come next.");
+    s = huntTry(s, "a1", "a2");
+    expect(s.hunt?.tries.at(-1)).toMatchObject({ verdict: "wrong", text: "Ra2 is not a check." });
+    s = huntTry(s, "f3", "e3");
+    expect(s.hunt?.tries.at(-1)?.text).toBe("Your king cannot go to e3: it would be in check there.");
+    expect(s.hunt?.found).toEqual({ checks: ["a1a3"], captures: [] });
+
+    s = huntDone(s, T0 + 10_000);
+    expect(s.status).toBe("asking");
+    expect(s.hunt?.phase).toBe("captures");
+    s = huntTry(s, "f3", "f4");
+    expect(s.hunt?.tries.at(-1)).toMatchObject({ verdict: "found", text: "Kxf4 takes the pawn on f4." });
+    s = huntTry(s, "a1", "c1");
+    expect(s.hunt?.tries.at(-1)?.text).toBe("Rc1+ gives check but takes nothing.");
+
+    s = huntDone(s, T0 + 20_000);
+    expect(s.status).toBe("answered");
+    expect(s.verdict).toEqual({
+      correct: false,
+      given: "checks a1a3; captures f3f4; wrong 4",
+      answer: "2 checks, 2 captures",
+      sentence: "You found 1 of 2 checks and 1 of 2 captures; you missed Rc1+ and Rxa6; 4 wrong tries.",
+    });
+    // Timed from when "Seen from White" has gone (SIDE_FLASH_MS after the start).
+    expect(s.answers[0]).toMatchObject({ target: "OKR9A", code: "OKR9A", correct: false, ms: 19_000 });
+    expect(missedMoves(s.answers)).toEqual(["Rc1+", "Rxa6"]);
+    // Nothing more is taken once answered.
+    expect(huntTry(s, "a1", "a6")).toBe(s);
+    expect(huntDone(s, T0 + 30_000)).toBe(s);
+  });
+
+  it("everything found with no wrong try is right; a repeat and the order do not matter", () => {
+    let s = onOKR9A();
+    s = huntTry(huntTry(s, "a1", "c1"), "a1", "a3");
+    s = huntTry(s, "a1", "c1"); // again: not wrong
+    s = huntDone(s, T0 + 5000);
+    s = huntTry(huntTry(s, "a1", "a6"), "f3", "f4");
+    s = huntDone(s, T0 + 9000);
+    expect(s.verdict?.correct).toBe(true);
+    expect(s.verdict?.sentence).toBe("You found both checks and both captures.");
+    expect(score(s)).toMatchObject({ answered: 1, correct: 1 });
+    expect(missedMoves(s.answers)).toEqual([]);
+  });
+
+  it("is saved like the other drills: the position's id, what was found, no variant", () => {
+    let s = onOKR9A();
+    s = huntDone(huntDone(huntTry(s, "a1", "a3"), T0 + 1000), T0 + 2000);
+    s = stop(s, T0 + 3000);
+    expect(toSaved(s)).toMatchObject({
+      drill: "checks-captures",
+      variant: "",
+      side: "white",
+      plannedQuestions: 5,
+      sprintSeconds: null,
+      completed: false,
+      answers: [
+        {
+          side: "white",
+          target: "OKR9A",
+          prompt: "OKR9A",
+          given: "checks a1a3; captures ; wrong 0",
+          correct: false,
+          review: false,
+          ms: 1000, // from the end of the side's flash
+        },
+      ],
+    });
+  });
+
+  it("a move tried in another drill changes nothing; an answer's time is kept up to an hour", () => {
+    const other = start();
+    expect(huntTry(other, "e2", "e4")).toBe(other);
+    expect(huntDone(other, T0 + 1)).toBe(other);
+    const late = answer(other, "a1", other.askedAt + 3 * MAX_ANSWER_MS);
+    expect(late.answers[0]?.ms).toBe(MAX_ANSWER_MS);
   });
 });

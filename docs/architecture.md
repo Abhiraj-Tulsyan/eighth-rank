@@ -94,7 +94,8 @@ UI (move list, board badge, eval bar, engine lines, safety view)
 - **The Learn page's endgames use their own engine process** (the bundled
   Stockfish at full strength, `learn/learnEngine.ts`), started when the first
   computer move is needed and closed when the position is left, so the Play
-  page's strength settings never change under a game in progress.
+  page's strength settings never change under a game in progress. Theoretical
+  draws uses the same to evaluate the learner's moves at a fixed depth.
 - **The rules are checked against real data:** 518 lichess games
   (`lichessDataset.test.ts`) and the real Stockfish (`realEngineJudging.test.ts`).
 - **The coach claims only what it checks.** `coach/see.ts` is an exact static
@@ -161,6 +162,50 @@ second. On a normal exit the app also kills every engine explicitly.
 - **Progress** is one setting, `learn.basics` (a small JSON of finished lessons and the steps
   done in the others, by their ids), so it needs no migration.
 
+## Learn: Tactics and mates
+
+- **Topics are data.** `src/features/learn/tactics/topics.ts` holds the puzzle path (seven
+  tactics) and the checkmate patterns (ten mates): each has its explanation, an example
+  position with its moves, and which puzzles it takes (lichess themes wanted and left out,
+  the highest rating). `topics.test.ts` checks every example with chessops (legal, the moves
+  legal, the mates mate, and the tactic or pattern really there: the fork attacks two pieces,
+  the pin pins, every escape square of a mate covered or blocked as the pattern says), and
+  `topicsData.test.ts` checks each topic against the bundled puzzle set.
+- **Rounds come from Rust.** `puzzles_round` (`src-tauri/src/puzzles.rs`, `round`) orders a
+  topic's puzzles easiest first (rating, then id), cuts them into full rounds of 10 and
+  returns the one asked for, so a round never repeats a puzzle and rounds never share one
+  until the count starts again.
+- **The rule and progress** are in `progress.ts`: a topic is done at 8 of a round's 10 solved
+  at the first try (no wrong move, no hint, no solution). Progress is one setting,
+  `learn.tactics` (topics done; per topic the round, its results so far and the best score),
+  so it needs no migration and a round carries on after a restart.
+- **One puzzle player.** `src/features/puzzles/PuzzlePlayer.tsx` (the board, the moves, the
+  replies, the hint, the solution, the red tint on a wrong move) is shared by Puzzles →
+  Lichess puzzles and Tactics and mates. `TacticsSection` is one of the Learn sections in the
+  menu (`LEARN_SECTIONS` in `LearnPage.tsx`, the route `/learn/tactics`).
+
+## Learn: Theoretical draws
+
+- **Stockfish judges, as the eval bar reads.** After a defending move the page's own Stockfish
+  (`learnEngine.ts`, not the Play page's) searches the position to depth 16 from a fresh start
+  (`ucinewgame`, one thread: the same position always gets the same answer, well under a second
+  on a slow laptop). The move holds when the side trying to win has no forced mate and is at most
+  1.5 pawns ahead (`verdict.ts`); the panel says it is the engine's judgement: "Stockfish: still a
+  draw (+0.2)", "Stockfish: this loses (+6.3)" or "(mate in 6)". No endgame tables are shipped.
+- **Lessons are data** (`src/features/learn/draws/lessons.ts`): read steps (a position and its
+  idea, from the endgame books), questions ("Can White win this?"), hold steps (find a move that
+  holds: the moves listed are exactly those Stockfish judges to hold at that depth) and a
+  practice. Hold and question steps run on the Basics step engine (`basics/steps.ts`), so a hold
+  step answers at once; Stockfish's numbers, best reply and preferred move follow.
+  `realEngineDraws.test.ts` checks every lesson with the real Stockfish as the app asks it.
+- **Why a move loses** (`explain.ts`): Stockfish's best reply (from the same search) and what it
+  does on the board (mate, a capture, a promotion, taking the opposition in a pawn ending, each
+  checked on the board), and the move Stockfish preferred (a search of the position before).
+- **Holding the draw** (`practice.ts`): the computer's move is Stockfish's best reply from the
+  search that judged the learner's move. After a losing move it is played and the game stops, to
+  be taken back. A draw by the rules or the step's number of moves without a losing one is held.
+- **Progress** is one setting, `learn.draws`, the same shape as Basics' (no migration).
+
 ## Learn: Board vision
 
 - **Pure modules, one board.** `src/features/learn/vision/` holds the drills as pure,
@@ -179,10 +224,27 @@ second. On a normal exit the app also kills every engine explicitly.
   never more than three in a row), and always shown: a tag and the prompt in the side's colour,
   a strip under the board, and a one-second flash on the board when the side changes. The flash
   never blocks the board; the answer's time starts when it ends.
+- **Checks and captures** (`checksCaptures.ts`) asks about positions instead of squares: 500
+  lichess puzzle starts picked at build time by `scripts/select-checks-captures.mjs` (data in
+  `src/features/learn/data/checks-captures.tsv`), half with each side to move; the side the
+  board is seen from is the side to move. Every legal move is counted once per from-to pair
+  (a promotion is a check if any piece it may become gives check), the moves are played on the
+  board and put back, and a move that is not legal is explained (pinned piece, king into check).
 - **Saved per answer** in the database (`vision_sessions`, `vision_answers`, migration 0003):
   the side, the item asked, the question in short form, the first answer, right or wrong, and the time.
   Accuracy, medians and heat maps are worked out from those rows, so they can be shown in
   other ways later without a migration.
+- **Two drills with sessions of their own** (`memoryStore.ts`), listed and saved like the rest:
+  *Remember a position* (`positionMemory.ts`: random legal positions checked with chessops'
+  setup validation, or a World Championship position after moves 10 to 40; a placement scored
+  square by square; `memorySession.ts`: five positions, each shown, hidden, put back and
+  checked) and *Moves in your head* (`movesInHead.ts`: opening lines from the lichess list in
+  notation and words, three kinds of question answered with chessops on the position they lead
+  to; `movesSession.ts`: the level, 2 to 10 moves, up after two right, down after a miss).
+  Remember a position saves one answer per square judged (target: the square; prompt: the
+  position's number and the piece there), so its progress counts pieces; Moves in your head
+  saves one per question with the level first in its prompt, from which the next session's
+  level is worked out. No migration: the tables take any drill name.
 
 ## Blindfold: speaking and listening
 
@@ -285,7 +347,7 @@ eighth-rank/
 │   │   ├── board/              chessground wrapper, promotion picker
 │   │   ├── coach/              the coach's sentences and the safety view (exact chess logic)
 │   │   ├── game/               game state, SAN move list, game-end rules
-│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, World Championship games
+│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), World Championship games
 │   │   │   └── data/           the bundled opening list and games (sources in its README)
 │   │   ├── settings/
 │   │   └── updates/            Settings → Updates: checking, installing, the notice

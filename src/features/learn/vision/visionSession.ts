@@ -6,6 +6,7 @@
 import { opposite } from "chessops/util";
 import type { Color, SquareName } from "@/features/game/game";
 import type { VisionSessionInput_Deserialize } from "@/lib/bindings";
+import { encodeHunt, type HuntPhase, type HuntTry, judgeTry } from "./checksCaptures";
 import {
   answerOf,
   type DrillId,
@@ -22,7 +23,7 @@ import { median, type PastAnswer, pickNext } from "./selection";
 
 export type SideSetting = Color | "random";
 export type CoordinatesSetting = "edges" | "squares" | "hidden";
-export type LengthSetting = "10" | "20" | "sprint";
+export type LengthSetting = "5" | "10" | "20" | "sprint";
 
 export interface VisionSettings {
   side: SideSetting;
@@ -31,6 +32,20 @@ export interface VisionSettings {
 }
 
 export const DEFAULT_VISION_SETTINGS: VisionSettings = { side: "random", coordinates: "edges", length: "10" };
+
+/** The lengths a drill offers: a checks-and-captures position takes a while, so five or ten, and no sprint. */
+export function lengthsOf(drill: DrillId): readonly LengthSetting[] {
+  return drill === "checks-captures" ? ["5", "10"] : ["10", "20", "sprint"];
+}
+
+/** The length setting as it applies to a drill: the one chosen if the drill offers it, else its first. */
+export function lengthFor(drill: DrillId, length: LengthSetting): LengthSetting {
+  const offered = lengthsOf(drill);
+  return offered.includes(length) ? length : (offered[0] as LengthSetting);
+}
+
+/** An answer's time is kept up to an hour (longer is the app left open, not thinking). */
+export const MAX_ANSWER_MS = 60 * 60 * 1000;
 
 /** A sprint lasts this long. */
 export const SPRINT_SECONDS = 30;
@@ -55,6 +70,16 @@ export interface SessionAnswer {
   correct: boolean;
   review: boolean;
   ms: number;
+}
+
+/** Checks and captures: the position on screen being worked through. */
+export interface Hunt {
+  /** First every check, then every capture. */
+  phase: HuntPhase;
+  /** The moves found in each phase (their keys, "f1b5"), in the order found. */
+  found: { checks: string[]; captures: string[] };
+  /** Every move tried, the last one last. */
+  tries: HuntTry[];
 }
 
 export interface VisionSession {
@@ -85,6 +110,8 @@ export interface VisionSession {
   verdict: Verdict | null;
   /** Every-square-it-reaches: the squares clicked so far. */
   picked: SquareName[];
+  /** Checks and captures: the work on the position on screen (null in the other drills). */
+  hunt: Hunt | null;
   answers: SessionAnswer[];
   yesNo: YesNoCount;
   /** Stopped before the end. */
@@ -123,7 +150,7 @@ function ask(session: Omit<VisionSession, "question"> & { question?: Question },
   const side = chooseSide(session.settings.side, session.sides, rng);
   const flash = session.sides.at(-1) !== side; // the first question, or a new side
   const lately = session.answers.map((a) => a.target);
-  const pick = pickNext(itemsOf(session.drill), session.history[side], rng, lately);
+  const pick = pickNext(itemsOf(session.drill, side), session.history[side], rng, lately);
   const question = makeQuestion(session.drill, pick, { rng, pieces: session.pieces, yesNo: session.yesNo });
   return {
     ...session,
@@ -137,6 +164,10 @@ function ask(session: Omit<VisionSession, "question"> & { question?: Question },
     askedAt: flash ? now + SIDE_FLASH_MS : now,
     verdict: null,
     picked: [],
+    hunt:
+      question.kind === "checks-captures"
+        ? { phase: "checks", found: { checks: [], captures: [] }, tries: [] }
+        : null,
   };
 }
 
@@ -159,6 +190,7 @@ export function startVisionSession(options: StartOptions): VisionSession {
       askedAt: now,
       verdict: null,
       picked: [],
+      hunt: null,
       answers: [],
       yesNo: { yes: 0, no: 0 },
       stopped: false,
@@ -181,7 +213,7 @@ export function answer(
   if (session.status !== "asking") return session;
   const q = session.question;
   const verdict = judge(q, given, session.side);
-  const ms = Math.max(0, Math.round(now - session.askedAt));
+  const ms = Math.min(MAX_ANSWER_MS, Math.max(0, Math.round(now - session.askedAt)));
   const record: SessionAnswer = {
     side: session.side,
     target: q.target,
@@ -221,6 +253,32 @@ export function togglePick(session: VisionSession, square: SquareName): VisionSe
     ? session.picked.filter((sq) => sq !== square)
     : [...session.picked, square];
   return { ...session, picked };
+}
+
+/**
+ * Checks and captures: a move tried on the board. A check (in the first
+ * phase) or a capture (in the second) is counted once; anything else is a
+ * wrong try. The piece always goes back.
+ */
+export function huntTry(session: VisionSession, from: SquareName, to: SquareName): VisionSession {
+  const q = session.question;
+  const hunt = session.hunt;
+  if (session.status !== "asking" || q.kind !== "checks-captures" || !hunt) return session;
+  const tried = judgeTry(q.position.fen, q, hunt.phase, hunt.found[hunt.phase], from, to);
+  const found =
+    tried.verdict === "found" && tried.key
+      ? { ...hunt.found, [hunt.phase]: [...hunt.found[hunt.phase], tried.key] }
+      : hunt.found;
+  return { ...session, hunt: { ...hunt, found, tries: [...hunt.tries, tried] } };
+}
+
+/** Checks and captures: "Done". After the checks come the captures; after the captures, the answer. */
+export function huntDone(session: VisionSession, now: number): VisionSession {
+  const hunt = session.hunt;
+  if (session.status !== "asking" || !hunt) return session;
+  if (hunt.phase === "checks") return { ...session, hunt: { ...hunt, phase: "captures" } };
+  const wrong = hunt.tries.filter((t) => t.verdict === "wrong").length;
+  return answer(session, encodeHunt({ ...hunt.found, wrong }), now);
 }
 
 function finish(session: VisionSession, now: number, stopped: boolean): VisionSession {

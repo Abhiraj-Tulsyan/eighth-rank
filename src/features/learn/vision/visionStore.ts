@@ -1,5 +1,5 @@
 /**
- * What the Board vision tab shows: the drill page open, its settings, the
+ * What Learn → Board vision shows: the drill page open, its settings, the
  * session being played, and the progress loaded from the database. The rules
  * live in the pure modules (visionSession.ts, drills.ts, selection.ts); this
  * holds the state, saves finished sessions and reloads progress.
@@ -15,6 +15,9 @@ import type { PastAnswer } from "./selection";
 import {
   answer,
   DEFAULT_VISION_SETTINGS,
+  huntDone,
+  huntTry,
+  lengthFor,
   next,
   startVisionSession,
   stop,
@@ -71,6 +74,10 @@ interface VisionActions {
   pick(square: SquareName): void;
   /** Every square it reaches: the squares picked are the answer. */
   check(now?: number): void;
+  /** Checks and captures: a move tried on the board (it always goes back). */
+  huntTry(from: SquareName, to: SquareName): void;
+  /** Checks and captures: Done with the checks, or with the captures (the answer). */
+  huntDone(now?: number): void;
   next(now?: number): void;
   /** A sprint's clock: ends the session when its time is up. */
   tick(now?: number): void;
@@ -173,7 +180,7 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
         session: startVisionSession({
           drill,
           pieces: pieces[group] ?? "all",
-          settings,
+          settings: { ...settings, length: lengthFor(drill, settings.length) },
           history,
           seed: options.seed ?? randomSeed(),
           now: options.now ?? Date.now(),
@@ -192,6 +199,14 @@ export const useVisionStore = create<VisionState & VisionActions>()((set, get) =
 
     check(now = Date.now()) {
       update((s) => (s.question.kind === "reach" ? answer(s, s.picked, now) : s));
+    },
+
+    huntTry(from, to) {
+      update((s) => huntTry(s, from, to));
+    },
+
+    huntDone(now = Date.now()) {
+      update((s) => huntDone(s, now));
     },
 
     next(now = Date.now()) {

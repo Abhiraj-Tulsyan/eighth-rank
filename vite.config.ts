@@ -100,6 +100,10 @@ export default defineConfig({
         "src/features/analysis/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
         // Learn → Basics: the rules of chess as taught; a wrong lesson teaches a wrong rule.
         "src/features/learn/basics/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // Learn → Tactics and mates: the examples and the rule that says a step is done.
+        "src/features/learn/tactics/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // Learn → Theoretical draws: every verdict and every sentence must be true.
+        "src/features/learn/draws/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
         // The coach and the safety view: every sentence must be true.
         "src/features/coach/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
       },

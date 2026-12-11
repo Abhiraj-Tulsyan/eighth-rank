@@ -16,6 +16,14 @@ import { Route as GamesRouteImport } from './routes/games'
 import { Route as LearnRouteImport } from './routes/learn'
 import { Route as PuzzlesRouteImport } from './routes/puzzles'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as LearnIndexRouteImport } from './routes/learn/index'
+import { Route as LearnBasicsRouteImport } from './routes/learn/basics'
+import { Route as LearnChampionshipsRouteImport } from './routes/learn/championships'
+import { Route as LearnDrawsRouteImport } from './routes/learn/draws'
+import { Route as LearnEndgamesRouteImport } from './routes/learn/endgames'
+import { Route as LearnOpeningsRouteImport } from './routes/learn/openings'
+import { Route as LearnTacticsRouteImport } from './routes/learn/tactics'
+import { Route as LearnVisionRouteImport } from './routes/learn/vision'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -52,24 +60,79 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LearnIndexRoute = LearnIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnBasicsRoute = LearnBasicsRouteImport.update({
+  id: '/basics',
+  path: '/basics',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnChampionshipsRoute = LearnChampionshipsRouteImport.update({
+  id: '/championships',
+  path: '/championships',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnDrawsRoute = LearnDrawsRouteImport.update({
+  id: '/draws',
+  path: '/draws',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnEndgamesRoute = LearnEndgamesRouteImport.update({
+  id: '/endgames',
+  path: '/endgames',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnOpeningsRoute = LearnOpeningsRouteImport.update({
+  id: '/openings',
+  path: '/openings',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnTacticsRoute = LearnTacticsRouteImport.update({
+  id: '/tactics',
+  path: '/tactics',
+  getParentRoute: () => LearnRoute,
+} as any)
+const LearnVisionRoute = LearnVisionRouteImport.update({
+  id: '/vision',
+  path: '/vision',
+  getParentRoute: () => LearnRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
-  '/learn': typeof LearnRoute
+  '/learn': typeof LearnRouteWithChildren
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
+  '/learn/basics': typeof LearnBasicsRoute
+  '/learn/championships': typeof LearnChampionshipsRoute
+  '/learn/draws': typeof LearnDrawsRoute
+  '/learn/endgames': typeof LearnEndgamesRoute
+  '/learn/openings': typeof LearnOpeningsRoute
+  '/learn/tactics': typeof LearnTacticsRoute
+  '/learn/vision': typeof LearnVisionRoute
+  '/learn/': typeof LearnIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
-  '/learn': typeof LearnRoute
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
+  '/learn/basics': typeof LearnBasicsRoute
+  '/learn/championships': typeof LearnChampionshipsRoute
+  '/learn/draws': typeof LearnDrawsRoute
+  '/learn/endgames': typeof LearnEndgamesRoute
+  '/learn/openings': typeof LearnOpeningsRoute
+  '/learn/tactics': typeof LearnTacticsRoute
+  '/learn/vision': typeof LearnVisionRoute
+  '/learn': typeof LearnIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -77,9 +140,17 @@ export interface FileRoutesById {
   '/analysis': typeof AnalysisRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
-  '/learn': typeof LearnRoute
+  '/learn': typeof LearnRouteWithChildren
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
+  '/learn/basics': typeof LearnBasicsRoute
+  '/learn/championships': typeof LearnChampionshipsRoute
+  '/learn/draws': typeof LearnDrawsRoute
+  '/learn/endgames': typeof LearnEndgamesRoute
+  '/learn/openings': typeof LearnOpeningsRoute
+  '/learn/tactics': typeof LearnTacticsRoute
+  '/learn/vision': typeof LearnVisionRoute
+  '/learn/': typeof LearnIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -91,15 +162,30 @@ export interface FileRouteTypes {
     | '/learn'
     | '/puzzles'
     | '/settings'
+    | '/learn/basics'
+    | '/learn/championships'
+    | '/learn/draws'
+    | '/learn/endgames'
+    | '/learn/openings'
+    | '/learn/tactics'
+    | '/learn/vision'
+    | '/learn/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/analysis'
     | '/engines'
     | '/games'
-    | '/learn'
     | '/puzzles'
     | '/settings'
+    | '/learn/basics'
+    | '/learn/championships'
+    | '/learn/draws'
+    | '/learn/endgames'
+    | '/learn/openings'
+    | '/learn/tactics'
+    | '/learn/vision'
+    | '/learn'
   id:
     | '__root__'
     | '/'
@@ -109,6 +195,14 @@ export interface FileRouteTypes {
     | '/learn'
     | '/puzzles'
     | '/settings'
+    | '/learn/basics'
+    | '/learn/championships'
+    | '/learn/draws'
+    | '/learn/endgames'
+    | '/learn/openings'
+    | '/learn/tactics'
+    | '/learn/vision'
+    | '/learn/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -116,7 +210,7 @@ export interface RootRouteChildren {
   AnalysisRoute: typeof AnalysisRoute
   EnginesRoute: typeof EnginesRoute
   GamesRoute: typeof GamesRoute
-  LearnRoute: typeof LearnRoute
+  LearnRoute: typeof LearnRouteWithChildren
   PuzzlesRoute: typeof PuzzlesRoute
   SettingsRoute: typeof SettingsRoute
 }
@@ -172,15 +266,95 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/learn/': {
+      id: '/learn/'
+      path: '/'
+      fullPath: '/learn/'
+      preLoaderRoute: typeof LearnIndexRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/basics': {
+      id: '/learn/basics'
+      path: '/basics'
+      fullPath: '/learn/basics'
+      preLoaderRoute: typeof LearnBasicsRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/championships': {
+      id: '/learn/championships'
+      path: '/championships'
+      fullPath: '/learn/championships'
+      preLoaderRoute: typeof LearnChampionshipsRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/draws': {
+      id: '/learn/draws'
+      path: '/draws'
+      fullPath: '/learn/draws'
+      preLoaderRoute: typeof LearnDrawsRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/endgames': {
+      id: '/learn/endgames'
+      path: '/endgames'
+      fullPath: '/learn/endgames'
+      preLoaderRoute: typeof LearnEndgamesRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/openings': {
+      id: '/learn/openings'
+      path: '/openings'
+      fullPath: '/learn/openings'
+      preLoaderRoute: typeof LearnOpeningsRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/tactics': {
+      id: '/learn/tactics'
+      path: '/tactics'
+      fullPath: '/learn/tactics'
+      preLoaderRoute: typeof LearnTacticsRouteImport
+      parentRoute: typeof LearnRoute
+    }
+    '/learn/vision': {
+      id: '/learn/vision'
+      path: '/vision'
+      fullPath: '/learn/vision'
+      preLoaderRoute: typeof LearnVisionRouteImport
+      parentRoute: typeof LearnRoute
+    }
   }
 }
+
+interface LearnRouteChildren {
+  LearnBasicsRoute: typeof LearnBasicsRoute
+  LearnChampionshipsRoute: typeof LearnChampionshipsRoute
+  LearnDrawsRoute: typeof LearnDrawsRoute
+  LearnEndgamesRoute: typeof LearnEndgamesRoute
+  LearnOpeningsRoute: typeof LearnOpeningsRoute
+  LearnTacticsRoute: typeof LearnTacticsRoute
+  LearnVisionRoute: typeof LearnVisionRoute
+  LearnIndexRoute: typeof LearnIndexRoute
+}
+
+const LearnRouteChildren: LearnRouteChildren = {
+  LearnBasicsRoute: LearnBasicsRoute,
+  LearnChampionshipsRoute: LearnChampionshipsRoute,
+  LearnDrawsRoute: LearnDrawsRoute,
+  LearnEndgamesRoute: LearnEndgamesRoute,
+  LearnOpeningsRoute: LearnOpeningsRoute,
+  LearnTacticsRoute: LearnTacticsRoute,
+  LearnVisionRoute: LearnVisionRoute,
+  LearnIndexRoute: LearnIndexRoute,
+}
+
+const LearnRouteWithChildren = LearnRoute._addFileChildren(LearnRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AnalysisRoute: AnalysisRoute,
   EnginesRoute: EnginesRoute,
   GamesRoute: GamesRoute,
-  LearnRoute: LearnRoute,
+  LearnRoute: LearnRouteWithChildren,
   PuzzlesRoute: PuzzlesRoute,
   SettingsRoute: SettingsRoute,
 }

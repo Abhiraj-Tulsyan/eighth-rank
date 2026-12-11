@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, ScrollArea, Stack, Text } from "@mantine/core";
 import { IconChartLine } from "@tabler/icons-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Color } from "@/features/game/game";
 import { MoveList } from "@/features/game/MoveList";
 import {
@@ -96,7 +96,7 @@ function GameList({ match }: { match: Match }) {
   );
 }
 
-function GameView({ game, tabs }: { game: ChampionshipGame; tabs: ReactNode }) {
+function GameView({ game }: { game: ChampionshipGame }) {
   const moves = useMemo(() => championshipGame(game), [game]);
   const [ply, setPly] = useState(0);
   const [orientation, setOrientation] = useState<Color>("white");
@@ -105,7 +105,6 @@ function GameView({ game, tabs }: { game: ChampionshipGame; tabs: ReactNode }) {
 
   return (
     <LearnShell
-      tabs={tabs}
       board={<ReplayBoard game={moves} ply={ply} orientation={orientation} />}
       controls={
         <StepControls
@@ -146,16 +145,16 @@ function GameView({ game, tabs }: { game: ChampionshipGame; tabs: ReactNode }) {
 }
 
 /** World Championship games: matches by year, their games, each game move by move. */
-export function ChampionshipsSection({ tabs }: { tabs: ReactNode }) {
+export function ChampionshipsSection() {
   const { data: matches, error } = useLoaded(loadChampionships);
   const { match: matchIndex, game: gameIndex } = useLearnStore();
   const match = matchIndex === null ? undefined : matches?.[matchIndex];
   const game = gameIndex === null ? undefined : match?.games[gameIndex];
 
   // Keyed, so another game starts at its first move.
-  if (match && game) return <GameView key={`${matchIndex}/${gameIndex}`} game={game} tabs={tabs} />;
+  if (match && game) return <GameView key={`${matchIndex}/${gameIndex}`} game={game} />;
   return (
-    <LearnShell tabs={tabs} board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
       {error && (
         <Alert color="red" variant="light" m="xs">
           The games could not be loaded: {error}

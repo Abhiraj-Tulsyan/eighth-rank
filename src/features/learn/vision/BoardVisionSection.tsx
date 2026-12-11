@@ -7,7 +7,15 @@ import type { VisionSessionSummary_Serialize } from "@/lib/bindings";
 import learn from "../LearnPage.module.css";
 import { LearnShell, PanelHeader } from "../LearnShell";
 import classes from "./BoardVision.module.css";
-import { DRILL_GROUPS, type DrillGroup, type DrillId, modeOf, type PieceChoice } from "./drills";
+import {
+  DRILL_GROUPS,
+  type DrillGroup,
+  type DrillId,
+  modeOf,
+  OWN_SESSION_DRILLS,
+  type PieceChoice,
+} from "./drills";
+import { OwnSessionDrill } from "./MemoryDrills";
 import { EMPTY_FEN, heatMark } from "./marks";
 import {
   HEAT_LEGEND,
@@ -20,7 +28,13 @@ import {
   weakestSquares,
 } from "./progress";
 import { VisionPlay } from "./VisionPlay";
-import type { CoordinatesSetting, LengthSetting, SideSetting } from "./visionSession";
+import {
+  type CoordinatesSetting,
+  type LengthSetting,
+  lengthFor,
+  lengthsOf,
+  type SideSetting,
+} from "./visionSession";
 import { drillOf, useVisionStore } from "./visionStore";
 
 const NO_DESTS = new Map<SquareName, SquareName[]>();
@@ -67,7 +81,7 @@ function Field({ label, children }: { label: string; children: (labelId: string)
   );
 }
 
-function Segmented<T extends string>({
+export function Segmented<T extends string>({
   label,
   value,
   data,
@@ -109,13 +123,13 @@ function latestScore(group: DrillGroup, overview: VisionSessionSummary_Serialize
   return latest ? `${latest.correct}/${latest.answers}` : null;
 }
 
-function DrillList({ tabs }: { tabs: ReactNode }) {
+function DrillList() {
   const overview = useVisionStore((s) => s.overview);
   useEffect(() => {
     void useVisionStore.getState().loadOverview();
   }, []);
   return (
-    <LearnShell tabs={tabs} board={<StillBoard orientation="white" coordinates />}>
+    <LearnShell board={<StillBoard orientation="white" coordinates />}>
       <ScrollArea className={classes.scroll} type="auto">
         <Text size="sm" c="dimmed" px="sm" pt="sm">
           Short drills for seeing the board in your head, on the way to blindfold play.
@@ -171,11 +185,20 @@ const COORDINATES: { value: CoordinatesSetting; label: string }[] = [
   { value: "hidden", label: "Hidden" },
 ];
 
-const LENGTHS: { value: LengthSetting; label: string }[] = [
-  { value: "10", label: "10 questions" },
-  { value: "20", label: "20 questions" },
-  { value: "sprint", label: "30 s sprint" },
-];
+const LENGTHS: Record<LengthSetting, string> = {
+  "5": "5 questions",
+  "10": "10 questions",
+  "20": "20 questions",
+  sprint: "30 s sprint",
+};
+
+/** A drill's lengths as offered: a position drill counts positions. */
+function lengthChoices(drill: DrillId): { value: LengthSetting; label: string }[] {
+  return lengthsOf(drill).map((value) => ({
+    value,
+    label: drill === "checks-captures" ? `${value} positions` : LENGTHS[value],
+  }));
+}
 
 /** A session's side setting, as listed. */
 const SIDE_LABEL: Record<string, string> = { white: "White", black: "Black", random: "Random" };
@@ -188,7 +211,8 @@ const DATE = new Intl.DateTimeFormat("en-GB", {
 });
 
 function sessionLine(s: VisionSessionSummary_Serialize): string {
-  const kind = s.sprintSeconds ? `${s.sprintSeconds} s sprint` : `${s.plannedQuestions} questions`;
+  const unit = s.drill === "checks-captures" ? "positions" : "questions";
+  const kind = s.sprintSeconds ? `${s.sprintSeconds} s sprint` : `${s.plannedQuestions} ${unit}`;
   return `${kind}${s.completed ? "" : ", stopped"}`;
 }
 
@@ -208,7 +232,7 @@ function HeatLegend({ kind }: { kind: HeatKind }) {
   );
 }
 
-function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
+function DrillPage({ group }: { group: DrillGroup }) {
   const modes = useVisionStore((s) => s.modes);
   const pieces = useVisionStore((s) => s.pieces[group.id] ?? "all");
   const settings = useVisionStore((s) => s.settings);
@@ -232,12 +256,14 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
   const weakest = weakestSquares(stats, 5);
   const sessions = progress?.sessions ?? [];
   const side = statsSide === "white" ? "White" : "Black";
+  // Checks and captures asks about positions, not squares: no heat map.
+  const squares = drill !== "checks-captures";
+  const answerWord = squares ? "answer" : "position";
 
   return (
     <LearnShell
-      tabs={tabs}
       board={<StillBoard orientation={statsSide} coordinates squareSvgs={marks} />}
-      controls={summary.answers > 0 ? <HeatLegend kind={heat} /> : undefined}
+      controls={squares && summary.answers > 0 ? <HeatLegend kind={heat} /> : undefined}
     >
       <PanelHeader
         title={<span data-testid="vision-drill">{group.title}</span>}
@@ -280,8 +306,8 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
           />
           <Segmented
             label="Length"
-            value={settings.length}
-            data={LENGTHS}
+            value={lengthFor(drill, settings.length)}
+            data={lengthChoices(drill)}
             onChange={(length) => store().setSettings({ length })}
           />
           <Button size="md" leftSection={<IconPlayerPlay size={18} />} onClick={() => store().start()}>
@@ -313,18 +339,20 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
           ) : (
             <>
               <Text size="sm" data-testid="vision-summary">
-                {`Your last ${summary.answers} ${summary.answers === 1 ? "answer" : "answers"} as ${side}: ` +
+                {`Your last ${summary.answers} ${answerWord}${summary.answers === 1 ? "" : "s"} as ${side}: ` +
                   `${percent(summary.accuracy)} right first time, median time ${seconds(summary.medianMs)}.`}
               </Text>
-              <Segmented
-                label="Heat map on the board"
-                value={heat}
-                data={[
-                  { value: "accuracy" as const, label: "Accuracy" },
-                  { value: "speed" as const, label: "Speed" },
-                ]}
-                onChange={(h) => useVisionStore.setState({ heat: h })}
-              />
+              {squares && (
+                <Segmented
+                  label="Heat map on the board"
+                  value={heat}
+                  data={[
+                    { value: "accuracy" as const, label: "Accuracy" },
+                    { value: "speed" as const, label: "Speed" },
+                  ]}
+                  onChange={(h) => useVisionStore.setState({ heat: h })}
+                />
+              )}
             </>
           )}
           {weakest.length > 0 && (
@@ -358,11 +386,12 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
 }
 
 /** Board vision: drills for seeing the board, with progress saved per drill and side. */
-export function BoardVisionSection({ tabs }: { tabs: ReactNode }) {
+export function BoardVisionSection() {
   const groupId = useVisionStore((s) => s.group);
   const session = useVisionStore((s) => s.session);
   const group = DRILL_GROUPS.find((g) => g.id === groupId);
-  if (session) return <VisionPlay session={session} tabs={tabs} />;
-  if (group) return <DrillPage key={group.id} group={group} tabs={tabs} />;
-  return <DrillList tabs={tabs} />;
+  if (session) return <VisionPlay session={session} />;
+  if (group && OWN_SESSION_DRILLS.includes(drillOf(group.id, {}))) return <OwnSessionDrill group={group} />;
+  if (group) return <DrillPage key={group.id} group={group} />;
+  return <DrillList />;
 }

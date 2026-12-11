@@ -49,6 +49,11 @@ export const commands = {
 	speechSay: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("speech_say", { text }, options),
 	/** The next puzzle to play: unsolved ones first. `None` if nothing matches the filter. */
 	puzzlesNext: (filter: PuzzleFilter, options?: InvokeOptions) => __TAURI_INVOKE<Puzzle | null>("puzzles_next", { filter }, options),
+	/**
+	 * Learn → Tactics and mates: one round of puzzles of a step, easiest first
+	 * (no puzzle twice in a round, and none shared by two rounds).
+	 */
+	puzzlesRound: (filter: RoundFilter, options?: InvokeOptions) => __TAURI_INVOKE<PuzzleRound>("puzzles_round", { filter }, options),
 	/** Records one go at a puzzle (solved = without a wrong move or the solution). */
 	puzzlesRecord: (puzzleId: string, solved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PuzzleProgress>("puzzles_record", { puzzleId, solved }, options),
 	/** Every theme of the puzzle set and how many puzzles have it. */
@@ -135,6 +140,11 @@ export const commands = {
 	 * offered again in this version, and a waiting copy (a panic's) is removed.
 	 */
 	errorReportSend: (report: Report_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReportSent>("error_report_send", { report }, options),
+	/**
+	 * Opens one of 8th Rank's pages in the browser (src/links.rs: from an
+	 * AppImage, without the AppImage's own library paths); anything else is refused.
+	 */
+	openLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_link", { url }, options),
 	/** Reports waiting for the person's choice (Rust panics), oldest first. */
 	errorReportsPending: (options?: InvokeOptions) => __TAURI_INVOKE<Report_Serialize[]>("error_reports_pending", undefined, options),
 	/** The person chose not to send a waiting report. */
@@ -712,6 +722,16 @@ export type PuzzleProgress = {
 	lastTriedAt: number,
 };
 
+export type PuzzleRound = {
+	/**  The round's puzzles, easiest first (by rating, then id); never the same puzzle twice. */
+	puzzles: Puzzle[],
+	/**
+	 *  How many full rounds the matching puzzles make. A round past the last
+	 *  starts from the first again.
+	 */
+	rounds: number,
+};
+
 export type RatingRange = {
 	min: number,
 	max: number,
@@ -775,6 +795,20 @@ export type Report_Serialize = {
  *  wrong move, or the solution shown).
  */
 export type ReviewResult = "first_try" | "with_hint" | "missed";
+
+/**  Learn → Tactics and mates: one round of a step's puzzles, easiest first. */
+export type RoundFilter = {
+	/**  Every one of these themes (lichess names, e.g. "fork"). */
+	themes: string[],
+	/**  None of these themes (e.g. "mate", so a fork puzzle is about winning material). */
+	without: string[],
+	/**  The highest rating taken (the beginner range). */
+	maxRating: number,
+	/**  Which round: 0 is the easiest `size` puzzles, 1 the next `size`, and so on. */
+	round: number,
+	/**  Puzzles in a round (1 to 50). */
+	size: number,
+};
 
 /**  What a save did. */
 export type SaveReport = {
@@ -1017,6 +1051,7 @@ export type MockCommandHandlers = {
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
     speechSay: (args: { text: string }) => null | Promise<null>,
     puzzlesNext: (args: { filter: PuzzleFilter }) => Puzzle | null | Promise<Puzzle | null>,
+    puzzlesRound: (args: { filter: RoundFilter }) => PuzzleRound | Promise<PuzzleRound>,
     puzzlesRecord: (args: { puzzleId: string; solved: boolean }) => PuzzleProgress | Promise<PuzzleProgress>,
     puzzlesThemes: () => ThemeCount[] | Promise<ThemeCount[]>,
     puzzlesStats: (args: { levels: RatingRange[] }) => LevelStats[] | Promise<LevelStats[]>,
@@ -1041,6 +1076,7 @@ export type MockCommandHandlers = {
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
     errorReportSend: (args: { report: Report_Deserialize }) => ReportSent | Promise<ReportSent>,
+    openLink: (args: { url: string }) => null | Promise<null>,
     errorReportsPending: () => Report_Serialize[] | Promise<Report_Serialize[]>,
     errorReportForget: (args: { fingerprint: string }) => null | Promise<null>,
     errorReportsTestMode: () => boolean | Promise<boolean>,
@@ -1145,6 +1181,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
             case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
             case "puzzles_next": calls.push({ command: "puzzlesNext", args }); return mockCommandHandler(mockHandlers.puzzlesNext, "puzzles_next", args);
+            case "puzzles_round": calls.push({ command: "puzzlesRound", args }); return mockCommandHandler(mockHandlers.puzzlesRound, "puzzles_round", args);
             case "puzzles_record": calls.push({ command: "puzzlesRecord", args }); return mockCommandHandler(mockHandlers.puzzlesRecord, "puzzles_record", args);
             case "puzzles_themes": calls.push({ command: "puzzlesThemes", args }); return mockCommandHandler(mockHandlers.puzzlesThemes, "puzzles_themes", args);
             case "puzzles_stats": calls.push({ command: "puzzlesStats", args }); return mockCommandHandler(mockHandlers.puzzlesStats, "puzzles_stats", args);
@@ -1169,6 +1206,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);
             case "error_report_send": calls.push({ command: "errorReportSend", args }); return mockCommandHandler(mockHandlers.errorReportSend, "error_report_send", args);
+            case "open_link": calls.push({ command: "openLink", args }); return mockCommandHandler(mockHandlers.openLink, "open_link", args);
             case "error_reports_pending": calls.push({ command: "errorReportsPending", args }); return mockCommandHandler(mockHandlers.errorReportsPending, "error_reports_pending", args);
             case "error_report_forget": calls.push({ command: "errorReportForget", args }); return mockCommandHandler(mockHandlers.errorReportForget, "error_report_forget", args);
             case "error_reports_test_mode": calls.push({ command: "errorReportsTestMode", args }); return mockCommandHandler(mockHandlers.errorReportsTestMode, "error_reports_test_mode", args);

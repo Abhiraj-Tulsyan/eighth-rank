@@ -4,8 +4,9 @@
  * and closed when the Endgames tab closes. It is not the Play page's engine,
  * whose strength is set for the game in progress and must not change under it.
  */
-import { EngineConnection, type SearchRequest } from "@/engine/engineService";
+import { type AnalysisRequest, EngineConnection, type SearchRequest } from "@/engine/engineService";
 import type { EngineTransport } from "@/engine/transport";
+import type { InfoLine, Score } from "@/engine/uciInfo";
 import type { MoveFinder } from "./endgameSession";
 
 export interface EngineSource {
@@ -54,6 +55,22 @@ export class LearnEngine implements MoveFinder {
 
   async bestMove(request: SearchRequest): Promise<string | null> {
     return (await this.#connect()).bestMove(request);
+  }
+
+  /**
+   * The engine's evaluation of a position, searched to `request.depth` from a
+   * fresh start (no memory of earlier searches, so the same position always
+   * gets the same answer): the score of its best line, from the side to
+   * move's point of view, and its best move (null when the game is over).
+   */
+  async evaluate(request: AnalysisRequest): Promise<{ score: Score | null; best: string | null }> {
+    const connection = await this.#connect();
+    await connection.newGame();
+    let last: InfoLine | null = null;
+    const best = await connection.analyse(request, (info) => {
+      if (info.multipv === 1 && info.bound === null) last = info;
+    });
+    return { score: (last as InfoLine | null)?.score ?? null, best };
   }
 
   /** Ends the search in progress early (its answer is then ignored by the caller). */

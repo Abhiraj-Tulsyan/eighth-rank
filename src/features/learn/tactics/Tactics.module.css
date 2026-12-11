@@ -1,0 +1,69 @@
+/* Puzzle path / Checkmate patterns, above the list. */
+.part {
+  flex-shrink: 0;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0;
+}
+
+/* With a wider font or larger text, a label wraps inside its half rather than reaching past it. */
+.partLabel {
+  white-space: normal;
+  line-height: 1.2;
+}
+
+/* "Puzzle 3 of 10" in the header. */
+.counter {
+  flex-shrink: 0;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* One box per puzzle of the round: wraps to a second row when the text is large. */
+.boxes {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  list-style: none;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.box {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--mantine-radius-sm);
+  border: 2px solid var(--mantine-color-default-border);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--mantine-color-dimmed);
+}
+
+.boxMark {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Solved at the first try: filled; not: crossed in red; the one being played: in the main colour. */
+.box[data-result="right"] {
+  border-color: var(--mantine-color-teal-7);
+  background: var(--mantine-color-teal-7);
+  color: #ffffff;
+}
+
+.box[data-result="missed"] {
+  border-color: var(--mantine-color-red-7);
+  color: var(--mantine-color-red-7);
+}
+
+.box[data-result="current"] {
+  border-color: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-text);
+}

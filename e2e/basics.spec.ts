@@ -6,13 +6,20 @@
  */
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { clickMove, clickSquare, controlSizes, dragMove, openApp, panelOverflow } from "./helpers";
+import {
+  clickMove,
+  clickSquare,
+  controlSizes,
+  dragMove,
+  openApp,
+  openLearnSection,
+  panelOverflow,
+} from "./helpers";
 
-/** Opens Learn (Basics is its first tab) and the lesson named `title`. */
+/** Opens Learn → Basics and the lesson named `title`. */
 async function openLesson(page: Page, title: string) {
   await openApp(page);
-  await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
-  await expect(page.getByRole("tab", { name: "Basics" })).toHaveAttribute("aria-selected", "true");
+  await openLearnSection(page, "Basics");
   await page
     .getByRole("list", { name: "Basics lessons" })
     .getByRole("button", { name: title, exact: true })
