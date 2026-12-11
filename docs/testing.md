@@ -10,7 +10,7 @@ runs what).
 |---|---|---|---|
 | Logic and components | Vitest + React Testing Library (jsdom) | Chess logic (legal moves, SAN, game end, 300 random games), stores, engine service, UI components, settings, sounds | `pnpm test` |
 | App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** | `pnpm e2e` |
-| Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish) | `pnpm test:rust` |
+| Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
 | Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
 | Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. macOS has no WebDriver for its webview. | `pnpm e2e:app` |
@@ -35,7 +35,7 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | Migrations guard, `pnpm check`, `pnpm test:coverage`, `pnpm test:rust`, app build | yes | yes | yes |
-| Rust coverage, smoke test, Playwright | yes | | |
+| Rust coverage (with the voice pack and a virtual microphone and speaker), smoke test, Playwright | yes | | |
 | Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2 | not possible |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage | NSIS setup, per user | `.app` |
 
@@ -72,7 +72,9 @@ left to each test file:
   test that needs a game plays one itself; `restartApp()` restarts on the same
   folder within one test.
 - **Rust tests:** each uses its own temporary folder or in-memory database and
-  never changes process-wide state (no `std::env::set_var`).
+  never changes process-wide state (no `std::env::set_var`). The voice tests
+  that play or record share the private sound server, so they take turns:
+  each waits until the last one's sound streams have closed.
 
 A test that only passes after another one, or fails after another one, is a
 bug in the test setup: fix the isolation, never the order.
@@ -90,20 +92,57 @@ bug in the test setup: fix the isolation, never the order.
   - the frontend engine layer (`src/engine/**`) stays at 100% of lines,
     functions and statements, and 95% of branches (`pnpm test:coverage`);
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
-    needs `cargo-llvm-cov`). Startup code (`lib.rs`, `main.rs`) is covered by
-    the smoke test instead.
-  - Not counted in that gate: the blindfold voice code that needs a
-    microphone, a speaker or the downloaded models, none of which a CI machine
-    has: `voice/mic.rs` (recording), `playback.rs` (the speaker), `devices.rs`,
-    `speaker.rs`, and the model runs in `cohere.rs` (listening) and `tts.rs`
-    (Kokoro). They are tested where they can be: the audio logic they rely on
-    (noise removal, the end-pointer, levels) is in `voice/audio.rs` and counted;
-    the voice commands are tested through IPC up to the hardware (status,
-    sounds, devices, listening without a model); the real-app tests open the
-    voice setup; and the model tests run on any computer that has the models
-    (`EIGHTH_RANK_COHERE_DATA=<data folder> cargo test --release voice::cohere`).
-    Next: CI downloads the models (cached) and plays speech into a virtual
-    microphone, so these files can be counted too.
+    needs `cargo-llvm-cov`), every file counted, the voice code included. CI
+    runs it with the voice pack and the virtual microphone and speaker (see
+    [Voice](#voice)), so the recording, playback and model code is tested for
+    real. Startup code (`lib.rs`, `main.rs`) is covered by the smoke test
+    instead. To get CI's figure on your machine (Linux with PipeWire):
+    `EIGHTH_RANK_COHERE_DATA=<folder> EIGHTH_RANK_TTS_DATA=<folder> pnpm virtual-audio pnpm coverage:rust`,
+    with `<folder>` a data folder holding the voice pack. Without them the
+    voice tests return early and the figure is lower.
+
+## Voice
+
+Blindfold voice is tested with the real models and real sound, in Rust
+(`src-tauri/src/voice/`, `commands.rs`), on CI's Linux runner:
+
+- **The models.** `pnpm voice-pack` downloads the voice pack (Cohere
+  Transcribe for listening, Kokoro and its Heart voice for speaking; about
+  1.2 GB) into the data folder `EIGHTH_RANK_VOICE_PACK`, with the app's own
+  downloader: each file must match the size and SHA-256 it is pinned to.
+  `src-tauri/voice-pack.lock` lists the pins (a test keeps it equal to the
+  code), and CI caches the pack under that file's hash, so it downloads again
+  only when a pin changes. The tests read the pack from
+  `EIGHTH_RANK_COHERE_DATA` (listening) and `EIGHTH_RANK_TTS_DATA` (speaking);
+  each test links the files into a data folder of its own and never writes to
+  the given one.
+- **The microphone and speaker.** `pnpm virtual-audio <command>`
+  (`scripts/virtual-audio.mjs`) runs the command with a private PipeWire and
+  WirePlumber on a new runtime folder, with null devices only: a virtual
+  speaker (the default output), and a virtual microphone (the default input)
+  that hears whatever is played into its feed. No sound card is opened, the
+  computer's own sound server and settings are never touched, nothing is
+  audible, and both programs are stopped by their process ids afterwards. It
+  sets `EIGHTH_RANK_VIRTUAL_AUDIO`; a test plays or records only when that
+  is set and its checks pass (this process talks to the private folder only,
+  and the defaults there are the virtual devices). It needs `pipewire`,
+  `pipewire-bin`, `pipewire-alsa` and `wireplumber`.
+- **What is checked**, with expected values from what was said or played:
+  the committed recording of "knight f three" played into the microphone is
+  recorded from just before the speech to the quiet that ends it and heard as
+  "knight f3"; a tone of known level measures that level in the room check;
+  a two-tone phrase comes out of the speaker whole, in order, at its pitch
+  and level, and stopping or a new phrase cuts it off; Kokoro speaks moves at
+  24 kHz for as long as the words take, at a woman's pitch, with the accent
+  its language setting asks for, and Cohere hears what it says; the voice
+  commands do the same through IPC.
+- Without the models or the virtual audio (other systems, `pnpm test:rust`)
+  these tests return early. When a variable is set but its setup is broken,
+  they fail instead, so a broken CI setup cannot pass as skipped tests.
+- Hand-run tools (voice comparisons, fixture writers, the microphone levels,
+  the pack download) are `#[ignore]` tests compiled only with the `dev-tools`
+  feature, so test and coverage runs leave them out:
+  `cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored <name>`.
 
 ## Update test
 

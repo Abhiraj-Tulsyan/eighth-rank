@@ -46,3 +46,6 @@ dist-e2e
 
 # Development-only sounds (see vite.config.ts localSounds); never committed or built
 /sounds-local/
+
+# Notes about one developer's computer (Claude Code reads it; never committed)
+CLAUDE.local.md

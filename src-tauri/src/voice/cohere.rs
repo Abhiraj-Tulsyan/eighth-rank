@@ -8,6 +8,12 @@
 //! cross-attention keys and values) and a decoder run one token at a time
 //! with its own key/value cache. The prompt asks for verbatim English with
 //! punctuation; decoding is greedy and stops at <|endoftext|>.
+//!
+//! The decoder is the full-precision (fp32) one. The export's smaller decoder
+//! is partly 8-bit, and on CPUs without the VNNI instructions (most AMD chips
+//! before Zen 4, Intel desktop chips before 12th gen) it hears nonsense:
+//! measured on a CI runner's AMD EPYC 7763, "Knight f3." became "formation.";
+//! the fp32 decoder hears it right on every CPU tried. The encoder stays fp16.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,7 +49,7 @@ macro_rules! augmented {
 /// weights file must sit side by side under the names the export uses.
 const DIR: &str = "cohere-transcribe-2.0-nano";
 
-/// fp16 encoder + int8 decoder (the owner's choice), the preprocessor and the vocabulary.
+/// fp16 encoder + fp32 decoder (works on every CPU; see above), the preprocessor and the vocabulary.
 pub const FILES: [ModelFile; 6] = [
     ModelFile {
         name: "cohere-transcribe-2.0-nano/encoder_model_fp16.onnx",
@@ -58,16 +64,16 @@ pub const FILES: [ModelFile; 6] = [
         size: 733_889_024,
     },
     ModelFile {
-        name: "cohere-transcribe-2.0-nano/decoder_model_merged_fp16.onnx",
-        url: masterx!("decoder_model_merged_fp16.onnx"),
-        sha256: "b47d5bc68890f237609849a7b6d78c1bbd304bab5d4941b4f012a8aaed7a0505",
-        size: 564_381,
+        name: "cohere-transcribe-2.0-nano/decoder_model_merged.onnx",
+        url: masterx!("decoder_model_merged.onnx"),
+        sha256: "2e104abfdb442fae74550de28a20e129b9283f25b51bb6edae8f9e10807fec30",
+        size: 138_976,
     },
     ModelFile {
-        name: "cohere-transcribe-2.0-nano/decoder_model_merged_fp16.onnx_data",
-        url: masterx!("decoder_model_merged_fp16.onnx_data"),
-        sha256: "55036fc206fad17e8b4b9f40072d384c148610f4b4e80a40bc3ebaeb9add1b2e",
-        size: 142_659_584,
+        name: "cohere-transcribe-2.0-nano/decoder_model_merged.onnx_data",
+        url: masterx!("decoder_model_merged.onnx_data"),
+        sha256: "20f1f5dbfc215309aa828423591c9ee5c25bde79bcc75982d65c581af9b4de35",
+        size: 369_152_000,
     },
     ModelFile {
         name: "cohere-transcribe-2.0-nano/preprocessor.onnx",
@@ -202,7 +208,7 @@ impl Cohere {
         let mut cohere = Cohere {
             pre: session(&dir.join("preprocessor.onnx"), threads)?,
             encoder,
-            decoder: session(&dir.join("decoder_model_merged_fp16.onnx"), threads)?,
+            decoder: session(&dir.join("decoder_model_merged.onnx"), threads)?,
             layers,
             pieces,
             prompt,
@@ -314,7 +320,7 @@ impl Cohere {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -329,7 +335,7 @@ pub mod tests {
     #[test]
     fn the_files_are_pinned_to_one_revision_with_sizes_and_hashes() {
         let total: u64 = FILES.iter().map(|f| f.size).sum();
-        assert_eq!(total, 879_470_658);
+        assert_eq!(total, 1_105_537_669); // about 1.1 GB
         for f in &FILES {
             assert_eq!(f.sha256.len(), 64, "{}", f.name);
             assert!(f.name.starts_with(DIR), "{}", f.name);
@@ -340,32 +346,73 @@ pub mod tests {
         }
     }
 
-    /// The model for tests: EIGHTH_RANK_COHERE_DATA, a data folder with the files downloaded.
-    pub fn test_data() -> Option<std::path::PathBuf> {
-        let dir = std::path::PathBuf::from(std::env::var_os("EIGHTH_RANK_COHERE_DATA")?);
-        FILES
-            .iter()
-            .all(|f| model::is_installed(&dir, f))
-            .then_some(dir)
+    /// A damaged download (every file the right size, the wrong content) is
+    /// reported as an error, never a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_model_is_reported_not_crashed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let vocab = model::model_path(dir.path(), &FILES[5]);
+        for file in &FILES {
+            let path = model::model_path(dir.path(), file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Zeros, without using the disk.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
+        let write_vocab = |pieces: &[&str]| {
+            let mut text: String = pieces
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("{p} {i}\n"))
+                .collect();
+            let fill = FILES[5].size as usize - text.len() - " 99\n".len();
+            text.push_str(&format!("{} 99\n", "a".repeat(fill)));
+            std::fs::write(&vocab, text).unwrap();
+        };
+        let control = [
+            "▁",
+            "<|startofcontext|>",
+            "<|startoftranscript|>",
+            "<|verbatim|>",
+            "<|en|>",
+            "<|endoftext|>",
+        ];
+        write_vocab(&control);
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("has no <|pnc|>"), "{err}");
+        write_vocab(&[&control[..], &["<|pnc|>"]].concat());
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("speech recognition ("), "{err}");
     }
 
-    /// Kokoro saying "knight f three" (a committed fixture): the model writes the
-    /// move. (On eSpeak's robotic voice it writes "then i have three": the sound
-    /// matching in the frontend is there for that.)
+    #[test]
+    fn listening_needs_the_model_downloaded_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(matches!(err, AppError::NotFound(_)), "{err}");
+    }
+
+    /// Kokoro saying "knight f three" (a committed fixture): the model writes
+    /// the move, and the same words again the second time (nothing of one
+    /// phrase is left over for the next). (On eSpeak's robotic voice it
+    /// writes "then i have three": the sound matching in the frontend is
+    /// there for that.)
     #[test]
     fn hears_a_chess_move() {
-        let Some(data) = test_data() else {
-            return; // needs the downloaded model
+        let Some(models) = super::super::testing::listening_models() else {
+            return; // needs the downloaded model (EIGHTH_RANK_COHERE_DATA)
         };
-        let mut cohere = Cohere::load(&data, 8).unwrap();
-        let audio = super::super::audio::tests_support::read_wav(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/voice/kokoro-knight-f-three.wav"),
-        );
+        let data = models.data();
+        let mut cohere = Cohere::load(data.path(), 4).unwrap();
+        let audio =
+            super::super::audio::tests_support::read_wav(&super::super::testing::knight_f_three());
         let started = std::time::Instant::now();
-        let text = cohere.transcribe(&audio).unwrap().to_lowercase();
+        let text = cohere.transcribe(&audio).unwrap();
         println!("heard {text:?} in {:?}", started.elapsed());
-        assert!(text.contains("f3") || text.contains("f three"), "{text}");
-        assert!(text.contains("knight") || text.contains("night"), "{text}");
+        assert!(super::super::testing::names_knight_f3(&text), "{text}");
+        assert_eq!(cohere.transcribe(&audio).unwrap(), text);
     }
 }

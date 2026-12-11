@@ -577,17 +577,28 @@ pub async fn voice_listen(
     state: State<'_, AppState>,
     on_event: Channel<ListenEvent>,
 ) -> Result<String, CommandError> {
-    use std::sync::atomic::Ordering;
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
         let _ = (&state, &on_event);
-        return Err(CommandError::from(crate::error::AppError::Speech(
+        Err(CommandError::from(crate::error::AppError::Speech(
             "listening is not available on Intel Macs yet".into(),
-        )));
+        )))
     }
     #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    {
+        listen_with_model(state, on_event).await
+    }
+}
+
+/// `voice_listen` where the speech model runs (everywhere but Intel macOS,
+/// which has no prebuilt ONNX Runtime): none of this is compiled there.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+async fn listen_with_model(
+    state: State<'_, AppState>,
+    on_event: Channel<ListenEvent>,
+) -> Result<String, CommandError> {
+    use std::sync::atomic::Ordering;
     let listener = state.voice.listener(&state.data_dir)?;
-    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
     state.voice.speaker.player.stop(); // the microphone must not hear the app's own voice
     if state.voice.busy.swap(true, Ordering::SeqCst) {
         return Err(CommandError::from(crate::error::AppError::InvalidInput(
@@ -797,13 +808,22 @@ mod ipc_tests {
     }
 
     fn invoke(app: &TestApp, cmd: &str, args: Value) -> Result<Value, Value> {
+        invoke_on(&app.window, cmd, args)
+    }
+
+    /// `invoke` from another thread (for a command that waits, like listening).
+    fn invoke_on(
+        window: &tauri::WebviewWindow<MockRuntime>,
+        cmd: &str,
+        args: Value,
+    ) -> Result<Value, Value> {
         let url = if cfg!(windows) {
             "http://tauri.localhost"
         } else {
             "tauri://localhost"
         };
         get_ipc_response(
-            &app.window,
+            window,
             InvokeRequest {
                 cmd: cmd.into(),
                 callback: CallbackFn(0),
@@ -1147,7 +1167,7 @@ mod ipc_tests {
         assert_eq!(
             status,
             json!({
-                "listening": { "installed": false, "downloadMb": 880 },
+                "listening": { "installed": false, "downloadMb": 1106 },
                 "speaking": { "installed": false, "downloadMb": 93 }
             })
         );
@@ -1201,6 +1221,183 @@ mod ipc_tests {
                 devices[key].is_null() || devices[key].is_string(),
                 "{devices}"
             );
+        }
+    }
+
+    // Blindfold voice with the voice pack downloaded (EIGHTH_RANK_COHERE_DATA,
+    // EIGHTH_RANK_TTS_DATA) and the virtual microphone and speaker of
+    // scripts/virtual-audio.mjs, as CI runs them. Without them these return
+    // at once.
+
+    #[test]
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn with_the_voice_pack_downloaded_there_is_nothing_left_to_download() {
+        let (Some(listening), Some(speaking)) = (
+            crate::voice::testing::listening_models(),
+            crate::voice::testing::speaking_models(),
+        ) else {
+            return; // needs the downloaded voice pack
+        };
+        let pack = listening.and(speaking);
+        let app = start(|data| pack.link_into(data));
+        assert_eq!(
+            invoke(&app, "voice_status", json!({})).unwrap(),
+            json!({
+                "listening": { "installed": true, "downloadMb": 0 },
+                "speaking": { "installed": true, "downloadMb": 0 }
+            })
+        );
+        // Nothing is missing: done at once (the test files are not downloads).
+        assert_eq!(
+            invoke(
+                &app,
+                "voice_download",
+                json!({ "onProgress": "__CHANNEL__:1" })
+            )
+            .unwrap(),
+            Value::Null
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    mod with_virtual_audio {
+        use super::*;
+        use crate::voice::testing::{self, RECORDING_RATE, virtual_audio};
+        use std::time::Duration;
+
+        /// Seconds of voice in a recording of the speaker.
+        fn voice_heard(recorded: &[f32]) -> f32 {
+            testing::loud_span(recorded, RECORDING_RATE, 0.01).map_or(0.0, |(start, end)| {
+                (end - start) as f32 / RECORDING_RATE as f32
+            })
+        }
+
+        #[test]
+        fn the_devices_are_the_ones_the_sound_server_chose() {
+            let Some(_audio) = virtual_audio() else {
+                return; // needs the virtual devices
+            };
+            let app = app();
+            assert_eq!(
+                invoke(&app, "voice_devices", json!({})).unwrap(),
+                json!({
+                    "microphone": "8th Rank test microphone",
+                    "speaker": "8th Rank test speaker"
+                })
+            );
+        }
+
+        /// With the voice downloaded the app speaks in its own voice, and
+        /// speech_stop cuts it off: "Which one: knight b d 2 or knight f d 2?"
+        /// takes about three seconds to say; stopped after half a second,
+        /// far less of it is heard.
+        #[test]
+        fn the_app_speaks_in_its_own_voice_and_stops_when_asked() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let Some(speaking) = testing::speaking_models() else {
+                return;
+            };
+            let app = start(|data| speaking.link_into(data));
+            let recording = audio.record_speaker();
+            assert_eq!(
+                invoke(&app, "speech_say", json!({ "text": "short castle" })).unwrap(),
+                Value::Null
+            );
+            let castle = voice_heard(&recording.stop(Duration::from_millis(2_000)));
+            assert!(
+                (0.4..2.0).contains(&castle),
+                "{castle} s of \"short castle\""
+            );
+
+            let recording = audio.record_speaker();
+            let question = "Which one: knight b d 2 or knight f d 2?";
+            invoke(&app, "speech_say", json!({ "text": question })).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(invoke(&app, "speech_stop", json!({})).unwrap(), Value::Null);
+            let cut = voice_heard(&recording.stop(Duration::from_millis(2_500)));
+            assert!(cut > 0.1 && cut < 1.2, "{cut} s of the question heard");
+        }
+
+        /// A steady tone of amplitude 0.1 in the room measures 0.1/√2.
+        #[test]
+        fn the_room_check_measures_the_room() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let hum = dir.path().join("hum.wav");
+            testing::write_wav(&hum, &testing::tone(440.0, 0.1, 4.0, 48_000), 48_000);
+            let app = app();
+            let _playing = audio.play_into_microphone(&hum);
+            let level = invoke(
+                &app,
+                "voice_calibrate",
+                json!({ "onEvent": "__CHANNEL__:1" }),
+            )
+            .unwrap()
+            .as_f64()
+            .unwrap();
+            let expected = 0.1 / 2f64.sqrt();
+            assert!((level - expected).abs() < expected * 0.05, "{level}");
+        }
+
+        /// "Knight f three" said into the microphone comes back as the move;
+        /// while listening, a second listen is refused.
+        #[test]
+        fn a_spoken_move_is_heard() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let Some(listening) = testing::listening_models() else {
+                return;
+            };
+            let app = start(|data| listening.link_into(data));
+            let window = app.window.clone();
+            let listen = std::thread::spawn(move || {
+                invoke_on(
+                    &window,
+                    "voice_listen",
+                    json!({ "onEvent": "__CHANNEL__:1" }),
+                )
+            });
+            // The model loads first, then the microphone opens.
+            audio.wait_until_the_microphone_is_open(Duration::from_secs(60));
+            let err =
+                invoke(&app, "voice_listen", json!({ "onEvent": "__CHANNEL__:2" })).unwrap_err();
+            assert_eq!(err["kind"], "invalidInput", "{err}");
+            let _playing = audio.play_into_microphone(&testing::knight_f_three());
+            let heard = listen.join().unwrap().unwrap();
+            assert!(
+                testing::names_knight_f3(heard.as_str().unwrap()),
+                "heard {heard}"
+            );
+        }
+
+        #[test]
+        fn cancelled_listening_hears_nothing() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let Some(listening) = testing::listening_models() else {
+                return;
+            };
+            let app = start(|data| listening.link_into(data));
+            let window = app.window.clone();
+            let listen = std::thread::spawn(move || {
+                invoke_on(
+                    &window,
+                    "voice_listen",
+                    json!({ "onEvent": "__CHANNEL__:1" }),
+                )
+            });
+            audio.wait_until_the_microphone_is_open(Duration::from_secs(60));
+            assert_eq!(
+                invoke(&app, "voice_cancel", json!({})).unwrap(),
+                Value::Null
+            );
+            assert_eq!(listen.join().unwrap().unwrap(), json!(""));
         }
     }
 }

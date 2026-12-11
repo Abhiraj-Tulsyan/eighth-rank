@@ -14,6 +14,19 @@ default-run = "eighth-rank"
 name = "eighth_rank_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Hand-run developer tools: the voice comparisons, the fixture writers and the
+# voice pack download. They are `#[ignore]` tests, compiled only with this
+# feature, so normal test and coverage runs leave them out:
+#   cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored <name>
+dev-tools = []
+# TEST ONLY, never in a release: the end-to-end update test
+# (scripts/update-test.mjs) builds an "old" and a "new" app with it. The app
+# then keeps its data in the folder fixed at build time in
+# EIGHTH_RANK_UPDATE_TEST_DIR and follows the instructions it finds there
+# (check, install, report), so an update runs without a person.
+update-test = []
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 
@@ -59,14 +72,6 @@ tauri-plugin-opener = "=2.7.3"
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
 espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled-data-en"] }
-
-[features]
-# TEST ONLY, never in a release: the end-to-end update test
-# (scripts/update-test.mjs) builds an "old" and a "new" app with it. The app
-# then keeps its data in the folder fixed at build time in
-# EIGHTH_RANK_UPDATE_TEST_DIR and follows the instructions it finds there
-# (check, install, report), so an update runs without a person.
-update-test = []
 
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.

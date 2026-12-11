@@ -99,7 +99,7 @@ All notable changes are listed here. The format follows
 - **Speak your moves:** press I (or the key you choose in Settings → Blindfold) and say the
   move; listening stops when you stop talking. Speech is turned into text on your computer by
   Cohere Transcribe 2.0 Nano (Apache-2.0), and the computer's moves are spoken by Kokoro (the
-  "Heart" voice, Apache-2.0); the voice pack (about 970 MB) is downloaded once in Settings →
+  "Heart" voice, Apache-2.0); the voice pack (about 1.2 GB) is downloaded once in Settings →
   Blindfold → Voice setup, and every file is checked
   against its published SHA-256. Your voice is never sent anywhere.
 - **At first start, the voice pack is offered once:** download it now (it goes on in the

@@ -23,13 +23,15 @@
     "screenshots": "SCREENSHOTS=1 playwright test zz-screenshots --project=webkit",
     "verify": "pnpm check && pnpm test:coverage && pnpm test:rust && pnpm e2e && pnpm e2e:app",
     "verify:docker": "node scripts/verify-docker.mjs",
-    "check": "tsc --noEmit && biome check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "check": "tsc --noEmit && biome check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-tools -- -D warnings",
     "format": "biome check --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "migrations:lock": "node scripts/migrations-lock.mjs",
     "smoke": "node scripts/smoke-test.mjs",
     "update-test": "node scripts/update-test.mjs",
-    "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90 --ignore-filename-regex 'voice/(mic|playback|devices|speaker|cohere|tts)\\.rs'"
+    "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90",
+    "virtual-audio": "node scripts/virtual-audio.mjs",
+    "voice-pack": "cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools --lib -- --ignored --exact --nocapture voice::pack::tools::download_voice_pack"
   },
   "dependencies": {
     "@echecs/uci": "5.0.0",

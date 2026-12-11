@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(ep.push(&tone(500, 0.2)), Heard::Done);
     }
 
-    /// The owner's webcam microphone, measured: a loud pop as it opens (RMS 0.17),
+    /// A webcam microphone, measured: a loud pop as it opens (RMS 0.17),
     /// then steady hiss at about 0.01. Speech at a normal distance is only a few
     /// times louder. Measuring the room during the pop made speech "too quiet".
     #[test]

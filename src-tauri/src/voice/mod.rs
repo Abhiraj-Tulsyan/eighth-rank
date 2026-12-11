@@ -14,16 +14,20 @@ pub mod playback;
 pub mod sounds;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 pub mod speaker;
+#[cfg(test)]
+pub mod testing;
 // Speaking with a natural voice (a prototype, not used by the app yet). It
 // needs a prebuilt ONNX Runtime, which `ort` has for every target the app
 // ships except Intel macOS.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 pub mod tts;
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use crate::error::AppResult;
 
 /// What the listening commands share: the loaded speech model (loaded on
@@ -61,5 +65,28 @@ impl VoiceState {
         let l = Arc::new(Mutex::new(cohere::Cohere::load(data_dir, threads())?));
         *loaded = Some(Arc::clone(&l));
         Ok(l)
+    }
+}
+
+#[cfg(all(test, not(all(target_os = "macos", target_arch = "x86_64"))))]
+mod tests {
+    use super::*;
+    use crate::error::AppError;
+
+    #[test]
+    fn the_speech_model_is_loaded_once_and_kept() {
+        let state = VoiceState::default();
+        let empty = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            state.listener(empty.path()),
+            Err(AppError::NotFound(_))
+        ));
+        let Some(models) = testing::listening_models() else {
+            return; // needs the downloaded model (EIGHTH_RANK_COHERE_DATA)
+        };
+        let data = models.data();
+        let first = state.listener(data.path()).unwrap();
+        let again = state.listener(data.path()).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
     }
 }

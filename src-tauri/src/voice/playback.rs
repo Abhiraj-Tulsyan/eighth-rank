@@ -239,4 +239,108 @@ mod tests {
         assert!(first.load(Ordering::Relaxed));
         assert!(player.playing.lock().unwrap().is_none());
     }
+
+    /// The speaker through cpal, as the app opens it, recorded from the
+    /// virtual speaker (scripts/virtual-audio.mjs): what comes out.
+    #[cfg(target_os = "linux")]
+    mod with_a_virtual_speaker {
+        use super::*;
+        use crate::voice::testing::{
+            RECORDING_RATE, frequency, loud_span, rms, tone, virtual_audio,
+        };
+
+        const RATE: u32 = 24_000; // the voice's rate
+        const LOUD: f32 = 0.05;
+
+        /// Seconds of sound in a recording, and the sound itself.
+        fn heard(recording: &[f32]) -> (f32, &[f32]) {
+            let (start, end) = loud_span(recording, RECORDING_RATE, LOUD).expect("a sound");
+            let at = |i: usize| i as f32 / RECORDING_RATE as f32;
+            println!(
+                "sound from {} s to {} s of {} s recorded",
+                at(start),
+                at(end),
+                at(recording.len())
+            );
+            (
+                (end - start) as f32 / RECORDING_RATE as f32,
+                &recording[start..end],
+            )
+        }
+
+        /// A phrase comes out whole and in order: half a second at 440 Hz then
+        /// half a second at 880 Hz (amplitude 0.5) is heard as one second of
+        /// sound, 440 Hz then 880 Hz, at an RMS level of 0.5/√2 ≈ 0.354.
+        #[test]
+        fn a_phrase_comes_out_of_the_speaker_whole() {
+            let Some(audio) = virtual_audio() else {
+                return; // needs the virtual speaker
+            };
+            let mut phrase = tone(440.0, 0.5, 0.5, RATE);
+            phrase.extend(tone(880.0, 0.5, 0.5, RATE));
+            let recording = audio.record_speaker();
+            play_blocking(&phrase, RATE, &AtomicBool::new(false)).unwrap();
+            let recorded = recording.stop(Duration::from_millis(300));
+            let (seconds, sound) = heard(&recorded);
+            // The middle of each half (the edges are 30 ms frames).
+            let tenth = RECORDING_RATE as usize / 10;
+            let first = &sound[tenth..4 * tenth];
+            let last = &sound[sound.len() - 4 * tenth..sound.len() - tenth];
+            let (low, high) = (
+                frequency(first, RECORDING_RATE),
+                frequency(last, RECORDING_RATE),
+            );
+            println!(
+                "heard {seconds} s: {low} Hz, then {high} Hz; RMS {}",
+                rms(first)
+            );
+            assert!((seconds - 1.0).abs() < 0.05, "{seconds} s");
+            assert!((low - 440.0).abs() < 5.0, "{low} Hz first");
+            assert!((high - 880.0).abs() < 8.0, "{high} Hz last");
+            assert!((rms(first) - 0.354).abs() < 0.02, "{}", rms(first));
+        }
+
+        /// Of three seconds, only what played before `stop` is heard.
+        #[test]
+        fn stop_cuts_the_phrase_off() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let recording = audio.record_speaker();
+            let player = Player::default();
+            player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
+            std::thread::sleep(Duration::from_millis(600));
+            player.stop();
+            let recorded = recording.stop(Duration::from_millis(1_000));
+            let (seconds, _) = heard(&recorded);
+            println!("heard {seconds} s");
+            assert!((0.2..1.2).contains(&seconds), "{seconds} s of 3 s heard");
+        }
+
+        /// A new phrase cuts off the one playing: the first (440 Hz) stops,
+        /// the second (880 Hz, half a second) plays whole after it.
+        #[test]
+        fn a_new_phrase_cuts_off_the_one_playing() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let recording = audio.record_speaker();
+            let player = Player::default();
+            player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
+            std::thread::sleep(Duration::from_millis(600));
+            player.play(Arc::new(tone(880.0, 0.5, 0.5, RATE)), RATE);
+            let recorded = recording.stop(Duration::from_millis(1_500));
+            let (seconds, sound) = heard(&recorded);
+            println!("heard {seconds} s");
+            assert!(seconds < 1.8, "{seconds} s: the first phrase went on");
+            // The middle of the last half second (the edges are 30 ms frames).
+            let tenth = RECORDING_RATE as usize / 10;
+            let last = &sound[sound.len() - 4 * tenth..sound.len() - tenth];
+            assert!(
+                (frequency(last, RECORDING_RATE) - 880.0).abs() < 8.0,
+                "{} Hz at the end",
+                frequency(last, RECORDING_RATE)
+            );
+        }
+    }
 }

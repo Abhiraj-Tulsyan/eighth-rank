@@ -67,21 +67,60 @@ mod tests {
         assert!(!Speaker::default().say(dir.path(), "e 4").unwrap());
     }
 
-    /// With the voice at hand (the developer's scratch data), a phrase is made
-    /// once: the second time it comes from memory.
+    /// With the voice downloaded (EIGHTH_RANK_TTS_DATA), a phrase is made
+    /// once: the second time it comes from memory, the very same sound.
     #[test]
     fn a_repeated_phrase_is_made_once() {
-        let Some(data) = std::env::var_os("EIGHTH_RANK_TTS_DATA").map(std::path::PathBuf::from)
-        else {
+        let Some(models) = crate::voice::testing::speaking_models() else {
             return; // needs the downloaded voice
         };
-        if !VOICE.is_installed(&data) {
-            return;
-        }
+        let data = models.data();
         let speaker = Speaker::default();
-        let first = speaker.speech(&data, "short castle").unwrap();
-        let again = speaker.speech(&data, "short castle").unwrap();
+        let first = speaker.speech(data.path(), "short castle").unwrap();
+        let again = speaker.speech(data.path(), "short castle").unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         assert!(first.seconds() > 0.3);
+        let other = speaker.speech(data.path(), "long castle").unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    /// The app says a move in its own voice through the (virtual) speaker:
+    /// all of it comes out, and the speech model hears the move in what came
+    /// out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn says_a_move_out_loud_in_the_apps_voice() {
+        use crate::voice::testing::{self, RECORDING_RATE, virtual_audio};
+        let Some(audio) = virtual_audio() else {
+            return; // needs the virtual speaker
+        };
+        let Some(models) = testing::speaking_models() else {
+            return;
+        };
+        let data = models.data();
+        let speaker = Speaker::default();
+        let recording = audio.record_speaker();
+        assert!(speaker.say(data.path(), "knight f 3").unwrap());
+        let said = speaker.speech(data.path(), "knight f 3").unwrap();
+        let recorded = recording.stop(std::time::Duration::from_secs_f32(said.seconds() + 0.8));
+        let (start, end) = testing::loud_span(&recorded, RECORDING_RATE, 0.01).expect("speech");
+        let (s_start, s_end) = testing::loud_span(&said.samples, said.sample_rate, 0.01).unwrap();
+        let heard = (end - start) as f32 / RECORDING_RATE as f32;
+        let spoken = (s_end - s_start) as f32 / said.sample_rate as f32;
+        assert!(
+            (heard - spoken).abs() < 0.07,
+            "{heard} s heard of {spoken} s"
+        );
+        if let Some(listening) = testing::listening_models() {
+            let data = listening.data();
+            let mut cohere = crate::voice::cohere::Cohere::load(data.path(), 4).unwrap();
+            let audio = crate::voice::audio::resample(
+                &recorded,
+                RECORDING_RATE,
+                crate::voice::audio::SAMPLE_RATE,
+            );
+            let text = cohere.transcribe(&audio).unwrap();
+            assert!(testing::names_knight_f3(&text), "heard {text:?}");
+        }
     }
 }
