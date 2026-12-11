@@ -239,4 +239,95 @@ mod tests {
         assert!(first.load(Ordering::Relaxed));
         assert!(player.playing.lock().unwrap().is_none());
     }
+
+    /// The speaker through cpal, as the app opens it, recorded from the
+    /// virtual speaker (scripts/virtual-audio.mjs): what comes out.
+    #[cfg(target_os = "linux")]
+    mod with_a_virtual_speaker {
+        use super::*;
+        use crate::voice::testing::{
+            RECORDING_RATE, frequency, loud_span, rms, tone, virtual_audio,
+        };
+
+        const RATE: u32 = 24_000; // the voice's rate
+        const LOUD: f32 = 0.05;
+
+        /// Seconds of sound in a recording, and the sound itself.
+        fn heard(recording: &[f32]) -> (f32, &[f32]) {
+            let (start, end) = loud_span(recording, RECORDING_RATE, LOUD).expect("a sound");
+            (
+                (end - start) as f32 / RECORDING_RATE as f32,
+                &recording[start..end],
+            )
+        }
+
+        /// One second of a 440 Hz tone at amplitude 0.5 comes out whole: one
+        /// second long, at 440 Hz, at an RMS level of 0.5/√2 ≈ 0.354.
+        #[test]
+        fn a_phrase_comes_out_of_the_speaker_whole() {
+            let Some(audio) = virtual_audio() else {
+                return; // needs the virtual speaker
+            };
+            let recording = audio.record_speaker();
+            play_blocking(&tone(440.0, 0.5, 1.0, RATE), RATE, &AtomicBool::new(false)).unwrap();
+            let recorded = recording.stop(Duration::from_millis(300));
+            let (seconds, sound) = heard(&recorded);
+            let middle = &sound[sound.len() / 10..sound.len() * 9 / 10];
+            println!(
+                "heard {seconds} s at {} Hz, RMS {}",
+                frequency(middle, RECORDING_RATE),
+                rms(middle)
+            );
+            assert!((seconds - 1.0).abs() < 0.05, "{seconds} s");
+            assert!((rms(middle) - 0.354).abs() < 0.02, "{}", rms(middle));
+            assert!(
+                (frequency(middle, RECORDING_RATE) - 440.0).abs() < 4.0,
+                "{} Hz",
+                frequency(middle, RECORDING_RATE)
+            );
+        }
+
+        /// Of three seconds, only what played before `stop` is heard.
+        #[test]
+        fn stop_cuts_the_phrase_off() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let recording = audio.record_speaker();
+            let player = Player::default();
+            player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
+            std::thread::sleep(Duration::from_millis(600));
+            player.stop();
+            let recorded = recording.stop(Duration::from_millis(1_000));
+            let (seconds, _) = heard(&recorded);
+            println!("heard {seconds} s");
+            assert!((0.2..1.2).contains(&seconds), "{seconds} s of 3 s heard");
+        }
+
+        /// A new phrase cuts off the one playing: the first (440 Hz) stops,
+        /// the second (880 Hz, half a second) plays whole after it.
+        #[test]
+        fn a_new_phrase_cuts_off_the_one_playing() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let recording = audio.record_speaker();
+            let player = Player::default();
+            player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
+            std::thread::sleep(Duration::from_millis(600));
+            player.play(Arc::new(tone(880.0, 0.5, 0.5, RATE)), RATE);
+            let recorded = recording.stop(Duration::from_millis(1_500));
+            let (seconds, sound) = heard(&recorded);
+            println!("heard {seconds} s");
+            assert!(seconds < 1.8, "{seconds} s: the first phrase went on");
+            // The middle of the last half second (the edges are 30 ms frames).
+            let tenth = RECORDING_RATE as usize / 10;
+            let last = &sound[sound.len() - 4 * tenth..sound.len() - tenth];
+            assert!(
+                (frequency(last, RECORDING_RATE) - 880.0).abs() < 8.0,
+                "{} Hz at the end",
+                frequency(last, RECORDING_RATE)
+            );
+        }
+    }
 }

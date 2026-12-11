@@ -222,6 +222,8 @@ pub fn record_phrase(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_room_level_is_the_typical_frame_not_the_loudest() {
         let hiss: Vec<f32> = (0..16_000)
@@ -238,11 +240,181 @@ mod tests {
         assert_eq!(room_level(&[0.5; 100]), 0.0); // less than one frame
     }
 
+    /// The microphone through cpal, as the app opens it, hearing what is
+    /// played into the virtual microphone (scripts/virtual-audio.mjs).
+    #[cfg(target_os = "linux")]
+    mod with_a_virtual_microphone {
+        use super::*;
+        use crate::voice::testing::{self, virtual_audio};
+
+        /// A steady tone of amplitude 0.1 has an RMS level of 0.1/√2 ≈ 0.0707:
+        /// that is the room's level, and the meter hears about ten levels a second.
+        #[test]
+        fn the_room_level_is_what_the_microphone_hears() {
+            let Some(audio) = virtual_audio() else {
+                return; // needs the virtual microphone
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let hum = dir.path().join("hum.wav");
+            testing::write_wav(&hum, &testing::tone(440.0, 0.1, 4.0, 48_000), 48_000);
+            let _playing = audio.play_into_microphone(&hum);
+            let mut levels = Vec::new();
+            let level = measure_room(
+                1_500,
+                &AtomicBool::new(false),
+                &mut Denoiser::default(),
+                |l| levels.push(l),
+            )
+            .unwrap();
+            let expected = 0.1 / 2f32.sqrt();
+            assert!((level - expected).abs() < expected * 0.05, "{level}");
+            assert!((10..=20).contains(&levels.len()), "{levels:?}");
+            assert!(
+                levels
+                    .iter()
+                    .skip(3)
+                    .all(|l| (l - expected).abs() < expected * 0.1),
+                "{levels:?}"
+            );
+        }
+
+        #[test]
+        fn a_silent_room_measures_silent() {
+            let Some(_audio) = virtual_audio() else {
+                return;
+            };
+            let level = measure_room(
+                600,
+                &AtomicBool::new(false),
+                &mut Denoiser::default(),
+                |_| {},
+            )
+            .unwrap();
+            assert!(level < 1e-4, "{level}");
+        }
+
+        #[test]
+        fn a_cancelled_room_check_stops_at_once() {
+            let Some(_audio) = virtual_audio() else {
+                return;
+            };
+            let started = Instant::now();
+            let level = measure_room(
+                10_000,
+                &AtomicBool::new(true),
+                &mut Denoiser::default(),
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(level, 0.0);
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+
+        /// "Knight f three" (Kokoro, the committed fixture) said into the
+        /// microphone is recorded from shortly before the speech starts to
+        /// the quiet that ends it, and the speech model hears the move in it.
+        #[test]
+        fn a_spoken_move_is_recorded_from_start_to_end() {
+            let Some(audio) = virtual_audio() else {
+                return;
+            };
+            let said = crate::voice::audio::tests_support::read_wav(&testing::knight_f_three());
+            let (from, to) = testing::loud_span(&said, SAMPLE_RATE, 0.01).unwrap();
+            let speech = (to - from) as f32 / SAMPLE_RATE as f32;
+
+            let mut heard = Vec::new();
+            let mut levels = 0;
+            let mut playing = None;
+            let recorded = record_phrase(
+                &LIMITS,
+                &AtomicBool::new(false),
+                &mut Denoiser::default(),
+                |event| match event {
+                    MicEvent::Heard(h) => heard.push(h),
+                    MicEvent::Level(_) => {
+                        levels += 1;
+                        // Half a second in, as a player would start talking.
+                        if levels == 5 {
+                            playing = Some(audio.play_into_microphone(&testing::knight_f_three()));
+                        }
+                    }
+                },
+            )
+            .unwrap();
+            drop(playing);
+            assert_eq!(heard, [Heard::Speaking, Heard::Done]);
+            let seconds = recorded.len() as f32 / SAMPLE_RATE as f32;
+            // All of the speech, then the quiet that ended it; at most the
+            // 300 ms kept from before it more (and a frame or two).
+            let end = LIMITS.end_silence_ms as f32 / 1000.0;
+            assert!(
+                seconds >= speech + end - 0.1 && seconds <= speech + end + 0.3 + 0.2,
+                "{seconds} s recorded for {speech} s of speech"
+            );
+            assert!(testing::rms(&recorded) > 0.01);
+            if let Some(models) = testing::listening_models() {
+                let data = models.data();
+                let mut listener = crate::voice::cohere::Cohere::load(data.path(), 4).unwrap();
+                let text = listener.transcribe(&recorded).unwrap();
+                assert!(testing::names_knight_f3(&text), "heard {text:?}");
+            }
+        }
+
+        #[test]
+        fn when_nothing_is_said_nothing_is_recorded() {
+            let Some(_audio) = virtual_audio() else {
+                return;
+            };
+            let limits = Limits {
+                end_silence_ms: 550,
+                wait_ms: 1_000,
+                max_ms: 3_000,
+            };
+            let mut heard = Vec::new();
+            let recorded = record_phrase(
+                &limits,
+                &AtomicBool::new(false),
+                &mut Denoiser::default(),
+                |event| {
+                    if let MicEvent::Heard(h) = event {
+                        heard.push(h);
+                    }
+                },
+            )
+            .unwrap();
+            assert!(recorded.is_empty());
+            assert_eq!(heard, [Heard::Nothing]);
+        }
+
+        #[test]
+        fn cancelling_stops_listening_at_once() {
+            let Some(_audio) = virtual_audio() else {
+                return;
+            };
+            let cancel = AtomicBool::new(false);
+            let started = Instant::now();
+            let recorded = record_phrase(&LIMITS, &cancel, &mut Denoiser::default(), |event| {
+                if let MicEvent::Level(_) = event {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap();
+            assert!(recorded.is_empty());
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+}
+
+/// Hand-run tools (the `dev-tools` feature), not tests.
+#[cfg(all(test, feature = "dev-tools"))]
+mod tools {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait};
 
-    /// A tool, not a test: which microphone the app opens and how loud it is.
-    /// Prints levels only; nothing is kept.
+    /// Which microphone the app opens and how loud it is. Prints levels only;
+    /// nothing is kept.
+    ///
+    ///     cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored --nocapture microphone_levels
     #[test]
     #[ignore]
     fn microphone_levels() {

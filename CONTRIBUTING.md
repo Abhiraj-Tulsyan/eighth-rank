@@ -77,7 +77,7 @@ These are enforced by tests, and they matter more than anything else here.
   - an entry in `MIGRATIONS` in `src-tauri/src/db/migrations.rs`;
   - `pnpm migrations:lock`;
   - a fixture for the new schema version
-    (`cargo test --manifest-path src-tauri/Cargo.toml -- --ignored generate_fixture`) with seed data
+    (`cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored generate_fixture`) with seed data
     in `upgrade_tests.rs`.
 - **Never drop user data.** Changing a table's shape means copying every row across, in the same
   migration.

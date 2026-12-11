@@ -1012,6 +1012,19 @@ mod tests {
         fn shared<T: Send + Sync>() {}
         shared::<Synthesizer>();
     }
+}
+
+/// Hand-run tools (the `dev-tools` feature), not tests: they write voice
+/// samples to listen to, or measure speed. Each takes its folders from
+/// EIGHTH_RANK_TTS_DATA (a data folder; voices are downloaded into its
+/// models/ folder when missing) and EIGHTH_RANK_TTS_SAMPLES (where the WAV
+/// files go), e.g.
+///
+///     EIGHTH_RANK_TTS_DATA=<data> EIGHTH_RANK_TTS_SAMPLES=<out> cargo test --release \
+///       --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored --nocapture write_sample_phrases
+#[cfg(all(test, feature = "dev-tools"))]
+mod tools {
+    use super::*;
 
     /// The phrases the owner compares the voices with.
     const SAMPLE_PHRASES: [&str; 6] = [

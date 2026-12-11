@@ -127,33 +127,41 @@ mod tests {
     }
 }
 
-/// A tool, not a test: writes the sounds of every phrase in
-/// EIGHTH_RANK_SOUND_PHRASES (a JSON list) to EIGHTH_RANK_SOUND_FIXTURE as a
-/// JSON object — the fixture the frontend's sound-matching tests use, so they
-/// test with the app's own eSpeak NG.
-#[cfg(test)]
-#[test]
-#[ignore]
-fn write_sound_fixture() {
-    let phrases: Vec<String> = serde_json::from_str(
-        &std::fs::read_to_string(
-            std::env::var("EIGHTH_RANK_SOUND_PHRASES").expect("EIGHTH_RANK_SOUND_PHRASES"),
+/// Hand-run tools (the `dev-tools` feature), not tests.
+#[cfg(all(test, feature = "dev-tools"))]
+mod tools {
+    use super::*;
+
+    /// Writes the sounds of every phrase in EIGHTH_RANK_SOUND_PHRASES (a JSON
+    /// list) to EIGHTH_RANK_SOUND_FIXTURE as a JSON object — the fixture the
+    /// frontend's sound-matching tests use, so they test with the app's own
+    /// eSpeak NG.
+    ///
+    ///     EIGHTH_RANK_SOUND_PHRASES=phrases.json EIGHTH_RANK_SOUND_FIXTURE=out.json \
+    ///       cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored write_sound_fixture
+    #[test]
+    #[ignore]
+    fn write_sound_fixture() {
+        let phrases: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::env::var("EIGHTH_RANK_SOUND_PHRASES").expect("EIGHTH_RANK_SOUND_PHRASES"),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-    )
-    .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let sounds = Sounds::load(dir.path()).unwrap();
-    let map: std::collections::BTreeMap<String, String> = phrases
-        .into_iter()
-        .map(|p| {
-            let s = sounds.of(&p).unwrap();
-            (p, s)
-        })
-        .collect();
-    std::fs::write(
-        std::env::var("EIGHTH_RANK_SOUND_FIXTURE").expect("EIGHTH_RANK_SOUND_FIXTURE"),
-        serde_json::to_string_pretty(&map).unwrap() + "\n",
-    )
-    .unwrap();
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sounds = Sounds::load(dir.path()).unwrap();
+        let map: std::collections::BTreeMap<String, String> = phrases
+            .into_iter()
+            .map(|p| {
+                let s = sounds.of(&p).unwrap();
+                (p, s)
+            })
+            .collect();
+        std::fs::write(
+            std::env::var("EIGHTH_RANK_SOUND_FIXTURE").expect("EIGHTH_RANK_SOUND_FIXTURE"),
+            serde_json::to_string_pretty(&map).unwrap() + "\n",
+        )
+        .unwrap();
+    }
 }
