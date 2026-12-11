@@ -4,8 +4,15 @@
  * end as theory says it does: K+Q against K is a forced mate, the Lucena
  * position and the key-squares position are wins (the pawn promotes), and the
  * direct-opposition position is a draw for the side with the bare king.
+ *
+ * Every game here is reproducible: both sides search to a fixed depth (the
+ * app's computer searches for a fixed time, which on a busy machine plays a
+ * different defence from run to run), and each position starts with new
+ * engines, so no search memory carries over from another test. Stockfish's
+ * single-threaded fixed-depth search is deterministic, so a position plays out
+ * the same way on every machine.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { SquareName } from "@/features/game/game";
 import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
 import {
@@ -13,6 +20,7 @@ import {
   computerToMove,
   type EndgameSession,
   learnerToMove,
+  type MoveFinder,
   playLearnerMove,
   startSession,
   verdict,
@@ -24,33 +32,44 @@ const ROLES = { q: "queen", r: "rook", b: "bishop", n: "knight" } as const;
 
 describe.skipIf(!stockfishAvailable)("endgames against the real Stockfish 19", () => {
   const source = { engine: () => ({ id: 1 }), createTransport: () => new NodeTransport() };
-  let computer: LearnEngine;
-  let learner: LearnEngine;
-  beforeAll(() => {
-    computer = new LearnEngine(source);
-    learner = new LearnEngine(source);
-  });
-  afterAll(async () => {
-    await computer.close();
-    await learner.close();
-  });
+  /** The search depth for both sides. */
+  const DEPTH = 14;
 
   /** Plays the position out, the learner's side by Stockfish too, until the goal is decided. */
   async function playOut(id: string, maxPlies = 120): Promise<EndgameSession> {
     const position = endgameById(id);
     if (!position) throw new Error(id);
+    const computer = new LearnEngine(source);
+    const learner = new LearnEngine(source);
+    try {
+      return await play(position, computer, learner, maxPlies);
+    } finally {
+      await computer.close();
+      await learner.close();
+    }
+  }
+
+  async function play(
+    position: NonNullable<ReturnType<typeof endgameById>>,
+    computer: LearnEngine,
+    learner: LearnEngine,
+    maxPlies: number,
+  ): Promise<EndgameSession> {
+    // The app's own move handling, with the computer's search at a fixed depth.
+    const computerAtDepth: MoveFinder = {
+      bestMove: (request) => computer.bestMove({ ...request, limits: { depth: DEPTH } }),
+    };
     let s = startSession(position);
     for (let ply = 0; ply < maxPlies && verdict(s).status === "playing"; ply++) {
       if (computerToMove(s)) {
-        s = await computerReply(s, computer);
+        s = await computerReply(s, computerAtDepth);
         continue;
       }
       expect(learnerToMove(s)).toBe(true);
       const uci = await learner.bestMove({
         startFen: s.game.startFen,
         moves: s.game.moves.map((m) => m.uci),
-        // A fixed depth, so a busy machine does not make the learner's side weaker.
-        limits: { depth: 14 },
+        limits: { depth: DEPTH },
       });
       if (!uci) throw new Error("no move for the learner");
       const promotion = uci[4] as keyof typeof ROLES | undefined;
