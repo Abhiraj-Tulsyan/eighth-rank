@@ -314,7 +314,7 @@ impl Cohere {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -340,32 +340,31 @@ pub mod tests {
         }
     }
 
-    /// The model for tests: EIGHTH_RANK_COHERE_DATA, a data folder with the files downloaded.
-    pub fn test_data() -> Option<std::path::PathBuf> {
-        let dir = std::path::PathBuf::from(std::env::var_os("EIGHTH_RANK_COHERE_DATA")?);
-        FILES
-            .iter()
-            .all(|f| model::is_installed(&dir, f))
-            .then_some(dir)
+    #[test]
+    fn listening_needs_the_model_downloaded_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(matches!(err, AppError::NotFound(_)), "{err}");
     }
 
-    /// Kokoro saying "knight f three" (a committed fixture): the model writes the
-    /// move. (On eSpeak's robotic voice it writes "then i have three": the sound
-    /// matching in the frontend is there for that.)
+    /// Kokoro saying "knight f three" (a committed fixture): the model writes
+    /// the move, and the same words again the second time (nothing of one
+    /// phrase is left over for the next). (On eSpeak's robotic voice it
+    /// writes "then i have three": the sound matching in the frontend is
+    /// there for that.)
     #[test]
     fn hears_a_chess_move() {
-        let Some(data) = test_data() else {
-            return; // needs the downloaded model
+        let Some(models) = super::super::testing::listening_models() else {
+            return; // needs the downloaded model (EIGHTH_RANK_COHERE_DATA)
         };
-        let mut cohere = Cohere::load(&data, 8).unwrap();
-        let audio = super::super::audio::tests_support::read_wav(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/voice/kokoro-knight-f-three.wav"),
-        );
+        let data = models.data();
+        let mut cohere = Cohere::load(data.path(), 4).unwrap();
+        let audio =
+            super::super::audio::tests_support::read_wav(&super::super::testing::knight_f_three());
         let started = std::time::Instant::now();
-        let text = cohere.transcribe(&audio).unwrap().to_lowercase();
+        let text = cohere.transcribe(&audio).unwrap();
         println!("heard {text:?} in {:?}", started.elapsed());
-        assert!(text.contains("f3") || text.contains("f three"), "{text}");
-        assert!(text.contains("knight") || text.contains("night"), "{text}");
+        assert!(super::super::testing::names_knight_f3(&text), "{text}");
+        assert_eq!(cohere.transcribe(&audio).unwrap(), text);
     }
 }
