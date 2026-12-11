@@ -42,6 +42,19 @@ impl Harness {
         }
     }
 
+    /// The first stdout line that starts with `prefix`.
+    async fn lines_until_prefix(&mut self, prefix: &str) -> String {
+        loop {
+            match self.next().await {
+                EngineEvent::Line { line } if line.starts_with(prefix) => return line,
+                EngineEvent::Exited { code } => {
+                    panic!("engine exited ({code:?}) before a line starting {prefix:?}")
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Skips output until the process exits; returns its exit code.
     async fn exit_code(&mut self) -> Option<i32> {
         loop {
@@ -201,6 +214,23 @@ async fn stop_all_and_wait_returns_once_every_engine_has_exited() {
     // The exit is still reported, and nothing is left to wait for.
     h.exit_code().await;
     assert_eq!(h.sessions.stop_all_and_wait(Duration::from_secs(1)), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_id_is_the_engines_own_while_it_runs() {
+    let mut h = start_fake("normal");
+    h.sessions.send(h.id, "pid").await.unwrap();
+    let said = h.lines_until_prefix("pid ").await;
+    let pid = h
+        .sessions
+        .pid(h.id)
+        .expect("a running engine has a process id");
+    assert_eq!(said, format!("pid {pid}"));
+    assert_ne!(pid, std::process::id());
+    assert_eq!(h.sessions.pid(h.id + 100), None);
+    h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
+    h.exit_code().await;
+    assert_eq!(h.sessions.pid(h.id), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

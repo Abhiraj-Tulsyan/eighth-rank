@@ -49,3 +49,10 @@ dist-e2e
 
 # Notes about one developer's computer (Claude Code reads it; never committed)
 CLAUDE.local.md
+
+# Private keys and certificates never belong in the repository (the update
+# signing key, the error-report GitHub App's key: they live outside it).
+*.pem
+*.key
+*.p12
+*.pfx

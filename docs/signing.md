@@ -125,9 +125,19 @@ Tauri's updater signs update files with its own key pair
    `https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json`, and
    GitHub's `/releases/latest` only ever points at the newest published full release (never a
    draft or a pre-release).
-5. To let a few people try a version before everyone is offered it, publish it as a
+5. Publishing starts **Published update check** (`.github/workflows/published-update-check.yml`;
+   by hand: Actions → Run workflow with the tag, or `pnpm check:published --tag vx.y.z`). It
+   fetches `latest.json` from that address the way the app does, asking again for up to two
+   minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
+   release for every platform, then downloads every file and checks its signature against the
+   app's public key and version. **If it fails, installed copies cannot update to this release**:
+   without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
+   are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
+   once (a missing `latest.json`: re-run the release workflow's last job, which uploads it,
+   unless the release is immutable; otherwise a new patch release), then run the check again.
+6. To let a few people try a version before everyone is offered it, publish it as a
    **pre-release**: installed copies are not offered it until it is marked as the latest
-   release.
+   release. The published update check skips it, and runs when it becomes a full release.
 
 Copies of 0.1.0 cannot update themselves (they have no updater): people download
 0.3.0 once by hand.

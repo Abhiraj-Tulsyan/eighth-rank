@@ -7,7 +7,7 @@
 //   crash        exits with code 3 when it receives "go"
 //   ignore-quit  never exits on its own (must be killed)
 //   stderr       writes a warning to stderr at start
-// Any mode: "burst" prints 100 lines, then exits 0.
+// Any mode: "burst" prints 100 lines, then exits 0; "pid" prints "pid <its process id>".
 
 import readline from "node:readline";
 
@@ -48,6 +48,9 @@ rl.on("line", async (line) => {
     case "burst":
       for (let i = 0; i < 100; i++) out(`info string line ${i}`);
       exitAfterFlush(0);
+      return;
+    case "pid":
+      out(`pid ${process.pid}`);
       return;
     case "quit":
       if (mode !== "ignore-quit") exitAfterFlush(0);

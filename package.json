@@ -29,6 +29,7 @@
     "migrations:lock": "node scripts/migrations-lock.mjs",
     "smoke": "node scripts/smoke-test.mjs",
     "update-test": "node scripts/update-test.mjs",
+    "check:published": "node scripts/check-published-update.mjs",
     "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90",
     "virtual-audio": "node scripts/virtual-audio.mjs",
     "voice-pack": "cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools --lib -- --ignored --exact --nocapture voice::pack::tools::download_voice_pack"

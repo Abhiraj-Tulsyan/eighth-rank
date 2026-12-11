@@ -195,28 +195,35 @@ start-up (setting on, online) or "Check for updates"
          ◄── upToDate | available {version, notes, install support} | unreachable
 "Download and install"
   window ──update_install(progress channel)──► Rust:
-           1. download the file for this install type, with progress
+           1. download the file for this install type, with progress (given
+              up when nothing arrives for 60 s, so it never hangs)
            2. check its minisign signature against plugins.updater.pubkey
               (and that it was signed for the version announced)
            3. verified backup: backups/pre-update-<old>-to-<new>-<time>.db (last 3 kept)
-           4. install: Windows runs the per-user NSIS setup (passive) and the app
-              exits, the setup reopens it; macOS swaps the .app in place; Linux
-              rewrites the AppImage
+           4. install (no engine may start meanwhile; Windows stops them first,
+              so the setup can replace Stockfish): Windows runs the per-user
+              NSIS setup (passive) and the app exits, the setup reopens it;
+              macOS swaps the .app in place; Linux rewrites the AppImage
 "Restart now" ──tauri-plugin-process restart──► the new version
 ```
 
 - **One way in.** The window has no `updater:` permission (capabilities/default.json): it can
   only call `update_check` and `update_install` (src-tauri/src/updates.rs), so every install is
   verified and backed up first. A failed download or signature check takes no backup and installs
-  nothing; a failed backup installs nothing.
+  nothing; a failed backup installs nothing unless the person then chooses "Install without a
+  backup" (the new version still backs up before it changes the schema).
 - **Signed by the release key.** The release workflow signs every update file with the
   update-signing key (repository secrets) and writes `latest.json` in one job after all builds,
   checking every signature against the public key in tauri.conf.json (scripts/updater-manifest.mjs).
   `requireSignedVersion` is on: a changed `latest.json` cannot pass an older release off as a
   newer version.
 - **Who updates itself.** The bundler writes the install type into the program
-  (`tauri::utils::platform::bundle_type`): NSIS and MSI (Windows), the `.app` (macOS, unless it
-  runs from the disk image or a read-only translocated copy) and the AppImage update themselves.
+  (`tauri::utils::platform::bundle_type`), and `latest.json` has an entry per install type
+  (`windows-x86_64-msi`, `-nsis`, …), so each gets its own kind of file. NSIS and MSI (Windows),
+  the `.app` (macOS, unless it runs from a read-only disk such as the disk image, or from a
+  read-only translocated copy; an app in a folder that is not the user's asks for the
+  administrator password) and the AppImage (when its folder can be written) update themselves.
+  The folder is probed by writing a small file in it before an install is offered.
   `.deb` and `.rpm` installs get the release page instead: tauri-plugin-updater 2.14 could install
   them only through `pkexec`/`sudo` with the administrator password, which 8th Rank does not ask
   for.

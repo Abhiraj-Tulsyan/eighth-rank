@@ -454,13 +454,17 @@ describe("updates (Settings → About 8th Rank)", () => {
     backend();
     updates({
       check: async () => {
-        throw { kind: "update", message: "the platform `linux-x86_64` was not found" };
+        throw {
+          kind: "update",
+          message:
+            "update error: a newer version is published, but not for this kind of computer (Linux, aarch64); see the release page",
+        };
       },
     });
     renderApp("/settings");
     await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
     expect(await screen.findByTestId("update-status")).toHaveTextContent(
-      "The check did not work: the platform `linux-x86_64` was not found",
+      "The check did not work: update error: a newer version is published, but not for this kind of computer (Linux, aarch64)",
     );
   });
 
@@ -523,14 +527,20 @@ describe("updates (Settings → About 8th Rank)", () => {
     expect(counts).toEqual({ checks: 1, installs: 1, restarts: 1 });
   });
 
-  it("on Windows, says the app closes and reopens by itself while installing", async () => {
+  it.each([
+    ["windowsSetup", /^8th Rank closes now and opens again by itself/],
+    [
+      "windowsMsi",
+      /^Windows asks for permission to install it .*if you say no, open it again from the Start menu\.$/,
+    ],
+  ] as const)("on Windows (%s), says what happens while installing", async (kind, words) => {
     backend();
     const hold = gate();
     updates({
       check: async () => ({
         kind: "available",
         ...OFFERED,
-        install: { kind: "windowsSetup", canInstall: true, reason: null },
+        install: { kind, canInstall: true, reason: null },
       }),
       async install(onProgress) {
         onProgress({ step: "installing" });
@@ -540,7 +550,7 @@ describe("updates (Settings → About 8th Rank)", () => {
     });
     renderApp("/settings");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
-    expect(await screen.findByText(/closes now and opens again by itself/)).toBeInTheDocument();
+    expect(await screen.findByText(words)).toBeInTheDocument();
     hold.open();
     await screen.findByText("Version 0.3.1 is installed");
   });

@@ -144,8 +144,7 @@ const STEP_LABEL = {
 } as const;
 
 function Installing({ status }: { status: Extract<UpdateStatus, { kind: "installing" }> }) {
-  const windows =
-    status.update.install.kind === "windowsSetup" || status.update.install.kind === "windowsMsi";
+  const kind = status.update.install.kind;
   const label =
     status.step === "downloading"
       ? `Downloading version ${status.update.version}…${status.percent === null ? "" : ` ${status.percent}%`}`
@@ -159,9 +158,16 @@ function Installing({ status }: { status: Extract<UpdateStatus, { kind: "install
         striped={status.percent === null || status.step !== "downloading"}
         aria-label="Update progress"
       />
-      {status.step === "installing" && windows && (
+      {status.step === "installing" && kind === "windowsSetup" && (
         <Text size="xs" c="dimmed">
           8th Rank closes now and opens again by itself when the new version is in place.
+        </Text>
+      )}
+      {status.step === "installing" && kind === "windowsMsi" && (
+        <Text size="xs" c="dimmed">
+          Windows asks for permission to install it (8th Rank was installed for every user of this computer).
+          8th Rank closes now and opens again by itself when the new version is in place; if you say no, open
+          it again from the Start menu.
         </Text>
       )}
     </Stack>

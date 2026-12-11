@@ -53,6 +53,7 @@ fn windows_installs_update_themselves() {
             kind,
             Path::new(r"C:\Users\someone\AppData\Local\8th Rank\eighth-rank.exe"),
             None,
+            Place::WRITABLE,
         );
         assert!(support.can_install, "{kind:?}");
         assert_eq!(support.reason, None);
@@ -60,12 +61,35 @@ fn windows_installs_update_themselves() {
 }
 
 #[test]
-fn a_mac_app_updates_itself_only_from_a_writable_place() {
-    let can = |exe: &str| install_support(InstallKind::MacApp, Path::new(exe), None);
+fn a_mac_app_updates_itself_except_from_a_read_only_disk() {
+    let at =
+        |exe: &str, place: Place| install_support(InstallKind::MacApp, Path::new(exe), None, place);
+    let can = |exe: &str| at(exe, Place::WRITABLE);
     assert!(can("/Applications/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
     assert!(can("/Users/someone/Apps/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
+    // An external disk is fine: only a read-only one (the disk image) is not.
+    assert!(can("/Volumes/My Disk/Apps/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
+    // A folder that is not the user's: the updater asks for the administrator password.
+    let not_mine = Place {
+        read_only: false,
+        writable: false,
+    };
+    assert!(
+        at(
+            "/Applications/8th Rank.app/Contents/MacOS/eighth-rank",
+            not_mine
+        )
+        .can_install
+    );
 
-    let from_dmg = can("/Volumes/8th Rank/8th Rank.app/Contents/MacOS/eighth-rank");
+    let read_only = Place {
+        read_only: true,
+        writable: false,
+    };
+    let from_dmg = at(
+        "/Volumes/8th Rank/8th Rank.app/Contents/MacOS/eighth-rank",
+        read_only,
+    );
     assert!(!from_dmg.can_install);
     assert!(from_dmg.reason.unwrap().contains("Drag it to Applications"));
 
@@ -96,21 +120,77 @@ fn an_appimage_updates_itself_only_when_it_runs_from_its_file() {
     // The AppImage runtime gives an absolute path (a path that is absolute
     // wherever the test runs: "/home/…" has no drive letter on Windows).
     let file = std::env::temp_dir().join("8th Rank.AppImage");
-    let running = install_support(InstallKind::AppImage, exe, Some(&file));
+    let running = install_support(InstallKind::AppImage, exe, Some(&file), Place::WRITABLE);
     assert!(running.can_install);
     assert_eq!(running.reason, None);
 
     for appimage in [None, Some(Path::new("relative.AppImage"))] {
-        let support = install_support(InstallKind::AppImage, exe, appimage);
+        let support = install_support(InstallKind::AppImage, exe, appimage, Place::WRITABLE);
         assert!(!support.can_install, "{appimage:?}");
         assert!(support.reason.unwrap().contains("AppImage file"));
+    }
+
+    // Its folder cannot be written (another user's, or a read-only disk): it
+    // could not replace itself, so it says so before downloading anything.
+    for place in [
+        Place {
+            read_only: false,
+            writable: false,
+        },
+        Place {
+            read_only: true,
+            writable: false,
+        },
+    ] {
+        let support = install_support(InstallKind::AppImage, exe, Some(&file), place);
+        assert!(!support.can_install, "{place:?}");
+        assert!(support.reason.unwrap().contains("cannot be written to"));
+    }
+}
+
+#[test]
+fn a_folder_is_probed_by_writing_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Place::probe(dir.path()), Place::WRITABLE);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "the probe file is removed"
+    );
+    // A folder that does not exist cannot be written.
+    assert!(!Place::probe(&dir.path().join("missing")).writable);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let place = Place::probe(&locked);
+        // root can write anywhere: the check means nothing there.
+        let root = std::fs::write(locked.join("root-check"), b"").is_ok();
+        if !root {
+            assert_eq!(
+                place,
+                Place {
+                    read_only: false,
+                    writable: false
+                }
+            );
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
 #[test]
 fn deb_and_rpm_installs_are_sent_to_the_download_page_with_the_reason() {
     for (kind, file) in [(InstallKind::Deb, ".deb"), (InstallKind::Rpm, ".rpm")] {
-        let support = install_support(kind, Path::new("/usr/bin/eighth-rank"), None);
+        let support = install_support(
+            kind,
+            Path::new("/usr/bin/eighth-rank"),
+            None,
+            Place::WRITABLE,
+        );
         assert!(!support.can_install);
         let reason = support.reason.unwrap();
         assert!(reason.contains(file), "{reason}");
@@ -121,7 +201,12 @@ fn deb_and_rpm_installs_are_sent_to_the_download_page_with_the_reason() {
 
 #[test]
 fn other_builds_cannot_update_themselves() {
-    let support = install_support(InstallKind::Other, Path::new("/x/eighth-rank"), None);
+    let support = install_support(
+        InstallKind::Other,
+        Path::new("/x/eighth-rank"),
+        None,
+        Place::WRITABLE,
+    );
     assert!(!support.can_install);
     assert!(support.reason.unwrap().contains("release page"));
 }
@@ -373,6 +458,8 @@ struct Server {
     base: String,
     addr: SocketAddr,
     routes: Routes,
+    /// Paths that send their headers and half the body, then nothing.
+    stalls: Arc<std::sync::Mutex<Vec<String>>>,
     /// Every path asked for, in order.
     requests: Arc<std::sync::Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
@@ -384,17 +471,27 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let routes: Routes = Arc::default();
+        let stalls: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let thread = {
-            let (routes, stop, requests) = (routes.clone(), stop.clone(), requests.clone());
+            let (routes, stalls, stop, requests) = (
+                routes.clone(),
+                stalls.clone(),
+                stop.clone(),
+                requests.clone(),
+            );
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
                     if let Ok(stream) = stream {
-                        answer(stream, &routes, &requests);
+                        // One thread per connection: a stalled answer must not
+                        // hold up the next request.
+                        let (routes, stalls, requests) =
+                            (routes.clone(), stalls.clone(), requests.clone());
+                        std::thread::spawn(move || answer(stream, &routes, &stalls, &requests));
                     }
                 }
             })
@@ -403,6 +500,7 @@ impl Server {
             base: format!("http://{addr}"),
             addr,
             routes,
+            stalls,
             requests,
             stop,
             thread: Some(thread),
@@ -419,6 +517,16 @@ impl Server {
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
+
+    /// From now on `path` sends its headers and half its body, then stops
+    /// sending (the connection stays open for a few seconds).
+    fn stall(&self, path: &str) {
+        self.stalls.lock().unwrap().push(path.to_owned());
+    }
+
+    fn unstall(&self, path: &str) {
+        self.stalls.lock().unwrap().retain(|p| p != path);
+    }
 }
 
 impl Drop for Server {
@@ -434,6 +542,7 @@ impl Drop for Server {
 fn answer(
     mut stream: TcpStream,
     routes: &std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>,
+    stalls: &std::sync::Mutex<Vec<String>>,
     requests: &std::sync::Mutex<Vec<String>>,
 ) {
     let mut request = Vec::new();
@@ -458,6 +567,12 @@ fn answer(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    if stalls.lock().unwrap().contains(&path) {
+        let _ = stream.write_all(&body[..body.len() / 2]);
+        let _ = stream.flush();
+        std::thread::sleep(Duration::from_secs(5));
+        return;
+    }
     let _ = stream.write_all(&body);
 }
 
@@ -549,15 +664,33 @@ impl TestApp {
         let installed: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
         let steps: Arc<std::sync::Mutex<Vec<InstallProgress>>> = Arc::default();
         let (into, steps_into) = (installed.clone(), steps.clone());
+        let state = self.state();
+        let replacing_seen = Arc::new(AtomicBool::new(false));
+        let seen = replacing_seen.clone();
+        let updates = &state.updates;
         let result = tauri::async_runtime::block_on(run_install(
-            &self.state(),
+            &state,
             install_if_backup_fails,
             move |p| steps_into.lock().unwrap().push(p),
-            |_update, bytes| async move {
-                *into.lock().unwrap() = Some(bytes);
-                Ok(())
+            |_update, bytes| {
+                // While the new version is put in place, no engine may start.
+                seen.store(updates.is_replacing(), Ordering::SeqCst);
+                async move {
+                    *into.lock().unwrap() = Some(bytes);
+                    Ok(())
+                }
             },
         ));
+        if installed.lock().unwrap().is_some() {
+            assert!(
+                replacing_seen.load(Ordering::SeqCst),
+                "engines were not held off"
+            );
+        }
+        assert!(
+            !state.updates.is_replacing(),
+            "engines may start again afterwards"
+        );
         let bytes = installed.lock().unwrap().take();
         let steps = steps.lock().unwrap().clone();
         (result, bytes, steps)
@@ -735,8 +868,9 @@ fn a_broken_or_incomplete_file_is_an_error() {
         json!({ "version": "0.2.0", "platforms": { "beos-m68k": { "url": "http://x/y", "signature": "z" } } })
             .to_string(),
     );
-    let err = app.check().unwrap_err();
-    assert!(err.to_string().contains("platform"), "{err}");
+    let err = app.check().unwrap_err().to_string();
+    assert!(err.contains("not for this kind of computer"), "{err}");
+    assert!(err.contains(std::env::consts::ARCH), "{err}");
 }
 
 #[test]
@@ -927,6 +1061,36 @@ fn a_database_that_could_not_be_opened_counts_as_a_failed_backup() {
     let (result, installed, _) = app.install_choosing(true);
     assert_eq!(result.unwrap().backup_path, None);
     assert_eq!(installed.as_deref(), Some(b"new version".as_slice()));
+}
+
+#[test]
+fn a_download_that_stops_coming_is_given_up_and_can_be_tried_again() {
+    let key = Key::new();
+    let payload = vec![7u8; 256 * 1024];
+    let server = offering(&payload, &key, "0.2.0");
+    server.stall("/update.bin");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.state()
+        .updates
+        .set_stall_timeout(Duration::from_secs(1));
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let started = std::time::Instant::now();
+    let (result, installed, _) = app.install();
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("the download stopped"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "given up after about 1 s"
+    );
+    assert_eq!(installed, None);
+    assert!(app.backups().is_empty(), "no backup for a failed download");
+
+    // Not stuck "installing": the next try downloads and installs.
+    server.unstall("/update.bin");
+    let (result, installed, _) = app.install();
+    result.unwrap();
+    assert_eq!(installed.as_deref(), Some(payload.as_slice()));
 }
 
 #[test]
@@ -1200,4 +1364,23 @@ fn release_builds_never_enable_the_update_test_feature() {
     .unwrap();
     assert!(!workflow.contains("update-test"));
     assert!(!workflow.contains("--features"));
+}
+
+#[test]
+fn test_tags_are_always_pre_releases_so_installed_copies_never_get_them() {
+    // GitHub's /releases/latest skips pre-releases; a tag such as v0.4.0-rc.1
+    // must never become the version every installed copy is offered.
+    let workflow = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/release.yml"),
+    )
+    .unwrap();
+    let prerelease: Vec<&str> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("prerelease:"))
+        .collect();
+    assert_eq!(
+        prerelease,
+        ["prerelease: ${{ contains(github.ref_name, '-') }}"]
+    );
 }

@@ -395,6 +395,12 @@ pub async fn engine_start(
     engine_id: i64,
     on_event: Channel<EngineEvent>,
 ) -> Result<u32, CommandError> {
+    if state.updates.is_replacing() {
+        return Err(crate::error::AppError::Engine(
+            "8th Rank is installing an update; engines start again after the restart".into(),
+        )
+        .into());
+    }
     let program = resolve_engine_program(&state, engine_id)?;
     let sink: EventSink = Arc::new(move |event| {
         let _ = on_event.send(event);
@@ -923,6 +929,28 @@ mod ipc_tests {
         )
         .unwrap_err();
         assert_eq!(err["kind"], "notFound");
+    }
+
+    #[test]
+    fn no_engine_starts_while_an_update_is_put_in_place() {
+        // On Windows a running Stockfish would stop the installer replacing it.
+        let app = app();
+        tauri::Manager::state::<AppState>(&app.window)
+            .updates
+            .set_replacing(true);
+        let err = invoke(
+            &app,
+            "engine_start",
+            json!({ "engineId": 1, "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "engine");
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("installing an update")
+        );
     }
 
     #[test]

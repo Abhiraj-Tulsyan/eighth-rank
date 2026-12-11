@@ -3,8 +3,12 @@ name: Update test
 # End-to-end: on each system, a real "old" build of 8th Rank updates itself to
 # a real "new" build with no person, through Tauri's updater, from a local web
 # server, signed with a throwaway key made in the job (never the release key).
-# Linux: the AppImage is replaced; macOS: the .app is replaced in place;
-# Windows: the per-user NSIS setup runs passive and reopens the app. A changed
+# Each build makes every installer the release makes there (Linux: AppImage,
+# .deb, .rpm; Windows: setup.exe, .msi), and the installed copy must know which
+# one it came from and fetch only its own update file. Linux: the AppImage is
+# replaced; macOS: the .app in /Applications is replaced in place (and removed
+# afterwards); Windows: the per-user NSIS setup runs passive, replaces the
+# bundled Stockfish the old app was running, and reopens the app. A changed
 # download, another key's signature and a re-labelled older file are refused.
 # What is checked, step by step: scripts/update-test.mjs.
 #

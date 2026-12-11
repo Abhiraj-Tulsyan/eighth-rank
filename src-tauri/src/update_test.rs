@@ -8,10 +8,16 @@
 //!
 //! - `seed <token>`: store a marker setting and a game, then quit;
 //! - `check`: check for an update and report the result, then quit;
-//! - `install`: check, then install exactly as the Settings page does
-//!   (download, verify the signature, back up, install), then restart into
-//!   the new version (Windows: the installer reopens it);
-//! - `report`: report the version, the database and the backups, then quit.
+//! - `install`: check; when an update is found, start the bundled Stockfish
+//!   (as a game does, and left running: the install must stop it before the
+//!   Windows installer replaces it), then install exactly as the Settings page
+//!   does (download, verify the signature, back up, install), then restart
+//!   into the new version (Windows: the installer reopens it);
+//! - `report`: report the version, the database, the backups and whether the
+//!   bundled Stockfish starts, then quit.
+//!
+//! Every start reports how this copy was installed (`install.kind`, from the
+//! bundle type the bundler wrote into this copy of the program).
 //!
 //! The test folder is fixed when the app is built (`EIGHTH_RANK_UPDATE_TEST_DIR`),
 //! because the restarted app does not get this process's environment: the
@@ -19,12 +25,18 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::commands::AppState;
+use crate::engine::{EngineEvent, EventSink};
 use crate::updates::{self, InstallProgress, UpdateCheck};
+
+/// How long the bundled Stockfish gets to answer `uci`.
+const ENGINE_WAIT: Duration = Duration::from_secs(30);
 
 const DIR: &str = env!(
     "EIGHTH_RANK_UPDATE_TEST_DIR",
@@ -123,7 +135,7 @@ async fn run<R: Runtime>(app: &AppHandle<R>, command: &str, version: &str) -> i3
         }
         Some("install") => install(app, &state).await,
         Some("report") => {
-            report(&state, version);
+            report(&state, version).await;
             set_command("idle");
             0
         }
@@ -138,6 +150,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
     match updates::check(app, &state.updates).await {
         Ok(UpdateCheck::Available(found)) => {
             event(json!({ "event": "update-found", "update": found }));
+            event(json!({ "event": "engine-started", "engine": start_engine(state).await }));
         }
         Ok(other) => {
             event(json!({ "event": "no-update", "result": other }));
@@ -160,7 +173,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
         // On Windows the installer closes this process: the next start (the
         // new version, opened by the installer) reports.
         set_command("report");
-        event(json!({ "event": "installing" }));
+        event(json!({ "event": "installing", "enginesRunning": state.sessions.running() }));
     })
     .await;
     match result {
@@ -208,7 +221,60 @@ fn seed(state: &AppState, token: &str) -> crate::error::AppResult<()> {
     Ok(())
 }
 
-fn report(state: &AppState, version: &str) {
+/// Starts the bundled Stockfish as a game does (the registered bundled engine,
+/// next to the program) and waits for its `uciok`. It is left running.
+async fn start_engine(state: &AppState) -> Value {
+    match try_start_engine(state).await {
+        Ok(value) => value,
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
+
+async fn try_start_engine(state: &AppState) -> Result<Value, String> {
+    let record = {
+        let db = state.db.as_ref().map_err(|e| e.message.clone())?;
+        crate::db::engines::list(&db.lock())
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|e| e.is_bundled)
+            .ok_or("no bundled engine is registered")?
+    };
+    let program =
+        crate::engine::paths::program_for(&record, &state.exe_dir).map_err(|e| e.to_string())?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink: EventSink = Arc::new(move |e| {
+        let _ = tx.send(e);
+    });
+    let id = state
+        .sessions
+        .start(&program, &[], sink)
+        .map_err(|e| e.to_string())?;
+    state
+        .sessions
+        .send(id, "uci")
+        .await
+        .map_err(|e| e.to_string())?;
+    let answer = async {
+        while let Some(event) = rx.recv().await {
+            match event {
+                EngineEvent::Line { line } if line == "uciok" => return Ok(()),
+                EngineEvent::Exited { code } => return Err(format!("it exited ({code:?})")),
+                _ => {}
+            }
+        }
+        Err("its output ended".to_owned())
+    };
+    tokio::time::timeout(ENGINE_WAIT, answer)
+        .await
+        .map_err(|_| format!("no uciok within {} s", ENGINE_WAIT.as_secs()))??;
+    Ok(json!({
+        "ok": true,
+        "program": program,
+        "pid": state.sessions.pid(id),
+    }))
+}
+
+async fn report(state: &AppState, version: &str) {
     let database = match state.db.as_ref() {
         Ok(db) => {
             let conn = db.lock();
@@ -251,5 +317,6 @@ fn report(state: &AppState, version: &str) {
         "appInfoVersion": state.version,
         "database": database,
         "backups": backups,
+        "engine": start_engine(state).await,
     }));
 }

@@ -62,12 +62,21 @@ Design, data-safety and testing details live in `docs/` (start with
    the version (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
    and `Cargo.lock`) and date the CHANGELOG section.
 2. Push the branch; CI must pass on Linux, Windows and macOS (re-run macOS if it
-   only lacked a runner).
+   only lacked a runner). If the update path changed, run the Update test
+   workflow on the branch too (Actions → Update test → Run workflow).
 3. Fast-forward `main` to it, push, then push the tag `vX.Y.Z`: the release
-   workflow builds every installer into a draft prerelease.
-4. Check every file is there (Windows .exe and .msi, macOS Apple-silicon and
-   Intel .dmg, Linux .deb, .rpm and .AppImage, `SHA256SUMS.txt`), then publish
-   it as a full release marked Latest: the README links to `/releases/latest`.
+   workflow builds every installer into a draft (a tag with a `-`, such as
+   `v0.4.0-rc.1`, is always a pre-release, which installed copies never get).
+4. Check every file is there: Windows `-setup.exe` and `.msi`, macOS
+   Apple-silicon and Intel `.dmg` and `.app.tar.gz`, Linux `.deb`, `.rpm` and
+   `.AppImage`, a `.sig` next to each update file (`-setup.exe`, `.msi`,
+   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`. Then
+   publish it as a full release marked Latest: the README links to
+   `/releases/latest`, and every installed copy checks its `latest.json`.
+5. After publishing, the Published update check workflow must pass: it reads
+   `latest.json` from `/releases/latest` as installed copies do and checks
+   every file against its signature. If it fails, installed copies cannot
+   update: fix it at once.
 
 ## Processes
 

@@ -26,7 +26,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -42,6 +42,10 @@ use crate::error::{AppError, AppResult};
 pub const RELEASES_URL: &str = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
 /// How long a check may take before it counts as "GitHub could not be reached".
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a download may go without receiving anything before it is given
+/// up (per read, so a slow download still finishes). Without it a connection
+/// that stays open but stops sending would leave "Downloading" forever.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Name of the backups taken before an update (`pre-update-<from>-to-<to>-<time>.db`).
 pub const BACKUP_KIND: &str = "pre-update";
 /// How many pre-update backups are kept (the newest); older ones are deleted.
@@ -106,12 +110,58 @@ pub struct InstallSupport {
     pub reason: Option<String>,
 }
 
+/// What the folder the app would be replaced in allows, found by trying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// On a disk that cannot be written at all (a disk image, a read-only mount).
+    pub read_only: bool,
+    /// This user can create files in the folder.
+    pub writable: bool,
+}
+
+impl Place {
+    pub const WRITABLE: Place = Place {
+        read_only: false,
+        writable: true,
+    };
+
+    /// Tries to create (and removes) a small file in `dir`.
+    pub fn probe(dir: &Path) -> Place {
+        let probe = dir.join(format!(".8th-rank-write-check-{}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&probe);
+                Place::WRITABLE
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::ReadOnlyFilesystem => Place {
+                read_only: true,
+                writable: false,
+            },
+            Err(_) => Place {
+                read_only: false,
+                writable: false,
+            },
+        }
+    }
+}
+
 const OTHER_REASON: &str = "This copy of 8th Rank was not installed from one of its installers (it may have been built from source), so it cannot update itself. Download the new version from its release page.";
 
 /// Decides from how the app was installed and where it runs. `exe` is the
 /// running program, `appimage` the AppImage file it runs from (Linux, set by
-/// the AppImage runtime).
-pub fn install_support(kind: InstallKind, exe: &Path, appimage: Option<&Path>) -> InstallSupport {
+/// the AppImage runtime), `place` what the folder holding the app (the .app
+/// bundle or the AppImage file) allows.
+pub fn install_support(
+    kind: InstallKind,
+    exe: &Path,
+    appimage: Option<&Path>,
+    place: Place,
+) -> InstallSupport {
     let manual = |reason: &str| InstallSupport {
         kind,
         can_install: false,
@@ -127,13 +177,16 @@ pub fn install_support(kind: InstallKind, exe: &Path, appimage: Option<&Path>) -
         InstallKind::MacApp => {
             if !exe_text.contains(".app/Contents/MacOS/") {
                 manual(OTHER_REASON)
-            } else if exe_text.starts_with("/Volumes/") {
-                manual(
-                    "8th Rank is running from its disk image. Drag it to Applications and open it from there; then it can update itself.",
-                )
             } else if exe_text.contains("/AppTranslocation/") {
                 manual(
                     "macOS is running 8th Rank from a temporary read-only copy, because it was opened where it was downloaded. Move 8th Rank to Applications and open it from there; then it can update itself.",
+                )
+            } else if place.read_only {
+                // A disk image is read-only; an app on any other disk (an
+                // external one too) updates, with the administrator password
+                // when its folder is not the user's (the updater asks for it).
+                manual(
+                    "8th Rank is running from its disk image (or another disk that cannot be written to). Drag it to Applications and open it from there; then it can update itself.",
                 )
             } else {
                 InstallSupport {
@@ -144,6 +197,10 @@ pub fn install_support(kind: InstallKind, exe: &Path, appimage: Option<&Path>) -
             }
         }
         InstallKind::AppImage => match appimage {
+            // The new version replaces the file in its folder, which must be writable.
+            Some(file) if file.is_absolute() && !place.writable => manual(
+                "The folder 8th Rank's AppImage is in cannot be written to, so it cannot replace itself. Move the AppImage to a folder of your own (your home folder, for example), or download the new version from its release page.",
+            ),
             Some(file) if file.is_absolute() => InstallSupport {
                 kind,
                 can_install: true,
@@ -177,7 +234,15 @@ pub fn install_support_here<R: Runtime>(app: &AppHandle<R>) -> InstallSupport {
         let _ = app;
         None
     };
-    install_support(InstallKind::current(), &exe, appimage.as_deref())
+    let kind = InstallKind::current();
+    // The folder the app is replaced in: the AppImage's, or the .app bundle's.
+    let folder = match kind {
+        InstallKind::AppImage => appimage.as_deref().and_then(Path::parent),
+        InstallKind::MacApp => exe.ancestors().nth(3).and_then(Path::parent),
+        _ => None,
+    };
+    let place = folder.map_or(Place::WRITABLE, Place::probe);
+    install_support(kind, &exe, appimage.as_deref(), place)
 }
 
 /// A newer version, as published in `latest.json`.
@@ -235,13 +300,49 @@ pub struct InstalledUpdate {
 
 /// The update found by the last check, ready to install, and whether an
 /// install is running.
-#[derive(Default)]
 pub struct UpdateState {
     pending: Mutex<Option<Update>>,
     installing: AtomicBool,
+    /// The new version is being put in place (after the download and the
+    /// backup): no engine may start then, or on Windows its program would be
+    /// in use and the installer could not replace it.
+    replacing: AtomicBool,
+    /// [`STALL_TIMEOUT`] in milliseconds (tests shorten it).
+    stall_timeout_ms: AtomicU64,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        UpdateState {
+            pending: Mutex::default(),
+            installing: AtomicBool::new(false),
+            replacing: AtomicBool::new(false),
+            stall_timeout_ms: AtomicU64::new(STALL_TIMEOUT.as_millis() as u64),
+        }
+    }
 }
 
 impl UpdateState {
+    /// Whether the new version is being put in place now (no engine may start).
+    pub fn is_replacing(&self) -> bool {
+        self.replacing.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_replacing(&self, replacing: bool) {
+        self.replacing.store(replacing, Ordering::SeqCst);
+    }
+
+    fn stall_timeout(&self) -> Duration {
+        Duration::from_millis(self.stall_timeout_ms.load(Ordering::SeqCst))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stall_timeout(&self, timeout: Duration) {
+        self.stall_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::SeqCst);
+    }
+
     fn set_pending(&self, update: Option<Update>) {
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = update;
     }
@@ -268,8 +369,25 @@ fn classify(err: tauri_plugin_updater::Error) -> AppResult<UpdateCheck> {
             reason: "GitHub did not answer with the update information.".into(),
         }),
         E::Network(message) => Ok(UpdateCheck::Unreachable { reason: message }),
+        // A newer version exists, but no build for this kind of computer (an
+        // ARM64 Linux built from source, say): said plainly, not as a fault.
+        E::TargetNotFound(_) | E::TargetsNotFound(_) => Err(AppError::Update(format!(
+            "a newer version is published, but not for this kind of computer ({}); see the release page",
+            other_system()
+        ))),
         other => Err(AppError::Update(other.to_string())),
     }
+}
+
+/// This computer's system and processor, as people say them ("Linux, aarch64").
+fn other_system() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    format!("{os}, {}", std::env::consts::ARCH)
 }
 
 /// Set (to anything) by the real-app tests and the smoke test: the app then
@@ -300,6 +418,11 @@ pub(crate) async fn check_unless<R: Runtime>(
     let updater = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
+        // The download inherits this client; the check has its own timeout.
+        .configure_client({
+            let stall = state.stall_timeout();
+            move |client| client.read_timeout(stall)
+        })
         .build()
         .map_err(|e| AppError::Update(e.to_string()))?;
     let found = updater.check().await;
@@ -442,8 +565,11 @@ pub async fn install<R: Runtime>(
             #[cfg(windows)]
             {
                 // The installer must replace Stockfish too, which Windows refuses
-                // while it runs.
-                let left = state.sessions.stop_all_and_wait(ENGINE_EXIT_WAIT);
+                // while it runs (no new engine starts now: see `replacing`).
+                let left = state
+                    .sessions
+                    .stop_all_and_wait_async(ENGINE_EXIT_WAIT)
+                    .await;
                 if left > 0 {
                     log::warn!("{left} engine(s) still running before the installer starts");
                 }
@@ -507,7 +633,15 @@ where
                     || {},
                 )
                 .await
-                .map_err(|e| AppError::Update(e.to_string()))
+                .map_err(|e| match &e {
+                    tauri_plugin_updater::Error::Reqwest(r) if r.is_timeout() => {
+                        AppError::Update(format!(
+                            "the download stopped: nothing arrived for {} seconds ({e})",
+                            state.updates.stall_timeout().as_secs()
+                        ))
+                    }
+                    _ => AppError::Update(e.to_string()),
+                })
         };
         let backup_path = download_backup_install(
             download,
@@ -518,7 +652,10 @@ where
                 pre_update_backup(db, &backups_dir, &from, &to, crate::now_ms())
             },
             install_if_backup_fails,
-            |bytes| put_in_place(update.clone(), bytes),
+            |bytes| {
+                state.updates.replacing.store(true, Ordering::SeqCst);
+                put_in_place(update.clone(), bytes)
+            },
             &progress,
         )
         .await?;
@@ -531,6 +668,7 @@ where
         })
     }
     .await;
+    state.updates.replacing.store(false, Ordering::SeqCst);
     state.updates.installing.store(false, Ordering::SeqCst);
     if let Err(err) = &result {
         log::warn!("update not installed: {err}");

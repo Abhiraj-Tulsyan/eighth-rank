@@ -352,7 +352,11 @@ setUpdaterBackend({
       case "offline":
         return { kind: "unreachable", reason: "error sending request: dns error" };
       case "error":
-        throw { kind: "update", message: "the platform `linux-x86_64` was not found in the response" };
+        throw {
+          kind: "update",
+          message:
+            "update error: a newer version is published, but not for this kind of computer (Linux, aarch64); see the release page",
+        };
       default:
         return { kind: "upToDate", current: "0.1.0" };
     }
