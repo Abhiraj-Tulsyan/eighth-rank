@@ -139,7 +139,11 @@ bug in the test setup: fix the isolation, never the order.
 - **A bug fix starts with a failing test** that reproduces the bug.
 - **End-to-end tests act like a person.** Use `playMoves` for move sequences:
   it waits until each move is recorded before making the next.
-  chessground reports moves about 1 ms after the mouse is released.
+  chessground reports moves about 1 ms after the mouse is released. In the
+  real app, a dialog slides in and fades out (200 ms), and WebView2's driver is
+  fast enough to click meanwhile: use a dialog only once it is still
+  (`waitUntilStill`), and the real-app `playMove` first waits until a click on
+  its squares reaches the board, not a closing dialog's overlay.
 - **Coverage gates (enforced in CI):**
   - the frontend engine layer (`src/engine/**`) stays at 100% of lines,
     functions and statements, and 95% of branches (`pnpm test:coverage`);
