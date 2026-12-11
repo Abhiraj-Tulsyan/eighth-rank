@@ -24,7 +24,7 @@
  *      pre-update backup with the marker is in the backups folder;
  *   8. the new version finds nothing newer.
  *
- * Usage: node scripts/update-test.mjs [--skip-build]
+ * Usage: pnpm update-test [--skip-build]   (node scripts/update-test.mjs)
  *   UPDATE_TEST_DIR   work folder (default: a folder in the system temp dir)
  *   UPDATE_TEST_PORT  the local server's port (default 47613)
  * Linux needs a display (xvfb-run -a). Takes two release builds.
@@ -82,12 +82,19 @@ function check(ok, text) {
 }
 
 function run(cmd, args, env = {}) {
-  const result = spawnSync(cmd, args, {
-    cwd: ROOT,
-    stdio: "inherit",
-    env: { ...process.env, ...env },
-    shell: PLATFORM === "win32",
-  });
+  // Windows starts pnpm (a .cmd file) only through the shell, which needs
+  // arguments with spaces quoted.
+  const windows = PLATFORM === "win32";
+  const result = spawnSync(
+    cmd,
+    windows ? args.map((a) => (/[\s"]/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a)) : args,
+    {
+      cwd: ROOT,
+      stdio: "inherit",
+      env: { ...process.env, ...env },
+      shell: windows,
+    },
+  );
   if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (${result.status})`);
 }
 
@@ -459,17 +466,24 @@ async function main() {
   step(`7. the real update, ${OLD} -> ${NEW}`);
   serveManifest(NEW, url(updateName), signature);
   const before = requests.length;
-  const updateRun = await runApp(
-    "install",
-    (e) => has(e, "install-failed") || e.find((x) => x.event === "report"),
-    PLATFORM === "win32" ? 300_000 : 180_000,
-  ).catch(async (err) => {
-    if (PLATFORM !== "win32") throw err;
-    // The installer may not have reopened the app on this machine: open it.
+  const mark = events().length;
+  let reopenedByItself = true;
+  try {
+    await runApp(
+      "install",
+      (e) => has(e, "install-failed") || has(e, "report"),
+      PLATFORM === "win32" ? 300_000 : 180_000,
+    );
+  } catch (err) {
+    if (PLATFORM !== "win32" || has(events().slice(mark), "install-failed")) throw err;
+    // Windows: the installer may not have reopened the app. Say so (a
+    // failure), then open the installed app to check everything else.
+    reopenedByItself = false;
     console.log(`  ${err.message}; opening the installed app to report`);
-    writeFileSync(join(APP_DIR, "command"), "report");
-    return runApp("report", (e) => has(e, "report"));
-  });
+    await runApp("report", (e) => has(e, "report"));
+  }
+  const updateRun = events().slice(mark);
+  check(reopenedByItself, "the new version was opened by itself after installing");
   check(
     !has(updateRun, "install-failed"),
     `installed without error ${has(updateRun, "install-failed")?.error ?? ""}`,
@@ -484,14 +498,9 @@ async function main() {
     JSON.stringify(steps) === JSON.stringify(["downloading", "backingUp", "installing"]),
     `download, then backup, then install (${steps.join(", ")})`,
   );
-  const report =
-    updateRun.find((e) => e.event === "report") ??
-    (await runApp("report", (e) => has(e, "report"))).find((e) => e.event === "report");
+  const report = has(updateRun, "report");
   const starts = updateRun.filter((e) => e.event === "started").map((e) => e.version);
-  check(
-    starts.includes(NEW),
-    `the new version started by itself after installing (started: ${starts.join(", ")})`,
-  );
+  check(starts.join(",") === `${OLD},${NEW}`, `${OLD} ran, then ${NEW} (started: ${starts.join(", ")})`);
   check(
     report?.version === NEW && report?.appInfoVersion === NEW,
     `the running version is ${NEW} (${report?.version})`,

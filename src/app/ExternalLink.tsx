@@ -11,17 +11,19 @@ export function ExternalLink({
   url,
   children,
   testId,
+  size = "sm",
 }: {
   url: string;
   children: ReactNode;
   testId?: string;
+  size?: "xs" | "sm";
 }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <>
       <Anchor
         href={url}
-        size="sm"
+        size={size}
         data-testid={testId}
         title={url}
         onClick={(event) => {

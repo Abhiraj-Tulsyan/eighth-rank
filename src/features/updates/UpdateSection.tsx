@@ -22,6 +22,7 @@ import {
 import { ExternalLink } from "@/app/ExternalLink";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { RELEASES_URL } from "@/lib/links";
+import { noteLines } from "./notes";
 import type { AvailableUpdate } from "./updater";
 import { type UpdateStatus, useUpdateStore } from "./updateStore";
 
@@ -46,14 +47,24 @@ function Available({
             What is new
           </Text>
           <ScrollArea.Autosize mah={220} type="auto" mt={4}>
-            <Text
-              size="sm"
-              component="div"
-              style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-              data-testid="update-notes"
-            >
-              {update.notes}
-            </Text>
+            <Stack gap={4} data-testid="update-notes">
+              {noteLines(update.notes).map((line) =>
+                line.kind === "heading" ? (
+                  <Text key={line.id} size="sm" fw={600} mt={line.id > 0 ? 6 : 0}>
+                    {line.text}
+                  </Text>
+                ) : (
+                  <Text
+                    key={line.id}
+                    size="sm"
+                    pl={line.kind === "item" ? 12 + line.depth * 14 : 0}
+                    style={{ overflowWrap: "anywhere" }}
+                  >
+                    {line.kind === "item" ? `• ${line.text}` : line.text}
+                  </Text>
+                ),
+              )}
+            </Stack>
           </ScrollArea.Autosize>
         </>
       )}
@@ -149,9 +160,11 @@ function Installed({ status }: { status: Extract<UpdateStatus, { kind: "installe
           Your data was backed up first: <Code>{result.backupPath}</Code>
         </Text>
         <Text size="xs" c="dimmed">
-          If the new version gives you trouble, version {result.previousVersion} is still on its page (
-          <ExternalLink url={result.previousReleaseUrl}>version {result.previousVersion}</ExternalLink>), and
-          the backup holds your data as it was. The README explains how to go back.
+          If the new version gives you trouble, the backup holds your data as it was, and{" "}
+          <ExternalLink url={result.previousReleaseUrl} size="xs">
+            version {result.previousVersion}
+          </ExternalLink>{" "}
+          can be installed again. The README explains how to go back.
         </Text>
       </Stack>
     </Alert>
@@ -186,8 +199,8 @@ function Status({ status }: { status: UpdateStatus }) {
             style={{ flexShrink: 0, marginTop: 2 }}
           />
           <Text size="sm" c="dimmed">
-            GitHub could not be reached, so there was no check. Everything in 8th Rank works without the
-            internet; try again when you are online.
+            Could not get the update information from GitHub just now (no internet, or GitHub did not answer).
+            Everything in 8th Rank works without the internet; try again later.
           </Text>
         </Group>
       );

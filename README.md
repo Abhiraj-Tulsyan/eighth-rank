@@ -172,15 +172,15 @@ Linux: if `pnpm tauri dev` reports _"OS file watch limit reached"_, raise the li
 
 Every change is tested on Windows, macOS and Linux ([CI](.github/workflows/ci.yml)):
 
-| Command          | What it checks                                                                                                   |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pnpm test`      | Frontend: chess rules (including random legal games), engine layer, UI, settings, sounds                         |
-| `pnpm test:rust` | Backend: database, migrations, upgrades from every released version, backups, engine processes, IPC commands     |
-| `pnpm e2e`       | The real UI in Chromium and WebKit, failing on any page error                                                    |
-| `pnpm e2e:app`   | The built desktop app itself, in its real webview (WebKitGTK on Linux, WebView2 on Windows), with real Stockfish |
-| `pnpm smoke`     | Starts the built app and checks database, engine and crash cleanup                                               |
-| `node scripts/update-test.mjs` | An old build updates itself to a new one (Windows, macOS, Linux): data kept, backup made, tampered files refused |
-| `pnpm check`     | TypeScript, Biome, rustfmt, clippy                                                                               |
+| Command            | What it checks                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `pnpm test`        | Frontend: chess rules (including random legal games), engine layer, UI, settings, sounds                         |
+| `pnpm test:rust`   | Backend: database, migrations, upgrades from every released version, backups, engine processes, IPC commands     |
+| `pnpm e2e`         | The real UI in Chromium and WebKit, failing on any page error                                                    |
+| `pnpm e2e:app`     | The built desktop app itself, in its real webview (WebKitGTK on Linux, WebView2 on Windows), with real Stockfish |
+| `pnpm smoke`       | Starts the built app and checks database, engine and crash cleanup                                               |
+| `pnpm update-test` | An old build updates itself to a new one (Windows, macOS, Linux): data kept, backup made, tampered files refused |
+| `pnpm check`       | TypeScript, Biome, rustfmt, clippy                                                                               |
 
 Coverage gates: the frontend engine layer stays at 100%, analysis and move feedback at 95%, and the
 Rust backend at 90% or more. Chess rules are checked against published perft counts. `pnpm verify`

@@ -328,9 +328,12 @@ describe("the real app", () => {
     await clickButton(app, "Check for updates");
     // The real `update_check` through the real IPC; the driver sets
     // EIGHTH_RANK_NO_UPDATE_CHECK, so no request leaves the test and the
-    // answer is the calm "could not be reached".
+    // answer is the calm "could not get the update information".
     await app.waitUntil(
-      async () => (await text(app, '[data-testid="update-status"]')).includes("GitHub could not be reached"),
+      async () =>
+        (await text(app, '[data-testid="update-status"]')).includes(
+          "Could not get the update information from GitHub",
+        ),
       { timeout: 10_000, timeoutMsg: "the update check did not answer" },
     );
     expect(await app.$('[data-testid="update-notice"]').isExisting()).toBe(false);

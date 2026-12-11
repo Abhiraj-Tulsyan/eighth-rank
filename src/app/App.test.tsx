@@ -441,7 +441,7 @@ describe("updates (Settings → About 8th Rank)", () => {
     renderApp("/settings");
     await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
     const status = await screen.findByTestId("update-status");
-    expect(status).toHaveTextContent("GitHub could not be reached, so there was no check.");
+    expect(status).toHaveTextContent("Could not get the update information from GitHub just now");
     expect(status).toHaveTextContent("works without the internet");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -487,8 +487,10 @@ describe("updates (Settings → About 8th Rank)", () => {
     const offer = await screen.findByTestId("update-available");
     expect(offer).toHaveTextContent("Version 0.3.1 is available");
     expect(offer).toHaveTextContent("You have version 0.1.0.");
-    // Release notes are shown as plain text, never as HTML.
-    expect(screen.getByTestId("update-notes").textContent).toBe("### Added\n\n- In-app updates.");
+    // Release notes (Markdown) are shown as plain text with their structure, never as HTML.
+    expect(within(screen.getByTestId("update-notes")).getByText("Added")).toBeInTheDocument();
+    expect(within(screen.getByTestId("update-notes")).getByText("• In-app updates.")).toBeInTheDocument();
+    expect(screen.getByTestId("update-notes").textContent).not.toContain("#");
     expect(offer).toHaveTextContent("your data is backed up, before anything is installed");
 
     await userEvent.click(screen.getByRole("button", { name: "Download and install" }));

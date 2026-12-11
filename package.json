@@ -28,6 +28,7 @@
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "migrations:lock": "node scripts/migrations-lock.mjs",
     "smoke": "node scripts/smoke-test.mjs",
+    "update-test": "node scripts/update-test.mjs",
     "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90 --ignore-filename-regex 'voice/(mic|playback|devices|speaker|cohere|tts)\\.rs'"
   },
   "dependencies": {

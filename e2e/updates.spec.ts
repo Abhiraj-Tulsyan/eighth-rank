@@ -67,7 +67,7 @@ test.describe("about 8th Rank", () => {
     await openSettings(page);
     await page.getByRole("button", { name: "Check for updates" }).click();
     await expect(page.getByTestId("update-status")).toContainText(
-      "GitHub could not be reached, so there was no check.",
+      "Could not get the update information from GitHub just now",
     );
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
@@ -84,9 +84,10 @@ test.describe("about 8th Rank", () => {
     await openSettings(page);
     const offer = page.getByTestId("update-available");
     await expect(offer).toContainText("Version 0.3.1 is available");
-    await expect(page.getByTestId("update-notes")).toHaveText(
-      "### Added\n\n- In-app updates.\n- Clickable links in Settings.",
-    );
+    const notes = page.getByTestId("update-notes");
+    await expect(notes.getByText("Added", { exact: true })).toBeVisible();
+    await expect(notes.getByText("• In-app updates.")).toBeVisible();
+    await expect(notes.getByText("• Clickable links in Settings.")).toBeVisible();
 
     await e2e(page).holdInstall();
     await page.getByRole("button", { name: "Download and install" }).click();

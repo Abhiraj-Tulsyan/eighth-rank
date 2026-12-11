@@ -219,3 +219,23 @@ describe("the real backend", () => {
     expect(calls).toEqual(["update_check", "update_install", "plugin:process|restart"]);
   });
 });
+
+describe("release notes", () => {
+  it("are shown as plain text with headings, list items and paragraphs", async () => {
+    const { noteLines } = await import("./notes");
+    const notes = [
+      "### Added",
+      "",
+      "- **Updates from inside the app**: see [the README](https://example.com) and `latest.json`.",
+      "  - Nested, _gently_.",
+      "",
+      "A paragraph with <b>tags</b> stays text.",
+    ].join("\n");
+    expect(noteLines(notes)).toEqual([
+      { id: 0, kind: "heading", text: "Added" },
+      { id: 1, kind: "item", depth: 0, text: "Updates from inside the app: see the README and latest.json." },
+      { id: 2, kind: "item", depth: 1, text: "Nested, gently." },
+      { id: 3, kind: "text", text: "A paragraph with <b>tags</b> stays text." },
+    ]);
+  });
+});
