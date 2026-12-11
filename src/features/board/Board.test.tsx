@@ -101,6 +101,7 @@ describe("move badges", () => {
   it("draw a coloured circle with the mark in the square's top-right corner", () => {
     const svg = badgeSvg({ square: "a7", text: "??", color: "#e03131", name: "blunder" });
     expect(svg).toContain('data-quality="blunder"');
+    expect(svg).toContain('data-square="a7"'); // which square it marks, for tests and tools
     expect(svg).toContain('fill="#e03131"');
     expect(svg).toContain(">??</text>");
     expect(svg).toMatch(/translate\(6\d -?\d+\)/); // right side, at the top

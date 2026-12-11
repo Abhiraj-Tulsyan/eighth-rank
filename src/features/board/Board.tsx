@@ -56,7 +56,7 @@ export interface BoardBadge {
 export function badgeSvg(badge: BoardBadge): string {
   const size = badge.text.length > 1 ? 46 : 56;
   return (
-    `<g transform="translate(68 -6) scale(0.38)" data-quality="${badge.name}">` +
+    `<g transform="translate(68 -6) scale(0.38)" data-quality="${badge.name}" data-square="${badge.square}">` +
     `<circle cx="50" cy="50" r="47" fill="${badge.color}" stroke="#fff" stroke-width="7"/>` +
     `<text x="50" y="50" dy="0.36em" text-anchor="middle" font-family="system-ui, sans-serif" ` +
     `font-weight="700" font-size="${size}" fill="#fff">${badge.text}</text></g>`

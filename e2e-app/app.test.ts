@@ -284,15 +284,18 @@ describe("the real app", () => {
       timeoutMsg: "Qxf7+ was never judged",
     });
     expect(await mark()).toBe("blunder");
-    // The board draws its shapes on the next frame.
+    // The board draws its shapes on the next frame; until then the previous
+    // move's badge (on c6) is still shown, so wait for the one on f7.
     const badge = async () =>
       app.execute(
         () =>
-          document.querySelector('[data-testid="board"] [data-quality]')?.getAttribute("data-quality") ?? "",
+          document
+            .querySelector('[data-testid="board"] [data-quality][data-square="f7"]')
+            ?.getAttribute("data-quality") ?? "",
       );
     await app.waitUntil(async () => (await badge()) !== "", {
       timeout: 5_000,
-      timeoutMsg: "no badge on the board",
+      timeoutMsg: "no badge on f7",
     });
     expect(await badge()).toBe("blunder");
   });
