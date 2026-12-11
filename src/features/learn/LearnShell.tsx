@@ -1,7 +1,7 @@
 /**
  * Pieces shared by the Learn tabs: the page layout (board on the left, panel
  * on the right), a board that replays a game, step buttons and keys, and
- * opening a line on the analysis board.
+ * opening a line on the analysis board (the shared useOpenInAnalysis).
  */
 import { ActionIcon, Group, Loader, Paper, Tooltip } from "@mantine/core";
 import {
@@ -12,10 +12,7 @@ import {
   IconChevronsLeft,
   IconChevronsRight,
 } from "@tabler/icons-react";
-import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { treeFromGame } from "@/features/analysis/tree";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/features/board/Board";
 import {
   type Color,
@@ -50,7 +47,7 @@ export function LearnShell({
         <div className={classes.boardFrame}>{board}</div>
         {controls}
       </div>
-      <Paper className={classes.panel} withBorder radius={0}>
+      <Paper className={classes.panel} withBorder radius={0} data-testid="learn-panel">
         <div className={classes.tabs}>{tabs}</div>
         {children}
       </Paper>
@@ -186,21 +183,8 @@ export function useStepKeys(
   }, [enabled]);
 }
 
-/** Opens `game` on the analysis board at the position after `ply` moves, and goes there. */
-export function useOpenInAnalysis(): (game: Game, ply: number, orientation: Color) => void {
-  const navigate = useNavigate();
-  return useCallback(
-    (game, ply, orientation) => {
-      const current = game.moves
-        .slice(0, ply)
-        .map((m) => m.uci)
-        .join(" ");
-      useAnalysisBoard.getState().load(treeFromGame(game), orientation, current);
-      void navigate({ to: "/analysis" });
-    },
-    [navigate],
-  );
-}
+/** Opens a game on the analysis board ("Analyse"), shared with Play and Puzzles. */
+export { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 
 /** The loader's data: at once if it was loaded before, else once it has loaded. */
 export function useLoaded<T>(load: DataLoader<T>): { data: T | null; error: string | null } {

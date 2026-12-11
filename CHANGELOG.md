@@ -26,13 +26,19 @@ All notable changes are listed here. The format follows
     squares; then one shortest route is drawn and the reason given in one sentence.
   - Right or wrong is shown at once with an icon and words; a wrong answer shows the right one
     and says what happened ("You clicked d4: one file to the left of e4").
-  - Settings for each session: the side the board is seen from (White, Black or Random),
-    coordinates on the edges, on every square or hidden, and 10 or 20 questions or a 30-second
-    sprint.
+  - Settings for each session: the side the board is seen from (White, Black, or Random: a
+    side drawn for each question, never the same more than three times in a row), coordinates
+    on the edges, on every square or hidden, and 10 or 20 questions or a 30-second sprint.
+  - **The side is always shown,** in its colour (a white or a black pill): "Seen from White" by
+    the question, the question itself in that colour, a strip along the board's bottom edge, and
+    "White at the bottom" large on the board for a second at the start and whenever the side
+    changes (it never holds the question back, and its second is not counted in the answer's
+    time).
   - Every square comes up once before any comes up again, never one of the last three, and
     squares you missed or were slow on come a little earlier and once more at the end of a round.
   - **Progress** per drill and side, kept in the app's database: accuracy at the first try,
-    median time, a heat map of the board (accuracy or speed) and the last sessions.
+    median time, a heat map of the board (accuracy or speed) and the last sessions. Each answer
+    counts for the side it was asked from, so a Random session adds to both.
 - **Learn page** (it was "Soon" in the sidebar), with Board vision (above) and three more tabs:
   - **Openings:** the 3,865 named openings of lichess's opening list (CC0), by family or by
     search (name or ECO code). Step through a line, open it on the analysis board, or
@@ -91,9 +97,14 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- **Settings → About 8th Rank** shows the app's version and where new versions are published
+  (with a button to copy the address). Updating from inside the app comes in a later version.
 - **When a game against the computer ends:** **Play again** starts the next game at once with
   the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
   finished game on the analysis board at its last move.
+- **Analyse** wherever a game is shown, with the same button: an opening line and a World
+  Championship game (at the move shown), an endgame you played out against Stockfish, and a
+  puzzle once it is finished (with its whole solution; not while you are solving it).
 
 ## [0.1.0] — 2026-12-10
 

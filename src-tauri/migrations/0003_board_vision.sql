@@ -10,7 +10,7 @@ CREATE TABLE vision_sessions (
   id                TEXT    PRIMARY KEY NOT NULL,          -- UUID v7
   drill             TEXT    NOT NULL,                      -- e.g. 'find-square' (the list lives in the app)
   variant           TEXT    NOT NULL DEFAULT '',           -- the drill's own choice, e.g. the piece: 'knight', 'all'
-  side              TEXT    NOT NULL CHECK (side IN ('white', 'black')), -- the board was seen from this side
+  side              TEXT    NOT NULL CHECK (side IN ('white', 'black', 'random')), -- the setting; 'random': a side drawn for each question
   coordinates       TEXT    NOT NULL,                      -- 'edges', 'squares' or 'hidden'
   planned_questions INTEGER CHECK (planned_questions > 0), -- a session of so many questions…
   sprint_seconds    INTEGER CHECK (sprint_seconds > 0),    -- …or a sprint against the clock
@@ -26,6 +26,7 @@ CREATE INDEX vision_sessions_by_drill ON vision_sessions (drill, ended_at);
 CREATE TABLE vision_answers (
   session_id TEXT    NOT NULL REFERENCES vision_sessions (id) ON DELETE CASCADE,
   ordinal    INTEGER NOT NULL CHECK (ordinal >= 0),        -- 0, 1, 2… in the order asked
+  side       TEXT    NOT NULL CHECK (side IN ('white', 'black')), -- the board was seen from this side for this question
   target     TEXT    NOT NULL,                             -- what was asked about: a square ('e4') or a diagonal ('b1-h7')
   prompt     TEXT    NOT NULL,                             -- the question in short form: 'e4', 'Nb1-c3', 'b2 f6'
   given      TEXT    NOT NULL,                             -- the first answer given

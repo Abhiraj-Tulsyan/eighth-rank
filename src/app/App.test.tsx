@@ -13,7 +13,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
-import { movesTo, newTree } from "@/features/analysis/tree";
+import { movesTo, newTree, node, ROOT } from "@/features/analysis/tree";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import { type ListeningBackend, setListeningBackend, useVoiceStore } from "@/features/blindfold/listening";
@@ -233,6 +233,24 @@ describe("navigation", () => {
 });
 
 describe("settings", () => {
+  it("shows the app's version and copies the address of the releases page", async () => {
+    backend();
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
+    try {
+      renderApp("/settings");
+      expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
+      await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      expect(await screen.findByTestId("settings-link-notice")).toHaveTextContent("Link copied.");
+      expect(copied).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases"]);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("changes the colour scheme and stores it", async () => {
     const calls = backend();
     renderApp("/settings");
@@ -1313,7 +1331,7 @@ describe("learn page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Nf3" }));
     expect(screen.getByRole("button", { name: "Nf3" })).toHaveAttribute("data-current");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("region", { name: "Moves" }).textContent).toBe("1.e4e52.Nf3Nc63.Bb5"),
@@ -1413,6 +1431,35 @@ describe("learn page", () => {
     expect(await screen.findByRole("list", { name: "Endgame positions" })).toBeInTheDocument();
   });
 
+  it("an endgame played out opens on the analysis board: from its position, at the last move, your side", async () => {
+    backend();
+    setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("tab", { name: "Endgames" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Queen checkmate" }));
+    const fen = "k7/8/1K6/8/8/8/7Q/8 w - - 0 1";
+    act(() =>
+      useLearnStore.setState({
+        endgame: startSession({
+          id: "queen-mate",
+          name: "Queen checkmate",
+          fen,
+          learner: "white",
+          goal: { kind: "mate" },
+          source: "test",
+        }),
+      }),
+    );
+    act(() => void learn().endgameMove("h2", "h8")); // Qh8#
+    expect(await screen.findByTestId("endgame-status")).toHaveTextContent("Goal reached");
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(node(board.tree, ROOT).fen).toBe(fen);
+    expect(movesTo(board.tree, board.current)).toEqual(["h2h8"]);
+    expect(board.orientation).toBe("white");
+  });
+
   it("the computer starts when the learner defends with the side not to move", async () => {
     backend();
     setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
@@ -1441,7 +1488,7 @@ describe("learn page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
     expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
 
-    await userEvent.click(screen.getByRole("button", { name: "Open in Analysis" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     expect(useAnalysisBoard.getState()).toMatchObject({ current: "d2d4 d7d5", orientation: "black" });
     await waitFor(() =>
@@ -1516,6 +1563,22 @@ describe("puzzles page", () => {
     expect(screen.getByRole("button", { name: "It will come back later" })).toBeDisabled();
   });
 
+  it("a finished puzzle opens on the analysis board with its whole solution, from your side", async () => {
+    puzzleBackend();
+    renderApp("/puzzles");
+    await screen.findByTestId("puzzle-feedback");
+    // Not while it is being solved: the engine would give it away.
+    expect(screen.queryByRole("button", { name: "Analyse" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
+    const board = useAnalysisBoard.getState();
+    expect(node(board.tree, ROOT).fen).toBe(puzzle.fen);
+    // Lichess 00008: 24...Bxg3, then the solution 25.Rxe7 Qb1+ 26.Nc1 Qxc1+ 27.Qxc1.
+    expect(movesTo(board.tree, board.current)).toEqual(puzzle.moves);
+    expect(board.orientation).toBe("white"); // Black moved first: you are White
+  });
+
   it("says so when no puzzle matches, and explains a loading error", async () => {
     backend({
       puzzlesNext: () => null,
@@ -1582,8 +1645,7 @@ describe("board vision (Learn)", () => {
           answers: session.answers.map((a) => ({
             ...a,
             sessionId: id,
-            side: session.side,
-            endedAt: session.endedAt,
+            endedAt: session.endedAt, // each answer keeps its own side
           })),
         });
         return summary;
@@ -1644,7 +1706,12 @@ describe("board vision (Learn)", () => {
     expect(
       within(screen.getByRole("radiogroup", { name: "Length" })).getByLabelText("10 questions"),
     ).toBeChecked();
-    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+    // No answers from this side yet: one line instead of the heat map's switch and legend.
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      "Do a session from this side to see your progress here.",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Heat map on the board" })).toBeNull();
+    expect(screen.queryByTestId("heat-legend")).toBeNull();
     await choose("Mode", "Every square it reaches");
     expect(screen.getByTestId("vision-how")).toHaveTextContent("Click every square the piece can move to");
     await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
@@ -1743,7 +1810,10 @@ describe("board vision (Learn)", () => {
     );
     expect(screen.getByTestId("heat-legend")).toHaveTextContent("Median time:");
     await choose("Show progress", "As White");
-    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      "Do a session from this side to see your progress here.",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Heat map on the board" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
     const list = await screen.findByRole("list", { name: "Board vision drills" });
@@ -2023,5 +2093,118 @@ describe("board vision (Learn)", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     expect(screen.getByTestId("vision-prompt")).toHaveTextContent(/^[a-h][1-8]$/);
+  });
+  /** The side shown in the panel and under the board, and the flash if it is showing. */
+  const sideShown = () => ({
+    tag: screen.getByTestId("vision-side-tag").getAttribute("data-side"),
+    tagText: screen.getByTestId("vision-side-tag").textContent,
+    pill: screen.getByTestId("vision-prompt").parentElement?.getAttribute("data-side"),
+    strip: screen.getByTestId("vision-side-strip").getAttribute("data-side"),
+    board: screen.getByTestId("board").getAttribute("data-orientation"),
+    flash: screen.queryByTestId("vision-side-flash")?.textContent ?? null,
+  });
+
+  it("every drill names the side: a tag by the prompt, the prompt in its colour, a strip under the board, a flash at the start", async () => {
+    visionBackend();
+    renderApp("/learn");
+    const drills: [string, string | null][] = [
+      ["Find the square", null],
+      ["Name the square", null],
+      ["Light or dark", null],
+      ["Piece moves", "Play the move"],
+      ["Piece moves", "Every square it reaches"],
+      ["Diagonals", "Same diagonal?"],
+      ["Diagonals", "Which shares it?"],
+      ["Diagonals", "Name the diagonal"],
+      ["Piece distance", null],
+    ];
+    for (const [title, mode] of drills) {
+      await userEvent.click(await screen.findByRole("button", { name: title }));
+      if (mode) await choose("Mode", mode);
+      for (const side of ["Black", "White"] as const) {
+        await choose("Board seen from", side);
+        await userEvent.click(screen.getByRole("button", { name: "Start" }));
+        const value = side.toLowerCase();
+        expect(sideShown(), `${title} ${mode ?? ""} as ${side}`).toEqual({
+          tag: value,
+          tagText: `Seen from ${side}`,
+          pill: value,
+          strip: value,
+          board: value,
+          flash: `${side} at the bottom`,
+        });
+        await userEvent.click(screen.getByRole("button", { name: "Stop the session" })); // nothing answered: back
+      }
+      await userEvent.click(await screen.findByRole("button", { name: "Back to the drills" }));
+    }
+  });
+
+  it("the side's flash goes after about a second; the tag and strip stay", async () => {
+    visionBackend();
+    await openDrill("Name the square");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const flash = screen.getByTestId("vision-side-flash");
+    expect(flash).toHaveTextContent("White at the bottom");
+    expect(flash).toHaveAttribute("data-side", "white");
+    // It never holds the question back: the choices can be used at once.
+    expect(screen.getAllByRole("button", { name: /^[a-h][1-8]/ })).toHaveLength(3);
+    await waitFor(() => expect(screen.queryByTestId("vision-side-flash")).toBeNull(), { timeout: 2000 });
+    expect(sideShown()).toMatchObject({ tag: "white", strip: "white", flash: null });
+  });
+
+  it("with Random, each question's side is drawn: the tag, strip and board follow it, and a new side flashes", async () => {
+    visionBackend();
+    await openDrill("Find the square");
+    await choose("Length", "20 questions");
+    act(() => vision().start({ seed: 7 }));
+    const sides: string[] = [];
+    let flashes = 0;
+    for (let i = 0; i < 20; i++) {
+      const s = current();
+      sides.push(s.side);
+      const shown = sideShown();
+      expect(shown).toMatchObject({ tag: s.side, pill: s.side, strip: s.side, board: s.side });
+      // The flash shows exactly when the side is new (and at the start).
+      expect(shown.flash !== null, `question ${i + 1}`).toBe(s.flash);
+      expect(s.flash).toBe(i === 0 || sides[i] !== sides[i - 1]);
+      if (s.flash) {
+        flashes++;
+        expect(shown.flash).toBe(`${s.side === "white" ? "White" : "Black"} at the bottom`);
+      }
+      play();
+    }
+    expect(new Set(sides)).toEqual(new Set(["white", "black"]));
+    expect(flashes).toBeGreaterThan(1);
+  });
+
+  it("progress counts a Random session's answers under the side each was asked from", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Light or dark");
+    act(() => vision().start({ seed: 11 }));
+    for (let i = 0; i < 10; i++) play();
+    await screen.findByTestId("vision-saved");
+    const answers = saved[0]?.answers ?? [];
+    expect(saved[0]?.side).toBe("random");
+    const white = answers.filter((a) => a.side === "white").length;
+    const black = answers.filter((a) => a.side === "black").length;
+    expect(white + black).toBe(10);
+    expect(white).toBeGreaterThan(0);
+    expect(black).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await choose("Show progress", "As White");
+    expect(await screen.findByTestId("vision-summary")).toHaveTextContent(
+      `Your last ${white} ${white === 1 ? "answer" : "answers"} as White: 100% right first time`,
+    );
+    await waitFor(() => expect(marks("heat")).toHaveLength(white));
+    await choose("Show progress", "As Black");
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      `Your last ${black} ${black === 1 ? "answer" : "answers"} as Black: 100% right first time`,
+    );
+    await waitFor(() => expect(marks("heat")).toHaveLength(black));
+    expect(
+      within(screen.getByRole("list", { name: "Last sessions" })).getByText(/Random/),
+    ).toBeInTheDocument();
   });
 });

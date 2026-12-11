@@ -38,6 +38,9 @@
   min-height: 26px;
   padding-top: 4px;
   padding-bottom: 4px;
+  /* A long label wraps inside its segment rather than being cut off (a wide system font). */
+  white-space: normal;
+  line-height: 1.2;
 }
 
 .drillRow {
@@ -53,11 +56,50 @@
   color: var(--mantine-color-dimmed);
 }
 
+/* The side's tag, then the question in its pill, then the question in words, one under another. */
 .prompt {
   flex-shrink: 0;
-  padding: var(--mantine-spacing-md) var(--mantine-spacing-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-sm) var(--mantine-spacing-md);
   text-align: center;
   border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+/*
+ * The side's colours: a white pill with dark text, or a black pill with white
+ * text, each with a border so it shows on the light and the dark theme.
+ */
+.promptPill,
+.sideTag,
+.flash,
+.sideStrip {
+  border: 2px solid light-dark(var(--mantine-color-gray-6), var(--mantine-color-gray-5));
+}
+
+.promptPill[data-side="white"],
+.sideTag[data-side="white"],
+.flash[data-side="white"],
+.sideStrip[data-side="white"] {
+  background: #ffffff;
+  color: #1a1b1e;
+}
+
+.promptPill[data-side="black"],
+.sideTag[data-side="black"],
+.flash[data-side="black"],
+.sideStrip[data-side="black"] {
+  background: #1a1b1e;
+  color: #ffffff;
+}
+
+.promptPill {
+  max-width: 100%;
+  padding: 2px 20px;
+  border-radius: 999px;
+  overflow-wrap: anywhere;
 }
 
 .promptBig {
@@ -67,15 +109,77 @@
   font-variant-numeric: tabular-nums;
 }
 
+.sideTag {
+  display: inline-block;
+  padding: 1px 10px;
+  border-width: 1px;
+  border-radius: 999px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+/* On the board: a cover (Light or dark) and the side's flash; clicks go through to the board. */
+.overlayStack {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flash {
+  position: relative;
+  z-index: 1;
+  padding: 0.35em 1em;
+  border-radius: 999px;
+  border-width: 3px;
+  font-size: max(18px, 6cqmin);
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: var(--mantine-shadow-lg);
+  animation-name: flash-fade;
+  animation-timing-function: ease-in;
+  animation-fill-mode: forwards;
+}
+
+@keyframes flash-fade {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash {
+    animation: none;
+  }
+}
+
+/* (Two classes: stronger than the board overlay's own rule that lets its content be clicked.) */
+.board .overlayStack,
+.board .flash {
+  pointer-events: none;
+}
+
+/* Along the board's bottom edge, in the colour of the side at the bottom. */
+.sideStrip {
+  height: 12px;
+  margin-top: -8px;
+  border-radius: 0 0 6px 6px;
+}
+
 .promptWords {
-  margin-top: 4px;
   font-size: var(--mantine-font-size-md);
   color: var(--mantine-color-dimmed);
 }
 
 .choices {
   display: grid;
-  grid-template-columns: repeat(var(--choices, 3), 1fr);
+  /* minmax(0, …): a long label shrinks its button instead of pushing the panel wider. */
+  grid-template-columns: repeat(var(--choices, 3), minmax(0, 1fr));
   gap: var(--mantine-spacing-xs);
 }
 
@@ -88,10 +192,19 @@
 
 .choice {
   position: relative;
+  min-width: 0;
   min-height: 52px;
   padding-left: 8px;
   padding-right: 8px;
   font-size: var(--mantine-font-size-lg);
+}
+
+/* Right or wrong, in the button's top-left corner. */
+.resultIcon {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  display: flex;
 }
 
 /* The key that picks a choice, in the button's top-right corner. */
@@ -141,8 +254,9 @@
 }
 
 .cover {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: center;

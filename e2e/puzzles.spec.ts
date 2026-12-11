@@ -82,6 +82,20 @@ test.describe("puzzles", () => {
     await expect(page.getByRole("button", { name: "It will come back later" })).toBeDisabled();
   });
 
+  test("a finished puzzle opens in Analysis with its solution; not before it is finished", async ({
+    page,
+  }) => {
+    await openPuzzles(page);
+    await expect(page.getByRole("button", { name: "Analyse" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Analyse" }).click();
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    // The mate in one: 1... a6 (the opponent's move), then Rb8#, shown at the mate.
+    await expect(page.locator('[aria-label="Moves"]')).toContainText("a6");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Rb8#");
+    await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
+  });
+
   test("the level changes the puzzles; a filter with no puzzle says so", async ({ page }) => {
     await openPuzzles(page);
     await page

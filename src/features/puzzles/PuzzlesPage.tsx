@@ -10,9 +10,10 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { IconBulb, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
+import { IconBulb, IconChartLine, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
 import { parseSquare } from "chessops/util";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { Board, type BoardArrow } from "@/features/board/Board";
 import {
   checkedColor,
@@ -186,6 +187,8 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
     .filter((t) => !(PHASES as readonly string[]).includes(t.theme))
     .map((t) => ({ value: t.theme, label: `${themeLabel(t.theme)} (${t.count.toLocaleString()})` }));
   const finished = session?.status === "solved" || session?.status === "failed";
+  // Once a puzzle is over (solved, or the solution shown): its moves on the analysis board.
+  const openInAnalysis = useOpenInAnalysis();
 
   return (
     <div className={classes.page}>
@@ -320,6 +323,16 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
                 >
                   {finished ? "Next puzzle" : "Skip"}
                 </Button>
+                {finished && (
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconChartLine size={14} />}
+                    onClick={() => openInAnalysis(session.game, session.game.moves.length, session.you)}
+                  >
+                    Analyse
+                  </Button>
+                )}
                 {finished && (
                   <Button
                     size="xs"

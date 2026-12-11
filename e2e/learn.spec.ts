@@ -71,7 +71,7 @@ test.describe("learn: openings", () => {
   test("opens an opening in Analysis", async ({ page }) => {
     await openLearn(page);
     await openRuyLopez(page);
-    await page.getByRole("button", { name: "Open in Analysis" }).click();
+    await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bb5");
   });
@@ -93,6 +93,19 @@ test.describe("learn: endgames", () => {
     await expectMoves(page, []);
     await page.getByRole("button", { name: "Next position" }).click();
     await expect(page.getByTestId("endgame-name")).toHaveText("Rook checkmate");
+  });
+
+  test("an endgame played out opens in Analysis at its last move", async ({ page }) => {
+    await openLearn(page);
+    await page.getByRole("tab", { name: "Endgames" }).click();
+    await page.getByRole("button", { name: "Queen checkmate" }).click();
+    await clickMove(page, "e1", "e2");
+    await expect.poll(async () => (await moves(page)).length).toBe(2);
+    const played = await moves(page);
+    await page.getByRole("button", { name: "Analyse" }).click();
+    await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
+    await expect(page.locator('[aria-label="Moves"]')).toContainText(played[0] ?? "");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText(played[1] ?? "");
   });
 
   test("a draw position counts the moves, and the computer starts when it has the move", async ({ page }) => {
@@ -117,7 +130,7 @@ test.describe("learn: World Championship games", () => {
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
-    await page.getByRole("button", { name: "Open in Analysis" }).click();
+    await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
     await page.keyboard.press("End");
@@ -353,4 +366,112 @@ test.describe("learn: board vision", () => {
     );
     await expect(page.getByRole("button", { name: /^Next/ })).toBeVisible();
   });
+  test("Random draws the side for each question: the tag, strip and board follow it, and each new side flashes", async ({
+    page,
+  }) => {
+    await openDrill(page, "Find the square");
+    await expect(
+      page.getByRole("radiogroup", { name: "Board seen from" }).getByLabel("Random"),
+    ).toBeChecked();
+    await page.getByRole("button", { name: "Start" }).click();
+    const flash = page.getByTestId("vision-side-flash");
+    // At the start the side is shown on the board, then it fades and goes.
+    const first = await page.getByTestId("vision-side-tag").getAttribute("data-side");
+    await expect(flash).toHaveAttribute("data-side", first as string);
+    await expect(flash).toHaveCount(0, { timeout: 2500 });
+    const sides: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      await expect(page.getByTestId("vision-counter")).toHaveText(`${i} / 10`);
+      const side = (await page.getByTestId("vision-side-tag").getAttribute("data-side")) as string;
+      const name = side === "white" ? "White" : "Black";
+      await expect(page.getByTestId("vision-side-tag")).toHaveText(`Seen from ${name}`);
+      await expect(page.getByTestId("vision-side-strip")).toHaveAttribute("data-side", side);
+      await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", side);
+      if (i > 1 && side !== sides.at(-1)) await expect(flash).toHaveText(`${name} at the bottom`);
+      sides.push(side);
+      await clickSquare(page, await prompt(page)); // clicks go through the flash to the board
+      await expect(feedback(page)).toHaveAttribute("data-correct", "true");
+      await page.keyboard.press("Enter");
+    }
+    expect(new Set(sides)).toEqual(new Set(["white", "black"]));
+    await expect(page.getByTestId("vision-result-score")).toHaveText("10 / 10");
+  });
+
+  test("the side's flash fades, or with reduced motion is simply shown and then gone", async ({ page }) => {
+    await openDrill(page, "Name the square");
+    await choose(page, "Board seen from", "Black");
+    await page.getByRole("button", { name: "Start" }).click();
+    const flash = page.getByTestId("vision-side-flash");
+    await expect(flash).toHaveText("Black at the bottom");
+    expect(await flash.evaluate((el) => getComputedStyle(el).animationName)).not.toBe("none");
+    // The tag is there from the start, so the marked square's name can be read before choosing.
+    await expect(page.getByTestId("vision-side-tag")).toHaveText("Seen from Black");
+    await expect(flash).toHaveCount(0, { timeout: 2500 });
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.getByRole("button", { name: "Stop the session" }).click();
+    await page.getByRole("button", { name: "Start" }).click();
+    await expect(flash).toBeVisible();
+    expect(await flash.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    await expect(flash).toHaveCount(0, { timeout: 2500 });
+  });
+
+  for (const [width, height, fontScale] of [
+    [1280, 800, 1],
+    [1366, 768, 1],
+    [1440, 900, 1],
+    [900, 600, 1], // the app's smallest window
+    [1280, 800, 1.3], // a wider system font (the desktop app uses the system's), or larger text
+  ] as const) {
+    test(`nothing in the Board vision panel overflows its width at ${width}×${height}, text ×${fontScale}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((scale) => {
+        document.addEventListener("DOMContentLoaded", () => {
+          document.documentElement.style.fontSize = `${16 * scale}px`;
+        });
+      }, fontScale);
+      /** Elements reaching outside the panel, or cut off sideways inside it. */
+      const overflowing = () =>
+        page.getByTestId("learn-panel").evaluate((panel) => {
+          const box = panel.getBoundingClientRect();
+          const out: string[] = [];
+          for (const el of panel.querySelectorAll<HTMLElement>("*")) {
+            const r = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            if (r.width === 0 || r.height === 0 || style.visibility === "hidden" || style.opacity === "0")
+              continue;
+            if (el.closest(".mantine-ScrollArea-scrollbar")) continue; // the panel's own scroll bar
+            const name = `${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} "${el.textContent?.slice(0, 30)}"`;
+            if (r.right > box.right + 0.5 || r.left < box.left - 0.5)
+              out.push(`${name} spans ${r.left}–${r.right}`);
+            if (style.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1)
+              out.push(`${name} is cut off`);
+          }
+          return out;
+        });
+      await openApp(page);
+      await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
+      await expect(page.getByRole("list", { name: "Board vision drills" })).toBeVisible();
+      expect(await overflowing(), "the list of drills").toEqual([]);
+      await page.getByRole("button", { name: "Diagonals" }).click();
+      expect(await overflowing(), "a drill page").toEqual([]);
+      await choose(page, "Mode", "Name the diagonal");
+      await page.getByRole("button", { name: "Start" }).click();
+      await expect(page.getByTestId("vision-counter")).toBeVisible();
+      expect(await overflowing(), "a question").toEqual([]);
+      await page.keyboard.press("1");
+      await expect(feedback(page)).toBeVisible();
+      expect(await overflowing(), "an answer").toEqual([]);
+      await page.getByRole("button", { name: "Stop the session" }).click();
+      await expect(page.getByTestId("vision-results")).toBeVisible();
+      expect(await overflowing(), "the results").toEqual([]);
+      await page.getByRole("button", { name: "Back to the drill" }).first().click();
+      await page.getByRole("button", { name: "Back to the drills" }).click();
+      await page.getByRole("button", { name: "Piece moves" }).click();
+      await choose(page, "Mode", "Every square it reaches");
+      expect(await overflowing(), "the piece settings").toEqual([]);
+    });
+  }
 });

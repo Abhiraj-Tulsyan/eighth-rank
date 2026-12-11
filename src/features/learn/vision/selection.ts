@@ -131,9 +131,21 @@ function drawAvoiding(
   return rng.pick(list);
 }
 
-/** The next item to ask about. `history` holds every earlier answer for this drill and side, oldest first. */
-export function pickNext(items: readonly string[], history: readonly PastAnswer[], rng: Rng): Pick {
-  const recent = history.slice(-RECENT).map((a) => a.target);
+/**
+ * The next item to ask about. `history` holds every earlier answer for this
+ * drill and side, oldest first. `lately` are the items asked last in this
+ * session from either side (oldest first): they are avoided too, so a square
+ * does not come straight back when the side changes.
+ */
+export function pickNext(
+  items: readonly string[],
+  history: readonly PastAnswer[],
+  rng: Rng,
+  lately: readonly string[] = [],
+): Pick {
+  const last = [...history.slice(-RECENT).map((a) => a.target), ...lately.slice(-RECENT)];
+  // Each once, keeping its latest place (the oldest are given up first when nothing else is left).
+  const recent = last.filter((item, i) => last.lastIndexOf(item) === i);
   const round = currentRound(items, history);
   const weak = weaknesses(items, history);
   const weight = (item: string) => weightOf(weak.get(item) ?? 0);

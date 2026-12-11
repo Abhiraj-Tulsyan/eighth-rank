@@ -1,5 +1,5 @@
 import { Alert, Badge, Button, Group, Loader, ScrollArea, Text } from "@mantine/core";
-import { IconPlayerTrackNext, IconRefresh } from "@tabler/icons-react";
+import { IconChartLine, IconPlayerTrackNext, IconRefresh } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { errorMessage } from "@/engine/engineService";
@@ -28,7 +28,7 @@ import {
 } from "./endgameSession";
 import { ENDGAMES, type EndgameGoal } from "./endgames";
 import classes from "./LearnPage.module.css";
-import { LearnShell, PanelHeader, ReplayBoard, START } from "./LearnShell";
+import { LearnShell, PanelHeader, ReplayBoard, START, useOpenInAnalysis } from "./LearnShell";
 import { bundledEngine, LearnEngine } from "./learnEngine";
 import { useLearnStore } from "./learnStore";
 
@@ -89,6 +89,7 @@ function EndgamePlay({ session, tabs }: { session: EndgameSession; tabs: ReactNo
   const [engineError, setEngineError] = useState<string | null>(null);
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const [sync, setSync] = useState(0);
+  const openInAnalysis = useOpenInAnalysis();
   const engine = useRef<LearnEngine | null>(null);
 
   // The computer's own engine while a position is open (kept for Next position and Restart).
@@ -223,6 +224,14 @@ function EndgamePlay({ session, tabs }: { session: EndgameSession; tabs: ReactNo
           onClick={() => useLearnStore.getState().playEndgame(position.id)}
         >
           Restart
+        </Button>
+        <Button
+          size="xs"
+          variant="default"
+          leftSection={<IconChartLine size={14} />}
+          onClick={() => openInAnalysis(game, game.moves.length, position.learner)}
+        >
+          Analyse
         </Button>
         <Button
           size="xs"
