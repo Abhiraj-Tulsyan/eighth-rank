@@ -29,15 +29,18 @@ import {
   closeApp,
   ENGINE_BINARY,
   gone,
+  inside,
   keys,
   launchApp,
   type MacApp,
   movesIn,
   processes,
   saveDiagnostics,
+  show,
   VERSION,
   WINDOW_TITLE,
   waitFor,
+  windowAndScreen,
 } from "./driver";
 import { area, descendants, lines, named, sameText } from "./screen";
 
@@ -80,12 +83,6 @@ function bundledPuzzle(id: string): { fen: string; moves: string[] } {
 }
 
 describe("the real app on macOS", () => {
-  // TODO(0.6.0, the window fix): the app opens its window 128 points off the left edge of a
-  // 1024×768 screen (it is centred at 1280 wide before macOS fits it to the screen), and
-  // launchApp moves it back (driver.ts, wholeWindowOnScreen). Once the app opens the window
-  // wholly on small screens, assert here that the window fits the main display as opened
-  // (macos: listWindows against macos: listDisplays), and make wholeWindowOnScreen fail
-  // instead of moving it.
   it("opens: the window, the sidebar (Play, Games, Analysis, Puzzles, Learn), the version", async () => {
     const root = await waitFor(app, "the sidebar", (r) => {
       const nav = area(r, "Main");
@@ -94,6 +91,10 @@ describe("the real app on macOS", () => {
     expect(
       descendants(root).some((n) => n.type === "XCUIElementTypeWindow" && n.title === WINDOW_TITLE),
     ).toBe(true);
+    // The window opens wholly on the screen, even a small one (GitHub's Macs have 1024×768;
+    // the window, 1280 wide, used to open there 128 points off the left edge).
+    const { window: win, screen } = await windowAndScreen(app);
+    expect(inside(win, screen), `the ${show(win)} window on the ${show(screen)} screen`).toBe(true);
     const main = area(root, "Main");
     const bottom = area(root, "App");
     expect(main && lines(main)).toEqual(["Play", "Games", "Analysis", "Puzzles", "Learn"]);

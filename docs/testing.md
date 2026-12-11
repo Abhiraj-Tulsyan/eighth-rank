@@ -94,16 +94,15 @@ app, unchanged.
   `--no-build` uses the last build). The first run may ask for your password
   to allow UI automation.
 - **The window on small screens:** GitHub's macOS machines have a 1024×768
-  screen, and the app's window (1280 wide, centred) opens there 128 points off
-  the left edge, with the sidebar cut off. Each test first moves a window that
-  is partly off the screen wholly onto it (Mac2's `macos: adjustWindow`), as a
-  person would; that needs the Accessibility permission for Mac2's runner.
+  screen. The "opens" test checks that the window opens wholly on it (a click
+  off the screen reaches nothing, and the 1280-wide window used to open
+  there 128 points off the left edge).
 - **In CI:** `.github/workflows/real-app-macos.yml` on `macos-latest`, on
   pushes to release branches and by hand. It builds Mac2's XCTest runner
-  first and trusts it for Accessibility, as Mac2's own CI does. When a test
-  fails, the run keeps the Appium log, a screenshot and the accessibility tree
-  of the failed test, the whole screen, and the tests' data folders (database
-  and app logs).
+  first. The tests need no Accessibility permission (they never look elements
+  up by DOM id or move windows). When a test fails, the run keeps the Appium
+  log, a screenshot and the accessibility tree of the failed test, the whole
+  screen, and the tests' data folders (database and app logs).
 - **Versions:** Appium 3 with Mac2 4.6.1, the last driver for Appium 3: it finds
   WKWebView content (4.2.0) and works with Xcode 27.2 (4.6.1). Mac2 5.x needs
   Appium 4 (November 2026); move to both together once Appium 4 has settled.

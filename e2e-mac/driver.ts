@@ -240,7 +240,6 @@ export async function launchApp(): Promise<MacApp> {
   });
   const app: MacApp = { session, dataDir };
   try {
-    await wholeWindowOnScreen(app);
     await firstStart(app);
   } catch (err) {
     await saveDiagnostics(app, `launch-${++launches}`).catch(() => undefined);
@@ -250,26 +249,24 @@ export async function launchApp(): Promise<MacApp> {
   return app;
 }
 
-interface Rect {
+export interface Rect {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-const inside = (r: Rect, d: Rect) =>
+/** Whether `r` lies wholly inside `d`. */
+export const inside = (r: Rect, d: Rect) =>
   r.x >= d.x && r.y >= d.y && r.x + r.width <= d.x + d.width && r.y + r.height <= d.y + d.height;
-const show = (r: Rect) => `${r.width}×${r.height} at (${r.x}, ${r.y})`;
+export const show = (r: Rect) => `${r.width}×${r.height} at (${r.x}, ${r.y})`;
 
 /**
- * Puts the window wholly on the screen when it opens partly off it, as a
- * person would before using it: a click off the screen reaches nothing.
- * GitHub's macOS machines have a 1024×768 screen, and the app's window
- * (1280 wide, centred) opens there 128 points off the left edge, with the
- * sidebar cut off. Moving a window needs the Accessibility permission for
- * Mac2's runner (the CI workflow grants it).
+ * The app's window and the main display, in screen points (Mac2's
+ * `macos: listWindows` and `macos: listDisplays`). A window partly off the
+ * screen cannot be used: a click off the screen reaches nothing.
  */
-async function wholeWindowOnScreen(app: MacApp): Promise<void> {
+export async function windowAndScreen(app: MacApp): Promise<{ window: Rect; screen: Rect }> {
   // Displays by id (an object, not a list: appium-mac2-driver lib/commands/native-record-screen.ts).
   const displays = (await app.session.executeScript("macos: listDisplays", [])) as Record<
     string,
@@ -278,22 +275,12 @@ async function wholeWindowOnScreen(app: MacApp): Promise<void> {
   const screen = Object.values(displays).find((d) => d.isMain)?.rect;
   if (!screen) throw new Error(`no main display: ${JSON.stringify(displays)}`);
   const deadline = Date.now() + 30_000;
-  let win: { windowId: string; rect: Rect } | undefined;
   for (;;) {
-    [win] = (await app.session.executeScript("macos: listWindows", [])) as { windowId: string; rect: Rect }[];
-    if (win) break;
+    const [win] = (await app.session.executeScript("macos: listWindows", [])) as { rect: Rect }[];
+    if (win) return { window: win.rect, screen };
     if (Date.now() > deadline) throw new Error("the app opened no window");
     await sleep(500);
   }
-  if (inside(win.rect, screen)) return;
-  const moved = (await app.session.executeScript("macos: adjustWindow", [
-    { windowId: win.windowId, state: "maximized" },
-  ])) as { rect: Rect };
-  if (!inside(moved.rect, screen))
-    throw new Error(`the window is still partly off the ${show(screen)} screen: ${show(moved.rect)}`);
-  console.warn(
-    `the window opened partly off the ${show(screen)} screen (${show(win.rect)}): now ${show(moved.rect)}`,
-  );
 }
 
 /** The status bar says the engine is ready ("Stockfish 19 ready"). */

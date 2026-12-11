@@ -84,26 +84,12 @@ jobs:
             echo "::warning::automationmodetool failed; the tests rely on the image's own setting"
 
       # Mac2's XCTest runner (WebDriverAgentRunner-Runner.app), built now by the
-      # driver's own script exactly as the first session would build it, then
-      # trusted for Accessibility before it first starts. The tests need that
-      # to move the app's window: this machine's screen is 1024×768, and the
-      # window opens partly off it (e2e-mac/driver.ts, wholeWindowOnScreen).
-      # It is granted the way Mac2's own CI does: a path-based entry in the
-      # system TCC database, which GitHub's images let root write (SIP is off
-      # there), then tccd, which keeps the database in memory, is told to
-      # reload it (by its exact name; launchd starts it again).
-      - name: Mac2's XCTest runner, trusted for Accessibility
-        run: |
-          appium driver run mac2 setup-accessibility --no-open
-          runner=$(find "$HOME/Library/Developer/Xcode/DerivedData" -maxdepth 5 -type d -path "*/WebDriverAgentMac-*/Build/Products/Debug/WebDriverAgentRunner-Runner.app" | head -n 1)
-          echo "runner: $runner"
-          exe=$(find "$runner/Contents/MacOS" -maxdepth 1 -type f | head -n 1)
-          test -x "$exe"
-          csrutil status
-          db="/Library/Application Support/com.apple.TCC/TCC.db"
-          sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceAccessibility', '$exe', 1, 2, 3, 1, 'UNUSED', 0, CAST(strftime('%s', 'now') AS INTEGER));"
-          sudo sqlite3 "$db" "SELECT service, client, auth_value FROM access WHERE service = 'kTCCServiceAccessibility' AND client = '$exe';"
-          sudo killall -HUP tccd
+      # driver's own script exactly as the first session would build it, so a
+      # build failure shows here and the first test starts sooner. (The script
+      # is named for the Accessibility permission, which the tests do not need;
+      # --no-open skips that part.)
+      - name: Mac2's XCTest runner
+        run: appium driver run mac2 setup-accessibility --no-open
 
       - name: Real-app tests (WKWebView, through Appium Mac2)
         timeout-minutes: 45
