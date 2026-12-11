@@ -75,10 +75,10 @@ mod tests {
 
     #[test]
     fn reads_the_device_name_pipewire_gives() {
-        let out = "id 55, type PipeWire:Interface:Node\n    alsa.card = \"2\"\n  * node.description = \"Brio 100 Mono\"\n  * node.name = \"alsa_input.usb-046d_Brio_100\"\n    node.nick = \"Brio 100\"\n";
+        let out = "id 55, type PipeWire:Interface:Node\n    alsa.card = \"2\"\n  * node.description = \"USB Webcam Mono\"\n  * node.name = \"alsa_input.usb-webcam\"\n    node.nick = \"USB Webcam\"\n";
         assert_eq!(
             description_from_wpctl(out).as_deref(),
-            Some("Brio 100 Mono")
+            Some("USB Webcam Mono")
         );
         assert_eq!(description_from_wpctl("node.description = \"\"\n"), None);
         assert_eq!(description_from_wpctl("nothing here"), None);
@@ -91,7 +91,7 @@ mod tests {
             "Default ALSA Output (currently PipeWire Media Server)"
         ));
         assert!(is_generic("PipeWire Sound Server"));
-        assert!(!is_generic("Brio 100, USB Audio"));
+        assert!(!is_generic("USB Webcam, USB Audio"));
         assert!(!is_generic("Microphone (Realtek(R) Audio)"));
     }
 }
