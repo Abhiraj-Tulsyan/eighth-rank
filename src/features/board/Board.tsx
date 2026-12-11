@@ -200,7 +200,16 @@ export function Board(props: BoardProps) {
             </div>
           )}
           <div className={classes.boardWrap}>
-            <div ref={element} className={classes.board} data-testid="board" data-orientation={orientation} />
+            {/* Named for assistive technology; the macOS real-app tests (e2e-mac/) find the board by it. */}
+            {/* biome-ignore lint/a11y/useSemanticElements: a <fieldset> is for form fields, not a drawn board */}
+            <div
+              ref={element}
+              className={classes.board}
+              role="group"
+              aria-label="Chess board"
+              data-testid="board"
+              data-orientation={orientation}
+            />
             {props.overlay && <div className={classes.overlay}>{props.overlay}</div>}
           </div>
           {props.below && (

@@ -50,6 +50,11 @@ describe("Board", () => {
     expect(column?.closest("[data-above]")?.hasAttribute("data-below")).toBe(true);
   });
 
+  it("is a group named Chess board, for assistive technology (the macOS real-app tests find it so)", () => {
+    renderWithMantine(<Board {...props()} />);
+    expect(screen.getByRole("group", { name: "Chess board" })).toBe(screen.getByTestId("board"));
+  });
+
   it("follows the orientation prop", () => {
     const { rerender } = renderWithMantine(<Board {...props()} />);
     expect(wrap()).toHaveClass("orientation-white");

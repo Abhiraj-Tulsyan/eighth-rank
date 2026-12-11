@@ -13,7 +13,8 @@ runs what).
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
 | Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
-| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview. | `pnpm e2e:app` |
+| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview: see the next row. | `pnpm e2e:app` |
+| Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
 | Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check` | Types, lint and formatting | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
@@ -38,7 +39,8 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 | Rust tests | in the coverage run | yes | yes |
 | Rust coverage (with the voice pack and a virtual microphone and speaker) | yes | | |
 | App build (debug) | in the real-app job | yes | yes |
-| Real-app tests (`pnpm e2e:app`) and the smoke test | WebKitGTK | WebView2 (switched off: see CLAUDE.md) | not possible |
+| Real-app tests (`pnpm e2e:app`) and the smoke test | WebKitGTK | WebView2 (switched off: see CLAUDE.md) | Appium Mac2 instead (next row) |
+| Real-app tests on macOS (`.github/workflows/real-app-macos.yml`: pushes to `release/**`, and by hand) | | | WKWebView, `pnpm e2e:mac` |
 | Playwright (Chromium and WebKit) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
@@ -55,6 +57,51 @@ how long each part of starting and stopping the app took.
 
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs), as artefacts of the run.
+
+## Real app on macOS
+
+`e2e-mac/` drives the bundled `8th Rank.app` (debug build) on macOS: its
+WKWebView, the bundled Stockfish and a real database in a temporary folder.
+tauri-driver has no macOS support and Apple ships no WebDriver for an app's
+WKWebView, so it uses [Appium](https://appium.io)'s Mac2 driver, which works
+through Apple's XCTest: the clicks and keys are real macOS events on the real
+app, unchanged.
+
+- **What it covers** (`e2e-mac/app.test.ts`): the app opens (window, sidebar,
+  engine ready, version); a game against the computer at level 1, a move made
+  with two clicks and Stockfish's answer read from the move list (checked as
+  legal with chessops); a bundled lichess puzzle solved with its first move
+  (read from the puzzle set by the id the app shows); Learn → Basics, the first
+  step done on the board; Settings and its tabs (About shows the test's own
+  data folder); ⌘Q quits the app and its Stockfish stops with it.
+- **How it reads the app:** WebKit shows web content to XCTest only through
+  macOS's accessibility tree, without ids. The tests read that tree whole (the
+  page source) and find elements by the names a person sees or a screen reader
+  says (`e2e-mac/screen.ts`): button and link texts, and `aria-label`s such as
+  the navigation's "Main" and the board's "Chess board". A click goes to the
+  element's centre on the screen. WebKit builds the tree lazily, so every step
+  waits for what it expects, with a time limit and the screen's text in the
+  failure message.
+- **Every test stands alone:** each launches the app on a new, empty data folder
+  (`EIGHTH_RANK_DATA_DIR` and `EIGHTH_RANK_NO_UPDATE_CHECK` through XCTest's
+  launch environment), quits it afterwards, and fails if the app or its
+  Stockfish is still running then (found by path with `ps`). WebKit's own
+  caches in `~/Library` are shared; the app keeps nothing there.
+- **Running it:** on a Mac with Xcode, install the versions CI pins (Appium
+  3.9.1 and Mac2 4.6.1, in the workflow:
+  `npm install --global appium@3.9.1 && appium driver install mac2@4.6.1`),
+  then `pnpm e2e:mac` (it builds the `.app`, starts Appium and runs the tests;
+  `--no-build` uses the last build). The first run may ask for your password
+  to allow UI automation.
+- **In CI:** `.github/workflows/real-app-macos.yml` on `macos-latest`, on
+  pushes to release branches and by hand. It builds Mac2's XCTest runner
+  first and trusts it for Accessibility (as Mac2's own CI does; the tests do
+  not need it today). When a test fails, the run keeps the Appium log, a
+  screenshot and the accessibility tree of the failed test, the whole screen,
+  and the tests' data folders (database and app logs).
+- **Versions:** Appium 3 with Mac2 4.6.1, the last driver for Appium 3: it finds
+  WKWebView content (4.2.0) and works with Xcode 27.2 (4.6.1). Mac2 5.x needs
+  Appium 4 (November 2026); move to both together once Appium 4 has settled.
 
 ## Every test stands alone
 
@@ -85,6 +132,9 @@ left to each test file:
   empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
   test that needs a game plays one itself; `restartApp()` restarts on the same
   folder within one test.
+- **Real-app tests on macOS (`e2e-mac/`):** likewise, a new app on a new data
+  folder per test (`launchApp()`, `closeApp()`), and the test fails if the app
+  or its Stockfish is still running after it is closed.
 - **Rust tests:** each uses its own temporary folder or in-memory database and
   never changes process-wide state (no `std::env::set_var`). The voice tests
   that play or record share the private sound server, so they take turns:
