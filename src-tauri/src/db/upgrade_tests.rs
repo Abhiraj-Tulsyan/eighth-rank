@@ -302,7 +302,11 @@ fn after_a_migration_only_the_newest_three_pre_migration_backups_are_kept() {
 
     let (_conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
     let new_backup = report.backup.expect("a backup before migrating");
-    let new_name = new_backup.file_name().unwrap().to_string_lossy().into_owned();
+    let new_name = new_backup
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert!(new_name.starts_with(&format!(
         "pre-migration-v1-to-v{}-20251210-",
         migrations::LATEST_VERSION
@@ -315,7 +319,11 @@ fn after_a_migration_only_the_newest_three_pre_migration_backups_are_kept() {
         "pre-update-0.3.0-to-0.3.1-20230101-000000-000.db".to_owned(),
     ];
     expected.sort();
-    assert_eq!(names_in(&backups), expected, "only the oldest pre-migration backup goes");
+    assert_eq!(
+        names_in(&backups),
+        expected,
+        "only the oldest pre-migration backup goes"
+    );
 }
 
 #[test]

@@ -908,7 +908,11 @@ fn a_database_that_could_not_be_opened_counts_as_a_failed_backup() {
     // Not a database: the app opens without one.
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join(crate::db::DB_FILE_NAME), b"this is not a database file").unwrap();
+    std::fs::write(
+        data.join(crate::db::DB_FILE_NAME),
+        b"this is not a database file",
+    )
+    .unwrap();
     let state = AppState::open(data, dir.path().join("bin"), NOW);
     assert!(state.db.is_err(), "the app runs without its database");
     let app = app_with(dir, state, &server.url("/latest.json"), &key);

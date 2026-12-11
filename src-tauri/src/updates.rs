@@ -433,22 +433,27 @@ pub async fn install<R: Runtime>(
             "this copy of 8th Rank cannot update itself".into()
         })));
     }
-    run_install(state, install_if_backup_fails, progress, |update, bytes| async move {
-        before_install();
-        #[cfg(windows)]
-        {
-            // The installer must replace Stockfish too, which Windows refuses
-            // while it runs.
-            let left = state.sessions.stop_all_and_wait(ENGINE_EXIT_WAIT);
-            if left > 0 {
-                log::warn!("{left} engine(s) still running before the installer starts");
+    run_install(
+        state,
+        install_if_backup_fails,
+        progress,
+        |update, bytes| async move {
+            before_install();
+            #[cfg(windows)]
+            {
+                // The installer must replace Stockfish too, which Windows refuses
+                // while it runs.
+                let left = state.sessions.stop_all_and_wait(ENGINE_EXIT_WAIT);
+                if left > 0 {
+                    log::warn!("{left} engine(s) still running before the installer starts");
+                }
             }
-        }
-        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-            .await
-            .map_err(|e| AppError::Update(e.to_string()))?
-            .map_err(|e| AppError::Update(e.to_string()))
-    })
+            tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+                .await
+                .map_err(|e| AppError::Update(e.to_string()))?
+                .map_err(|e| AppError::Update(e.to_string()))
+        },
+    )
     .await
 }
 
