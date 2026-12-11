@@ -8,10 +8,9 @@
 //!   they play recordings into;
 //! - measurements of sound (level, length, pitch) to check what was heard.
 //!
-//! A test that needs models or sound it does not have returns early, as the
-//! engine tests do without Stockfish. When the variable is set but the setup
-//! is broken, the test fails instead: CI sets them all, and a broken setup
-//! must not pass as a skipped test.
+//! A test that needs models or sound it does not have returns early. When
+//! the variable is set but the setup is broken, the test fails instead: CI
+//! sets them all, and a broken setup must not pass as a skipped test.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +23,7 @@ pub struct Models {
 
 impl Models {
     /// The `files` of the data folder named by `var`; None when `var` is not set.
+    #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), allow(dead_code))]
     fn from_env(var: &str, files: &[&'static ModelFile]) -> Option<Models> {
         let source = PathBuf::from(std::env::var_os(var)?);
         let files = files
@@ -230,7 +230,8 @@ mod virtual_audio {
             assert_eq!(
                 std::env::var_os(var).as_ref(),
                 Some(&runtime),
-                "{var} is not the private sound server's folder: run the tests through scripts/virtual-audio.mjs"
+                "{var} is not the private sound server's folder: \
+                 run the tests through scripts/virtual-audio.mjs"
             );
         }
         let runtime = Path::new(&runtime);
@@ -250,9 +251,11 @@ mod virtual_audio {
             Some(MICROPHONE)
         );
         // A fresh start: nothing of the last test still plays or records.
+        let in_use =
+            || linked(&format!("{SPEAKER}:playback")) || linked(&format!("{MICROPHONE}:capture"));
         wait_until(
             "the last test's sound streams closing",
-            || !linked(&format!("{SPEAKER}:playback")) && !linked(&format!("{MICROPHONE}:capture")),
+            || !in_use(),
             Duration::from_secs(5),
         );
         Some(VirtualAudio { _turn: turn })

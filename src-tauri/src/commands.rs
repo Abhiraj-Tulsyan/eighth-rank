@@ -1207,7 +1207,10 @@ mod ipc_tests {
             let app = app();
             assert_eq!(
                 invoke(&app, "voice_devices", json!({})).unwrap(),
-                json!({ "microphone": "8th Rank test microphone", "speaker": "8th Rank test speaker" })
+                json!({
+                    "microphone": "8th Rank test microphone",
+                    "speaker": "8th Rank test speaker"
+                })
             );
         }
 

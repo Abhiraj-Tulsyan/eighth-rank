@@ -20,12 +20,23 @@
  * The command runs with XDG_RUNTIME_DIR and PIPEWIRE_RUNTIME_DIR set to that
  * folder, so everything it plays or records stays inside the private
  * PipeWire; the computer's own sound server, devices and settings are never
- * touched. EIGHTH_RANK_VIRTUAL_AUDIO tells the tests where the folder is.
+ * touched. EIGHTH_RANK_VIRTUAL_AUDIO tells the tests where the folder is, and
+ * the system voice (spd-say) is replaced by a stand-in that says nothing.
  * Afterwards both programs are stopped by their process ids and the folder is
- * removed.
+ * removed. Needs WirePlumber 0.4 (Ubuntu 24.04).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +61,13 @@ if (missing.length > 0) {
     `virtual audio: ${missing.join(", ")} not found. Install them with:\n` +
       "  sudo apt install pipewire pipewire-bin pipewire-alsa wireplumber",
   );
+  process.exit(1);
+}
+// The WirePlumber set-up below is written for WirePlumber 0.4 (Ubuntu 24.04,
+// CI's runner); 0.5 changed its configuration format.
+const wireplumberVersion = spawnSync("wireplumber", ["--version"], { encoding: "utf8" }).stdout ?? "";
+if (!/libwireplumber 0\.4\./.test(wireplumberVersion)) {
+  console.error(`virtual audio: needs WirePlumber 0.4, found:\n${wireplumberVersion}`);
   process.exit(1);
 }
 
@@ -227,25 +245,40 @@ const commandEnv = {
 
 const started = [];
 let stopping = false;
+let interrupted = false;
 
+/** Starts a sound server program; its messages go to a log, shown if something goes wrong. */
 function startDaemon(program, args) {
-  const child = spawn(program, args, { env: daemonEnv, stdio: ["ignore", "inherit", "inherit"] });
+  const log = openSync(join(root, `${program}.log`), "w");
+  const child = spawn(program, args, { env: daemonEnv, stdio: ["ignore", log, log] });
   child.on("exit", (code, signal) => {
-    if (!stopping) console.error(`virtual audio: ${program} exited early (${code ?? signal})`);
+    if (!stopping) {
+      console.error(`virtual audio: ${program} stopped early (${code ?? signal})`);
+      showLogs();
+    }
   });
-  started.push(child);
+  started.push({ program, child });
   return child;
+}
+
+function showLogs() {
+  for (const { program } of started) {
+    const log = join(root, `${program}.log`);
+    if (existsSync(log)) console.error(`--- ${program}:\n${readFileSync(log, "utf8")}`);
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(what, check, ms = 15_000) {
   const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !interrupted) {
     if (check()) return;
     await sleep(100);
   }
-  throw new Error(`virtual audio: ${what} did not happen within ${ms / 1000} s`);
+  throw new Error(
+    `virtual audio: ${what} did not happen ${interrupted ? "(interrupted)" : `within ${ms / 1000} s`}`,
+  );
 }
 
 /** The node.name of a wpctl target (@DEFAULT_AUDIO_SINK@ …) in the private PipeWire. */
@@ -254,10 +287,12 @@ function nodeName(target) {
   return out.stdout?.match(/node\.name = "([^"]*)"/)?.[1];
 }
 
+const running = (child) => child.exitCode === null && child.signalCode === null;
+
 async function stopAll() {
   stopping = true;
-  for (const child of started.reverse()) {
-    if (child.exitCode !== null || child.signalCode !== null) continue;
+  for (const { child } of started.reverse()) {
+    if (!running(child)) continue;
     const exited = new Promise((resolve) => child.once("exit", resolve));
     process.kill(child.pid, "SIGTERM");
     const done = await Promise.race([exited.then(() => true), sleep(5_000).then(() => false)]);
@@ -269,6 +304,21 @@ async function stopAll() {
   rmSync(root, { recursive: true, force: true });
 }
 
+// A last resort if this script itself fails: never leave a sound server running.
+process.on("exit", () => {
+  for (const { child } of started) if (running(child)) child.kill("SIGKILL");
+  rmSync(root, { recursive: true, force: true });
+});
+
+let commandChild = null;
+// Ctrl-C or a stop request: passed on to the command; the clean-up follows.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    interrupted = true;
+    if (commandChild && running(commandChild)) commandChild.kill(signal);
+  });
+}
+
 let status = 1;
 try {
   startDaemon("pipewire", ["-c", pipewireConf]);
@@ -278,10 +328,10 @@ try {
     "the virtual devices becoming the defaults",
     () => nodeName("@DEFAULT_AUDIO_SINK@") === SPEAKER && nodeName("@DEFAULT_AUDIO_SOURCE@") === MICROPHONE,
   );
+  if (interrupted) throw new Error("virtual audio: interrupted");
   console.error(`virtual audio: private PipeWire ready in ${runtime}`);
   const child = spawn(command[0], command.slice(1), { env: commandEnv, stdio: "inherit" });
-  // Ctrl-C reaches the command too (same terminal); wait for it, then clean up.
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {});
+  commandChild = child;
   status = await new Promise((resolve) => {
     child.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
     child.on("error", (e) => {
@@ -291,6 +341,7 @@ try {
   });
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);
+  showLogs();
 } finally {
   await stopAll();
 }
