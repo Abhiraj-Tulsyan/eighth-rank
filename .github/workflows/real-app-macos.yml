@@ -11,8 +11,6 @@ on:
   push:
     branches:
       - "release/**"
-      # While the suite is being built; removed before it is merged.
-      - "test/macos-real-app"
   workflow_dispatch:
 
 permissions:
