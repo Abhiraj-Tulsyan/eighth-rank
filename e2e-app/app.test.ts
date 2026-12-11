@@ -20,6 +20,7 @@ import {
   restartApp,
   text,
   treeMoves,
+  waitUntilStill,
 } from "./driver";
 
 let app: App;
@@ -46,11 +47,22 @@ async function startComputerGame(): Promise<void> {
   await clickButton(app, "Play the computer");
   const dialog = await app.$('[role="dialog"]');
   await dialog.waitForDisplayed();
+  // It slides in: a click sent meanwhile lands beside the control it was meant for.
+  await waitUntilStill(app, dialog, "the new game dialog");
   await (await dialog.$('//label[normalize-space(.)="White"]')).click();
   const slider = await dialog.$('[role="slider"]');
   await slider.click();
   await app.keys("Home"); // level 1: fast
+  await app.waitUntil(async () => (await text(app, '[data-testid="level-description"]')).startsWith("1 ·"), {
+    timeout: 5_000,
+    timeoutMsg: "level 1 was not chosen",
+  });
   await clickButton(app, "Start game");
+  // It fades out over the board: wait until it has gone.
+  await app.waitUntil(async () => !(await app.$('[role="dialog"]').isExisting()), {
+    timeout: 5_000,
+    timeoutMsg: "the new game dialog did not close",
+  });
 }
 
 /** Opens Settings, then one of its tabs (General, Voice, Updates, Error reports, About). */

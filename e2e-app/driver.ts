@@ -308,12 +308,60 @@ export async function treeMoves(app: App): Promise<string[]> {
 }
 
 /**
+ * Waits until a click on each of `squares` reaches the board, not something
+ * over it: a dialog that has just closed fades out over the board, and a
+ * click sent meanwhile goes to its overlay and is lost.
+ */
+async function boardTakesClicks(app: App, squares: string[]): Promise<void> {
+  const reached = () =>
+    app.execute((names: string[]) => {
+      const board = document.querySelector('[data-testid="board"]');
+      if (!board) return false;
+      board.scrollIntoView({ block: "nearest", inline: "nearest" }); // as WebDriver does before a click
+      const r = board.getBoundingClientRect();
+      const flipped = board.getAttribute("data-orientation") === "black";
+      return names.every((name) => {
+        const file = name.charCodeAt(0) - "a".charCodeAt(0);
+        const rank = Number(name[1]) - 1;
+        const col = flipped ? 7 - file : file;
+        const row = flipped ? rank : 7 - rank;
+        const hit = document.elementFromPoint(
+          r.x + ((col + 0.5) * r.width) / 8,
+          r.y + ((row + 0.5) * r.height) / 8,
+        );
+        return hit !== null && board.contains(hit);
+      });
+    }, squares);
+  await app.waitUntil(reached, {
+    timeout: 5_000,
+    timeoutMsg: `something is over the board at ${squares.join(" and ")}: clicks there do not reach it`,
+  });
+}
+
+/**
+ * Waits until `element` has stopped moving (a dialog slides in when it
+ * opens): a click sent while it moves lands where it was, and misses.
+ */
+export async function waitUntilStill(app: App, element: WebdriverIO.Element, what: string): Promise<void> {
+  const where = async () => JSON.stringify(await element.getLocation());
+  await app.waitUntil(
+    async () => {
+      const before = await where();
+      await new Promise((r) => setTimeout(r, 150));
+      return before === (await where());
+    },
+    { timeout: 10_000, timeoutMsg: `${what} kept moving` },
+  );
+}
+
+/**
  * Clicks the piece, then its destination, and waits until the move is
  * recorded (in the game's move list, or with `count = treeMoves` on the
  * analysis board).
  */
 export async function playMove(app: App, from: string, to: string, count = moves): Promise<void> {
   const before = (await count(app)).length;
+  await boardTakesClicks(app, [from, to]);
   const board = await app.$('[data-testid="board"]');
   for (const square of [from, to]) await board.click(await squareOffset(app, square));
   await app.waitUntil(async () => (await count(app)).length > before, {

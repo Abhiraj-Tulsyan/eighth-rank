@@ -51,22 +51,33 @@ function engineRunning() {
   return isListed(list.stdout, engine, platform);
 }
 
-/** Starts the app and resolves once every pattern has appeared in its output. */
+/**
+ * Starts the app and resolves once every pattern has appeared in its output,
+ * with when each part came (`took`), to see where a slow start spends its time.
+ */
 function run(patterns) {
   return new Promise((resolvePromise, reject) => {
+    const started = Date.now();
+    const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)} s`;
     const child = spawn(app, [], { env: { ...process.env, ...appEnv }, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
+    const took = [];
     const pending = new Set(patterns);
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error(`timed out waiting for: ${[...pending].join(" | ")}\n--- app output ---\n${output}`));
     }, TIMEOUT_MS);
     const onData = (chunk) => {
+      if (!output) took.push(`first output ${seconds()}`);
       output += chunk;
-      for (const p of [...pending]) if (output.includes(p)) pending.delete(p);
+      for (const p of [...pending]) {
+        if (!output.includes(p)) continue;
+        pending.delete(p);
+        took.push(`"${p.split(":")[0]}" ${seconds()}`);
+      }
       if (pending.size === 0) {
         clearTimeout(timer);
-        resolvePromise({ child, output });
+        resolvePromise({ child, output, took: took.join(", ") });
       }
     };
     child.stdout.on("data", onData);
@@ -137,6 +148,7 @@ try {
   ]);
   if (!existsSync(database)) throw new Error(`eighth-rank.db was not created (${database})`);
   console.log("✔ first start: database created and migrated, Stockfish 19 handshake completed in the UI");
+  console.log(`  (${first.took})`);
   // The checks below must be able to see the engine, or "no engine left" would prove nothing.
   if (!(await within(5_000, engineRunning)))
     throw new Error(`the running engine was not found among the processes: ${engine}`);
@@ -154,6 +166,7 @@ try {
     "engine ready: Stockfish 19",
   ]);
   console.log("✔ second start: database reopened unchanged");
+  console.log(`  (${second.took})`);
   await quit(second.child);
   if (!(await within(10_000, () => !engineRunning())))
     throw new Error("the engine kept running after the app quit");
