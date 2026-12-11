@@ -148,16 +148,20 @@ Blindfold voice is tested with the real models and real sound, in Rust
 
 In-app updates are tested at every layer:
 
-- **Rust** (`src-tauri/src/updates/tests.rs`): which install types update themselves; the
+- **Rust** (`src-tauri/src/updates/tests.rs`): which install types update themselves, and
+  where (a read-only disk, a folder that cannot be written, probed by writing in it); the
   pre-update backup (verified, named by versions, the last three kept); the order download →
   backup → install, and that nothing is installed after a failed download, signature check or
   backup, unless the person then chooses to install without a backup (the backup is still tried,
   the signature check never skipped, and a database that could not be opened counts as a failed
   backup); real checks and downloads through tauri-plugin-updater against a local server with
-  keys made in the test (newer, same, older, offline, error pages, a broken file, a changed
-  file, another key, an older file announced as newer); the commands through IPC; and the
-  shipped configuration (the release key, HTTPS, passive per-user Windows setup, the window's
-  permissions, the link scope, no `update-test` feature in the release workflow).
+  keys made in the test (newer, same, older, offline, error pages, a broken file, no build for
+  this computer, a changed file, another key, an older file announced as newer, a download that
+  stops mid-file and is given up, then tried again); no engine starting while the new version is
+  put in place; the commands through IPC; and the shipped configuration (the release key, HTTPS,
+  passive per-user Windows setup, the window's permissions, the link scope checked as matched on
+  Linux and macOS and as on Windows, no `update-test` feature in the release workflow, test tags
+  always pre-releases).
 - **Frontend** (`src/app/App.test.tsx`, `src/features/updates/updates.test.ts`,
   `src/lib/links.test.ts`) and **browser** (`e2e/updates.spec.ts`, Chromium and WebKit) with
   the updater mocked at its boundary: every state of Settings → About, the start-up check (once,
