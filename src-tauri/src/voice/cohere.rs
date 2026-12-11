@@ -314,7 +314,7 @@ impl Cohere {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -340,32 +340,73 @@ pub mod tests {
         }
     }
 
-    /// The model for tests: EIGHTH_RANK_COHERE_DATA, a data folder with the files downloaded.
-    pub fn test_data() -> Option<std::path::PathBuf> {
-        let dir = std::path::PathBuf::from(std::env::var_os("EIGHTH_RANK_COHERE_DATA")?);
-        FILES
-            .iter()
-            .all(|f| model::is_installed(&dir, f))
-            .then_some(dir)
+    /// A damaged download (every file the right size, the wrong content) is
+    /// reported as an error, never a crash.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_model_is_reported_not_crashed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let vocab = model::model_path(dir.path(), &FILES[5]);
+        for file in &FILES {
+            let path = model::model_path(dir.path(), file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Zeros, without using the disk.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(file.size)
+                .unwrap();
+        }
+        let write_vocab = |pieces: &[&str]| {
+            let mut text: String = pieces
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("{p} {i}\n"))
+                .collect();
+            let fill = FILES[5].size as usize - text.len() - " 99\n".len();
+            text.push_str(&format!("{} 99\n", "a".repeat(fill)));
+            std::fs::write(&vocab, text).unwrap();
+        };
+        let control = [
+            "▁",
+            "<|startofcontext|>",
+            "<|startoftranscript|>",
+            "<|verbatim|>",
+            "<|en|>",
+            "<|endoftext|>",
+        ];
+        write_vocab(&control);
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("has no <|pnc|>"), "{err}");
+        write_vocab(&[&control[..], &["<|pnc|>"]].concat());
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(err.to_string().contains("speech recognition ("), "{err}");
     }
 
-    /// Kokoro saying "knight f three" (a committed fixture): the model writes the
-    /// move. (On eSpeak's robotic voice it writes "then i have three": the sound
-    /// matching in the frontend is there for that.)
+    #[test]
+    fn listening_needs_the_model_downloaded_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Cohere::load(dir.path(), 1).err().unwrap();
+        assert!(matches!(err, AppError::NotFound(_)), "{err}");
+    }
+
+    /// Kokoro saying "knight f three" (a committed fixture): the model writes
+    /// the move, and the same words again the second time (nothing of one
+    /// phrase is left over for the next). (On eSpeak's robotic voice it
+    /// writes "then i have three": the sound matching in the frontend is
+    /// there for that.)
     #[test]
     fn hears_a_chess_move() {
-        let Some(data) = test_data() else {
-            return; // needs the downloaded model
+        let Some(models) = super::super::testing::listening_models() else {
+            return; // needs the downloaded model (EIGHTH_RANK_COHERE_DATA)
         };
-        let mut cohere = Cohere::load(&data, 8).unwrap();
-        let audio = super::super::audio::tests_support::read_wav(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/voice/kokoro-knight-f-three.wav"),
-        );
+        let data = models.data();
+        let mut cohere = Cohere::load(data.path(), 4).unwrap();
+        let audio =
+            super::super::audio::tests_support::read_wav(&super::super::testing::knight_f_three());
         let started = std::time::Instant::now();
-        let text = cohere.transcribe(&audio).unwrap().to_lowercase();
+        let text = cohere.transcribe(&audio).unwrap();
         println!("heard {text:?} in {:?}", started.elapsed());
-        assert!(text.contains("f3") || text.contains("f three"), "{text}");
-        assert!(text.contains("knight") || text.contains("night"), "{text}");
+        assert!(super::super::testing::names_knight_f3(&text), "{text}");
+        assert_eq!(cohere.transcribe(&audio).unwrap(), text);
     }
 }

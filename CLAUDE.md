@@ -48,15 +48,9 @@ Design, data-safety and testing details live in `docs/` (start with
 - Commit author: Abhiraj Tulsyan <31121715+Abhiraj-Tulsyan@users.noreply.github.com>
   (GitHub links this address to the `Abhiraj-Tulsyan` account; the gmail address
   belongs to a suspended account, so commits made with it show no contributor).
-- Push only when the owner says so, as the GitHub account `Abhiraj-Tulsyan`:
-  `git push` from this repository does that through its repo-local credential
-  helper. `gh` commands (runs, releases, secrets) use the computer's default
-  account, so prefix them: `GH_TOKEN=$(gh auth token --user Abhiraj-Tulsyan) gh …`.
+- Push only when the owner says so, as the GitHub account `Abhiraj-Tulsyan`.
 - Database migrations are frozen once merged into `main` (`migrations.lock`).
   Never edit one; add a new migration.
-- Never read, print or copy the update-signing key
-  (`~/.tauri/eighth-rank-updater.key`); it lives in the repository secrets
-  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 ## Releases
 
@@ -95,6 +89,6 @@ Design, data-safety and testing details live in `docs/` (start with
 - Screenshot: `DISPLAY=:99 ffmpeg -loglevel error -y -f x11grab -video_size 1600x1000 -i :99 -frames:v 1 shot.png`.
 - To click through the real app headless, drive it with the real-app driver
   (`e2e-app/driver.ts`: `launchApp`, then `app.takeScreenshot()`), as
-  `e2e-app/zz-docs-images.test.ts` does; `xdotool` is not installed.
+  `e2e-app/zz-docs-images.test.ts` does.
 - Xvfb renders in software; a real screen renders with the GPU. A drawing bug
   can show only on the real screen, so ask the owner to confirm visual fixes.

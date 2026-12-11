@@ -6,7 +6,7 @@
 //! version, filled with representative data. Fixtures are frozen like
 //! migrations. When you add migration N, generate its fixture in the same PR:
 //!
-//!     cargo test --manifest-path src-tauri/Cargo.toml -- --ignored generate_fixture
+//!     cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools -- --ignored generate_fixture
 //!
 //! (only missing fixtures are written; existing ones are never overwritten)
 
@@ -117,6 +117,8 @@ fn build_fixture(version: usize, dest: &Path) {
         .unwrap();
 }
 
+/// A tool, not a test (the `dev-tools` feature): writes the missing fixtures.
+#[cfg(feature = "dev-tools")]
 #[test]
 #[ignore = "run explicitly to create the fixture for a new schema version"]
 fn generate_fixture() {
@@ -137,7 +139,7 @@ fn every_schema_version_has_a_committed_fixture() {
     for version in 1..=migrations::LATEST_VERSION {
         assert!(
             fixture_path(version).is_file(),
-            "missing {}: generate it with `cargo test -- --ignored generate_fixture` and commit it",
+            "missing {}: generate it with `cargo test --features dev-tools -- --ignored generate_fixture` and commit it",
             fixture_path(version).display()
         );
     }

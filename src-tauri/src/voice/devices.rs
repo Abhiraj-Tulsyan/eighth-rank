@@ -75,10 +75,10 @@ mod tests {
 
     #[test]
     fn reads_the_device_name_pipewire_gives() {
-        let out = "id 55, type PipeWire:Interface:Node\n    alsa.card = \"2\"\n  * node.description = \"Brio 100 Mono\"\n  * node.name = \"alsa_input.usb-046d_Brio_100\"\n    node.nick = \"Brio 100\"\n";
+        let out = "id 55, type PipeWire:Interface:Node\n    alsa.card = \"2\"\n  * node.description = \"USB Webcam Mono\"\n  * node.name = \"alsa_input.usb-webcam\"\n    node.nick = \"USB Webcam\"\n";
         assert_eq!(
             description_from_wpctl(out).as_deref(),
-            Some("Brio 100 Mono")
+            Some("USB Webcam Mono")
         );
         assert_eq!(description_from_wpctl("node.description = \"\"\n"), None);
         assert_eq!(description_from_wpctl("nothing here"), None);
@@ -91,7 +91,25 @@ mod tests {
             "Default ALSA Output (currently PipeWire Media Server)"
         ));
         assert!(is_generic("PipeWire Sound Server"));
-        assert!(!is_generic("Brio 100, USB Audio"));
+        assert!(!is_generic("USB Webcam, USB Audio"));
         assert!(!is_generic("Microphone (Realtek(R) Audio)"));
+    }
+
+    /// ALSA calls both "Default ALSA Output (currently PipeWire Media
+    /// Server)"; the names shown are the ones the sound server gives the
+    /// devices it routes to (scripts/virtual-audio.mjs names them).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_devices_are_named_as_the_sound_server_names_them() {
+        let Some(_audio) = crate::voice::testing::virtual_audio() else {
+            return; // needs the virtual devices
+        };
+        assert_eq!(
+            current(),
+            AudioDevices {
+                microphone: Some("8th Rank test microphone".into()),
+                speaker: Some("8th Rank test speaker".into()),
+            }
+        );
     }
 }
