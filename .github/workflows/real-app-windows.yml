@@ -13,13 +13,14 @@ name: Real app (Windows)
 # GitHub's Windows runners run as administrator. Since WebView2 Runtime 150, an
 # app running elevated ignores the WEBVIEW2_* variables msedgedriver starts it
 # with (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS carries its debugging port), so
-# the session times out (learn.microsoft.com/microsoft-edge/webview2/concepts/security,
+# the session times out: "session not created: DevToolsActivePort file doesn't
+# exist" after 60 s, seen on this runner with WebView2 158
+# (learn.microsoft.com/microsoft-edge/webview2/concepts/security,
 # tauri-apps/wry#1782). The tests therefore run de-elevated, at Medium
 # integrity, through gsudo, as WebdriverIO's own CI does; the app is unchanged.
 on:
   push:
-    # TEMPORARY, while this workflow is developed: remove test/windows-real-app before merging.
-    branches: ["release/**", "test/windows-real-app"]
+    branches: ["release/**"]
   workflow_dispatch:
 
 permissions:
@@ -83,7 +84,6 @@ jobs:
         run: pnpm fetch-engines
 
       - name: Build the app (debug, no installer)
-        id: build
         run: pnpm tauri build --debug --no-bundle
 
       - name: Real-app test tools (tauri-driver)
@@ -141,18 +141,6 @@ jobs:
           '@ | Set-Content -Path $script
           gsudo --integrity Medium pwsh -NoProfile -NonInteractive -File $script
           exit $LASTEXITCODE
-
-      # TEMPORARY, remove before merging: one test as the runner runs it
-      # (administrator), to show the cause above in the log: expected to fail
-      # when the WebDriver session starts. After the real tests, so it cannot
-      # change what they find.
-      - name: "Probe: one test as administrator (expected to fail)"
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
-        timeout-minutes: 6
-        env:
-          E2E_APP_TMP: ${{ runner.temp }}/e2e-app-elevated
-        run: pnpm exec vitest run -c vitest.app.config.ts e2e-app/app.test.ts -t "plays a move made with the mouse"
 
       - name: Upload real-app test data (app database, logs, screenshots of failures)
         if: failure()
