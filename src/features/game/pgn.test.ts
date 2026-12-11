@@ -2,17 +2,20 @@ import { makeSquare } from "chessops/util";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  agreeDraw,
   currentFen,
   currentPosition,
+  flag,
   type Game,
   needsPromotion,
   newGame,
+  outcomeOf,
   PROMOTION_ROLES,
   playMove,
   playUci,
   resign,
 } from "./game";
-import { gameFromPgn, gameToPgn, PgnImportError, pgnDate } from "./pgn";
+import { clocksFromPgn, gameFromPgn, gameToPgn, PgnImportError, pgnDate } from "./pgn";
 
 const players = { white: "You", black: "Stockfish 19 · Level 4" };
 const at = new Date(2026, 11, 10, 15, 30);
@@ -153,5 +156,80 @@ describe("gameFromPgn", () => {
       }),
       { numRuns: 200 },
     );
+  });
+});
+
+describe("games with a clock (two people on this computer)", () => {
+  const people = { white: "White", black: "Black" };
+
+  it("write the time control (PGN §9.6.1) and the clock after each move ([%clk], as lichess does)", () => {
+    const g = play(["e2e4", "e7e5", "g1f3"]);
+    const pgn = gameToPgn(g, people, at, {
+      control: { minutes: 5, increment: 3 },
+      history: [303_000, 296_049, 286_000],
+    });
+    expect(pgn).toContain('[TimeControl "300+3"]');
+    // Whole tenths, rounded down as the clock shows them.
+    expect(pgn).toContain("1. e4 { [%clk 0:05:03] } e5 { [%clk 0:04:56] } 2. Nf3 { [%clk 0:04:46] } *");
+    expect(clocksFromPgn(pgn)).toEqual([303_000, 296_000, 286_000]);
+    expect(gameFromPgn(pgn).moves.map((m) => m.san)).toEqual(["e4", "e5", "Nf3"]);
+  });
+
+  it("write tenths under a minute and hours from an hour", () => {
+    const pgn = gameToPgn(play(["e2e4", "e7e5"]), people, at, {
+      control: { minutes: 90, increment: 30 },
+      history: [5_430_000, 9_870],
+    });
+    expect(pgn).toContain('[TimeControl "5400+30"]');
+    expect(pgn).toContain("{ [%clk 1:30:30] }");
+    expect(pgn).toContain("{ [%clk 0:00:09.8] }");
+    expect(clocksFromPgn(pgn)).toEqual([5_430_000, 9_800]);
+  });
+
+  it("without a clock: TimeControl '-' and no clock comments", () => {
+    const pgn = gameToPgn(play(["e2e4"]), people, at, { control: null });
+    expect(pgn).toContain('[TimeControl "-"]');
+    expect(pgn).not.toContain("%clk");
+    expect(clocksFromPgn(pgn)).toEqual([null]);
+    // Games against the computer have no TimeControl tag.
+    expect(gameToPgn(play(["e2e4"]), players, at)).not.toContain("TimeControl");
+  });
+
+  it("a time forfeit is recorded (PGN §9.8.1) and read back: lost, or drawn when the opponent cannot mate", () => {
+    const lost = flag(play(["e2e4"])); // Black ran out of time
+    const pgn = gameToPgn(lost, people, at, { control: { minutes: 1, increment: 0 } });
+    expect(pgn).toContain('[Result "1-0"]');
+    expect(pgn).toContain('[Termination "time forfeit"]');
+    const back = gameFromPgn(pgn);
+    expect(back.flagged).toBe("black");
+    expect(back.resigned).toBeUndefined();
+    expect(outcomeOf(back)).toEqual({ kind: "timeout", winner: "white" });
+
+    // White, with king and queen, runs out against a lone king: a draw (FIDE 6.9).
+    const drawn = flag(newGame("4k3/8/8/8/8/8/8/3QK3 w - - 0 1"));
+    const drawnPgn = gameToPgn(drawn, people, at, { control: { minutes: 1, increment: 0 } });
+    expect(drawnPgn).toContain('[Result "1/2-1/2"]');
+    expect(drawnPgn).toContain('[Termination "time forfeit"]');
+    expect(outcomeOf(gameFromPgn(drawnPgn))).toEqual({ kind: "timeoutDraw", flagged: "white" });
+
+    // As lichess writes it.
+    const lichess = gameFromPgn('[Result "0-1"]\n[Termination "Time forfeit"]\n\n1. e4 e5 0-1');
+    expect(outcomeOf(lichess)).toEqual({ kind: "timeout", winner: "black" });
+  });
+
+  it("an agreed draw is read back as one; a draw by the rules stays a draw by the rules", () => {
+    const agreed = agreeDraw(play(["e2e4", "e7e5"]));
+    const pgn = gameToPgn(agreed, people, at, { control: null });
+    expect(pgn).toContain('[Result "1/2-1/2"]');
+    expect(pgn).toContain('[Termination "normal"]');
+    expect(outcomeOf(gameFromPgn(pgn))).toEqual({ kind: "drawAgreed" });
+    // Threefold repetition (knights out and back twice) is not an agreement.
+    const repeated = play(["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"]);
+    expect(outcomeOf(gameFromPgn(gameToPgn(repeated, players, at)))).toEqual({ kind: "threefoldRepetition" });
+  });
+
+  it("reads no clocks from a game without them, or from no game", () => {
+    expect(clocksFromPgn("1. e4 { a comment } e5 *")).toEqual([null, null]);
+    expect(clocksFromPgn("")).toEqual([]);
   });
 });

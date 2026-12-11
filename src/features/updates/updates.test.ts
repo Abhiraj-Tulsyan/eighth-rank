@@ -7,6 +7,8 @@ import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { mockCommands } from "@/lib/bindings";
+import { type DialogMoment, dialogMoment } from "./UpdateDialog";
 import {
   type AvailableUpdate,
   type InstallProgress,
@@ -24,6 +26,7 @@ const OFFERED: AvailableUpdate = {
   date: null,
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install: { kind: "macApp", canInstall: true, reason: null },
+  critical: false,
 };
 
 const INSTALLED = {
@@ -103,6 +106,142 @@ describe("the start-up check", () => {
     await startup;
     expect(store().status).toEqual({ kind: "upToDate", current: "0.3.0" });
     expect(store().notice).toBeNull();
+  });
+});
+
+describe("the start-up dialog", () => {
+  /** The app starting again: a new start-up check, with the settings as stored. */
+  const restart = () =>
+    useUpdateStore.setState({
+      status: { kind: "idle" },
+      notice: null,
+      startupCheckDone: false,
+      dialog: null,
+    });
+  const laterVersion = () => useSettingsStore.getState().settings.updatesLaterVersion;
+
+  it("offers a newer version found at start-up once in this start; Later is remembered for that version", async () => {
+    const calls = mockCommands({ settingsSet: () => null });
+    const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    await store().checkOnStart();
+    expect(store().dialog).toEqual({ kind: "available", ...OFFERED });
+    store().later();
+    expect(store().dialog).toBeNull();
+    // The notice stays.
+    expect(store().notice).toBe("0.3.1");
+    expect(laterVersion()).toBe("0.3.1");
+    expect(calls.calls).toEqual([
+      { command: "settingsSet", args: { key: "updates.laterVersion", valueJson: '"0.3.1"' } },
+    ]);
+    // Not again in this start.
+    await store().checkOnStart();
+    expect(store().dialog).toBeNull();
+    expect(counts.checks).toBe(1);
+
+    // The next start: the same version comes only as the notice...
+    restart();
+    await store().checkOnStart();
+    expect(store().dialog).toBeNull();
+    expect(store().notice).toBe("0.3.1");
+    // ...and a newer one is offered again.
+    restart();
+    const newer = { ...OFFERED, version: "0.3.2" };
+    fake({ check: async () => ({ kind: "available", ...newer }) });
+    await store().checkOnStart();
+    expect(store().dialog).toEqual({ kind: "available", ...newer });
+  });
+
+  it("a critical release is offered at every start until it is installed, Later or not", async () => {
+    mockCommands({ settingsSet: () => null });
+    const critical = { ...OFFERED, critical: true };
+    fake({ check: async () => ({ kind: "available", ...critical }) });
+    for (let start = 1; start <= 3; start++) {
+      restart();
+      await store().checkOnStart();
+      expect(store().dialog, `start ${start}`).toEqual({ kind: "available", ...critical });
+      store().later();
+      expect(store().dialog).toBeNull();
+      expect(laterVersion()).toBe("0.3.1");
+    }
+  });
+
+  it("Update now closes the dialog and installs, as Download and install does", async () => {
+    const calls = mockCommands({ settingsSet: () => null });
+    const counts = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    await store().checkOnStart();
+    await store().updateNow();
+    expect(store().dialog).toBeNull();
+    expect(counts.installs).toBe(1);
+    expect(counts.installIfBackupFails).toEqual([false]);
+    expect(store().status).toEqual({ kind: "installed", result: INSTALLED });
+    // Not an answer of "Later": nothing remembered.
+    expect(calls.calls).toEqual([]);
+  });
+
+  it("seen in Settings → Updates: closed for this start, nothing remembered", async () => {
+    const calls = mockCommands({ settingsSet: () => null });
+    fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    await store().checkOnStart();
+    store().dialogSeen();
+    expect(store().dialog).toBeNull();
+    expect(store().notice).toBe("0.3.1");
+    expect(laterVersion()).toBeNull();
+    expect(calls.calls).toEqual([]);
+    // Later with no dialog does nothing.
+    store().later();
+    expect(calls.calls).toEqual([]);
+  });
+
+  it("is never opened by a check by hand, nor when the start-up check finds nothing, is off or offline", async () => {
+    fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    await store().check();
+    expect(store().status.kind).toBe("available");
+    expect(store().dialog).toBeNull();
+
+    for (const answer of [
+      { kind: "upToDate", current: "0.3.0" },
+      { kind: "unreachable", reason: "offline" },
+    ] as UpdateCheck[]) {
+      restart();
+      fake({ check: async () => answer });
+      await store().checkOnStart();
+      expect(store().dialog).toBeNull();
+    }
+
+    restart();
+    const off = fake({ check: async () => ({ kind: "available", ...OFFERED }) });
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, updatesCheckOnStart: false } }));
+    await store().checkOnStart();
+    expect(off.checks).toBe(0);
+    expect(store().dialog).toBeNull();
+
+    restart();
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, updatesCheckOnStart: true } }));
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    try {
+      await store().checkOnStart();
+    } finally {
+      Reflect.deleteProperty(navigator, "onLine");
+    }
+    expect(off.checks).toBe(0);
+    expect(store().dialog).toBeNull();
+  });
+
+  it("opens only when it interrupts nothing", () => {
+    const at = (moment: Partial<DialogMoment>) =>
+      dialogMoment({ pathname: "/", hash: "", gameInProgress: false, otherDialog: false, ...moment });
+    // The free board, or a finished game: now.
+    expect(at({})).toBe("show");
+    // A game against the computer being played: after it, or on another page.
+    expect(at({ gameInProgress: true })).toBe("wait");
+    expect(at({ pathname: "/learn/basics", gameInProgress: true })).toBe("show");
+    expect(at({ pathname: "/settings", hash: "general", gameInProgress: true })).toBe("show");
+    // The game review or an error report open: after it closes.
+    expect(at({ otherDialog: true })).toBe("wait");
+    expect(at({ pathname: "/puzzles", otherDialog: true })).toBe("wait");
+    // Settings → Updates shows the same update: no dialog needed.
+    expect(at({ pathname: "/settings", hash: "updates" })).toBe("seen");
+    expect(at({ pathname: "/settings", hash: "updates", otherDialog: true })).toBe("seen");
   });
 });
 

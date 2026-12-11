@@ -69,6 +69,9 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Your games, kept:** every game is saved automatically, an unfinished game resumes when you
   reopen the app, and the Games page lets you continue, copy as PGN or delete. You choose how many
   years to keep finished games.
+- **Play a friend here:** two people on one computer with a chess clock (3+2 to 30+0, your own
+  time, or none), draws offered and accepted on the same screen, resign, loss on time (a draw when
+  the other side cannot mate). No engine help; analyse the game afterwards.
 - **A free board** for trying ideas: move any piece for either side.
 - **Analysis board:** move both sides, see the engine's lines, keep side lines, load a FEN or PGN,
   or open a saved game.
@@ -149,9 +152,12 @@ verified backup is taken before any upgrade changes your data).
 ### Updates
 
 From version 0.3.0, 8th Rank updates itself. When it starts (and you are online) it asks
-GitHub whether a newer version is out; if one is, a small notice appears at the bottom of the
-window. **Settings → Updates** shows what is new, and **Download and install** does the
-rest: the download is checked against 8th Rank's signature (anything that does not match is
+GitHub whether a newer version is out; if one is, a dialog shows what is new with **Update
+now** and **Later** (from 0.5.0; it waits until a game against the computer is over), and a
+small notice stays at the bottom of the window. After **Later** that version is not offered in a
+dialog again, except an update marked important, which fixes a serious problem: it is offered
+at every start until you install it. **Settings → Updates** shows the same, and **Update now**
+(or **Download and install** there) does the rest: the download is checked against 8th Rank's signature (anything that does not match is
 refused), a verified backup of your data is made, the new version is installed, and **Restart
 now** opens it. On Windows the app closes and reopens by itself. Installed with the
 `-setup.exe` (for your user), nothing asks for an administrator password; installed with the

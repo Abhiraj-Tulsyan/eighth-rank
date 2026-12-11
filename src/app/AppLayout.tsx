@@ -19,6 +19,7 @@ import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/
 import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
 import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
+import { UpdateDialog } from "@/features/updates/UpdateDialog";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
@@ -199,6 +200,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </AppShell.Main>
       <VoiceOffer />
       <ErrorReportDialog />
+      <UpdateDialog />
       <TestErrorHooks />
 
       <AppShell.Footer>

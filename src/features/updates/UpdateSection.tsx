@@ -26,6 +26,48 @@ import { noteLines } from "./notes";
 import type { AvailableUpdate } from "./updater";
 import { type UpdateStatus, useUpdateStore } from "./updateStore";
 
+/** What happens before an update is installed (here and in the start-up dialog). */
+export const INSTALL_SAFETY =
+  "The download is checked against 8th Rank's signature, and your data is backed up, before anything is installed.";
+
+/**
+ * A version's notes (its CHANGELOG section) as plain text with a little
+ * structure: headings, list items and paragraphs. Here and in the start-up
+ * dialog.
+ */
+export function ReleaseNotes({
+  notes,
+  maxHeight = 220,
+  testId = "update-notes",
+}: {
+  notes: string;
+  maxHeight?: number;
+  testId?: string;
+}) {
+  return (
+    <ScrollArea.Autosize mah={maxHeight} type="auto" mt={4}>
+      <Stack gap={4} data-testid={testId}>
+        {noteLines(notes).map((line) =>
+          line.kind === "heading" ? (
+            <Text key={line.id} size="sm" fw={600} mt={line.id > 0 ? 6 : 0}>
+              {line.text}
+            </Text>
+          ) : (
+            <Text
+              key={line.id}
+              size="sm"
+              pl={line.kind === "item" ? 12 + line.depth * 14 : 0}
+              style={{ overflowWrap: "anywhere" }}
+            >
+              {line.kind === "item" ? `• ${line.text}` : line.text}
+            </Text>
+          ),
+        )}
+      </Stack>
+    </ScrollArea.Autosize>
+  );
+}
+
 /** The version found: its number, its notes (plain text) and how to get it. */
 function Available({
   update,
@@ -47,26 +89,7 @@ function Available({
           <Text size="sm" fw={600} mt="sm">
             What is new
           </Text>
-          <ScrollArea.Autosize mah={220} type="auto" mt={4}>
-            <Stack gap={4} data-testid="update-notes">
-              {noteLines(update.notes).map((line) =>
-                line.kind === "heading" ? (
-                  <Text key={line.id} size="sm" fw={600} mt={line.id > 0 ? 6 : 0}>
-                    {line.text}
-                  </Text>
-                ) : (
-                  <Text
-                    key={line.id}
-                    size="sm"
-                    pl={line.kind === "item" ? 12 + line.depth * 14 : 0}
-                    style={{ overflowWrap: "anywhere" }}
-                  >
-                    {line.kind === "item" ? `• ${line.text}` : line.text}
-                  </Text>
-                ),
-              )}
-            </Stack>
-          </ScrollArea.Autosize>
+          <ReleaseNotes notes={update.notes} />
         </>
       )}
       {failure && !backupFailed && (
@@ -120,7 +143,7 @@ function Available({
           <Text size="xs" c="dimmed" data-testid="update-safety">
             {backupFailed
               ? "Either way, the download is checked against 8th Rank's signature before anything is installed."
-              : "The download is checked against 8th Rank's signature, and your data is backed up, before anything is installed."}
+              : INSTALL_SAFETY}
           </Text>
         </Stack>
       ) : (

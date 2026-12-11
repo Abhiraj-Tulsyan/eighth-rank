@@ -6,6 +6,7 @@ import {
   Divider,
   Group,
   Loader,
+  Menu,
   Paper,
   Popover,
   Stack,
@@ -27,6 +28,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSettings,
+  IconUsers,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { parseSquare } from "chessops";
@@ -52,11 +54,14 @@ import { GameReview } from "@/features/myPuzzles/GameReview";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
+import { FriendGameDialog } from "@/features/play/FriendGameDialog";
 import { computerLevel } from "@/features/play/levels";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { type Step, shownPosition, stepsAvailable, stepView, useBoardView } from "./boardView";
+import { ClockBar } from "./ClockBar";
+import { timeControlName } from "./clock";
 import { GameOverCard, gameOverText } from "./GameOverCard";
 import {
   type Color,
@@ -169,6 +174,7 @@ export function PlayPage() {
   const analysis = useAnalysisStore();
   const view = useBoardView();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [friendDialogOpen, setFriendDialogOpen] = useState(false);
   const blindfold = useBlindfoldStore();
   // Blindfold is for playing a game (against the computer; later, a person):
   // not offered on the free board. Switched on, it stays the choice for the
@@ -225,6 +231,8 @@ export function PlayPage() {
   }, []);
 
   const vsComputer = mode === "vs_engine";
+  // Two people on this computer: a clock, no help from the engine, no take-backs.
+  const vsFriend = mode === "vs_friend";
   const humanTurn = isHumanTurn(store) && !thinking;
   const canTakeBack =
     game.moves.length > 0 && !(vsComputer && game.moves.length === 1 && playerColor === "black");
@@ -349,7 +357,7 @@ export function PlayPage() {
       <GameOverCard
         text={gameOverText(live.outcome, vsComputer, playerColor, engineName)}
         onNewGame={store.newBoard}
-        onPlayAgain={vsComputer ? () => store.playAgain() : undefined}
+        onPlayAgain={vsComputer || vsFriend ? () => store.playAgain() : undefined}
         onAnalyse={analyse}
         onReview={canReview ? review : undefined}
         onClose={() => setClosedCardFor(game)}
@@ -389,9 +397,31 @@ export function PlayPage() {
       <span className={classes.vs}>vs</span>
       <Side color={playerColor === "white" ? "black" : "white"}>{computer}</Side>
     </div>
+  ) : vsFriend ? (
+    <div className={classes.players} data-testid="players">
+      <Side color="white">White</Side>
+      <span className={classes.vs}>vs</span>
+      <Side color="black">Black</Side>
+      <span className={classes.timeControl} data-testid="time-control">
+        {timeControlName(store.friend.timeControl)}
+      </span>
+    </div>
   ) : (
     <Text fw={700}>Free board</Text>
   );
+
+  // The players' clocks, above and under the board: each side's next to its own side of the board.
+  const clock = store.clock;
+  const clockBar = (color: Color) =>
+    clock && (
+      <ClockBar
+        color={color}
+        clock={clock}
+        toMove={!live.outcome && live.turn === color}
+        onFlag={store.checkFlag}
+      />
+    );
+  const otherSide = (color: Color): Color => (color === "white" ? "black" : "white");
 
   const statusText = live.outcome ? null : thinking ? (
     <Group gap={8}>
@@ -465,6 +495,8 @@ export function PlayPage() {
             badges={piecesHidden ? NO_BADGES : badges}
             squareSvgs={safetyMarks}
             aside={evalBar}
+            above={vsFriend ? clockBar(otherSide(orientation)) : undefined}
+            below={vsFriend ? clockBar(orientation) : undefined}
             overlay={gameOver}
             footer={
               <div className={classes.controls}>
@@ -512,19 +544,27 @@ export function PlayPage() {
         </div>
       </div>
 
-      <Paper className={classes.panel} withBorder radius={0}>
+      <Paper className={classes.panel} withBorder radius={0} data-testid="play-panel">
         <Stack gap={0} h="100%">
           <Group justify="space-between" wrap="nowrap" className={classes.header}>
             {header}
             {vsComputer && <ViewSettings />}
           </Group>
 
-          {!vsComputer && (
-            <div className={classes.start}>
+          {mode === "two_player" && (
+            <Stack gap="xs" className={classes.start}>
               <Button fullWidth leftSection={<IconCpu size={18} />} onClick={() => setDialogOpen(true)}>
                 Play the computer
               </Button>
-            </div>
+              <Button
+                fullWidth
+                variant="default"
+                leftSection={<IconUsers size={18} />}
+                onClick={() => setFriendDialogOpen(true)}
+              >
+                Play a friend here
+              </Button>
+            </Stack>
           )}
 
           <div className={classes.status} data-testid="game-status">
@@ -547,12 +587,33 @@ export function PlayPage() {
                   {hintStep === 0 ? "Hint" : "Show where"}
                 </Button>
               )}
-              {vsComputer && live.outcome && (
-                <Button size="compact-xs" variant="light" onClick={() => store.playAgain()}>
+              {(vsComputer || vsFriend) && live.outcome && (
+                // Never squeezed by a long result: the result's words wrap instead.
+                <Button size="compact-xs" variant="light" flex="none" onClick={() => store.playAgain()}>
                   Play again
                 </Button>
               )}
             </Group>
+            {vsFriend && clock && !clock.running && !live.outcome && game.moves.length === 0 && (
+              <Text size="xs" c="dimmed" mt={2}>
+                The clocks start after {live.turn === "white" ? "White" : "Black"}'s first move.
+              </Text>
+            )}
+            {vsFriend && store.drawOffer && !live.outcome && (
+              <div className={classes.offer} data-testid="draw-offer">
+                <Text size="sm" fw={600}>
+                  {store.drawOffer === "white" ? "White" : "Black"} offers a draw.
+                </Text>
+                <Group gap={6} wrap="nowrap">
+                  <Button size="compact-sm" onClick={() => store.answerDraw(true)}>
+                    Accept draw
+                  </Button>
+                  <Button size="compact-sm" variant="default" onClick={() => store.answerDraw(false)}>
+                    Decline
+                  </Button>
+                </Group>
+              </div>
+            )}
             {hintStep > 0 && (
               <Text size="sm" className={classes.hint} data-testid="hint">
                 {hintText}
@@ -598,8 +659,9 @@ export function PlayPage() {
             coach={coach}
           />
 
-          {(vsComputer || game.moves.length > 0) && (
-            <Group gap="xs" p="sm" justify="space-between" wrap="nowrap" className={classes.actions}>
+          {(vsComputer || vsFriend || game.moves.length > 0) && (
+            // Wraps rather than cutting a button off when the text is large.
+            <Group gap="xs" p="sm" justify="space-between" className={classes.actions}>
               <Group gap="xs" wrap="nowrap">
                 {vsComputer && (
                   <>
@@ -617,14 +679,43 @@ export function PlayPage() {
                       variant="default"
                       leftSection={<IconFlag size={14} />}
                       disabled={live.outcome !== null || game.moves.length === 0}
-                      onClick={store.resign}
+                      onClick={() => store.resign()}
                     >
                       Resign
                     </Button>
                   </>
                 )}
+                {vsFriend && (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={live.outcome !== null || game.moves.length === 0 || store.drawOffer !== null}
+                      onClick={store.offerDraw}
+                    >
+                      Offer draw
+                    </Button>
+                    <Menu position="top-start" shadow="md" withArrow>
+                      <Menu.Target>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          leftSection={<IconFlag size={14} />}
+                          disabled={live.outcome !== null || game.moves.length === 0}
+                        >
+                          Resign
+                        </Button>
+                      </Menu.Target>
+                      <Menu.Dropdown>
+                        <Menu.Label>Who resigns?</Menu.Label>
+                        <Menu.Item onClick={() => store.resign("white")}>White resigns</Menu.Item>
+                        <Menu.Item onClick={() => store.resign("black")}>Black resigns</Menu.Item>
+                      </Menu.Dropdown>
+                    </Menu>
+                  </>
+                )}
               </Group>
-              {vsComputer ? (
+              {vsComputer || vsFriend ? (
                 <Button size="xs" leftSection={<IconPlus size={14} />} onClick={store.newBoard}>
                   New game
                 </Button>
@@ -654,6 +745,14 @@ export function PlayPage() {
         onStart={(choices) => {
           setDialogOpen(false);
           store.startGame(choices);
+        }}
+      />
+      <FriendGameDialog
+        opened={friendDialogOpen}
+        onClose={() => setFriendDialogOpen(false)}
+        onStart={(choices) => {
+          setFriendDialogOpen(false);
+          store.startFriendGame(choices);
         }}
       />
     </div>

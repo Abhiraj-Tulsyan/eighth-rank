@@ -15,7 +15,10 @@
  *                   offline (GitHub unreachable), error (the check fails),
  *                   backup-fails (the install stops: no backup; "Install without
  *                   a backup" then installs), bad-signature
- *                   (the install stops: the download does not match)
+ *                   (the install stops: the download does not match),
+ *                   critical (0.3.1 marked critical, its notes starting with
+ *                   "### Critical"; installs itself)
+ *   ?updateCheck=held  the start-up check waits for `releaseUpdateCheck()`
  *   ?mypuzzles=sample  your puzzles start with three: the knight fork (due
  *                   today, solved twice before), a mate in one (due in 3 days)
  *                   and a learned one
@@ -72,6 +75,8 @@ declare global {
       setFen(fen: string): void;
       /** A game against the computer from `fen`, the person playing `color`. */
       startComputerGameFrom(fen: string, color: "white" | "black"): void;
+      /** A game between two people from `fen`, with `minutes` + `increment` on the clocks. */
+      startFriendGameFrom(fen: string, minutes: number, increment: number): void;
       /** Every sound the app asked for, in order: kind and volume (0–1). */
       soundsPlayed(): { kind: string; volume: number }[];
       /** The same sounds with when each was asked for (performance.now(), in ms). */
@@ -89,6 +94,8 @@ declare global {
       /** How often the app checked for updates, and asked to restart. */
       updateChecks(): number;
       restarts(): number;
+      /** Lets the checks held by `?updateCheck=held` answer. */
+      releaseUpdateCheck(): void;
       /** Holds the next install after 40% of the download, until `releaseInstall`. */
       holdInstall(): void;
       releaseInstall(): void;
@@ -493,12 +500,23 @@ let updateChecks = 0;
 let restarts = 0;
 let installHold: Promise<void> | null = null;
 let releaseHold: (() => void) | null = null;
+let releaseCheckHold: (() => void) | null = null;
+let checkHold: Promise<void> | null =
+  new URLSearchParams(window.location.search).get("updateCheck") === "held"
+    ? new Promise((done) => {
+        releaseCheckHold = done;
+      })
+    : null;
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** What a release marked critical starts its notes with (its CHANGELOG section's "### Critical"). */
+const CRITICAL_NOTES = "### Critical\n\n- Fixes a problem that could lose the games of the last day.\n\n";
 
 const OFFERED: AvailableUpdate = {
   currentVersion: "0.1.0",
   version: "0.3.1",
-  notes: "### Added\n\n- In-app updates.\n- Clickable links in Settings.",
+  notes: `${updateMode === "critical" ? CRITICAL_NOTES : ""}### Added\n\n- In-app updates.\n- Clickable links in Settings.`,
+  critical: updateMode === "critical",
   date: "2026-12-20T10:00:00Z",
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install:
@@ -515,9 +533,11 @@ const OFFERED: AvailableUpdate = {
 setUpdaterBackend({
   async check() {
     updateChecks += 1;
+    if (checkHold) await checkHold;
     await pause(50);
     switch (updateMode) {
       case "available":
+      case "critical":
       case "manual":
       case "backup-fails":
       case "bad-signature":
@@ -672,6 +692,10 @@ window.__eighthRankE2e = {
   openedUrls: () => [...openedUrls],
   updateChecks: () => updateChecks,
   restarts: () => restarts,
+  releaseUpdateCheck() {
+    releaseCheckHold?.();
+    checkHold = null;
+  },
   holdInstall() {
     installHold = new Promise((done) => {
       releaseHold = done;
@@ -691,6 +715,14 @@ window.__eighthRankE2e = {
   soundUrls: { ...BUILT_IN_SOUNDS },
   startComputerGameFrom(fen, color) {
     useGameStore.getState().startGame({ color, level: 1 });
+    useGameStore.setState((s) => ({
+      game: newGame(fen),
+      boardSync: s.boardSync + 1,
+      generation: s.generation + 1,
+    }));
+  },
+  startFriendGameFrom(fen, minutes, increment) {
+    useGameStore.getState().startFriendGame({ timeControl: { minutes, increment }, turnBoard: false });
     useGameStore.setState((s) => ({
       game: newGame(fen),
       boardSync: s.boardSync + 1,

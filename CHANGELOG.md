@@ -4,6 +4,41 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.5.0] — 2026-12-11
+
+### Added
+
+- **A clear update dialog at start.** When the start-up check finds a newer version, a dialog
+  says "8th Rank x.y.z is available", shows what is new (the same notes as Settings → Updates)
+  and offers **Update now** (the usual install: download, signature check, backup, install, then
+  "Restart now" in Settings → Updates) or **Later** (the small notice in the status bar stays).
+  It comes at most once per start, and never when the check is switched off or the computer is
+  offline. It never interrupts a game against the computer: it waits until the game is over (and
+  its review closed), or until another page is opened. After Later, that version is not offered
+  in a dialog again.
+- **Critical updates.** A release whose CHANGELOG section has a `### Critical` heading is marked
+  critical in `latest.json`: its dialog says "Important update: it fixes a serious problem. Please
+  update." and comes at every start until it is installed (Later still closes it; the app keeps
+  working, offline too). The flag changes only the wording and how often the dialog comes, never
+  what is installed or how it is checked. The published update check compares it with the
+  CHANGELOG.
+- **Play a friend here** (Play → Play a friend here): two people take turns on this computer,
+  with a chess clock. Choose the time for each player (3+2, 5+0, 5+3, 10+0, 10+5, 15+10, 30+0, one
+  of your own from 1 to 180 minutes plus 0 to 60 seconds a move, or no clock) and whether the
+  board turns for each player; the choices are remembered. The two clocks sit above and under the
+  board, each next to its own side; the clock of the side to move is filled in, turns red under
+  ten seconds and shows tenths there. The clocks start after White's first move, and every move
+  adds the increment to the clock of the player who made it. When a clock runs out the game is
+  lost on time, or drawn when the other side cannot checkmate by any series of legal moves (FIDE
+  6.9; for example a lone king, as lichess judges it). Either
+  player can resign ("Who resigns?"), the player to move can offer a draw, which the other
+  accepts or declines on the same screen (an offer stands until answered or until they move), and
+  there are no take-backs. No engine helps: no eval bar, hints, move feedback, safety view or
+  blindfold; Analyse opens the game afterwards. The game is saved in Games with its time control
+  and the clock after every move (the PGN's TimeControl tag and `[%clk]` comments, as lichess
+  writes them; no database change) and can be continued, its clocks going on from where they
+  were. Move and game-over sounds as in other games.
+
 ## [0.4.1] — 2026-12-11
 
 ### Added

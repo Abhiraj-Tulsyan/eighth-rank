@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { currentFen, type Game, newGame, playUci } from "@/features/game/game";
+import { currentFen, type Game, newGame, outcomeOf, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import type { GameInput, GameRecord_Serialize } from "@/lib/bindings";
 import { fromRecord, playerNames, startAutosave, toGameInput, useAutosaveStore } from "./savedGames";
@@ -47,6 +47,7 @@ describe("players' names", () => {
       black: "You",
     });
     expect(playerNames("two_player", "white", 3, "x")).toEqual({ white: "White", black: "Black" });
+    expect(playerNames("vs_friend", "white", 3, "x")).toEqual({ white: "White", black: "Black" });
   });
 });
 
@@ -107,6 +108,83 @@ describe("toGameInput / fromRecord", () => {
     expect(fromRecord({ ...broken, mode: "analysis" }).mode).toBe("two_player");
   });
 
+  it("a game between two people: a two_player row whose setup says so, the clock in the PGN", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_765_000_000_000);
+    store().startFriendGame({ timeControl: { minutes: 5, increment: 3 }, turnBoard: true });
+    store().tryMove("e2", "e4");
+    vi.setSystemTime(1_765_000_012_000);
+    store().tryMove("e7", "e5");
+    const input = toGameInput(store(), "Stockfish 19");
+    expect(input).toMatchObject({
+      status: "in_progress",
+      mode: "two_player", // the database's name for a game between two people
+      white: "White",
+      black: "Black",
+      result: "*",
+      plyCount: 2,
+    });
+    expect(JSON.parse(input.engineSetupJson ?? "")).toEqual({
+      opponent: "friend",
+      timeControl: { minutes: 5, increment: 3 },
+      turnBoard: true,
+    });
+    expect(input.pgn).toContain('[TimeControl "300+3"]');
+    expect(input.pgn).toContain("1. e4 { [%clk 0:05:03] } e5 { [%clk 0:04:51] } *");
+
+    const loaded = fromRecord(record(input));
+    expect(loaded).toMatchObject({ mode: "vs_friend", playerColor: "white" });
+    expect(loaded.friend).toEqual({
+      timeControl: { minutes: 5, increment: 3 },
+      turnBoard: true,
+      clocks: [303_000, 291_000],
+    });
+    expect(loaded.game.moves.map((m) => m.san)).toEqual(["e4", "e5"]);
+  });
+
+  it("a game between two people that ended on time, or with no clock", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    store().tryMove("e2", "e4");
+    vi.setSystemTime(60_000);
+    store().checkFlag();
+    const lost = toGameInput(store(), "x");
+    expect(lost).toMatchObject({
+      status: "finished",
+      result: "1-0",
+      termination: "Black ran out of time — White wins",
+    });
+    expect(lost.pgn).toContain('[Termination "time forfeit"]');
+    expect(outcomeOf(fromRecord(record(lost)).game)).toEqual({ kind: "timeout", winner: "white" });
+
+    store().startFriendGame({ timeControl: null, turnBoard: false });
+    store().tryMove("e2", "e4");
+    const untimed = toGameInput(store(), "x");
+    expect(JSON.parse(untimed.engineSetupJson ?? "")).toEqual({
+      opponent: "friend",
+      timeControl: null,
+      turnBoard: false,
+    });
+    expect(untimed.pgn).toContain('[TimeControl "-"]');
+    expect(fromRecord(record(untimed)).friend).toEqual({
+      timeControl: null,
+      turnBoard: false,
+      clocks: [null],
+    });
+  });
+
+  it("an unreadable time control loads as no clock; other two_player rows are the free board", () => {
+    store().startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+    store().tryMove("e2", "e4");
+    const input = toGameInput(store(), "x");
+    const damaged = { ...record(input), engineSetupJson: '{"opponent":"friend","timeControl":"5+0"}' };
+    expect(fromRecord(damaged).friend).toMatchObject({ timeControl: null, turnBoard: false });
+    expect(fromRecord({ ...damaged, engineSetupJson: null })).toMatchObject({ mode: "two_player" });
+    expect(fromRecord({ ...damaged, engineSetupJson: "null" })).toMatchObject({ mode: "two_player" });
+    expect(fromRecord({ ...damaged, engineSetupJson: null }).friend).toBeUndefined();
+  });
+
   it("throws for moves it cannot read", () => {
     expect(() => fromRecord({ ...record(toGameInput(store(), "x")), pgn: "1. e4 e5 2. Ke3 *" })).toThrow();
   });
@@ -164,6 +242,19 @@ describe("autosave", () => {
     store().tryMove("e2", "e4");
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0]?.[0]).toMatchObject({ mode: "vs_engine", plyCount: 1 });
+  });
+
+  it("saves a game between two people from its first move, and its end on time", async () => {
+    const save = vi.fn(async (_input: GameInput) => "id-2");
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    expect(save).not.toHaveBeenCalled();
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(store().savedId).toBe("id-2"));
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ mode: "two_player", plyCount: 1, status: "in_progress" });
+    store().resign("black");
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ id: "id-2", status: "finished", result: "1-0" });
   });
 
   it("does not re-save a game that was just opened", async () => {

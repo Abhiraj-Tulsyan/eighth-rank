@@ -1,0 +1,20 @@
+/* A time control to choose: a rectangle with its name and what kind of game it makes. */
+.tile {
+  padding: 6px 8px;
+  text-align: center;
+  min-width: 0;
+}
+
+.tile[data-checked] {
+  border-color: var(--mantine-primary-color-filled);
+  background: var(--mantine-primary-color-light);
+}
+
+.name {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tile[data-checked] .name {
+  color: var(--mantine-primary-color-light-color);
+}

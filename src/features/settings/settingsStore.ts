@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { DEFAULT_LISTEN_KEY, isAllowedListenKey } from "@/features/blindfold/listenKey";
+import { parseTimeControl, type TimeControl } from "@/features/game/clock";
 import { type BasicsProgress, NO_PROGRESS, parseProgress } from "@/features/learn/basics/progress";
 import {
   NO_TACTICS_PROGRESS,
@@ -21,6 +22,10 @@ export interface Settings {
   /** The last choices in the "Play the computer" dialog. */
   newGameColor: "white" | "black" | "random";
   newGameLevel: number;
+  /** The last choices in the "Play a friend here" dialog: the time control (null: no clock)… */
+  friendTimeControl: TimeControl | null;
+  /** …and whether the board turns for each player. */
+  friendTurnBoard: boolean;
   /** Display only: shown or hidden at any time, never part of a game. */
   showEvalBar: boolean;
   showEngineLines: boolean;
@@ -42,6 +47,11 @@ export interface Settings {
   voiceOffered: boolean;
   /** Ask GitHub for a newer version once each time the app starts (only when online). */
   updatesCheckOnStart: boolean;
+  /**
+   * The version whose start-up dialog was answered "Later": not offered in a
+   * dialog again (the status bar's notice still is), unless it is critical.
+   */
+  updatesLaterVersion: string | null;
   /** Send error reports without asking each time (off until the person turns it on). */
   errorReportsAutoSend: boolean;
   /** Learn → Basics: the lessons and steps done (kept as a setting, so no database change is needed). */
@@ -63,6 +73,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   gamesKeepYears: 0,
   newGameColor: "white",
   newGameLevel: 3,
+  friendTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
+  friendTurnBoard: false,
   showEvalBar: true,
   showEngineLines: false,
   engineLineCount: 3,
@@ -74,6 +86,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   voiceReady: false,
   voiceOffered: false,
   updatesCheckOnStart: true,
+  updatesLaterVersion: null,
   errorReportsAutoSend: false,
   basicsProgress: NO_PROGRESS,
   tacticsProgress: NO_TACTICS_PROGRESS,
@@ -118,6 +131,14 @@ export const SETTING_DEFINITIONS: Definitions = {
   newGameLevel: {
     key: "play.level",
     parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 8 ? v : undefined),
+  },
+  friendTimeControl: {
+    key: "play.friend.timeControl",
+    parse: parseTimeControl,
+  },
+  friendTurnBoard: {
+    key: "play.friend.turnBoard",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
   // Retired keys must never be reused (an old stored value would be misread):
   // "play.opponent".
@@ -164,6 +185,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   updatesCheckOnStart: {
     key: "updates.checkOnStart",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  updatesLaterVersion: {
+    key: "updates.laterVersion",
+    parse: (v) => (v === null || (typeof v === "string" && v !== "" && v.length <= 64) ? v : undefined),
   },
   errorReportsAutoSend: {
     key: "errorReports.autoSend",

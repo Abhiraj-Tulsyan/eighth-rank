@@ -7,7 +7,11 @@
  * - **At start-up** (the setting, on by default): once per start, in the
  *   background, only when the computer is online. Silent when offline, when
  *   GitHub does not answer and when this is the newest version; when a newer
- *   version exists, a small notice appears in the status bar.
+ *   version exists, a small notice appears in the status bar, and a dialog
+ *   offers it (UpdateDialog.tsx: "Update now" or "Later"). After "Later" a
+ *   version is not offered in a dialog again (the notice stays), unless the
+ *   release is marked critical: then the dialog comes at every start until
+ *   it is installed. A check by hand never opens the dialog.
  */
 import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
@@ -36,6 +40,11 @@ interface UpdateStore {
   notice: string | null;
   /** The start-up check has run (or was skipped) in this start of the app. */
   startupCheckDone: boolean;
+  /**
+   * The update the start-up dialog offers, at most once in this start; null
+   * when there is none or it was answered.
+   */
+  dialog: AvailableUpdate | null;
   /** "Check for updates". */
   check(): Promise<void>;
   /** The background check, once per start (see the module comment). */
@@ -50,6 +59,15 @@ interface UpdateStore {
   /** "Restart now", after an install. */
   restart(): Promise<void>;
   dismissNotice(): void;
+  /**
+   * "Later" (or closing the dialog): no dialog again in this start, and none
+   * for this version at later starts unless it is critical. The notice stays.
+   */
+  later(): void;
+  /** "Update now": the dialog closes and the update installs, as with "Download and install". */
+  updateNow(): Promise<void>;
+  /** The update is on screen in Settings → Updates already: no dialog for it in this start. */
+  dialogSeen(): void;
 }
 
 function errorMessage(err: unknown): string {
@@ -71,6 +89,7 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
   status: { kind: "idle" },
   notice: null,
   startupCheckDone: false,
+  dialog: null,
 
   async check() {
     if (busy(get().status)) return;
@@ -97,9 +116,14 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
       const result = await updater().check();
       // A check by hand may have started meanwhile: it has the last word.
       if (get().status.kind !== "idle") return;
-      if (result.kind === "available")
-        set({ status: { kind: "available", update: result }, notice: result.version });
-      else if (result.kind === "upToDate") set({ status: { kind: "upToDate", current: result.current } });
+      if (result.kind === "available") {
+        const answered = useSettingsStore.getState().settings.updatesLaterVersion === result.version;
+        set({
+          status: { kind: "available", update: result },
+          notice: result.version,
+          dialog: result.critical || !answered ? result : null,
+        });
+      } else if (result.kind === "upToDate") set({ status: { kind: "upToDate", current: result.current } });
       // Unreachable: silent, as if no check had been made.
     } catch (err) {
       console.warn("the start-up update check did not work:", errorMessage(err));
@@ -151,5 +175,21 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
 
   dismissNotice() {
     set({ notice: null });
+  },
+
+  later() {
+    const { dialog } = get();
+    if (!dialog) return;
+    set({ dialog: null });
+    void useSettingsStore.getState().update("updatesLaterVersion", dialog.version);
+  },
+
+  async updateNow() {
+    set({ dialog: null });
+    await get().install();
+  },
+
+  dialogSeen() {
+    set({ dialog: null });
   },
 }));

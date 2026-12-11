@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { openApp } from "./helpers";
+import { expectMoves, openApp, playMoves } from "./helpers";
 
 /**
  * Settings → Updates and the start-up update check, with the updater
@@ -14,6 +14,7 @@ type Hooks = {
   restarts(): number;
   holdInstall(): void;
   releaseInstall(): void;
+  releaseUpdateCheck(): void;
 };
 
 /** The browser build's test hooks for updates and links. */
@@ -29,8 +30,18 @@ const e2e = (page: Page) => {
     restarts: () => call("restarts"),
     holdInstall: () => call("holdInstall"),
     releaseInstall: () => call("releaseInstall"),
+    releaseUpdateCheck: () => call("releaseUpdateCheck"),
   };
 };
+
+/** The dialog a newer version found at start-up opens (the mocks offer 0.3.1). */
+const updateDialog = (page: Page) => page.getByRole("dialog", { name: "8th Rank 0.3.1 is available" });
+
+/** The start-up dialog, answered "Later". */
+async function later(page: Page) {
+  await updateDialog(page).getByRole("button", { name: "Later" }).click();
+  await expect(updateDialog(page)).toHaveCount(0);
+}
 
 /** Settings → Updates (and About for the Support link). */
 async function openSettings(page: Page, tab = "Updates") {
@@ -86,6 +97,7 @@ test.describe("about 8th Rank", () => {
 
   test("a newer version: notes, download and install with progress, then restart", async ({ page }) => {
     await openApp(page, "/?update=available");
+    await later(page);
     await openSettings(page);
     const offer = page.getByTestId("update-available");
     await expect(offer).toContainText("Version 0.3.1 is available");
@@ -117,6 +129,7 @@ test.describe("about 8th Rank", () => {
 
   test("nothing is installed when the backup fails, until the person chooses to", async ({ page }) => {
     await openApp(page, "/?update=backup-fails");
+    await later(page);
     await openSettings(page);
     await page.getByRole("button", { name: "Download and install" }).click();
     const warning = page.getByTestId("update-backup-failed");
@@ -136,6 +149,7 @@ test.describe("about 8th Rank", () => {
 
   test("a download that does not match its signature installs nothing", async ({ page }) => {
     await openApp(page, "/?update=bad-signature");
+    await later(page);
     await openSettings(page);
     await page.getByRole("button", { name: "Download and install" }).click();
     await expect(page.getByTestId("update-failure")).toContainText("Nothing was changed.");
@@ -144,6 +158,7 @@ test.describe("about 8th Rank", () => {
 
   test("a .deb install is sent to the release page", async ({ page }) => {
     await openApp(page, "/?update=manual");
+    await later(page);
     await openSettings(page);
     await expect(page.getByTestId("update-manual")).toContainText("installed from its .deb package");
     await expect(page.getByRole("button", { name: "Download and install" })).toHaveCount(0);
@@ -155,11 +170,12 @@ test.describe("about 8th Rank", () => {
 });
 
 test.describe("the start-up update check", () => {
-  test("a newer version: a small notice in the status bar opens Settings → About", async ({ page }) => {
+  test("a newer version: a small notice in the status bar opens Settings → Updates", async ({ page }) => {
     await openApp(page, "/?update=available");
     const notice = page.getByTestId("update-notice");
     await expect(notice).toHaveText("Version 0.3.1 is available");
     expect(await e2e(page).updateChecks()).toBe(1);
+    await later(page);
     await notice.click();
     await expect(page).toHaveURL(/\/settings#updates$/);
     await expect(page.getByTestId("update-available")).toBeInViewport();
@@ -171,6 +187,7 @@ test.describe("the start-up update check", () => {
       await openApp(page, `/?update=${mode}`);
       await expect.poll(() => e2e(page).updateChecks()).toBe(1);
       await expect(page.getByTestId("update-notice")).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
     }
   });
 
@@ -183,6 +200,7 @@ test.describe("the start-up update check", () => {
     await page.waitForTimeout(300); // the check would have run by now
     expect(await e2e(page).updateChecks()).toBe(0);
     await expect(page.getByTestId("update-notice")).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
   test("can be switched off in Settings (on by default)", async ({ page }) => {
@@ -193,5 +211,126 @@ test.describe("the start-up update check", () => {
     await expect(page.locator("#updates")).toContainText("nothing about you or your games is sent");
     await toggle.click({ force: true });
     await expect(toggle).not.toBeChecked();
+  });
+});
+
+// Black's king is shut in by its own pawns: Ra8 is mate.
+const BACK_RANK_MATE_IN_ONE = "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1";
+
+test.describe("the start-up update dialog", () => {
+  test("a newer version: what is new, Later closes it and the notice stays; not again for that version", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=available");
+    const dialog = updateDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("You have version 0.1.0.");
+    const notes = dialog.getByTestId("update-dialog-notes");
+    await expect(notes.getByText("Added", { exact: true })).toBeVisible();
+    await expect(notes.getByText("• In-app updates.")).toBeVisible();
+    await expect(notes.getByText("• Clickable links in Settings.")).toBeVisible();
+    await expect(dialog.getByTestId("update-dialog-critical")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Update now" })).toBeVisible();
+
+    await later(page);
+    await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is available");
+    expect(await e2e(page).updateChecks()).toBe(1);
+
+    // The next start (settings are kept): the notice, no dialog for the version answered Later.
+    await expect
+      .poll(() => page.evaluate(() => sessionStorage.getItem("eighth-rank-e2e-settings")))
+      .toContain('["updates.laterVersion","\\"0.3.1\\""]');
+    await page.reload();
+    await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is available");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("Update now: downloaded, checked, backed up and installed with progress, then the restart offer", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=available");
+    await e2e(page).holdInstall();
+    await updateDialog(page).getByRole("button", { name: "Update now" }).click();
+    await expect(updateDialog(page)).toHaveCount(0);
+    await expect(page).toHaveURL(/\/settings#updates$/);
+    await expect(page.getByTestId("update-installing")).toContainText("Downloading version 0.3.1… 40%");
+    await e2e(page).releaseInstall();
+
+    await expect(page.getByText("Version 0.3.1 is installed")).toBeVisible();
+    await expect(page.getByTestId("update-backup")).toContainText(
+      "/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db",
+    );
+    await page.getByRole("button", { name: "Restart now" }).click();
+    expect(await e2e(page).restarts()).toBe(1);
+  });
+
+  test("a critical update says so, and comes back at every start even after Later", async ({ page }) => {
+    await openApp(page, "/?update=critical");
+    for (const start of [1, 2]) {
+      const dialog = updateDialog(page);
+      await expect(dialog, `start ${start}`).toBeVisible();
+      await expect(dialog.getByTestId("update-dialog-critical")).toHaveText(
+        "Important update: it fixes a serious problem. Please update.",
+      );
+      const notes = dialog.getByTestId("update-dialog-notes");
+      await expect(notes.getByText("Critical", { exact: true })).toBeVisible();
+      await expect(
+        notes.getByText("• Fixes a problem that could lose the games of the last day."),
+      ).toBeVisible();
+      // Later is still possible: the app is never blocked.
+      await later(page);
+      await expect(page.getByTestId("update-notice")).toBeVisible();
+      await expect(page.getByTestId("game-status")).toHaveText("White to move");
+      if (start === 1) await page.reload();
+    }
+  });
+
+  test("a .deb install: the reason and the release page instead of Update now", async ({ page }) => {
+    await openApp(page, "/?update=manual");
+    const dialog = updateDialog(page);
+    await expect(dialog.getByTestId("update-dialog-manual")).toContainText("installed from its .deb package");
+    await expect(dialog.getByRole("button", { name: "Update now" })).toHaveCount(0);
+    await dialog.getByRole("link", { name: "Open the page of version 0.3.1" }).click();
+    expect(await e2e(page).openedUrls()).toEqual([
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
+    ]);
+  });
+
+  test("never during a game against the computer: it comes once the game and its review are over", async ({
+    page,
+  }) => {
+    // The start-up check answers only once the game has begun.
+    await openApp(page, "/?update=available&updateCheck=held");
+    await page.evaluate(
+      (fen) => window.__eighthRankE2e?.startComputerGameFrom(fen, "white"),
+      BACK_RANK_MATE_IN_ONE,
+    );
+    await expect(page.getByTestId("game-status")).toContainText("Your move");
+    await e2e(page).releaseUpdateCheck();
+    // The check has answered (the notice), and the game goes on undisturbed.
+    await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is available");
+    await expect(updateDialog(page)).toHaveCount(0);
+
+    await playMoves(page, [["a1", "a8"]]);
+    await expectMoves(page, ["Ra8#"]);
+    // The game's review opens by itself; the update waits for it.
+    const review = page.getByRole("dialog", { name: "Review of your game" });
+    await expect(review.getByTestId("game-review")).toHaveAttribute("data-phase", "ready");
+    await expect(updateDialog(page)).toHaveCount(0);
+    await review.getByRole("button", { name: "Close" }).click();
+    await expect(review).toHaveCount(0);
+    await expect(updateDialog(page)).toBeVisible();
+  });
+
+  test("at the first start, after the voice download offer", async ({ page }) => {
+    await openApp(page, "/?firstrun=1&update=available&updateCheck=held");
+    const offer = page.getByTestId("voice-offer");
+    await expect(offer).toBeVisible();
+    await e2e(page).releaseUpdateCheck();
+    await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is available");
+    await expect(updateDialog(page)).toHaveCount(0);
+    await offer.getByRole("button", { name: "Not now" }).click();
+    await expect(offer).toHaveCount(0);
+    await expect(updateDialog(page)).toBeVisible();
   });
 });

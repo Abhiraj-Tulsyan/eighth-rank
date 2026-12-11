@@ -10,6 +10,9 @@
  *     [--config src-tauri/tauri.conf.json] [--pubkey <base64>] \
  *     [--changelog CHANGELOG.md] [--require release | <entry>,<entry>] [--out <file>]
  *
+ * The notes are the version's CHANGELOG section; `critical` is true when that
+ * section has a `### Critical` heading (docs/signing.md, "Critical updates").
+ *
  * Fails (exit code 1) if a signature does not match, a file was signed for
  * another version or by another key, or a required entry is missing: a
  * release with such a manifest would leave installed copies unable to update.
@@ -19,7 +22,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
   buildManifest,
+  CRITICAL_HEADING,
   changelogSection,
+  isCritical,
   missingPlatforms,
   platformsFor,
   RELEASE_PLATFORMS,
@@ -75,8 +80,15 @@ if (values.changelog) {
   notes = changelogSection(readFileSync(values.changelog, "utf8"), version);
   if (!notes) console.warn(`  CHANGELOG has no "## [${version}]" section: the update shows no notes`);
 }
+// A "### Critical" heading in the version's section: shown at every start until installed.
+const critical = isCritical(notes);
+console.log(
+  critical
+    ? `  critical: yes (the CHANGELOG section has "${CRITICAL_HEADING}"): installed copies show this update at every start until it is installed`
+    : `  critical: no`,
+);
 
-const manifest = buildManifest({ version, notes, pubDate: new Date().toISOString(), files });
+const manifest = buildManifest({ version, notes, pubDate: new Date().toISOString(), files, critical });
 const required =
   values.require === "release" ? RELEASE_PLATFORMS : (values.require?.split(",").filter(Boolean) ?? []);
 const missing = missingPlatforms(manifest, required);

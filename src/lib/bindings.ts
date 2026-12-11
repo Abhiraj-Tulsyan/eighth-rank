@@ -239,6 +239,11 @@ export type AvailableUpdate_Deserialize = {
 	/**  The new version's page on GitHub. */
 	releaseUrl: string,
 	install: InstallSupport_Deserialize,
+	/**
+	 *  The release is marked critical (see [`marked_critical`]): the window
+	 *  then says so and offers it at every start until it is installed.
+	 */
+	critical: boolean,
 };
 
 /**  A newer version, as published in `latest.json`. */
@@ -252,6 +257,11 @@ export type AvailableUpdate_Serialize = {
 	/**  The new version's page on GitHub. */
 	releaseUrl: string,
 	install: InstallSupport_Serialize,
+	/**
+	 *  The release is marked critical (see [`marked_critical`]): the window
+	 *  then says so and offers it at every start until it is installed.
+	 */
+	critical: boolean,
 };
 
 /**  The error shape every command returns to the frontend. */

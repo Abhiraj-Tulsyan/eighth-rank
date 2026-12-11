@@ -2,9 +2,14 @@ import { Alert, Button, Group, List, Modal, Progress, Stack, Text } from "@manti
 import { IconCheck } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useVoiceStore, voicePackInstalled, voicePackMissingMb } from "./listening";
 import { PACK_PARTS } from "./VoiceSetup";
+
+/** Whether the first-start voice offer is open (the start-up update dialog waits for it). */
+export const useVoiceOfferStore = create<{ open: boolean }>()(() => ({ open: false }));
+const setOpen = (open: boolean) => useVoiceOfferStore.setState({ open });
 
 /**
  * At first start, once: blindfold play by voice needs two models, downloaded
@@ -21,7 +26,7 @@ export function VoiceOffer() {
   const downloadError = useVoiceStore((s) => s.downloadError);
   const download = useVoiceStore((s) => s.download);
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
+  const open = useVoiceOfferStore((s) => s.open);
   const [missingMb, setMissingMb] = useState(0);
 
   useEffect(() => {

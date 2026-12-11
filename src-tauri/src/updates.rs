@@ -264,6 +264,22 @@ pub struct AvailableUpdate {
     /// The new version's page on GitHub.
     pub release_url: String,
     pub install: InstallSupport,
+    /// The release is marked critical (see [`marked_critical`]): the window
+    /// then says so and offers it at every start until it is installed.
+    pub critical: bool,
+}
+
+/// Whether `latest.json` marks the release critical (`"critical": true`,
+/// written by the release workflow when the version's CHANGELOG section has a
+/// `### Critical` heading). Anything else, or no field (releases before
+/// 0.5.0), is not critical. latest.json itself is not signed, only the files
+/// it names are: this changes only the window's wording and how often it
+/// offers the update, never what is installed or how it is checked.
+pub fn marked_critical(manifest: &serde_json::Value) -> bool {
+    manifest
+        .get("critical")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// What a check found.
@@ -467,8 +483,17 @@ pub(crate) async fn check_unless<R: Runtime>(
                     .map(str::to_owned),
                 release_url: release_page(&update.version),
                 install: install_support_here(app),
+                critical: marked_critical(&update.raw_json),
             };
-            log::info!("update check: {} is available", update.version);
+            log::info!(
+                "update check: {} is available{}",
+                update.version,
+                if available.critical {
+                    " (critical)"
+                } else {
+                    ""
+                }
+            );
             state.set_pending(Some(update));
             Ok(UpdateCheck::Available(available))
         }

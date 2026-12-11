@@ -9,7 +9,10 @@
  *
  *   node scripts/check-published-update.mjs --tag v0.3.0 \
  *     [--config src-tauri/tauri.conf.json] [--endpoint <url>] [--pubkey <base64>] \
- *     [--retry-for <seconds, 120 by default>]
+ *     [--changelog CHANGELOG.md] [--retry-for <seconds, 120 by default>]
+ *
+ * With --changelog, latest.json's `critical` must match the version's
+ * CHANGELOG section (a `### Critical` heading marks a critical update).
  *
  * Right after publishing, GitHub can take a moment to serve the new file:
  * latest.json is asked again for up to --retry-for seconds. Fails (exit code
@@ -26,6 +29,7 @@ const { values } = parseArgs({
     config: { type: "string", default: "src-tauri/tauri.conf.json" },
     endpoint: { type: "string" },
     pubkey: { type: "string" },
+    changelog: { type: "string" },
     "retry-for": { type: "string", default: "120" },
   },
 });
@@ -50,10 +54,19 @@ if (!endpoint || !pubkey) {
   if (!pubkey) fail(`no updater public key in ${values.config}`);
 }
 
+const changelog = values.changelog ? readFileSync(values.changelog, "utf8") : null;
+
 try {
-  const result = await checkPublishedUpdate({ endpoint, version, pubkey, retryFor, log: console.log });
+  const result = await checkPublishedUpdate({
+    endpoint,
+    version,
+    pubkey,
+    changelog,
+    retryFor,
+    log: console.log,
+  });
   console.log(
-    `ok: installed copies can update to ${result.version} (${result.platforms.length} entries, ${result.files.length} files)`,
+    `ok: installed copies can update to ${result.version} (${result.platforms.length} entries, ${result.files.length} files)${result.critical ? ", marked critical" : ""}`,
   );
 } catch (err) {
   fail(err.message);

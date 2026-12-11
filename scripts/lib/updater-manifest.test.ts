@@ -4,11 +4,18 @@
  * (Tauri CLI 2.13) with a throwaway key made for this test, so the check is
  * tested against what the real signer writes.
  */
-import { describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
 import { testKey } from "./minisign-test-key";
 import {
   buildManifest,
+  CRITICAL_HEADING,
   changelogSection,
+  isCritical,
   missingPlatforms,
   parsePublicKey,
   platformsFor,
@@ -120,6 +127,8 @@ describe("latest.json", () => {
     expect(manifest.version).toBe("0.1.0");
     expect(manifest.notes).toBe("Notes.");
     expect(manifest.pub_date).toBe("2026-12-10T00:00:00Z");
+    // Not critical unless said: the field is written either way.
+    expect(manifest.critical).toBe(false);
     expect(manifest.platforms["windows-x86_64"]).toEqual({
       url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v0.1.0/8th.Rank_0.1.0_x64-setup.exe",
       signature: "sig of 8th.Rank_0.1.0_x64-setup.exe",
@@ -193,5 +202,133 @@ describe("latest.json", () => {
     expect(notes).toContain("### Added (updates)\n\n- **Updates from inside the app**");
     expect(notes).toContain("### Added (Learn)\n\n- **Board vision**");
     expect(notes).not.toContain("## [0.1.0]");
+  });
+});
+
+describe("critical updates", () => {
+  const CHANGELOG = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    "### Critical",
+    "",
+    "- Not released yet: does not count for any version.",
+    "",
+    "## [0.5.1] — 2026-12-20",
+    "",
+    "### Critical",
+    "",
+    "- Fixes a problem that could lose the games of the last day.",
+    "",
+    "### Fixed",
+    "",
+    "- Something small.",
+    "",
+    "## [0.5.0] — 2026-12-12",
+    "",
+    "### Added",
+    "",
+    "- Critical thinking drills.",
+    "- ### Critical (quoted in an item, not a heading of its own)",
+    "",
+    "#### Critical",
+    "",
+    "### Critical fixes",
+    "",
+    "## [0.4.1] — 2026-12-11",
+    "",
+    "### Fixed",
+    "",
+    "- Old.",
+    "",
+  ].join("\n");
+
+  it("a version is critical when its own CHANGELOG section has a ### Critical heading", () => {
+    expect(CRITICAL_HEADING).toBe("### Critical");
+    const critical = (version: string) => isCritical(changelogSection(CHANGELOG, version));
+    expect(critical("0.5.1")).toBe(true);
+    // Another version's heading, the word in an item, another level or other words: not critical.
+    expect(critical("0.5.0")).toBe(false);
+    expect(critical("0.4.1")).toBe(false);
+    // No section (no notes): not critical.
+    expect(critical("9.9.9")).toBe(false);
+    expect(isCritical(null)).toBe(false);
+    expect(isCritical("### Critical\r\n\r\n- Windows line ends.")).toBe(true);
+    expect(isCritical("  ### Critical  ")).toBe(true);
+  });
+
+  it("latest.json says critical: true only when asked to", () => {
+    const files = [{ name: "8th.Rank_0.5.1_amd64.AppImage", url: "https://x/a", signature: "s" }];
+    const base = { version: "0.5.1", notes: null, pubDate: "2026-12-20T10:00:00Z", files };
+    expect(buildManifest({ ...base, critical: true }).critical).toBe(true);
+    expect(buildManifest({ ...base, critical: false }).critical).toBe(false);
+    expect(buildManifest(base).critical).toBe(false);
+    // Anything but true is not critical.
+    expect(buildManifest({ ...base, critical: "yes" as unknown as boolean }).critical).toBe(false);
+    // The field sits with the version's other facts, before the platforms.
+    expect(Object.keys(buildManifest(base))).toEqual([
+      "version",
+      "notes",
+      "pub_date",
+      "critical",
+      "platforms",
+    ]);
+  });
+
+  describe("the release workflow's command", () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** A folder with one signed update file and a CHANGELOG, as the release job has them. */
+    function release(version: string, changelog: string) {
+      const dir = mkdtempSync(join(tmpdir(), "updater-manifest-"));
+      dirs.push(dir);
+      const key = testKey();
+      const name = `8th.Rank_${version}_amd64.AppImage`;
+      const bytes = Buffer.from("the update\n");
+      writeFileSync(join(dir, name), bytes);
+      writeFileSync(
+        join(dir, `${name}.sig`),
+        key.signFile(bytes, `timestamp:1765372500\tfile:${name}\tversion:${version}`),
+      );
+      writeFileSync(join(dir, "CHANGELOG.md"), changelog);
+      const out = join(dir, "latest.json");
+      const run = () =>
+        promisify(execFile)(process.execPath, [
+          join(process.cwd(), "scripts", "updater-manifest.mjs"),
+          "--dir",
+          dir,
+          "--version",
+          version,
+          "--base-url",
+          `https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v${version}`,
+          "--pubkey",
+          key.pubkey,
+          "--changelog",
+          join(dir, "CHANGELOG.md"),
+          "--out",
+          out,
+        ]);
+      return { run, manifest: () => JSON.parse(readFileSync(out, "utf8")) };
+    }
+
+    it("marks a release critical from its CHANGELOG section, and says so", async () => {
+      const critical = release("0.5.1", CHANGELOG);
+      const { stdout } = await critical.run();
+      expect(stdout).toContain('critical: yes (the CHANGELOG section has "### Critical")');
+      expect(critical.manifest()).toMatchObject({
+        version: "0.5.1",
+        critical: true,
+        platforms: { "linux-x86_64": { url: expect.stringContaining("8th.Rank_0.5.1_amd64.AppImage") } },
+      });
+      expect(critical.manifest().notes).toMatch(/^### Critical\n\n- Fixes a problem/);
+
+      const ordinary = release("0.5.0", CHANGELOG);
+      expect((await ordinary.run()).stdout).toContain("critical: no");
+      expect(ordinary.manifest().critical).toBe(false);
+    });
   });
 });

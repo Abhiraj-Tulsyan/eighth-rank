@@ -793,6 +793,87 @@ fn a_newer_version_is_found_with_its_notes_date_and_release_page() {
     );
     // A test program is not an installed app.
     assert!(!found.install.can_install);
+    // Not marked critical.
+    assert!(!found.critical);
+}
+
+/// [`offering`]'s `latest.json` with `critical` set to `value` (left out when `None`).
+fn offering_marked(server: &Server, key: &Key, value: Option<Value>) {
+    let mut manifest: Value = serde_json::from_str(&manifest(
+        "0.2.0",
+        &server.url("/update.bin"),
+        &key.sign(b"new version", "0.2.0"),
+    ))
+    .unwrap();
+    if let Some(value) = value {
+        manifest["critical"] = value;
+    }
+    server.route("/latest.json", 200, manifest.to_string());
+}
+
+#[test]
+fn a_release_marked_critical_is_found_critical_and_nothing_else_is() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    for (value, expected) in [
+        (Some(json!(true)), true),
+        (Some(json!(false)), false),
+        // Not true or false (the published update check refuses these): not critical.
+        (Some(json!("true")), false),
+        (Some(json!(1)), false),
+        (Some(Value::Null), false),
+        // Every latest.json before 0.5.0: no field.
+        (None, false),
+    ] {
+        offering_marked(&server, &key, value.clone());
+        let UpdateCheck::Available(found) = app.check().unwrap() else {
+            panic!("expected an update for {value:?}");
+        };
+        assert_eq!(found.critical, expected, "{value:?}");
+        // The rest is read as for any release.
+        assert_eq!(found.version, "0.2.0");
+        assert_eq!(found.notes.as_deref(), Some("New things."));
+    }
+}
+
+#[test]
+fn critical_is_read_from_the_manifest_alone() {
+    assert!(marked_critical(
+        &json!({ "version": "0.2.0", "critical": true })
+    ));
+    for manifest in [
+        json!({ "version": "0.2.0" }),
+        json!({ "version": "0.2.0", "critical": false }),
+        json!({ "version": "0.2.0", "critical": "yes" }),
+        json!({ "version": "0.2.0", "critical": { "value": true } }),
+        json!({ "version": "0.2.0", "platforms": { "x": { "critical": true } } }),
+        json!("critical"),
+    ] {
+        assert!(!marked_critical(&manifest), "{manifest}");
+    }
+}
+
+#[test]
+fn a_critical_release_is_installed_only_as_verified_as_any_other() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    offering_marked(&server, &key, Some(json!(true)));
+    // One byte changed on the way: refused, critical or not, and nothing backed up.
+    server.route("/update.bin", 200, b"new versioN".to_vec());
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(u) if u.critical));
+    let (result, installed, _) = app.install();
+    assert!(matches!(result, Err(AppError::Update(_))), "{result:?}");
+    assert_eq!(installed, None, "nothing may be installed");
+    assert!(app.backups().is_empty());
+
+    // The genuine file: backed up, then installed, as for any update.
+    server.route("/update.bin", 200, b"new version".to_vec());
+    let (result, installed, _) = app.install();
+    assert_eq!(result.unwrap().version, "0.2.0");
+    assert_eq!(installed.as_deref(), Some(&b"new version"[..]));
+    assert_eq!(app.backups().len(), 1);
 }
 
 #[test]
@@ -1187,6 +1268,7 @@ fn the_update_commands_speak_camel_case_through_ipc() {
     );
     assert_eq!(found["install"]["canInstall"], false);
     assert!(found["install"]["reason"].is_string());
+    assert_eq!(found["critical"], false);
 
     // This test program cannot update itself: refused with the reason, nothing installed.
     let err = app

@@ -140,10 +140,28 @@ export function changelogSection(changelog, version) {
 }
 
 /**
- * Builds latest.json from update files and their signatures.
- * `files`: `{ name, url, signature }`, one per update file.
+ * The line in a version's CHANGELOG section that marks the release critical:
+ * a heading of its own, with what serious problem the release fixes under it.
  */
-export function buildManifest({ version, notes, pubDate, files }) {
+export const CRITICAL_HEADING = "### Critical";
+
+/**
+ * Whether a version's CHANGELOG section (from `changelogSection`) marks it
+ * critical: a line that is exactly `### Critical`. Installed copies then show
+ * the update at every start until it is installed. Only the wording and how
+ * often it is shown depend on it, never what is installed.
+ */
+export function isCritical(section) {
+  if (!section) return false;
+  return section.split(/\r?\n/).some((line) => line.trim() === CRITICAL_HEADING);
+}
+
+/**
+ * Builds latest.json from update files and their signatures.
+ * `files`: `{ name, url, signature }`, one per update file. `critical`: see
+ * `isCritical` (written as true or false, so the file says it either way).
+ */
+export function buildManifest({ version, notes, pubDate, files, critical = false }) {
   const platforms = {};
   for (const file of files) {
     for (const platform of platformsFor(file.name)) {
@@ -152,7 +170,7 @@ export function buildManifest({ version, notes, pubDate, files }) {
       platforms[platform] = { signature: file.signature.trim(), url: file.url };
     }
   }
-  return { version, notes, pub_date: pubDate, platforms };
+  return { version, notes, pub_date: pubDate, critical: critical === true, platforms };
 }
 
 /** The entries of `required` that `manifest` lacks. */

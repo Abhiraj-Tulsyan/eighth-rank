@@ -111,7 +111,9 @@ Tauri's updater signs update files with its own key pair
 
 1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [x.y.z] — <date>` (the in-app update
    shows this section as "What is new"), and set the same version in `package.json`,
-   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Only if the release fixes a serious
+   problem, mark it critical with a `### Critical` heading in that section (see
+   [Critical updates](#critical-updates)).
 2. Push the tag `vx.y.z`. The release workflow builds every installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
@@ -129,8 +131,9 @@ Tauri's updater signs update files with its own key pair
    by hand: Actions → Run workflow with the tag, or `pnpm check:published --tag vx.y.z`). It
    fetches `latest.json` from that address the way the app does, asking again for up to two
    minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
-   release for every platform, then downloads every file and checks its signature against the
-   app's public key and version. **If it fails, installed copies cannot update to this release**:
+   release for every platform and that its `critical` flag matches the version's CHANGELOG
+   section, then downloads every file and checks its signature against the app's public key and
+   version. **If it fails, installed copies cannot update to this release**:
    without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
    are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
    once (a missing `latest.json`: re-run the release workflow's last job, which uploads it,
@@ -141,3 +144,41 @@ Tauri's updater signs update files with its own key pair
 
 Copies of 0.1.0 cannot update themselves (they have no updater): people download
 0.3.0 once by hand.
+
+## Critical updates
+
+From 0.5.0, installed copies show a dialog at start when a newer version is published ("Update
+now" or "Later"); after "Later" that version is offered only by the small notice in the status
+bar. A release that fixes a serious problem (lost games, a broken database, a security hole) can
+be marked **critical**: its dialog then says "Important update: it fixes a serious problem.
+Please update." and comes at every start until the update is installed. "Later" still closes it,
+and the app keeps working, offline too.
+
+**How to mark a release critical:** in its CHANGELOG section, a heading of its own, exactly
+`### Critical`, with what it fixes under it. It is reviewed in git like the rest of the notes,
+and people see it in the notes too:
+
+```markdown
+## [0.5.1] — 2026-12-20
+
+### Critical
+
+- Fixes a problem that could lose the games of the last day.
+
+### Fixed
+
+- …
+```
+
+Only that exact line counts (not `#### Critical`, `### Critical fixes`, or the word in a list
+item), and only in the released version's own section. The release workflow's manifest job
+(`scripts/updater-manifest.mjs`) writes `"critical": true` into `latest.json` when it finds it
+(`false` otherwise) and says which in its log; the Published update check
+(`pnpm check:published --tag vx.y.z --changelog CHANGELOG.md`) fails if `latest.json` and the
+CHANGELOG disagree, or if `critical` is not `true` or `false`. Copies older than 0.5.0 ignore the
+field.
+
+`latest.json` itself is not signed (only the files it names are), so the flag is never trusted
+for anything that matters: it changes only the dialog's wording and how often it comes, never what
+is installed or how the download is checked. A forged `"critical": true` could at most show the
+dialog at every start; it cannot get an unsigned or older file installed.
