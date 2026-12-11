@@ -104,6 +104,10 @@ pub fn measure_room(
     let started = Instant::now();
     let until = started + Duration::from_millis(u64::from(ms));
     let mut room = Vec::new();
+    // The meter shows the sound since its last update: one chunk from the
+    // microphone is often shorter than a 30 ms frame (10–20 ms), too short
+    // to measure on its own.
+    let mut meter = Vec::new();
     let mut level_sent = Instant::now();
     while Instant::now() < until {
         if cancel.load(Ordering::Relaxed) {
@@ -116,9 +120,11 @@ pub fn measure_room(
             if started.elapsed() >= Duration::from_millis(200) {
                 room.extend_from_slice(&at16k);
             }
+            meter.extend_from_slice(&at16k);
             if level_sent.elapsed() >= Duration::from_millis(100) {
                 level_sent = Instant::now();
-                on_level(room_level(&at16k));
+                on_level(room_level(&meter));
+                meter.clear();
             }
         }
     }
