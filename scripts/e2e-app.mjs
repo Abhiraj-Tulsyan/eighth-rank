@@ -26,8 +26,15 @@ if (process.platform === "linux") {
     console.error("WebKitWebDriver is missing. Install it with: sudo apt install webkit2gtk-driver");
     process.exit(1);
   }
-  if (has("xvfb-run") && !process.env.E2E_APP_ON_SCREEN) run("xvfb-run", ["-a", "pnpm", ...vitest]);
-  else run("pnpm", vitest);
+  // Headless: a virtual display, inside a private D-Bus session with no
+  // services to start (e2e-app/dbus-session.conf says why: without it every
+  // app start waits 25 s on a machine with no desktop).
+  if (has("xvfb-run") && !process.env.E2E_APP_ON_SCREEN) {
+    const headless = ["xvfb-run", "-a", "pnpm", ...vitest];
+    if (has("dbus-run-session")) {
+      run("dbus-run-session", ["--config-file", "e2e-app/dbus-session.conf", "--", ...headless]);
+    } else run(headless[0], headless.slice(1));
+  } else run("pnpm", vitest);
 } else {
   run("pnpm", vitest);
 }

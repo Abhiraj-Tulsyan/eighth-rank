@@ -251,12 +251,13 @@ jobs:
           TMPDIR: ${{ runner.temp }}/e2e-app
           # How long each part of starting and stopping the app takes, per test.
           E2E_APP_TIMINGS: "1"
-        run: xvfb-run -a pnpm e2e:app --no-build
+        # The script adds the virtual display and the private D-Bus session.
+        run: pnpm e2e:app --no-build
 
       - name: Smoke test the built app (starts it for real)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
-        run: xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank
+        run: dbus-run-session --config-file e2e-app/dbus-session.conf -- xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank
 
       - name: Upload real-app test data (app database and logs)
         if: failure()
