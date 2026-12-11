@@ -96,6 +96,16 @@ Tauri's updater signs update files with its own key pair
 - The release workflow signs the update files (`.AppImage`, `.app.tar.gz`, `-setup.exe`,
   `.msi`, and `.deb`/`.rpm` too) and writes `latest.json` after checking every signature
   against the public key; checksums and attestations cover these files as well.
+- **Before the first release with updates**, check that the private key is the one the app
+  trusts (a mismatch would make every update be refused). On a computer that has the key, in an
+  empty folder with any file named `x_amd64.AppImage`:
+
+  ```bash
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<password>' pnpm tauri signer sign -f '<private key file>' --app-version 0.0.0 x_amd64.AppImage
+  node <repository>/scripts/updater-manifest.mjs --config <repository>/src-tauri/tauri.conf.json --dir . --version 0.0.0 --base-url https://example.invalid
+  ```
+
+  It prints `signature ok` for the right key and `signed by another key` otherwise.
 
 ## Publishing a release
 
