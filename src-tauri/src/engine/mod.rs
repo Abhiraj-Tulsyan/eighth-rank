@@ -204,6 +204,31 @@ impl EngineSessions {
         }
     }
 
+    /// Kills every engine and waits, up to `timeout`, until each one has
+    /// exited, so their program files are free (an installer cannot replace a
+    /// running program on Windows). Blocks the calling thread. Returns how many
+    /// were still running at the deadline.
+    pub fn stop_all_and_wait(&self, timeout: Duration) -> usize {
+        let children: Vec<_> = lock(&self.sessions)
+            .values()
+            .map(|s| s.child.clone())
+            .collect();
+        for child in &children {
+            let _ = lock(child).start_kill();
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let alive = children
+                .iter()
+                .filter(|c| matches!(lock(c).try_wait(), Ok(None)))
+                .count();
+            if alive == 0 || std::time::Instant::now() >= deadline {
+                return alive;
+            }
+            std::thread::sleep(EXIT_POLL);
+        }
+    }
+
     pub fn running(&self) -> usize {
         lock(&self.sessions).len()
     }

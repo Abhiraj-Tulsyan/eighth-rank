@@ -4,6 +4,9 @@ pub mod engine;
 pub mod error;
 pub mod puzzles;
 pub mod speech;
+#[cfg(feature = "update-test")]
+pub mod update_test;
+pub mod updates;
 pub mod voice;
 
 use std::path::Path;
@@ -60,6 +63,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::vision_save_session,
             commands::vision_progress,
             commands::vision_overview,
+            commands::update_check::<R>,
+            commands::update_install::<R>,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()
@@ -84,6 +89,7 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 pub const DATA_DIR_ENV: &str = "EIGHTH_RANK_DATA_DIR";
 
 /// The override folder, if the variable is set to something non-empty.
+#[cfg_attr(feature = "update-test", allow(dead_code))]
 fn data_dir_from(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
     value
         .filter(|v| !v.is_empty())
@@ -107,6 +113,12 @@ pub fn run() {
         }
     }
 
+    // The end-to-end update test's builds keep their data in the folder fixed
+    // when they were built: an installer or macOS's `open` restarts the app
+    // without this process's environment (src/update_test.rs).
+    #[cfg(feature = "update-test")]
+    let data_dir_override = Some(update_test::data_dir());
+    #[cfg(not(feature = "update-test"))]
     let data_dir_override = data_dir_from(std::env::var_os(DATA_DIR_ENV));
     let mut log = tauri_plugin_log::Builder::new().level(log::LevelFilter::Info);
     if let Some(dir) = &data_dir_override {
@@ -122,6 +134,13 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(log.build())
+        // In-app updates. The window has no updater permissions: it goes
+        // through `update_check` / `update_install`, which back up first.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Only `restart` is granted (capabilities/default.json).
+        .plugin(tauri_plugin_process::init())
+        // Only the Releases and Support pages (capabilities/default.json).
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             let data_dir = match data_dir_override {
@@ -132,10 +151,15 @@ pub fn run() {
                 "resources/puzzles.tsv.gz",
                 tauri::path::BaseDirectory::Resource,
             )?;
+            let version = app.package_info().version.to_string();
+            log::info!("8th Rank {version} started");
             app.manage(
                 AppState::open(data_dir, commands::exe_dir(), now_ms())
-                    .with_puzzles_source(puzzles),
+                    .with_puzzles_source(puzzles)
+                    .with_version(version),
             );
+            #[cfg(feature = "update-test")]
+            update_test::start(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

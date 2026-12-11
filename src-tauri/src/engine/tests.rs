@@ -191,6 +191,19 @@ async fn stop_all_kills_every_engine_immediately() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stop_all_and_wait_returns_once_every_engine_has_exited() {
+    let mut h = start_fake("ignore-quit");
+    let started = std::time::Instant::now();
+    let alive =
+        tokio::task::block_in_place(|| h.sessions.stop_all_and_wait(Duration::from_secs(10)));
+    assert_eq!(alive, 0);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The exit is still reported, and nothing is left to wait for.
+    h.exit_code().await;
+    assert_eq!(h.sessions.stop_all_and_wait(Duration::from_secs(1)), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn input_is_validated() {
     let h = start_fake("normal");
     for bad in ["uci\nquit", "isready\r", "a\r\nb"] {

@@ -1,0 +1,1001 @@
+//! Update tests: the install-kind rules, the pre-update backup, the order
+//! download → backup → install, and real checks and downloads through Tauri's
+//! updater against a local web server standing in for GitHub, with updates
+//! signed by a throwaway key made for each test.
+
+use super::*;
+
+use std::collections::HashMap;
+use std::io::{Read, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::thread::JoinHandle;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use tauri::Manager;
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{
+    INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+};
+use tauri::webview::InvokeRequest;
+
+const NOW: i64 = 1_765_372_500_042;
+
+// ---------------------------------------------------------------------------
+// Which installs can update themselves
+// ---------------------------------------------------------------------------
+
+#[test]
+fn installers_and_packages_map_to_install_kinds() {
+    let cases = [
+        (Some(BundleType::Nsis), InstallKind::WindowsSetup),
+        (Some(BundleType::Msi), InstallKind::WindowsMsi),
+        (Some(BundleType::App), InstallKind::MacApp),
+        (Some(BundleType::Dmg), InstallKind::MacApp),
+        (Some(BundleType::AppImage), InstallKind::AppImage),
+        (Some(BundleType::Deb), InstallKind::Deb),
+        (Some(BundleType::Rpm), InstallKind::Rpm),
+        (Some(BundleType::Pacman), InstallKind::Other),
+        (None, InstallKind::Other),
+    ];
+    for (bundle, kind) in cases {
+        let name = format!("{bundle:?}");
+        assert_eq!(InstallKind::from_bundle(bundle), kind, "{name}");
+    }
+}
+
+#[test]
+fn windows_installs_update_themselves() {
+    for kind in [InstallKind::WindowsSetup, InstallKind::WindowsMsi] {
+        let support = install_support(
+            kind,
+            Path::new(r"C:\Users\someone\AppData\Local\8th Rank\eighth-rank.exe"),
+            None,
+        );
+        assert!(support.can_install, "{kind:?}");
+        assert_eq!(support.reason, None);
+    }
+}
+
+#[test]
+fn a_mac_app_updates_itself_only_from_a_writable_place() {
+    let can = |exe: &str| install_support(InstallKind::MacApp, Path::new(exe), None);
+    assert!(can("/Applications/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
+    assert!(can("/Users/someone/Apps/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
+
+    let from_dmg = can("/Volumes/8th Rank/8th Rank.app/Contents/MacOS/eighth-rank");
+    assert!(!from_dmg.can_install);
+    assert!(from_dmg.reason.unwrap().contains("Drag it to Applications"));
+
+    let translocated = can(
+        "/private/var/folders/x/T/AppTranslocation/1234/d/8th Rank.app/Contents/MacOS/eighth-rank",
+    );
+    assert!(!translocated.can_install);
+    assert!(
+        translocated
+            .reason
+            .unwrap()
+            .contains("Move 8th Rank to Applications")
+    );
+
+    // A development build is not inside an app bundle.
+    let dev = can("/src/eighth-rank/src-tauri/target/debug/eighth-rank");
+    assert!(!dev.can_install);
+    assert!(
+        dev.reason
+            .unwrap()
+            .contains("not installed from one of its installers")
+    );
+}
+
+#[test]
+fn an_appimage_updates_itself_only_when_it_runs_from_its_file() {
+    let exe = Path::new("/tmp/.mount_8thRanXYZ/usr/bin/eighth-rank");
+    let running = install_support(
+        InstallKind::AppImage,
+        exe,
+        Some(Path::new("/home/someone/Apps/8th Rank.AppImage")),
+    );
+    assert!(running.can_install);
+    assert_eq!(running.reason, None);
+
+    for appimage in [None, Some(Path::new("relative.AppImage"))] {
+        let support = install_support(InstallKind::AppImage, exe, appimage);
+        assert!(!support.can_install, "{appimage:?}");
+        assert!(support.reason.unwrap().contains("AppImage file"));
+    }
+}
+
+#[test]
+fn deb_and_rpm_installs_are_sent_to_the_download_page_with_the_reason() {
+    for (kind, file) in [(InstallKind::Deb, ".deb"), (InstallKind::Rpm, ".rpm")] {
+        let support = install_support(kind, Path::new("/usr/bin/eighth-rank"), None);
+        assert!(!support.can_install);
+        let reason = support.reason.unwrap();
+        assert!(reason.contains(file), "{reason}");
+        assert!(reason.contains("administrator password"), "{reason}");
+        assert!(reason.contains("release page"), "{reason}");
+    }
+}
+
+#[test]
+fn other_builds_cannot_update_themselves() {
+    let support = install_support(InstallKind::Other, Path::new("/x/eighth-rank"), None);
+    assert!(!support.can_install);
+    assert!(support.reason.unwrap().contains("release page"));
+}
+
+#[test]
+fn release_pages_are_tagged_with_v() {
+    assert_eq!(
+        release_page("0.3.0"),
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.0"
+    );
+}
+
+#[test]
+fn versions_are_made_safe_for_backup_names() {
+    assert_eq!(name_safe("0.3.0"), "0.3.0");
+    assert_eq!(name_safe("1.0.0-beta.2"), "1.0.0-beta.2");
+    assert_eq!(name_safe("1.0.0+build/7"), "1.0.0-build-7");
+    assert_eq!(name_safe("1..2"), "1.2");
+}
+
+// ---------------------------------------------------------------------------
+// The pre-update backup
+// ---------------------------------------------------------------------------
+
+/// An app state on a real database file in a temporary folder, with a marker.
+fn state_with_marker(dir: &Path) -> AppState {
+    let state = AppState::open(dir.join("data"), dir.join("bin"), NOW);
+    crate::db::settings::set(
+        &state.db.as_ref().unwrap().lock(),
+        "test.marker",
+        "\"kept\"",
+        NOW,
+    )
+    .unwrap();
+    state
+}
+
+fn marker_in(path: &Path) -> String {
+    let copy =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    copy.query_row(
+        "SELECT value FROM settings WHERE key = 'test.marker'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_pre_update_backup_is_verified_named_by_versions_and_only_the_last_three_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_marker(dir.path());
+    let backups = state.data_dir.join(crate::db::BACKUPS_DIR_NAME);
+    std::fs::create_dir_all(&backups).unwrap();
+    // A pre-migration backup is another kind: never removed by this rotation.
+    std::fs::write(
+        backups.join("pre-migration-v2-to-v3-20250101-000000-000.db"),
+        b"x",
+    )
+    .unwrap();
+
+    let db = state.db.as_ref().unwrap();
+    let first = pre_update_backup(db, &backups, "0.3.0", "0.3.1", NOW).unwrap();
+    assert_eq!(
+        first.file_name().unwrap().to_str().unwrap(),
+        "pre-update-0.3.0-to-0.3.1-20251210-131500-042.db"
+    );
+    assert_eq!(marker_in(&first), "\"kept\"");
+    backup::verify_backup(&first, crate::db::migrations::LATEST_VERSION).unwrap();
+
+    for day in 1..=4 {
+        pre_update_backup(db, &backups, "0.3.1", "0.4.0", NOW + day * 86_400_000).unwrap();
+    }
+    assert_eq!(
+        file_names(&backups),
+        [
+            "pre-migration-v2-to-v3-20250101-000000-000.db",
+            "pre-update-0.3.1-to-0.4.0-20251212-131500-042.db",
+            "pre-update-0.3.1-to-0.4.0-20251213-131500-042.db",
+            "pre-update-0.3.1-to-0.4.0-20251214-131500-042.db",
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Download, then backup, then install: in that order, and nothing after a failure
+// ---------------------------------------------------------------------------
+
+type Steps = Arc<std::sync::Mutex<Vec<String>>>;
+
+fn record(steps: &Steps, step: &str) {
+    steps.lock().unwrap().push(step.to_owned());
+}
+
+fn run_steps(
+    download: AppResult<Vec<u8>>,
+    backup: AppResult<PathBuf>,
+    install: AppResult<()>,
+) -> (AppResult<PathBuf>, Vec<String>) {
+    let steps: Steps = Arc::default();
+    let progress_steps = steps.clone();
+    let progress = move |p: InstallProgress| record(&progress_steps, &format!("progress {p:?}"));
+    let result = tauri::async_runtime::block_on(download_backup_install(
+        async {
+            record(&steps, "download");
+            download
+        },
+        || {
+            record(&steps, "backup");
+            backup
+        },
+        |bytes| {
+            record(&steps, &format!("install {} bytes", bytes.len()));
+            async { install }
+        },
+        &progress,
+    ));
+    let steps = steps.lock().unwrap().clone();
+    (result, steps)
+}
+
+#[test]
+fn a_verified_download_is_backed_up_before_it_is_installed() {
+    let (result, steps) = run_steps(Ok(vec![1, 2, 3]), Ok(PathBuf::from("b.db")), Ok(()));
+    assert_eq!(result.unwrap(), PathBuf::from("b.db"));
+    assert_eq!(
+        steps,
+        [
+            "download",
+            "progress BackingUp",
+            "backup",
+            "progress Installing",
+            "install 3 bytes"
+        ]
+    );
+}
+
+#[test]
+fn a_failed_download_takes_no_backup_and_installs_nothing() {
+    let (result, steps) = run_steps(
+        Err(AppError::Update("signature verification failed".into())),
+        Ok(PathBuf::from("b.db")),
+        Ok(()),
+    );
+    assert!(matches!(result, Err(AppError::Update(_))));
+    assert_eq!(steps, ["download"]);
+}
+
+#[test]
+fn nothing_is_installed_when_the_backup_fails() {
+    let (result, steps) = run_steps(
+        Ok(vec![1]),
+        Err(AppError::Backup("disk full".into())),
+        Ok(()),
+    );
+    let err = result.unwrap_err();
+    assert!(matches!(err, AppError::Backup(_)), "{err}");
+    let message = err.to_string();
+    assert!(message.contains("was not installed"), "{message}");
+    assert!(message.contains("disk full"), "{message}");
+    assert_eq!(steps, ["download", "progress BackingUp", "backup"]);
+}
+
+#[test]
+fn a_failed_install_is_reported_after_the_backup() {
+    let (result, steps) = run_steps(
+        Ok(vec![1]),
+        Ok(PathBuf::from("b.db")),
+        Err(AppError::Update("disk full".into())),
+    );
+    assert!(matches!(result, Err(AppError::Update(_))));
+    assert_eq!(steps.last().unwrap(), "install 1 bytes");
+}
+
+// ---------------------------------------------------------------------------
+// Real checks and downloads, against a local server standing in for GitHub
+// ---------------------------------------------------------------------------
+
+/// Each path's status and body.
+type Routes = Arc<std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>>;
+
+/// A minimal web server: each path answers with a fixed status and body.
+struct Server {
+    base: String,
+    addr: SocketAddr,
+    routes: Routes,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    fn start() -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes: Routes = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (routes, stop) = (routes.clone(), stop.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(stream) = stream {
+                        answer(stream, &routes);
+                    }
+                }
+            })
+        };
+        Server {
+            base: format!("http://{addr}"),
+            addr,
+            routes,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn route(&self, path: &str, status: u16, body: impl Into<Vec<u8>>) {
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), (status, body.into()));
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr); // wakes the accept loop
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn answer(mut stream: TcpStream, routes: &std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>) {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => request.extend_from_slice(&buf[..n]),
+        }
+    }
+    let head = String::from_utf8_lossy(&request);
+    let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let (status, body) = routes
+        .lock()
+        .unwrap()
+        .get(&path)
+        .cloned()
+        .unwrap_or((404, b"not found".to_vec()));
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(&body);
+}
+
+/// A throwaway signing key, like the one the release workflow signs with.
+struct Key(minisign::KeyPair);
+
+fn b64(text: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(text)
+}
+
+impl Key {
+    fn new() -> Key {
+        Key(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+    }
+
+    /// As `plugins.updater.pubkey` holds it.
+    fn public(&self) -> String {
+        b64(&self.0.pk.to_box().unwrap().to_string())
+    }
+
+    /// As a `.sig` file written by `tauri build` holds it (bound to `version`).
+    fn sign(&self, data: &[u8], version: &str) -> String {
+        let signature = minisign::sign(
+            Some(&self.0.pk),
+            &self.0.sk,
+            std::io::Cursor::new(data),
+            Some(&format!(
+                "timestamp:1765372500\tfile:update.bin\tversion:{version}"
+            )),
+            Some("signature from tauri secret key"),
+        )
+        .unwrap();
+        b64(&signature.to_string())
+    }
+}
+
+/// `latest.json` for this computer's platform.
+fn manifest(version: &str, url: &str, signature: &str) -> String {
+    let platform = tauri_plugin_updater::target().unwrap();
+    json!({
+        "version": version,
+        "notes": "New things.",
+        "pub_date": "2026-12-20T10:00:00Z",
+        "platforms": { platform: { "url": url, "signature": signature } }
+    })
+    .to_string()
+}
+
+struct TestApp {
+    _dir: tempfile::TempDir,
+    app: tauri::App<MockRuntime>,
+    window: tauri::WebviewWindow<MockRuntime>,
+}
+
+impl TestApp {
+    fn state(&self) -> tauri::State<'_, AppState> {
+        self.app.state::<AppState>()
+    }
+
+    fn check(&self) -> AppResult<UpdateCheck> {
+        tauri::async_runtime::block_on(check(self.app.handle(), &self.state().updates))
+    }
+
+    fn backups(&self) -> Vec<String> {
+        file_names(&self.state().data_dir.join(crate::db::BACKUPS_DIR_NAME))
+    }
+
+    /// Installs with the real download and verification and the real backup;
+    /// the last step only records the bytes it was given.
+    fn install(
+        &self,
+    ) -> (
+        AppResult<InstalledUpdate>,
+        Option<Vec<u8>>,
+        Vec<InstallProgress>,
+    ) {
+        let installed: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
+        let steps: Arc<std::sync::Mutex<Vec<InstallProgress>>> = Arc::default();
+        let (into, steps_into) = (installed.clone(), steps.clone());
+        let result = tauri::async_runtime::block_on(run_install(
+            &self.state(),
+            move |p| steps_into.lock().unwrap().push(p),
+            |_update, bytes| async move {
+                *into.lock().unwrap() = Some(bytes);
+                Ok(())
+            },
+        ));
+        let bytes = installed.lock().unwrap().take();
+        let steps = steps.lock().unwrap().clone();
+        (result, bytes, steps)
+    }
+
+    fn invoke(&self, cmd: &str, args: Value) -> Result<Value, Value> {
+        let url = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        get_ipc_response(
+            &self.window,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: InvokeBody::Json(args),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    }
+}
+
+/// The app (version 0.1.0, Tauri's mock runtime) with the real updater plugin,
+/// checking `endpoint` and trusting `key`.
+fn app_checking(endpoint: &str, key: &Key) -> TestApp {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_marker(dir.path());
+    let mut context = mock_context(noop_assets());
+    context.config_mut().plugins.0.insert(
+        "updater".into(),
+        json!({
+            "pubkey": key.public(),
+            "endpoints": [endpoint],
+            "dangerousInsecureTransportProtocol": true,
+            "requireSignedVersion": true,
+        }),
+    );
+    let app = mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(crate::specta_builder::<MockRuntime>().invoke_handler())
+        .manage(state)
+        .build(context)
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    TestApp {
+        _dir: dir,
+        app,
+        window,
+    }
+}
+
+/// A server offering `0.2.0` (the payload `bytes`, signed by `key`).
+fn offering(bytes: &[u8], signed_by: &Key, signed_for: &str) -> Server {
+    let server = Server::start();
+    let signature = signed_by.sign(bytes, signed_for);
+    server.route(
+        "/latest.json",
+        200,
+        manifest("0.2.0", &server.url("/update.bin"), &signature),
+    );
+    server.route("/update.bin", 200, bytes);
+    server
+}
+
+#[test]
+fn a_newer_version_is_found_with_its_notes_date_and_release_page() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+
+    let UpdateCheck::Available(found) = app.check().unwrap() else {
+        panic!("expected an update");
+    };
+    assert_eq!(found.current_version, "0.1.0");
+    assert_eq!(found.version, "0.2.0");
+    assert_eq!(found.notes.as_deref(), Some("New things."));
+    assert_eq!(found.date.as_deref(), Some("2026-12-20T10:00:00Z"));
+    assert_eq!(
+        found.release_url,
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.2.0"
+    );
+    // A test program is not an installed app.
+    assert!(!found.install.can_install);
+}
+
+#[test]
+fn the_same_or_an_older_version_is_up_to_date() {
+    let key = Key::new();
+    for version in ["0.1.0", "0.0.9"] {
+        let server = Server::start();
+        server.route(
+            "/latest.json",
+            200,
+            manifest(version, &server.url("/x"), &key.sign(b"x", version)),
+        );
+        let app = app_checking(&server.url("/latest.json"), &key);
+        assert_eq!(
+            app.check().unwrap(),
+            UpdateCheck::UpToDate {
+                current: "0.1.0".into()
+            },
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn no_internet_is_unreachable_not_an_error() {
+    // A port where nothing listens: the connection is refused, as when offline.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let app = app_checking(&format!("http://127.0.0.1:{port}/latest.json"), &Key::new());
+    assert!(matches!(
+        app.check().unwrap(),
+        UpdateCheck::Unreachable { .. }
+    ));
+}
+
+#[test]
+fn an_error_page_instead_of_the_file_is_unreachable_not_an_error() {
+    for status in [404, 500, 503] {
+        let server = Server::start();
+        server.route("/latest.json", status, "nope");
+        let app = app_checking(&server.url("/latest.json"), &Key::new());
+        assert!(
+            matches!(app.check().unwrap(), UpdateCheck::Unreachable { .. }),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_or_incomplete_file_is_an_error() {
+    let key = Key::new();
+    let server = Server::start();
+    let app = app_checking(&server.url("/latest.json"), &key);
+
+    server.route("/latest.json", 200, "this is not JSON");
+    assert!(matches!(app.check(), Err(AppError::Update(_))));
+
+    // A newer version, but nothing for this platform.
+    server.route(
+        "/latest.json",
+        200,
+        json!({ "version": "0.2.0", "platforms": { "beos-m68k": { "url": "http://x/y", "signature": "z" } } })
+            .to_string(),
+    );
+    let err = app.check().unwrap_err();
+    assert!(err.to_string().contains("platform"), "{err}");
+}
+
+#[test]
+fn a_verified_update_is_backed_up_and_then_installed() {
+    let key = Key::new();
+    let payload = vec![7u8; 300_000];
+    let server = offering(&payload, &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (result, installed, steps) = app.install();
+    let done = result.unwrap();
+    assert_eq!(installed.as_deref(), Some(payload.as_slice()));
+    assert_eq!(done.version, "0.2.0");
+    assert_eq!(done.previous_version, "0.1.0");
+    assert_eq!(
+        done.previous_release_url,
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0"
+    );
+    let backup = PathBuf::from(&done.backup_path);
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("pre-update-0.1.0-to-0.2.0-"),
+        "{}",
+        backup.display()
+    );
+    assert_eq!(marker_in(&backup), "\"kept\"");
+    assert_eq!(app.backups().len(), 1);
+
+    // The download's progress, then the backup, then the install.
+    assert!(matches!(steps[0], InstallProgress::Downloading { .. }));
+    assert_eq!(
+        &steps[steps.len() - 3..],
+        [
+            InstallProgress::Downloading { percent: Some(100) },
+            InstallProgress::BackingUp,
+            InstallProgress::Installing
+        ]
+    );
+    let percents: Vec<u32> = steps
+        .iter()
+        .filter_map(|s| match s {
+            InstallProgress::Downloading { percent } => *percent,
+            _ => None,
+        })
+        .collect();
+    assert!(
+        percents.windows(2).all(|w| w[0] < w[1]),
+        "one message per percent, rising: {percents:?}"
+    );
+}
+
+#[test]
+fn a_tampered_download_is_refused_before_any_backup() {
+    let key = Key::new();
+    let server = offering(b"genuine new version", &key, "0.2.0");
+    // The same signature, but one byte changed on the way.
+    server.route("/update.bin", 200, b"genuine new versioN".to_vec());
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (result, installed, _) = app.install();
+    assert!(matches!(result, Err(AppError::Update(_))), "{result:?}");
+    assert_eq!(installed, None, "nothing may be installed");
+    assert!(app.backups().is_empty(), "no backup for a refused update");
+}
+
+#[test]
+fn an_update_signed_by_another_key_is_refused() {
+    let trusted = Key::new();
+    let server = offering(b"new version", &Key::new(), "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &trusted);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (result, installed, _) = app.install();
+    assert!(matches!(result, Err(AppError::Update(_))), "{result:?}");
+    assert_eq!(installed, None);
+    assert!(app.backups().is_empty());
+}
+
+#[test]
+fn an_older_release_announced_as_a_newer_version_is_refused() {
+    // Genuinely signed, but for 0.0.5: a changed latest.json cannot pass an
+    // old release off as 0.2.0 (`requireSignedVersion`).
+    let key = Key::new();
+    let server = offering(b"old release", &key, "0.0.5");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+
+    let (result, installed, _) = app.install();
+    let err = result.unwrap_err();
+    assert!(
+        err.to_string().contains("signed for version 0.0.5"),
+        "{err}"
+    );
+    assert_eq!(installed, None);
+}
+
+#[test]
+fn nothing_is_installed_without_a_backup() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+    // The backups folder cannot be created: a file is in its place.
+    std::fs::write(
+        app.state().data_dir.join(crate::db::BACKUPS_DIR_NAME),
+        b"not a folder",
+    )
+    .unwrap();
+
+    let (result, installed, steps) = app.install();
+    let err = result.unwrap_err();
+    assert!(matches!(err, AppError::Backup(_)), "{err}");
+    assert!(err.to_string().contains("was not installed"), "{err}");
+    assert_eq!(installed, None);
+    assert_eq!(steps.last(), Some(&InstallProgress::BackingUp));
+}
+
+#[test]
+fn installing_needs_a_check_first_and_runs_once_at_a_time() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+
+    let (result, _, _) = app.install();
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("check for updates first"),
+        "no check yet"
+    );
+
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+    app.state().updates.installing.store(true, Ordering::SeqCst);
+    let (result, installed, _) = app.install();
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("already being installed")
+    );
+    assert_eq!(installed, None);
+}
+
+#[test]
+fn a_check_that_finds_nothing_forgets_the_earlier_update() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+    server.route("/latest.json", 404, "gone");
+    assert!(matches!(
+        app.check().unwrap(),
+        UpdateCheck::Unreachable { .. }
+    ));
+    let (result, installed, _) = app.install();
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("check for updates first")
+    );
+    assert_eq!(installed, None);
+}
+
+#[test]
+fn the_update_commands_speak_camel_case_through_ipc() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+
+    let found = app.invoke("update_check", json!({})).unwrap();
+    assert_eq!(found["kind"], "available");
+    assert_eq!(found["currentVersion"], "0.1.0");
+    assert_eq!(found["version"], "0.2.0");
+    assert_eq!(found["notes"], "New things.");
+    assert_eq!(found["date"], "2026-12-20T10:00:00Z");
+    assert_eq!(
+        found["releaseUrl"],
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.2.0"
+    );
+    assert_eq!(found["install"]["canInstall"], false);
+    assert!(found["install"]["reason"].is_string());
+
+    // This test program cannot update itself: refused with the reason, nothing installed.
+    let err = app
+        .invoke("update_install", json!({ "onProgress": "__CHANNEL__:1" }))
+        .unwrap_err();
+    assert_eq!(err["kind"], "update");
+    assert!(app.backups().is_empty());
+
+    server.route("/latest.json", 404, "gone");
+    let unreachable = app.invoke("update_check", json!({})).unwrap();
+    assert_eq!(unreachable["kind"], "unreachable");
+    assert!(unreachable["reason"].is_string());
+}
+
+// ---------------------------------------------------------------------------
+// Configuration: what ships in tauri.conf.json, the window's permissions, and
+// the release workflow
+// ---------------------------------------------------------------------------
+
+fn read_json(relative: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_app_checks_github_over_https_and_trusts_only_the_release_key() {
+    let conf = read_json("tauri.conf.json");
+    let updater = &conf["plugins"]["updater"];
+    assert_eq!(
+        updater["endpoints"],
+        json!([
+            "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json"
+        ])
+    );
+    // The public half of the release signing key (key id 09E7079A1A4ADDA3).
+    let pubkey = base64::engine::general_purpose::STANDARD
+        .decode(updater["pubkey"].as_str().unwrap())
+        .unwrap();
+    let pubkey = String::from_utf8(pubkey).unwrap();
+    assert!(
+        pubkey.starts_with("untrusted comment: minisign public key: 09E7079A1A4ADDA3\n"),
+        "{pubkey}"
+    );
+    minisign::PublicKeyBox::from_string(&pubkey)
+        .unwrap()
+        .into_public_key()
+        .unwrap();
+    // A changed latest.json cannot pass an older release off as a newer one.
+    assert_eq!(updater["requireSignedVersion"], true);
+    for dangerous in [
+        "dangerousInsecureTransportProtocol",
+        "dangerousAcceptInvalidCerts",
+        "dangerousAcceptInvalidHostnames",
+        "allowDowngrades",
+    ] {
+        assert!(
+            updater.get(dangerous).is_none(),
+            "{dangerous} must stay off"
+        );
+    }
+    // Windows: the per-user setup runs with a progress bar and no questions.
+    assert_eq!(updater["windows"]["installMode"], "passive");
+    assert_eq!(
+        conf["bundle"]["windows"]["nsis"]["installMode"],
+        "currentUser"
+    );
+    // Signing happens only in the release workflow, so anyone can build an
+    // installer without the private key.
+    assert!(conf["bundle"].get("createUpdaterArtifacts").is_none());
+}
+
+/// The opener plugin's URL check (tauri-plugin-opener 2.7.3, src/scope.rs):
+/// a URL is allowed when no `deny` pattern matches it and an `allow` one does.
+fn opener_allows(capability: &Value, url: &str) -> bool {
+    let opener = capability["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["identifier"] == "opener:allow-open-url")
+        .expect("the opener permission is scoped");
+    let matches = |list: &str| {
+        opener[list].as_array().is_some_and(|entries| {
+            entries.iter().any(|e| {
+                glob::Pattern::new(e["url"].as_str().unwrap())
+                    .unwrap()
+                    .matches(url)
+            })
+        })
+    };
+    !matches("deny") && matches("allow")
+}
+
+#[test]
+fn the_window_may_open_only_the_releases_and_support_pages() {
+    let capability = read_json("capabilities/default.json");
+    for allowed in [
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.0",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.10.12",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1.0.0-beta.2",
+        "https://buymeacoffee.com/abhiraj_tulsyan",
+    ] {
+        assert!(opener_allows(&capability, allowed), "{allowed} must open");
+    }
+    for denied in [
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases?q=1",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases#x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v0.3.0/setup.exe",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.0/../../../settings",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.0/x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/vx",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1%2F..%2Fx",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1 x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1\\x",
+        "https://github.com/Abhiraj-Tulsyan/other/releases",
+        "https://github.com@evil.example/Abhiraj-Tulsyan/eighth-rank/releases",
+        "http://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
+        "https://buymeacoffee.com/abhiraj_tulsyan/extra",
+        "https://buymeacoffee.com/someone_else",
+        "https://evil.example/",
+        "file:///etc/passwd",
+        "mailto:someone@example.com",
+    ] {
+        assert!(
+            !opener_allows(&capability, denied),
+            "{denied} must not open"
+        );
+    }
+}
+
+#[test]
+fn the_window_gets_no_updater_permission_and_only_restart_from_process() {
+    let capability = read_json("capabilities/default.json");
+    let names: Vec<String> = capability["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            p.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| p["identifier"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "core:default",
+            "log:default",
+            "process:allow-restart",
+            "opener:allow-open-url"
+        ]
+    );
+}
+
+#[test]
+fn release_builds_never_enable_the_update_test_feature() {
+    let workflow = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/release.yml"),
+    )
+    .unwrap();
+    assert!(!workflow.contains("update-test"));
+    assert!(!workflow.contains("--features"));
+}

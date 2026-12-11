@@ -31,9 +31,20 @@ pub struct AppState {
     /// Opened the first time puzzles are asked for (building it takes a moment).
     puzzle_store: std::sync::Mutex<Option<PuzzleStore>>,
     pub voice: crate::voice::VoiceState,
+    /// The app's version, as the updater compares it (tauri.conf.json).
+    pub version: String,
+    /// The update found by the last check, and whether one is being installed.
+    pub updates: crate::updates::UpdateState,
 }
 
 impl AppState {
+    /// Sets the version shown and compared by the updater (the app's package
+    /// version from tauri.conf.json; the crate version until then).
+    pub fn with_version(mut self, version: String) -> AppState {
+        self.version = version;
+        self
+    }
+
     /// Sets where the bundled puzzle set is (the app's resource folder).
     pub fn with_puzzles_source(mut self, path: PathBuf) -> AppState {
         self.puzzles_source = path;
@@ -86,6 +97,8 @@ impl AppState {
             data_dir,
             exe_dir,
             voice: crate::voice::VoiceState::default(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            updates: crate::updates::UpdateState::default(),
         }
     }
 
@@ -146,7 +159,7 @@ pub fn app_info_for(state: &AppState) -> AppInfo {
         },
     };
     AppInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: state.version.clone(),
         data_dir: state.data_dir.display().to_string(),
         database,
     }
@@ -624,6 +637,37 @@ pub async fn voice_cancel(state: State<'_, AppState>) -> Result<(), CommandError
         .cancel
         .store(true, std::sync::atomic::Ordering::Relaxed);
     Ok(())
+}
+
+/// Asks GitHub whether a newer version of 8th Rank is published. Only the
+/// release's small `latest.json` file is fetched; nothing is sent.
+#[tauri::command]
+pub async fn update_check<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<crate::updates::UpdateCheck, CommandError> {
+    Ok(crate::updates::check(&app, &state.updates).await?)
+}
+
+/// Installs the version found by the last `update_check`: download, verify its
+/// signature, back up the database (verified), then install. Nothing is
+/// installed if the backup fails. On Windows the app closes and the installer
+/// reopens it; elsewhere the app restarts when the person chooses.
+#[tauri::command]
+pub async fn update_install<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    on_progress: Channel<crate::updates::InstallProgress>,
+) -> Result<crate::updates::InstalledUpdate, CommandError> {
+    Ok(crate::updates::install(
+        &app,
+        &state,
+        move |step| {
+            let _ = on_progress.send(step);
+        },
+        || {},
+    )
+    .await?)
 }
 
 /// Directory of the running executable (where bundled engines live).

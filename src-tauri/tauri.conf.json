@@ -50,6 +50,11 @@
     "macOS": {
       "signingIdentity": "-"
     },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "linux": {
       "deb": {
         "files": {
@@ -60,6 +65,18 @@
         "files": {
           "/usr/share/licenses/eighth-rank/LICENSE": "../LICENSE"
         }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA5RTcwNzlBMUE0QUREQTMKUldTajNVb2FtZ2ZuQ1MxMjBRTVRmUGZqbWlPQzZhaHdLWGlub0xJNDlEdWV2di9BUGlENlZ5d3MK",
+      "endpoints": [
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

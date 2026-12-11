@@ -41,6 +41,14 @@ flate2 = "1"
 # Tells whether an update shipped a different puzzle set.
 sha2 = "0.11.3"
 nnnoiseless = { version = "0.5.2", default-features = false }
+# In-app updates (docs/architecture.md, "Updates"): Tauri's own updater checks
+# GitHub's latest.json and verifies every download against the public key in
+# tauri.conf.json; `process` restarts the app afterwards; `opener` opens the
+# Releases and Support pages in the browser (scoped in capabilities/default.json).
+# Pinned to exact versions: the update path must not change under a release.
+tauri-plugin-updater = "=2.14.1"
+tauri-plugin-process = "=2.4.0"
+tauri-plugin-opener = "=2.7.3"
 
 # Speaking with a natural voice (prototype, voice/tts.rs): eSpeak NG's text to
 # phonemes (a pure-Rust port, GPL-3.0-or-later; its English data is compiled
@@ -52,6 +60,14 @@ nnnoiseless = { version = "0.5.2", default-features = false }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
 espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled-data-en"] }
 
+[features]
+# TEST ONLY, never in a release: the end-to-end update test
+# (scripts/update-test.mjs) builds an "old" and a "new" app with it. The app
+# then keeps its data in the folder fixed at build time in
+# EIGHTH_RANK_UPDATE_TEST_DIR and follows the instructions it finds there
+# (check, install, report), so an update runs without a person.
+update-test = []
+
 [dev-dependencies]
 # The "test" feature provides Tauri's mock runtime for IPC-level command tests.
 tauri = { version = "2.13.0", features = ["test"] }
@@ -59,6 +75,11 @@ tempfile = "3.27.0"
 hex = "0.4.3"
 tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time"] }
 hound = "3"
+# Signs fake updates with a throwaway key in the update tests (updates.rs).
+minisign = "=0.10.0"
+base64 = "=0.23.1"
+# The opener plugin's URL scope matching (capabilities/default.json tests).
+glob = "=0.3.4"
 
 # Likewise eSpeak NG's text to phonemes (about 1 ms a phrase optimised).
 [profile.dev.package.espeak-ng]

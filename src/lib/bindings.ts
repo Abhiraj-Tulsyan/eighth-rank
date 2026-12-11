@@ -95,6 +95,18 @@ export const commands = {
 	visionProgress: (drill: string, options?: InvokeOptions) => __TAURI_INVOKE<VisionProgress_Serialize>("vision_progress", { drill }, options),
 	/** The latest session of every Board vision drill tried. */
 	visionOverview: (options?: InvokeOptions) => __TAURI_INVOKE<VisionSessionSummary_Serialize[]>("vision_overview", undefined, options),
+	/**
+	 * Asks GitHub whether a newer version of 8th Rank is published. Only the
+	 * release's small `latest.json` file is fetched; nothing is sent.
+	 */
+	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheck_Serialize>("update_check", undefined, options),
+	/**
+	 * Installs the version found by the last `update_check`: download, verify its
+	 * signature, back up the database (verified), then install. Nothing is
+	 * installed if the backup fails. On Windows the app closes and the installer
+	 * reopens it; elsewhere the app restarts when the person chooses.
+	 */
+	updateInstall: (onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate>("update_install", { onProgress }, options),
 };
 
 /** Built-in Tauri events */
@@ -164,6 +176,35 @@ export type AudioDevices_Serialize = {
 	speaker: string | null,
 };
 
+/**  A newer version, as published in `latest.json`. */
+export type AvailableUpdate = AvailableUpdate_Serialize | AvailableUpdate_Deserialize;
+
+/**  A newer version, as published in `latest.json`. */
+export type AvailableUpdate_Deserialize = {
+	currentVersion: string,
+	version: string,
+	/**  The release notes (Markdown, shown as plain text). */
+	notes?: string | null,
+	/**  When it was published (RFC 3339), if given. */
+	date?: string | null,
+	/**  The new version's page on GitHub. */
+	releaseUrl: string,
+	install: InstallSupport_Deserialize,
+};
+
+/**  A newer version, as published in `latest.json`. */
+export type AvailableUpdate_Serialize = {
+	currentVersion: string,
+	version: string,
+	/**  The release notes (Markdown, shown as plain text). */
+	notes: string | null,
+	/**  When it was published (RFC 3339), if given. */
+	date: string | null,
+	/**  The new version's page on GitHub. */
+	releaseUrl: string,
+	install: InstallSupport_Serialize,
+};
+
 /**  The error shape every command returns to the frontend. */
 export type CommandError = {
 	kind: ErrorKind,
@@ -223,7 +264,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update";
 
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
@@ -336,6 +377,76 @@ export type GameSummary_Serialize = {
 	updatedAt: number,
 };
 
+/**
+ *  How this copy of the app was installed, which decides whether it can
+ *  update itself.
+ */
+export type InstallKind = 
+/**  Windows, the `…-setup.exe` (NSIS, per user). */
+"windowsSetup" | 
+/**  Windows, the `.msi`. */
+"windowsMsi" | 
+/**  macOS, the `.app` (from the `.dmg`). */
+"macApp" | 
+/**  Linux, the `.AppImage`. */
+"appImage" | 
+/**  Linux, the `.deb` package. */
+"deb" | 
+/**  Linux, the `.rpm` package. */
+"rpm" | 
+/**  Not installed from one of the app's installers (a development build). */
+"other";
+
+/**  How an install is going, streamed to the window. */
+export type InstallProgress = InstallProgress_Serialize | InstallProgress_Deserialize;
+
+/**  How an install is going, streamed to the window. */
+export type InstallProgress_Deserialize = 
+/**  Downloading; `percent` is `None` while the size is unknown. */
+{ step: "downloading"; percent?: number | null } | 
+/**  The download is verified; the database is being backed up. */
+{ step: "backingUp" } | 
+/**  The new version is being put in place. */
+{ step: "installing" };
+
+/**  How an install is going, streamed to the window. */
+export type InstallProgress_Serialize = 
+/**  Downloading; `percent` is `None` while the size is unknown. */
+{ step: "downloading"; percent: number | null } | 
+/**  The download is verified; the database is being backed up. */
+{ step: "backingUp" } | 
+/**  The new version is being put in place. */
+{ step: "installing" };
+
+/**  Whether this copy can install a new version itself, and if not, why not. */
+export type InstallSupport = InstallSupport_Serialize | InstallSupport_Deserialize;
+
+/**  Whether this copy can install a new version itself, and if not, why not. */
+export type InstallSupport_Deserialize = {
+	kind: InstallKind,
+	canInstall: boolean,
+	/**  Why it cannot, in words for the person; `None` when it can. */
+	reason?: string | null,
+};
+
+/**  Whether this copy can install a new version itself, and if not, why not. */
+export type InstallSupport_Serialize = {
+	kind: InstallKind,
+	canInstall: boolean,
+	/**  Why it cannot, in words for the person; `None` when it can. */
+	reason: string | null,
+};
+
+/**  A finished install (macOS and Linux; on Windows the app closes instead). */
+export type InstalledUpdate = {
+	version: string,
+	previousVersion: string,
+	/**  The verified database backup taken just before installing. */
+	backupPath: string,
+	/**  The page of the version that was replaced, to go back to it. */
+	previousReleaseUrl: string,
+};
+
 export type LevelStats = {
 	total: number,
 	solved: number,
@@ -398,6 +509,37 @@ export type ThemeCount = {
 	theme: string,
 	count: number,
 };
+
+/**  What a check found. */
+export type UpdateCheck = UpdateCheck_Serialize | UpdateCheck_Deserialize;
+
+/**  What a check found. */
+export type UpdateCheck_Deserialize = 
+/**  This is the newest version. */
+({ kind: "upToDate"; current: string }) & { reason?: never } | 
+/**  A newer version is published. */
+{
+	kind: "available",
+} & AvailableUpdate_Deserialize | 
+/**
+ *  GitHub could not be reached (no internet, or it did not answer), so
+ *  nothing was checked. Not an error: the app works the same offline.
+ */
+({ kind: "unreachable"; reason: string }) & { current?: never };
+
+/**  What a check found. */
+export type UpdateCheck_Serialize = 
+/**  This is the newest version. */
+({ kind: "upToDate"; current: string }) & { reason?: never } | 
+/**  A newer version is published. */
+{
+	kind: "available",
+} & AvailableUpdate_Serialize | 
+/**
+ *  GitHub could not be reached (no internet, or it did not answer), so
+ *  nothing was checked. Not an error: the app works the same offline.
+ */
+({ kind: "unreachable"; reason: string }) & { current?: never };
 
 /**  One saved answer, with the side the board was seen from for it. */
 export type VisionAnswer = {
@@ -605,6 +747,8 @@ export type MockCommandHandlers = {
     visionSaveSession: (args: { session: VisionSessionInput_Deserialize }) => VisionSessionSummary_Serialize | Promise<VisionSessionSummary_Serialize>,
     visionProgress: (args: { drill: string }) => VisionProgress_Serialize | Promise<VisionProgress_Serialize>,
     visionOverview: () => VisionSessionSummary_Serialize[] | Promise<VisionSessionSummary_Serialize[]>,
+    updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
+    updateInstall: (args: { onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate | Promise<InstalledUpdate>,
 };
 
 /**
@@ -720,6 +864,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "vision_save_session": calls.push({ command: "visionSaveSession", args }); return mockCommandHandler(mockHandlers.visionSaveSession, "vision_save_session", args);
             case "vision_progress": calls.push({ command: "visionProgress", args }); return mockCommandHandler(mockHandlers.visionProgress, "vision_progress", args);
             case "vision_overview": calls.push({ command: "visionOverview", args }); return mockCommandHandler(mockHandlers.visionOverview, "vision_overview", args);
+            case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
+            case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

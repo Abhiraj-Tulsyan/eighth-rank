@@ -36,6 +36,9 @@ pub enum AppError {
 
     #[error("speech error: {0}")]
     Speech(String),
+
+    #[error("update error: {0}")]
+    Update(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -52,6 +55,7 @@ pub enum ErrorKind {
     NotFound,
     Engine,
     Speech,
+    Update,
 }
 
 /// The error shape every command returns to the frontend.
@@ -74,6 +78,7 @@ impl From<AppError> for CommandError {
             AppError::NotFound(_) => ErrorKind::NotFound,
             AppError::Engine(_) => ErrorKind::Engine,
             AppError::Speech(_) => ErrorKind::Speech,
+            AppError::Update(_) => ErrorKind::Update,
         };
         CommandError {
             kind,
@@ -116,6 +121,7 @@ mod tests {
             (AppError::NotFound("x".into()), ErrorKind::NotFound),
             (AppError::Engine("x".into()), ErrorKind::Engine),
             (AppError::Speech("x".into()), ErrorKind::Speech),
+            (AppError::Update("x".into()), ErrorKind::Update),
         ];
         for (err, kind) in cases {
             let message = err.to_string();
