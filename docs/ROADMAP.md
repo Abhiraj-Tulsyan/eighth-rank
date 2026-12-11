@@ -82,7 +82,8 @@ Each milestone ends with a working app and its own tests.
 - [x] Checksums, GitHub build attestations and an ad-hoc macOS signature for every release.
 - [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate
       (owner's steps in docs/signing.md).
-- [ ] Auto-update (Tauri updater plugin with a signing key).
+- [x] Auto-update (Tauri updater plugin with a signing key): in 0.3.0, with a verified backup
+  before each update and an end-to-end update test on all three systems.
 
 ## Decided against (for now)
 

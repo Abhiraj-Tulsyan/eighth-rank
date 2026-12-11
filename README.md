@@ -38,7 +38,10 @@
 
 - **Learning first.** Playing against the computer, analysis with several engine lines, openings,
   tactics and endgames, all built for improving. ([Roadmap](docs/ROADMAP.md))
-- **Yours, offline.** Everything is stored on your computer in one file. Nothing is sent anywhere.
+- **Yours, offline.** Everything is stored on your computer in one file. Nothing about you or
+  your games is sent anywhere. The one thing 8th Rank fetches by itself is a small file from
+  GitHub that names the newest version, once per start and only when you are online; you can
+  switch that off in Settings.
 - **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
   Chess Zero and Maia (which plays like a human at your level), and you can add any UCI engine.
 - **Open source for good.** GPL-3.0-or-later, so it stays open source.
@@ -78,6 +81,7 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Any UCI engine:** Stockfish 19 is included. The Engines page shows its options and a live
   engine log.
 - Light and dark themes, board coordinates, sounds for moves, captures, castling, check and mate.
+- **Updates from inside the app** (see below), with a backup of your data before each one.
 - A local database with safe upgrades (see below).
 
 ## Download and install
@@ -119,6 +123,29 @@ gh attestation verify <file> --repo Abhiraj-Tulsyan/eighth-rank
 Your games and settings stay on your computer, in one database file. Updating keeps them (a
 verified backup is taken before any upgrade changes your data).
 
+### Updates
+
+From version 0.3.0, 8th Rank updates itself. When it starts (and you are online) it asks
+GitHub whether a newer version is out; if one is, a small notice appears at the bottom of the
+window. **Settings → About 8th Rank** shows what is new, and **Download and install** does the
+rest: the download is checked against 8th Rank's signature (anything that does not match is
+refused), a verified backup of your data is made, the new version is installed, and **Restart
+now** opens it. On Windows the app closes and reopens by itself. Installed with the
+`-setup.exe` (for your user), nothing asks for an administrator password; installed with the
+`.msi` (for all users), Windows asks for permission.
+
+- **Linux:** the AppImage updates itself. The `.deb` and `.rpm` are updated by your system's
+  package manager, which needs your administrator password, so for those the app shows the
+  release page: download the new package and open it.
+- **macOS:** move 8th Rank to Applications first; a copy opened from the disk image or straight
+  from Downloads cannot replace itself (the app tells you).
+- **Coming from 0.2.0 or older:** download 0.3.0 once from the Releases page; after that, updates
+  come from inside the app.
+- **Privacy:** the check fetches one file, `latest.json`, from GitHub's release page. Nothing
+  about you or your games is sent; GitHub sees the request like any web page visit. Switch off
+  **Check for updates when 8th Rank starts** and 8th Rank never goes online by itself (you can
+  still press **Check for updates**).
+
 ## Support 8th Rank
 
 8th Rank is free and open source, with no ads and no tracking. If it helps you, you can
@@ -152,6 +179,7 @@ Every change is tested on Windows, macOS and Linux ([CI](.github/workflows/ci.ym
 | `pnpm e2e`       | The real UI in Chromium and WebKit, failing on any page error                                                    |
 | `pnpm e2e:app`   | The built desktop app itself, in its real webview (WebKitGTK on Linux, WebView2 on Windows), with real Stockfish |
 | `pnpm smoke`     | Starts the built app and checks database, engine and crash cleanup                                               |
+| `node scripts/update-test.mjs` | An old build updates itself to a new one (Windows, macOS, Linux): data kept, backup made, tampered files refused |
 | `pnpm check`     | TypeScript, Biome, rustfmt, clippy                                                                               |
 
 Coverage gates: the frontend engine layer stays at 100%, analysis and move feedback at 95%, and the
@@ -164,11 +192,30 @@ Details: [docs/testing.md](docs/testing.md).
 All data lives in one SQLite file in your user folder. Updates never lose it:
 
 - migrations only add, and released ones are checksum-locked;
-- a verified backup is taken before any migration;
+- a verified backup is taken before any migration, and before an update is installed from
+  inside the app;
 - a failed migration rolls back completely;
-- CI upgrades a saved database from every past version on every change.
+- CI upgrades a saved database from every past version on every change, and checks on Windows,
+  macOS and Linux that an update from inside the app installs, keeps your data and refuses a
+  download that is not signed by 8th Rank.
 
-Details: [docs/database.md](docs/database.md).
+### Going back to an earlier version
+
+If a new version gives you trouble, you can go back:
+
+1. In **Settings → About 8th Rank**, the update message links to the version you had; every
+   version is also on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases).
+   Download its installer.
+2. Close 8th Rank and install the earlier version over it.
+3. If 8th Rank then says your data was saved by a newer version (the update changed how data
+   is stored), put back the backup taken just before the update: in your data folder (shown in
+   **Settings → Your data**), move `eighth-rank.db`, and `eighth-rank.db-wal` and
+   `eighth-rank.db-shm` if they are there, somewhere safe, then copy
+   `backups/pre-update-<old>-to-<new>-<time>.db` to `eighth-rank.db`. Games played after the
+   update are only in the files you moved aside.
+
+A Backups screen that does this for you is planned. Details:
+[docs/database.md](docs/database.md).
 
 ## Built with
 

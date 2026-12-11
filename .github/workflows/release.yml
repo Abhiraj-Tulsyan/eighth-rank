@@ -2,8 +2,14 @@ name: Release
 
 # Push a tag like `v0.1.0` to build installers for every desktop platform.
 # They are attached to a DRAFT GitHub release; publish it after checking.
+# Publishing it makes it the latest release, which every installed copy
+# (0.3.0 and later) is then offered at its next start: see docs/signing.md,
+# "Publishing a release".
 # Signing: macOS apps are ad-hoc signed (bundle.macOS.signingIdentity "-");
-# Developer ID / Windows signing need accounts, see docs/signing.md.
+# Developer ID / Windows signing need accounts, see docs/signing.md. Update
+# files are signed with the update-signing key (repository secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD); the app
+# trusts only its public half (plugins.updater.pubkey in tauri.conf.json).
 on:
   push:
     tags: ["v*"]
@@ -59,9 +65,18 @@ jobs:
       - name: Download and verify engines for ${{ matrix.target }}
         run: pnpm fetch-engines --target ${{ matrix.target }}
 
+      # Signed update files next to the installers (.AppImage, .app.tar.gz,
+      # -setup.exe, .msi, each with a .sig). Off in tauri.conf.json so anyone
+      # can build an installer without the private key.
+      - name: Turn on the update files for this build
+        shell: bash
+        run: node -e 'const fs = require("fs"); const f = "src-tauri/tauri.conf.json"; const c = JSON.parse(fs.readFileSync(f, "utf8")); c.bundle.createUpdaterArtifacts = true; fs.writeFileSync(f, JSON.stringify(c, null, 2));'
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 8th Rank ${{ github.ref_name }}
@@ -72,23 +87,34 @@ jobs:
             and GitHub attests that it was built by this repository's release workflow:
             `gh attestation verify <file> --repo ${{ github.repository }}`
           releaseDraft: true
-          prerelease: true
+          # Not a pre-release: GitHub's /releases/latest (the address installed
+          # copies check) only ever points at a published, full release. To let
+          # a few people try a version first, tick "Set as a pre-release" when
+          # publishing: installed copies are then not offered it.
+          prerelease: false
+          # The .sig files are uploaded; latest.json is written once by the
+          # job below after every build has finished (the build jobs run in
+          # parallel and would each rewrite it, and could lose each other's
+          # entries).
+          uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: The macOS app is signed (ad-hoc) and its signature is intact
         if: runner.os == 'macOS'
         run: codesign --verify --deep --strict --verbose=2 "src-tauri/target/${{ matrix.target }}/release/bundle/macos/8th Rank.app"
 
-  # Free for everyone, on every system: checksums of every file, and GitHub's
-  # build attestations (signed with Sigstore), which prove a file was built by
-  # this workflow from this repository. Users check with
+  # After every build: the update manifest (latest.json) with every signature
+  # checked against the app's public key, then, free for everyone, checksums of
+  # every file (installers, update files, .sig files and latest.json) and
+  # GitHub's build attestations (signed with Sigstore), which prove a file was
+  # built by this workflow from this repository. Users check with
   # `gh attestation verify <file> --repo <owner>/<repo>`.
   checksums:
-    name: Checksums and build attestations
+    name: Update manifest, checksums and build attestations
     needs: build
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # attach SHA256SUMS.txt to the release
+      contents: write # attach latest.json and SHA256SUMS.txt to the release
       id-token: write # sign the attestations
       attestations: write
       artifact-metadata: write
@@ -96,14 +122,30 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
     steps:
+      # The manifest script, CHANGELOG.md (the update's notes) and the public key.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
       - name: Download the release's files
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+      - name: Update manifest (latest.json), every update file's signature checked
+        run: |
+          rm -f dist/latest.json dist/SHA256SUMS.txt
+          ls dist/*.sig # fails if the build made no update files
+          node scripts/updater-manifest.mjs --dir dist --version "${TAG#v}" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --config src-tauri/tauri.conf.json --changelog CHANGELOG.md \
+            --require release --out dist/latest.json
+          cat dist/latest.json
+          gh release upload "$TAG" dist/latest.json --repo "$GITHUB_REPOSITORY" --clobber
       - name: SHA-256 checksums
         working-directory: dist
         run: |
-          rm -f SHA256SUMS.txt
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          grep -q ' latest.json$' SHA256SUMS.txt
+          grep -q '\.sig$' SHA256SUMS.txt
       - uses: actions/attest@v4
         with:
           subject-path: dist/*

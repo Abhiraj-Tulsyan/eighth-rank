@@ -6,6 +6,33 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Updates from inside the app** (Windows, macOS, and Linux with the AppImage). Settings →
+  About 8th Rank → **Check for updates**: when a newer version is published, its notes are
+  shown, and **Download and install** fetches it with a progress bar, checks it against 8th
+  Rank's signature (a file that does not match is refused), makes a verified backup of your
+  data, installs it, and **Restart now** opens the new version (Windows closes the app and
+  reopens it by itself). Installed from the .deb or .rpm package, you get the release page
+  instead (your system's package manager updates those).
+- **Check for updates when 8th Rank starts** (on by default, can be switched off): once per
+  start, in the background, only when you are online; nothing is said when you are offline or
+  up to date, and a small notice in the status bar appears when a new version is out. The
+  only thing 8th Rank fetches on its own is GitHub's small file naming the newest version.
+- **A backup before every update:** a verified copy of your data in the backups folder
+  (`pre-update-<old>-to-<new>-<time>.db`; the last three are kept). If a new version gives
+  you trouble, the backup and the previous version's release page take you back (see the
+  README). Updating from inside the app starts with 0.3.0: from 0.2.0 or older, download
+  0.3.0 once from the Releases page.
+- **Support 8th Rank** in Settings → About 8th Rank (Buy Me a Coffee).
+
+### Changed
+
+- The Releases and Support addresses in Settings are links that open your browser (they
+  were copy buttons).
+- Releases are published as full releases (not pre-releases), with signed update files,
+  `latest.json` and their checksums.
+
 ## [0.2.0] — 2026-12-11
 
 ### Added (Learn)
@@ -97,9 +124,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
-- **Settings → About 8th Rank** shows the app's version, where new versions are published, and
-  how to support 8th Rank (Buy Me a Coffee), each address with a button to copy it. Updating
-  from inside the app comes in a later version.
+- **Settings → About 8th Rank** shows the app's version and where new versions are published,
+  with a button to copy the address. Updating from inside the app comes in a later version.
 - **When a game against the computer ends:** **Play again** starts the next game at once with
   the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
   finished game on the analysis board at its last move.
