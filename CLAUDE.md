@@ -48,9 +48,10 @@ Design, data-safety and testing details live in `docs/` (start with
 - Commit author: Abhiraj Tulsyan <31121715+Abhiraj-Tulsyan@users.noreply.github.com>
   (GitHub links this address to the `Abhiraj-Tulsyan` account; the gmail address
   belongs to a suspended account, so commits made with it show no contributor).
-- Push only when the owner says so, as the GitHub account `Abhiraj-Tulsyan`.
-  `gh` on this computer defaults to another account, so prefix every push and
-  `gh` command: `GH_TOKEN=$(gh auth token --user Abhiraj-Tulsyan) git push …`.
+- Push only when the owner says so, as the GitHub account `Abhiraj-Tulsyan`:
+  `git push` from this repository does that through its repo-local credential
+  helper. `gh` commands (runs, releases, secrets) use the computer's default
+  account, so prefix them: `GH_TOKEN=$(gh auth token --user Abhiraj-Tulsyan) gh …`.
 - Database migrations are frozen once merged into `main` (`migrations.lock`).
   Never edit one; add a new migration.
 - Never read, print or copy the update-signing key
