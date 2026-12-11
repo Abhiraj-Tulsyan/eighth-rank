@@ -169,6 +169,13 @@ In-app updates are tested at every layer:
   failed backup, and links that open only the allowed pages.
 - **The release's manifest** (`scripts/lib/updater-manifest.test.ts`): signature checks against
   a signature the Tauri CLI wrote, release file names to manifest entries, the notes.
+- **The published release** (`scripts/lib/published-update.test.ts`): the check run after
+  publishing, against a local server laid out like GitHub's release downloads (redirects
+  included) with a key made in the test: a good release (served after a first 404), and each
+  way installed copies could fail to update: no `latest.json` after the wait, another version,
+  a file the app cannot read, a missing platform, an entry pointing at another version's,
+  repository's or platform's file, changed bytes, another key, a signature for another
+  version; and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
   "new" app (the repository's version and the next patch version) with the test-only cargo
   feature `update-test` and a throwaway key pair, serves the new one and `latest.json` from

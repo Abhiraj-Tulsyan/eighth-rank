@@ -1,0 +1,53 @@
+name: Published update check
+
+# Right after a release is published: can installed copies update from it?
+# They fetch .../releases/latest/download/latest.json (the endpoint in
+# src-tauri/tauri.conf.json), which does not work while the release is a
+# draft, so the release workflow cannot try it. This fetches it the way the
+# app does, checks it names this version and an update file of this release
+# for every platform, then downloads every file and checks its signature
+# against the app's public key and this version (scripts/check-published-update.mjs).
+# A failure means installed copies are not offered this release, or refuse it,
+# and a missing latest.json makes them say nothing: see docs/signing.md,
+# "Publishing a release".
+#
+# Pre-releases are skipped: installed copies are never offered them. A
+# pre-release changed to a full release later is checked then (`released`).
+# By hand: Actions → Published update check → Run workflow, with the tag (it
+# must be the latest release).
+on:
+  release:
+    # published: a draft published (also as a pre-release, skipped below);
+    # released: a full release published, or a pre-release changed to one.
+    types: [published, released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the latest release (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Publishing a full release can send both events: one check per tag is enough.
+concurrency:
+  group: published-update-check-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Installed copies can update to ${{ github.event.release.tag_name || inputs.tag }}
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # The check script and the endpoint and public key the release was built with.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: latest.json and every update file it names, as installed copies get them
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: node scripts/check-published-update.mjs --tag "$TAG" --config src-tauri/tauri.conf.json

@@ -4,7 +4,8 @@ name: Release
 # They are attached to a DRAFT GitHub release; publish it after checking.
 # Publishing it makes it the latest release, which every installed copy
 # (0.3.0 and later) is then offered at its next start: see docs/signing.md,
-# "Publishing a release".
+# "Publishing a release". Once it is published, published-update-check.yml
+# checks that they can update from it.
 # Signing: macOS apps are ad-hoc signed (bundle.macOS.signingIdentity "-");
 # Developer ID / Windows signing need accounts, see docs/signing.md. Update
 # files are signed with the update-signing key (repository secrets

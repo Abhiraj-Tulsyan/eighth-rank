@@ -1,0 +1,242 @@
+/**
+ * The check that installed copies of 8th Rank can update from a PUBLISHED
+ * release: latest.json fetched from the address they use (the endpoint in
+ * tauri.conf.json), read the way tauri-plugin-updater 2.14 reads it, and every
+ * update file it names downloaded and checked against the app's public key and
+ * the release's version (the app has `requireSignedVersion` on).
+ *
+ * While a release is a draft its download addresses do not work, so the
+ * release workflow can only check the files it built; this runs once the
+ * release is published (.github/workflows/published-update-check.yml). Only
+ * Node's own modules: the job needs no install.
+ */
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  missingPlatforms,
+  parsePublicKey,
+  platformsFor,
+  RELEASE_PLATFORMS,
+  verifyUpdate,
+} from "./updater-manifest.mjs";
+
+/** A version as semver.org defines it (its suggested regular expression): no leading "v". */
+export const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+
+/** An RFC 3339 date and time, the only form the app reads in `pub_date`. */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/** Standard, padded base64: what the app's decoder accepts for a signature (no line breaks). */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+const HEADERS = { "User-Agent": "eighth-rank-published-update-check" };
+
+/**
+ * The folder a release's files are served from, for an endpoint on GitHub's
+ * "latest release" address: `<repo>/releases/latest/download/latest.json`
+ * gives `<repo>/releases/download/v<version>/`.
+ */
+export function releaseDownloadBase(endpoint, version) {
+  const match = /^(https?:\/\/[^?#]+)\/releases\/latest\/download\/latest\.json$/.exec(endpoint);
+  if (!match) {
+    throw new Error(`${endpoint} is not a latest-release address (…/releases/latest/download/latest.json)`);
+  }
+  return `${match[1]}/releases/download/v${version}/`;
+}
+
+/**
+ * latest.json's text as the app reads it (strict UTF-8 and JSON, a byte-order
+ * mark is an error), with every field the app parses checked: a bad one makes
+ * the whole file unreadable to it, for every platform.
+ */
+export function readManifest(bytes) {
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch (err) {
+    throw new Error(`latest.json is not valid JSON (${err.message}): installed copies cannot read it`);
+  }
+  if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw new Error("latest.json is not a JSON object: installed copies cannot read it");
+  }
+  if (typeof manifest.version !== "string" || !SEMVER.test(manifest.version)) {
+    throw new Error(`latest.json's version ${JSON.stringify(manifest.version)} is not like 1.2.3 (no "v")`);
+  }
+  if (manifest.notes != null && typeof manifest.notes !== "string") {
+    throw new Error("latest.json's notes are not text: installed copies cannot read it");
+  }
+  if (
+    manifest.pub_date != null &&
+    (typeof manifest.pub_date !== "string" ||
+      !RFC3339.test(manifest.pub_date) ||
+      Number.isNaN(Date.parse(manifest.pub_date)))
+  ) {
+    throw new Error(
+      `latest.json's pub_date ${JSON.stringify(manifest.pub_date)} is not an RFC 3339 date: installed copies cannot read it`,
+    );
+  }
+  const { platforms } = manifest;
+  if (platforms === null || typeof platforms !== "object" || Array.isArray(platforms)) {
+    throw new Error("latest.json has no platforms: installed copies find no update file");
+  }
+  for (const [platform, entry] of Object.entries(platforms)) {
+    if (typeof entry?.url !== "string" || !URL.canParse(entry.url)) {
+      throw new Error(`latest.json's ${platform} has no valid url: installed copies cannot read the file`);
+    }
+    if (typeof entry.signature !== "string" || entry.signature === "" || !BASE64.test(entry.signature)) {
+      throw new Error(
+        `latest.json's ${platform} has no signature in plain base64: the app refuses the update`,
+      );
+    }
+  }
+  return manifest;
+}
+
+const seconds = (ms) => `${Math.round(ms / 1000)} s`;
+
+/**
+ * latest.json from `endpoint`, following redirects like the app. Right after
+ * publishing, GitHub can answer 404 (or a server error), or still serve the
+ * previous release's file, for a little while: those are asked again, waiting
+ * longer each time, until `retryFor` ms have passed. Anything else fails at once.
+ */
+export async function fetchManifest(
+  endpoint,
+  version,
+  { retryFor = 120_000, firstDelay = 2_000, maxDelay = 30_000, log = () => {} } = {},
+) {
+  const started = Date.now();
+  let delay = firstDelay;
+  for (;;) {
+    let response;
+    try {
+      response = await fetch(endpoint, { redirect: "follow", headers: HEADERS });
+    } catch (err) {
+      throw new Error(
+        `latest.json at ${endpoint}: ${err.message}${err.cause ? ` (${err.cause.message})` : ""}`,
+      );
+    }
+    const bytes = await response.arrayBuffer();
+    let notYet;
+    if (response.status === 404 || response.status >= 500) {
+      notYet = `HTTP ${response.status}`;
+    } else if (response.status !== 200) {
+      throw new Error(
+        `latest.json at ${endpoint}: HTTP ${response.status}: installed copies find no update there`,
+      );
+    } else {
+      const manifest = readManifest(bytes);
+      if (manifest.version === version) return manifest;
+      notYet = `version ${manifest.version}`;
+    }
+
+    const waited = Date.now() - started;
+    if (waited + delay > retryFor) {
+      if (notYet.startsWith("HTTP")) {
+        throw new Error(
+          `latest.json is not at ${endpoint} (${notYet}, still after ${seconds(waited)}): installed copies find no update and say nothing about it. Does v${version} have latest.json, and is it the latest release?`,
+        );
+      }
+      throw new Error(
+        `${endpoint} offers ${notYet}, not ${version} (still after ${seconds(waited)}): installed copies are not offered ${version}. Is v${version} published as the latest release, with its own latest.json?`,
+      );
+    }
+    log(`  latest.json: ${notYet} for now, asking again in ${seconds(delay)}`);
+    await sleep(delay);
+    delay = Math.min(delay * 2, maxDelay);
+  }
+}
+
+/**
+ * Every required entry is there, and every entry's url is this release's own
+ * file for that platform (`base`, from `releaseDownloadBase`).
+ */
+export function checkEntries(manifest, { version, base, required = RELEASE_PLATFORMS }) {
+  const missing = missingPlatforms(manifest, required);
+  if (missing.length > 0) {
+    throw new Error(
+      `latest.json has no entry for ${missing.join(", ")}: installed copies there are not offered ${version}`,
+    );
+  }
+  for (const [platform, { url }] of Object.entries(manifest.platforms)) {
+    const href = new URL(url).href;
+    const name = href.startsWith(base) ? decodeURIComponent(href.slice(base.length)) : "";
+    if (name === "" || name.includes("/")) {
+      throw new Error(`latest.json's ${platform} points at ${url}, not at a file of v${version} (${base})`);
+    }
+    if (!platformsFor(name).includes(platform)) {
+      throw new Error(
+        `latest.json's ${platform} points at ${name}, which is not an update file for ${platform}`,
+      );
+    }
+  }
+}
+
+/**
+ * Downloads every distinct file latest.json names (once, however many entries
+ * share it) and checks each entry's signature of it, as the app does before
+ * installing. Returns one line per file: `{ name, url, size, platforms }`.
+ */
+export async function verifyFiles(manifest, { version, pubkey, log = () => {} }) {
+  const byUrl = new Map();
+  for (const [platform, entry] of Object.entries(manifest.platforms)) {
+    const entries = byUrl.get(entry.url) ?? [];
+    entries.push({ platform, signature: entry.signature });
+    byUrl.set(entry.url, entries);
+  }
+  const files = [];
+  for (const [url, entries] of byUrl) {
+    const name = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
+    const platforms = entries.map((e) => e.platform);
+    let response;
+    try {
+      response = await fetch(url, {
+        redirect: "follow",
+        headers: { ...HEADERS, Accept: "application/octet-stream" },
+      });
+    } catch (err) {
+      throw new Error(`${name}: ${err.message}${err.cause ? ` (${err.cause.message})` : ""}`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok) {
+      throw new Error(`${name} (${platforms.join(", ")}): download failed with HTTP ${response.status}`);
+    }
+    for (const { platform, signature } of entries) {
+      try {
+        verifyUpdate(bytes, signature, pubkey, version);
+      } catch (err) {
+        throw new Error(`${name} (${platform}): ${err.message}: installed copies refuse this update`);
+      }
+    }
+    log(`  ${name}: ${bytes.length} bytes, signature ok (version ${version}) -> ${platforms.join(", ")}`);
+    files.push({ name, url, size: bytes.length, platforms });
+  }
+  return files;
+}
+
+/**
+ * The whole check, in the order the app meets each part: latest.json
+ * (waiting for it right after publishing), its entries, then every file and
+ * signature. Throws with the first problem found.
+ */
+export async function checkPublishedUpdate({
+  endpoint,
+  version,
+  pubkey,
+  required = RELEASE_PLATFORMS,
+  retryFor,
+  firstDelay,
+  log = () => {},
+}) {
+  if (!SEMVER.test(version)) throw new Error(`${JSON.stringify(version)} is not a version like 1.2.3`);
+  parsePublicKey(pubkey);
+  const base = releaseDownloadBase(endpoint, version);
+
+  log(`latest.json from ${endpoint}`);
+  const manifest = await fetchManifest(endpoint, version, { retryFor, firstDelay, log });
+  log(`  version ${manifest.version}, ${Object.keys(manifest.platforms).length} entries`);
+  checkEntries(manifest, { version, base, required });
+  log(`  every entry is a file of v${version} (${base})`);
+  const files = await verifyFiles(manifest, { version, pubkey, log });
+  return { version: manifest.version, base, platforms: Object.keys(manifest.platforms), files };
+}

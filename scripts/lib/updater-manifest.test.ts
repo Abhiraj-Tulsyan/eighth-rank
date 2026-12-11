@@ -4,8 +4,8 @@
  * (Tauri CLI 2.13) with a throwaway key made for this test, so the check is
  * tested against what the real signer writes.
  */
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { testKey } from "./minisign-test-key";
 import {
   buildManifest,
   changelogSection,
@@ -21,23 +21,6 @@ const CLI_PUBKEY =
 const CLI_SIGNATURE =
   "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTNEtTN2QrMlRlaks1dmVFNnhUVUtxVDdkQkxzT3hqK1dGdGFna05mZzBlcnpPTXgyelhjemJaMllSTGdMT1VFRTR2WnJlQVQwS3VqQlR4QjRKNGxmN3V6Skw1Z1ZNSUF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTUwMDcxCWZpbGU6aGVsbG8udHh0CXZlcnNpb246MC4zLjEKUXFzSWhWUEhDc0xUN1Q5OWZ6UWpzZkRwTVRyR2o4cmVVTlkrZjBkVUR4akFxb0JneEdkU0p0bWdJVVd1YllxMjhDWmFJQXg1L0dtVnpwbEhpWTB5RFE9PQo=";
 const SIGNED = Buffer.from("hello\n");
-
-/** A minisign key pair made here, signing like `tauri signer sign` (or the old unhashed way). */
-function testKey(keyNum = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])) {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url");
-  const pubkey = Buffer.from(
-    `untrusted comment: minisign public key\n${Buffer.concat([Buffer.from("Ed"), keyNum, raw]).toString("base64")}\n`,
-  ).toString("base64");
-  const signFile = (bytes: Buffer, comment: string, algorithm: "ED" | "Ed" = "ED") => {
-    const message = algorithm === "ED" ? createHash("blake2b512").update(bytes).digest() : bytes;
-    const signature = sign(null, message, privateKey);
-    const global = sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
-    const box = `untrusted comment: signature\n${Buffer.concat([Buffer.from(algorithm), keyNum, signature]).toString("base64")}\ntrusted comment: ${comment}\n${global.toString("base64")}\n`;
-    return Buffer.from(box).toString("base64");
-  };
-  return { pubkey, signFile };
-}
 
 describe("update signatures", () => {
   it("accept what the Tauri signer wrote, for the version it was signed for", () => {
