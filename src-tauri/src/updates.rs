@@ -369,8 +369,25 @@ fn classify(err: tauri_plugin_updater::Error) -> AppResult<UpdateCheck> {
             reason: "GitHub did not answer with the update information.".into(),
         }),
         E::Network(message) => Ok(UpdateCheck::Unreachable { reason: message }),
+        // A newer version exists, but no build for this kind of computer (an
+        // ARM64 Linux built from source, say): said plainly, not as a fault.
+        E::TargetNotFound(_) | E::TargetsNotFound(_) => Err(AppError::Update(format!(
+            "a newer version is published, but not for this kind of computer ({}); see the release page",
+            other_system()
+        ))),
         other => Err(AppError::Update(other.to_string())),
     }
+}
+
+/// This computer's system and processor, as people say them ("Linux, aarch64").
+fn other_system() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    format!("{os}, {}", std::env::consts::ARCH)
 }
 
 /// Set (to anything) by the real-app tests and the smoke test: the app then

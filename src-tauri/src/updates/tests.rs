@@ -868,8 +868,9 @@ fn a_broken_or_incomplete_file_is_an_error() {
         json!({ "version": "0.2.0", "platforms": { "beos-m68k": { "url": "http://x/y", "signature": "z" } } })
             .to_string(),
     );
-    let err = app.check().unwrap_err();
-    assert!(err.to_string().contains("platform"), "{err}");
+    let err = app.check().unwrap_err().to_string();
+    assert!(err.contains("not for this kind of computer"), "{err}");
+    assert!(err.contains(std::env::consts::ARCH), "{err}");
 }
 
 #[test]
@@ -1363,4 +1364,23 @@ fn release_builds_never_enable_the_update_test_feature() {
     .unwrap();
     assert!(!workflow.contains("update-test"));
     assert!(!workflow.contains("--features"));
+}
+
+#[test]
+fn test_tags_are_always_pre_releases_so_installed_copies_never_get_them() {
+    // GitHub's /releases/latest skips pre-releases; a tag such as v0.4.0-rc.1
+    // must never become the version every installed copy is offered.
+    let workflow = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/release.yml"),
+    )
+    .unwrap();
+    let prerelease: Vec<&str> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("prerelease:"))
+        .collect();
+    assert_eq!(
+        prerelease,
+        ["prerelease: ${{ contains(github.ref_name, '-') }}"]
+    );
 }

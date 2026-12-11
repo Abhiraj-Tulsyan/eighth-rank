@@ -87,11 +87,13 @@ jobs:
             and GitHub attests that it was built by this repository's release workflow:
             `gh attestation verify <file> --repo ${{ github.repository }}`
           releaseDraft: true
-          # Not a pre-release: GitHub's /releases/latest (the address installed
-          # copies check) only ever points at a published, full release. To let
-          # a few people try a version first, tick "Set as a pre-release" when
-          # publishing: installed copies are then not offered it.
-          prerelease: false
+          # A full release, except for test tags such as v0.4.0-rc.1 (any tag
+          # with a "-"), which are always pre-releases. GitHub's
+          # /releases/latest (the address installed copies check) only ever
+          # points at a published full release, so installed copies are never
+          # offered a pre-release. To let a few people try a version first,
+          # tick "Set as a pre-release" when publishing.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           # The .sig files are uploaded; latest.json is written once by the
           # job below after every build has finished (the build jobs run in
           # parallel and would each rewrite it, and could lose each other's

@@ -76,7 +76,9 @@ test.describe("about 8th Rank", () => {
     await openApp(page, "/?update=error");
     await openSettings(page);
     await page.getByRole("button", { name: "Check for updates" }).click();
-    await expect(page.getByTestId("update-status")).toContainText("The check did not work: the platform");
+    await expect(page.getByTestId("update-status")).toContainText(
+      "The check did not work: update error: a newer version is published, but not for this kind of computer",
+    );
   });
 
   test("a newer version: notes, download and install with progress, then restart", async ({ page }) => {
