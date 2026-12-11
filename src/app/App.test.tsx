@@ -2104,40 +2104,40 @@ describe("board vision (Learn)", () => {
     flash: screen.queryByTestId("vision-side-flash")?.textContent ?? null,
   });
 
-  it("every drill names the side: a tag by the prompt, the prompt in its colour, a strip under the board, a flash at the start", async () => {
-    visionBackend();
-    renderApp("/learn");
-    const drills: [string, string | null][] = [
-      ["Find the square", null],
-      ["Name the square", null],
-      ["Light or dark", null],
-      ["Piece moves", "Play the move"],
-      ["Piece moves", "Every square it reaches"],
-      ["Diagonals", "Same diagonal?"],
-      ["Diagonals", "Which shares it?"],
-      ["Diagonals", "Name the diagonal"],
-      ["Piece distance", null],
-    ];
-    for (const [title, mode] of drills) {
-      await userEvent.click(await screen.findByRole("button", { name: title }));
+  // One test per drill and side (all of them in one test ran past 5 s on a CI runner).
+  it.each(
+    (
+      [
+        ["Find the square", null],
+        ["Name the square", null],
+        ["Light or dark", null],
+        ["Piece moves", "Play the move"],
+        ["Piece moves", "Every square it reaches"],
+        ["Diagonals", "Same diagonal?"],
+        ["Diagonals", "Which shares it?"],
+        ["Diagonals", "Name the diagonal"],
+        ["Piece distance", null],
+      ] as const
+    ).flatMap(([title, mode]) => (["Black", "White"] as const).map((side) => [title, mode, side] as const)),
+  )(
+    "%s %s, seen from %s: a tag by the prompt, the prompt in its colour, a strip under the board, a flash at the start",
+    async (title, mode, side) => {
+      visionBackend();
+      await openDrill(title);
       if (mode) await choose("Mode", mode);
-      for (const side of ["Black", "White"] as const) {
-        await choose("Board seen from", side);
-        await userEvent.click(screen.getByRole("button", { name: "Start" }));
-        const value = side.toLowerCase();
-        expect(sideShown(), `${title} ${mode ?? ""} as ${side}`).toEqual({
-          tag: value,
-          tagText: `Seen from ${side}`,
-          pill: value,
-          strip: value,
-          board: value,
-          flash: `${side} at the bottom`,
-        });
-        await userEvent.click(screen.getByRole("button", { name: "Stop the session" })); // nothing answered: back
-      }
-      await userEvent.click(await screen.findByRole("button", { name: "Back to the drills" }));
-    }
-  });
+      await choose("Board seen from", side);
+      await userEvent.click(screen.getByRole("button", { name: "Start" }));
+      const value = side.toLowerCase();
+      expect(sideShown()).toEqual({
+        tag: value,
+        tagText: `Seen from ${side}`,
+        pill: value,
+        strip: value,
+        board: value,
+        flash: `${side} at the bottom`,
+      });
+    },
+  );
 
   it("the side's flash goes after about a second; the tag and strip stay", async () => {
     visionBackend();
