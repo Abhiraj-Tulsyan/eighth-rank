@@ -1112,7 +1112,7 @@ mod ipc_tests {
         assert_eq!(
             status,
             json!({
-                "listening": { "installed": false, "downloadMb": 880 },
+                "listening": { "installed": false, "downloadMb": 1106 },
                 "speaking": { "installed": false, "downloadMb": 93 }
             })
         );

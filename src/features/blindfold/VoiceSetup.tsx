@@ -100,7 +100,7 @@ export function VoiceSetup({ pick = pickThree }: { pick?: () => CheckMove[] }) {
       <Stack gap="xs" data-testid="voice-setup">
         <Text size="sm">
           Speak your moves and hear the computer's, with no internet: set up voice once. It downloads the
-          voice pack ({voicePackMissingMb(status) || "about 970"} MB, one time), checks your microphone and
+          voice pack ({voicePackMissingMb(status) || "about 1200"} MB, one time), checks your microphone and
           plays the voice.
         </Text>
         <Group>

@@ -82,7 +82,7 @@ jobs:
       - name: Rust tests (database, upgrades, engines, IPC commands, bindings)
         run: pnpm test:rust
 
-      # The voice pack (the listening and speaking models, about 970 MB) for
+      # The voice pack (the listening and speaking models, about 1.2 GB) for
       # the voice tests under coverage. Cached under the pins in
       # src-tauri/voice-pack.lock, so it is downloaded again only when a pin
       # changes; saved at once, so a later failing step does not lose it.
