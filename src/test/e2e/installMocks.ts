@@ -16,6 +16,11 @@
  *                   backup-fails (the install stops: no backup; "Install without
  *                   a backup" then installs), bad-signature
  *                   (the install stops: the download does not match)
+ *   ?errorReport=…  error reports (the relay is faked; the hooks on
+ *                   window.__eighthRankTestErrors cause errors): sent (default:
+ *                   a new issue #123), repeat (a known one, #45), fail (the relay
+ *                   cannot be reached), panic (a Rust panic's report is waiting
+ *                   at start)
  *
  * Links open nothing here: the addresses asked for are recorded.
  * Sound is silent here: the move sound is recorded instead of played (so a
@@ -26,6 +31,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
+import { type ErrorReport, setErrorReportBackend } from "@/features/errors/errorReports";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -66,6 +72,9 @@ declare global {
       /** Holds the next install after 40% of the download, until `releaseInstall`. */
       holdInstall(): void;
       releaseInstall(): void;
+      /** Every error report sent to the (fake) relay, and every waiting one declined. */
+      sentReports(): ErrorReport[];
+      forgottenReports(): string[];
     };
   }
 }
@@ -401,7 +410,100 @@ setLinkOpener(async (url) => {
   openedUrls.push(url);
 });
 
+// Error reports: Rust's part (scrubbing, fingerprint) is tested in Rust; here
+// a report is built the same shape, and the relay is faked.
+const errorReportMode = new URLSearchParams(window.location.search).get("errorReport") ?? "sent";
+const sentReports: ErrorReport[] = [];
+const forgottenReports: string[] = [];
+let onPanic: (() => void) | null = null;
+
+function fakeFingerprint(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (const c of text) {
+    a = Math.imul(a ^ c.charCodeAt(0), 16777619) >>> 0;
+    b = Math.imul(b ^ c.charCodeAt(0), 2246822519) >>> 0;
+  }
+  return (a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0")).slice(0, 16);
+}
+
+function fakeReport(
+  kind: ErrorReport["error"]["kind"],
+  module: string,
+  message: string,
+  stack: string,
+): ErrorReport {
+  return {
+    schema: 1,
+    app: {
+      version: "0.1.0",
+      os: "linux",
+      osVersion: "ubuntu 24.04",
+      arch: "x86_64",
+      installKind: "appImage",
+    },
+    error: {
+      kind,
+      module: module.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "app",
+      message: message.slice(0, 500),
+      stack: stack.split("\n").slice(0, 40).join("\n"),
+      fingerprint: fakeFingerprint(`${kind}${module}${message}`),
+    },
+    test: true,
+  };
+}
+
+const waitingReports: ErrorReport[] =
+  errorReportMode === "panic"
+    ? [
+        fakeReport(
+          "panic",
+          "updates",
+          "called `Option::unwrap()` on a `None` value",
+          "at src/updates.rs:512:30",
+        ),
+      ]
+    : [];
+
+setErrorReportBackend({
+  prepare: async (kind, module, message, stack) => fakeReport(kind, module, message, stack),
+  async send(report) {
+    await pause(150);
+    if (errorReportMode === "fail") {
+      throw { kind: "errorReport", message: "error report: the report could not be sent (offline)" };
+    }
+    sentReports.push(report);
+    const issue = errorReportMode === "repeat" ? 45 : 123;
+    return {
+      issue,
+      url: `https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/${issue}`,
+      repeat: errorReportMode === "repeat",
+    };
+  },
+  pending: async () => [...waitingReports],
+  async forget(fingerprint) {
+    forgottenReports.push(fingerprint);
+    const at = waitingReports.findIndex((r) => r.error.fingerprint === fingerprint);
+    if (at >= 0) waitingReports.splice(at, 1);
+  },
+  async onPending(onReport) {
+    onPanic = onReport;
+    return () => {
+      onPanic = null;
+    };
+  },
+  testMode: async () => true,
+  async testPanic() {
+    waitingReports.push(
+      fakeReport("panic", "engine", "a test panic (EIGHTH_RANK_TEST_ERRORS)", "at src/commands.rs:1:1"),
+    );
+    onPanic?.();
+  },
+});
+
 window.__eighthRankE2e = {
+  sentReports: () => [...sentReports],
+  forgottenReports: () => [...forgottenReports],
   openedUrls: () => [...openedUrls],
   updateChecks: () => updateChecks,
   restarts: () => restarts,

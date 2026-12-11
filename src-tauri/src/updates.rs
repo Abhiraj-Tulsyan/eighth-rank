@@ -61,7 +61,7 @@ pub fn release_page(version: &str) -> String {
 
 /// How this copy of the app was installed, which decides whether it can
 /// update itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum InstallKind {
     /// Windows, the `…-setup.exe` (NSIS, per user).

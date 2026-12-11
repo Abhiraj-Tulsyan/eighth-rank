@@ -12,6 +12,9 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import logoUrl from "@/assets/logo.svg";
 import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
+import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
+import { ErrorReportDialog } from "@/features/errors/ErrorReportDialog";
+import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/TestErrors";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
@@ -95,8 +98,16 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </Stack>
       </AppShell.Navbar>
 
-      <AppShell.Main className={classes.main}>{children}</AppShell.Main>
+      <AppShell.Main className={classes.main}>
+        {/* A page that fails while drawing shows a message; the menu stays usable. */}
+        <ErrorBoundary resetKey={pathname} onCaught={pageErrorCaught}>
+          <PageBreaker />
+          {children}
+        </ErrorBoundary>
+      </AppShell.Main>
       <VoiceOffer />
+      <ErrorReportDialog />
+      <TestErrorHooks />
 
       <AppShell.Footer>
         <StatusBar />

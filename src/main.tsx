@@ -10,6 +10,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProviders } from "./app/AppProviders";
 import { createAppRouter } from "./app/router";
+import { installErrorCapture } from "./features/errors/capture";
 
 // Browser-only test build (Playwright): replace the Rust backend with mocks.
 // `import.meta.env.VITE_E2E` is a build-time constant, so this code and the
@@ -18,6 +19,9 @@ if (import.meta.env.VITE_E2E === "1") {
   const { installE2eMocks } = await import("./test/e2e/installMocks");
   installE2eMocks();
 }
+
+// Every error nothing else handled is offered as a report (docs/error-reports.md).
+installErrorCapture();
 
 const router = createAppRouter();
 const root = document.getElementById("root");

@@ -24,7 +24,7 @@ import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
 import { playMoveSound } from "@/features/sound/player";
 import { UpdateSection } from "@/features/updates/UpdateSection";
 import { commands } from "@/lib/bindings";
-import { SUPPORT_URL } from "@/lib/links";
+import { ERROR_REPORTS_DOC_URL, SUPPORT_URL } from "@/lib/links";
 import { ListenKeySetting } from "./ListenKeySetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
@@ -222,6 +222,28 @@ export function SettingsPage() {
             </ExternalLink>
           </Paper>
         )}
+
+        <Paper withBorder p="md" id="error-reports">
+          <Title order={4} mb="sm">
+            Error reports
+          </Title>
+          <Text size="sm" c="dimmed" mb="sm">
+            Every program has bugs, however carefully it is made and tested. When something goes wrong, 8th
+            Rank shows you a report of the error and asks whether to send it. A report becomes a public issue
+            on GitHub so the people who work on 8th Rank can fix it: it holds only the error, the version and
+            the kind of computer, never your name, games, files or address.{" "}
+            <ExternalLink url={ERROR_REPORTS_DOC_URL} size="sm" testId="link-error-reports">
+              What a report holds
+            </ExternalLink>
+          </Text>
+          <Switch
+            label="Send error reports automatically"
+            description="Without asking each time. Off unless you turn it on."
+            checked={settings.errorReportsAutoSend}
+            onChange={(e) => void update("errorReportsAutoSend", e.currentTarget.checked)}
+            data-testid="error-reports-auto-send"
+          />
+        </Paper>
 
         {info && (
           <Paper withBorder p="md">

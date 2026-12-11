@@ -4,6 +4,21 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.3.1] — 2026-12-11
+
+### Added
+
+- **Error reports.** When something goes wrong (an error in a page, a page that cannot be drawn,
+  or a crash in 8th Rank's core), you see what happened, that your games and settings are safe,
+  and exactly what a report would hold; you choose whether to send it. A report becomes a public
+  issue labelled `error report` in 8th Rank's repository, so it can be fixed. It holds only the
+  error, the version and the kind of computer: no name, games, files or address, no tracking.
+  The same error is offered once per version and counted in one issue. A page that cannot be
+  drawn shows a calm message instead, and the menu keeps working.
+- **Send error reports automatically** (Settings → Error reports; off unless you turn it on).
+- What a report holds and how it travels: `docs/error-reports.md`; the relay that files reports
+  (a small Cloudflare Worker that holds the only key) is open source in `workers/error-reports`.
+
 ## [0.3.0] — 2026-12-11
 
 0.2.0 was not published on its own: everything made for it ships in 0.3.0, so this section

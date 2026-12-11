@@ -95,6 +95,7 @@ describe("settingsFromEntries", () => {
       voiceReady: "blindfold.voiceReady",
       voiceOffered: "blindfold.voiceOffered",
       updatesCheckOnStart: "updates.checkOnStart",
+      errorReportsAutoSend: "errorReports.autoSend",
     });
   });
 

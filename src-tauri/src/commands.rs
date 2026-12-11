@@ -691,6 +691,81 @@ pub async fn update_install<R: tauri::Runtime>(
     .await?)
 }
 
+/// Prepares the report of an error the window met (docs/error-reports.md):
+/// scrubbed, cut to the format's limits and fingerprinted, with this app's
+/// version and system. `None` when this error was already sent from this
+/// version (it is not offered again).
+#[tauri::command]
+pub fn error_report_prepare(
+    state: State<'_, AppState>,
+    kind: crate::error_reports::ReportKind,
+    module: String,
+    message: String,
+    stack: String,
+) -> Option<crate::error_reports::Report> {
+    use crate::error_reports as reports;
+    let report = reports::prepare(
+        reports::app_info(&state.version, crate::updates::InstallKind::current()),
+        kind,
+        &module,
+        &message,
+        &stack,
+        &reports::Personal::here(),
+        reports::test_mode(),
+    );
+    (!reports::was_sent(&state.data_dir, &report)).then_some(report)
+}
+
+/// Sends a report, exactly as it was shown, to the relay; then it is not
+/// offered again in this version, and a waiting copy (a panic's) is removed.
+#[tauri::command]
+pub async fn error_report_send(
+    state: State<'_, AppState>,
+    report: crate::error_reports::Report,
+) -> Result<crate::error_reports::ReportSent, CommandError> {
+    use crate::error_reports as reports;
+    let to_send = report.clone();
+    let sent = tauri::async_runtime::spawn_blocking(move || reports::send(&to_send))
+        .await
+        .map_err(|e| crate::error::AppError::ErrorReport(e.to_string()))??;
+    reports::mark_sent(&state.data_dir, &report)?;
+    reports::forget(&state.data_dir, &report.error.fingerprint)?;
+    log::info!("error report sent: issue {}", sent.issue);
+    Ok(sent)
+}
+
+/// Reports waiting for the person's choice (Rust panics), oldest first.
+#[tauri::command]
+pub fn error_reports_pending(state: State<'_, AppState>) -> Vec<crate::error_reports::Report> {
+    crate::error_reports::pending(&state.data_dir)
+}
+
+/// The person chose not to send a waiting report.
+#[tauri::command]
+pub fn error_report_forget(
+    state: State<'_, AppState>,
+    fingerprint: String,
+) -> Result<(), CommandError> {
+    Ok(crate::error_reports::forget(&state.data_dir, &fingerprint)?)
+}
+
+/// Whether the tests may cause errors on purpose (EIGHTH_RANK_TEST_ERRORS).
+#[tauri::command]
+pub fn error_reports_test_mode() -> bool {
+    crate::error_reports::test_mode()
+}
+
+/// Tests only (EIGHTH_RANK_TEST_ERRORS): a panic on a worker thread, which
+/// the panic hook keeps as a waiting report.
+#[tauri::command]
+pub fn error_report_test_panic() -> Result<(), CommandError> {
+    if !crate::error_reports::test_mode() {
+        return Err(crate::error::AppError::InvalidInput("not in test mode".into()).into());
+    }
+    std::thread::spawn(|| panic!("a test panic (EIGHTH_RANK_TEST_ERRORS)"));
+    Ok(())
+}
+
 /// Directory of the running executable (where bundled engines live).
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()
@@ -929,6 +1004,66 @@ mod ipc_tests {
         )
         .unwrap_err();
         assert_eq!(err["kind"], "notFound");
+    }
+
+    #[test]
+    fn error_reports_are_prepared_offered_once_and_kept_through_ipc() {
+        let app = app();
+        let state = tauri::Manager::state::<AppState>(&app.window);
+        let args = json!({
+            "kind": "js",
+            "module": "Analysis",
+            "message": "boom at /home/someone/x.pgn",
+            "stack": "at A (src/a.ts:1:2)"
+        });
+        let report = invoke(&app, "error_report_prepare", args.clone()).unwrap();
+        assert_eq!(report["schema"], 1);
+        assert_eq!(report["error"]["kind"], "js");
+        assert_eq!(report["error"]["module"], "analysis");
+        assert_eq!(report["error"]["message"], "boom at <path>");
+        assert_eq!(report["app"]["version"], state.version.as_str());
+        assert_eq!(report["test"], false);
+
+        // Once sent from this version, the same error is not offered again.
+        let parsed: crate::error_reports::Report = serde_json::from_value(report).unwrap();
+        crate::error_reports::mark_sent(&state.data_dir, &parsed).unwrap();
+        assert_eq!(
+            invoke(&app, "error_report_prepare", args).unwrap(),
+            Value::Null
+        );
+
+        // A panic's report waits until the person decides.
+        crate::error_reports::keep_pending(&state.data_dir, &parsed).unwrap();
+        let waiting = invoke(&app, "error_reports_pending", json!({})).unwrap();
+        assert_eq!(
+            waiting[0]["error"]["fingerprint"],
+            parsed.error.fingerprint.as_str()
+        );
+        invoke(
+            &app,
+            "error_report_forget",
+            json!({ "fingerprint": parsed.error.fingerprint }),
+        )
+        .unwrap();
+        assert_eq!(
+            invoke(&app, "error_reports_pending", json!({})).unwrap(),
+            json!([])
+        );
+        let err = invoke(
+            &app,
+            "error_report_forget",
+            json!({ "fingerprint": "../x" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
+
+        // Errors are caused on purpose only in the tests' mode.
+        assert_eq!(
+            invoke(&app, "error_reports_test_mode", json!({})).unwrap(),
+            false
+        );
+        let err = invoke(&app, "error_report_test_panic", json!({})).unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
     }
 
     #[test]

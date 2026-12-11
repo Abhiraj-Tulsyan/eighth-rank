@@ -39,6 +39,9 @@ pub enum AppError {
 
     #[error("update error: {0}")]
     Update(String),
+
+    #[error("error report: {0}")]
+    ErrorReport(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -56,6 +59,7 @@ pub enum ErrorKind {
     Engine,
     Speech,
     Update,
+    ErrorReport,
 }
 
 /// The error shape every command returns to the frontend.
@@ -79,6 +83,7 @@ impl From<AppError> for CommandError {
             AppError::Engine(_) => ErrorKind::Engine,
             AppError::Speech(_) => ErrorKind::Speech,
             AppError::Update(_) => ErrorKind::Update,
+            AppError::ErrorReport(_) => ErrorKind::ErrorReport,
         };
         CommandError {
             kind,
@@ -122,6 +127,7 @@ mod tests {
             (AppError::Engine("x".into()), ErrorKind::Engine),
             (AppError::Speech("x".into()), ErrorKind::Speech),
             (AppError::Update("x".into()), ErrorKind::Update),
+            (AppError::ErrorReport("x".into()), ErrorKind::ErrorReport),
         ];
         for (err, kind) in cases {
             let message = err.to_string();

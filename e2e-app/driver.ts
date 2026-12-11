@@ -79,12 +79,12 @@ export function appDataDir(): string {
  * Starts tauri-driver for apps that use `dataHome`. The folder is passed in
  * the environment the driver gives the app, so a new folder means a new driver.
  */
-export async function startDriver(dataHome: string): Promise<void> {
+export async function startDriver(dataHome: string, extraEnv: Record<string, string> = {}): Promise<void> {
   if (driver && currentHome === dataHome) return;
-  await timed("start tauri-driver", () => startNewDriver(dataHome));
+  await timed("start tauri-driver", () => startNewDriver(dataHome, extraEnv));
 }
 
-async function startNewDriver(dataHome: string): Promise<void> {
+async function startNewDriver(dataHome: string, extraEnv: Record<string, string>): Promise<void> {
   await stopDriver();
   if (await anyOpen())
     throw new Error(
@@ -106,6 +106,8 @@ async function startNewDriver(dataHome: string): Promise<void> {
       // WebKitGTK's own files on Linux.
       XDG_DATA_HOME: dataHome,
       XDG_CACHE_HOME: join(dataHome, "cache"),
+      // A test's own settings for the app (e.g. the error reports' test mode).
+      ...extraEnv,
     },
   });
   // Ready when both listen: a session asked for before the native driver is up
@@ -167,8 +169,12 @@ export async function text(app: App, selector: string): Promise<string> {
  * answered "Not now" (most tests need no voice pack); `restartApp` reopens the
  * same folder, where it is not asked again.
  */
-export async function launchApp(dataHome: string = freshDataHome(), firstStart = true): Promise<App> {
-  await startDriver(dataHome);
+export async function launchApp(
+  dataHome: string = freshDataHome(),
+  firstStart = true,
+  extraEnv: Record<string, string> = {},
+): Promise<App> {
+  await startDriver(dataHome, extraEnv);
   const app = await timed("open the app (WebDriver session)", () =>
     remote({
       hostname: "127.0.0.1",

@@ -1,9 +1,17 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
-import { isAllowedLink, openLink, RELEASES_URL, releasePage, SUPPORT_URL, setLinkOpener } from "./links";
+import {
+  ERROR_REPORTS_DOC_URL,
+  isAllowedLink,
+  openLink,
+  RELEASES_URL,
+  releasePage,
+  SUPPORT_URL,
+  setLinkOpener,
+} from "./links";
 
 describe("links that open in the browser", () => {
-  it("are the Releases page, a version's page and the Support page, nothing else", () => {
+  it("are the Releases page, a version's page, the Support page and error-report pages, nothing else", () => {
     for (const allowed of [
       RELEASES_URL,
       `${RELEASES_URL}/latest`,
@@ -11,6 +19,8 @@ describe("links that open in the browser", () => {
       releasePage("0.10.12"),
       releasePage("1.0.0-beta.2"),
       SUPPORT_URL,
+      ERROR_REPORTS_DOC_URL,
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/123",
     ]) {
       expect(isAllowedLink(allowed), allowed).toBe(true);
     }
@@ -26,6 +36,11 @@ describe("links that open in the browser", () => {
       "http://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
       `${SUPPORT_URL}/extra`,
       "https://buymeacoffee.com/someone_else",
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues",
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/new",
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12x",
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12/edit",
+      "https://github.com/Abhiraj-Tulsyan/other/issues/12",
       "https://evil.example/",
       "javascript:alert(1)",
       "file:///etc/passwd",

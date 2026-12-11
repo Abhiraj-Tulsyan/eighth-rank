@@ -147,6 +147,17 @@ now** opens it. On Windows the app closes and reopens by itself. Installed with 
   **Check for updates when 8th Rank starts** and 8th Rank never goes online by itself (you can
   still press **Check for updates**).
 
+## Error reports
+
+Every program has bugs, however carefully it is made and tested. When something goes wrong,
+8th Rank shows you a report of the error and asks whether to send it; nothing is sent unless
+you agree (each time, or once with "Send error reports automatically" in Settings). A report
+becomes a public [issue labelled `error report`](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues?q=label%3A%22error+report%22)
+so it can be fixed. It holds only the error, the app's version and the kind of computer:
+never your name, games, files or address, and no tracking of any kind. You see exactly what
+is sent before it goes. [What a report holds and how it travels](docs/error-reports.md); the
+relay that files it is open source too ([`workers/error-reports`](workers/error-reports)).
+
 ## Support 8th Rank
 
 8th Rank is free and open source, with no ads and no tracking. If it helps you, you can

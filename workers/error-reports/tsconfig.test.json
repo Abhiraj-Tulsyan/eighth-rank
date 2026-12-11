@@ -1,0 +1,7 @@
+{
+  // The tests, which also use Node.js (node:crypto) and Vitest.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"] },
+  "include": ["src", "test"],
+  "exclude": []
+}

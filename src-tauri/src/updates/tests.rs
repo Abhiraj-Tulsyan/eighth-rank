@@ -1277,6 +1277,10 @@ fn the_window_may_open_only_the_releases_and_support_pages() {
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.10.12",
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1.0.0-beta.2",
         "https://buymeacoffee.com/abhiraj_tulsyan",
+        // What an error report holds, and the issue a report became.
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/docs/error-reports.md",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/123",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/7",
     ] {
         assert!(opener_allows(&capability, allowed), "{allowed} must open");
     }
@@ -1292,6 +1296,12 @@ fn the_window_may_open_only_the_releases_and_support_pages() {
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1%2F..%2Fx",
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1 x",
         "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v1\\..\\..\\x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/new",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12x",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12/edit",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12\\..\\..\\settings",
+        "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/README.md",
         "https://github.com/Abhiraj-Tulsyan/other/releases",
         "https://github.com@evil.example/Abhiraj-Tulsyan/eighth-rank/releases",
         "http://github.com/Abhiraj-Tulsyan/eighth-rank/releases",

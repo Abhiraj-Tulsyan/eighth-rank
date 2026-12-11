@@ -1,6 +1,7 @@
 /**
  * The web pages 8th Rank opens in the browser: the Releases page (and a
- * version's own page on it) and the Support page. Nothing else can be opened:
+ * version's own page on it), the Support page, the page saying what an error
+ * report holds, and the issue an error report became. Nothing else can be opened:
  * the window's permission allows exactly these (src-tauri/capabilities/default.json,
  * tested in src-tauri/src/updates/tests.rs), and `openLink` refuses anything
  * else before asking.
@@ -12,6 +13,12 @@ import { onTestReset } from "./resettable";
 export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
 /** Where people who like 8th Rank can support it (as in the README). */
 export const SUPPORT_URL = "https://buymeacoffee.com/abhiraj_tulsyan";
+
+/** What an error report holds (docs/error-reports.md on GitHub). */
+export const ERROR_REPORTS_DOC_URL =
+  "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/docs/error-reports.md";
+
+const ISSUE_PAGE = /^https:\/\/github\.com\/Abhiraj-Tulsyan\/eighth-rank\/issues\/\d+$/;
 
 const RELEASE_PAGE =
   /^https:\/\/github\.com\/Abhiraj-Tulsyan\/eighth-rank\/releases\/tag\/v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -26,6 +33,8 @@ export function isAllowedLink(url: string): boolean {
     url === RELEASES_URL ||
     url === `${RELEASES_URL}/latest` ||
     url === SUPPORT_URL ||
+    url === ERROR_REPORTS_DOC_URL ||
+    ISSUE_PAGE.test(url) ||
     (RELEASE_PAGE.test(url) && !url.includes(".."))
   );
 }

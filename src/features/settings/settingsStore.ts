@@ -34,6 +34,8 @@ export interface Settings {
   voiceOffered: boolean;
   /** Ask GitHub for a newer version once each time the app starts (only when online). */
   updatesCheckOnStart: boolean;
+  /** Send error reports without asking each time (off until the person turns it on). */
+  errorReportsAutoSend: boolean;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -55,6 +57,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   voiceReady: false,
   voiceOffered: false,
   updatesCheckOnStart: true,
+  errorReportsAutoSend: false,
 });
 
 type Definitions = {
@@ -132,6 +135,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   updatesCheckOnStart: {
     key: "updates.checkOnStart",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  errorReportsAutoSend: {
+    key: "errorReports.autoSend",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };

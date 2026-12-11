@@ -1,0 +1,54 @@
+# Error-report relay
+
+A Cloudflare Worker that turns 8th Rank's error reports into GitHub issues
+(the contract: [docs/error-reports.md](../../docs/error-reports.md)). It takes
+`POST /report`, checks the report field by field, removes personal details a
+second time (home paths, e-mail addresses, tokens), limits reports per sender
+and new issues per day, and opens an issue labelled `error report`, or counts a
+repeat in the issue the error already has (an edit, so nobody is notified).
+
+It holds the only secret, the key of the GitHub App "8th Rank error reports",
+which may only read and write this repository's issues. It keeps, in Workers
+KV, which issue each fingerprint has and how many issues were opened each day
+(for two days). The sender's address is only used in memory, salted and
+hashed, as the rate limit's key; it is never stored, logged or forwarded.
+
+## Test
+
+```sh
+npx vitest run workers/error-reports   # also part of pnpm test
+pnpm check:relay                       # types: the Worker (Web APIs only) and its tests
+npx biome check workers
+```
+
+The tests use fakes for KV, the rate limiter and GitHub (`test/fakes.ts`), and a
+throwaway RSA key made in the test, so they never reach Cloudflare or GitHub.
+
+## Deploy
+
+Needs: the GitHub App installed on the repository with _Issues: read and write_,
+its private key (the `.pem` GitHub gives; keep it outside the repository), and
+a Cloudflare account. Create the labels `error report` and `test` in the
+repository once. Wrangler is run through `npx` at a fixed version (it is not a
+dependency of the project):
+
+```sh
+cd workers/error-reports
+export CLOUDFLARE_ACCOUNT_ID=<the account id>
+npx wrangler@4.172.1 login
+npx wrangler@4.172.1 kv namespace create REPORTS
+#   → put the printed id in wrangler.toml (REPLACE-AT-DEPLOY); it is not a secret
+npx wrangler@4.172.1 secret put GITHUB_APP_KEY < <path to the App's .pem>
+openssl rand -hex 32 | npx wrangler@4.172.1 secret put RATE_SALT
+npx wrangler@4.172.1 deploy --dry-run   # bundles only, to check
+npx wrangler@4.172.1 deploy
+```
+
+Then set `RELAY_URL` in `src-tauri/src/error_reports.rs` to the Worker's
+address plus `/report`.
+
+- A new App key: make it in the App's settings, `secret put GITHUB_APP_KEY`
+  again, then delete the old key on GitHub.
+- A new `RATE_SALT` only restarts the per-sender counts.
+- Limits are approximate: Cloudflare counts per location, and KV may lag
+  by up to a minute, so a burst can pass the day's cap by a few issues.

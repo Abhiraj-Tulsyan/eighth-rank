@@ -1,0 +1,34 @@
+# The error-report relay (docs/error-reports.md). How to deploy: README.md.
+# No account_id here: wrangler takes it from CLOUDFLARE_ACCOUNT_ID.
+name = "error-reports"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# The relay keeps no logs of requests (they would hold senders' addresses).
+# `wrangler tail` still shows live requests and errors while you watch.
+[observability]
+enabled = false
+
+# Not secrets. The secrets (`wrangler secret put`): GITHUB_APP_KEY, the
+# GitHub App's private key (the .pem GitHub gives), and RATE_SALT.
+[vars]
+GITHUB_APP_ID = "6161500"
+GITHUB_INSTALLATION_ID = "191514428"
+GITHUB_REPO = "Abhiraj-Tulsyan/eighth-rank"
+
+# "fp:<fingerprint>" → its issue; "day:<YYYY-MM-DD>" → new issues that day.
+[[kv_namespaces]]
+binding = "REPORTS"
+# Made with `wrangler kv namespace create REPORTS` (an id, not a secret).
+id = "602ef245dc9e40dea6c9d00674d97fd8"
+
+# 5 reports a minute from one sender, keyed by a salted hash of the address.
+[[ratelimits]]
+name = "RATE_LIMITER"
+# Any number not used by another rate limit in the account.
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60

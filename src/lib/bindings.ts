@@ -109,6 +109,29 @@ export const commands = {
 	 * person chooses.
 	 */
 	updateInstall: (installIfBackupFails: boolean, onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { installIfBackupFails, onProgress }, options),
+	/**
+	 * Prepares the report of an error the window met (docs/error-reports.md):
+	 * scrubbed, cut to the format's limits and fingerprinted, with this app's
+	 * version and system. `None` when this error was already sent from this
+	 * version (it is not offered again).
+	 */
+	errorReportPrepare: (kind: ReportKind, module: string, message: string, stack: string, options?: InvokeOptions) => __TAURI_INVOKE<Report_Serialize | null>("error_report_prepare", { kind, module, message, stack }, options),
+	/**
+	 * Sends a report, exactly as it was shown, to the relay; then it is not
+	 * offered again in this version, and a waiting copy (a panic's) is removed.
+	 */
+	errorReportSend: (report: Report_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ReportSent>("error_report_send", { report }, options),
+	/** Reports waiting for the person's choice (Rust panics), oldest first. */
+	errorReportsPending: (options?: InvokeOptions) => __TAURI_INVOKE<Report_Serialize[]>("error_reports_pending", undefined, options),
+	/** The person chose not to send a waiting report. */
+	errorReportForget: (fingerprint: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("error_report_forget", { fingerprint }, options),
+	/** Whether the tests may cause errors on purpose (EIGHTH_RANK_TEST_ERRORS). */
+	errorReportsTestMode: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("error_reports_test_mode", undefined, options),
+	/**
+	 * Tests only (EIGHTH_RANK_TEST_ERRORS): a panic on a worker thread, which
+	 * the panic hook keeps as a waiting report.
+	 */
+	errorReportTestPanic: (options?: InvokeOptions) => __TAURI_INVOKE<null>("error_report_test_panic", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -266,7 +289,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport";
 
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
@@ -520,6 +543,59 @@ export type RatingRange = {
 	max: number,
 };
 
+/**  A report, exactly as it is shown and sent (docs/error-reports.md, version 1). */
+export type Report = Report_Serialize | Report_Deserialize;
+
+export type ReportApp = {
+	version: string,
+	os: string,
+	osVersion: string,
+	arch: string,
+	installKind: InstallKind,
+};
+
+export type ReportError = {
+	kind: ReportKind,
+	module: string,
+	message: string,
+	stack: string,
+	fingerprint: string,
+};
+
+export type ReportKind = 
+/**  A script error in the window. */
+"js" | 
+/**  A screen that could not be drawn. */
+"render" | 
+/**  A Rust panic. */
+"panic";
+
+/**  What the relay answered. */
+export type ReportSent = {
+	/**  The issue number in the repository. */
+	issue: number,
+	/**  The issue's page. */
+	url: string,
+	/**  The error was already reported (its count went up). */
+	repeat: boolean,
+};
+
+/**  A report, exactly as it is shown and sent (docs/error-reports.md, version 1). */
+export type Report_Deserialize = {
+	schema: number,
+	app: ReportApp,
+	error: ReportError,
+	test?: boolean,
+};
+
+/**  A report, exactly as it is shown and sent (docs/error-reports.md, version 1). */
+export type Report_Serialize = {
+	schema: number,
+	app: ReportApp,
+	error: ReportError,
+	test: boolean,
+};
+
 export type SettingEntry = {
 	key: string,
 	/**  The value as JSON text. */
@@ -770,6 +846,12 @@ export type MockCommandHandlers = {
     visionOverview: () => VisionSessionSummary_Serialize[] | Promise<VisionSessionSummary_Serialize[]>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
+    errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
+    errorReportSend: (args: { report: Report_Deserialize }) => ReportSent | Promise<ReportSent>,
+    errorReportsPending: () => Report_Serialize[] | Promise<Report_Serialize[]>,
+    errorReportForget: (args: { fingerprint: string }) => null | Promise<null>,
+    errorReportsTestMode: () => boolean | Promise<boolean>,
+    errorReportTestPanic: () => null | Promise<null>,
 };
 
 /**
@@ -887,6 +969,12 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "vision_overview": calls.push({ command: "visionOverview", args }); return mockCommandHandler(mockHandlers.visionOverview, "vision_overview", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
+            case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);
+            case "error_report_send": calls.push({ command: "errorReportSend", args }); return mockCommandHandler(mockHandlers.errorReportSend, "error_report_send", args);
+            case "error_reports_pending": calls.push({ command: "errorReportsPending", args }); return mockCommandHandler(mockHandlers.errorReportsPending, "error_reports_pending", args);
+            case "error_report_forget": calls.push({ command: "errorReportForget", args }); return mockCommandHandler(mockHandlers.errorReportForget, "error_report_forget", args);
+            case "error_reports_test_mode": calls.push({ command: "errorReportsTestMode", args }); return mockCommandHandler(mockHandlers.errorReportsTestMode, "error_reports_test_mode", args);
+            case "error_report_test_panic": calls.push({ command: "errorReportTestPanic", args }); return mockCommandHandler(mockHandlers.errorReportTestPanic, "error_report_test_panic", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

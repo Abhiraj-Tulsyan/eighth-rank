@@ -2,6 +2,7 @@ pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod error_reports;
 pub mod puzzles;
 pub mod speech;
 #[cfg(feature = "update-test")]
@@ -65,6 +66,12 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::vision_overview,
             commands::update_check::<R>,
             commands::update_install::<R>,
+            commands::error_report_prepare,
+            commands::error_report_send,
+            commands::error_reports_pending,
+            commands::error_report_forget,
+            commands::error_reports_test_mode,
+            commands::error_report_test_panic,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()
@@ -153,6 +160,19 @@ pub fn run() {
             )?;
             let version = app.package_info().version.to_string();
             log::info!("8th Rank {version} started");
+            // A panic is kept as an error report and offered to the person
+            // (now, or at the next start if it ended the app).
+            {
+                let handle = app.handle().clone();
+                error_reports::install_panic_hook(
+                    data_dir.clone(),
+                    error_reports::app_info(&version, updates::InstallKind::current()),
+                    move |fingerprint| {
+                        use tauri::Emitter;
+                        let _ = handle.emit(error_reports::PENDING_EVENT, fingerprint.to_owned());
+                    },
+                );
+            }
             app.manage(
                 AppState::open(data_dir, commands::exe_dir(), now_ms())
                     .with_puzzles_source(puzzles)

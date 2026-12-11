@@ -13,12 +13,16 @@
         { "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases" },
         { "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest" },
         { "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v[0-9]*" },
-        { "url": "https://buymeacoffee.com/abhiraj_tulsyan" }
+        { "url": "https://buymeacoffee.com/abhiraj_tulsyan" },
+        { "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/docs/error-reports.md" },
+        { "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/[0-9]*" }
       ],
       "deny": [
         { "url": "*[?#@% ]*" },
         { "url": "*..*" },
-        { "url": "*/tag/v*/*" }
+        { "url": "*/tag/v*/*" },
+        { "url": "*/issues/*/*" },
+        { "url": "*/issues/*[!0-9]*" }
       ]
     }
   ]
