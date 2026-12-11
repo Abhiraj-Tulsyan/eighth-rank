@@ -270,11 +270,12 @@ const show = (r: Rect) => `${r.width}×${r.height} at (${r.x}, ${r.y})`;
  * Mac2's runner (the CI workflow grants it).
  */
 async function wholeWindowOnScreen(app: MacApp): Promise<void> {
-  const displays = (await app.session.executeScript("macos: listDisplays", [])) as {
-    isMain: boolean;
-    rect: Rect;
-  }[];
-  const screen = displays.find((d) => d.isMain)?.rect;
+  // Displays by id (an object, not a list: appium-mac2-driver lib/commands/native-record-screen.ts).
+  const displays = (await app.session.executeScript("macos: listDisplays", [])) as Record<
+    string,
+    { isMain: boolean; rect: Rect }
+  >;
+  const screen = Object.values(displays).find((d) => d.isMain)?.rect;
   if (!screen) throw new Error(`no main display: ${JSON.stringify(displays)}`);
   const deadline = Date.now() + 30_000;
   let win: { windowId: string; rect: Rect } | undefined;
