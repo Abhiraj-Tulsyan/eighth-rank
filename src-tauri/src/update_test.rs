@@ -1,0 +1,255 @@
+//! TEST ONLY: compiled in with the cargo feature `update-test`, which no
+//! release build enables (.github/workflows/release.yml builds without it).
+//!
+//! The end-to-end update test (scripts/update-test.mjs) builds an "old" and a
+//! "new" app with this feature and serves the new one from a local web server.
+//! Each start, the app reads one instruction from `<test dir>/command` and
+//! reports what happened as JSON lines in `<test dir>/events.jsonl`:
+//!
+//! - `seed <token>`: store a marker setting and a game, then quit;
+//! - `check`: check for an update and report the result, then quit;
+//! - `install`: check, then install exactly as the Settings page does
+//!   (download, verify the signature, back up, install), then restart into
+//!   the new version (Windows: the installer reopens it);
+//! - `report`: report the version, the database and the backups, then quit.
+//!
+//! The test folder is fixed when the app is built (`EIGHTH_RANK_UPDATE_TEST_DIR`),
+//! because the restarted app does not get this process's environment: the
+//! Windows installer and macOS's `open` start it afresh.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tauri::{AppHandle, Manager, Runtime};
+
+use crate::commands::AppState;
+use crate::updates::{self, InstallProgress, UpdateCheck};
+
+const DIR: &str = env!(
+    "EIGHTH_RANK_UPDATE_TEST_DIR",
+    "the update-test feature needs EIGHTH_RANK_UPDATE_TEST_DIR (scripts/update-test.mjs sets it)"
+);
+
+/// Where the app keeps its data in an update-test build.
+pub fn data_dir() -> PathBuf {
+    Path::new(DIR).join("data")
+}
+
+fn command_file() -> PathBuf {
+    Path::new(DIR).join("command")
+}
+
+fn read_command() -> String {
+    std::fs::read_to_string(command_file())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn set_command(command: &str) {
+    if let Err(err) = std::fs::write(command_file(), command) {
+        log::error!("update test: could not write the command file: {err}");
+    }
+}
+
+/// Appends one event (a JSON object) to `events.jsonl`, with this process's id.
+fn event(mut value: Value) {
+    if let Some(map) = value.as_object_mut() {
+        map.insert("pid".into(), json!(std::process::id()));
+        map.insert("at".into(), json!(crate::now_ms()));
+    }
+    log::info!("update test: {value}");
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(DIR).join("events.jsonl"))
+        .and_then(|mut file| writeln!(file, "{value}"));
+    if let Err(err) = written {
+        log::error!("update test: could not write an event: {err}");
+    }
+}
+
+/// Runs the instruction found at start-up, then quits (or restarts).
+pub fn start<R: Runtime>(app: AppHandle<R>) {
+    let command = read_command();
+    let version = app.package_info().version.to_string();
+    event(json!({
+        "event": "started",
+        "version": version,
+        "command": command,
+        "exe": std::env::current_exe().ok(),
+        "install": updates::install_support_here(&app),
+    }));
+    tauri::async_runtime::spawn(async move {
+        let code = run(&app, &command, &version).await;
+        event(json!({ "event": "exiting", "code": code }));
+        app.exit(code);
+    });
+}
+
+async fn run<R: Runtime>(app: &AppHandle<R>, command: &str, version: &str) -> i32 {
+    let state = app.state::<AppState>();
+    let mut words = command.split_whitespace();
+    match words.next() {
+        Some("seed") => {
+            let token = words.next().unwrap_or("none");
+            let code = match seed(&state, token) {
+                Ok(()) => {
+                    event(json!({ "event": "seeded", "token": token }));
+                    0
+                }
+                Err(err) => {
+                    event(json!({ "event": "seed-failed", "error": err.to_string() }));
+                    4
+                }
+            };
+            set_command("idle");
+            code
+        }
+        Some("check") => {
+            let code = match updates::check(app, &state.updates).await {
+                Ok(result) => {
+                    event(json!({ "event": "checked", "result": result }));
+                    0
+                }
+                Err(err) => {
+                    event(json!({ "event": "check-failed", "error": err.to_string() }));
+                    2
+                }
+            };
+            set_command("idle");
+            code
+        }
+        Some("install") => install(app, &state).await,
+        Some("report") => {
+            report(&state, version);
+            set_command("idle");
+            0
+        }
+        _ => {
+            event(json!({ "event": "idle" }));
+            0
+        }
+    }
+}
+
+async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
+    match updates::check(app, &state.updates).await {
+        Ok(UpdateCheck::Available(found)) => {
+            event(json!({ "event": "update-found", "update": found }));
+        }
+        Ok(other) => {
+            event(json!({ "event": "no-update", "result": other }));
+            set_command("idle");
+            return 0;
+        }
+        Err(err) => {
+            event(json!({ "event": "check-failed", "error": err.to_string() }));
+            set_command("idle");
+            return 2;
+        }
+    }
+    let progress = |step: InstallProgress| {
+        // Every step but the download percentages.
+        if !matches!(step, InstallProgress::Downloading { percent } if percent != Some(100)) {
+            event(json!({ "event": "progress", "step": step }));
+        }
+    };
+    let result = updates::install(app, state, false, progress, || {
+        // On Windows the installer closes this process: the next start (the
+        // new version, opened by the installer) reports.
+        set_command("report");
+        event(json!({ "event": "installing" }));
+    })
+    .await;
+    match result {
+        Ok(installed) => {
+            event(json!({ "event": "installed", "installed": installed }));
+            app.restart();
+        }
+        Err(err) => {
+            set_command("idle");
+            event(json!({ "event": "install-failed", "error": err.to_string() }));
+            3
+        }
+    }
+}
+
+fn seed(state: &AppState, token: &str) -> crate::error::AppResult<()> {
+    let db = state
+        .db
+        .as_ref()
+        .map_err(|e| crate::error::AppError::InvalidInput(e.message.clone()))?;
+    let conn = db.lock();
+    crate::db::settings::set(
+        &conn,
+        "updateTest.marker",
+        &json!(token).to_string(),
+        crate::now_ms(),
+    )?;
+    crate::db::games::save(
+        &conn,
+        &crate::db::games::GameInput {
+            id: None,
+            status: "finished".into(),
+            mode: "two_player".into(),
+            white: "White".into(),
+            black: "Black".into(),
+            engine_setup_json: None,
+            start_fen: None,
+            pgn: "1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0".into(),
+            result: "1-0".into(),
+            termination: None,
+            ply_count: 7,
+        },
+        crate::now_ms(),
+    )?;
+    Ok(())
+}
+
+fn report(state: &AppState, version: &str) {
+    let database = match state.db.as_ref() {
+        Ok(db) => {
+            let conn = db.lock();
+            let marker: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'updateTest.marker'",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            let games: i64 = conn
+                .query_row("SELECT count(*) FROM games", [], |r| r.get(0))
+                .unwrap_or(-1);
+            json!({
+                "ok": true,
+                "schema": crate::db::user_version(&conn).ok(),
+                "integrity": crate::db::integrity_check(&conn).is_ok(),
+                "marker": marker,
+                "games": games,
+            })
+        }
+        Err(err) => json!({ "ok": false, "error": err.message }),
+    };
+    let backups: Vec<Value> = std::fs::read_dir(state.data_dir.join(crate::db::BACKUPS_DIR_NAME))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| {
+                    json!({
+                        "name": e.file_name().to_string_lossy(),
+                        "bytes": e.metadata().map(|m| m.len()).unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    event(json!({
+        "event": "report",
+        "version": version,
+        "appInfoVersion": state.version,
+        "database": database,
+        "backups": backups,
+    }));
+}

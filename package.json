@@ -1,7 +1,7 @@
 {
   "name": "eighth-rank",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open-source, offline chess learning app: play, analyse and learn with any UCI engine.",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -28,6 +28,7 @@
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "migrations:lock": "node scripts/migrations-lock.mjs",
     "smoke": "node scripts/smoke-test.mjs",
+    "update-test": "node scripts/update-test.mjs",
     "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90",
     "virtual-audio": "node scripts/virtual-audio.mjs",
     "voice-pack": "cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools --lib -- --ignored --exact --nocapture voice::pack::tools::download_voice_pack"
@@ -42,6 +43,8 @@
     "@tanstack/react-router": "1.171.0",
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-log": "2.10.2",
+    "@tauri-apps/plugin-opener": "2.7.3",
+    "@tauri-apps/plugin-process": "2.4.0",
     "chessops": "0.15.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",

@@ -19,9 +19,12 @@ import { IconPlayerPlay } from "@tabler/icons-react";
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
+import { ExternalLink } from "@/app/ExternalLink";
 import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
 import { playMoveSound } from "@/features/sound/player";
+import { UpdateSection } from "@/features/updates/UpdateSection";
 import { commands } from "@/lib/bindings";
+import { SUPPORT_URL } from "@/lib/links";
 import { ListenKeySetting } from "./ListenKeySetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
@@ -36,19 +39,17 @@ const KEEP_OPTIONS = [
 
 const yearsLabel = (y: number) => (y === 1 ? "1 year" : `${y} years`);
 
-/** Where new versions are published. */
-export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
-
 export function SettingsPage() {
   const { settings, update, saveError } = useSettingsStore();
   const info = useAppStore((s) => s.info);
   const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
-  const [linkNotice, setLinkNotice] = useState<string | null>(null);
-  // "Set up voice" in a blindfold game comes here: show that section.
+  // "Set up voice" in a blindfold game, and the status bar's update notice,
+  // come here: show that section.
   const { hash } = useLocation();
   useEffect(() => {
-    if (hash === "blindfold") document.getElementById("blindfold")?.scrollIntoView({ block: "start" });
+    if (hash === "blindfold" || hash === "about")
+      document.getElementById(hash)?.scrollIntoView({ block: "start" });
   }, [hash]);
 
   const chooseKeep = async (value: string | null) => {
@@ -208,32 +209,17 @@ export function SettingsPage() {
             <Title order={4} mb="sm">
               About 8th Rank
             </Title>
-            <Text size="sm" data-testid="settings-version">
-              Version {info.version}
+            <UpdateSection version={info.version} />
+            <Title order={5} mt="lg" mb={4}>
+              Support 8th Rank
+            </Title>
+            <Text size="sm" c="dimmed" data-testid="settings-support">
+              8th Rank is free and open source, made in spare time. If it helps you, you can support it with a
+              coffee ☕. Thank you!
             </Text>
-            <Text size="sm" c="dimmed" mt={4}>
-              New versions are published on <Code>{RELEASES_URL}</Code>. Updating from inside the app comes in
-              a later version.
-            </Text>
-            <Group mt="xs" gap="xs">
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() =>
-                  navigator.clipboard.writeText(RELEASES_URL).then(
-                    () => setLinkNotice("Link copied."),
-                    () => setLinkNotice("Could not copy: select the address above instead."),
-                  )
-                }
-              >
-                Copy link
-              </Button>
-              {linkNotice && (
-                <Text size="xs" c="dimmed" data-testid="settings-link-notice">
-                  {linkNotice}
-                </Text>
-              )}
-            </Group>
+            <ExternalLink url={SUPPORT_URL} testId="link-support">
+              Buy me a coffee
+            </ExternalLink>
           </Paper>
         )}
 
@@ -246,8 +232,9 @@ export function SettingsPage() {
               Everything is stored on this computer, in <Code data-testid="data-dir">{info.dataDir}</Code>
             </Text>
             <Text size="sm" c="dimmed" mt={4}>
-              Database schema version {info.database.schemaVersion}. Automatic backups arrive in a later
-              version; a verified backup is always taken before any upgrade changes your data.
+              Database schema version {info.database.schemaVersion}. A verified backup of your data is taken
+              before an update is installed and before an upgrade changes your data, in the backups folder
+              there (the last three update backups are kept). Automatic backups arrive in a later version.
             </Text>
           </Paper>
         )}

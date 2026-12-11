@@ -1,6 +1,7 @@
 import { Group, Indicator, Text, Tooltip } from "@mantine/core";
 import { engineStatusLabel, useEngineStore } from "@/engine/engineStore";
 import { VoiceDownloadStatus } from "@/features/blindfold/VoiceOffer";
+import { UpdateNotice } from "@/features/updates/UpdateNotice";
 import { useAppStore } from "./appStore";
 
 const DOT: Record<string, string> = { ready: "teal", starting: "yellow", error: "red", idle: "gray" };
@@ -28,6 +29,7 @@ export function StatusBar() {
         </Tooltip>
       </Group>
       <Group gap="md" wrap="nowrap">
+        <UpdateNotice />
         <VoiceDownloadStatus />
         {info && (
           <Text size="xs" c="dimmed" data-testid="app-version">

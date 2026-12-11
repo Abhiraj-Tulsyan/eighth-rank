@@ -83,6 +83,8 @@ export async function startDriver(dataHome: string): Promise<void> {
       ...process.env,
       // Works on every OS (Windows ignores APPDATA when finding the data folder).
       EIGHTH_RANK_DATA_DIR: dataDir,
+      // Never ask GitHub for updates from a test (src-tauri/src/updates.rs, NO_CHECK_ENV).
+      EIGHTH_RANK_NO_UPDATE_CHECK: "1",
       // WebKitGTK's own files on Linux.
       XDG_DATA_HOME: dataHome,
       XDG_CACHE_HOME: join(dataHome, "cache"),

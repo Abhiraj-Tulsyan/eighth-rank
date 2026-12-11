@@ -272,6 +272,79 @@ fn upgrading_every_fixture_keeps_every_row_and_takes_a_verified_backup() {
     }
 }
 
+/// Files in a backups folder, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn after_a_migration_only_the_newest_three_pre_migration_backups_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(1), &db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    std::fs::create_dir_all(&backups).unwrap();
+    // Three older pre-migration backups, and files of other kinds.
+    for name in [
+        "pre-migration-v1-to-v2-20240101-000000-000.db",
+        "pre-migration-v1-to-v2-20240601-000000-000.db",
+        "pre-migration-v2-to-v3-20250101-000000-000.db",
+        "pre-update-0.3.0-to-0.3.1-20230101-000000-000.db",
+        "my-own-copy.db",
+    ] {
+        std::fs::write(backups.join(name), b"x").unwrap();
+    }
+
+    let (_conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+    let new_backup = report.backup.expect("a backup before migrating");
+    let new_name = new_backup
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(new_name.starts_with(&format!(
+        "pre-migration-v1-to-v{}-20251210-",
+        migrations::LATEST_VERSION
+    )));
+    let mut expected = vec![
+        "my-own-copy.db".to_owned(),
+        "pre-migration-v1-to-v2-20240601-000000-000.db".to_owned(),
+        "pre-migration-v2-to-v3-20250101-000000-000.db".to_owned(),
+        new_name,
+        "pre-update-0.3.0-to-0.3.1-20230101-000000-000.db".to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(
+        names_in(&backups),
+        expected,
+        "only the oldest pre-migration backup goes"
+    );
+}
+
+#[test]
+fn without_a_migration_no_backup_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(migrations::LATEST_VERSION), &db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    std::fs::create_dir_all(&backups).unwrap();
+    for day in 1..=5 {
+        std::fs::write(
+            backups.join(format!("pre-migration-v1-to-v2-2024010{day}-000000-000.db")),
+            b"x",
+        )
+        .unwrap();
+    }
+    let (_conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+    assert_eq!(report.backup, None);
+    assert_eq!(names_in(&backups).len(), 5);
+}
+
 #[test]
 fn simulated_upgrade_from_an_older_schema_backs_up_first() {
     // Exercises the backup path even while only one migration exists: build a

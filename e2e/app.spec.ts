@@ -698,18 +698,6 @@ test.describe("the end of a game", () => {
   });
 });
 
-test.describe("about 8th Rank", () => {
-  test("Settings shows the version and where new versions are published", async ({ page }) => {
-    await openApp(page);
-    await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
-    await expect(page.getByTestId("settings-version")).toHaveText("Version 0.1.0"); // the browser mocks' app info
-    await expect(page.locator("#about")).toContainText(
-      "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
-    );
-    await expect(page.getByRole("button", { name: "Copy link" })).toBeVisible();
-  });
-});
-
 test.describe("settings for games", () => {
   test("keeping finished games defaults to forever", async ({ page }) => {
     await openApp(page);

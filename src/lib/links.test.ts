@@ -1,0 +1,57 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { describe, expect, it } from "vitest";
+import { isAllowedLink, openLink, RELEASES_URL, releasePage, SUPPORT_URL, setLinkOpener } from "./links";
+
+describe("links that open in the browser", () => {
+  it("are the Releases page, a version's page and the Support page, nothing else", () => {
+    for (const allowed of [
+      RELEASES_URL,
+      `${RELEASES_URL}/latest`,
+      releasePage("0.3.0"),
+      releasePage("0.10.12"),
+      releasePage("1.0.0-beta.2"),
+      SUPPORT_URL,
+    ]) {
+      expect(isAllowedLink(allowed), allowed).toBe(true);
+    }
+    for (const refused of [
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank",
+      `${RELEASES_URL}/`,
+      `${RELEASES_URL}?q=1`,
+      `${RELEASES_URL}/download/v0.3.0/setup.exe`,
+      `${releasePage("0.3.0")}/x`,
+      `${releasePage("0.3.0")}#notes`,
+      `${RELEASES_URL}/tag/vx`,
+      `${RELEASES_URL}/tag/v1.0.0-a..b`,
+      "http://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
+      `${SUPPORT_URL}/extra`,
+      "https://buymeacoffee.com/someone_else",
+      "https://evil.example/",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+    ]) {
+      expect(isAllowedLink(refused), refused).toBe(false);
+    }
+  });
+
+  it("go to the browser through the opener plugin, with the address only", async () => {
+    const calls: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      calls.push({ cmd, args });
+      return null;
+    });
+    await openLink(SUPPORT_URL);
+    expect(calls).toEqual([{ cmd: "plugin:opener|open_url", args: { url: SUPPORT_URL } }]);
+  });
+
+  it("anything else is refused before the browser is asked", async () => {
+    const opened: string[] = [];
+    setLinkOpener(async (url) => void opened.push(url));
+    await expect(openLink("https://evil.example/")).rejects.toThrow(
+      "8th Rank does not open https://evil.example/",
+    );
+    expect(opened).toEqual([]);
+    await openLink(RELEASES_URL);
+    expect(opened).toEqual([RELEASES_URL]);
+  });
+});

@@ -34,6 +34,7 @@ resolves from the app identifier:
 <app data folder>/
 ├── eighth-rank.db       all user data, including settings (one file, one backup)
 ├── backups/          default location; the user can choose another folder
+│                     (pre-migration-… and pre-update-… safety copies)
 ├── engines/          engines the user adds (Stockfish ships inside the app)
 └── logs/
 ```
@@ -102,7 +103,9 @@ Planned for later, each added by its own migration: `puzzle_attempts`,
    `backups/pre-migration-v<from>-to-v<to>-<timestamp>.db` with
    `VACUUM INTO`. It then checks the copy with `PRAGMA integrity_check`, and
    only after that runs the migrations. If the backup fails, nothing is
-   migrated and the app shows an error.
+   migrated and the app shows an error. After a successful migration only the
+   newest 3 `pre-migration-*` files are kept (older ones are deleted; other
+   files in the folder are never touched).
 7. **Newer database, older app:** if `user_version` is higher than the app
    knows (the user installed an older version), the app refuses to touch the
    file and explains why. It never "repairs" it.
@@ -127,6 +130,27 @@ Planned for later, each added by its own migration: `puzzle_attempts`,
 - Downgrade test: a database newer than the app is refused and left untouched
   (its file hash is unchanged).
 
+## Before an update (0.3.0)
+
+Installing a new version from inside the app (Settings → About 8th Rank) first
+downloads it and checks its signature, then writes
+`backups/pre-update-<old>-to-<new>-<timestamp>.db` with the same verified
+`VACUUM INTO` backup as before a migration, and only then installs. If the
+backup fails, nothing is installed and the app says why, with two choices: try
+again, or **Install without a backup**. That choice tries the backup once more and
+installs without it only if it fails again (for example a full disk, or a database
+that could not be opened, which the new version may be the fix for). The data is
+still protected where it would change: the new version takes its own pre-migration
+backup before it changes the schema (rule 6). After a new verified backup, only the
+newest 3 `pre-update-*` files are kept; other backups are never touched
+(`src-tauri/src/updates.rs`, `db/backup.rs`).
+
+**Going back** (until the Backups screen arrives): install the previous version
+from its release page; if it refuses the data because the new version upgraded
+the schema (rule 7 above), close it, move `eighth-rank.db` and its `-wal` and
+`-shm` files aside, and copy the pre-update backup to `eighth-rank.db`. The
+README has the steps for users.
+
 ## Backups (built in M5; the pre-migration backup is in M1)
 
 - **Method:** `VACUUM INTO '<file>'` gives a consistent, compact copy even
@@ -139,9 +163,10 @@ Planned for later, each added by its own migration: `puzzle_attempts`,
   - how often (daily by default, weekly, or off);
   - how many to keep (default 7; older automatic backups are deleted);
   - which folder (it can be a synced folder, such as Google Drive or OneDrive).
-- **Safety copies:** taken before every migration and every restore. These are
-  kept separately and never removed by the regular rotation; the last 3 of
-  each kind are kept.
+- **Safety copies:** taken before every migration, every update installed from
+  inside the app (since 0.3.0) and every restore. These are kept separately and
+  never removed by the regular rotation; the last 3 of each kind are kept
+  (pre-migration and pre-update copies so far).
 - **Restore:** Settings → Backups → choose a backup. The current database is
   saved as a safety copy first, then the backup replaces it and the database
   reopens.

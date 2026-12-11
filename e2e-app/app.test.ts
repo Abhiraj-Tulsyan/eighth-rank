@@ -320,6 +320,24 @@ describe("the real app", () => {
     await (await app.$('[data-testid="data-dir"]')).waitForDisplayed();
     expect(await text(app, '[data-testid="data-dir"]')).toBe(appDataDir());
   });
+
+  it("Settings → About: the version, and Check for updates through the real command, off the network", async () => {
+    await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
+    await (await app.$('[data-testid="settings-version"]')).waitForDisplayed();
+    expect(await text(app, '[data-testid="settings-version"]')).toMatch(/^Version \d+\.\d+\.\d+$/);
+    await clickButton(app, "Check for updates");
+    // The real `update_check` through the real IPC; the driver sets
+    // EIGHTH_RANK_NO_UPDATE_CHECK, so no request leaves the test and the
+    // answer is the calm "could not get the update information".
+    await app.waitUntil(
+      async () =>
+        (await text(app, '[data-testid="update-status"]')).includes(
+          "Could not get the update information from GitHub",
+        ),
+      { timeout: 10_000, timeoutMsg: "the update check did not answer" },
+    );
+    expect(await app.$('[data-testid="update-notice"]').isExisting()).toBe(false);
+  });
 });
 
 describe("board vision (Learn)", () => {

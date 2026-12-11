@@ -50,18 +50,18 @@ Each milestone ends with a working app and its own tests.
   repetition are stored in the user database. Puzzles from books can be
   shipped only if the book is in the public domain. Otherwise users import
   their own copies. Book collections are protected by copyright. *Shipped in
-  0.2.0:* about 290,000 lichess puzzles by level, phase and theme; progress
+  0.3.0:* about 290,000 lichess puzzles by level, phase and theme; progress
   per level. Puzzle rating and spaced repetition are still to come.
 - **Learn section.** Basics, tactics by theme, checkmate patterns, openings
   (repertoire plus spaced repetition), endgames (practice against Stockfish),
-  strategy. *Shipped in 0.2.0:* Board vision drills (squares, colours, piece
+  strategy. *Shipped in 0.3.0:* Board vision drills (squares, colours, piece
   moves, diagonals, piece distance) with saved progress, the lichess opening
   list (browse, search, practise a line), 14 standard endgame positions to
   play out against Stockfish, and the World Championship games from 1886 to
   2024. Next for Board vision: moves played in your head, attack maps with
   blockers, the knight tour, checks and captures, the square of the pawn,
   remembering a position. No lessons or text yet.
-- **Voice.** *Shipped in 0.2.0:* blindfold play by voice with local models on
+- **Voice.** *Shipped in 0.3.0:* blindfold play by voice with local models on
   ONNX Runtime: Kokoro speaks, Cohere Transcribe 2.0 Nano listens, and
   misheard words are matched to the legal moves by sound. Still to come:
   listening on Intel Macs.
@@ -82,7 +82,8 @@ Each milestone ends with a working app and its own tests.
 - [x] Checksums, GitHub build attestations and an ad-hoc macOS signature for every release.
 - [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate
       (owner's steps in docs/signing.md).
-- [ ] Auto-update (Tauri updater plugin with a signing key).
+- [x] Auto-update (Tauri updater plugin with a signing key): in 0.3.0, with a verified backup
+  before each update and an end-to-end update test on all three systems.
 
 ## Decided against (for now)
 

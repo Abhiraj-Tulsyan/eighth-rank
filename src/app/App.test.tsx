@@ -29,6 +29,14 @@ import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settings
 import { setAudioBackend } from "@/features/sound/player";
 import { SOUND_GAIN } from "@/features/sound/sounds";
 import {
+  type AvailableUpdate,
+  type InstalledUpdate,
+  type InstallProgress,
+  setUpdaterBackend,
+  type UpdateCheck,
+} from "@/features/updates/updater";
+import { useUpdateStore } from "@/features/updates/updateStore";
+import {
   type AppInfo_Serialize,
   type MockCommandHandlers,
   mockCommands,
@@ -36,6 +44,7 @@ import {
   type VisionSessionInput_Deserialize,
   type VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
+import { RELEASES_URL, SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
 
@@ -77,7 +86,80 @@ beforeEach(async () => {
   setSpeechBackend({ say: async (text) => void spoken.push(text) });
   setListeningBackend(undefined);
   setTransportFactory(() => new ScriptedTransport(scriptFromHandshake(handshake)));
+  // The start-up update check finds nothing unless a test says otherwise.
+  updates({ check: async () => ({ kind: "upToDate", current: "0.1.0" }) });
 });
+
+/**
+ * A stand-in for the Rust updater (the frontend boundary): counts what the app
+ * asked for. Unset parts fail the test if they are used.
+ */
+function updates(
+  parts: {
+    check?: () => Promise<UpdateCheck>;
+    install?: (
+      onProgress: (step: InstallProgress) => void,
+      installIfBackupFails: boolean,
+    ) => Promise<InstalledUpdate>;
+    restart?: () => Promise<void>;
+  } = {},
+) {
+  const counts = { checks: 0, installs: 0, restarts: 0 };
+  setUpdaterBackend({
+    async check() {
+      counts.checks += 1;
+      if (!parts.check) throw new Error("no update check expected");
+      return parts.check();
+    },
+    async install(onProgress, installIfBackupFails) {
+      counts.installs += 1;
+      if (!parts.install) throw new Error("no install expected");
+      return parts.install(onProgress, installIfBackupFails);
+    },
+    async restart() {
+      counts.restarts += 1;
+      if (!parts.restart) throw new Error("no restart expected");
+      return parts.restart();
+    },
+  });
+  return counts;
+}
+
+const OFFERED: AvailableUpdate = {
+  currentVersion: "0.1.0",
+  version: "0.3.1",
+  notes: "### Added\n\n- In-app updates.",
+  date: "2026-12-20T10:00:00Z",
+  releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
+  install: { kind: "appImage", canInstall: true, reason: null },
+};
+
+const available = async (): Promise<UpdateCheck> => ({ kind: "available", ...OFFERED });
+
+async function installed(): Promise<InstalledUpdate> {
+  return {
+    version: "0.3.1",
+    previousVersion: "0.1.0",
+    backupPath: "/data/org.eighthrank.chess/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db",
+    previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
+  };
+}
+
+/** A promise the test resolves when it wants. */
+function gate<T = void>() {
+  let open!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    open = done;
+  });
+  return { promise, open };
+}
+
+/** Records the pages the app asked the browser to open. */
+function browser() {
+  const opened: string[] = [];
+  setLinkOpener(async (url) => void opened.push(url));
+  return opened;
+}
 
 afterEach(() => {
   resetTransportFactory();
@@ -233,22 +315,33 @@ describe("navigation", () => {
 });
 
 describe("settings", () => {
-  it("shows the app's version and copies the address of the releases page", async () => {
+  it("shows the app's version; the Releases and Support links open the browser", async () => {
     backend();
-    const copied: string[] = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (text: string) => void copied.push(text) },
+    const opened = browser();
+    renderApp("/settings");
+    expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
+    expect(screen.queryByRole("button", { name: "Copy link" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Releases page" }));
+    // Support 8th Rank: the owner's Buy Me a Coffee page, as in the README.
+    expect(screen.getByTestId("settings-support")).toHaveTextContent("support it with a coffee");
+    await userEvent.click(screen.getByRole("link", { name: "Buy me a coffee" }));
+    expect(opened).toEqual([RELEASES_URL, SUPPORT_URL]);
+    expect(opened).toEqual([
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
+      "https://buymeacoffee.com/abhiraj_tulsyan",
+    ]);
+  });
+
+  it("says so when the browser cannot be opened, with the address", async () => {
+    backend();
+    setLinkOpener(async () => {
+      throw new Error("no browser");
     });
-    try {
-      renderApp("/settings");
-      expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
-      await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
-      expect(await screen.findByTestId("settings-link-notice")).toHaveTextContent("Link copied.");
-      expect(copied).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases"]);
-    } finally {
-      Reflect.deleteProperty(navigator, "clipboard");
-    }
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("link", { name: "Buy me a coffee" }));
+    expect(await screen.findByText(/The browser could not be opened \(no browser\)/)).toHaveTextContent(
+      SUPPORT_URL,
+    );
   });
 
   it("changes the colour scheme and stores it", async () => {
@@ -326,6 +419,333 @@ function computerPlays(uci: string) {
     s.setThinking(false); // as the opponent does when its search ends
   });
 }
+
+describe("updates (Settings → About 8th Rank)", () => {
+  it("Check for updates: checking, then the newest version", async () => {
+    backend();
+    const reply = gate<UpdateCheck>();
+    const counts = updates({ check: () => reply.promise });
+    renderApp("/settings");
+    await screen.findByTestId("settings-version");
+    await waitFor(() => expect(counts.checks).toBe(1)); // the start-up check
+    reply.open({ kind: "upToDate", current: "0.1.0" });
+
+    const second = gate<UpdateCheck>();
+    updates({ check: () => second.promise });
+    await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(screen.getByTestId("update-status")).toHaveTextContent("Checking for updates…");
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeDisabled();
+    second.open({ kind: "upToDate", current: "0.1.0" });
+    expect(await screen.findByText("You have the newest version.")).toBeInTheDocument();
+  });
+
+  it("offline: says calmly that GitHub could not be reached", async () => {
+    backend();
+    updates({ check: async () => ({ kind: "unreachable", reason: "dns error" }) });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+    const status = await screen.findByTestId("update-status");
+    expect(status).toHaveTextContent("Could not get the update information from GitHub just now");
+    expect(status).toHaveTextContent("works without the internet");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("a check that fails says why", async () => {
+    backend();
+    updates({
+      check: async () => {
+        throw { kind: "update", message: "the platform `linux-x86_64` was not found" };
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByTestId("update-status")).toHaveTextContent(
+      "The check did not work: the platform `linux-x86_64` was not found",
+    );
+  });
+
+  it("a newer version: its notes, Download and install with progress, then Restart to finish", async () => {
+    backend();
+    const opened = browser();
+    const steps = {
+      downloaded: gate(),
+      backedUp: gate(),
+      done: gate(),
+    };
+    const counts = updates({
+      check: available,
+      async install(onProgress) {
+        onProgress({ step: "downloading", percent: 0 });
+        onProgress({ step: "downloading", percent: 40 });
+        await steps.downloaded.promise;
+        onProgress({ step: "downloading", percent: 100 });
+        onProgress({ step: "backingUp" });
+        await steps.backedUp.promise;
+        onProgress({ step: "installing" });
+        await steps.done.promise;
+        return installed();
+      },
+      restart: async () => {},
+    });
+    renderApp("/settings");
+    const offer = await screen.findByTestId("update-available");
+    expect(offer).toHaveTextContent("Version 0.3.1 is available");
+    expect(offer).toHaveTextContent("You have version 0.1.0.");
+    // Release notes (Markdown) are shown as plain text with their structure, never as HTML.
+    expect(within(screen.getByTestId("update-notes")).getByText("Added")).toBeInTheDocument();
+    expect(within(screen.getByTestId("update-notes")).getByText("• In-app updates.")).toBeInTheDocument();
+    expect(screen.getByTestId("update-notes").textContent).not.toContain("#");
+    expect(offer).toHaveTextContent("your data is backed up, before anything is installed");
+
+    await userEvent.click(screen.getByRole("button", { name: "Download and install" }));
+    expect(await screen.findByText("Downloading version 0.3.1… 40%")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Update progress" })).toHaveAttribute(
+      "aria-valuenow",
+      "40",
+    );
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeDisabled();
+    steps.downloaded.open();
+    expect(await screen.findByText("Backing up your data…")).toBeInTheDocument();
+    steps.backedUp.open();
+    expect(await screen.findByText("Installing…")).toBeInTheDocument();
+    steps.done.open();
+
+    expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(screen.getByText("Restart 8th Rank to finish.")).toBeInTheDocument();
+    expect(screen.getByTestId("update-backup")).toHaveTextContent(
+      "Your data was backed up first: /data/org.eighthrank.chess/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db",
+    );
+    // Going back: the version you had stays on its page.
+    await userEvent.click(screen.getByRole("link", { name: "version 0.1.0" }));
+    expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
+    expect(counts).toEqual({ checks: 1, installs: 1, restarts: 1 });
+  });
+
+  it("on Windows, says the app closes and reopens by itself while installing", async () => {
+    backend();
+    const hold = gate();
+    updates({
+      check: async () => ({
+        kind: "available",
+        ...OFFERED,
+        install: { kind: "windowsSetup", canInstall: true, reason: null },
+      }),
+      async install(onProgress) {
+        onProgress({ step: "installing" });
+        await hold.promise;
+        return installed();
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
+    expect(await screen.findByText(/closes now and opens again by itself/)).toBeInTheDocument();
+    hold.open();
+    await screen.findByText("Version 0.3.1 is installed");
+  });
+
+  it("nothing is installed when the backup fails: it says why, and the person chooses", async () => {
+    backend();
+    const chosen: boolean[] = [];
+    const counts = updates({
+      check: available,
+      async install(onProgress, installIfBackupFails) {
+        chosen.push(installIfBackupFails);
+        onProgress({ step: "backingUp" });
+        if (!installIfBackupFails) {
+          throw {
+            kind: "backup",
+            message:
+              "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
+          };
+        }
+        return { ...(await installed()), backupPath: null };
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
+    const warning = await screen.findByTestId("update-backup-failed");
+    expect(warning).toHaveTextContent("Your data could not be backed up");
+    expect(screen.getByTestId("update-failure")).toHaveTextContent(
+      "This time the copy could not be made, so nothing has been installed yet.",
+    );
+    expect(warning).toHaveTextContent(
+      "the new version makes its own backup before it changes how they are stored",
+    );
+    expect(warning).toHaveTextContent("What went wrong: backup failed:");
+    expect(warning).toHaveTextContent("disk full");
+    expect(screen.getByTestId("update-safety")).toHaveTextContent(
+      "Either way, the download is checked against 8th Rank's signature before anything is installed.",
+    );
+    expect(screen.queryByText("Version 0.3.1 is installed")).not.toBeInTheDocument();
+
+    // Try again: still the backup first.
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(counts.installs).toBe(2));
+    await screen.findByTestId("update-backup-failed");
+
+    // Install without a backup: the person's choice, said plainly afterwards.
+    await userEvent.click(screen.getByRole("button", { name: "Install without a backup" }));
+    expect(await screen.findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(chosen).toEqual([false, false, true]);
+    expect(screen.getByTestId("update-backup")).toHaveTextContent(
+      "No backup was made before this update (you chose to install without one).",
+    );
+    expect(screen.getByRole("link", { name: "version 0.1.0" })).toBeInTheDocument();
+  });
+
+  it("installing without a backup is offered only after a failed backup", async () => {
+    backend();
+    updates({
+      check: available,
+      async install() {
+        throw { kind: "update", message: "update error: signature verification failed" };
+      },
+    });
+    renderApp("/settings");
+    await screen.findByRole("button", { name: "Download and install" });
+    expect(screen.queryByRole("button", { name: "Install without a backup" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download and install" }));
+    await screen.findByTestId("update-failure");
+    expect(screen.queryByRole("button", { name: "Install without a backup" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("update-backup-failed")).not.toBeInTheDocument();
+  });
+
+  it("a download that does not match its signature installs nothing", async () => {
+    backend();
+    updates({
+      check: available,
+      async install() {
+        throw { kind: "update", message: "update error: signature verification failed" };
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
+    expect(await screen.findByTestId("update-failure")).toHaveTextContent(
+      "Nothing was changed. update error: signature verification failed",
+    );
+  });
+
+  it("a .deb install is sent to the release page, with the reason", async () => {
+    backend();
+    const opened = browser();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...OFFERED,
+        install: {
+          kind: "deb",
+          canInstall: false,
+          reason:
+            "8th Rank was installed from its .deb package, which only your system's package manager can update.",
+        },
+      }),
+    });
+    renderApp("/settings");
+    expect(await screen.findByTestId("update-manual")).toHaveTextContent("installed from its .deb package");
+    expect(screen.queryByRole("button", { name: "Download and install" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Open the page of version 0.3.1" }));
+    expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1"]);
+    expect(counts.installs).toBe(0);
+  });
+
+  it("a restart that fails says to close and reopen", async () => {
+    backend();
+    updates({
+      check: available,
+      install: installed,
+      restart: async () => {
+        throw new Error("not allowed");
+      },
+    });
+    renderApp("/settings");
+    await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restart now" }));
+    expect(await screen.findByTestId("update-restart-failed")).toHaveTextContent(
+      "8th Rank could not restart itself (not allowed). Close it and open it again.",
+    );
+  });
+});
+
+describe("the start-up update check", () => {
+  it("runs once per start, in the background; a newer version shows a notice that opens Settings → About", async () => {
+    backend();
+    const counts = updates({ check: available });
+    const { router } = renderApp("/");
+    const notice = await screen.findByTestId("update-notice");
+    expect(notice).toHaveTextContent("Version 0.3.1 is available");
+    expect(counts.checks).toBe(1);
+
+    await userEvent.click(notice);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
+    expect(router.state.location.hash).toBe("about");
+    expect(await screen.findByTestId("update-available")).toHaveTextContent("Version 0.3.1 is available");
+    expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+
+    // Starting again in the same run does not check again.
+    await act(() => useUpdateStore.getState().checkOnStart());
+    expect(counts.checks).toBe(1);
+  });
+
+  it("is silent when this is the newest version or GitHub cannot be reached", async () => {
+    for (const reply of [
+      { kind: "upToDate", current: "0.1.0" },
+      { kind: "unreachable", reason: "dns error" },
+    ] as UpdateCheck[]) {
+      backend();
+      const counts = updates({ check: async () => reply });
+      const view = renderApp("/");
+      await screen.findByTestId("board");
+      await waitFor(() => expect(counts.checks).toBe(1));
+      expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+      view.unmount();
+      resetAppStore();
+      useUpdateStore.setState({ status: { kind: "idle" }, notice: null, startupCheckDone: false });
+    }
+  });
+
+  it("does not ask GitHub at all when switched off in Settings", async () => {
+    backend({
+      settingsGetAll: () => [{ key: "updates.checkOnStart", valueJson: "false" }],
+    });
+    const counts = updates({ check: available });
+    renderApp("/settings");
+    const toggle = await screen.findByLabelText(/^Check for updates when 8th Rank starts/);
+    expect(toggle).not.toBeChecked();
+    await waitFor(() => expect(useUpdateStore.getState().startupCheckDone).toBe(true));
+    expect(counts.checks).toBe(0);
+    expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+  });
+
+  it("can be switched off, and is stored", async () => {
+    const calls = backend();
+    renderApp("/settings");
+    const toggle = await screen.findByLabelText(/^Check for updates when 8th Rank starts/);
+    expect(toggle).toBeChecked();
+    expect(screen.getByText(/nothing about you or your games is sent/)).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "updates.checkOnStart", valueJson: "false" },
+    });
+  });
+
+  it("does not ask GitHub when the computer is offline", async () => {
+    backend();
+    const counts = updates({ check: available });
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    try {
+      renderApp("/");
+      await screen.findByTestId("board");
+      await waitFor(() => expect(useUpdateStore.getState().startupCheckDone).toBe(true));
+      expect(counts.checks).toBe(0);
+      expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(navigator, "onLine");
+    }
+  });
+});
 
 describe("blindfold", () => {
   const sans = () => useGameStore.getState().game.moves.map((m) => m.san);

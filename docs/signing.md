@@ -81,12 +81,53 @@ government bodies
    ([Tauri](https://v2.tauri.app/distribute/sign/macos/)). Tell Claude, and notarization goes
    into the release workflow.
 
-### 4. Later: automatic updates
+### 4. Updates from inside the app (in place since 0.3.0)
 
-Tauri's updater signs updates with its own key pair
-([Tauri](https://v2.tauri.app/plugin/updater/)).
+Tauri's updater signs update files with its own key pair
+([Tauri](https://v2.tauri.app/plugin/updater/)). Done:
 
-1. Make the key pair once with `pnpm tauri signer generate -w ~/.tauri/eighth-rank.key`.
-2. Back up the key and its password offline. If it is lost, installed copies can never update
-   again.
-3. Add `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` as secrets.
+- The update-signing key pair exists. Its public half is in `src-tauri/tauri.conf.json`
+  (`plugins.updater.pubkey`, key id `09E7079A1A4ADDA3`), so every installed copy trusts only
+  files signed with it. The private key and its password are the repository secrets
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+- **Keep an offline backup of the private key and its password.** If they are lost, installed
+  copies can never update themselves again (people would have to download a new version by
+  hand once, from a build with a new key).
+- The release workflow signs the update files (`.AppImage`, `.app.tar.gz`, `-setup.exe`,
+  `.msi`, and `.deb`/`.rpm` too) and writes `latest.json` after checking every signature
+  against the public key; checksums and attestations cover these files as well.
+- **Before the first release with updates**, check that the private key is the one the app
+  trusts (a mismatch would make every update be refused). On a computer that has the key, in an
+  empty folder with any file named `x_amd64.AppImage`:
+
+  ```bash
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<password>' pnpm tauri signer sign -f '<private key file>' --app-version 0.0.0 x_amd64.AppImage
+  node <repository>/scripts/updater-manifest.mjs --config <repository>/src-tauri/tauri.conf.json --dir . --version 0.0.0 --base-url https://example.invalid
+  ```
+
+  It prints `signature ok` for the right key and `signed by another key` otherwise.
+
+## Publishing a release
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [x.y.z] — <date>` (the in-app update
+   shows this section as "What is new"), and set the same version in `package.json`,
+   `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+2. Push the tag `vx.y.z`. The release workflow builds every installer and update file into a
+   **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
+   signature does not match the key in the app, or an update file is missing, that job fails
+   and the draft must not be published (re-run it after fixing the cause).
+3. Check the draft: it has `latest.json`, a `.sig` next to each update file, and
+   `SHA256SUMS.txt`. Optionally run **Actions → Update test → Run workflow** on the tag's commit
+   first.
+4. **Publish** it with **Set as the latest release** ticked and **Set as a pre-release**
+   unticked (the workflow creates it as a full release). Installed copies of 0.3.0 and later
+   then offer it at their next start: the app checks
+   `https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json`, and
+   GitHub's `/releases/latest` only ever points at the newest published full release (never a
+   draft or a pre-release).
+5. To let a few people try a version before everyone is offered it, publish it as a
+   **pre-release**: installed copies are not offered it until it is marked as the latest
+   release.
+
+Copies of 0.1.0 cannot update themselves (they have no updater): people download
+0.3.0 once by hand.

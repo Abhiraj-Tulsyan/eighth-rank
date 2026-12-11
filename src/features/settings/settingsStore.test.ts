@@ -94,7 +94,17 @@ describe("settingsFromEntries", () => {
       listenKey: "blindfold.listenKey",
       voiceReady: "blindfold.voiceReady",
       voiceOffered: "blindfold.voiceOffered",
+      updatesCheckOnStart: "updates.checkOnStart",
     });
+  });
+
+  it("checks for updates at start-up unless switched off", () => {
+    expect(DEFAULT_SETTINGS.updatesCheckOnStart).toBe(true);
+    const read = (raw: string) =>
+      settingsFromEntries([{ key: "updates.checkOnStart", valueJson: raw }]).updatesCheckOnStart;
+    expect(read("false")).toBe(false);
+    expect(read("true")).toBe(true);
+    expect(read('"no"')).toBe(true); // unreadable: the default
   });
 
   it("the listening key is any key the app does not use, stored in lower case", () => {

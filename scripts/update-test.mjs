@@ -1,0 +1,576 @@
+#!/usr/bin/env node
+/**
+ * End-to-end update test: a real "old" 8th Rank updates itself to a real
+ * "new" one, with no person, on this computer's own installer type:
+ *
+ *   Linux    the AppImage file is replaced
+ *   macOS    the .app is replaced in place
+ *   Windows  the per-user NSIS setup runs in passive mode and reopens the app
+ *
+ * Both apps are built here with the test-only cargo feature `update-test`
+ * (src-tauri/src/update_test.rs), signed with a THROWAWAY key pair made for
+ * this run (never the release key), and check a local web server instead of
+ * GitHub. Checked, in order:
+ *
+ *   1. the old app stores a marker in its database;
+ *   2. with the server down, a check is "unreachable" (not an error);
+ *   3. the same version on the server: "up to date";
+ *   4. a download with one byte changed is refused, nothing is installed and
+ *      no backup is made;
+ *   5. a download signed by another key is refused;
+ *   6. a manifest that passes the new file off as a later version is refused;
+ *   7. the real update installs: the new version starts by itself and
+ *      reports its version, the database still has the marker, and a verified
+ *      pre-update backup with the marker is in the backups folder;
+ *   8. the new version finds nothing newer.
+ *
+ * Usage: pnpm update-test [--skip-build]   (node scripts/update-test.mjs)
+ *   UPDATE_TEST_DIR   work folder (default: a folder in the system temp dir)
+ *   UPDATE_TEST_PORT  the local server's port (default 47613)
+ * Linux needs a display (xvfb-run -a). Takes two release builds.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { buildManifest, verifyUpdate } from "./lib/updater-manifest.mjs";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const { values: options } = parseArgs({ options: { "skip-build": { type: "boolean", default: false } } });
+const WORK = resolve(process.env.UPDATE_TEST_DIR ?? join(tmpdir(), "eighth-rank-update-test"));
+const PORT = Number(process.env.UPDATE_TEST_PORT ?? 47613);
+const PLATFORM = process.platform; // linux, darwin, win32
+const BUNDLE = { linux: "appimage", darwin: "app", win32: "nsis" }[PLATFORM];
+if (!BUNDLE) throw new Error(`no update test for ${PLATFORM}`);
+
+const APP_DIR = join(WORK, "app"); // fixed in the builds: the apps' data and instructions
+const DATA = join(APP_DIR, "data");
+const EVENTS = join(APP_DIR, "events.jsonl");
+const SERVE = join(WORK, "serve");
+const KEYS = join(WORK, "keys");
+const PASSWORD = "throwaway-test-key";
+
+const conf = JSON.parse(readFileSync(join(ROOT, "src-tauri", "tauri.conf.json"), "utf8"));
+const OLD = conf.version;
+const [major, minor, patch] = OLD.split(".").map(Number);
+const NEW = `${major}.${minor}.${patch + 1}`;
+const LATER = `${major}.${minor}.${patch + 2}`;
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const step = (text) => console.log(`\n== ${text}`);
+let failures = 0;
+function check(ok, text) {
+  console.log(`  ${ok ? "ok  " : "FAIL"} ${text}`);
+  if (!ok) failures += 1;
+  return ok;
+}
+
+function run(cmd, args, env = {}) {
+  // Windows starts pnpm (a .cmd file) only through the shell, which needs
+  // arguments with spaces quoted.
+  const windows = PLATFORM === "win32";
+  const result = spawnSync(
+    cmd,
+    windows ? args.map((a) => (/[\s"]/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a)) : args,
+    {
+      cwd: ROOT,
+      stdio: "inherit",
+      env: { ...process.env, ...env },
+      shell: windows,
+    },
+  );
+  if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed (${result.status})`);
+}
+
+// ---------------------------------------------------------------------------
+// Keys and builds
+// ---------------------------------------------------------------------------
+
+function makeKey(name) {
+  const file = join(KEYS, `${name}.key`);
+  run("pnpm", ["tauri", "signer", "generate", "--ci", "-p", PASSWORD, "-w", file, "-f"]);
+  return {
+    file,
+    pubkey: readFileSync(`${file}.pub`, "utf8").trim(),
+    secret: readFileSync(file, "utf8").trim(),
+  };
+}
+
+/** The bundle folder of this platform's build. */
+const bundleDir = () =>
+  join(
+    ROOT,
+    "src-tauri",
+    "target",
+    "release",
+    "bundle",
+    { linux: "appimage", darwin: "macos", win32: "nsis" }[PLATFORM],
+  );
+
+function build(version, key, into) {
+  step(`build ${version} (${BUNDLE}, feature update-test)`);
+  const config = join(WORK, `tauri.${version}.conf.json`);
+  writeFileSync(
+    config,
+    JSON.stringify({
+      version,
+      bundle: { createUpdaterArtifacts: true },
+      plugins: {
+        updater: {
+          pubkey: key.pubkey,
+          endpoints: [`http://127.0.0.1:${PORT}/latest.json`],
+          dangerousInsecureTransportProtocol: true,
+        },
+      },
+    }),
+  );
+  rmSync(bundleDir(), { recursive: true, force: true });
+  run(
+    "pnpm",
+    ["tauri", "build", "--ci", "--bundles", BUNDLE, "--features", "update-test", "--config", config],
+    {
+      TAURI_SIGNING_PRIVATE_KEY: key.secret,
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: PASSWORD,
+      EIGHTH_RANK_UPDATE_TEST_DIR: APP_DIR,
+    },
+  );
+  rmSync(into, { recursive: true, force: true });
+  mkdirSync(into, { recursive: true });
+  cpSync(bundleDir(), into, { recursive: true, verbatimSymlinks: true });
+}
+
+/** The built bundle (to install) and the update file with its signature. */
+function artifacts(dir) {
+  const names = readdirSync(dir);
+  const find = (test) => {
+    const name = names.find(test);
+    if (!name) throw new Error(`no build output matching ${test} in ${dir}: ${names.join(", ")}`);
+    return join(dir, name);
+  };
+  if (PLATFORM === "linux") {
+    const file = find((n) => n.endsWith(".AppImage"));
+    return { install: file, update: file, signature: `${file}.sig` };
+  }
+  if (PLATFORM === "darwin") {
+    const update = find((n) => n.endsWith(".app.tar.gz"));
+    return { install: find((n) => n.endsWith(".app")), update, signature: `${update}.sig` };
+  }
+  const file = find((n) => n.endsWith("-setup.exe"));
+  return { install: file, update: file, signature: `${file}.sig` };
+}
+
+/** The name a release gives the update file (as tauri-action uploads it). */
+function releaseName(version) {
+  if (PLATFORM === "linux") return `8th.Rank_${version}_amd64.AppImage`;
+  if (PLATFORM === "darwin")
+    return `8th.Rank_${version}_${process.arch === "arm64" ? "aarch64" : "x64"}.app.tar.gz`;
+  return `8th.Rank_${version}_x64-setup.exe`;
+}
+
+// ---------------------------------------------------------------------------
+// The installed "old" app
+// ---------------------------------------------------------------------------
+
+const INSTALL = join(WORK, "install");
+const installed = {
+  linux: { path: join(INSTALL, "8th-Rank.AppImage"), exe: join(INSTALL, "8th-Rank.AppImage") },
+  darwin: {
+    path: join(INSTALL, "8th Rank.app"),
+    exe: join(INSTALL, "8th Rank.app", "Contents", "MacOS", "eighth-rank"),
+  },
+  win32: {
+    path: join(process.env.LOCALAPPDATA ?? "", "8th Rank"),
+    exe: join(process.env.LOCALAPPDATA ?? "", "8th Rank", "eighth-rank.exe"),
+  },
+}[PLATFORM];
+
+function installOld(old) {
+  step(`install ${OLD}`);
+  rmSync(INSTALL, { recursive: true, force: true });
+  mkdirSync(INSTALL, { recursive: true });
+  if (PLATFORM === "linux") {
+    copyFileSync(old.install, installed.path);
+    chmodSync(installed.path, 0o755);
+  } else if (PLATFORM === "darwin") {
+    run("ditto", [old.install, installed.path]);
+  } else {
+    // The per-user setup, silently (no admin rights needed).
+    const result = spawnSync(old.install, ["/S"], { stdio: "inherit" });
+    if (result.status !== 0) throw new Error(`the ${OLD} setup failed (${result.status})`);
+  }
+  if (!existsSync(installed.exe)) throw new Error(`no app at ${installed.exe} after installing`);
+}
+
+/** What identifies the installed app's files (to tell whether they changed). */
+function installedFingerprint() {
+  if (PLATFORM === "linux") return sha256(installed.path);
+  if (PLATFORM === "darwin")
+    return sha256(installed.exe) + readFileSync(join(installed.path, "Contents", "Info.plist"), "utf8");
+  return sha256(installed.exe);
+}
+
+// ---------------------------------------------------------------------------
+// Running the app with an instruction, and reading what it reported
+// ---------------------------------------------------------------------------
+
+function events() {
+  if (!existsSync(EVENTS)) return [];
+  return readFileSync(EVENTS, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Every app process this test started or saw, to stop any left over. */
+const seenPids = new Set();
+
+async function waitFor(what, test, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = test();
+    if (found) return found;
+    await sleep(250);
+  }
+  throw new Error(`timed out after ${timeoutMs / 1000} s waiting for ${what}`);
+}
+
+/** Waits until every app process that reported in has exited. */
+async function allExited(timeoutMs = 60_000) {
+  for (const e of events()) if (e.event === "started") seenPids.add(e.pid);
+  await waitFor("the app to exit", () => [...seenPids].every((pid) => !alive(pid)), timeoutMs);
+}
+
+let runCount = 0;
+/**
+ * Starts the installed app with `command` and returns the events of this run
+ * once `done(events)` says it is over and every app process has exited.
+ */
+async function runApp(command, done, timeoutMs = 120_000) {
+  writeFileSync(join(APP_DIR, "command"), command);
+  const before = events().length;
+  runCount += 1;
+  const log = join(WORK, `run-${runCount}-${command.split(" ")[0]}.log`);
+  const out = [];
+  const child = spawn(installed.exe, [], {
+    env: {
+      ...process.env,
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1",
+      // Linux: the web view's own files go to the work folder, never a person's.
+      XDG_DATA_HOME: join(WORK, "xdg-data"),
+      XDG_CACHE_HOME: join(WORK, "xdg-cache"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout.on("data", (d) => out.push(d));
+  child.stderr.on("data", (d) => out.push(d));
+  child.on("exit", () => writeFileSync(log, Buffer.concat(out)));
+  if (child.pid) seenPids.add(child.pid);
+  try {
+    await waitFor(`"${command}" to finish`, () => done(events().slice(before)), timeoutMs);
+    await allExited();
+  } catch (err) {
+    console.log(
+      `  events so far:\n${events()
+        .slice(before)
+        .map((e) => `    ${JSON.stringify(e)}`)
+        .join("\n")}`,
+    );
+    throw err;
+  }
+  return events().slice(before);
+}
+
+const has = (list, name) => list.find((e) => e.event === name);
+
+// ---------------------------------------------------------------------------
+// The local server standing in for GitHub
+// ---------------------------------------------------------------------------
+
+const requests = [];
+let server = null;
+
+function startServer() {
+  server = createServer((req, res) => {
+    requests.push(req.url);
+    const file = join(SERVE, decodeURIComponent(new URL(req.url, "http://x").pathname.slice(1)));
+    if (!file.startsWith(SERVE) || !existsSync(file) || statSync(file).isDirectory()) {
+      res.writeHead(404).end("not found");
+      return;
+    }
+    res.writeHead(200, { "content-length": statSync(file).size, "content-type": "application/octet-stream" });
+    res.end(readFileSync(file));
+  });
+  return new Promise((done, fail) => {
+    server.once("error", fail);
+    server.listen(PORT, "127.0.0.1", done);
+  });
+}
+
+/** Serves latest.json announcing `version` with `url` and `signature` (built as a release builds it). */
+function serveManifest(version, url, signature) {
+  const manifest = buildManifest({
+    version,
+    notes: "Update test",
+    pubDate: new Date().toISOString(),
+    files: [{ name: releaseName(NEW), url, signature }],
+  });
+  writeFileSync(join(SERVE, "latest.json"), JSON.stringify(manifest, null, 2));
+}
+
+// ---------------------------------------------------------------------------
+// The test
+// ---------------------------------------------------------------------------
+
+async function main() {
+  console.log(`update test on ${PLATFORM}: ${OLD} -> ${NEW}, work folder ${WORK}, server port ${PORT}`);
+  mkdirSync(WORK, { recursive: true });
+  rmSync(APP_DIR, { recursive: true, force: true });
+  mkdirSync(APP_DIR, { recursive: true });
+  rmSync(SERVE, { recursive: true, force: true });
+  mkdirSync(SERVE, { recursive: true });
+
+  let key;
+  let other;
+  if (options["skip-build"]) {
+    key = { pubkey: readFileSync(join(KEYS, "test.key.pub"), "utf8").trim() };
+    other = { file: join(KEYS, "other.key") };
+  } else {
+    rmSync(KEYS, { recursive: true, force: true });
+    mkdirSync(KEYS, { recursive: true });
+    step("throwaway signing keys");
+    key = makeKey("test");
+    other = makeKey("other");
+    build(OLD, key, join(WORK, "old"));
+    build(NEW, key, join(WORK, "new"));
+  }
+  const old = artifacts(join(WORK, "old"));
+  const fresh = artifacts(join(WORK, "new"));
+
+  // The new version's update file, named as a release names it, and checked
+  // the way the release workflow checks it.
+  const updateName = releaseName(NEW);
+  copyFileSync(fresh.update, join(SERVE, updateName));
+  const signature = readFileSync(fresh.signature, "utf8").trim();
+  const signed = verifyUpdate(readFileSync(fresh.update), signature, key.pubkey, NEW);
+  check(signed.version === NEW, `the new update file is signed for ${NEW} with the test key`);
+  const url = (name) => `http://127.0.0.1:${PORT}/${encodeURIComponent(name)}`;
+
+  installOld(old);
+  const installedBefore = installedFingerprint();
+
+  step("1. the old app stores a marker in its database");
+  const token = randomBytes(8).toString("hex");
+  let run1 = await runApp(`seed ${token}`, (e) => has(e, "exiting"));
+  check(has(run1, "started")?.version === OLD, `version ${OLD} started`);
+  check(
+    has(run1, "started")?.install?.canInstall === true,
+    `it can update itself (${JSON.stringify(has(run1, "started")?.install)})`,
+  );
+  check(has(run1, "seeded")?.token === token, "the marker was stored");
+
+  step("2. GitHub unreachable (no server): said so, not an error");
+  run1 = await runApp("check", (e) => has(e, "exiting"));
+  check(
+    has(run1, "checked")?.result?.kind === "unreachable",
+    `unreachable (${JSON.stringify(has(run1, "checked")?.result)})`,
+  );
+
+  await startServer();
+
+  step("3. the same version on the server: up to date");
+  serveManifest(OLD, url(updateName), signature);
+  run1 = await runApp("check", (e) => has(e, "exiting"));
+  check(
+    has(run1, "checked")?.result?.kind === "upToDate",
+    `up to date (${JSON.stringify(has(run1, "checked")?.result)})`,
+  );
+
+  const refused = async (label, manifestVersion, fileName, sig, expect) => {
+    step(label);
+    serveManifest(manifestVersion, url(fileName), sig);
+    const got = await runApp("install", (e) => has(e, "exiting"));
+    const failed = has(got, "install-failed");
+    check(Boolean(failed), `refused: ${failed?.error ?? JSON.stringify(got.map((e) => e.event))}`);
+    check(!failed || expect.test(failed.error), `the reason names the problem (${expect})`);
+    check(!has(got, "installing") && !has(got, "installed"), "nothing was installed");
+    check(installedFingerprint() === installedBefore, "the installed app is unchanged");
+    const backups = existsSync(join(DATA, "backups")) ? readdirSync(join(DATA, "backups")) : [];
+    check(!backups.some((n) => n.startsWith("pre-update-")), "no backup was taken for a refused update");
+  };
+
+  // 4. One byte changed on the way.
+  const tamperedName = `tampered-${updateName}`;
+  const bytes = readFileSync(fresh.update);
+  bytes[Math.floor(bytes.length / 2)] ^= 0xff;
+  writeFileSync(join(SERVE, tamperedName), bytes);
+  await refused("4. a download with one byte changed", NEW, tamperedName, signature, /signature|verif/i);
+
+  // 5. Signed by another key.
+  const otherName = `other-key-${updateName}`;
+  copyFileSync(fresh.update, join(SERVE, otherName));
+  run("pnpm", [
+    "tauri",
+    "signer",
+    "sign",
+    "-f",
+    other.file,
+    "-p",
+    PASSWORD,
+    "--app-version",
+    NEW,
+    join(SERVE, otherName),
+  ]);
+  const otherSignature = readFileSync(join(SERVE, `${otherName}.sig`), "utf8").trim();
+  await refused(
+    "5. a download signed by another key",
+    NEW,
+    otherName,
+    otherSignature,
+    /key|signature|verif/i,
+  );
+
+  // 6. The genuine new file announced as a later version.
+  await refused(
+    `6. the new file passed off as ${LATER}`,
+    LATER,
+    updateName,
+    signature,
+    new RegExp(`signed for version ${NEW}`),
+  );
+
+  step(`7. the real update, ${OLD} -> ${NEW}`);
+  serveManifest(NEW, url(updateName), signature);
+  const before = requests.length;
+  const mark = events().length;
+  let reopenedByItself = true;
+  try {
+    await runApp(
+      "install",
+      (e) => has(e, "install-failed") || has(e, "report"),
+      PLATFORM === "win32" ? 300_000 : 180_000,
+    );
+  } catch (err) {
+    if (PLATFORM !== "win32" || has(events().slice(mark), "install-failed")) throw err;
+    // Windows: the installer may not have reopened the app. Say so (a
+    // failure), then open the installed app to check everything else.
+    reopenedByItself = false;
+    console.log(`  ${err.message}; opening the installed app to report`);
+    await runApp("report", (e) => has(e, "report"));
+  }
+  const updateRun = events().slice(mark);
+  check(reopenedByItself, "the new version was opened by itself after installing");
+  check(
+    !has(updateRun, "install-failed"),
+    `installed without error ${has(updateRun, "install-failed")?.error ?? ""}`,
+  );
+  check(has(updateRun, "update-found")?.update?.version === NEW, `found ${NEW}`);
+  check(
+    requests.slice(before).some((r) => r.includes(encodeURIComponent(updateName))),
+    "the update file was downloaded from the server",
+  );
+  const steps = updateRun.filter((e) => e.event === "progress").map((e) => e.step.step);
+  check(
+    JSON.stringify(steps) === JSON.stringify(["downloading", "backingUp", "installing"]),
+    `download, then backup, then install (${steps.join(", ")})`,
+  );
+  const report = has(updateRun, "report");
+  const starts = updateRun.filter((e) => e.event === "started").map((e) => e.version);
+  check(starts.join(",") === `${OLD},${NEW}`, `${OLD} ran, then ${NEW} (started: ${starts.join(", ")})`);
+  check(
+    report?.version === NEW && report?.appInfoVersion === NEW,
+    `the running version is ${NEW} (${report?.version})`,
+  );
+  check(
+    report?.database?.ok === true && report?.database?.integrity === true,
+    "the database opens and passes its integrity check",
+  );
+  check(report?.database?.marker === JSON.stringify(token), "the database still has the marker");
+  check(report?.database?.games >= 1, "the database still has the game");
+  const backupName = report?.backups
+    ?.map((b) => b.name)
+    .find((n) => n.startsWith(`pre-update-${OLD}-to-${NEW}-`));
+  check(
+    Boolean(backupName),
+    `a pre-update backup was made (${report?.backups?.map((b) => b.name).join(", ")})`,
+  );
+  check(installedFingerprint() !== installedBefore, "the installed app's files changed");
+  if (PLATFORM === "linux")
+    check(sha256(installed.path) === sha256(fresh.update), "the AppImage file is the new one");
+  if (PLATFORM === "darwin") {
+    const plist = readFileSync(join(installed.path, "Contents", "Info.plist"), "utf8");
+    check(plist.includes(`<string>${NEW}</string>`), "the .app's Info.plist has the new version");
+  }
+
+  if (backupName) {
+    // Checked from outside the app too.
+    const { DatabaseSync } = await import("node:sqlite");
+    const backup = new DatabaseSync(join(DATA, "backups", backupName), { readOnly: true });
+    check(
+      backup.prepare("PRAGMA integrity_check").get()?.integrity_check === "ok",
+      "the backup passes its integrity check",
+    );
+    const marker = backup.prepare("SELECT value FROM settings WHERE key = 'updateTest.marker'").get()?.value;
+    check(marker === JSON.stringify(token), "the backup has the marker");
+    backup.close();
+  }
+
+  step(`8. ${NEW} finds nothing newer`);
+  const last = await runApp("install", (e) => has(e, "exiting"));
+  check(has(last, "started")?.version === NEW, `version ${NEW} started`);
+  check(
+    has(last, "no-update")?.result?.kind === "upToDate",
+    `up to date (${JSON.stringify(has(last, "no-update")?.result)})`,
+  );
+}
+
+let error = null;
+try {
+  await main();
+} catch (err) {
+  error = err;
+} finally {
+  server?.close();
+  for (const e of events()) if (e.event === "started") seenPids.add(e.pid);
+  for (const pid of seenPids) {
+    if (alive(pid)) {
+      console.log(`  stopping app process ${pid}, still running`);
+      try {
+        process.kill(pid);
+      } catch {}
+    }
+  }
+}
+if (error) {
+  console.error(`\nupdate test FAILED: ${error.stack ?? error}`);
+  process.exit(1);
+}
+if (failures > 0) {
+  console.error(`\nupdate test FAILED: ${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log(`\nupdate test passed on ${PLATFORM}: ${OLD} -> ${NEW}`);
