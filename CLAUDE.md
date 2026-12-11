@@ -40,7 +40,13 @@ Design, data-safety and testing details live in `docs/` (start with
    real-app tests launch a new app on a new data folder per test). New
    module-level state registers a reset with `onTestReset`. Details in
    `docs/testing.md`, "Every test stands alone".
-8. **A test that fails now and then has a cause; find it.** Repeat it
+8. **Paths work on every system.** Windows writes a joined path with `\`, so
+   a test that expects `"/home/a/b"` passes on Linux and fails on Windows.
+   Build an expected path the way the code does (`Path::join`, `path.join`),
+   never as a `/` string. `pnpm check` (`scripts/check-paths.mjs`) refuses a
+   Unix-style path in the Rust code unless a `// path-ok: <reason>` comment
+   says why it is fine there (an input, a file only Linux reads, text).
+9. **A test that fails now and then has a cause; find it.** Repeat it
    (`--repeat-each`), read its trace, fix the cause (a layout jump, a race, a
    port still taken), and prove it with many runs. Never just retry.
 

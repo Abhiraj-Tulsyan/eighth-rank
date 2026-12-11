@@ -209,6 +209,7 @@ mod tests {
     fn data_dir_override_needs_a_non_empty_value() {
         assert_eq!(data_dir_from(None), None);
         assert_eq!(data_dir_from(Some("".into())), None);
+        // path-ok: the same text in and out, compared as paths (no join)
         assert_eq!(
             data_dir_from(Some("/tmp/e2e-data".into())),
             Some(std::path::PathBuf::from("/tmp/e2e-data"))

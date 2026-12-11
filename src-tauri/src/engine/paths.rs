@@ -83,6 +83,7 @@ mod tests {
         let abs = if cfg!(windows) {
             r"C:\engines\lc0.exe"
         } else {
+            // path-ok: the Unix case only (Windows takes the C:\ path above)
             "/opt/engines/lc0"
         };
         assert_eq!(

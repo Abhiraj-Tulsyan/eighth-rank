@@ -65,15 +65,18 @@ fn a_mac_app_updates_itself_except_from_a_read_only_disk() {
     let at =
         |exe: &str, place: Place| install_support(InstallKind::MacApp, Path::new(exe), None, place);
     let can = |exe: &str| at(exe, Place::WRITABLE);
+    // path-ok: macOS paths as input; install_support reads them as text on every system
     assert!(can("/Applications/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
     assert!(can("/Users/someone/Apps/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
     // An external disk is fine: only a read-only one (the disk image) is not.
+    // path-ok: as above
     assert!(can("/Volumes/My Disk/Apps/8th Rank.app/Contents/MacOS/eighth-rank").can_install);
     // A folder that is not the user's: the updater asks for the administrator password.
     let not_mine = Place {
         read_only: false,
         writable: false,
     };
+    // path-ok: as above
     assert!(
         at(
             "/Applications/8th Rank.app/Contents/MacOS/eighth-rank",
@@ -86,6 +89,7 @@ fn a_mac_app_updates_itself_except_from_a_read_only_disk() {
         read_only: true,
         writable: false,
     };
+    // path-ok: as above
     let from_dmg = at(
         "/Volumes/8th Rank/8th Rank.app/Contents/MacOS/eighth-rank",
         read_only,
@@ -93,6 +97,7 @@ fn a_mac_app_updates_itself_except_from_a_read_only_disk() {
     assert!(!from_dmg.can_install);
     assert!(from_dmg.reason.unwrap().contains("Drag it to Applications"));
 
+    // path-ok: as above
     let translocated = can(
         "/private/var/folders/x/T/AppTranslocation/1234/d/8th Rank.app/Contents/MacOS/eighth-rank",
     );
@@ -116,6 +121,7 @@ fn a_mac_app_updates_itself_except_from_a_read_only_disk() {
 
 #[test]
 fn an_appimage_updates_itself_only_when_it_runs_from_its_file() {
+    // path-ok: an input (the AppImage's own binary), never compared as text
     let exe = Path::new("/tmp/.mount_8thRanXYZ/usr/bin/eighth-rank");
     // The AppImage runtime gives an absolute path (a path that is absolute
     // wherever the test runs: "/home/…" has no drive letter on Windows).
@@ -185,6 +191,7 @@ fn a_folder_is_probed_by_writing_in_it() {
 #[test]
 fn deb_and_rpm_installs_are_sent_to_the_download_page_with_the_reason() {
     for (kind, file) in [(InstallKind::Deb, ".deb"), (InstallKind::Rpm, ".rpm")] {
+        // path-ok: an input, never compared as text
         let support = install_support(
             kind,
             Path::new("/usr/bin/eighth-rank"),

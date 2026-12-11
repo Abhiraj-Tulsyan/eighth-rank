@@ -19,6 +19,7 @@ fn app() -> ReportApp {
 
 fn someone() -> Personal {
     Personal {
+        // path-ok: text the scrubber removes from reports, never joined
         home: Some("/home/asha".into()),
         user: Some("asha".into()),
     }
@@ -86,6 +87,7 @@ fn other_paths_addresses_and_tokens_are_removed_and_the_apps_own_files_kept() {
             "at src-tauri/src/updates.rs:12:5",
         ),
         // A library's file: its name and place in the library, not the folder.
+        // path-ok: a stack-trace line, scrubbed as text
         (
             "/home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ureq-3.6.0/src/lib.rs:7",
             "<cargo>/ureq-3.6.0/src/lib.rs:7",

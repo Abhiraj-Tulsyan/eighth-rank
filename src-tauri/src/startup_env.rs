@@ -62,6 +62,7 @@ pub fn apply() {
     }
     let current = |key: &str| std::env::var(key).ok();
     let machine = Machine {
+        // path-ok: Linux only (apply returns before this elsewhere)
         nvidia: Path::new("/proc/driver/nvidia/version").exists(),
         appimage: std::env::var_os("APPIMAGE").is_some(),
         cache_dir: cache_dir(),
@@ -91,6 +92,7 @@ mod tests {
         Machine {
             nvidia,
             appimage,
+            // path-ok: an input; expected values are built from it with join
             cache_dir: Some(PathBuf::from("/home/learner/.cache")),
             current,
         }
@@ -114,6 +116,7 @@ mod tests {
     #[test]
     fn an_appimage_gets_a_gstreamer_registry_of_its_own() {
         // In the cache folder, under the app's name (joined as the system joins paths).
+        // path-ok: joined here exactly as the code joins it
         let file = PathBuf::from("/home/learner/.cache")
             .join("eighth-rank")
             .join("gstreamer-1.0-registry.bin");

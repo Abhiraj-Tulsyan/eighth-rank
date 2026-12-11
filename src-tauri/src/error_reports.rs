@@ -205,6 +205,7 @@ fn scrub_word(word: &str) -> String {
         }
     }
     let lower = unified.to_lowercase();
+    // path-ok: text patterns searched in a report (Windows paths were turned into "/" above)
     for home in ["/home/", "/users/", "/root/", "c:/users/"] {
         if lower.contains(home) {
             return "<path>".into();
@@ -358,6 +359,7 @@ fn os_version() -> String {
 
 #[cfg(target_os = "linux")]
 fn os_version_raw() -> Option<String> {
+    // path-ok: Linux only (cfg target_os = "linux")
     let release = std::fs::read_to_string("/etc/os-release").ok()?;
     let field = |key: &str| {
         release.lines().find_map(|l| {
