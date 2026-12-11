@@ -317,8 +317,8 @@ describe("the real app", () => {
 
   it("keeps its data in the test folder, never the owner's", async () => {
     await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
-    await (await app.$("code")).waitForDisplayed();
-    expect(await text(app, "code")).toBe(appDataDir());
+    await (await app.$('[data-testid="data-dir"]')).waitForDisplayed();
+    expect(await text(app, '[data-testid="data-dir"]')).toBe(appDataDir());
   });
 });
 

@@ -243,7 +243,7 @@ export function SettingsPage() {
               Your data
             </Title>
             <Text size="sm">
-              Everything is stored on this computer, in <Code>{info.dataDir}</Code>
+              Everything is stored on this computer, in <Code data-testid="data-dir">{info.dataDir}</Code>
             </Text>
             <Text size="sm" c="dimmed" mt={4}>
               Database schema version {info.database.schemaVersion}. Automatic backups arrive in a later

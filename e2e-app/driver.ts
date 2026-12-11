@@ -18,6 +18,11 @@ const ROOT = resolve(import.meta.dirname, "..");
 const EXE = process.platform === "win32" ? "eighth-rank.exe" : "eighth-rank";
 export const APP_BINARY = process.env.APP_BINARY ?? join(ROOT, "src-tauri", "target", "debug", EXE);
 const PORT = 4444;
+/** The native driver tauri-driver starts at once and relays to (WebKitWebDriver, msedgedriver). */
+const NATIVE_PORT = 4445;
+const PORTS = [PORT, NATIVE_PORT];
+const anyOpen = async () => (await Promise.all(PORTS.map(portOpen))).some(Boolean);
+const allOpen = async () => (await Promise.all(PORTS.map(portOpen))).every(Boolean);
 
 export type App = WebdriverIO.Browser;
 
@@ -63,11 +68,14 @@ export function appDataDir(): string {
 export async function startDriver(dataHome: string): Promise<void> {
   if (driver && currentHome === dataHome) return;
   await stopDriver();
-  if (await portOpen(PORT)) throw new Error(`port ${PORT} is still in use: another tauri-driver is running`);
+  if (await anyOpen())
+    throw new Error(
+      `port ${PORT} or ${NATIVE_PORT} is still in use: another tauri-driver or WebKitWebDriver is running`,
+    );
   currentHome = dataHome;
   const dataDir = join(dataHome, "data");
   const tauriDriver = process.env.TAURI_DRIVER ?? "tauri-driver";
-  driver = spawn(tauriDriver, ["--port", String(PORT)], {
+  driver = spawn(tauriDriver, ["--port", String(PORT), "--native-port", String(NATIVE_PORT)], {
     stdio: ["ignore", "inherit", "inherit"],
     // Its own process group, so stopping it also stops the app and its engines.
     detached: process.platform !== "win32",
@@ -80,8 +88,10 @@ export async function startDriver(dataHome: string): Promise<void> {
       XDG_CACHE_HOME: join(dataHome, "cache"),
     },
   });
+  // Ready when both listen: a session asked for before the native driver is up
+  // is relayed to nothing ("Connection refused", then UND_ERR_SOCKET).
   for (let i = 0; i < 100; i++) {
-    if (await portOpen(PORT)) return;
+    if (await allOpen()) return;
     await new Promise((r) => setTimeout(r, 100));
   }
   await stopDriver();
@@ -104,12 +114,12 @@ export async function stopDriver(): Promise<void> {
   } catch {
     // already gone
   }
-  // Wait until it has really gone and let go of its port: a new driver started
-  // before that would not get the port, and the next session would reach the
-  // dying one ("UND_ERR_SOCKET").
+  // Wait until it, and the native driver it started, have really gone and let
+  // go of their ports: a new driver started before that would not get them, and
+  // the next session would reach the dying one ("UND_ERR_SOCKET").
   await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
-  for (let i = 0; i < 50 && (await portOpen(PORT)); i++) await new Promise((r) => setTimeout(r, 100));
-  if (await portOpen(PORT)) {
+  for (let i = 0; i < 50 && (await anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
+  if (await anyOpen()) {
     if (process.platform !== "win32") {
       try {
         process.kill(-pid, "SIGKILL");
@@ -117,7 +127,7 @@ export async function stopDriver(): Promise<void> {
         // already gone
       }
     }
-    for (let i = 0; i < 30 && (await portOpen(PORT)); i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 30 && (await anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
   }
 }
 
