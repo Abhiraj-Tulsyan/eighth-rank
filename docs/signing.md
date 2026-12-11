@@ -129,5 +129,5 @@ Tauri's updater signs update files with its own key pair
    **pre-release**: installed copies are not offered it until it is marked as the latest
    release.
 
-Copies of 0.2.0 and older cannot update themselves (they have no updater): people download
+Copies of 0.1.0 cannot update themselves (they have no updater): people download
 0.3.0 once by hand.

@@ -205,8 +205,10 @@ describe("latest.json", () => {
 
   it("the real CHANGELOG gives notes for a released version", async () => {
     const { readFileSync } = await import("node:fs");
-    const notes = changelogSection(readFileSync(`${process.cwd()}/CHANGELOG.md`, "utf8"), "0.2.0");
-    expect(notes).toMatch(/^### Added \(Learn\)\n\n- \*\*Board vision\*\*/);
+    const notes = changelogSection(readFileSync(`${process.cwd()}/CHANGELOG.md`, "utf8"), "0.3.0");
+    expect(notes).toMatch(/^0\.2\.0 was not published on its own/);
+    expect(notes).toContain("### Added (updates)\n\n- **Updates from inside the app**");
+    expect(notes).toContain("### Added (Learn)\n\n- **Board vision**");
     expect(notes).not.toContain("## [0.1.0]");
   });
 });

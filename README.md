@@ -140,7 +140,7 @@ now** opens it. On Windows the app closes and reopens by itself. Installed with 
   release page: download the new package and open it.
 - **macOS:** move 8th Rank to Applications first; a copy opened from the disk image or straight
   from Downloads cannot replace itself (the app tells you).
-- **Coming from 0.2.0 or older:** download 0.3.0 once from the Releases page; after that, updates
+- **Coming from 0.1.0:** download 0.3.0 once from the Releases page; after that, updates
   come from inside the app.
 - **Privacy:** the check fetches one file, `latest.json`, from GitHub's release page. Nothing
   about you or your games is sent; GitHub sees the request like any web page visit. Switch off

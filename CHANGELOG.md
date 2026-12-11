@@ -6,7 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [0.3.0] — 2026-12-11
 
-### Added
+0.2.0 was not published on its own: everything made for it ships in 0.3.0, so this section
+lists everything new since 0.1.0.
+
+### Added (updates)
 
 - **Updates from inside the app** (Windows, macOS, and Linux with the AppImage). Settings →
   About 8th Rank → **Check for updates**: when a newer version is published, its notes are
@@ -25,19 +28,8 @@ All notable changes are listed here. The format follows
   choose **Install without a backup** (the new version still backs up your data before it
   changes how it is stored). If a new version gives you trouble, the backup and the previous
   version's release page take you back (see the README). Updating from inside the app starts
-  with 0.3.0: from 0.2.0 or older, download 0.3.0 once from the Releases page.
+  with 0.3.0: from 0.1.0, download 0.3.0 once from the Releases page.
 - **Support 8th Rank** in Settings → About 8th Rank (Buy Me a Coffee).
-
-### Changed
-
-- Backups taken before a new version changes how your data is stored no longer pile up: the
-  newest three are kept.
-- The Releases and Support addresses in Settings are links that open your browser (they
-  were copy buttons).
-- Releases are published as full releases (not pre-releases), with signed update files,
-  `latest.json` and their checksums.
-
-## [0.2.0] — 2026-12-11
 
 ### Added (Learn)
 
@@ -128,14 +120,18 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
-- **Settings → About 8th Rank** shows the app's version and where new versions are published,
-  with a button to copy the address. Updating from inside the app comes in a later version.
+- **Settings → About 8th Rank** shows the app's version, with a link to the Releases page that
+  opens your browser.
 - **When a game against the computer ends:** **Play again** starts the next game at once with
   the same settings (no dialog; a random colour is drawn again), and **Analyse** opens the
   finished game on the analysis board at its last move.
 - **Analyse** wherever a game is shown, with the same button: an opening line and a World
   Championship game (at the move shown), an endgame you played out against Stockfish, and a
   puzzle once it is finished (with its whole solution; not while you are solving it).
+- Backups taken before a new version changes how your data is stored no longer pile up: the
+  newest three are kept.
+- Releases are published as full releases (not pre-releases), with signed update files,
+  `latest.json` and their checksums.
 
 ## [0.1.0] — 2026-12-10
 
