@@ -151,9 +151,11 @@ describe("the real app on macOS", () => {
           .find(Boolean),
       120_000,
     );
+    // "Puzzle 94YM7" (WebKit gives "Puzzle " and the id as two texts, joined by `lines`). A lichess
+    // id is five letters and digits, so the sidebar's "Puzzles" is not taken for "Puzzle s".
     const id = await waitFor(app, "the puzzle's id", (root) =>
       lines(root)
-        .map((l) => /^Puzzle\s*(\S+)$/.exec(l)?.[1])
+        .map((l) => /^Puzzle\s*([A-Za-z0-9]{5})$/.exec(l)?.[1])
         .find(Boolean),
     );
 
