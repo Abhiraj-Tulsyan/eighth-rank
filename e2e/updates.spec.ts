@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 import { openApp } from "./helpers";
 
 /**
- * Settings → About 8th Rank and the start-up update check, with the updater
+ * Settings → Updates and the start-up update check, with the updater
  * mocked (src/test/e2e/installMocks.ts, `?update=…`; the app is 0.1.0 there).
  * Links open nothing: the test reads the addresses the app asked for.
  */
@@ -32,9 +32,11 @@ const e2e = (page: Page) => {
   };
 };
 
-async function openSettings(page: Page) {
+/** Settings → Updates (and About for the Support link). */
+async function openSettings(page: Page, tab = "Updates") {
   await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
-  await expect(page.locator("#about")).toBeVisible();
+  await page.getByRole("tab", { name: tab }).click();
+  await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
 }
 
 test.describe("about 8th Rank", () => {
@@ -44,13 +46,14 @@ test.describe("about 8th Rank", () => {
     await expect(page.getByTestId("settings-version")).toHaveText("Version 0.1.0");
     await expect(page.getByRole("button", { name: "Copy link" })).toHaveCount(0);
     await page.getByRole("link", { name: "Releases page" }).click();
+    await page.getByRole("tab", { name: "About" }).click();
     await page.getByRole("link", { name: "Buy me a coffee" }).click();
     expect(await e2e(page).openedUrls()).toEqual([
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases",
       "https://buymeacoffee.com/abhiraj_tulsyan",
     ]);
-    // The window itself stayed on the app.
-    await expect(page.getByTestId("settings-version")).toBeVisible();
+    // The window itself stayed on the app, on the About tab.
+    await expect(page.getByTestId("about-version")).toContainText("0.1.0");
   });
 
   test("Check for updates when this is the newest version", async ({ page }) => {
@@ -158,7 +161,7 @@ test.describe("the start-up update check", () => {
     await expect(notice).toHaveText("Version 0.3.1 is available");
     expect(await e2e(page).updateChecks()).toBe(1);
     await notice.click();
-    await expect(page).toHaveURL(/\/settings#about$/);
+    await expect(page).toHaveURL(/\/settings#updates$/);
     await expect(page.getByTestId("update-available")).toBeInViewport();
     await expect(notice).toHaveCount(0);
   });
@@ -187,7 +190,7 @@ test.describe("the start-up update check", () => {
     await openSettings(page);
     const toggle = page.getByRole("switch", { name: /^Check for updates when 8th Rank starts/ });
     await expect(toggle).toBeChecked();
-    await expect(page.locator("#about")).toContainText("nothing about you or your games is sent");
+    await expect(page.locator("#updates")).toContainText("nothing about you or your games is sent");
     await toggle.click({ force: true });
     await expect(toggle).not.toBeChecked();
   });

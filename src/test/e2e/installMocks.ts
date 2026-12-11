@@ -16,11 +16,21 @@
  *                   backup-fails (the install stops: no backup; "Install without
  *                   a backup" then installs), bad-signature
  *                   (the install stops: the download does not match)
+ *   ?mypuzzles=sample  your puzzles start with three: the knight fork (due
+ *                   today, solved twice before), a mate in one (due in 3 days)
+ *                   and a learned one
  *   ?errorReport=…  error reports (the relay is faked; the hooks on
  *                   window.__eighthRankTestErrors cause errors): sent (default:
  *                   a new issue #123), repeat (a known one, #45), fail (the relay
  *                   cannot be reached), panic (a Rust panic's report is waiting
  *                   at start)
+ *
+ * Settings survive a reload of the page, as they survive a restart of the
+ * app: they are kept in the tab's sessionStorage (each test has its own).
+ *
+ * Game reviews use a small engine that counts material two plies ahead
+ * (materialEngine.ts): it sees a piece left to be taken. Your puzzles are kept
+ * in memory, scheduled as the backend schedules them (tested in Rust).
  *
  * Links open nothing here: the addresses asked for are recorded.
  * Sound is silent here: the move sound is recorded instead of played (so a
@@ -34,6 +44,8 @@ import { setSpeechBackend } from "@/features/blindfold/speech";
 import { type ErrorReport, setErrorReportBackend } from "@/features/errors/errorReports";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
+import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
+import { localDay } from "@/features/myPuzzles/days";
 import { setAudioBackend } from "@/features/sound/player";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
@@ -41,10 +53,14 @@ import {
   type AppInfo_Serialize,
   type GameRecord_Serialize,
   mockCommands,
+  type PersonalPuzzle_Serialize,
+  type ReviewResult,
   type VisionAnswer,
   type VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
 import { setLinkOpener } from "@/lib/links";
+import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
+import { MaterialEngineTransport } from "./materialEngine";
 import { TEST_PUZZLES } from "./puzzleFixtures";
 
 declare global {
@@ -56,6 +72,8 @@ declare global {
       startComputerGameFrom(fen: string, color: "white" | "black"): void;
       /** Every sound the app asked for, in order: kind and volume (0–1). */
       soundsPlayed(): { kind: string; volume: number }[];
+      /** The same sounds with when each was asked for (performance.now(), in ms). */
+      soundTimes(): { kind: string; at: number }[];
       /** What blindfold mode said out loud (recorded, never played). */
       spoken(): string[];
       /** What the fake microphone "hears" next, one phrase per listen. */
@@ -75,11 +93,25 @@ declare global {
       /** Every error report sent to the (fake) relay, and every waiting one declined. */
       sentReports(): ErrorReport[];
       forgottenReports(): string[];
+      /** Every try at one of your puzzles the app recorded, in order. */
+      myPuzzleTries(): { id: string; result: ReviewResult; today: string }[];
     };
   }
 }
 
 const DATA_DIR = "/home/tester/.local/share/org.eighthrank.chess";
+
+/** Where the settings are kept between reloads (sessionStorage: this tab only, gone with the test). */
+const SETTINGS_KEY = "eighth-rank-e2e-settings";
+
+function storedSettings(): Map<string, string> {
+  try {
+    const raw = sessionStorage.getItem(SETTINGS_KEY);
+    return new Map(raw ? (JSON.parse(raw) as [string, string][]) : []);
+  } catch {
+    return new Map();
+  }
+}
 
 function appInfo(db: string | null): AppInfo_Serialize {
   if (db === "too-new" || db === "corrupt") {
@@ -105,7 +137,7 @@ function appInfo(db: string | null): AppInfo_Serialize {
 
 export function installE2eMocks(): void {
   const params = new URLSearchParams(window.location.search);
-  const settings = new Map<string, string>();
+  const settings = storedSettings();
   // `?voice=ready`: the voice pack downloaded and set up already.
   if (params.get("voice") === "ready") {
     settings.set("blindfold.voiceReady", "true");
@@ -119,12 +151,61 @@ export function installE2eMocks(): void {
   let nextId = 1;
   // Board vision: sessions newest last, each with its answers.
   const visionSessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
+  // Your puzzles, by id; the same mistake (position and move) is kept once.
+  const myPuzzles = new Map<string, PersonalPuzzle_Serialize>();
+  const mistake = (p: { fen: string; played: string }) =>
+    `${p.fen.split(" ").slice(0, 4).join(" ")}|${p.played}`;
+  if (params.get("mypuzzles") === "sample") {
+    const today = localDay();
+    const inDays = (n: number) => localDay(new Date(Date.now() + n * 86_400_000));
+    const threeDaysAgo = Date.now() - 3 * 86_400_000;
+    for (const p of [
+      forkPuzzle({
+        stage: 2,
+        tries: 2,
+        dueOn: today,
+        gameId: null,
+        gameStartedAt: threeDaysAgo,
+        createdAt: threeDaysAgo,
+      }),
+      personalPuzzle({
+        id: "01938a6b-0000-7000-8000-0000000000e3",
+        fen: "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 30",
+        kind: "win",
+        theme: "mate",
+        played: "g1f1",
+        solution: ["d1d8"],
+        accepted: ["d1d8"],
+        gameId: null,
+        lastMove: null,
+        lastMoveSan: null,
+        stage: 1,
+        dueOn: inDays(3),
+      }),
+      personalPuzzle({
+        id: "01938a6b-0000-7000-8000-0000000000e4",
+        gameId: null,
+        stage: 6,
+        learned: true,
+        dueOn: null,
+      }),
+    ]) {
+      myPuzzles.set(p.id, p);
+    }
+  }
+  const myPuzzleTries: { id: string; result: ReviewResult; today: string }[] = [];
+  const withGame = (p: PersonalPuzzle_Serialize): PersonalPuzzle_Serialize => ({
+    ...p,
+    gameExists: p.gameId !== null && games.has(p.gameId),
+  });
+  testHooks.myPuzzleTries = () => [...myPuzzleTries];
 
   mockCommands({
     appInfo: () => appInfo(params.get("db")),
     settingsGetAll: () => [...settings].map(([key, valueJson]) => ({ key, valueJson })),
     settingsSet: ({ key, valueJson }) => {
       settings.set(key, valueJson);
+      sessionStorage.setItem(SETTINGS_KEY, JSON.stringify([...settings]));
       return null;
     },
     enginesList: () => [
@@ -251,6 +332,55 @@ export function installE2eMocks(): void {
       for (const s of visionSessions) latest.set(s.summary.drill, s.summary);
       return [...latest.values()];
     },
+    myPuzzlesSave: ({ puzzles, today }) => {
+      let added = 0;
+      let again = 0;
+      for (const input of puzzles) {
+        const kept = [...myPuzzles.values()].find((p) => mistake(p) === mistake(input));
+        if (kept) {
+          const dueOn = kept.dueOn && kept.dueOn < today ? kept.dueOn : today;
+          myPuzzles.set(kept.id, { ...kept, stage: 0, learned: false, dueOn });
+          again += 1;
+        } else {
+          const id = `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+          myPuzzles.set(id, storedFrom(input, id, today));
+          added += 1;
+        }
+      }
+      return { added, again };
+    },
+    myPuzzlesList: () =>
+      [...myPuzzles.values()]
+        .map(withGame)
+        .sort((a, b) =>
+          a.learned !== b.learned
+            ? Number(a.learned) - Number(b.learned)
+            : (a.dueOn ?? "").localeCompare(b.dueOn ?? "") || a.createdAt - b.createdAt,
+        ),
+    myPuzzlesDueCount: ({ today }) =>
+      [...myPuzzles.values()].filter((p) => !p.learned && p.dueOn !== null && (p.dueOn ?? "") <= today)
+        .length,
+    myPuzzlesRecord: ({ id, result, today }) => {
+      const p = myPuzzles.get(id);
+      if (!p) throw { kind: "notFound", message: `not found: puzzle ${id}` };
+      if (p.learned || !p.dueOn || p.dueOn > today) {
+        throw { kind: "invalidInput", message: `invalid input: puzzle ${id} is not due until ${p.dueOn}` };
+      }
+      const next = scheduleLikeTheBackend(p.stage, result, today);
+      const updated: PersonalPuzzle_Serialize = {
+        ...p,
+        stage: next.stage,
+        dueOn: next.dueOn,
+        learned: next.dueOn === null,
+        lapses: p.lapses + (result === "missed" ? 1 : 0),
+        tries: p.tries + 1,
+        reviewedAt: Date.now(),
+      };
+      myPuzzles.set(id, updated);
+      myPuzzleTries.push({ id, result, today });
+      return withGame(updated);
+    },
+    myPuzzlesDelete: ({ id }) => myPuzzles.delete(id),
     puzzlesStats: ({ levels }) =>
       levels.map((l) => ({
         total: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max).length,
@@ -258,6 +388,14 @@ export function installE2eMocks(): void {
           .length,
       })),
   });
+
+  setAnalyserFactory(
+    () =>
+      new EngineAnalyser({
+        engine: () => ({ id: 1, name: "Stockfish 19" }),
+        createTransport: () => new MaterialEngineTransport(),
+      }),
+  );
 
   setTransportFactory(() => {
     if (params.get("engine") === "missing") {
@@ -274,10 +412,18 @@ export function installE2eMocks(): void {
   });
 }
 
+/** Hooks that need the mocked backend's state (set when the mocks are installed). */
+const testHooks: { myPuzzleTries: () => { id: string; result: ReviewResult; today: string }[] } = {
+  myPuzzleTries: () => [],
+};
+
 const soundsPlayed: { kind: string; volume: number }[] = [];
+/** When each sound was asked for (performance.now()), to check order and gaps. */
+const soundTimes: { kind: string; at: number }[] = [];
 setAudioBackend({
   async play(sound, volume) {
     soundsPlayed.push({ kind: sound.kind, volume });
+    soundTimes.push({ kind: sound.kind, at: performance.now() });
   },
 });
 
@@ -502,6 +648,7 @@ setErrorReportBackend({
 });
 
 window.__eighthRankE2e = {
+  myPuzzleTries: () => testHooks.myPuzzleTries(),
   sentReports: () => [...sentReports],
   forgottenReports: () => [...forgottenReports],
   openedUrls: () => [...openedUrls],
@@ -517,6 +664,7 @@ window.__eighthRankE2e = {
     installHold = null;
   },
   soundsPlayed: () => [...soundsPlayed],
+  soundTimes: () => [...soundTimes],
   spoken: () => [...spoken],
   hear: (...phrases) => void toHear.push(...phrases),
   installVoicePack() {

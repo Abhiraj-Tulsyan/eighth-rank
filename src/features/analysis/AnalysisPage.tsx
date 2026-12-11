@@ -29,8 +29,11 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "@/app/appStore";
-import { Board, type BoardBadge } from "@/features/board/Board";
+import { Board, type BoardArrow, type BoardBadge, type SquareSvg } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
+import { coachForMove } from "@/features/coach/moveCoach";
+import { SafetySwitch } from "@/features/coach/SafetySwitch";
+import { freeMark, safetyView } from "@/features/coach/safetyView";
 import {
   checkedColor,
   type Game,
@@ -244,6 +247,31 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
     const label = QUALITY_LABEL[quality];
     return [{ square: here.move.to, text: label.symbol, color: label.color, name: quality }];
   }, [qualityOf, current, here.move]);
+  // The coach's reason for the move looked at, right after it in the list (with move feedback).
+  const coach = useMemo(() => {
+    const quality = qualityOf(current);
+    if (!quality || !here.move || here.parent === null) return undefined;
+    const reason = coachForMove(
+      analysis.evals,
+      node(tree, here.parent).fen,
+      here.move.uci,
+      here.fen,
+      quality,
+    );
+    return reason ? { id: current, text: reason.text, key: reason.key } : undefined;
+  }, [qualityOf, current, here, tree, analysis.evals]);
+
+  // Safety view, for the side at the bottom of the board.
+  const safety = useMemo(
+    () => (settings.showSafetyView ? safetyView(here.fen, orientation) : null),
+    [settings.showSafetyView, here.fen, orientation],
+  );
+  const arrows = useMemo<BoardArrow[]>(
+    () => safety?.threats.map((t) => ({ from: t.from, to: t.to, brush: "red" as const })) ?? [],
+    [safety],
+  );
+  const marks = useMemo<SquareSvg[]>(() => safety?.free.map(freeMark) ?? [], [safety]);
+
   const onMove = (from: SquareName, to: SquareName) => {
     if (needsPromotion(pos, from, to)) {
       setPromotion({ from, to });
@@ -283,6 +311,8 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
             syncToken={sync}
             onMove={onMove}
             badges={badges}
+            arrows={arrows}
+            squareSvgs={marks}
             aside={
               settings.showEvalBar ? (
                 <EvalBar
@@ -305,6 +335,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
               <IconArrowsUpDown size={18} />
             </ActionIcon>
           </Tooltip>
+          <SafetySwitch />
         </Group>
       </div>
 
@@ -336,7 +367,13 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
             </Text>
           )}
           <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
-          <TreeMoves tree={tree} current={current} onSelect={board.select} qualityOf={qualityOf} />
+          <TreeMoves
+            tree={tree}
+            current={current}
+            onSelect={board.select}
+            qualityOf={qualityOf}
+            coach={coach}
+          />
           <Group gap="xs" p="sm" justify="space-between" wrap="nowrap" className={classes.actions}>
             <Group gap="xs" wrap="nowrap">
               <Tooltip label="Make this side line the main line" openDelay={400}>

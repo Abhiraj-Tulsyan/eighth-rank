@@ -216,7 +216,7 @@ export function BlindfoldPanel({
   };
 
   // Listening: press I (or the button), speak; it stops when you stop talking.
-  // It needs the voice set up once (Settings → Blindfold → Voice setup).
+  // It needs the voice set up once (Settings → Voice).
   const navigate = useNavigate();
   const status = useVoiceStore((s) => s.status);
   const refreshVoice = useVoiceStore((s) => s.refresh);
@@ -225,7 +225,7 @@ export function BlindfoldPanel({
   const [heard, setHeard] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const cancelled = useRef(false);
-  const openSetup = () => void navigate({ to: "/settings", hash: "blindfold" });
+  const openSetup = () => void navigate({ to: "/settings", hash: "voice" });
   useEffect(() => {
     void refreshVoice();
   }, [refreshVoice]);

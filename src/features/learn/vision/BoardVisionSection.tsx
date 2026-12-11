@@ -1,4 +1,4 @@
-import { Alert, Button, Chip, Group, ScrollArea, SegmentedControl, Text } from "@mantine/core";
+import { Alert, Button, ScrollArea, SegmentedControl, Text } from "@mantine/core";
 import { IconPlayerPlay } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useId, useMemo } from "react";
 import { Board } from "@/features/board/Board";
@@ -72,11 +72,14 @@ function Segmented<T extends string>({
   value,
   data,
   onChange,
+  wrap = false,
 }: {
   label: string;
   value: T;
   data: { value: T; label: string }[];
   onChange(value: T): void;
+  /** Many options (the six pieces): a second row when the panel is narrow or the text large. */
+  wrap?: boolean;
 }) {
   return (
     <Field label={label}>
@@ -85,44 +88,15 @@ function Segmented<T extends string>({
           aria-labelledby={id}
           fullWidth
           size="xs"
-          classNames={{ label: classes.segment }}
+          classNames={{
+            label: classes.segment,
+            root: wrap ? classes.segmentedWrap : undefined,
+            control: wrap ? classes.segmentedWrapControl : undefined,
+          }}
           value={value}
           data={data}
           onChange={(v) => onChange(v as T)}
         />
-      )}
-    </Field>
-  );
-}
-
-/**
- * Many short options (the six piece choices): chips that wrap onto a second
- * line when the panel is narrow or the text is large, where a segmented row
- * would be cut off.
- */
-function WrappingChoice<T extends string>({
-  label,
-  value,
-  data,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  data: { value: T; label: string }[];
-  onChange(value: T): void;
-}) {
-  return (
-    <Field label={label}>
-      {(id) => (
-        <Chip.Group multiple={false} value={value} onChange={(v) => onChange(v as T)}>
-          <Group gap={6} wrap="wrap" role="radiogroup" aria-labelledby={id} data-testid="wrapping-choice">
-            {data.map((d) => (
-              <Chip key={d.value} value={d.value} type="radio" size="xs" variant="outline">
-                {d.label}
-              </Chip>
-            ))}
-          </Group>
-        </Chip.Group>
       )}
     </Field>
   );
@@ -284,7 +258,8 @@ function DrillPage({ group, tabs }: { group: DrillGroup; tabs: ReactNode }) {
             />
           )}
           {group.pieces && (
-            <WrappingChoice
+            <Segmented
+              wrap
               label="Piece"
               value={pieces}
               data={PIECES}

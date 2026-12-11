@@ -51,7 +51,10 @@ Each milestone ends with a working app and its own tests.
   shipped only if the book is in the public domain. Otherwise users import
   their own copies. Book collections are protected by copyright. *Shipped in
   0.3.0:* about 290,000 lichess puzzles by level, phase and theme; progress
-  per level. Puzzle rating and spaced repetition are still to come.
+  per level. *Shipped in 0.4.0:* your mistakes become your puzzles (the review
+  after a game against the computer, puzzles from its turning points with the
+  coach's reason, spaced repetition in Puzzles → My puzzles). Puzzle rating is
+  still to come.
 - **Learn section.** Basics, tactics by theme, checkmate patterns, openings
   (repertoire plus spaced repetition), endgames (practice against Stockfish),
   strategy. *Shipped in 0.3.0:* Board vision drills (squares, colours, piece
@@ -60,7 +63,16 @@ Each milestone ends with a working app and its own tests.
   play out against Stockfish, and the World Championship games from 1886 to
   2024. Next for Board vision: moves played in your head, attack maps with
   blockers, the knight tour, checks and captures, the square of the pawn,
-  remembering a position. No lessons or text yet.
+  remembering a position. *Shipped in 0.4.0:* Learn the basics, 16 interactive
+  lessons on the rules (each piece, capturing, check, mate, castling, en
+  passant, promotion, stalemate, draws), every step done on the board and
+  every mistake explained with its FIDE article; progress kept in a setting.
+- **Safety view and a coach in plain words.** *Shipped in 0.4.0:* a switch next to the
+  board marks your pieces that can be taken for free and draws the opponent's threats; after an
+  inaccuracy or worse, one sentence says why (mate allowed or missed, a piece left hanging, a
+  free piece not taken, a fork, pin, skewer, discovered attack or trapped piece, the back rank),
+  from exact chess logic checked against the engine's line (`src/features/coach/`), also in the
+  game review and My puzzles. Next: the threats confirmed by a short engine search.
 - **Voice.** *Shipped in 0.3.0:* blindfold play by voice with local models on
   ONNX Runtime: Kokoro speaks, Cohere Transcribe 2.0 Nano listens, and
   misheard words are matched to the legal moves by sound. Still to come:

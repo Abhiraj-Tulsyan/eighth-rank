@@ -20,6 +20,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "0003_board_vision.sql",
         include_str!("../../migrations/0003_board_vision.sql"),
     ),
+    (
+        "0004_my_puzzles.sql",
+        include_str!("../../migrations/0004_my_puzzles.sql"),
+    ),
 ];
 
 /// The schema version this build of the app understands.

@@ -70,6 +70,9 @@ describe("settingsFromEntries", () => {
     expect(read("analysis.engine", "1.5").analysisEngineId).toBe(DEFAULT_SETTINGS.analysisEngineId);
     expect(read("display.moveFeedback", "false").showMoveFeedback).toBe(false);
     expect(DEFAULT_SETTINGS.showMoveFeedback).toBe(true);
+    expect(read("display.safetyView", "true").showSafetyView).toBe(true);
+    expect(read("display.safetyView", '"yes"').showSafetyView).toBe(false);
+    expect(DEFAULT_SETTINGS.showSafetyView).toBe(false); // off until switched on (owner, 2026-12-11)
     expect(read("games.keepYears", "5").gamesKeepYears).toBe(5);
     expect(read("games.keepYears", "-1").gamesKeepYears).toBe(0);
     expect(DEFAULT_SETTINGS.gamesKeepYears).toBe(0); // forever by default
@@ -91,12 +94,36 @@ describe("settingsFromEntries", () => {
       analysisDepth: "analysis.depth",
       analysisEngineId: "analysis.engine",
       showMoveFeedback: "display.moveFeedback",
+      showSafetyView: "display.safetyView",
       listenKey: "blindfold.listenKey",
       voiceReady: "blindfold.voiceReady",
       voiceOffered: "blindfold.voiceOffered",
       updatesCheckOnStart: "updates.checkOnStart",
       errorReportsAutoSend: "errorReports.autoSend",
+      basicsProgress: "learn.basics",
+      reviewOfferAfterGame: "review.offerAfterGame",
     });
+  });
+
+  it("Learn → Basics progress: read when well formed, else no progress", () => {
+    const read = (valueJson: string) =>
+      settingsFromEntries([{ key: "learn.basics", valueJson }]).basicsProgress;
+    expect(DEFAULT_SETTINGS.basicsProgress).toEqual({ done: [], steps: {} });
+    expect(read('{"done":["board"],"steps":{"rook":["first"]}}')).toEqual({
+      done: ["board"],
+      steps: { rook: ["first"] },
+    });
+    expect(read('{"done":"board"}')).toEqual({ done: [], steps: {} });
+    expect(read("[1,2]")).toEqual({ done: [], steps: {} });
+  });
+
+  it("offers the game review after every game unless switched off", () => {
+    expect(DEFAULT_SETTINGS.reviewOfferAfterGame).toBe(true);
+    const read = (raw: string) =>
+      settingsFromEntries([{ key: "review.offerAfterGame", valueJson: raw }]).reviewOfferAfterGame;
+    expect(read("false")).toBe(false);
+    expect(read("true")).toBe(true);
+    expect(read("1")).toBe(true); // unreadable: the default
   });
 
   it("checks for updates at start-up unless switched off", () => {

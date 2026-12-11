@@ -1,4 +1,5 @@
 import { Tabs } from "@mantine/core";
+import { BasicsSection } from "./basics/BasicsSection";
 import { ChampionshipsSection } from "./ChampionshipsSection";
 import { EndgamesSection } from "./EndgamesSection";
 import classes from "./LearnPage.module.css";
@@ -7,13 +8,14 @@ import { OpeningsSection } from "./OpeningsSection";
 import { BoardVisionSection } from "./vision/BoardVisionSection";
 
 const TABS: { value: LearnTab; label: string }[] = [
+  { value: "basics", label: "Basics" },
   { value: "vision", label: "Board vision" },
   { value: "openings", label: "Openings" },
   { value: "endgames", label: "Endgames" },
   { value: "championships", label: "World Championships" },
 ];
 
-/** Learn: board vision, openings, endgames, and World Championship games. */
+/** Learn: the basics, board vision, openings, endgames, and World Championship games. */
 export function LearnPage() {
   const tab = useLearnStore((s) => s.tab);
   const tabs = (
@@ -28,6 +30,8 @@ export function LearnPage() {
     </Tabs>
   );
   switch (tab) {
+    case "basics":
+      return <BasicsSection tabs={tabs} />;
     case "vision":
       return <BoardVisionSection tabs={tabs} />;
     case "openings":

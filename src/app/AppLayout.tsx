@@ -9,12 +9,13 @@ import {
   IconSettings,
 } from "@tabler/icons-react";
 import { Link, useRouterState } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import logoUrl from "@/assets/logo.svg";
 import { VoiceOffer } from "@/features/blindfold/VoiceOffer";
 import { ErrorBoundary } from "@/features/errors/ErrorBoundary";
 import { ErrorReportDialog } from "@/features/errors/ErrorReportDialog";
 import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/TestErrors";
+import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
 
@@ -41,24 +42,43 @@ function NavItem({
   label,
   icon,
   active,
+  badge,
 }: {
   to: Destination;
   label: string;
   icon: ReactNode;
   active: boolean;
+  badge?: ReactNode;
 }) {
   return (
     <NavLink
       label={label}
       leftSection={icon}
+      rightSection={badge}
       active={active}
       renderRoot={(props) => <Link to={to} {...props} />}
     />
   );
 }
 
+/** How many of your puzzles are due today, next to Puzzles (none when nothing is due). */
+function DueBadge() {
+  const due = useMyPuzzlesStore((s) => s.dueCount);
+  if (!due) return null;
+  return (
+    <Badge size="sm" circle data-testid="nav-puzzles-due" aria-label={`${due} of your puzzles due today`}>
+      {due}
+    </Badge>
+  );
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  // Asked again on every page change: a new day may have brought puzzles back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh when the page changes
+  useEffect(() => {
+    void useMyPuzzlesStore.getState().refresh();
+  }, [pathname]);
 
   return (
     <AppShell navbar={{ width: 196, breakpoint: 0 }} footer={{ height: 30 }} padding={0}>
@@ -73,7 +93,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
             </Group>
             <nav aria-label="Main">
               {NAV.map((item) => (
-                <NavItem key={item.to} {...item} active={pathname === item.to} />
+                <NavItem
+                  key={item.to}
+                  {...item}
+                  active={pathname === item.to}
+                  badge={item.to === "/puzzles" ? <DueBadge /> : undefined}
+                />
               ))}
               {SOON.map((item) => (
                 <NavLink

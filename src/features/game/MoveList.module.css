@@ -126,3 +126,15 @@
 .qualityWord[data-quality="blunder"] {
   color: var(--mantine-color-red-7);
 }
+
+/* The coach's reason for a move, under its row (and under the row's mark in words). */
+.coach {
+  grid-column: 1 / -1;
+  margin: 2px 0 4px;
+  padding: 4px 8px;
+  border-left: 3px solid var(--mantine-color-orange-5);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-orange-0), var(--mantine-color-dark-5));
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.4;
+}

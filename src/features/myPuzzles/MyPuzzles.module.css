@@ -1,0 +1,73 @@
+/* The review's small boards: a fixed size, the pieces drawn by chessground. */
+.mini {
+  width: 148px;
+  height: 148px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.miniBoard {
+  width: 100%;
+  height: 100%;
+}
+
+.momentText {
+  min-width: 0;
+  flex: 1;
+}
+
+.reviewTitle {
+  font-weight: 700;
+  font-size: var(--mantine-font-size-lg);
+}
+
+/* The My puzzles panel: the tabs, then the puzzle and the list under it, scrolling on their own. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.list {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  width: 100%;
+  padding: 6px var(--mantine-spacing-sm);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.row:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.row[data-current] {
+  background: var(--mantine-primary-color-light);
+}
+
+.rowMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.explanation {
+  border-left: 3px solid var(--mantine-primary-color-filled);
+  padding-left: var(--mantine-spacing-xs);
+}

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { DEFAULT_LISTEN_KEY, isAllowedListenKey } from "@/features/blindfold/listenKey";
+import { type BasicsProgress, NO_PROGRESS, parseProgress } from "@/features/learn/basics/progress";
 import { commands, type SettingEntry } from "@/lib/bindings";
 
 export type ColorSchemeSetting = "auto" | "light" | "dark";
@@ -24,8 +25,10 @@ export interface Settings {
   analysisDepth: number;
   /** The engine the analysis uses (an id in the Engines list); null = the bundled Stockfish. */
   analysisEngineId: number | null;
-  /** Mark your moves as best / good / inaccuracy / mistake / blunder. */
+  /** Mark your moves as best / good / inaccuracy / mistake / blunder (and say why a move was bad). */
   showMoveFeedback: boolean;
+  /** Safety view: mark your pieces that can be taken for free and draw the opponent's threats. */
+  showSafetyView: boolean;
   /** Blindfold: the key that starts listening (KeyboardEvent.key, single characters in lower case). */
   listenKey: string;
   /** Blindfold: voice setup was completed (downloaded, microphone checked, voice heard). */
@@ -36,6 +39,10 @@ export interface Settings {
   updatesCheckOnStart: boolean;
   /** Send error reports without asking each time (off until the person turns it on). */
   errorReportsAutoSend: boolean;
+  /** Learn → Basics: the lessons and steps done (kept as a setting, so no database change is needed). */
+  basicsProgress: BasicsProgress;
+  /** Open the review (turning points, puzzles from your mistakes) by itself when a game against the computer ends. */
+  reviewOfferAfterGame: boolean;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -53,11 +60,17 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   analysisDepth: 22,
   analysisEngineId: null,
   showMoveFeedback: true,
+  showSafetyView: false,
   listenKey: DEFAULT_LISTEN_KEY,
   voiceReady: false,
   voiceOffered: false,
   updatesCheckOnStart: true,
   errorReportsAutoSend: false,
+  basicsProgress: NO_PROGRESS,
+  // On: the review is how mistakes become practice, and a learner who never
+  // finds the button gets nothing from it. One click closes it, and it can be
+  // switched off right there.
+  reviewOfferAfterGame: true,
 });
 
 type Definitions = {
@@ -121,6 +134,10 @@ export const SETTING_DEFINITIONS: Definitions = {
     key: "display.moveFeedback",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
+  showSafetyView: {
+    key: "display.safetyView",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
   listenKey: {
     key: "blindfold.listenKey",
     parse: (v) => (typeof v === "string" && isAllowedListenKey(v) ? v : undefined),
@@ -139,6 +156,14 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   errorReportsAutoSend: {
     key: "errorReports.autoSend",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  basicsProgress: {
+    key: "learn.basics",
+    parse: parseProgress,
+  },
+  reviewOfferAfterGame: {
+    key: "review.offerAfterGame",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };

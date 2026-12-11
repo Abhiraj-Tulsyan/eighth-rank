@@ -1,0 +1,1291 @@
+/**
+ * The coach's sentences. For each sentence: positions where it must be said
+ * (the expected words follow from the rules of chess: which piece is attacked,
+ * defended or pinned, which move mates) and positions where it must not.
+ * The engine's numbers and lines are given by hand here; the real engine is
+ * used in coachRealEngine.test.ts. Every case is also played with the colours
+ * swapped (the mirrored position), which must give the mirrored sentence.
+ */
+
+import type { NormalMove } from "chessops/types";
+import { parseUci } from "chessops/util";
+import { describe, expect, it } from "vitest";
+import type { Score } from "@/engine/uciInfo";
+import type { AfterMove, PositionEval } from "@/features/analysis/moveQuality";
+import { positionFromFen } from "@/features/game/game";
+import { forcedMate, mirrorFen, mirrorText, mirrorUci } from "@/test/chessMirror";
+import { type CoachKey, explainMove, lineGain, renderCoach } from "./coach";
+
+interface Case {
+  name: string;
+  fen: string;
+  played: string;
+  /** The engine's best move before the move, and its line (default: just the move). */
+  best: string;
+  bestLine?: string[];
+  /** The opponent's best line after the move. */
+  reply?: string[];
+  /** Before: the mover's view. Default 0. */
+  before?: Score;
+  /** After: the opponent's view (or how the game ended). Default +3 for the opponent. */
+  after?: Score | "checkmate" | "draw";
+  /** Expected (positives only). */
+  key?: CoachKey;
+  text?: string;
+}
+
+const cp = (value: number): Score => ({ kind: "cp", value });
+const mate = (value: number): Score => ({ kind: "mate", value });
+
+function input(c: Case) {
+  const pos = positionFromFen(c.fen);
+  const before: PositionEval = {
+    score: c.before ?? cp(0),
+    turn: pos.turn,
+    depth: 20,
+    best: c.best,
+    line: c.bestLine ?? [c.best],
+  };
+  const afterScore = c.after ?? cp(300);
+  const after: AfterMove =
+    typeof afterScore === "string"
+      ? afterScore
+      : {
+          score: afterScore,
+          turn: pos.turn === "white" ? "black" : "white",
+          depth: 20,
+          best: c.reply?.[0] ?? "",
+          line: c.reply ?? [],
+        };
+  return { fenBefore: c.fen, played: c.played, before, after };
+}
+
+const explain = (c: Case) => explainMove(input(c));
+
+function mirrored(c: Case): Case {
+  return {
+    ...c,
+    name: `${c.name} (colours swapped)`,
+    fen: mirrorFen(c.fen),
+    played: mirrorUci(c.played),
+    best: mirrorUci(c.best),
+    bestLine: c.bestLine?.map(mirrorUci),
+    reply: c.reply?.map(mirrorUci),
+    text: c.text && mirrorText(c.text),
+  };
+}
+
+/** Each positive case must give its sentence, in both colours. */
+function says(cases: Case[]) {
+  it.each(cases.flatMap((c) => [c, mirrored(c)]))("$name", (c) => {
+    const result = explain(c);
+    expect(result?.key).toBe(c.key);
+    expect(result?.text).toBe(c.text);
+  });
+}
+
+/** No negative case may give any of `keys`, in either colour. */
+function neverSays(keys: CoachKey[], cases: Case[]) {
+  it.each(cases.flatMap((c) => [c, mirrored(c)]))("$name", (c) => {
+    const result = explain(c);
+    expect(keys).not.toContain(result?.key);
+  });
+}
+
+describe("1. the move allows checkmate", () => {
+  says([
+    {
+      name: "Fool's mate: 2.g4 allows Qh4#",
+      fen: "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2",
+      played: "g2g4",
+      best: "e2e4",
+      reply: ["d8h4"],
+      after: mate(1),
+      key: "allowsMate",
+      text: "After g4, Black can checkmate with Qh4#.",
+    },
+    {
+      name: "Scholar's mate: 3...Nf6 allows Qxf7#",
+      fen: "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3",
+      played: "g8f6",
+      best: "g7g6",
+      reply: ["h5f7"],
+      after: mate(1),
+      key: "allowsMate",
+      text: "After Nf6, White can checkmate with Qxf7#.",
+    },
+    {
+      name: "the knight guarding a1 leaves, and the back rank falls",
+      fen: "r5k1/5ppp/8/8/8/8/2N2PPP/6K1 w - - 0 1",
+      played: "c2d4",
+      best: "h2h3",
+      reply: ["a8a1"],
+      after: mate(1),
+      key: "allowsMate",
+      text: "After Nd4, Black can checkmate with Ra1#.",
+    },
+    {
+      name: "a3 allows Qg1+ Rxg1 Nf2# (mate in 2, none in 1)",
+      fen: "6k1/5ppp/8/2q5/8/7n/P5PP/5R1K w - - 0 1",
+      played: "a2a3",
+      best: "g2h3",
+      reply: ["c5g1", "f1g1", "h3f2"],
+      before: cp(300),
+      after: mate(2),
+      key: "allowsForcedMate",
+      text: "After a3, Black can force mate in 2.",
+    },
+  ]);
+
+  it("the mates claimed above are real: mate in 2 after a3, and no mate in 1", () => {
+    const after = positionFromFen("6k1/5ppp/8/2q5/8/P6n/6PP/5R1K b - - 0 1");
+    expect(forcedMate(after, 1)).toBe(false);
+    expect(forcedMate(after, 2)).toBe(true);
+  });
+
+  neverSays(
+    ["allowsMate", "allowsForcedMate"],
+    [
+      {
+        name: "making room for the king (h3) stops the back-rank mate",
+        fen: "r5k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+        played: "h2h3",
+        best: "g1f1",
+        reply: ["a8a1", "g1h2"],
+      },
+      {
+        name: "a mate that the pinned rook cannot give does not count (Ra8 pins Rd8)",
+        fen: "3r3k/6pp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+        played: "a1a8",
+        best: "h2h3",
+        reply: ["d8a8"],
+      },
+      {
+        name: "already being mated: the move did not allow it",
+        fen: "6k1/5ppp/8/2q5/8/7n/P5PP/5R1K w - - 0 1",
+        played: "a2a3",
+        best: "g2h3",
+        before: mate(-3),
+        after: mate(2),
+        reply: ["c5g1"],
+      },
+      {
+        name: "a quiet opening move",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "a2a3",
+        best: "e2e4",
+        before: cp(30),
+        after: cp(20),
+        reply: ["e7e5"],
+      },
+    ],
+  );
+});
+
+describe("2. a mate was missed", () => {
+  says([
+    {
+      name: "Ra8# on the back rank, Ra7 played",
+      fen: "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+      played: "a1a7",
+      best: "a1a8",
+      before: mate(1),
+      after: cp(-500),
+      reply: ["h7h6"],
+      key: "missedMateInOne",
+      text: "You had checkmate in one: Ra8#.",
+    },
+    {
+      name: "after 1.f3 e5 2.g4 Black had Qh4#",
+      fen: "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2",
+      played: "d7d6",
+      best: "d8h4",
+      before: mate(1),
+      after: cp(100),
+      reply: ["e2e4"],
+      key: "missedMateInOne",
+      text: "You had checkmate in one: Qh4#.",
+    },
+    {
+      name: "Qxf7# was there, d3 played",
+      fen: "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+      played: "d2d3",
+      best: "h5f7",
+      before: mate(1),
+      after: cp(200),
+      reply: ["f6h5"],
+      key: "missedMateInOne",
+      text: "You had checkmate in one: Qxf7#.",
+    },
+    {
+      name: "Qg1+ Rxg1 Nf2# was there, Qc2 played",
+      fen: "6k1/5ppp/8/2q5/8/7n/P5PP/5R1K b - - 0 1",
+      played: "c5c2",
+      best: "c5g1",
+      bestLine: ["c5g1", "f1g1", "h3f2"],
+      before: mate(2),
+      after: cp(300),
+      reply: ["g2h3"],
+      key: "missedMate",
+      text: "You had mate in 2 starting with Qg1+.",
+    },
+  ]);
+
+  it("the mate in 2 above is real, and there was no mate in 1", () => {
+    const pos = positionFromFen("6k1/5ppp/8/2q5/8/7n/P5PP/5R1K b - - 0 1");
+    expect(forcedMate(pos, 1)).toBe(false);
+    expect(forcedMate(pos, 2)).toBe(true);
+  });
+
+  it("says nothing about a move that mates", () => {
+    const c: Case = {
+      name: "Ra8#",
+      fen: "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+      played: "a1a8",
+      best: "a1a7",
+      after: "checkmate",
+    };
+    expect(explain(c)).toBeNull();
+    expect(explain(mirrored(c))).toBeNull();
+  });
+
+  neverSays(
+    ["missedMateInOne", "missedMate"],
+    [
+      {
+        name: "the rook that would mate (Rb8#) is pinned by the bishop on a1",
+        fen: "7k/6pp/8/8/8/2K5/1R6/b7 w - - 0 1",
+        played: "c3d3",
+        best: "c3d4",
+        reply: ["h8g8"],
+      },
+      {
+        name: "another move that keeps the mate (Ra2 then Rb1#) loses nothing",
+        fen: "k7/8/8/8/1r6/r7/8/7K b - - 0 1",
+        played: "a3a2",
+        best: "b4b2",
+        before: mate(2),
+        after: mate(-1),
+        reply: ["h1g1"],
+      },
+      {
+        name: "no mate anywhere",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "a2a3",
+        best: "e2e4",
+        before: cp(30),
+        after: cp(20),
+        reply: ["e7e5"],
+      },
+    ],
+  );
+});
+
+describe("3. the reply threatens mate", () => {
+  says([
+    {
+      name: "Nd2 lets Qc6 threaten Qxg2# and the rook on c1",
+      fen: "4q1k1/1b3ppp/8/8/8/5N2/5PPP/2R3K1 w - - 0 1",
+      played: "f3d2",
+      best: "h2h3",
+      reply: ["e8c6", "d2f3", "c6c1", "f3e1"],
+      after: cp(500),
+      key: "allowsMateThreat",
+      text: "After Nd2, Black can play Qc6, threatening checkmate with Qxg2#.",
+    },
+    {
+      name: "a3 lets Qxd4 threaten Qxd1# (the rook cannot take back: Re1#)",
+      fen: "4r1k1/5ppp/8/8/3B3q/8/P4PPP/3R2K1 w - - 0 1",
+      played: "a2a3",
+      best: "h2h3",
+      reply: ["h4d4", "h2h3", "d4d1", "g1h2"],
+      after: cp(800),
+      key: "allowsMateThreat",
+      text: "After a3, Black can play Qxd4, threatening checkmate with Qxd1#.",
+    },
+    {
+      name: "a3 lets Qxd4 threaten Qxd1# (the queen cannot take back: Re1#)",
+      fen: "4r1k1/5ppp/1q6/8/3N4/8/P4PPP/3Q2K1 w - - 0 1",
+      played: "a2a3",
+      best: "h2h3",
+      reply: ["b6d4", "h2h3", "d4d1", "g1h2"],
+      after: cp(1200),
+      key: "allowsMateThreat",
+      text: "After a3, Black can play Qxd4, threatening checkmate with Qxd1#.",
+    },
+  ]);
+
+  neverSays(
+    ["allowsMateThreat"],
+    [
+      {
+        name: "the threat is parried and nothing is won",
+        fen: "4q1k1/1b3ppp/8/8/8/5N2/5PPP/2R3K1 w - - 0 1",
+        played: "f3d2",
+        best: "h2h3",
+        reply: ["e8c6", "d2f3"],
+      },
+      {
+        name: "a reply that simply wins a piece is not called a mate threat",
+        fen: "4q1k1/1b3ppp/2N5/8/8/5N2/5PPP/R5K1 w - - 0 1",
+        played: "f3d2",
+        best: "c6e7",
+        reply: ["e8c6", "d2f3", "c6f3", "g2f3"],
+      },
+      {
+        name: "the queen simply taken",
+        fen: "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1",
+        played: "d4a7",
+        best: "d4a1",
+        reply: ["a8a7"],
+      },
+    ],
+  );
+});
+
+describe("4. a piece can be taken for free", () => {
+  says([
+    {
+      name: "Qa7 puts the queen where the rook takes it",
+      fen: "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1",
+      played: "d4a7",
+      best: "d4a1",
+      reply: ["a8a7"],
+      before: cp(400),
+      after: cp(500),
+      key: "hangs",
+      text: "Your queen on a7 can be taken for free. Rxa7 wins it.",
+    },
+    {
+      name: "Qxe5+ takes a pawn the knight defends",
+      fen: "r1bqkbnr/pppp1ppp/2n5/4p2Q/4P3/8/PPPP1PPP/RNB1KBNR w KQkq - 2 3",
+      played: "h5e5",
+      best: "f1c4",
+      reply: ["c6e5"],
+      after: cp(800),
+      key: "hangs",
+      text: "Your queen on e5 can be taken for free. Nxe5 wins it.",
+    },
+    {
+      name: "out of check, the king stops guarding the knight (no 'before' to compare: no pass in check)",
+      fen: "4r1k1/8/8/1b6/8/3N4/4K3/8 w - - 0 1",
+      played: "e2f3",
+      best: "e2d2",
+      reply: ["b5d3"],
+      key: "hangs",
+      text: "Your knight on d3 can be taken for free. Bxd3 wins it.",
+    },
+    {
+      name: "two pieces left hanging: the one the reply takes is named",
+      fen: "r5k1/8/8/8/1b1Q4/2N5/8/7K w - - 0 1",
+      played: "d4a7",
+      best: "d4d8",
+      reply: ["a8a7"],
+      before: cp(800),
+      after: cp(1000),
+      key: "hangs",
+      text: "Your queen on a7 can be taken for free. Rxa7 wins it.",
+    },
+    {
+      name: "the knight attacked by a pawn stays where it is",
+      fen: "rnbqkb1r/pppppppp/5n2/4P3/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+      played: "h7h6",
+      best: "f6d5",
+      reply: ["e5f6", "e7f6"],
+      after: cp(200),
+      key: "hangs",
+      text: "Your knight on f6 can be taken for free. exf6 wins it.",
+    },
+  ]);
+
+  neverSays(
+    ["hangs", "leftUnprotected", "exposed"],
+    [
+      {
+        name: "a piece the exchange says is free, when taking it loses to Re8# (the engine's line does not take)",
+        fen: "2bq2k1/5ppp/8/8/8/8/5PPP/2B1R1K1 w - - 0 1",
+        played: "c1g5",
+        best: "h2h3",
+        reply: ["d8d7"],
+        after: cp(-50),
+      },
+      {
+        name: "defended through the capturing rook (an x-ray): Rxe6 Rxe6",
+        fen: "4k3/8/8/2N5/8/4r3/8/4RK2 w - - 0 1",
+        played: "c5e6",
+        best: "e1e3",
+        reply: ["e8d7"],
+      },
+      {
+        name: "the only attacker is a pawn pinned to its king",
+        fen: "8/8/k2p3R/8/2N5/8/8/6K1 w - - 0 1",
+        played: "c4e5",
+        best: "h6d6",
+        reply: ["a6b7"],
+      },
+      {
+        name: "next to the king, but defended: the king may not take it",
+        fen: "8/4k3/8/1N6/8/8/8/3R2K1 w - - 0 1",
+        played: "b5d6",
+        best: "d1d7",
+        reply: ["e7e6"],
+      },
+    ],
+  );
+});
+
+describe("5. the move left a piece unprotected", () => {
+  says([
+    {
+      name: "the rook stops defending the knight on d4",
+      fen: "6k1/5ppp/1b6/8/3N4/8/6PP/3R2K1 w - - 0 1",
+      played: "d1a1",
+      best: "g1f1",
+      reply: ["b6d4"],
+      key: "leftUnprotected",
+      text: "This move left your knight on d4 unprotected. Bxd4+ wins it.",
+    },
+    {
+      name: "the pawn stops defending the knight on d4",
+      fen: "6k1/5ppp/1b6/8/3N4/2P5/6PP/6K1 w - - 0 1",
+      played: "c3c4",
+      best: "g1f1",
+      reply: ["b6d4"],
+      key: "leftUnprotected",
+      text: "This move left your knight on d4 unprotected. Bxd4+ wins it.",
+    },
+    {
+      name: "the pawn opens the bishop's diagonal to the rook on b2",
+      fen: "6k1/5pbp/6p1/8/3P4/8/1R3PPP/6K1 w - - 0 1",
+      played: "d4d5",
+      best: "b2d2",
+      reply: ["g7b2"],
+      after: cp(500),
+      key: "exposed",
+      text: "This move exposed your rook on b2: it can now be taken for free. Bxb2 wins it.",
+    },
+  ]);
+
+  neverSays(
+    ["leftUnprotected", "exposed"],
+    [
+      {
+        name: "another defender (the pawn on e3) still covers d4",
+        fen: "6k1/5ppp/1b6/8/3N4/4P3/6PP/3R2K1 w - - 0 1",
+        played: "d1a1",
+        best: "g1f1",
+        reply: ["g8f8"],
+      },
+      {
+        name: "the opened diagonal reaches a bishop the king defends: Bxb2+ Kxb2",
+        fen: "6k1/5pbp/6p1/8/3P4/8/1B3PPP/2K5 w - - 0 1",
+        played: "d4d5",
+        best: "b2c3",
+        reply: ["g7b2", "c1b2"],
+      },
+      {
+        name: "already attacked before the move: that piece just hangs",
+        fen: "rnbqkb1r/pppppppp/5n2/4P3/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+        played: "h7h6",
+        best: "f6d5",
+        reply: ["e5f6", "e7f6"],
+      },
+      {
+        name: "the engine's line does not take it",
+        fen: "6k1/5ppp/1b6/8/3N4/8/6PP/3R2K1 w - - 0 1",
+        played: "d1a1",
+        best: "g1f1",
+        reply: ["g8f8"],
+      },
+    ],
+  );
+});
+
+describe("6. an opponent's piece was free", () => {
+  says([
+    {
+      name: "the knight on e5 had no defender",
+      fen: "4k3/8/8/4n3/8/8/8/4R1K1 w - - 0 1",
+      played: "g1g2",
+      best: "e1e5",
+      before: cp(500),
+      after: cp(0),
+      reply: ["e5c4"],
+      key: "freePiece",
+      text: "Black's knight on e5 was free: Rxe5+ takes it.",
+    },
+    {
+      name: "en passant takes a pawn nothing can win back",
+      fen: "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+      played: "e1e2",
+      best: "e5d6",
+      before: cp(300),
+      after: cp(0),
+      reply: ["e8d7"],
+      key: "freePiece",
+      text: "Black's pawn on d5 was free: exd6 takes it.",
+    },
+    {
+      name: "the queen on h4 could be taken by the knight",
+      fen: "rnb1kbnr/pppp1ppp/8/4p3/4P2q/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+      played: "d2d3",
+      best: "f3h4",
+      before: cp(900),
+      after: cp(0),
+      reply: ["h4f2"],
+      key: "freePiece",
+      text: "Black's queen on h4 was free: Nxh4 takes it.",
+    },
+    {
+      name: "its only defender is pinned to the king",
+      fen: "8/8/k2p3R/4n3/8/8/8/4R1K1 w - - 0 1",
+      played: "g1g2",
+      best: "e1e5",
+      before: cp(800),
+      after: cp(-500),
+      reply: ["e5c4"],
+      key: "freePiece",
+      text: "Black's knight on e5 was free: Rxe5 takes it.",
+    },
+    {
+      name: "the king next to it may not take back on a square the bishop covers",
+      fen: "8/8/3k4/4n3/8/8/1B6/4R1K1 w - - 0 1",
+      played: "g1g2",
+      best: "e1e5",
+      before: cp(800),
+      after: cp(-500),
+      reply: ["e5c4"],
+      key: "freePiece",
+      text: "Black's knight on e5 was free: Rxe5 takes it.",
+    },
+  ]);
+
+  neverSays(
+    ["freePiece"],
+    [
+      {
+        name: "defended: Bxe5 dxe5",
+        fen: "4k3/8/3p4/4n3/8/2B5/8/6K1 w - - 0 1",
+        played: "g1g2",
+        best: "c3e5",
+        reply: ["e5c4"],
+      },
+      {
+        name: "the king takes back (nothing covers e5)",
+        fen: "8/8/3k4/4n3/8/8/8/4R1K1 w - - 0 1",
+        played: "g1g2",
+        best: "e1e5",
+        reply: ["e5c4"],
+      },
+      {
+        name: "taken all the same, with the other piece",
+        fen: "4k3/8/8/4n3/8/2B5/8/4R1K1 w - - 0 1",
+        played: "c3e5",
+        best: "e1e5",
+        before: cp(800),
+        after: cp(-700),
+        reply: ["e8d7"],
+      },
+      {
+        name: "the best move takes nothing",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "a2a3",
+        best: "e2e4",
+        before: cp(30),
+        after: cp(20),
+        reply: ["e7e5"],
+      },
+    ],
+  );
+});
+
+describe("7. the reply makes a winning pattern", () => {
+  says([
+    {
+      name: "Ke8 walks into Nc7+, a fork of the king and the rook",
+      fen: "r7/5k2/8/1N6/8/8/8/4K3 b - - 0 1",
+      played: "f7e8",
+      best: "f7e7",
+      reply: ["b5c7", "e8d7", "c7a8", "d7c8"],
+      after: cp(500),
+      key: "fork",
+      text: "Nc7+ attacks your king and rook on a8 at once (a fork).",
+    },
+    {
+      name: "out of check into a fork: Ke8 walks into Nc7+ (no 'before' to compare: no pass in check)",
+      fen: "r7/5k2/8/1N6/8/8/8/4KR2 b - - 0 1",
+      played: "f7e8",
+      best: "f7g7",
+      reply: ["b5c7", "e8d7", "c7a8", "d7c8"],
+      after: cp(800),
+      key: "fork",
+      text: "Nc7+ attacks your king and rook on a8 at once (a fork).",
+    },
+    {
+      name: "Nf6 lets e5 fork both knights",
+      fen: "4k1n1/8/3n4/8/4P3/8/8/4K3 b - - 0 1",
+      played: "g8f6",
+      best: "e8e7",
+      reply: ["e4e5", "f6d5", "e5d6", "e8d7"],
+      key: "fork",
+      text: "e5 attacks your knight on d6 and knight on f6 at once (a fork).",
+    },
+    {
+      name: "Kd4 lines the king up with the rook: Bb2+ skewers them",
+      fen: "8/6r1/8/8/2k5/8/8/2B4K b - - 0 1",
+      played: "c4d4",
+      best: "c4b4",
+      reply: ["c1b2", "d4d3", "b2g7", "d3e4"],
+      after: cp(500),
+      key: "skewer",
+      text: "Bb2+ attacks your king and wins your rook on g7 behind it (a skewer).",
+    },
+    {
+      name: "Kb4 steps in front of the rook: Ra4+ skewers them along the rank",
+      fen: "8/8/8/8/7r/1Pk5/8/R5K1 b - - 0 1",
+      played: "c3b4",
+      best: "c3d4",
+      reply: ["a1a4", "b4c5", "a4h4", "c5d5"],
+      after: cp(500),
+      key: "skewer",
+      text: "Ra4+ attacks your king and wins your rook on h4 behind it (a skewer).",
+    },
+    {
+      name: "Qe5 steps onto the long diagonal in front of the rook: Bb2 skewers queen and rook",
+      fen: "k6r/4q3/8/8/8/8/2K5/2B5 b - - 0 1",
+      played: "e7e5",
+      best: "e7e2",
+      reply: ["c1b2", "e5g5", "b2h8", "a8b7"],
+      after: cp(500),
+      key: "skewer",
+      text: "Bb2 attacks your queen on e5 and wins your rook on h8 behind it (a skewer).",
+    },
+    {
+      name: "Qd7 steps onto the rook's file: Ne6+ uncovers it",
+      fen: "8/1q4k1/8/8/3N4/8/8/3R2K1 b - - 0 1",
+      played: "b7d7",
+      best: "b7b6",
+      reply: ["d4e6", "g7f6", "d1d7", "f6e6"],
+      after: cp(600),
+      key: "discovered",
+      text: "Ne6+ uncovers an attack on your queen on d7 (a discovered attack).",
+    },
+    {
+      name: "Qg7 steps onto the bishop's diagonal: Nc6+ uncovers it",
+      fen: "1k4q1/8/8/8/3N4/8/1B6/2K5 b - - 0 1",
+      played: "g8g7",
+      best: "g8g4",
+      reply: ["d4c6", "b8c7", "b2g7", "c7c6"],
+      after: cp(600),
+      key: "discovered",
+      text: "Nc6+ uncovers an attack on your queen on g7 (a discovered attack).",
+    },
+    {
+      name: "Ke8 lets Nc5+ uncover a check from the rook and hit the queen",
+      fen: "5k2/3q4/8/8/4N3/8/8/4R1K1 b - - 0 1",
+      played: "f8e8",
+      best: "f8g8",
+      reply: ["e4c5", "e8f8", "c5d7", "f8e7"],
+      after: cp(900),
+      key: "discoveredCheck",
+      text: "Nc5+ uncovers a check from the rook on e1 and attacks your queen on d7 (a discovered attack).",
+    },
+    {
+      name: "Ke8 lets Bb5 pin the queen (taking the bishop loses the queen to axb5)",
+      fen: "5k2/3q4/8/8/P7/8/8/4KB2 b - - 0 1",
+      played: "f8e8",
+      best: "f8g7",
+      reply: ["f1b5", "d7b5", "a4b5", "e8d7"],
+      after: cp(600),
+      key: "pin",
+      text: "Bb5 pins your queen on d7 to your king.",
+    },
+    {
+      name: "Ke8 lets Re1 pin the queen (taking the rook loses the queen to Kxe1)",
+      fen: "3k4/8/4q3/8/8/8/8/R4K2 b - - 0 1",
+      played: "d8e8",
+      best: "d8c7",
+      reply: ["a1e1", "e6e1", "f1e1", "e8d7"],
+      after: cp(400),
+      key: "pin",
+      text: "Re1 pins your queen on e6 to your king.",
+    },
+    {
+      name: "Ke8 lets Bb5 pin the knight the rook on c1 attacks",
+      fen: "5k2/p7/2n5/8/8/8/8/2R1KB2 b - - 0 1",
+      played: "f8e8",
+      best: "f8e7",
+      reply: ["f1b5", "a7a5", "c1c6", "e8d7"],
+      key: "pin",
+      text: "Bb5 pins your knight on c6 to your king.",
+    },
+    {
+      name: "the king leaves the knight on h8, and Ra8 traps it",
+      fen: "7n/6k1/4P3/7P/8/8/8/R5K1 b - - 0 1",
+      played: "g7f6",
+      best: "g7h7",
+      reply: ["a1a8", "h8f7", "e6f7", "f6f7"],
+      key: "trapped",
+      text: "Ra8 traps your knight on h8.",
+    },
+    {
+      name: "the king leaves the knight on a8, and Rh8 traps it",
+      fen: "n7/1k6/3P4/P7/8/8/8/6KR b - - 0 1",
+      played: "b7c6",
+      best: "b7c8",
+      reply: ["h1h8", "a8b6", "a5b6", "c6b6"],
+      key: "trapped",
+      text: "Rh8 traps your knight on a8.",
+    },
+  ]);
+
+  neverSays(
+    ["fork", "skewer", "discovered", "discoveredCheck", "pin", "trapped"],
+    [
+      {
+        name: "the engine's reply is not the fork",
+        fen: "4k1n1/8/3n4/8/4P3/8/8/4K3 b - - 0 1",
+        played: "g8f6",
+        best: "e8e7",
+        reply: ["e1d2", "e8e7"],
+      },
+      {
+        name: "a knight attacking two pawns is no fork",
+        fen: "4k3/p1p5/8/8/3N4/8/8/4K3 b - - 0 1",
+        played: "e8d8",
+        best: "c7c6",
+        reply: ["d4b5", "d8d7", "b5a7", "d7c7"],
+      },
+      {
+        name: "a harmless pin wins nothing",
+        fen: "5k2/8/2n5/8/8/8/8/4KB2 b - - 0 1",
+        played: "f8e8",
+        best: "f8g7",
+        reply: ["f1b5", "e8d7"],
+      },
+      {
+        name: "a pawn behind the king is not worth a skewer",
+        fen: "8/6p1/8/8/2k5/8/8/2B4K b - - 0 1",
+        played: "c4d4",
+        best: "c4b4",
+        reply: ["c1b2", "d4d3", "b2g7", "d3e4"],
+      },
+    ],
+  );
+});
+
+describe("8. a threat was already there", () => {
+  says([
+    {
+      name: "Nc7+ was threatened before h6",
+      fen: "r3k3/7p/8/1N6/8/8/8/4K3 b - - 0 1",
+      played: "h7h6",
+      best: "a8a7",
+      reply: ["b5c7", "e8d7", "c7a8", "d7c8"],
+      after: cp(500),
+      key: "missedThreat",
+      text: "You missed the threat Nc7+: it attacks your king and rook on a8 at once.",
+    },
+    {
+      name: "Nc6 was threatened before Kb8, and comes with check",
+      fen: "k6q/8/8/8/3N4/8/1B6/2K5 b - - 0 1",
+      played: "a8b8",
+      best: "h8h7",
+      reply: ["d4c6", "b8c7", "b2h8", "c7c6"],
+      after: cp(600),
+      key: "missedThreat",
+      text: "You missed the threat Nc6+: it uncovers an attack on your queen on h8.",
+    },
+    {
+      name: "Bb2+ (a skewer) was threatened before h6",
+      fen: "8/6rp/8/8/3k4/8/8/2B4K b - - 0 1",
+      played: "h7h6",
+      best: "d4e4",
+      reply: ["c1b2", "d4d3", "b2g7", "d3e4"],
+      after: cp(500),
+      key: "missedThreat",
+      text: "You missed the threat Bb2+: it attacks your king and wins your rook on g7 behind it.",
+    },
+    {
+      name: "Bb5 (a pin of the queen) was threatened before h6",
+      fen: "4k3/3q3p/8/8/P7/8/8/4KB2 b - - 0 1",
+      played: "h7h6",
+      best: "e8f7",
+      reply: ["f1b5", "d7b5", "a4b5", "e8d7"],
+      after: cp(600),
+      key: "missedThreat",
+      text: "You missed the threat Bb5: it pins your queen on d7 to your king.",
+    },
+    {
+      name: "Rb8 (trapping the knight) was threatened before h6",
+      fen: "n7/7p/2kP4/P7/8/8/8/1R4K1 b - - 0 1",
+      played: "h7h6",
+      best: "c6b7",
+      reply: ["b1b8", "a8b6", "a5b6", "c6b6"],
+      key: "missedThreat",
+      text: "You missed the threat Rb8: it traps your knight on a8.",
+    },
+    {
+      name: "Nc5+ (a discovered check hitting the queen) was threatened before h6",
+      fen: "4k3/3q3p/8/8/4N3/8/8/4R1K1 b - - 0 1",
+      played: "h7h6",
+      best: "e8f8",
+      reply: ["e4c5", "e8f8", "c5d7", "f8e7"],
+      after: cp(900),
+      key: "missedThreat",
+      text: "You missed the threat Nc5+: it uncovers a check from the rook on e1 and attacks your queen on d7.",
+    },
+    {
+      name: "e5 was threatened before h6",
+      fen: "4k3/7p/3n1n2/8/4P3/8/8/4K3 b - - 0 1",
+      played: "h7h6",
+      best: "e8e7",
+      reply: ["e4e5", "f6d5", "e5d6", "e8d7"],
+      key: "missedThreat",
+      text: "You missed the threat e5: it attacks your knight on d6 and knight on f6 at once.",
+    },
+  ]);
+
+  neverSays(
+    ["missedThreat"],
+    [
+      {
+        name: "the threat was parried (the rook left a8)",
+        fen: "r3k3/7p/8/1N6/8/8/8/4K3 b - - 0 1",
+        played: "a8a7",
+        best: "e8f7",
+        reply: ["b5c7", "e8d7"],
+      },
+      {
+        name: "a new fork is not a missed threat",
+        fen: "r7/5k2/8/1N6/8/8/8/4K3 b - - 0 1",
+        played: "f7e8",
+        best: "f7e7",
+        reply: ["b5c7", "e8d7", "c7a8", "d7c8"],
+      },
+      {
+        name: "the threat was there, but the engine's line does not use it",
+        fen: "r3k3/7p/8/1N6/8/8/8/4K3 b - - 0 1",
+        played: "h7h6",
+        best: "a8a7",
+        reply: ["e1d2", "e8e7"],
+      },
+    ],
+  );
+});
+
+describe("9. the back rank", () => {
+  says([
+    {
+      name: "Bxd4: Rxd4 would allow Re1#",
+      fen: "4r1k1/5ppp/1b6/8/3N4/8/P4PPP/3R2K1 w - - 0 1",
+      played: "a2a3",
+      best: "h2h3",
+      reply: ["b6d4", "h2h3", "d4b6", "d1d7"],
+      key: "backRank",
+      text: "Your king has no escape square; a check on rank 1 would be mate.",
+    },
+    {
+      name: "Nxd3: Rxd3 would allow Re1#",
+      fen: "4r1k1/5ppp/8/2n5/8/3B4/P4PPP/3R2K1 w - - 0 1",
+      played: "a2a3",
+      best: "h2h3",
+      reply: ["c5d3", "h2h3", "d3b2", "d1d7"],
+      key: "backRank",
+      text: "Your king has no escape square; a check on rank 1 would be mate.",
+    },
+    {
+      name: "Nxd3 with the king in the corner: Rxd3 would allow Re1#",
+      fen: "4r2k/6pp/8/2n5/8/3B4/P5PP/3R3K w - - 0 1",
+      played: "a2a3",
+      best: "h2h3",
+      reply: ["c5d3", "h2h3", "d3b2", "d1d7"],
+      key: "backRank",
+      text: "Your king has no escape square; a check on rank 1 would be mate.",
+    },
+  ]);
+
+  neverSays(
+    ["backRank"],
+    [
+      {
+        name: "with room for the king (h3), taking back is safe (even when the line does not)",
+        fen: "4r1k1/5ppp/1b6/8/3N4/7P/P4PP1/3R2K1 w - - 0 1",
+        played: "a2a3",
+        best: "d4f5",
+        reply: ["b6d4", "g2g3", "d4b6", "d1d7"],
+      },
+      {
+        name: "a second defender (the pawn on e3) takes back instead",
+        fen: "4r1k1/5ppp/1b6/8/3N4/4P3/P4PPP/3R2K1 w - - 0 1",
+        played: "a2a3",
+        best: "h2h3",
+        reply: ["b6d4", "e3d4"],
+      },
+      {
+        name: "the reply takes nothing",
+        fen: "4r1k1/5ppp/1b6/8/3N4/8/P4PPP/3R2K1 w - - 0 1",
+        played: "a2a3",
+        best: "h2h3",
+        reply: ["g8f8", "h2h3"],
+      },
+    ],
+  );
+});
+
+describe("10. a winning pattern was missed", () => {
+  says([
+    {
+      name: "Nc7+ would have forked king and rook",
+      fen: "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1",
+      played: "e1e2",
+      best: "b5c7",
+      bestLine: ["b5c7", "e8d7", "c7a8", "d7c8"],
+      before: cp(500),
+      after: cp(0),
+      reply: ["e8d7"],
+      key: "missedTactic",
+      text: "Nc7+ would have attacked Black's king and rook on a8 at once (a fork).",
+    },
+    {
+      name: "Bb2+ would have skewered king and rook",
+      fen: "8/6r1/8/8/3k4/8/8/2B4K w - - 0 1",
+      played: "h1h2",
+      best: "c1b2",
+      bestLine: ["c1b2", "d4d3", "b2g7", "d3e4"],
+      before: cp(500),
+      after: cp(0),
+      reply: ["d4e4"],
+      key: "missedTactic",
+      text: "Bb2+ would have won Black's rook on g7 behind the king (a skewer).",
+    },
+    {
+      name: "Nc6+ would have uncovered the bishop's attack on the queen",
+      fen: "1k6/6q1/8/8/3N4/8/1B6/2K5 w - - 0 1",
+      played: "c1d2",
+      best: "d4c6",
+      bestLine: ["d4c6", "b8c7", "b2g7", "c7c6"],
+      before: cp(600),
+      after: cp(0),
+      reply: ["g7g8"],
+      key: "missedTactic",
+      text: "Nc6+ would have uncovered an attack on Black's queen on g7 (a discovered attack).",
+    },
+    {
+      name: "Nc5+ would have uncovered the rook's check and hit the queen",
+      fen: "4k3/3q4/8/8/4N3/8/8/4R1K1 w - - 0 1",
+      played: "g1h1",
+      best: "e4c5",
+      bestLine: ["e4c5", "e8f8", "c5d7", "f8e7"],
+      before: cp(900),
+      after: cp(0),
+      reply: ["d7d5"],
+      key: "missedTactic",
+      text: "Nc5+ would have uncovered a check from your rook on e1 and attacked Black's queen on d7 (a discovered attack).",
+    },
+    {
+      name: "Rb8 would have trapped the knight",
+      fen: "n7/7p/2kP4/P7/8/8/8/1R4K1 w - - 0 1",
+      played: "g1h1",
+      best: "b1b8",
+      bestLine: ["b1b8", "a8b6", "a5b6", "c6b6"],
+      before: cp(300),
+      after: cp(0),
+      reply: ["c6c5"],
+      key: "missedTactic",
+      text: "Rb8 would have trapped Black's knight on a8.",
+    },
+    {
+      name: "Bb5 would have pinned the queen",
+      fen: "4k3/3q4/8/8/P7/8/8/4KB2 w - - 0 1",
+      played: "e1e2",
+      best: "f1b5",
+      bestLine: ["f1b5", "d7b5", "a4b5", "e8d7"],
+      before: cp(600),
+      after: cp(0),
+      reply: ["d7d6"],
+      key: "missedTactic",
+      text: "Bb5 would have pinned Black's queen on d7 to the king.",
+    },
+  ]);
+
+  neverSays(
+    ["missedTactic"],
+    [
+      {
+        name: "the fork's line wins nothing",
+        fen: "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1",
+        played: "e1e2",
+        best: "b5c7",
+        bestLine: ["b5c7", "e8d7"],
+        reply: ["e8d7"],
+      },
+      {
+        name: "the best move is a quiet one",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "a2a3",
+        best: "e2e4",
+        before: cp(30),
+        after: cp(20),
+        reply: ["e7e5"],
+      },
+      {
+        name: "the fork was played",
+        fen: "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1",
+        played: "b5c7",
+        best: "b5c7",
+        bestLine: ["b5c7", "e8d7", "c7a8", "d7c8"],
+        reply: ["e8d7"],
+      },
+    ],
+  );
+});
+
+describe("11. the better move, in numbers", () => {
+  says([
+    {
+      name: "a3 instead of e4 (winning chances on lichess's curve: +0.30 is 53%, -0.20 is 48%)",
+      fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      played: "a2a3",
+      best: "e2e4",
+      before: cp(30),
+      after: cp(20),
+      reply: ["e7e5"],
+      key: "better",
+      text: "e4 was better: your winning chances went from 53% to 48%.",
+    },
+    {
+      name: "far ahead, the chances stay at 100%: the evaluation is given instead",
+      fen: "4k3/8/8/8/8/8/8/QQ2K3 w - - 0 1",
+      played: "e1e2",
+      best: "a1a8",
+      before: cp(2000),
+      after: cp(-1500),
+      reply: ["e8e7"],
+      key: "betterEval",
+      text: "Qa8+ was better: your evaluation went from +20.0 to +15.0.",
+    },
+    {
+      name: "a mate made longer: mate in 2 became mate in 5 (counted from before the move)",
+      fen: "k7/8/8/8/1r6/r7/8/7K b - - 0 1",
+      played: "a3a6",
+      best: "b4b2",
+      bestLine: ["b4b2", "h1g1", "a3a1"],
+      before: mate(2),
+      after: mate(-4),
+      reply: ["h1g1"],
+      key: "betterEval",
+      text: "Rb2 was better: your evaluation went from #2 to #5.",
+    },
+  ]);
+
+  neverSays(
+    ["better", "betterEval"],
+    [
+      {
+        name: "nothing changed",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "d2d4",
+        best: "e2e4",
+        before: cp(30),
+        after: cp(-30),
+        reply: ["d7d5"],
+      },
+      {
+        name: "the same mate by another way (Ra2, then Rb1#)",
+        fen: "k7/8/8/8/1r6/r7/8/7K b - - 0 1",
+        played: "a3a2",
+        best: "b4b2",
+        before: mate(2),
+        after: mate(-1),
+        reply: ["h1g1"],
+      },
+      {
+        name: "the engine's best move is not legal here",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        played: "a2a3",
+        best: "e2e5",
+        before: cp(30),
+        after: cp(20),
+        reply: ["e7e5"],
+      },
+    ],
+  );
+});
+
+describe("the coach's answer", () => {
+  const qa7: Case = {
+    name: "Qa7",
+    fen: "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1",
+    played: "d4a7",
+    best: "d4a1",
+    reply: ["a8a7"],
+  };
+
+  it("is nothing for the engine's own move, an illegal move or a broken position", () => {
+    expect(explain({ ...qa7, played: "d4a1" })).toBeNull();
+    expect(explain({ ...qa7, played: "d4e6" })).toBeNull();
+    expect(explain({ ...qa7, played: "zz" })).toBeNull();
+    expect(explainMove({ ...input(qa7), fenBefore: "not a position" })).toBeNull();
+  });
+
+  it("can be stored as key and params and said again", () => {
+    const result = explain(qa7);
+    expect(result).toEqual({
+      key: "hangs",
+      params: { piece: "queen", square: "a7" },
+      text: "Your queen on a7 can be taken for free. Rxa7 wins it.",
+      support: { key: "takesIt", params: { capture: "Rxa7" }, text: "Rxa7 wins it." },
+    });
+    if (!result?.support) throw new Error("expected a supporting sentence");
+    expect(
+      `${renderCoach(result.key, result.params)} ${renderCoach(result.support.key, result.support.params)}`,
+    ).toBe(result.text);
+  });
+
+  it("explains a move after which the game was drawn, from the chances lost", () => {
+    // Stalemate: Qc7 leaves the black king no move. Qb6 (or nearly anything) wins.
+    const result = explain({
+      name: "stalemate",
+      fen: "k7/8/1K6/8/8/8/8/2Q5 w - - 0 1",
+      played: "c1c7",
+      best: "c1c8",
+      before: mate(1),
+      after: "draw",
+    });
+    expect(result?.key).toBe("missedMateInOne");
+    expect(result?.text).toBe("You had checkmate in one: Qc8#.");
+  });
+
+  it("finds a mate in one by the rules even when the engine's line starts elsewhere", () => {
+    const result = explain({
+      name: "Ra8#",
+      fen: "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+      played: "a1a7",
+      best: "g1f1",
+      reply: ["h7h6"],
+    });
+    expect(result?.text).toBe("You had checkmate in one: Ra8#.");
+  });
+
+  it("uses the engine's best reply when no line is known, and copes without a best move", () => {
+    const { before, after } = input(qa7);
+    if (typeof after === "string") throw new Error("expected an evaluation");
+    const withoutLine = explainMove({ ...input(qa7), after: { ...after, line: undefined } });
+    expect(withoutLine?.key).toBe("hangs");
+    const noBest = explainMove({ ...input(qa7), before: { ...before, best: "", line: undefined } });
+    expect(noBest?.key).toBe("hangs");
+  });
+
+  it("counts a game drawn after the move as even chances", () => {
+    // (The engine has nothing to say about a finished game; the outcome is given instead.)
+    const result = explain({
+      name: "drawn",
+      fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      played: "a2a3",
+      best: "e2e4",
+      before: cp(300),
+      after: "draw",
+    });
+    expect(result?.text).toBe("e4 was better: your winning chances went from 75% to 50%.");
+  });
+
+  it("accepts castling written as the king's move or as king-takes-rook", () => {
+    const fen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1";
+    const a = explain({
+      name: "O-O",
+      fen,
+      played: "e1g1",
+      best: "a1a8",
+      reply: ["e8d7"],
+      before: cp(500),
+      after: cp(0),
+    });
+    const b = explain({
+      name: "O-O",
+      fen,
+      played: "e1h1",
+      best: "a1a8",
+      reply: ["e8d7"],
+      before: cp(500),
+      after: cp(0),
+    });
+    expect(a?.text).toBe(b?.text);
+    expect(a?.key).toBe("freePiece");
+  });
+});
+
+describe("saying a stored explanation again", () => {
+  const pieces = { aPiece: "queen", aSquare: "d7", bPiece: "king", bSquare: "e8" };
+  it.each([
+    [
+      "discoveredCheck",
+      { reply: "Nc5+", slider: "rook", sliderSquare: "e1" },
+      "Nc5+ uncovers a check from the rook on e1 (a discovered attack).",
+    ],
+    [
+      "discoveredCheck",
+      { reply: "Nc5+", slider: "rook", sliderSquare: "e1", ...pieces },
+      "Nc5+ uncovers a check from the rook on e1 and attacks your queen on d7 (a discovered attack).",
+    ],
+    [
+      "missedThreat",
+      { reply: "Nc5+", motif: "discoveredCheck", slider: "rook", sliderSquare: "e1" },
+      "You missed the threat Nc5+: it uncovers a check from the rook on e1.",
+    ],
+    [
+      "missedThreat",
+      { reply: "Nc6", motif: "discovered", ...pieces },
+      "You missed the threat Nc6: it uncovers an attack on your queen on d7.",
+    ],
+    [
+      "missedThreat",
+      { reply: "Qe5", motif: "something new" },
+      "You missed the threat Qe5: it wins material.",
+    ],
+    [
+      "missedTactic",
+      { best: "Nc5+", opponent: "Black", motif: "discoveredCheck", slider: "rook", sliderSquare: "e1" },
+      "Nc5+ would have uncovered a check from your rook on e1 (a discovered attack).",
+    ],
+    [
+      "missedTactic",
+      { best: "Bb5", opponent: "Black", motif: "skewer", ...pieces },
+      "Bb5 would have won Black's king behind the queen on d7 (a skewer).",
+    ],
+    [
+      "missedTactic",
+      { best: "Qe5", opponent: "Black", motif: "something new" },
+      "Qe5 would have won material.",
+    ],
+    ["hangs", { piece: "knight", square: "f6" }, "Your knight on f6 can be taken for free."],
+    ["takesIt", { capture: "exf6" }, "exf6 wins it."],
+  ] as const)("%s", (key, params, text) => {
+    expect(renderCoach(key, params)).toBe(text);
+  });
+});
+
+describe("material won along a line", () => {
+  const pos = () => positionFromFen("r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1");
+  const line = (...ucis: string[]) => {
+    const at = pos();
+    return ucis.map((uci) => {
+      const move = parseUci(uci) as NormalMove;
+      at.play(move);
+      return move;
+    });
+  };
+
+  it("counts after each reply (every second move), and at the end of a short line", () => {
+    expect(lineGain(pos(), [], "white")).toBe(0);
+    expect(lineGain(pos(), line("b5c7"), "white")).toBe(0);
+    expect(lineGain(pos(), line("b5c7", "e8d7", "c7a8"), "white")).toBe(5);
+    expect(lineGain(pos(), line("b5c7", "e8d7", "c7a8", "d7c8"), "white")).toBe(5);
+    // For Black the best point of that line is before the rook falls.
+    expect(lineGain(pos(), line("b5c7", "e8d7", "c7a8", "d7c8"), "black")).toBe(0);
+  });
+
+  it("looks no further than four moves", () => {
+    expect(lineGain(pos(), line("e1d1", "e8d8", "d1e1", "d8e8", "b5c7"), "white")).toBe(0);
+  });
+});

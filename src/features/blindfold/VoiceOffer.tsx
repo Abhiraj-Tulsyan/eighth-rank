@@ -9,7 +9,7 @@ import { PACK_PARTS } from "./VoiceSetup";
 /**
  * At first start, once: blindfold play by voice needs two models, downloaded
  * once. The player downloads them now (it goes on in the background if the
- * dialog is closed) or later in Settings → Blindfold → Voice setup.
+ * dialog is closed) or later in Settings → Voice.
  */
 export function VoiceOffer() {
   const loaded = useSettingsStore((s) => s.loaded);
@@ -63,7 +63,7 @@ export function VoiceOffer() {
               <Button
                 onClick={() => {
                   close();
-                  void navigate({ to: "/settings", hash: "blindfold" });
+                  void navigate({ to: "/settings", hash: "voice" });
                 }}
               >
                 Check the microphone
@@ -82,7 +82,7 @@ export function VoiceOffer() {
             </List>
             <Text size="sm" c="dimmed">
               They run on this computer; your voice is never sent anywhere. Not now? Download them any time in
-              Settings → Blindfold → Voice setup. Everything else works without them.
+              Settings → Voice. Everything else works without them.
             </Text>
             {downloading !== null && <Progress value={downloading} animated aria-label="Download progress" />}
             {downloadError && (

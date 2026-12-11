@@ -5,7 +5,7 @@
  * src/assets/sounds/CREDITS.md.
  *
  * Trying other sounds (development only): files named move / capture /
- * castle / check / checkmate / wrong_move_puzzle (.wav, .mp3 or .ogg) in the
+ * castle / check / checkmate / wrong_move_puzzle / game_over (.wav, .mp3 or .ogg) in the
  * git-ignored sounds-local/ folder replace the built-in ones in `pnpm dev` /
  * `pnpm tauri dev`. They are never part of a build.
  */
@@ -14,15 +14,17 @@ import captureUrl from "@/assets/sounds/capture.wav?url";
 import castleUrl from "@/assets/sounds/castle.wav?url";
 import checkUrl from "@/assets/sounds/check.wav?url";
 import checkmateUrl from "@/assets/sounds/checkmate.wav?url";
+import gameOverUrl from "@/assets/sounds/game_over.wav?url";
 import moveUrl from "@/assets/sounds/move.wav?url";
 import wrongMoveUrl from "@/assets/sounds/wrong_move_puzzle.wav?url";
+import type { Game, GameOutcome } from "@/features/game/game";
 
 /**
  * Five sounds for moves, the same for both sides (a move, a capture,
- * castling, check and checkmate), and one for a move that is not the
- * solution of a puzzle.
+ * castling, check and checkmate), one for a move that is not the solution of
+ * a puzzle, and one for a game that ends other than by checkmate.
  */
-export type SoundKind = "move" | "capture" | "castle" | "check" | "checkmate" | "wrongMove";
+export type SoundKind = "move" | "capture" | "castle" | "check" | "checkmate" | "wrongMove" | "gameOver";
 
 export const SOUND_KINDS: readonly SoundKind[] = [
   "move",
@@ -31,6 +33,7 @@ export const SOUND_KINDS: readonly SoundKind[] = [
   "check",
   "checkmate",
   "wrongMove",
+  "gameOver",
 ];
 
 /** The file of each sound, in src/assets/sounds (and its name in sounds-local/). */
@@ -41,6 +44,7 @@ export const SOUND_FILES: Readonly<Record<SoundKind, string>> = {
   check: "check",
   checkmate: "checkmate",
   wrongMove: "wrong_move_puzzle",
+  gameOver: "game_over",
 };
 
 export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
@@ -50,6 +54,7 @@ export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
   check: checkUrl,
   checkmate: checkmateUrl,
   wrongMove: wrongMoveUrl,
+  gameOver: gameOverUrl,
 };
 
 /**
@@ -64,7 +69,19 @@ export const SOUND_GAIN: Readonly<Record<SoundKind, number>> = {
   castle: 0.905,
   check: 1.266,
   checkmate: 1.056,
-  wrongMove: 0.441,
+  wrongMove: 0.622,
+  gameOver: 1.065,
+};
+
+/** How long each built-in recording lasts, in milliseconds (sounds.test.ts checks them against the files). */
+export const SOUND_LENGTH_MS: Readonly<Record<SoundKind, number>> = {
+  move: 76,
+  capture: 144,
+  castle: 167,
+  check: 81,
+  checkmate: 217,
+  wrongMove: 516,
+  gameOver: 175,
 };
 
 /** The gain for a sound: 1 for a local file being tried out, else the built-in one's. */
@@ -87,4 +104,28 @@ export function soundForMove(san: string): SoundKind {
   if (san.startsWith("O-O")) return "castle";
   if (san.includes("x")) return "capture";
   return "move";
+}
+
+/**
+ * The sound for the end of a game, or null. Checkmate has its own sound on
+ * the mating move, which already says the game is over; every other end
+ * (resigning, stalemate, a draw by repetition, by the 50-move rule or for
+ * lack of material) plays the game-over sound.
+ */
+export function soundForGameEnd(outcome: GameOutcome): SoundKind | null {
+  return outcome.kind === "checkmate" ? null : "gameOver";
+}
+
+/** The pause between the last move's sound ending and the game-over sound, in milliseconds. */
+export const GAME_OVER_GAP_MS = 60;
+
+/**
+ * When the game-over sound starts, in milliseconds after the game ended, so
+ * that it never plays over the last move's sound: at once after a
+ * resignation (no move was made), else once the move's sound has finished.
+ */
+export function gameOverDelayMs(game: Game): number {
+  const last = game.moves.at(-1);
+  if (game.resigned || !last) return 0;
+  return SOUND_LENGTH_MS[soundForMove(last.san)] + GAME_OVER_GAP_MS;
 }

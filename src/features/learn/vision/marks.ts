@@ -170,10 +170,14 @@ export function boardView(session: VisionSession): VisionBoardView {
       view.marks.push(...q.diagonal.squares.map((sq) => mark(sq, answered && v?.correct ? "right" : "line")));
       break;
     case "distance":
+      // Worked out without looking (with the piece and the square in sight it is only counting):
+      // the board is covered until the answer, then shows the piece, the square and a shortest route.
+      view.covered = !answered;
+      if (!answered) break;
       view.piece = { role: q.piece, square: q.from };
       view.fen = pieceFen(q.piece, q.from, session.side);
       view.marks.push(mark(q.to, "target"));
-      if (answered && q.route) {
+      if (q.route) {
         for (let i = 1; i < q.route.length; i++) {
           view.arrows.push({
             from: q.route[i - 1] as SquareName,

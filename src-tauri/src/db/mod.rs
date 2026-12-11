@@ -12,6 +12,7 @@ pub mod backup;
 pub mod engines;
 pub mod games;
 pub mod migrations;
+pub mod my_puzzles;
 pub mod puzzles;
 pub mod settings;
 pub mod vision;
@@ -239,6 +240,8 @@ mod tests {
             [
                 "engines",
                 "games",
+                "personal_puzzle_reviews",
+                "personal_puzzles",
                 "puzzle_progress",
                 "settings",
                 "vision_answers",

@@ -79,9 +79,10 @@ export interface BoardArrow {
   to: SquareName;
   /**
    * chessground brush: "green" for hints, "paleBlue" for the engine's choice,
-   * "lastMove" (yellow) for the move just played.
+   * "lastMove" (yellow) for the move just played, "red" for what causes a
+   * mistake (an attacker, a pin) and for the opponent's threats (safety view).
    */
-  brush: "green" | "paleBlue" | "lastMove";
+  brush: "green" | "paleBlue" | "lastMove" | "red";
 }
 
 function stateConfig(p: BoardProps): Config {

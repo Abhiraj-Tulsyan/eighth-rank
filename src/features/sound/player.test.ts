@@ -200,7 +200,7 @@ describe("the shipped sound", () => {
     }
   });
 
-  it("ships exactly the six sounds: move, capture, castle, check, checkmate and a puzzle's wrong move", () => {
+  it("ships exactly the seven sounds: move, capture, castle, check, checkmate, a puzzle's wrong move and game over", () => {
     expect(
       readdirSync(dir)
         .filter((f) => f.endsWith(".wav"))
@@ -210,6 +210,7 @@ describe("the shipped sound", () => {
       "castle.wav",
       "check.wav",
       "checkmate.wav",
+      "game_over.wav",
       "move.wav",
       "wrong_move_puzzle.wav",
     ]);

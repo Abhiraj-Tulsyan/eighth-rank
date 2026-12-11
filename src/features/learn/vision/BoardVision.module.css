@@ -34,6 +34,15 @@
 }
 
 /* Small text, but targets at least 24 px high (WCAG 2.5.8). */
+/* The piece choice may take a second row rather than reach outside the panel. */
+.segmentedWrap.segmentedWrap {
+  flex-wrap: wrap;
+}
+
+.segmentedWrapControl.segmentedWrapControl {
+  flex: 1 0 auto;
+}
+
 .segment {
   min-height: 26px;
   padding-top: 4px;
@@ -98,7 +107,7 @@
 .promptPill {
   max-width: 100%;
   padding: 2px 20px;
-  border-radius: 999px;
+  border-radius: var(--mantine-radius-md);
   overflow-wrap: anywhere;
 }
 
@@ -113,12 +122,12 @@
   display: inline-block;
   padding: 1px 10px;
   border-width: 1px;
-  border-radius: 999px;
+  border-radius: var(--mantine-radius-md);
   font-size: var(--mantine-font-size-sm);
   font-weight: 600;
 }
 
-/* On the board: a cover (Light or dark) and the side's flash; clicks go through to the board. */
+/* On the board: a cover (Light or dark, Piece distance) and the side's flash; clicks go through to the board. */
 .overlayStack {
   position: absolute;
   inset: 0;
@@ -131,7 +140,7 @@
   position: relative;
   z-index: 1;
   padding: 0.35em 1em;
-  border-radius: 999px;
+  border-radius: var(--mantine-radius-md);
   border-width: 3px;
   font-size: max(18px, 6cqmin);
   font-weight: 700;

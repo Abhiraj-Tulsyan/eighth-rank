@@ -4,6 +4,73 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.4.0] — 2026-12-11
+
+### Added (Learn)
+
+- **Learn the basics** (Learn → Basics, the first tab): the rules of chess in 16 short lessons,
+  from the board and each piece on its own to capturing, check, getting out of check, mate in
+  one, castling, en passant, promotion, stalemate and draws. Every step is done on the board
+  (collect the stars, capture, give check or mate, castle, take en passant, promote, tap the
+  squares a knight reaches, answer a question), and you are told at once whether it is right
+  and why: a wrong or illegal move goes back with one sentence giving the rule and its article
+  of the FIDE Laws, and the piece that causes it is marked on the board. After two misses a
+  hint is offered. Every lesson is open in any order; the suggested next one is marked and
+  finished ones are ticked, and your progress is kept between starts. Moves can also be typed
+  (Rc7, O-O, e8=N), and answers chosen by their number keys.
+
+### Added
+
+- **Your mistakes become your puzzles.** When a game against the computer ends, **Review this
+  game** (on the game-over card) shows the 2–3 moments that cost you most: your move, how good it
+  was, and a sentence that says why ("Bc4 was better: your winning chances went from 47% to 5%").
+  The engine looks at every position of the game, then looks closer at each moment before keeping
+  it: forced moves, positions already lost or still won either way, and the first moves of the
+  opening (unless a piece was given away) are left out, and a missed checkmate is always kept.
+  **Make puzzles from these?** saves the ones you tick: _find the win_ (one winning move, up to
+  three of yours, the replies played for you) or _find a safe move_ (any move about as good as the
+  best counts; the move you played never does).
+- **Puzzles → My puzzles**, with how many are due today (also next to Puzzles in the menu). Each
+  puzzle says which game it came from (date, opponent and level, move), and after it: why it
+  mattered, when it comes back, and **See the game** (on the analysis board, at that move). Solved
+  at the first try it comes back after 1, 3, 7, 16 and 35 days, then it is learned; with a hint,
+  tomorrow; missed, tomorrow and from the start. Puzzles stay when their game is deleted, and the
+  same mistake is kept once (made again, it comes back the same day).
+- **Offer a review after every game** (on by default; in the review itself and in Settings →
+  Games): the review opens by itself when a game against the computer ends.
+- The database gains two tables for your puzzles (schema 4); a verified backup is taken before the
+  upgrade, as before every migration.
+- **A game-over sound** when a game ends without checkmate: at once when you resign, and after
+  the last move's sound for a stalemate or a draw. Checkmate keeps its own sound.
+- **Safety view** (games against the computer and the analysis board; off until you switch it
+  on with the shield button next to the board, and remembered): your pieces that can be taken
+  for free get a red ring, and the opponent's threats (a checkmate in one, a capture that wins
+  material) are drawn as red arrows. "Free" is decided by the exact exchange on that square with
+  only legal captures counted, so a pinned defender does not defend, a king never takes back
+  onto a guarded square, and en passant and promotion are counted. Nothing is shown while you
+  are in check.
+- **The coach says why** a move was an inaccuracy, mistake, blunder or miss, in one plain
+  sentence under the move in the move list (games and analysis board; it follows the Move
+  feedback switch). For example: "Your queen on a7 can be taken for free. Rxa7 wins it.",
+  "After g4, Black can checkmate with Qh4#.", "Nc7+ attacks your king and rook on a8 at once
+  (a fork).", "You missed the threat e5: it attacks your knight on d6 and knight on f6 at
+  once.", "Your king has no escape square; a check on rank 1 would be mate.", or, when nothing
+  more exact holds, "e4 was better: your winning chances went from 53% to 48%." No language
+  model: exact chess logic (legal moves, exchanges, forks, pins, skewers, discovered attacks,
+  trapped pieces, mates) checks each sentence, and a sentence that says material is lost needs
+  the engine's line to agree.
+
+### Changed
+
+- **Settings has tabs:** General (appearance, board, sound, games), Voice (the voice pack and the
+  listen key), Updates, Error reports and About (version, licence, support, where your data
+  is). The update notice opens Updates, and "Set up voice" opens Voice.
+- **Board vision:** after the board turns, the message says "Seen from White" or "Seen from
+  Black" instead of "White at the bottom".
+- **Piece distance is worked out without looking:** the piece and both squares are named and
+  the board stays covered until you answer (with the piece and the square in sight it was only
+  counting); then it shows the piece, the square and one shortest route.
+
 ## [0.3.2] — 2026-12-11
 
 ### Fixed

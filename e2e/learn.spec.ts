@@ -1,12 +1,21 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { clickMove, clickSquare, dragMove, expectMoves, moves, openApp } from "./helpers";
+import {
+  clickMove,
+  clickSquare,
+  controlSizes,
+  dragMove,
+  expectMoves,
+  moves,
+  openApp,
+  panelOverflow,
+} from "./helpers";
 
-/** Opens the Learn page on the Openings tab (Board vision is the first tab). */
+/** Opens the Learn page on the Openings tab (Basics is the first tab). */
 async function openLearn(page: Page) {
   await openApp(page);
   await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
-  await expect(page.getByRole("tab", { name: "Board vision" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Basics" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("tab", { name: "Openings" }).click();
   await expect(page.getByRole("tab", { name: "Openings" })).toHaveAttribute("aria-selected", "true");
 }
@@ -144,6 +153,7 @@ test.describe("learn: World Championship games", () => {
 async function openDrill(page: Page, title: string) {
   await openApp(page);
   await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
+  await page.getByRole("tab", { name: "Board vision" }).click();
   await expect(page.getByRole("tab", { name: "Board vision" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("list", { name: "Board vision drills" }).getByRole("button", { name: title }).click();
   await expect(page.getByTestId("vision-drill")).toHaveText(title);
@@ -172,13 +182,7 @@ async function pieceSquare(page: Page): Promise<string> {
 test.describe("learn: board vision", () => {
   test("every control on a drill page and every choice is at least 24 px each way", async ({ page }) => {
     await openDrill(page, "Piece distance");
-    const sizes = async (selector: string) =>
-      page.locator(selector).evaluateAll((els) =>
-        els.map((e) => {
-          const r = e.getBoundingClientRect();
-          return Math.min(r.width, r.height);
-        }),
-      );
+    const sizes = (selector: string) => controlSizes(page, selector);
     const segments = await sizes(".mantine-SegmentedControl-label");
     expect(segments.length).toBeGreaterThan(10);
     for (const size of segments) expect(size).toBeGreaterThanOrEqual(24);
@@ -344,7 +348,7 @@ test.describe("learn: board vision", () => {
     await expect(feedback(page)).toHaveAttribute("data-correct", "true");
   });
 
-  test("piece distance: a wrong number draws a shortest route and gives the reason; a sprint counts down", async ({
+  test("piece distance: asked with the board covered; a wrong number shows the piece, a shortest route and the reason; a sprint counts down", async ({
     page,
   }) => {
     await openDrill(page, "Piece distance");
@@ -353,6 +357,11 @@ test.describe("learn: board vision", () => {
     await page.getByRole("button", { name: "Start" }).click();
     await expect(page.getByTestId("vision-counter")).toHaveText(/^0:(30|29|28)$/);
     const [from, to] = (await page.getByTestId("vision-words").textContent())?.match(/[a-h][1-8]/g) ?? [];
+    await expect(page.getByTestId("vision-prompt")).toHaveText(`Bishop ${from} → ${to}`);
+    // Worked out without looking: the board is covered, with no piece and no marked square on it.
+    await expect(page.getByTestId("vision-cover")).toBeVisible();
+    await expect(page.locator('[data-testid="board"] piece:not(.ghost)')).toHaveCount(0);
+    await expect(page.locator('[data-testid="board"] [data-mark]')).toHaveCount(0);
     // A bishop: never to the other colour, one move on a shared diagonal, else two.
     const answer =
       colourOf(from as string) !== colourOf(to as string)
@@ -365,6 +374,11 @@ test.describe("learn: board vision", () => {
     await page.keyboard.press(wrong);
     await expect(feedback(page)).toHaveAttribute("data-correct", "false");
     await expect(page.getByTestId("vision-sentence")).toContainText(from as string);
+    await expect(page.getByTestId("vision-cover")).toHaveCount(0);
+    expect(await pieceSquare(page)).toBe(from);
+    await expect(page.locator(`[data-testid="board"] [data-mark="target"][data-square="${to}"]`)).toHaveCount(
+      1,
+    );
     await expect(page.locator('[data-testid="board"] svg.cg-shapes line')).toHaveCount(
       answer === "never" ? 0 : Number(answer),
     );
@@ -391,7 +405,7 @@ test.describe("learn: board vision", () => {
       await expect(page.getByTestId("vision-side-tag")).toHaveText(`Seen from ${name}`);
       await expect(page.getByTestId("vision-side-strip")).toHaveAttribute("data-side", side);
       await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", side);
-      if (i > 1 && side !== sides.at(-1)) await expect(flash).toHaveText(`${name} at the bottom`);
+      if (i > 1 && side !== sides.at(-1)) await expect(flash).toHaveText(`Seen from ${name}`);
       sides.push(side);
       await clickSquare(page, await prompt(page)); // clicks go through the flash to the board
       await expect(feedback(page)).toHaveAttribute("data-correct", "true");
@@ -406,7 +420,7 @@ test.describe("learn: board vision", () => {
     await choose(page, "Board seen from", "Black");
     await page.getByRole("button", { name: "Start" }).click();
     const flash = page.getByTestId("vision-side-flash");
-    await expect(flash).toHaveText("Black at the bottom");
+    await expect(flash).toHaveText("Seen from Black");
     expect(await flash.evaluate((el) => getComputedStyle(el).animationName)).not.toBe("none");
     // The tag is there from the start, so the marked square's name can be read before choosing.
     await expect(page.getByTestId("vision-side-tag")).toHaveText("Seen from Black");
@@ -437,26 +451,10 @@ test.describe("learn: board vision", () => {
         });
       }, fontScale);
       /** Elements reaching outside the panel, or cut off sideways inside it. */
-      const overflowing = () =>
-        page.getByTestId("learn-panel").evaluate((panel) => {
-          const box = panel.getBoundingClientRect();
-          const out: string[] = [];
-          for (const el of panel.querySelectorAll<HTMLElement>("*")) {
-            const r = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            if (r.width === 0 || r.height === 0 || style.visibility === "hidden" || style.opacity === "0")
-              continue;
-            if (el.closest(".mantine-ScrollArea-scrollbar")) continue; // the panel's own scroll bar
-            const name = `${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} "${el.textContent?.slice(0, 30)}"`;
-            if (r.right > box.right + 0.5 || r.left < box.left - 0.5)
-              out.push(`${name} spans ${r.left}–${r.right}`);
-            if (style.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1)
-              out.push(`${name} is cut off`);
-          }
-          return out;
-        });
+      const overflowing = () => panelOverflow(page);
       await openApp(page);
       await page.getByRole("navigation", { name: "Main" }).getByText("Learn").click();
+      await page.getByRole("tab", { name: "Board vision" }).click();
       await expect(page.getByRole("list", { name: "Board vision drills" })).toBeVisible();
       expect(await overflowing(), "the list of drills").toEqual([]);
       await page.getByRole("button", { name: "Diagonals" }).click();

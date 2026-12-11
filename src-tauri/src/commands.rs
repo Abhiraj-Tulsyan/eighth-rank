@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::db::my_puzzles::{self, Day};
 use crate::db::puzzles as db_puzzles;
 use crate::db::vision;
 use crate::db::{self, Db, StartupReport, engines, games, settings};
@@ -332,6 +333,71 @@ pub async fn vision_overview(
     state: State<'_, AppState>,
 ) -> Result<Vec<vision::VisionSessionSummary>, CommandError> {
     Ok(vision::latest_per_drill(&state.db()?.lock())?)
+}
+
+/// Saves the puzzles a game review made from your mistakes, due `today` (your
+/// calendar day, 'YYYY-MM-DD'). A mistake already kept is not saved twice: it
+/// is due again today, from the start.
+#[tauri::command]
+pub async fn my_puzzles_save(
+    state: State<'_, AppState>,
+    puzzles: Vec<my_puzzles::NewPersonalPuzzle>,
+    today: String,
+) -> Result<my_puzzles::SaveReport, CommandError> {
+    let today = Day::parse(&today)?;
+    Ok(my_puzzles::save(
+        &state.db()?.lock(),
+        &puzzles,
+        today,
+        now_ms(),
+    )?)
+}
+
+/// Every puzzle made from your games: the ones to learn, soonest due first, then the learned ones.
+#[tauri::command]
+pub async fn my_puzzles_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<my_puzzles::PersonalPuzzle>, CommandError> {
+    Ok(my_puzzles::list(&state.db()?.lock())?)
+}
+
+/// How many of your puzzles are due `today` (your calendar day, 'YYYY-MM-DD').
+#[tauri::command]
+pub async fn my_puzzles_due_count(
+    state: State<'_, AppState>,
+    today: String,
+) -> Result<u32, CommandError> {
+    let today = Day::parse(&today)?;
+    Ok(my_puzzles::due_count(&state.db()?.lock(), today)?)
+}
+
+/// Records a try at a due puzzle and returns it with its next day (none once learned).
+#[tauri::command]
+pub async fn my_puzzles_record(
+    state: State<'_, AppState>,
+    id: String,
+    result: my_puzzles::ReviewResult,
+    time_ms: u32,
+    today: String,
+) -> Result<my_puzzles::PersonalPuzzle, CommandError> {
+    let today = Day::parse(&today)?;
+    Ok(my_puzzles::record(
+        &state.db()?.lock(),
+        &id,
+        result,
+        time_ms,
+        today,
+        now_ms(),
+    )?)
+}
+
+/// Deletes one of your puzzles and its tries. False if there was none.
+#[tauri::command]
+pub async fn my_puzzles_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, CommandError> {
+    Ok(my_puzzles::delete(&state.db()?.lock(), &id)?)
 }
 
 /// The most recent unfinished game, to continue it.
@@ -928,7 +994,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 3);
+        assert_eq!(info["database"]["schemaVersion"], 4);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1190,6 +1256,9 @@ mod ipc_tests {
             ("engines_list", json!({})),
             ("vision_progress", json!({ "drill": "find-square" })),
             ("vision_overview", json!({})),
+            ("my_puzzles_list", json!({})),
+            ("my_puzzles_due_count", json!({ "today": "2026-12-11" })),
+            ("my_puzzles_delete", json!({ "id": "x" })),
         ] {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
@@ -1320,6 +1389,197 @@ mod ipc_tests {
         )
         .unwrap_err();
         assert_eq!(err["kind"], "invalidInput");
+    }
+
+    /// A puzzle as the game review sends it: White hung the queen with 4.Qh5?? in
+    /// 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 (the knight on f6 takes it).
+    fn review_puzzle(game_id: &str) -> Value {
+        json!({
+            "gameId": game_id, "gameStartedAt": NOW - 600_000, "opponent": "Stockfish 19 · Level 3",
+            "ply": 6, "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+            "lastMove": "g8f6", "lastMoveSan": "Nf6", "played": "d1e2", "kind": "safe",
+            "solution": ["e1g1"], "accepted": ["e1g1", "d2d3", "b1c3"],
+            "evalsJson": "{\"best\":{\"cp\":40}}", "wcLost": 0.31, "materialLost": 0,
+            "theme": "position", "explanationKey": "betterMove",
+            "explanationParamsJson": "{\"best\":\"O-O\",\"before\":57,\"after\":26}",
+            "explanationText": "O-O was better: your winning chances went from 57% to 26%.",
+            "engine": "Stockfish 19", "depth": 18
+        })
+    }
+
+    #[test]
+    fn puzzles_from_your_games_are_saved_scheduled_and_outlive_their_game_through_ipc() {
+        let app = app();
+        let game = json!({
+            "id": null, "status": "finished", "mode": "vs_engine", "white": "You",
+            "black": "Stockfish 19 · Level 3", "engineSetupJson": null, "startFen": null,
+            "pgn": "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Qe2 0-1", "result": "0-1", "termination": null, "plyCount": 7
+        });
+        let game_id = invoke(&app, "games_save", json!({ "input": game })).unwrap();
+        let game_id = game_id.as_str().unwrap();
+
+        // Saved from a review: due the same day.
+        let saved = invoke(
+            &app,
+            "my_puzzles_save",
+            json!({ "puzzles": [review_puzzle(game_id)], "today": "2026-12-11" }),
+        )
+        .unwrap();
+        assert_eq!(saved, json!({ "added": 1, "again": 0 }));
+        assert_eq!(
+            invoke(
+                &app,
+                "my_puzzles_due_count",
+                json!({ "today": "2026-12-11" })
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            invoke(
+                &app,
+                "my_puzzles_due_count",
+                json!({ "today": "2026-12-10" })
+            )
+            .unwrap(),
+            0
+        );
+        let list = invoke(&app, "my_puzzles_list", json!({})).unwrap();
+        let puzzle = &list[0];
+        assert_eq!(puzzle["gameId"], game_id);
+        assert_eq!(puzzle["gameExists"], true);
+        assert_eq!(puzzle["kind"], "safe");
+        assert_eq!(puzzle["solution"], json!(["e1g1"]));
+        assert_eq!(puzzle["dueOn"], "2026-12-11");
+        assert_eq!(puzzle["stage"], 0);
+        assert_eq!(puzzle["learned"], false);
+        assert_eq!(puzzle["wcLost"], 0.31);
+        assert_eq!(puzzle["lastMoveSan"], "Nf6");
+        let id = puzzle["id"].as_str().unwrap();
+
+        // The same mistake again: not a second puzzle.
+        let again = invoke(
+            &app,
+            "my_puzzles_save",
+            json!({ "puzzles": [review_puzzle(game_id)], "today": "2026-12-11" }),
+        )
+        .unwrap();
+        assert_eq!(again, json!({ "added": 0, "again": 1 }));
+        assert_eq!(
+            invoke(&app, "my_puzzles_list", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Solved at the first try: back tomorrow; a second try today is refused.
+        let tried = invoke(
+            &app,
+            "my_puzzles_record",
+            json!({ "id": id, "result": "first_try", "timeMs": 4200, "today": "2026-12-11" }),
+        )
+        .unwrap();
+        assert_eq!(tried["stage"], 1);
+        assert_eq!(tried["dueOn"], "2026-12-12");
+        assert_eq!(tried["tries"], 1);
+        let err = invoke(
+            &app,
+            "my_puzzles_record",
+            json!({ "id": id, "result": "first_try", "timeMs": 4200, "today": "2026-12-11" }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "invalidInput");
+        // Tomorrow, with a hint: the day after, at the same stage; then missed: from the start.
+        let hinted = invoke(
+            &app,
+            "my_puzzles_record",
+            json!({ "id": id, "result": "with_hint", "timeMs": 9000, "today": "2026-12-12" }),
+        )
+        .unwrap();
+        assert_eq!(
+            (hinted["stage"].clone(), hinted["dueOn"].clone()),
+            (json!(1), json!("2026-12-13"))
+        );
+        let missed = invoke(
+            &app,
+            "my_puzzles_record",
+            json!({ "id": id, "result": "missed", "timeMs": 30000, "today": "2026-12-13" }),
+        )
+        .unwrap();
+        assert_eq!(
+            (missed["stage"].clone(), missed["dueOn"].clone()),
+            (json!(0), json!("2026-12-14"))
+        );
+        assert_eq!(missed["lapses"], 1);
+
+        // Deleting the game keeps the puzzle, with where it came from.
+        assert_eq!(
+            invoke(&app, "games_delete", json!({ "id": game_id })).unwrap(),
+            true
+        );
+        let kept = invoke(&app, "my_puzzles_list", json!({})).unwrap();
+        assert_eq!(kept[0]["id"], id);
+        assert_eq!(kept[0]["gameExists"], false);
+        assert_eq!(kept[0]["gameId"], game_id);
+        assert_eq!(kept[0]["opponent"], "Stockfish 19 · Level 3");
+
+        // Bad input says why.
+        for (cmd, args) in [
+            ("my_puzzles_due_count", json!({ "today": "11/12/2026" })),
+            (
+                "my_puzzles_save",
+                json!({ "puzzles": [review_puzzle(game_id)], "today": "2026-02-30" }),
+            ),
+            (
+                "my_puzzles_save",
+                json!({ "puzzles": [], "today": "2026-12-11" }),
+            ),
+            (
+                "my_puzzles_record",
+                json!({ "id": id, "result": "first_try", "timeMs": 1, "today": "tomorrow" }),
+            ),
+        ] {
+            assert_eq!(
+                invoke(&app, cmd, args).unwrap_err()["kind"],
+                "invalidInput",
+                "{cmd}"
+            );
+        }
+        let err = invoke(
+            &app,
+            "my_puzzles_record",
+            json!({ "id": id, "result": "solved", "timeMs": 1, "today": "2026-12-14" }),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("solved"),
+            "an unknown result is refused: {err}"
+        );
+        assert_eq!(
+            invoke(
+                &app,
+                "my_puzzles_record",
+                json!({ "id": "nope", "result": "missed", "timeMs": 1, "today": "2026-12-14" }),
+            )
+            .unwrap_err()["kind"],
+            "notFound"
+        );
+
+        // Deleted by hand, with its tries.
+        assert_eq!(
+            invoke(&app, "my_puzzles_delete", json!({ "id": id })).unwrap(),
+            true
+        );
+        assert_eq!(
+            invoke(&app, "my_puzzles_list", json!({})).unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            invoke(&app, "my_puzzles_delete", json!({ "id": id })).unwrap(),
+            false
+        );
     }
 
     // Blindfold voice, as far as it goes without a microphone, a speaker or

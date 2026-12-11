@@ -5,7 +5,7 @@
  * through the same matching as a typed move (spokenMoves.ts).
  *
  * The voice pack (the listening model and the app's own voice) is
- * downloaded once, in Settings → Blindfold → Voice setup; nothing is sent
+ * downloaded once, in Settings → Voice; nothing is sent
  * anywhere while listening.
  */
 import { Channel } from "@tauri-apps/api/core";

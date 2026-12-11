@@ -75,6 +75,39 @@ Added since:
 |---|---|---|
 | 2 | `0002_puzzle_progress.sql` | `puzzle_progress`: what you did with each puzzle you tried. |
 | 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, the side setting (`white`, `black`, or `random` for a side drawn per question), coordinates, length, start and end) and `vision_answers` (one row per answer: the side the board was seen from for it (`white` or `black`), what was asked, the first answer, right or wrong, the time). Progress "as White" or "as Black" counts answers by their own side. |
+| 4 | `0004_my_puzzles.sql` | `personal_puzzles` (your mistakes become your puzzles: one row per puzzle made by the game review) and `personal_puzzle_reviews` (one row per try at one). See [Your puzzles](#your-puzzles-schema-4). |
+
+### Your puzzles (schema 4)
+
+After a game against the computer, the review (`src/features/myPuzzles/`)
+finds the moves that cost you most and can save each as a puzzle:
+
+- **`personal_puzzles`** holds everything a puzzle needs, so it **outlives
+  its game**: the position (`fen`, you to move), your move in the game
+  (`played`, never an answer), the kind (`win`: one winning answer, `safe`:
+  any of several safe moves), the `solution` and the `accepted` first moves
+  (JSON lists of UCI moves), the engine's evidence (`evals`, `wc_lost`,
+  `material_lost`, `engine`, `depth`), and its explanation as a key and its
+  params (`explanation_key`, `explanation_params`), plus the sentence as first
+  written. Where it came from: `game_id`, `game_started_at`, `opponent`,
+  `ply`. **`game_id` has no foreign key on purpose:** deleting a game (by hand
+  or by the retention setting) must not touch its puzzles; the app checks
+  whether the game still exists before offering "See the game". `position`
+  (the FEN's first four fields) and `played` are unique together: the same
+  mistake is kept once, whichever game it came from. Made again, it is due
+  again today, from the start.
+- **The schedule:** `stage` (solved at the first try so many times in a
+  row), `due_on` (the learner's calendar day, `YYYY-MM-DD`: "due today"
+  follows their own clock, wherever they are), `status` (`active`, or
+  `learned` with no `due_on`) and `lapses`. A new puzzle is due the day it is
+  made. Solved at the first try: back in 1, 3, 7, 16 and 35 days, then
+  learned; solved with a hint: tomorrow, at the same stage; missed (a wrong
+  move or the solution shown): tomorrow, from the start. The schedule is
+  decided in Rust (`db/my_puzzles.rs`, `schedule`), from the day the app sends.
+- **`personal_puzzle_reviews`**: one row per try at a due puzzle (the day,
+  the result `first_try`, `with_hint` or `missed`, the time taken, the stage
+  before and after). Deleting a puzzle deletes its tries. A puzzle practised
+  before it is due records nothing.
 
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,
@@ -132,7 +165,7 @@ Planned for later, each added by its own migration: `puzzle_attempts`,
 
 ## Before an update (0.3.0)
 
-Installing a new version from inside the app (Settings → About 8th Rank) first
+Installing a new version from inside the app (Settings → Updates) first
 downloads it and checks its signature, then writes
 `backups/pre-update-<old>-to-<new>-<timestamp>.db` with the same verified
 `VACUUM INTO` backup as before a migration, and only then installs. If the

@@ -36,8 +36,8 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = { side: "random", coordin
 export const SPRINT_SECONDS = 30;
 
 /**
- * When the side changes (and at the start), "White at the bottom" or "Black at
- * the bottom" is shown on the board this long. The question can be answered at
+ * When the side changes (and at the start), "Seen from White" or "Seen from
+ * Black" is shown on the board this long. The question can be answered at
  * once, but its time starts when the label has gone: reading the side is not
  * part of the answer's time (an answer given while it shows counts as 0 s).
  */

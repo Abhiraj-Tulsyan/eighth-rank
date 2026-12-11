@@ -265,7 +265,7 @@ function Status({ status }: { status: UpdateStatus }) {
   }
 }
 
-/** Settings → About 8th Rank: the version, updates and where versions are published. */
+/** Settings → Updates: the version, updates and where versions are published. */
 export function UpdateSection({ version }: { version: string }) {
   const status = useUpdateStore((s) => s.status);
   const check = useUpdateStore((s) => s.check);

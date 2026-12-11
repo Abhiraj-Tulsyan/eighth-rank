@@ -18,13 +18,17 @@ import {
 
 const T0 = 1_765_000_000_000;
 
-function session(drill: Question["drill"], pieces: "all" | "knight" | "bishop" = "all"): VisionSession {
+function session(
+  drill: Question["drill"],
+  pieces: "all" | "knight" | "bishop" = "all",
+  seed = 3,
+): VisionSession {
   return startVisionSession({
     drill,
     pieces,
     settings: { ...DEFAULT_VISION_SETTINGS, side: "white" },
     history: { white: [], black: [] },
-    seed: 3,
+    seed,
     now: T0,
   });
 }
@@ -118,15 +122,40 @@ describe("the drill board", () => {
     );
   });
 
-  it("piece distance: the target is marked, then one shortest route is drawn as arrows", () => {
+  it("piece distance: worked out with the board covered, then the piece, the square and one shortest route", () => {
     const s = session("distance", "knight");
     const q = s.question as Extract<Question, { kind: "distance" }>;
-    expect(shown(s)).toEqual([`target ${q.to}`]);
-    expect(boardView(s).arrows).toEqual([]);
-    const arrows = boardView(answer(s, "1", T0 + 1)).arrows;
-    expect(arrows).toHaveLength((q.route?.length ?? 1) - 1);
-    expect(arrows[0]?.from).toBe(q.from);
-    expect(arrows.at(-1)?.to).toBe(q.to);
+    // Asking: nothing to count on (no piece, no marked square, no arrows), the board is covered.
+    const asking = boardView(s);
+    expect(asking.covered).toBe(true);
+    expect(asking.piece).toBeNull();
+    expect(asking.fen).toBe(EMPTY_FEN);
+    expect(shown(s)).toEqual([]);
+    expect(asking.arrows).toEqual([]);
+    // Answered: uncovered, the knight on its square, the target marked, the route drawn.
+    const after = boardView(answer(s, "1", T0 + 1));
+    expect(after.covered).toBe(false);
+    expect(after.piece).toEqual({ role: "knight", square: q.from });
+    expect(after.fen).toBe(pieceFen("knight", q.from, s.side));
+    expect(after.marks.map((m) => m.square)).toEqual([q.to]);
+    expect(after.arrows).toHaveLength((q.route?.length ?? 1) - 1);
+    expect(after.arrows[0]?.from).toBe(q.from);
+    expect(after.arrows.at(-1)?.to).toBe(q.to);
+  });
+
+  it("piece distance: a bishop that can never get there shows the piece and the square, with no route", () => {
+    for (let seed = 1; seed < 400; seed++) {
+      const s = session("distance", "bishop", seed);
+      const q = s.question as Extract<Question, { kind: "distance" }>;
+      if (q.route !== null) continue;
+      const after = boardView(answer(s, "never", T0 + 1));
+      expect(after.covered).toBe(false);
+      expect(after.piece).toEqual({ role: "bishop", square: q.from });
+      expect(after.marks.map((m) => m.square)).toEqual([q.to]);
+      expect(after.arrows).toEqual([]);
+      return;
+    }
+    throw new Error("no 'never' question in 400 seeds");
   });
 
   it("a finished session shows each square asked, right or wrong", () => {

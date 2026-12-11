@@ -2,7 +2,7 @@
 // Run: pnpm screenshots   (WebKit, the engine the desktop app uses on Linux and macOS)
 // The engine here is the test engine, so its moves and scores are not Stockfish's.
 import { expect, type Page, test } from "@playwright/test";
-import { openApp, playMoves, setPosition } from "./helpers";
+import { clickMove, openApp, playMoves, setPosition } from "./helpers";
 
 test.skip(!process.env.SCREENSHOTS, "only for local visual checks (pnpm screenshots)");
 
@@ -97,4 +97,38 @@ test("screens", async ({ page }) => {
   await shot(page, "12-free-board-checkmate");
   await page.getByRole("alertdialog").getByRole("button", { name: "Close" }).click();
   await shot(page, "13-card-closed-final-position");
+});
+
+test("coach and safety view screens", async ({ page }) => {
+  await openApp(page);
+  // The coach: Qa7?? Rxa7, looked at from the move itself (its badge on the board).
+  await fromPosition(page, "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1", "white");
+  await expect(page.getByTestId("eval-bar")).toHaveAttribute("aria-valuetext", "+4.0");
+  await playMoves(page, [["d4", "a7"]]);
+  await expect(page.getByTestId("coach")).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.waitForTimeout(600);
+  await shot(page, "14-coach-sentence");
+
+  // The safety view: Black threatens Ra1# and Rxe4.
+  await fromPosition(page, "r3r1k1/5ppp/8/8/4N3/8/5PPP/6K1 w - - 0 1", "white");
+  await page.getByRole("button", { name: "Safety view" }).click();
+  await expect(page.locator('[data-testid="board"] [data-safety="free"]')).toHaveCount(1);
+  await page.mouse.move(0, 0); // no tooltip over the board
+  await page.waitForTimeout(600);
+  await shot(page, "15-safety-view");
+
+  // Both on the analysis board.
+  await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
+  await page.getByRole("button", { name: "Load" }).click();
+  const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+  await dialog.getByLabel("FEN or PGN").fill("r5k1/8/8/8/3Q4/8/8/7K w - - 0 1");
+  await dialog.getByRole("button", { name: "Load" }).click();
+  await expect(dialog).toBeHidden(); // a click while it closes would be lost
+  await expect(page.getByTestId("eval-bar")).toHaveAttribute("aria-valuetext", "+4.0");
+  await clickMove(page, "d4", "a7");
+  await expect(page.getByTestId("coach")).toBeVisible();
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(600);
+  await shot(page, "16-analysis-coach-and-safety-view");
 });

@@ -67,3 +67,30 @@ describe("TreeMoves", () => {
     ]);
   });
 });
+
+describe("TreeMoves with the coach", () => {
+  it("puts the coach's sentence right after the move it explains, and numbers the next move again", () => {
+    renderWithMantine(
+      <TreeMoves
+        tree={exampleTree()}
+        current="e2e4 e7e5"
+        onSelect={() => undefined}
+        coach={{
+          id: "e2e4 e7e5",
+          text: "Nf3 was better: your winning chances went from 50% to 44%.",
+          key: "better",
+        }}
+      />,
+    );
+    const coach = screen.getByTestId("coach");
+    expect(coach).toHaveAttribute("data-key", "better");
+    expect(words()).toBe(
+      "1. e4 e5 Nf3 was better: your winning chances went from 50% to 44%. (1... c5 2. Nf3) 2. Nf3",
+    );
+  });
+
+  it("shows nothing without a sentence", () => {
+    renderWithMantine(<TreeMoves tree={exampleTree()} current="e2e4 e7e5" onSelect={() => undefined} />);
+    expect(screen.queryByTestId("coach")).toBeNull();
+  });
+});

@@ -11,7 +11,7 @@ const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta
 /**
  * `virtual:local-sounds`: while developing (`pnpm dev`, `pnpm tauri dev`), the
  * sounds in the git-ignored sounds-local/ folder, named move / capture /
- * castle / check / checkmate / wrong_move_puzzle. Builds and tests always get
+ * castle / check / checkmate / wrong_move_puzzle / game_over. Builds and tests always get
  * none, so a local sound can never end up in a published app.
  */
 function localSounds(): Plugin {
@@ -31,8 +31,12 @@ function localSounds(): Plugin {
       const found: Record<string, string> = {};
       if (developing && existsSync(dir)) {
         for (const file of readdirSync(dir)) {
-          const m = /^(move|capture|castle|check|checkmate|wrong_move_puzzle)\.(wav|mp3|ogg)$/.exec(file);
-          if (m?.[1]) found[m[1] === "wrong_move_puzzle" ? "wrongMove" : m[1]] = `/sounds-local/${file}`;
+          const m = /^(move|capture|castle|check|checkmate|wrong_move_puzzle|game_over)\.(wav|mp3|ogg)$/.exec(
+            file,
+          );
+          // File names as the owner gave them; the kinds as the app calls them (sounds.ts).
+          const kind: Record<string, string> = { wrong_move_puzzle: "wrongMove", game_over: "gameOver" };
+          if (m?.[1]) found[kind[m[1]] ?? m[1]] = `/sounds-local/${file}`;
         }
       }
       return `export default ${JSON.stringify(found)};`;
@@ -94,6 +98,10 @@ export default defineConfig({
         "src/engine/**": { lines: 100, functions: 100, statements: 100, branches: 95 },
         // Analysis, hints and move feedback: logic people rely on to learn.
         "src/features/analysis/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // Learn → Basics: the rules of chess as taught; a wrong lesson teaches a wrong rule.
+        "src/features/learn/basics/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // The coach and the safety view: every sentence must be true.
+        "src/features/coach/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
       },
     },
   },

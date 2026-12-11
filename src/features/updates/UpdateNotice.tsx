@@ -3,7 +3,7 @@ import { IconDownload } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useUpdateStore } from "./updateStore";
 
-/** In the status bar when the start-up check found a newer version: opens Settings → About 8th Rank. */
+/** In the status bar when the start-up check found a newer version: opens Settings → Updates. */
 export function UpdateNotice() {
   const notice = useUpdateStore((s) => s.notice);
   const dismiss = useUpdateStore((s) => s.dismissNotice);
@@ -17,7 +17,7 @@ export function UpdateNotice() {
       data-testid="update-notice"
       onClick={() => {
         dismiss();
-        void navigate({ to: "/settings", hash: "about" });
+        void navigate({ to: "/settings", hash: "updates" });
       }}
     >
       Version {notice} is available

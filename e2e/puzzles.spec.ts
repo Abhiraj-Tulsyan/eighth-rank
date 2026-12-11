@@ -3,11 +3,16 @@ import { test } from "./fixtures";
 import { clickMove, openApp } from "./helpers";
 
 const feedback = (page: Page) => page.getByTestId("puzzle-feedback");
+/** The squares tinted red after a wrong move, "from" or "to" and the square. */
+const wrongTint = (page: Page) =>
+  page
+    .locator('[data-testid="board"] [data-mark="wrong-move"]')
+    .evaluateAll((els) => els.map((e) => `${e.getAttribute("data-end")} ${e.getAttribute("data-square")}`));
 
 async function openPuzzles(page: Page) {
   await openApp(page);
   await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
-  await expect(page.getByRole("heading", { name: "Puzzles" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Lichess puzzles" })).toHaveAttribute("aria-selected", "true");
 }
 
 test.describe("puzzles", () => {
@@ -30,11 +35,15 @@ test.describe("puzzles", () => {
     const sounds = () =>
       page.evaluate(() => (window.__eighthRankE2e?.soundsPlayed() ?? []).map((s) => s.kind));
     const before = (await sounds()).length;
+    await expect.poll(() => wrongTint(page)).toEqual([]);
     await clickMove(page, "b1", "b7"); // not the move
     await expect(feedback(page)).toHaveText("That's not the move. Try again.");
     // The wrong-move sound, and no move sound: the rook goes back.
     await expect.poll(async () => (await sounds()).slice(before)).toEqual(["wrongMove"]);
+    // The move's two squares stay tinted red, the rook back on b1.
+    await expect.poll(() => wrongTint(page)).toEqual(["from b1", "to b7"]);
     await clickMove(page, "c1", "c8"); // Rc8# also mates
+    await expect.poll(() => wrongTint(page)).toEqual([]); // gone with the next try
     await expect(feedback(page)).toHaveText("Done, but with a mistake: it does not count as solved.");
     await expect.poll(async () => (await sounds()).slice(before)).toEqual(["wrongMove", "checkmate"]);
     await expect(page.getByTestId("puzzle-stats")).toHaveText("Solved 0 of 2 easy puzzles");

@@ -60,6 +60,11 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   - **engine lines** (1–5 lines, depth 5–40). Click a line to step through it on the board.
 - **Move feedback:** your moves are marked Best ★, Excellent !, Good ✓, Inaccuracy ?!, Mistake ?
   or Blunder ??, by how much they change your winning chances.
+- **A coach in plain words:** after a mistake, one sentence says why ("Your knight on f6 can be
+  taken for free. Bxf6 wins it.", "After g4, Black can checkmate with Qh4#."), worked out by exact
+  chess logic and checked against the engine, not guessed.
+- **Safety view** (one click, next to the board): your pieces that can be taken for free are
+  marked, and the opponent's threats are drawn as arrows.
 - **Your games, kept:** every game is saved automatically, an unfinished game resumes when you
   reopen the app, and the Games page lets you continue, copy as PGN or delete. You choose how many
   years to keep finished games.
@@ -68,12 +73,17 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   or open a saved game.
 - **Puzzles:** about 290,000 lichess puzzles (CC0) by level, game phase and theme, with a hint,
   the solution, and "solve again later".
+- **Your mistakes become your puzzles:** after a game against the computer, a review shows the
+  2–3 moments that cost you most and why; the ones you pick come back in **My puzzles** after
+  1, 3, 7, 16 and 35 days until you have learned them.
 - **Blindfold:** play the computer without seeing the pieces. Type your moves or say them (press
   I), and hear the computer's. Speech runs on your computer from a one-time voice pack (offered at
-  first start, or in Settings → Blindfold); your voice is never sent anywhere. Misheard words are
+  first start, or in Settings → Voice); your voice is never sent anywhere. Misheard words are
   matched by sound to the legal moves, and you are asked when in doubt. (Saying moves is not
   available on Intel Macs yet; typing works everywhere.)
 - **Learn:**
+  - **The basics:** the rules of chess in 16 short lessons, every step done on the board, every
+    mistake explained with its rule;
   - **Board vision** drills: find a square, name a square, light or dark, piece moves,
     diagonals and piece distance, with your progress and a map of your weak squares;
   - 3,865 **opening** lines to browse and practise;
@@ -91,14 +101,14 @@ Get the installer for your system from the
 **[latest release](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)**
 (all versions are on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases)):
 
-| System                                  | File to download                                  |
-| --------------------------------------- | ------------------------------------------------- |
-| Windows 10 and 11                       | the `…x64-setup.exe` (or the `.msi`)              |
-| macOS with Apple silicon (M1 and later) | the `…aarch64.dmg`                                |
-| macOS with an Intel processor           | the `…x64.dmg`                                    |
-| Linux: Ubuntu, Debian, Mint             | the `.deb`                                        |
-| Linux: Fedora, openSUSE                 | the `.rpm`                                        |
-| Linux: any other                        | the `.AppImage` (make it executable, then run it) |
+| System                                     | File to download                                  |
+| ------------------------------------------ | ------------------------------------------------- |
+| Windows 10 and 11                          | the `…x64-setup.exe` (or the `.msi`)              |
+| macOS with Apple silicon (M1 and later)    | the `…aarch64.dmg`                                |
+| macOS with an Intel processor              | the `…x64.dmg`                                    |
+| Linux: Ubuntu 22.04+, Debian 12+, Mint 21+ | the `.deb`                                        |
+| Linux: Fedora, openSUSE                    | the `.rpm`                                        |
+| Linux: any other                           | the `.AppImage` (make it executable, then run it) |
 
 Stockfish 19 is included; nothing else to install.
 
@@ -128,7 +138,7 @@ verified backup is taken before any upgrade changes your data).
 
 From version 0.3.0, 8th Rank updates itself. When it starts (and you are online) it asks
 GitHub whether a newer version is out; if one is, a small notice appears at the bottom of the
-window. **Settings → About 8th Rank** shows what is new, and **Download and install** does the
+window. **Settings → Updates** shows what is new, and **Download and install** does the
 rest: the download is checked against 8th Rank's signature (anything that does not match is
 refused), a verified backup of your data is made, the new version is installed, and **Restart
 now** opens it. On Windows the app closes and reopens by itself. Installed with the
@@ -215,7 +225,7 @@ All data lives in one SQLite file in your user folder. Updates never lose it:
 
 If a new version gives you trouble, you can go back:
 
-1. In **Settings → About 8th Rank**, the update message links to the version you had; every
+1. In **Settings → Updates**, the update message links to the version you had; every
    version is also on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases).
    Download its installer.
 2. Close 8th Rank and install the earlier version over it.

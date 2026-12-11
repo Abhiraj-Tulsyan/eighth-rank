@@ -34,7 +34,7 @@ export function pickThree(random: () => number = Math.random): CheckMove[] {
 export const MOVES_NEEDED = 2;
 
 /**
- * Settings → Blindfold → Voice setup: download the voice pack once, check
+ * Settings → Voice: download the voice pack once, check
  * the microphone (the room, then three moves said aloud), hear the voice.
  */
 export function VoiceSetup({ pick = pickThree }: { pick?: () => CheckMove[] }) {

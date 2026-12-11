@@ -40,6 +40,12 @@ fn seed(conn: &Connection, version: usize) {
             seed_v2(conn);
             seed_v3(conn);
         }
+        4 => {
+            seed_v1(conn);
+            seed_v2(conn);
+            seed_v3(conn);
+            seed_v4(conn);
+        }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
 }
@@ -101,6 +107,38 @@ fn seed_v3(conn: &Connection) {
           ('01938a6b-0000-7000-8000-0000000000b2', 1, 'black', 'h8', 'Nh8-g6', '1', 1, 0, 3600000),
           ('01938a6b-0000-7000-8000-0000000000b3', 0, 'white', 'b1-h7', 'b1-h7', 'a2-g8', 0, 0, 5000),
           ('01938a6b-0000-7000-8000-0000000000b3', 1, 'black', 'a1-h8', 'a1-h8', 'a1-h8', 1, 0, 2100);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v4(conn: &Connection) {
+    // Your puzzles: one from a game that is still saved, one whose game was
+    // deleted (no such game), one learned; tries with every result.
+    conn.execute_batch(
+        r#"
+        INSERT INTO personal_puzzles (id, game_id, game_started_at, opponent, ply, fen, position, last_move, last_move_san,
+            played, kind, solution, accepted, evals, wc_lost, material_lost, theme, explanation_key, explanation_params,
+            explanation_text, engine, depth, stage, status, due_on, lapses, created_at, reviewed_at) VALUES
+          ('01938a6b-0000-7000-8000-0000000000d1', '01938a6b-0000-7000-8000-000000000002', 1765000000001, 'Stockfish 19 · Level 4', 4,
+           'rnbqkbnr/ppp2ppp/8/3pp3/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3', 'rnbqkbnr/ppp2ppp/8/3pp3/2PP4/8/PP2PPPP/RNBQKBNR w KQkq -',
+           'e7e5', 'e5', 'd1a4', 'safe', '["d4e5"]', '["d4e5","c4d5","g1f3"]', '{"best":{"cp":45},"played":{"cp":-160}}',
+           0.27, 0, 'position', 'betterMove', '{"best":"dxe5","before":56,"after":29}',
+           'dxe5 was better: your winning chances went from 56% to 29%.', 'Stockfish 19', 18, 2, 'active', '2026-12-18', 1,
+           1765000002000, 1765000003000),
+          ('01938a6b-0000-7000-8000-0000000000d2', '01938a6b-0000-7000-8000-0000000000ff', NULL, 'Stockfish 19 · Level 1 名前', 12,
+           '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 30', '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - -', NULL, NULL, 'g1f1', 'win',
+           '["d1d8"]', '["d1d8"]', '{"best":{"mate":1}}', 0.02, 0, 'mate', 'missedMate', '{"best":"Rd8#","mateIn":1}',
+           'Rd8# was mate in one.', 'Stockfish 19', 18, 0, 'active', '2026-12-11', 0, 1765000004000, NULL),
+          ('01938a6b-0000-7000-8000-0000000000d3', NULL, NULL, 'Berserk 13 · Level 8', 30,
+           'r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP3PP/7K w - - 0 25', 'r6k/pp2r2p/4Rp1Q/3p4/8/1N1P2R1/PqP3PP/7K w - -', 'f2g3', 'Bxg3',
+           'h2g3', 'win', '["e6e7","b2b1","b3c1"]', '["e6e7"]', '{}', 0.61, 5, 'win', 'betterMove', '{}', 'Re7 was better.',
+           'Berserk 13', 22, 6, 'learned', NULL, 3, 1765000005000, 1765000009000);
+        INSERT INTO personal_puzzle_reviews (id, puzzle_id, reviewed_at, reviewed_on, result, time_ms, stage_before, stage_after) VALUES
+          (1, '01938a6b-0000-7000-8000-0000000000d1', 1765000002500, '2026-12-11', 'missed', 61000, 0, 0),
+          (2, '01938a6b-0000-7000-8000-0000000000d1', 1765000002800, '2026-12-12', 'with_hint', 15000, 0, 0),
+          (3, '01938a6b-0000-7000-8000-0000000000d1', 1765000003000, '2026-12-13', 'first_try', 4000, 0, 1),
+          (4, '01938a6b-0000-7000-8000-0000000000d3', 1765000009000, '2027-02-13', 'first_try', 0, 5, 6);
         "#,
     )
     .unwrap();
@@ -434,4 +472,34 @@ fn seed_data_round_trips_through_the_fixture() {
         .query_row("SELECT options FROM engines WHERE id = 2", [], |r| r.get(0))
         .unwrap();
     assert_eq!(options, r#"{"Threads":2,"Hash":256}"#);
+}
+
+#[test]
+fn upgrading_from_v3_adds_your_puzzles_empty_and_keeps_everything_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(3), &db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    let (conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+    assert_eq!(report.migrated_from, Some(3));
+    let backup = report.backup.expect("a backup before adding the tables");
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!(
+                "pre-migration-v3-to-v{}-",
+                migrations::LATEST_VERSION
+            ))
+    );
+    for table in ["personal_puzzles", "personal_puzzle_reviews"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+    // The games and progress of v3 are all there to make puzzles from.
+    assert_eq!(super::games::count(&conn).unwrap(), 3);
+    assert_eq!(super::my_puzzles::list(&conn).unwrap(), []);
 }

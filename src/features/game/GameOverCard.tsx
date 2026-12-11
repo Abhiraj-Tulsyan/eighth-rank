@@ -1,5 +1,5 @@
 import { Button, CloseButton, Group, Paper, Text, Title } from "@mantine/core";
-import { IconChartLine, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import { IconChartLine, IconListSearch, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
 import classes from "./GameOverCard.module.css";
 import { type Color, type GameOutcome, outcomeReason, resultOf, winnerOf } from "./game";
 
@@ -39,11 +39,20 @@ export interface GameOverCardProps {
   onPlayAgain?: () => void;
   /** The finished game on the analysis board. */
   onAnalyse(): void;
+  /** Only after a game against the computer: its turning points, which can become puzzles. */
+  onReview?: () => void;
   onClose(): void;
 }
 
-/** Shown over the board when the game ends: play again (or a new game), or analyse it. */
-export function GameOverCard({ text, onNewGame, onPlayAgain, onAnalyse, onClose }: GameOverCardProps) {
+/** Shown over the board when the game ends: play again (or a new game), analyse it, or review it. */
+export function GameOverCard({
+  text,
+  onNewGame,
+  onPlayAgain,
+  onAnalyse,
+  onReview,
+  onClose,
+}: GameOverCardProps) {
   return (
     <Paper
       className={classes.card}
@@ -76,6 +85,17 @@ export function GameOverCard({ text, onNewGame, onPlayAgain, onAnalyse, onClose 
           Analyse
         </Button>
       </Group>
+      {onReview && (
+        <Button
+          fullWidth
+          mt="sm"
+          variant="light"
+          leftSection={<IconListSearch size={16} />}
+          onClick={onReview}
+        >
+          Review this game
+        </Button>
+      )}
     </Paper>
   );
 }

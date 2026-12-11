@@ -96,6 +96,20 @@ export const commands = {
 	/** The latest session of every Board vision drill tried. */
 	visionOverview: (options?: InvokeOptions) => __TAURI_INVOKE<VisionSessionSummary_Serialize[]>("vision_overview", undefined, options),
 	/**
+	 * Saves the puzzles a game review made from your mistakes, due `today` (your
+	 * calendar day, 'YYYY-MM-DD'). A mistake already kept is not saved twice: it
+	 * is due again today, from the start.
+	 */
+	myPuzzlesSave: (puzzles: NewPersonalPuzzle_Deserialize[], today: string, options?: InvokeOptions) => __TAURI_INVOKE<SaveReport>("my_puzzles_save", { puzzles, today }, options),
+	/** Every puzzle made from your games: the ones to learn, soonest due first, then the learned ones. */
+	myPuzzlesList: (options?: InvokeOptions) => __TAURI_INVOKE<PersonalPuzzle_Serialize[]>("my_puzzles_list", undefined, options),
+	/** How many of your puzzles are due `today` (your calendar day, 'YYYY-MM-DD'). */
+	myPuzzlesDueCount: (today: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("my_puzzles_due_count", { today }, options),
+	/** Records a try at a due puzzle and returns it with its next day (none once learned). */
+	myPuzzlesRecord: (id: string, result: ReviewResult, timeMs: number, today: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonalPuzzle_Serialize>("my_puzzles_record", { id, result, timeMs, today }, options),
+	/** Deletes one of your puzzles and its tries. False if there was none. */
+	myPuzzlesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("my_puzzles_delete", { id }, options),
+	/**
 	 * Asks GitHub whether a newer version of 8th Rank is published. Only the
 	 * release's small `latest.json` file is fetched; nothing is sent.
 	 */
@@ -505,10 +519,164 @@ export type ListenEvent =
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
 
+/**  A puzzle as the review makes it, to be saved. */
+export type NewPersonalPuzzle = NewPersonalPuzzle_Serialize | NewPersonalPuzzle_Deserialize;
+
+/**  A puzzle as the review makes it, to be saved. */
+export type NewPersonalPuzzle_Deserialize = {
+	/**  The game it comes from (None if it was never saved). */
+	gameId?: string | null,
+	gameStartedAt?: number | null,
+	/**  "Stockfish 19 · Level 3". */
+	opponent: string,
+	/**  Moves played in the game before yours. */
+	ply: number,
+	/**  The position, you to move. */
+	fen: string,
+	/**  The opponent's move just before (UCI) and in notation, if there was one. */
+	lastMove?: string | null,
+	lastMoveSan?: string | null,
+	/**  Your move in the game (UCI). */
+	played: string,
+	kind: PuzzleKind,
+	/**  UCI moves: yours, the reply, yours… (it ends with yours). */
+	solution: string[],
+	/**  First moves that count as right (the solution's first move among them). */
+	accepted: string[],
+	/**  The engine's scores behind the puzzle (JSON object). */
+	evalsJson: string,
+	/**  Winning chances your move lost, 0–1. */
+	wcLost: number | null,
+	/**  Material your move lost for good, in pawns. */
+	materialLost: number,
+	theme: string,
+	explanationKey: string,
+	/**  The sentence's words (JSON object). */
+	explanationParamsJson: string,
+	explanationText: string,
+	engine: string,
+	depth: number,
+};
+
+/**  A puzzle as the review makes it, to be saved. */
+export type NewPersonalPuzzle_Serialize = {
+	/**  The game it comes from (None if it was never saved). */
+	gameId: string | null,
+	gameStartedAt: number | null,
+	/**  "Stockfish 19 · Level 3". */
+	opponent: string,
+	/**  Moves played in the game before yours. */
+	ply: number,
+	/**  The position, you to move. */
+	fen: string,
+	/**  The opponent's move just before (UCI) and in notation, if there was one. */
+	lastMove: string | null,
+	lastMoveSan: string | null,
+	/**  Your move in the game (UCI). */
+	played: string,
+	kind: PuzzleKind,
+	/**  UCI moves: yours, the reply, yours… (it ends with yours). */
+	solution: string[],
+	/**  First moves that count as right (the solution's first move among them). */
+	accepted: string[],
+	/**  The engine's scores behind the puzzle (JSON object). */
+	evalsJson: string,
+	/**  Winning chances your move lost, 0–1. */
+	wcLost: number | null,
+	/**  Material your move lost for good, in pawns. */
+	materialLost: number,
+	theme: string,
+	explanationKey: string,
+	/**  The sentence's words (JSON object). */
+	explanationParamsJson: string,
+	explanationText: string,
+	engine: string,
+	depth: number,
+};
+
 export type PartStatus = {
 	installed: boolean,
 	/**  What is still to download, in megabytes (0 when installed). */
 	downloadMb: number,
+};
+
+/**  A stored puzzle with its schedule. */
+export type PersonalPuzzle = PersonalPuzzle_Serialize | PersonalPuzzle_Deserialize;
+
+/**  A stored puzzle with its schedule. */
+export type PersonalPuzzle_Deserialize = {
+	id: string,
+	gameId?: string | null,
+	/**  False once its game was deleted (the puzzle stays). */
+	gameExists: boolean,
+	gameStartedAt?: number | null,
+	opponent: string,
+	ply: number,
+	fen: string,
+	lastMove?: string | null,
+	lastMoveSan?: string | null,
+	played: string,
+	kind: PuzzleKind,
+	solution: string[],
+	accepted: string[],
+	evalsJson: string,
+	wcLost: number | null,
+	materialLost: number,
+	theme: string,
+	explanationKey: string,
+	explanationParamsJson: string,
+	explanationText: string,
+	engine: string,
+	depth: number,
+	/**  Solved at the first try this many times in a row (6: learned). */
+	stage: number,
+	learned: boolean,
+	/**  The day it comes back ('YYYY-MM-DD'); None once learned. */
+	dueOn?: string | null,
+	/**  Times missed. */
+	lapses: number,
+	/**  Times tried. */
+	tries: number,
+	createdAt: number,
+	reviewedAt?: number | null,
+};
+
+/**  A stored puzzle with its schedule. */
+export type PersonalPuzzle_Serialize = {
+	id: string,
+	gameId: string | null,
+	/**  False once its game was deleted (the puzzle stays). */
+	gameExists: boolean,
+	gameStartedAt: number | null,
+	opponent: string,
+	ply: number,
+	fen: string,
+	lastMove: string | null,
+	lastMoveSan: string | null,
+	played: string,
+	kind: PuzzleKind,
+	solution: string[],
+	accepted: string[],
+	evalsJson: string,
+	wcLost: number | null,
+	materialLost: number,
+	theme: string,
+	explanationKey: string,
+	explanationParamsJson: string,
+	explanationText: string,
+	engine: string,
+	depth: number,
+	/**  Solved at the first try this many times in a row (6: learned). */
+	stage: number,
+	learned: boolean,
+	/**  The day it comes back ('YYYY-MM-DD'); None once learned. */
+	dueOn: string | null,
+	/**  Times missed. */
+	lapses: number,
+	/**  Times tried. */
+	tries: number,
+	createdAt: number,
+	reviewedAt: number | null,
 };
 
 export type Puzzle = {
@@ -529,6 +697,12 @@ export type PuzzleFilter = {
 	/**  Varies the order; the same seed gives the same puzzles. */
 	seed: number,
 };
+
+/**
+ *  "Find the win": one move wins (or mates) and the rest do not.
+ *  "Find a safe move": several moves keep the position; yours did not.
+ */
+export type PuzzleKind = "win" | "safe";
 
 export type PuzzleProgress = {
 	puzzleId: string,
@@ -594,6 +768,20 @@ export type Report_Serialize = {
 	app: ReportApp,
 	error: ReportError,
 	test: boolean,
+};
+
+/**
+ *  How a try went: solved at the first try, solved after a hint, or missed (a
+ *  wrong move, or the solution shown).
+ */
+export type ReviewResult = "first_try" | "with_hint" | "missed";
+
+/**  What a save did. */
+export type SaveReport = {
+	/**  New puzzles. */
+	added: number,
+	/**  Mistakes already kept as puzzles (from an earlier game): due again today, from the start. */
+	again: number,
 };
 
 export type SettingEntry = {
@@ -844,6 +1032,11 @@ export type MockCommandHandlers = {
     visionSaveSession: (args: { session: VisionSessionInput_Deserialize }) => VisionSessionSummary_Serialize | Promise<VisionSessionSummary_Serialize>,
     visionProgress: (args: { drill: string }) => VisionProgress_Serialize | Promise<VisionProgress_Serialize>,
     visionOverview: () => VisionSessionSummary_Serialize[] | Promise<VisionSessionSummary_Serialize[]>,
+    myPuzzlesSave: (args: { puzzles: NewPersonalPuzzle_Deserialize[]; today: string }) => SaveReport | Promise<SaveReport>,
+    myPuzzlesList: () => PersonalPuzzle_Serialize[] | Promise<PersonalPuzzle_Serialize[]>,
+    myPuzzlesDueCount: (args: { today: string }) => number | Promise<number>,
+    myPuzzlesRecord: (args: { id: string; result: ReviewResult; timeMs: number; today: string }) => PersonalPuzzle_Serialize | Promise<PersonalPuzzle_Serialize>,
+    myPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
@@ -967,6 +1160,11 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "vision_save_session": calls.push({ command: "visionSaveSession", args }); return mockCommandHandler(mockHandlers.visionSaveSession, "vision_save_session", args);
             case "vision_progress": calls.push({ command: "visionProgress", args }); return mockCommandHandler(mockHandlers.visionProgress, "vision_progress", args);
             case "vision_overview": calls.push({ command: "visionOverview", args }); return mockCommandHandler(mockHandlers.visionOverview, "vision_overview", args);
+            case "my_puzzles_save": calls.push({ command: "myPuzzlesSave", args }); return mockCommandHandler(mockHandlers.myPuzzlesSave, "my_puzzles_save", args);
+            case "my_puzzles_list": calls.push({ command: "myPuzzlesList", args }); return mockCommandHandler(mockHandlers.myPuzzlesList, "my_puzzles_list", args);
+            case "my_puzzles_due_count": calls.push({ command: "myPuzzlesDueCount", args }); return mockCommandHandler(mockHandlers.myPuzzlesDueCount, "my_puzzles_due_count", args);
+            case "my_puzzles_record": calls.push({ command: "myPuzzlesRecord", args }); return mockCommandHandler(mockHandlers.myPuzzlesRecord, "my_puzzles_record", args);
+            case "my_puzzles_delete": calls.push({ command: "myPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.myPuzzlesDelete, "my_puzzles_delete", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);

@@ -28,8 +28,9 @@ import {
   IconRefresh,
   IconSettings,
 } from "@tabler/icons-react";
+import { useNavigate } from "@tanstack/react-router";
 import { parseSquare } from "chessops";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, HINT_MIN_DEPTH, lineToSan, useAnalysisStore } from "@/features/analysis/analysis";
@@ -41,12 +42,19 @@ import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { BlindfoldPanel } from "@/features/blindfold/BlindfoldPanel";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import type { SpokenMoveInfo, VoiceCommand } from "@/features/blindfold/spokenMoves";
-import { Board, type BoardArrow, type BoardBadge } from "@/features/board/Board";
+import { Board, type BoardArrow, type BoardBadge, type SquareSvg } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
+import { coachForMove, coachMoveIndex } from "@/features/coach/moveCoach";
+import { SafetySwitch } from "@/features/coach/SafetySwitch";
+import { freeMark, safetyView } from "@/features/coach/safetyView";
 import { useAutosaveStore } from "@/features/games/savedGames";
+import { GameReview } from "@/features/myPuzzles/GameReview";
+import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
+import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { computerLevel } from "@/features/play/levels";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { type Step, shownPosition, stepsAvailable, stepView, useBoardView } from "./boardView";
 import { GameOverCard, gameOverText } from "./GameOverCard";
@@ -79,6 +87,7 @@ const NO_DESTS = new Map<SquareName, SquareName[]>();
 const NO_ARROWS: BoardArrow[] = [];
 const NO_SQUARES: SquareName[] = [];
 const NO_BADGES: BoardBadge[] = [];
+const NO_SVGS: SquareSvg[] = [];
 /** What a blindfolded player sees: the squares, no pieces. */
 const EMPTY_BOARD = "8/8/8/8/8/8/8/8 w - - 0 1";
 const PROMOTION_ROLE: Record<"q" | "r" | "b" | "n", Role> = {
@@ -186,6 +195,7 @@ export function PlayPage() {
       positionOutcome: gameOutcome(pos),
     };
   }, [game]);
+  useGameEndSound(game, live.outcome, store.gameSerial);
   const shown = useMemo(() => shownPosition(game, view), [game, view]);
   const shownPos = useMemo(() => positionFromFen(shown.fen), [shown.fen]);
   const steps = stepsAvailable(game, view);
@@ -272,9 +282,67 @@ export function PlayPage() {
     return [{ square: move.to, text: label.symbol, color: label.color, name: quality }];
   }, [qualities, view.line, shown.live, shown.ply, game.moves]);
 
+  // The coach's reason for your latest move (or the one looked at), under its row in the list.
+  const coach = useMemo(() => {
+    if (!qualities || view.line) return undefined;
+    const index = coachMoveIndex(qualities, shown.ply, shown.live);
+    const move = game.moves[index];
+    if (!move) return undefined;
+    const fenBefore = index === 0 ? game.startFen : (game.moves[index - 1]?.fenAfter ?? game.startFen);
+    const reason = coachForMove(analysis.evals, fenBefore, move.uci, move.fenAfter, qualities[index]);
+    return reason ? { ply: index, text: reason.text, key: reason.key } : undefined;
+  }, [qualities, view.line, shown.ply, shown.live, game, analysis.evals]);
+
+  // Safety view (against the computer, when switched on): your pieces that can be taken
+  // for free, and the computer's threats as red arrows, in the position shown.
+  const safety = useMemo(
+    () =>
+      vsComputer && settings.showSafetyView && !piecesHidden ? safetyView(shown.fen, playerColor) : null,
+    [vsComputer, settings.showSafetyView, piecesHidden, shown.fen, playerColor],
+  );
+  const shownArrows = useMemo<BoardArrow[]>(
+    () =>
+      safety
+        ? [...arrows, ...safety.threats.map((t) => ({ from: t.from, to: t.to, brush: "red" as const }))]
+        : arrows,
+    [arrows, safety],
+  );
+  const safetyMarks = useMemo<SquareSvg[]>(() => (safety ? safety.free.map(freeMark) : NO_SVGS), [safety]);
+
   // The finished game on the analysis board, at its last move, seen from the same side.
   const openInAnalysis = useOpenInAnalysis();
   const analyse = () => openInAnalysis(game, game.moves.length, orientation);
+
+  // The review: only a game against the computer in which you made a move.
+  const yourMoves = game.moves.filter(
+    (_, i) => (i % 2 === 0) === (positionFromFen(game.startFen).turn === playerColor),
+  ).length;
+  const canReview = vsComputer && yourMoves > 0;
+  const computerName = `${engineName} · Level ${level}`;
+  const review = () =>
+    useReviewStore.getState().open(game, playerColor, {
+      gameId: store.savedId,
+      startedAt: store.startedAt,
+      opponent: computerName,
+    });
+  // It opens by itself when a game against the computer ends (if the setting says so),
+  // never for a game that was already over when it was loaded or shown.
+  const ending = useRef<{ serial: number; over: boolean } | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the end of the game opens it
+  useEffect(() => {
+    const before = ending.current;
+    const over = live.outcome !== null;
+    ending.current = { serial: store.gameSerial, over };
+    if (!before || before.serial !== store.gameSerial || before.over || !over) return;
+    if (canReview && useSettingsStore.getState().settings.reviewOfferAfterGame) review();
+  }, [live.outcome, store.gameSerial]);
+  // Leaving the Play page closes the review (and stops its engine).
+  useEffect(() => () => useReviewStore.getState().close(), []);
+  const navigate = useNavigate();
+  const openMyPuzzles = () => {
+    useMyPuzzlesStore.getState().setTab("mine");
+    void navigate({ to: "/puzzles" });
+  };
 
   const gameOver =
     live.outcome && shown.live && !view.line && closedCardFor !== game ? (
@@ -283,6 +351,7 @@ export function PlayPage() {
         onNewGame={store.newBoard}
         onPlayAgain={vsComputer ? () => store.playAgain() : undefined}
         onAnalyse={analyse}
+        onReview={canReview ? review : undefined}
         onClose={() => setClosedCardFor(game)}
       />
     ) : undefined;
@@ -313,7 +382,7 @@ export function PlayPage() {
   };
 
   const levelName = computerLevel(level);
-  const computer = `${engineName} · Level ${level}`;
+  const computer = computerName;
   const header = vsComputer ? (
     <div className={classes.players} data-testid="players" title={`${levelName.name} (${levelName.rating})`}>
       <Side color={playerColor}>You</Side>
@@ -391,9 +460,10 @@ export function PlayPage() {
             interactive={humanTurn && shown.live && !piecesHidden}
             syncToken={boardSync}
             onMove={store.tryMove}
-            arrows={piecesHidden ? NO_ARROWS : arrows}
+            arrows={piecesHidden ? NO_ARROWS : shownArrows}
             marked={piecesHidden ? NO_SQUARES : marked}
             badges={piecesHidden ? NO_BADGES : badges}
+            squareSvgs={safetyMarks}
             aside={evalBar}
             overlay={gameOver}
             footer={
@@ -416,23 +486,25 @@ export function PlayPage() {
                   </Tooltip>
                 </Group>
                 {mode === "vs_engine" && (
-                  <Tooltip
-                    label={
-                      blindfoldOn ? "Blindfold off" : "Blindfold: hide the pieces, type or say your moves"
-                    }
-                    openDelay={400}
-                  >
-                    <ActionIcon
-                      variant={blindfoldOn ? "filled" : "default"}
-                      size="lg"
-                      aria-label="Blindfold"
-                      aria-pressed={blindfoldOn}
-                      onClick={() => blindfold.setOn(!blindfold.on)}
-                      className={classes.corner}
+                  <Group gap={6} wrap="nowrap" className={classes.corner}>
+                    <SafetySwitch />
+                    <Tooltip
+                      label={
+                        blindfoldOn ? "Blindfold off" : "Blindfold: hide the pieces, type or say your moves"
+                      }
+                      openDelay={400}
                     >
-                      <IconEyeOff size={18} />
-                    </ActionIcon>
-                  </Tooltip>
+                      <ActionIcon
+                        variant={blindfoldOn ? "filled" : "default"}
+                        size="lg"
+                        aria-label="Blindfold"
+                        aria-pressed={blindfoldOn}
+                        onClick={() => blindfold.setOn(!blindfold.on)}
+                      >
+                        <IconEyeOff size={18} />
+                      </ActionIcon>
+                    </Tooltip>
+                  </Group>
                 )}
               </div>
             }
@@ -523,6 +595,7 @@ export function PlayPage() {
             shownPly={shown.ply - 1}
             onSelect={(i) => view.showPly(i + 1)}
             qualities={qualities}
+            coach={coach}
           />
 
           {(vsComputer || game.moves.length > 0) && (
@@ -574,6 +647,7 @@ export function PlayPage() {
         onChoose={(role) => store.promote(role)}
         onCancel={store.cancelPromotion}
       />
+      <GameReview onOpenMyPuzzles={openMyPuzzles} />
       <ComputerGameDialog
         opened={dialogOpen}
         onClose={() => setDialogOpen(false)}

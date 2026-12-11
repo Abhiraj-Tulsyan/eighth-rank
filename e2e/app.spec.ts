@@ -1,5 +1,14 @@
 import { expect, test } from "./fixtures";
-import { clickMove, dragMove, expectMoves, moves, openApp, playMoves, setPosition } from "./helpers";
+import {
+  clickMove,
+  closeReview,
+  dragMove,
+  expectMoves,
+  moves,
+  openApp,
+  playMoves,
+  setPosition,
+} from "./helpers";
 
 test.describe("playing on the board", () => {
   test("starts with a ready engine and an empty game", async ({ page }) => {
@@ -133,12 +142,42 @@ test.describe("pages", () => {
     await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "dark");
   });
 
+  test("Settings has tabs; each has its own address and one tab shows at a time", async ({ page }) => {
+    await openApp(page);
+    await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
+    const tabs = page.getByRole("tab");
+    await expect(tabs).toHaveText(["General", "Voice", "Updates", "Error reports", "About"]);
+    // General opens first: appearance and sound, and nothing from the other tabs.
+    await expect(page.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("Dark", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("about-version")).toHaveCount(0);
+    await expect(page.getByTestId("settings-version")).toHaveCount(0);
+
+    for (const [name, hash, shown] of [
+      ["Voice", "#voice", "voice-setup"],
+      ["Updates", "#updates", "settings-version"],
+      ["Error reports", "#error-reports", "error-reports-auto-send"],
+      ["About", "#about", "data-dir"],
+    ] as const) {
+      await page.getByRole("tab", { name }).click();
+      await expect(page.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+      await expect(page).toHaveURL(new RegExp(`${hash}$`));
+      await expect(page.getByTestId(shown)).toBeVisible();
+      await expect(page.getByRole("tabpanel")).toHaveCount(1);
+    }
+    // The address opens the same tab again, as the update notice does.
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "About" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("data-dir")).toBeVisible();
+  });
+
   test("Puzzles and Learn are both open; nothing is marked as coming soon", async ({ page }) => {
     await openApp(page);
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(nav.locator("[data-disabled]")).toHaveCount(0);
     await nav.getByRole("link", { name: "Puzzles" }).click();
-    await expect(page.getByRole("heading", { name: "Puzzles" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Lichess puzzles" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "My puzzles" })).toBeVisible();
     await nav.getByRole("link", { name: "Learn" }).click();
     await expect(page.getByRole("tab", { name: "Openings" })).toBeVisible();
   });
@@ -194,6 +233,28 @@ test.describe("sound and branding", () => {
     await expect.poll(async () => (await soundsPlayed(page)).at(-1)?.kind).toBe("checkmate");
   });
 
+  test("a game that ends without mate plays the game-over sound once the last move's sound is over", async ({
+    page,
+  }) => {
+    const sounds = () => page.evaluate(() => window.__eighthRankE2e?.soundTimes() ?? []);
+    await openApp(page);
+    // After 9...Kg6 of Sam Loyd's ten-move stalemate: 10.Qe6 leaves Black no move and no check.
+    await setPosition(page, "2Q2bnr/4p1pq/5pkr/7p/7P/4P3/PPPP1PP1/RNB1KBNR w KQ - 1 10");
+    await playMoves(page, [["c8", "e6"]]);
+    await expect(page.getByTestId("game-status")).toContainText("Stalemate");
+    await expect.poll(async () => (await sounds()).map((s) => s.kind)).toEqual(["move", "gameOver"]);
+    const [move, over] = await sounds();
+    // The move sound lasts 76 ms; the game-over sound waits for it (and a 60 ms pause).
+    expect((over?.at ?? 0) - (move?.at ?? 0)).toBeGreaterThanOrEqual(130);
+
+    // Checkmate has its own sound and no game-over sound after it.
+    await setPosition(page, "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1");
+    await playMoves(page, [["a1", "a8"]]); // Ra8#
+    await expect.poll(async () => (await sounds()).at(-1)?.kind).toBe("checkmate");
+    await page.waitForTimeout(600); // longer than any wait for the game-over sound
+    expect((await sounds()).map((s) => s.kind)).toEqual(["move", "gameOver", "checkmate"]);
+  });
+
   test("every move makes one sound, and none when sound is off", async ({ page }) => {
     await openApp(page);
     await playMoves(page, [
@@ -235,12 +296,13 @@ test.describe("sound and branding", () => {
       "castle",
       "check",
       "checkmate",
+      "gameOver",
       "move",
       "wrongMove",
     ]);
     for (const [kind, { seconds, peak }] of Object.entries(decoded)) {
       expect(seconds, kind).toBeGreaterThan(0.05);
-      // Move sounds are taps; a puzzle's wrong move is a short cue.
+      // Move sounds and the game-over sound are taps; a puzzle's wrong move is a short cue.
       expect(seconds, kind).toBeLessThan(kind === "wrongMove" ? 1.5 : 0.5);
       expect(peak, kind).toBeGreaterThan(0.05);
     }
@@ -328,6 +390,10 @@ test.describe("playing the computer", () => {
     await page.getByRole("button", { name: "Resign" }).click();
     await expect(page.getByTestId("game-status")).toContainText("White resigned — Black wins (0-1)");
     await expect(page.getByRole("button", { name: "Resign" })).toBeDisabled();
+    // Resigning makes no move, so the game-over sound comes at once, once.
+    const kinds = () =>
+      page.evaluate(() => (window.__eighthRankE2e?.soundsPlayed() ?? []).map((s) => s.kind));
+    await expect.poll(kinds).toEqual(["move", "move", "gameOver"]);
   });
 
   test("games are saved and can be continued from the Games page", async ({ page }) => {
@@ -630,6 +696,11 @@ test.describe("the end of a game", () => {
     await expect(card(page)).toHaveCount(0);
     await playMoves(page, [["a1", "a8"]]);
     await expect(card(page)).toBeVisible();
+    // The review opens by itself: a mate at once has no turning point.
+    await expect(page.getByTestId("review-none")).toHaveText(
+      "No turning points: none of your moves was a clear mistake. Well played!",
+    );
+    await closeReview(page);
     await expect(card(page).getByRole("heading")).toHaveText("You won!");
     await expect(card(page)).toContainText("Checkmate · 1-0");
     await expect(card(page).getByRole("button", { name: "New game" })).toHaveCount(0);
@@ -651,6 +722,7 @@ test.describe("the end of a game", () => {
     await playMoves(page, [["e2", "e4"]]);
     await expectMoves(page, ["e4", "a5"]);
     await page.getByRole("button", { name: "Resign" }).click();
+    await closeReview(page);
     await expect(card(page).getByRole("heading")).toHaveText("Stockfish 19 won");
     await expect(card(page)).toContainText("You resigned · 0-1");
 
@@ -666,6 +738,7 @@ test.describe("the end of a game", () => {
     await playMoves(page, [["e2", "e4"]]);
     await expectMoves(page, ["e4", "a5"]);
     await page.getByRole("button", { name: "Resign" }).click();
+    await closeReview(page);
     // …and from the card.
     await card(page).getByRole("button", { name: "Play again" }).click();
     await expect(card(page)).toHaveCount(0);

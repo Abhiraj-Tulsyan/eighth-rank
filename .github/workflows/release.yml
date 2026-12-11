@@ -31,7 +31,10 @@ jobs:
           - os: macos-latest
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
-          - os: ubuntu-24.04
+          # The oldest Ubuntu still supported: the AppImage and the .deb need
+          # the glibc they were built with or newer, so building on 22.04
+          # (glibc 2.35) lets them run on Ubuntu 22.04, Mint 21 and Debian 12.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             args: --bundles deb,rpm,appimage
           - os: windows-latest
@@ -46,6 +49,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev
+          # The sound plugins the AppImage carries (scripts/lib/appimage-gstreamer.mjs), and patchelf to bundle them.
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa patchelf
 
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -63,6 +68,14 @@ jobs:
           key: ${{ matrix.target }}
 
       - run: pnpm install --frozen-lockfile
+      # WebKitGTK plays the sounds through GStreamer, and an AppImage sees only
+      # the plugins inside it (0.3.2 had none and was silent): bundle exactly
+      # the chosen ones (bundle.linux.appimage.bundleMediaFramework).
+      - name: The AppImage's sound plugins
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/appimage-gstreamer.mjs prepare "$RUNNER_TEMP/gst-plugins"
+          echo "GSTREAMER_PLUGINS_DIR=$RUNNER_TEMP/gst-plugins" >> "$GITHUB_ENV"
       - name: Download and verify engines for ${{ matrix.target }}
         run: pnpm fetch-engines --target ${{ matrix.target }}
 
@@ -105,6 +118,26 @@ jobs:
       - name: The macOS app is signed (ad-hoc) and its signature is intact
         if: runner.os == 'macOS'
         run: codesign --verify --deep --strict --verbose=2 "src-tauri/target/${{ matrix.target }}/release/bundle/macos/8th Rank.app"
+
+      # Under the hardened runtime macOS gives the microphone only to an app
+      # that declares it (src-tauri/Entitlements.plist), and asks with the
+      # sentence in Info.plist; without either, blindfold listening hears nothing.
+      - name: The macOS app may use the microphone, and says why
+        if: runner.os == 'macOS'
+        run: |
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/8th Rank.app"
+          codesign -d --entitlements - "$app" 2>/dev/null | grep -q "com.apple.security.device.audio-input"
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+
+      # Every sound plugin inside the AppImage, each with its libraries, and
+      # nothing that needs a newer glibc than Ubuntu 22.04's.
+      - name: The AppImage carries its sound plugins and runs on Ubuntu 22.04
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for f in src-tauri/target/release/bundle/appimage/*.AppImage; do
+            node scripts/appimage-gstreamer.mjs check "$f" --max-glibc 2.35
+          done
 
   # After every build: the update manifest (latest.json) with every signature
   # checked against the app's public key, then, free for everyone, checksums of

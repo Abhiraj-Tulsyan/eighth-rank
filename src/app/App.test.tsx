@@ -13,6 +13,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { moveKey, type PositionEval, positionKey } from "@/features/analysis/moveQuality";
 import { movesTo, newTree, node, ROOT } from "@/features/analysis/tree";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
@@ -20,6 +21,8 @@ import { type ListeningBackend, setListeningBackend, useVoiceStore } from "@/fea
 import { setSpeechBackend } from "@/features/blindfold/speech";
 import { INITIAL_FEN, newGame, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
+import { useBasicsStore } from "@/features/learn/basics/basicsStore";
+import { lessonById } from "@/features/learn/basics/lessons";
 import { startSession } from "@/features/learn/endgameSession";
 import { resetLearnStore, useLearnStore } from "@/features/learn/learnStore";
 import { answerOf } from "@/features/learn/vision/drills";
@@ -318,11 +321,13 @@ describe("settings", () => {
   it("shows the app's version; the Releases and Support links open the browser", async () => {
     backend();
     const opened = browser();
-    renderApp("/settings");
+    renderApp("/settings#updates");
     expect(await screen.findByTestId("settings-version")).toHaveTextContent("Version 0.1.0"); // the mocked app info
     expect(screen.queryByRole("button", { name: "Copy link" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Releases page" }));
-    // Support 8th Rank: the owner's Buy Me a Coffee page, as in the README.
+    // Support 8th Rank (About): the owner's Buy Me a Coffee page, as in the README.
+    await userEvent.click(screen.getByRole("tab", { name: "About" }));
+    expect(await screen.findByTestId("about-version")).toHaveTextContent("Version 0.1.0");
     expect(screen.getByTestId("settings-support")).toHaveTextContent("support it with a coffee");
     await userEvent.click(screen.getByRole("link", { name: "Buy me a coffee" }));
     expect(opened).toEqual([RELEASES_URL, SUPPORT_URL]);
@@ -337,7 +342,7 @@ describe("settings", () => {
     setLinkOpener(async () => {
       throw new Error("no browser");
     });
-    renderApp("/settings");
+    renderApp("/settings#about");
     await userEvent.click(await screen.findByRole("link", { name: "Buy me a coffee" }));
     expect(await screen.findByText(/The browser could not be opened \(no browser\)/)).toHaveTextContent(
       SUPPORT_URL,
@@ -367,7 +372,7 @@ describe("settings", () => {
 
   it("shows where data is stored", async () => {
     backend();
-    renderApp("/settings");
+    renderApp("/settings#about");
     expect(await screen.findByText("/data/org.eighthrank.chess")).toBeInTheDocument();
     expect(screen.getByText(/Database schema version 1/)).toBeInTheDocument();
   });
@@ -420,12 +425,12 @@ function computerPlays(uci: string) {
   });
 }
 
-describe("updates (Settings → About 8th Rank)", () => {
+describe("updates (Settings → Updates)", () => {
   it("Check for updates: checking, then the newest version", async () => {
     backend();
     const reply = gate<UpdateCheck>();
     const counts = updates({ check: () => reply.promise });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await screen.findByTestId("settings-version");
     await waitFor(() => expect(counts.checks).toBe(1)); // the start-up check
     reply.open({ kind: "upToDate", current: "0.1.0" });
@@ -442,7 +447,7 @@ describe("updates (Settings → About 8th Rank)", () => {
   it("offline: says calmly that GitHub could not be reached", async () => {
     backend();
     updates({ check: async () => ({ kind: "unreachable", reason: "dns error" }) });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
     const status = await screen.findByTestId("update-status");
     expect(status).toHaveTextContent("Could not get the update information from GitHub just now");
@@ -461,7 +466,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         };
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
     expect(await screen.findByTestId("update-status")).toHaveTextContent(
       "The check did not work: update error: a newer version is published, but not for this kind of computer (Linux, aarch64)",
@@ -491,7 +496,7 @@ describe("updates (Settings → About 8th Rank)", () => {
       },
       restart: async () => {},
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     const offer = await screen.findByTestId("update-available");
     expect(offer).toHaveTextContent("Version 0.3.1 is available");
     expect(offer).toHaveTextContent("You have version 0.1.0.");
@@ -548,7 +553,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         return installed();
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
     expect(await screen.findByText(words)).toBeInTheDocument();
     hold.open();
@@ -573,7 +578,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         return { ...(await installed()), backupPath: null };
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
     const warning = await screen.findByTestId("update-backup-failed");
     expect(warning).toHaveTextContent("Your data could not be backed up");
@@ -613,7 +618,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         throw { kind: "update", message: "update error: signature verification failed" };
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await screen.findByRole("button", { name: "Download and install" });
     expect(screen.queryByRole("button", { name: "Install without a backup" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Download and install" }));
@@ -630,7 +635,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         throw { kind: "update", message: "update error: signature verification failed" };
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
     expect(await screen.findByTestId("update-failure")).toHaveTextContent(
       "Nothing was changed. update error: signature verification failed",
@@ -652,7 +657,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         },
       }),
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     expect(await screen.findByTestId("update-manual")).toHaveTextContent("installed from its .deb package");
     expect(screen.queryByRole("button", { name: "Download and install" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Open the page of version 0.3.1" }));
@@ -669,7 +674,7 @@ describe("updates (Settings → About 8th Rank)", () => {
         throw new Error("not allowed");
       },
     });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     await userEvent.click(await screen.findByRole("button", { name: "Download and install" }));
     await userEvent.click(await screen.findByRole("button", { name: "Restart now" }));
     expect(await screen.findByTestId("update-restart-failed")).toHaveTextContent(
@@ -679,7 +684,7 @@ describe("updates (Settings → About 8th Rank)", () => {
 });
 
 describe("the start-up update check", () => {
-  it("runs once per start, in the background; a newer version shows a notice that opens Settings → About", async () => {
+  it("runs once per start, in the background; a newer version shows a notice that opens Settings → Updates", async () => {
     backend();
     const counts = updates({ check: available });
     const { router } = renderApp("/");
@@ -689,7 +694,7 @@ describe("the start-up update check", () => {
 
     await userEvent.click(notice);
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
-    expect(router.state.location.hash).toBe("about");
+    expect(router.state.location.hash).toBe("updates"); // Settings → Updates
     expect(await screen.findByTestId("update-available")).toHaveTextContent("Version 0.3.1 is available");
     expect(screen.queryByTestId("update-notice")).not.toBeInTheDocument();
 
@@ -720,7 +725,7 @@ describe("the start-up update check", () => {
       settingsGetAll: () => [{ key: "updates.checkOnStart", valueJson: "false" }],
     });
     const counts = updates({ check: available });
-    renderApp("/settings");
+    renderApp("/settings#updates");
     const toggle = await screen.findByLabelText(/^Check for updates when 8th Rank starts/);
     expect(toggle).not.toBeChecked();
     await waitFor(() => expect(useUpdateStore.getState().startupCheckDone).toBe(true));
@@ -730,7 +735,7 @@ describe("the start-up update check", () => {
 
   it("can be switched off, and is stored", async () => {
     const calls = backend();
-    renderApp("/settings");
+    renderApp("/settings#updates");
     const toggle = await screen.findByLabelText(/^Check for updates when 8th Rank starts/);
     expect(toggle).toBeChecked();
     expect(screen.getByText(/nothing about you or your games is sent/)).toBeInTheDocument();
@@ -1091,11 +1096,11 @@ describe("blindfold listening", () => {
   });
 });
 
-describe("voice setup (Settings → Blindfold)", () => {
+describe("voice setup (Settings → Voice)", () => {
   it("downloads once, checks the room and three spoken moves, plays the voice, and remembers it", async () => {
     const mic = fakeMicrophone([], false);
     backend({ settingsGetAll: () => [VOICE_OFFERED] });
-    renderApp("/settings");
+    renderApp("/settings#voice");
     const setup = await screen.findByTestId("voice-setup");
     expect(setup).toHaveTextContent("241 MB, one time"); // the fake pack: 148 + 93 MB
     await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));
@@ -1197,6 +1202,7 @@ describe("voice setup (Settings → Blindfold)", () => {
 
     // Voice setup shows the same download, not a second one.
     await userEvent.click(within(screen.getByRole("navigation", { name: "App" })).getByText("Settings"));
+    await userEvent.click(await screen.findByRole("tab", { name: "Voice" }));
     const setup = within(await screen.findByTestId("voice-setup"));
     await userEvent.click(setup.getByRole("button", { name: "Set up voice" }));
     expect(setup.getByRole("progressbar", { name: "Download progress" })).toBeInTheDocument();
@@ -1214,7 +1220,7 @@ describe("voice setup (Settings → Blindfold)", () => {
         Promise.reject({ kind: "speech", message: "the speech model could not be downloaded: offline" }),
     });
     backend({ settingsGetAll: () => [VOICE_OFFERED] });
-    renderApp("/settings");
+    renderApp("/settings#voice");
     const setup = await screen.findByTestId("voice-setup");
     await userEvent.click(within(setup).getByRole("button", { name: "Set up voice" }));
     await userEvent.click(within(setup).getByRole("button", { name: "Download" }));
@@ -1704,7 +1710,7 @@ describe("analysis page", () => {
 describe("learn page", () => {
   beforeEach(() => {
     resetLearnStore();
-    useLearnStore.setState({ tab: "openings" }); // these tests start on the openings (Board vision is first)
+    useLearnStore.setState({ tab: "openings" }); // these tests start on the openings (Basics is first)
     useAnalysisBoard.getState().load(newTree());
   });
 
@@ -1712,15 +1718,16 @@ describe("learn page", () => {
   /** The move list as text, e.g. "1.e4e52.Nf3…" (… for Black's move still to come). */
   const moveText = () => screen.getByRole("list", { name: "Moves" }).textContent;
 
-  it("is in the navigation, with board vision, openings, endgames and World Championship games", async () => {
+  it("is in the navigation, with the basics, board vision, openings, endgames and World Championship games", async () => {
     resetLearnStore(); // a first visit
     backend();
     renderApp("/");
     await screen.findByTestId("board");
     await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
 
-    expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Basics", selected: true })).toBeInTheDocument();
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Basics",
       "Board vision",
       "Openings",
       "Endgames",
@@ -2035,6 +2042,8 @@ describe("puzzles page", () => {
 });
 
 describe("board vision (Learn)", () => {
+  // These tests start on the Board vision tab (Basics is the first).
+  beforeEach(() => useLearnStore.setState({ tab: "vision" }));
   const vision = () => useVisionStore.getState();
   const current = () => {
     const s = vision().session;
@@ -2107,7 +2116,7 @@ describe("board vision (Learn)", () => {
     act(() => vision().next());
   }
 
-  it("is the first Learn tab: six drills, each with its settings and progress", async () => {
+  it("is the second Learn tab: six drills, each with its settings and progress", async () => {
     visionBackend();
     renderApp("/learn");
     expect(await screen.findByRole("tab", { name: "Board vision", selected: true })).toBeInTheDocument();
@@ -2419,22 +2428,31 @@ describe("board vision (Learn)", () => {
     expect(feedback()).toHaveAttribute("data-correct", "true");
   });
 
-  it("piece distance: numbers around the answer, then one shortest route and the reason, until Next", async () => {
+  it("piece distance: asked in words with the board covered, then the piece, one shortest route and the reason", async () => {
     visionBackend();
     await openDrill("Piece distance");
     await choose("Piece", "Knight");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     const q = current().question;
     if (q.kind !== "distance") throw new Error("not a distance question");
+    expect(screen.getByTestId("vision-prompt")).toHaveTextContent(`Knight ${q.from} → ${q.to}`);
     expect(screen.getByTestId("vision-words")).toHaveTextContent(
       `Fewest moves for a knight from ${q.from} to ${q.to}?`,
     );
-    await waitFor(() => expect(marks("target")).toEqual([q.to]));
+    // Nothing to count on the board: it is covered, with no piece and no marked square.
+    expect(screen.getByTestId("vision-cover")).toHaveTextContent(
+      "The board shows the piece and a shortest route once you have answered.",
+    );
+    expect(screen.getByTestId("board").querySelectorAll("piece:not(.ghost)")).toHaveLength(0);
+    expect(marks("target")).toEqual([]);
     const answer = answerOf(q);
     const wrong = q.choices.find((c) => c.value !== answer)?.value as string;
     await userEvent.keyboard(wrong); // the number key picks that number
     expect(feedback()).toHaveTextContent(`The answer: ${answer}`);
     expect(screen.getByTestId("vision-sentence")).toHaveTextContent("a knight changes colour on every move");
+    expect(screen.queryByTestId("vision-cover")).toBeNull();
+    await waitFor(() => expect(marks("target")).toEqual([q.to]));
+    expect(screen.getByTestId("board").querySelectorAll("piece.knight:not(.ghost)")).toHaveLength(1);
     await waitFor(() =>
       expect(screen.getByTestId("board").querySelectorAll(".cg-shapes line")).toHaveLength(Number(answer)),
     );
@@ -2564,7 +2582,7 @@ describe("board vision (Learn)", () => {
         pill: value,
         strip: value,
         board: value,
-        flash: `${side} at the bottom`,
+        flash: `Seen from ${side}`,
       });
     },
   );
@@ -2575,7 +2593,7 @@ describe("board vision (Learn)", () => {
     await choose("Board seen from", "White");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     const flash = screen.getByTestId("vision-side-flash");
-    expect(flash).toHaveTextContent("White at the bottom");
+    expect(flash).toHaveTextContent("Seen from White");
     expect(flash).toHaveAttribute("data-side", "white");
     // It never holds the question back: the choices can be used at once.
     expect(screen.getAllByRole("button", { name: /^[a-h][1-8]/ })).toHaveLength(3);
@@ -2600,7 +2618,7 @@ describe("board vision (Learn)", () => {
       expect(s.flash).toBe(i === 0 || sides[i] !== sides[i - 1]);
       if (s.flash) {
         flashes++;
-        expect(shown.flash).toBe(`${s.side === "white" ? "White" : "Black"} at the bottom`);
+        expect(shown.flash).toBe(`Seen from ${s.side === "white" ? "White" : "Black"}`);
       }
       play();
     }
@@ -2636,5 +2654,374 @@ describe("board vision (Learn)", () => {
     expect(
       within(screen.getByRole("list", { name: "Last sessions" })).getByText(/Random/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("learn the basics (Learn)", () => {
+  const basics = () => useBasicsStore.getState();
+  const feedback = () => screen.getByTestId("basics-feedback");
+  const marks = (kind: string) =>
+    [...document.querySelectorAll(`[data-testid="board"] [data-mark="${kind}"]`)].map((m) =>
+      m.getAttribute("data-square"),
+    );
+
+  /** The backend with the settings kept, as the database would. */
+  function basicsBackend(stored: Record<string, string> = {}) {
+    const saved: { key: string; valueJson: string }[] = [];
+    backend({
+      settingsGetAll: () => Object.entries(stored).map(([key, valueJson]) => ({ key, valueJson })),
+      settingsSet: (args) => {
+        saved.push(args);
+        stored[args.key] = args.valueJson;
+        return null;
+      },
+    });
+    return saved;
+  }
+
+  async function openLesson(title: string) {
+    renderApp("/learn");
+    await userEvent.click(await screen.findByRole("button", { name: title }));
+    expect(await screen.findByTestId("basics-lesson")).toHaveTextContent(title);
+  }
+
+  it("is the first Learn tab: sixteen lessons, the first one suggested", async () => {
+    resetLearnStore();
+    basicsBackend();
+    renderApp("/learn");
+    expect(await screen.findByRole("tab", { name: "Basics", selected: true })).toBeInTheDocument();
+    const list = await screen.findByRole("list", { name: "Basics lessons" });
+    const rows = within(list).getAllByRole("button");
+    expect(rows.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "The board",
+      "The rook",
+      "The bishop",
+      "The queen",
+      "The king",
+      "The knight",
+      "The pawn",
+      "Capturing",
+      "Check",
+      "Getting out of check",
+      "Checkmate in one",
+      "Castling",
+      "En passant",
+      "Promotion",
+      "Stalemate",
+      "Draws",
+    ]);
+    expect(rows[0]).toHaveAttribute("data-suggested");
+    expect(rows[0]).toHaveTextContent("Next");
+    expect(screen.getByTestId("basics-overall")).toHaveTextContent("0 of 16 lessons finished.");
+  });
+
+  it("shows the progress kept in the settings: ticks, steps done, the next lesson suggested", async () => {
+    resetLearnStore();
+    basicsBackend({ "learn.basics": '{"done":["board","rook"],"steps":{"queen":["first","corner"]}}' });
+    renderApp("/");
+    await screen.findByTestId("board");
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByText("Learn"));
+    const list = await screen.findByRole("list", { name: "Basics lessons" });
+    const row = (name: string) => within(list).getByRole("button", { name });
+    expect(row("The board")).toHaveAttribute("data-finished");
+    expect(row("The rook")).toHaveAccessibleDescription(/finished/);
+    expect(row("The bishop")).toHaveAttribute("data-suggested");
+    expect(row("The queen")).toHaveTextContent("2/5");
+    expect(screen.getByTestId("basics-overall")).toHaveTextContent("2 of 16 lessons finished.");
+    // A lesson in progress opens at its first step not done.
+    await userEvent.click(row("The queen"));
+    expect(await screen.findByTestId("basics-counter")).toHaveTextContent("Step 3 / 5");
+    expect(screen.getByRole("button", { name: "Step 1, done" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Step 3" })).toHaveAttribute("aria-current", "step");
+  });
+
+  it("a rook lesson step: a wrong move is explained with its rule, a right one says why, Enter goes on", async () => {
+    resetLearnStore();
+    const saved = basicsBackend();
+    const sounds: string[] = [];
+    setAudioBackend({ play: async (sound) => void sounds.push(sound.kind) });
+    await openLesson("The rook");
+    expect(screen.getByTestId("basics-text")).toHaveTextContent("Move it to the star");
+    expect(screen.getByTestId("basics-side-tag")).toHaveTextContent("Seen from White");
+    expect(screen.getByTestId("basics-you-play")).toHaveTextContent("You play White");
+    await waitFor(() => expect(marks("star")).toEqual(["c7"]));
+
+    act(() => basics().move("c2", "d3"));
+    expect(feedback()).toHaveAttribute("data-kind", "illegal");
+    expect(feedback()).toHaveTextContent("Not allowed");
+    expect(screen.getByTestId("basics-explanation")).toHaveTextContent(/never diagonally \(3\.3\)/);
+    await waitFor(() => expect(sounds).toEqual(["wrongMove"]));
+
+    act(() => basics().move("c2", "c7"));
+    expect(feedback()).toHaveAttribute("data-kind", "done");
+    expect(screen.getByTestId("basics-explanation")).toHaveTextContent("Straight up the c-file in one move.");
+    await waitFor(() => expect(sounds).toEqual(["wrongMove", "move"]));
+    await waitFor(() =>
+      expect(saved).toContainEqual({
+        key: "learn.basics",
+        valueJson: '{"done":[],"steps":{"rook":["first"]}}',
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Step 1, done" })).toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByTestId("basics-counter")).toHaveTextContent("Step 2 / 5");
+    expect(screen.queryByTestId("basics-feedback")).not.toBeInTheDocument();
+  });
+
+  it("after two misses a hint is offered, and shows the move as an arrow; a step can be started again", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("The rook");
+    act(() => basics().move("c2", "d3"));
+    expect(screen.queryByRole("button", { name: "Show a hint" })).not.toBeInTheDocument();
+    act(() => basics().move("c2", "b1"));
+    await userEvent.click(screen.getByRole("button", { name: "Show a hint" }));
+    expect(basics().hint).toEqual({ arrow: ["c2", "c7"] });
+    expect(screen.queryByRole("button", { name: "Show a hint" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Start the step again" }));
+    expect(basics().step?.misses).toBe(0);
+    expect(basics().hint).toBeNull();
+  });
+
+  it("a move can be typed instead: SAN or squares; something unclear is said so", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("The rook");
+    const input = screen.getByLabelText("Or type your move");
+    await userEvent.type(input, "Rz9{Enter}");
+    expect(
+      screen.getByText("Not a move here. Type it like Rc7, or by its squares: c2c7."),
+    ).toBeInTheDocument();
+    await userEvent.clear(input);
+    await userEvent.type(input, "Rc7{Enter}");
+    expect(feedback()).toHaveAttribute("data-kind", "done");
+    await userEvent.click(screen.getByRole("button", { name: "Next step" }));
+    await userEvent.type(screen.getByLabelText("Or type your move"), "a1a5{Enter}");
+    expect(basics().step?.found).toEqual(["a5"]);
+    expect(screen.getByTestId("basics-progress")).toHaveTextContent("Stars left: 1 · Moves: 1");
+  });
+
+  it("a promotion typed without its piece asks for it; with it, it is played", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("Promotion");
+    await userEvent.type(screen.getByLabelText("Or type your move"), "e7e8{Enter}");
+    expect(screen.getByText("Add the new piece, such as e8=Q.")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Or type your move"));
+    await userEvent.type(screen.getByLabelText("Or type your move"), "e8=Q{Enter}");
+    expect(feedback()).toHaveAttribute("data-kind", "done");
+  });
+
+  it("questions: answered by click or number key; a wrong answer shows the reason, the right one ends the step", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("The bishop");
+    act(() => basics().goToStep(2));
+    expect(await screen.findByTestId("basics-text")).toHaveTextContent("How many moves does it need");
+    await waitFor(() => expect(marks("star")).toEqual(["e4"]));
+    await userEvent.keyboard("2");
+    expect(feedback()).toHaveAttribute("data-kind", "wrong");
+    expect(screen.getByRole("button", { name: /Two/ })).toHaveAttribute("data-result", "wrong");
+    expect(screen.getByTestId("basics-explanation")).toHaveTextContent(/stays on its own colour \(3\.2\)/);
+    await userEvent.click(screen.getByRole("button", { name: /Never/ }));
+    expect(feedback()).toHaveAttribute("data-kind", "done");
+    expect(screen.getByRole("button", { name: /Never/ })).toHaveAttribute("data-result", "right");
+    expect(screen.queryByLabelText("Or type your move")).not.toBeInTheDocument();
+  });
+
+  it("tap steps: squares by click or typed; found ones ticked, a wrong one crossed and explained", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("The board");
+    act(() => basics().tap("e2"));
+    act(() => basics().tap("d3"));
+    await waitFor(() => expect(marks("right")).toEqual(["e2"]));
+    await waitFor(() => expect(marks("wrong")).toEqual(["d3"]));
+    expect(screen.getByTestId("basics-explanation")).toHaveTextContent("d3 is on the d-file.");
+    expect(screen.getByTestId("basics-progress")).toHaveTextContent("Found: 1 of 3");
+    await userEvent.type(screen.getByLabelText("Or type a square"), "e9{Enter}");
+    expect(screen.getByText("Type a square, such as e4.")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Or type a square"));
+    await userEvent.type(screen.getByLabelText("Or type a square"), "e5{Enter}");
+    await waitFor(() => expect(marks("right")).toEqual(["e2", "e5"]));
+  });
+
+  it("the lesson's end: finished, with the next lesson; or the steps still to do", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("Draws");
+    for (let i = 0; i < 8; i++) {
+      const step = lessonById("draws")?.steps[i];
+      if (step?.kind !== "choice") throw new Error("draws are questions");
+      act(() => basics().choose(step.answer));
+      await userEvent.keyboard("{Enter}");
+    }
+    expect(await screen.findByTestId("basics-end")).toHaveTextContent("Lesson finished");
+    expect(screen.getByTestId("basics-end")).toHaveTextContent("(FIDE Laws 5.2.2, 9.2, 9.3, 9.6)");
+    await userEvent.click(screen.getByRole("button", { name: "Next lesson: The board" }));
+    expect(screen.getByTestId("basics-lesson")).toHaveTextContent("1. The board");
+    // Straight to the last step of a lesson, then past it: the steps still to do are offered.
+    act(() => basics().goToStep(7));
+    act(() => basics().choose("knight"));
+    await userEvent.click(screen.getByRole("button", { name: "Finish the lesson" }));
+    expect(screen.getByTestId("basics-end")).toHaveTextContent("End of the lesson");
+    expect(screen.getByTestId("basics-end")).toHaveTextContent("Still to do: step 1, step 2");
+    await userEvent.click(within(screen.getByTestId("basics-end")).getByRole("button", { name: "Step 2" }));
+    expect(screen.getByTestId("basics-counter")).toHaveTextContent("Step 2 / 8");
+    act(() => basics().next());
+    act(() => basics().next());
+    await userEvent.click(screen.getByRole("button", { name: "Back to the lessons" }));
+    expect(await screen.findByRole("list", { name: "Basics lessons" })).toBeInTheDocument();
+  });
+
+  it("when progress cannot be saved, the lesson says so and goes on", async () => {
+    resetLearnStore();
+    backend({
+      settingsSet: () => {
+        throw { kind: "database", message: "disk full" };
+      },
+    });
+    await openLesson("The rook");
+    act(() => basics().move("c2", "c7"));
+    expect(await screen.findByTestId("basics-save-error")).toHaveTextContent(
+      "Your progress could not be saved: disk full",
+    );
+    expect(feedback()).toHaveAttribute("data-kind", "done");
+  });
+
+  it("the opponent's scripted reply comes by itself after a pause", async () => {
+    resetLearnStore();
+    basicsBackend();
+    await openLesson("Castling");
+    act(() => basics().goToStep(7));
+    act(() => basics().move("e1", "f1"));
+    expect(screen.getByTestId("basics-progress")).toHaveTextContent("The opponent is answering…");
+    await waitFor(() => expect(basics().step?.lastMove).toEqual(["e8", "d8"]), { timeout: 2000 });
+    expect(screen.queryByTestId("basics-progress")).not.toBeInTheDocument();
+  });
+});
+
+describe("safety view and coach", () => {
+  // Qa7?? Rxa7: White's queen goes where Black's rook takes it.
+  const BEFORE = "r5k1/8/8/8/3Q4/8/8/7K w - - 0 1";
+  const AFTER = "r5k1/Q7/8/8/8/8/8/7K b - - 1 1";
+  const SENTENCE = "Your queen on a7 can be taken for free. Rxa7 wins it.";
+  const evals: Record<string, PositionEval> = {
+    [positionKey(BEFORE)]: { score: { kind: "cp", value: 400 }, turn: "white", depth: 22, best: "d4a1" },
+    [positionKey(AFTER)]: {
+      score: { kind: "cp", value: 500 },
+      turn: "black",
+      depth: 22,
+      best: "a8a7",
+      line: ["a8a7"],
+    },
+  };
+  /** What the engine would have found and judged (the analysis store, as the analysis fills it). */
+  const judged = () =>
+    act(() => useAnalysisStore.setState({ evals, judgements: { [moveKey(BEFORE, "d4a7")]: "blunder" } }));
+
+  const marks = (board: HTMLElement) =>
+    [...board.querySelectorAll('[data-safety="free"]')].map((m) => m.getAttribute("data-square"));
+  const arrows = (board: HTMLElement) => board.querySelectorAll("svg.cg-shapes line").length;
+
+  it("the safety view is off at first, one click away in a game, and remembered", async () => {
+    const saved = new Map<string, string>();
+    backend({
+      settingsGetAll: () => [...saved].map(([key, valueJson]) => ({ key, valueJson })),
+      settingsSet: ({ key, valueJson }) => {
+        saved.set(key, valueJson);
+        return null;
+      },
+    });
+    const { unmount } = renderApp("/");
+    const board = await screen.findByTestId("board");
+    await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true));
+    // Not on the free board.
+    expect(screen.queryByRole("button", { name: "Safety view" })).toBeNull();
+    playTheComputer(BEFORE);
+    act(() => void useGameStore.getState().tryMove("d4", "a7"));
+    const button = await screen.findByRole("button", { name: "Safety view" });
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(marks(board)).toEqual([]);
+
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    expect(saved.get("display.safetyView")).toBe("true");
+    // The queen on a7 is marked, and the rook's capture is an arrow.
+    await waitFor(() => expect(marks(board)).toEqual(["a7"]));
+    await waitFor(() => expect(arrows(board)).toBe(1));
+
+    // Started again, the switch is still on.
+    unmount();
+    resetAppStore();
+    useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
+    renderApp("/");
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Safety view" })).toHaveAttribute("aria-pressed", "true"),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Safety view" }));
+    expect(saved.get("display.safetyView")).toBe("false");
+    await waitFor(() => expect(marks(screen.getByTestId("board"))).toEqual([]));
+  });
+
+  it("the safety view hides with the pieces in blindfold", async () => {
+    backend({ settingsGetAll: () => [{ key: "display.safetyView", valueJson: "true" }] });
+    renderApp("/");
+    const board = await screen.findByTestId("board");
+    playTheComputer(BEFORE);
+    act(() => void useGameStore.getState().tryMove("d4", "a7"));
+    await waitFor(() => expect(marks(board)).toEqual(["a7"]));
+    await userEvent.click(screen.getByRole("button", { name: "Blindfold" }));
+    await waitFor(() => expect(marks(board)).toEqual([]));
+    expect(arrows(board)).toBe(0);
+  });
+
+  it("the coach says why under your move in the list, and follows the move feedback switch", async () => {
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    playTheComputer(BEFORE);
+    act(() => void useGameStore.getState().tryMove("d4", "a7"));
+    expect(screen.queryByTestId("coach")).toBeNull(); // not judged yet
+    judged();
+    const coach = await screen.findByTestId("coach");
+    expect(coach).toHaveTextContent(SENTENCE);
+    // Under the row with the mark in words.
+    const row = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem")[0];
+    expect(row).toContainElement(coach);
+    expect(row).toHaveTextContent("Blunder");
+    // It stays after the computer replies.
+    const { applyComputerMove, generation } = useGameStore.getState();
+    act(() => void applyComputerMove("a8a7", generation));
+    expect(screen.getByTestId("coach")).toHaveTextContent(SENTENCE);
+
+    act(() =>
+      useSettingsStore.setState({
+        settings: { ...useSettingsStore.getState().settings, showMoveFeedback: false },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId("coach")).toBeNull());
+  });
+
+  it("on the analysis board: the coach under the move looked at, and the safety view for the side at the bottom", async () => {
+    backend();
+    useAnalysisBoard.getState().load(newTree(BEFORE));
+    renderApp("/analysis");
+    const board = await screen.findByTestId("board");
+    act(() => void useAnalysisBoard.getState().play("d4a7"));
+    judged();
+    expect(await screen.findByTestId("coach")).toHaveTextContent(SENTENCE);
+    // Back at the start, no move is looked at: no sentence.
+    await userEvent.click(screen.getByRole("button", { name: "First move" }));
+    await waitFor(() => expect(screen.queryByTestId("coach")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Last move" }));
+    await screen.findByTestId("coach");
+
+    expect(marks(board)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Safety view" }));
+    await waitFor(() => expect(marks(board)).toEqual(["a7"]));
+    // Turned round, the side at the bottom is Black: its rook on a8 is the one the queen can take.
+    await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
+    await waitFor(() => expect(marks(board)).toEqual(["a8"]));
   });
 });

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    The macOS app is signed with the hardened runtime (Tauri's default), which
+    gives the microphone only to an app that declares it here; without it
+    macOS never asks and blindfold listening hears silence. macOS asks the
+    person with the sentence in Info.plist (NSMicrophoneUsageDescription).
+    The release workflow checks that the signed app carries both.
+  -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+</dict>
+</plist>

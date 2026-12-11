@@ -42,14 +42,29 @@ export async function playMoves(page: Page, list: readonly (readonly [string, st
   }
 }
 
-/** Moves by dragging the piece. */
+/** Waits until the page has drawn two more frames. */
+async function nextFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+}
+
+/**
+ * Moves by dragging the piece. chessground decides that a drag has started in
+ * an animation frame (once the mouse has moved far enough); a person's drag
+ * lasts many frames, but the robot's moves can all fit in one when the browser
+ * is busy, and a release before that frame counts as a click. So frames are
+ * let through while the piece is on its way, as they are for a person.
+ */
 export async function dragMove(page: Page, from: string, to: string): Promise<void> {
   const a = await squareCenter(page, from);
   const b = await squareCenter(page, to);
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
   await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+  await nextFrames(page);
   await page.mouse.move(b.x, b.y, { steps: 4 });
+  await nextFrames(page);
   await page.mouse.up();
 }
 
@@ -76,4 +91,49 @@ export async function setPosition(page: Page, fen: string): Promise<void> {
     (f) => (window as unknown as { __eighthRankE2e: { setFen(f: string): void } }).__eighthRankE2e.setFen(f),
     fen,
   );
+}
+
+/**
+ * Elements in the Learn panel reaching outside it sideways, or cut off
+ * sideways inside it (empty when everything fits).
+ */
+export async function panelOverflow(page: Page): Promise<string[]> {
+  return page.getByTestId("learn-panel").evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const out: string[] = [];
+    for (const el of panel.querySelectorAll<HTMLElement>("*")) {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      if (r.width === 0 || r.height === 0 || style.visibility === "hidden" || style.opacity === "0") continue;
+      if (el.closest(".mantine-ScrollArea-scrollbar")) continue; // the panel's own scroll bar
+      const name = `${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} "${el.textContent?.slice(0, 30)}"`;
+      if (r.right > box.right + 0.5 || r.left < box.left - 0.5)
+        out.push(`${name} spans ${r.left}–${r.right}`);
+      if (style.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1)
+        out.push(`${name} is cut off`);
+    }
+    return out;
+  });
+}
+
+/** The smallest of width and height of every element matching `selector`, in CSS pixels. */
+export async function controlSizes(page: Page, selector: string): Promise<number[]> {
+  return page.locator(selector).evaluateAll((els) =>
+    els.map((e) => {
+      const r = e.getBoundingClientRect();
+      return Math.min(r.width, r.height);
+    }),
+  );
+}
+
+/**
+ * After a game against the computer in which you moved, the review opens by
+ * itself (the default): waits until it has looked at the game, then closes it.
+ * Returns what it said when it found nothing.
+ */
+export async function closeReview(page: Page): Promise<void> {
+  const review = page.getByRole("dialog", { name: "Review of your game" });
+  await expect(review.getByTestId("game-review")).not.toHaveAttribute("data-phase", "analysing");
+  await review.getByRole("button", { name: /^(Close|Not now)$/ }).click();
+  await expect(review).toHaveCount(0);
 }

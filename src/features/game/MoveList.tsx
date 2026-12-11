@@ -62,10 +62,12 @@ export interface MoveListProps {
   onSelect?: (ply: number) => void;
   /** How good each move was, by index (move feedback). */
   qualities?: readonly (MoveQuality | null)[];
+  /** The coach's reason for one move (by index), shown under that move's row. */
+  coach?: { ply: number; text: string; key: string };
 }
 
 /** The game's moves in standard notation: "1. e4 e5 2. Nf3". Click a move to see its position. */
-export function MoveList({ game, shownPly, onSelect, qualities }: MoveListProps) {
+export function MoveList({ game, shownPly, onSelect, qualities, coach }: MoveListProps) {
   const rows = moveRows(game);
   const lastPly = shownPly ?? game.moves.length - 1;
   const viewport = useRef<HTMLDivElement>(null);
@@ -105,6 +107,11 @@ export function MoveList({ game, shownPly, onSelect, qualities }: MoveListProps)
               onSelect={onSelect}
             />
             {qualities && <RowQuality quality={rowQuality(row, qualities)} />}
+            {coach && (coach.ply === row.white?.ply || coach.ply === row.black?.ply) && (
+              <p className={classes.coach} data-testid="coach" data-key={coach.key}>
+                {coach.text}
+              </p>
+            )}
           </li>
         ))}
       </ol>

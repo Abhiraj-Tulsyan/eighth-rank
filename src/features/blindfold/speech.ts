@@ -3,7 +3,7 @@
  * and the same words are always on screen.
  *
  * Where the voice comes from:
- * - Once the voice pack is downloaded (Settings → Blindfold → Voice setup):
+ * - Once the voice pack is downloaded (Settings → Voice):
  *   the app's own voice, Kokoro, made and played by the Rust side, the same
  *   on every computer.
  * - Before that, Windows (WebView2) and macOS (WKWebView): the webview's

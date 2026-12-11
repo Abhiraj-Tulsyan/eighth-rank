@@ -57,3 +57,41 @@ describe("MoveList with move feedback", () => {
     expect(screen.getByRole("listitem").textContent).toBe("1.e4c5✓Good");
   });
 });
+
+describe("MoveList with the coach", () => {
+  it("puts the coach's sentence under the row of the move it explains", () => {
+    const game = play(["e2e4", "e7e5", "d1h5", "b8c6", "h5e5"]);
+    renderWithMantine(
+      <MoveList
+        game={game}
+        qualities={["best", null, "good", null, "blunder"]}
+        coach={{ ply: 4, text: "Your queen on e5 can be taken for free. Nxe5 wins it.", key: "hangs" }}
+      />,
+    );
+    const rows = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem");
+    const coach = screen.getByTestId("coach");
+    expect(rows[2]).toContainElement(coach);
+    expect(coach).toHaveTextContent("Your queen on e5 can be taken for free. Nxe5 wins it.");
+    expect(coach).toHaveAttribute("data-key", "hangs");
+    // Under the mark in words: the row reads move, mark, word, then the sentence.
+    expect(rows[2]?.textContent).toBe(
+      "3.Qxe5+??…BlunderYour queen on e5 can be taken for free. Nxe5 wins it.",
+    );
+  });
+
+  it("finds Black's move in its row, and shows nothing without a sentence", () => {
+    const game = play(["e2e4", "f7f6", "d2d4", "g7g5"]);
+    const { unmount } = renderWithMantine(
+      <MoveList
+        game={game}
+        qualities={[null, "mistake", null, "blunder"]}
+        coach={{ ply: 3, text: "After g5, White can checkmate with Qh5#.", key: "allowsMate" }}
+      />,
+    );
+    const rows = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem");
+    expect(rows[1]).toContainElement(screen.getByTestId("coach"));
+    unmount();
+    renderWithMantine(<MoveList game={game} qualities={[null, "mistake", null, "blunder"]} />);
+    expect(screen.queryByTestId("coach")).toBeNull();
+  });
+});

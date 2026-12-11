@@ -53,6 +53,18 @@ async function startComputerGame(): Promise<void> {
   await clickButton(app, "Start game");
 }
 
+/** Opens Settings, then one of its tabs (General, Voice, Updates, Error reports, About). */
+async function openSettingsTab(name: string): Promise<void> {
+  await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
+  const tab = await app.$(`//*[@role="tab"][normalize-space(.)="${name}"]`);
+  await tab.waitForDisplayed();
+  await tab.click();
+  await app.waitUntil(async () => (await tab.getAttribute("aria-selected")) === "true", {
+    timeout: 5_000,
+    timeoutMsg: `the ${name} tab did not open`,
+  });
+}
+
 /** Waits until the move list has `count` moves (the computer answers by itself). */
 async function waitForMoves(count: number, what: string): Promise<void> {
   await app.waitUntil(async () => (await moves(app)).length === count, { timeout: 20_000, timeoutMsg: what });
@@ -319,13 +331,13 @@ describe("the real app", () => {
   });
 
   it("keeps its data in the test folder, never the owner's", async () => {
-    await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
+    await openSettingsTab("About");
     await (await app.$('[data-testid="data-dir"]')).waitForDisplayed();
     expect(await text(app, '[data-testid="data-dir"]')).toBe(appDataDir());
   });
 
-  it("Settings → About: the version, and Check for updates through the real command, off the network", async () => {
-    await (await app.$('//nav[@aria-label="App"]//a[normalize-space(.)="Settings"]')).click();
+  it("Settings → Updates: the version, and Check for updates through the real command, off the network", async () => {
+    await openSettingsTab("Updates");
     await (await app.$('[data-testid="settings-version"]')).waitForDisplayed();
     expect(await text(app, '[data-testid="settings-version"]')).toMatch(/^Version \d+\.\d+\.\d+$/);
     await clickButton(app, "Check for updates");
@@ -343,9 +355,62 @@ describe("the real app", () => {
   });
 });
 
+describe("learn the basics (Learn)", () => {
+  async function openLearn(): Promise<void> {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
+    await (await app.$('[data-testid="basics-overall"]')).waitForDisplayed({ timeout: 10_000 });
+  }
+
+  it("a lesson finished is kept in the real database (a setting) and is there after a restart", async () => {
+    await openLearn();
+    expect(await text(app, '[data-testid="basics-overall"]')).toBe("0 of 16 lessons finished.");
+    const draws = await app.$('//button[@aria-label="Draws"]');
+    await draws.waitForClickable({ timeout: 10_000 });
+    await draws.click();
+    // The Draws lesson's eight questions, answered by their number keys (the reasons cite FIDE Art. 5.2.2, 9.2, 9.3, 9.6).
+    const answers = ["2", "2", "1", "2", "2", "2", "2", "2"];
+    for (const [i, key] of answers.entries()) {
+      await app.waitUntil(
+        async () => (await text(app, '[data-testid="basics-counter"]')) === `Step ${i + 1} / 8`,
+        {
+          timeout: 5_000,
+          timeoutMsg: `step ${i + 1} did not come`,
+        },
+      );
+      await app.keys(key);
+      await app.waitUntil(
+        async () =>
+          (await app.execute(
+            () => document.querySelector('[data-testid="basics-feedback"]')?.getAttribute("data-kind") ?? "",
+          )) === "done",
+        { timeout: 5_000, timeoutMsg: `the answer to step ${i + 1} was not taken as right` },
+      );
+      await app.keys("Enter");
+    }
+    await (await app.$('[data-testid="basics-end"]')).waitForDisplayed({ timeout: 10_000 });
+    expect(await text(app, '[data-testid="basics-end"]')).toContain("Lesson finished");
+
+    app = await restartApp(app);
+    await openLearn();
+    await app.waitUntil(
+      async () => (await text(app, '[data-testid="basics-overall"]')) === "1 of 16 lessons finished.",
+      { timeout: 10_000, timeoutMsg: "the finished lesson is not kept after a restart" },
+    );
+    expect(
+      await app.execute(() =>
+        document.querySelector('button[aria-label="Draws"]')?.hasAttribute("data-finished"),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("board vision (Learn)", () => {
   async function openLightOrDark(): Promise<void> {
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
+    // Basics is the first tab: Board vision is the second.
+    const tab = await app.$('//button[@role="tab"][normalize-space(.)="Board vision"]');
+    await tab.waitForClickable({ timeout: 10_000 });
+    await tab.click();
     const drill = await app.$('//button[@aria-label="Light or dark"]');
     await drill.waitForClickable({ timeout: 10_000 });
     await drill.click();

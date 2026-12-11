@@ -9,7 +9,7 @@ runs what).
 | Layer | Tool | What it covers | Command |
 |---|---|---|---|
 | Logic and components | Vitest + React Testing Library (jsdom) | Chess logic (legal moves, SAN, game end, 300 random games), stores, engine service, UI components, settings, sounds | `pnpm test` |
-| App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** | `pnpm e2e` |
+| App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
 | Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
@@ -105,6 +105,11 @@ bug in the test setup: fix the isolation, never the order.
 - **Coverage gates (enforced in CI):**
   - the frontend engine layer (`src/engine/**`) stays at 100% of lines,
     functions and statements, and 95% of branches (`pnpm test:coverage`);
+  - the analysis (`src/features/analysis/**`) and Learn → Basics
+    (`src/features/learn/basics/**`) stay at 95% of lines, functions and
+    statements, and 90% of branches. Every Basics position, every move a
+    lesson calls legal or illegal, and every step's solution is checked with
+    chessops against the FIDE Laws (`lessons.test.ts`);
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
     needs `cargo-llvm-cov`), every file counted, the voice code included. CI
     runs it with the voice pack and the virtual microphone and speaker (see
@@ -150,6 +155,11 @@ Blindfold voice is tested with the real models and real sound, in Rust
   24 kHz for as long as the words take, at a woman's pitch, with the accent
   its language setting asks for, and Cohere hears what it says; the voice
   commands do the same through IPC.
+- **The app's own sounds** (move, game over) are recorded from the real app
+  by `e2e-app/sound.test.ts`, which checks that no sound loses its start. It
+  too runs only inside the private PipeWire (`pnpm virtual-audio pnpm
+  e2e:app`), never against the computer's own sound server: adding a speaker
+  there made the real speakers thump while the tests ran.
 - Without the models or the virtual audio (other systems, `pnpm test:rust`)
   these tests return early. When a variable is set but its setup is broken,
   they fail instead, so a broken CI setup cannot pass as skipped tests.
@@ -179,7 +189,7 @@ In-app updates are tested at every layer:
   always pre-releases).
 - **Frontend** (`src/app/App.test.tsx`, `src/features/updates/updates.test.ts`,
   `src/lib/links.test.ts`) and **browser** (`e2e/updates.spec.ts`, Chromium and WebKit) with
-  the updater mocked at its boundary: every state of Settings → About, the start-up check (once,
+  the updater mocked at its boundary: every state of Settings → Updates, the start-up check (once,
   only when on, nothing when offline, silent unless a newer version exists, the notice), a
   failed backup, and links that open only the allowed pages.
 - **The release's manifest** (`scripts/lib/updater-manifest.test.ts`): signature checks against

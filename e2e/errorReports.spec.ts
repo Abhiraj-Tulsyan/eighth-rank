@@ -180,6 +180,7 @@ test.describe("error reports", () => {
 
     // The setting shows in Settings, and can be turned off there.
     await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
+    await page.getByRole("tab", { name: "Error reports" }).click();
     const toggle = page.getByTestId("error-reports-auto-send");
     await expect(toggle).toBeChecked();
     await toggle.uncheck({ force: true });

@@ -1,18 +1,7 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Group,
-  Paper,
-  SegmentedControl,
-  Select,
-  Stack,
-  Text,
-  Title,
-} from "@mantine/core";
+import { Alert, Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Text } from "@mantine/core";
 import { IconBulb, IconChartLine, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
 import { parseSquare } from "chessops/util";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { Board, type BoardArrow } from "@/features/board/Board";
 import {
@@ -39,6 +28,7 @@ import {
   showSolution,
   startPuzzle,
 } from "./puzzleSession";
+import { type WrongMove, wrongMoveMarks } from "./wrongMove";
 
 /** The opponent's reply waits this long after your correct move. */
 export const REPLY_DELAY_MS = 500;
@@ -65,7 +55,7 @@ const FEEDBACK_COLOR: Record<Feedback, string> = {
 
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32);
 
-export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
+export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; tabs?: ReactNode }) {
   const settings = useSettingsStore((s) => s.settings);
   const [level, setLevel] = useState<LevelName>("easy");
   const [phase, setPhase] = useState<string | null>(null);
@@ -79,6 +69,7 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
   const [themes, setThemes] = useState<ThemeCount[]>([]);
   const [stats, setStats] = useState<LevelStats[] | null>(null);
   const [sync, setSync] = useState(0);
+  const [wrongMove, setWrongMove] = useState<WrongMove | null>(null);
   /** The finished puzzle was marked to come back later. */
   const [forgotten, setForgotten] = useState(false);
   const recorded = useRef<string | null>(null);
@@ -151,13 +142,20 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
   const yourTurn = !!session && session.status === "playing" && isYourTurn(session);
   const last = session?.game.moves.at(-1);
 
+  // The moment a wrong move belongs to: it is shown until the puzzle moves on.
+  const moment = session ? `${session.puzzle.id}:${session.game.moves.length}:${session.status}` : "";
+
   const onMove = (from: SquareName, to: SquareName) => {
     if (!session || !yourTurn) return;
-    const { session: after, result } = playYourMove(session, moveFor(session, from, to));
+    const uci = moveFor(session, from, to);
+    const { session: after, result } = playYourMove(session, uci);
     setHint(false);
+    setWrongMove(null);
     if (result === "wrong" || result === "illegal") {
       setSession(after);
       setFeedback(result === "wrong" ? "wrong" : feedback);
+      if (result === "wrong")
+        setWrongMove({ uci, at: `${after.puzzle.id}:${after.game.moves.length}:${after.status}` });
       // Not the solution: the wrong-move sound (the piece goes back, so no move sound plays).
       if (result === "wrong" && settings.soundEnabled) void playSound("wrongMove", settings.soundVolume);
       setSync((n) => n + 1); // put the piece back
@@ -207,15 +205,14 @@ export function PuzzlesPage({ seed = randomSeed }: { seed?: () => number }) {
             onMove={onMove}
             marked={hint && session ? ([hintSquare(session)].filter(Boolean) as SquareName[]) : []}
             arrows={arrows}
+            squareSvgs={wrongMoveMarks(wrongMove, moment)}
           />
         </div>
       </div>
 
       <Paper className={classes.panel} withBorder radius={0}>
+        {tabs}
         <Stack gap="sm" p="sm">
-          <Group justify="space-between" wrap="nowrap">
-            <Title order={4}>Puzzles</Title>
-          </Group>
           <SegmentedControl
             fullWidth
             size="xs"

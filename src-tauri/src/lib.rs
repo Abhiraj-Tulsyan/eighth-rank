@@ -5,6 +5,7 @@ pub mod error;
 pub mod error_reports;
 pub mod puzzles;
 pub mod speech;
+pub mod startup_env;
 #[cfg(feature = "update-test")]
 pub mod update_test;
 pub mod updates;
@@ -64,6 +65,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::vision_save_session,
             commands::vision_progress,
             commands::vision_overview,
+            commands::my_puzzles_save,
+            commands::my_puzzles_list,
+            commands::my_puzzles_due_count,
+            commands::my_puzzles_record,
+            commands::my_puzzles_delete,
             commands::update_check::<R>,
             commands::update_install::<R>,
             commands::error_report_prepare,
@@ -105,6 +111,8 @@ fn data_dir_from(value: Option<std::ffi::OsString>) -> Option<std::path::PathBuf
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything starts a thread: settings WebKitGTK and GStreamer read when they load.
+    startup_env::apply();
     let builder = specta_builder::<tauri::Wry>();
 
     // Development builds refresh the TypeScript bindings in the source tree.

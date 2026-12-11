@@ -10,6 +10,8 @@ export interface TreeMovesProps {
   onSelect(id: string): void;
   /** How good the move to this node was, once judged (both sides' moves). */
   qualityOf?: (id: string) => MoveQuality | null;
+  /** The coach's reason for one move (by node id), shown right after it, on its own line. */
+  coach?: { id: string; text: string; key: string };
 }
 
 /** "12." before White's move, "12..." before Black's when it starts a line. */
@@ -23,7 +25,7 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
  * The moves as chess books print them: the main line, with side lines in
  * brackets after the move they replace, e.g. "1. e4 e5 (1... c5 2. Nf3) 2. Nf3".
  */
-export function TreeMoves({ tree, current, onSelect, qualityOf }: TreeMovesProps) {
+export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMovesProps) {
   const viewport = useRef<HTMLDivElement>(null);
 
   // Keep the selected move in view.
@@ -73,6 +75,14 @@ export function TreeMoves({ tree, current, onSelect, qualityOf }: TreeMovesProps
       const n = node(tree, id);
       out.push(move(id, numbered));
       numbered = false;
+      if (coach && coach.id === id) {
+        out.push(
+          <span key={`c-${id}`} className={classes.coach} data-testid="coach" data-key={coach.key}>
+            {coach.text}
+          </span>,
+        );
+        numbered = true; // the line goes on after the comment with a move number, as books print it
+      }
       const siblings = node(tree, n.parent ?? ROOT).children;
       // Side lines are shown after the main move they replace.
       if (siblings[0] === id && siblings.length > 1) {

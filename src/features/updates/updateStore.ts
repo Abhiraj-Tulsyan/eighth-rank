@@ -1,5 +1,5 @@
 /**
- * What the update section in Settings → About 8th Rank shows, and the
+ * What the update section in Settings → Updates shows, and the
  * once-per-start check.
  *
  * - **By hand** ("Check for updates"): every result is shown, calmly when

@@ -41,3 +41,8 @@
 .actions {
   border-top: 1px solid var(--mantine-color-default-border);
 }
+
+/* Lichess puzzles / My puzzles: the same height with or without the "due" count. */
+.tab {
+  height: 44px;
+}

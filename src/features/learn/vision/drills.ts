@@ -146,12 +146,14 @@ export const DRILL_GROUPS: readonly DrillGroup[] = [
   {
     id: "distance",
     title: "Piece distance",
-    summary: "How many moves a piece needs from one square to another.",
+    summary: "How many moves a piece needs from one square to another, worked out without looking.",
     modes: [
       {
         drill: "distance",
         label: "Piece distance",
-        how: "Fewest moves for the piece to reach the marked square? One shortest route is drawn after you answer.",
+        how:
+          "A piece and two squares are named and the board is covered: how many moves does it need? " +
+          "The board shows the piece and one shortest route after you answer.",
       },
     ],
     pieces: true,

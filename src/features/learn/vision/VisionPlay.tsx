@@ -34,7 +34,7 @@ const vision = useVisionStore.getState;
 const sideName = (side: Color) => (side === "white" ? "White" : "Black");
 
 /**
- * "White at the bottom" or "Black at the bottom", large on the board in that
+ * "Seen from White" or "Seen from Black", large on the board in that
  * side's colour, when a session starts and whenever the side changes. It
  * never blocks the board (clicks go through) and goes after `SIDE_FLASH_MS`;
  * with reduced motion it is shown and hidden without fading.
@@ -62,7 +62,7 @@ function SideFlash({ session }: { session: VisionSession }) {
       role="status"
       style={{ animationDuration: `${Math.max(0, until - shownAt)}ms` }}
     >
-      {sideName(side)} at the bottom
+      Seen from {sideName(side)}
     </div>
   );
 }
@@ -124,7 +124,11 @@ function VisionBoard({ session }: { session: VisionSession }) {
             {view.covered && (
               <div className={classes.cover} data-testid="vision-cover">
                 <Text fw={600}>Answer from memory</Text>
-                <Text size="sm">The board shows the square once you have answered.</Text>
+                <Text size="sm">
+                  {q.kind === "distance"
+                    ? "The board shows the piece and a shortest route once you have answered."
+                    : "The board shows the square once you have answered."}
+                </Text>
               </div>
             )}
             <SideFlash session={session} />
@@ -183,7 +187,7 @@ function Prompt({ q, side }: { q: Question; side: Color }) {
       words = "Which diagonal is marked? Name it by its end squares.";
       break;
     case "distance":
-      big = `${q.from} → ${q.to}`;
+      big = `${PIECE_NAME[q.piece]} ${q.from} → ${q.to}`;
       words = `Fewest moves for a ${q.piece} from ${q.from} to ${q.to}?`;
       break;
   }
