@@ -64,3 +64,7 @@ if (!Element.prototype.scrollIntoView) {
 if (!Element.prototype.scrollTo) {
   Element.prototype.scrollTo = () => undefined;
 }
+
+// jsdom has window.scrollTo, but only to print "Not implemented" (the router
+// scrolls to the top on every page change): nothing scrolls in jsdom anyway.
+window.scrollTo = (() => undefined) as typeof window.scrollTo;

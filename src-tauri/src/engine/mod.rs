@@ -209,6 +209,21 @@ impl EngineSessions {
     /// running program on Windows). Blocks the calling thread. Returns how many
     /// were still running at the deadline.
     pub fn stop_all_and_wait(&self, timeout: Duration) -> usize {
+        let children = self.kill_all();
+        wait_for_exit(&children, timeout)
+    }
+
+    /// [`Self::stop_all_and_wait`] for async code: the waiting happens on a
+    /// blocking thread, not on the async runtime's.
+    pub async fn stop_all_and_wait_async(&self, timeout: Duration) -> usize {
+        let children = self.kill_all();
+        tauri::async_runtime::spawn_blocking(move || wait_for_exit(&children, timeout))
+            .await
+            .unwrap_or(0)
+    }
+
+    /// Asks every engine to stop; returns their processes, to wait for.
+    fn kill_all(&self) -> Vec<Arc<Mutex<Child>>> {
         let children: Vec<_> = lock(&self.sessions)
             .values()
             .map(|s| s.child.clone())
@@ -216,21 +231,27 @@ impl EngineSessions {
         for child in &children {
             let _ = lock(child).start_kill();
         }
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            let alive = children
-                .iter()
-                .filter(|c| matches!(lock(c).try_wait(), Ok(None)))
-                .count();
-            if alive == 0 || std::time::Instant::now() >= deadline {
-                return alive;
-            }
-            std::thread::sleep(EXIT_POLL);
-        }
+        children
     }
 
     pub fn running(&self) -> usize {
         lock(&self.sessions).len()
+    }
+}
+
+/// Waits, up to `timeout`, until every one of `children` has exited; returns
+/// how many were still running at the deadline. Blocks the calling thread.
+fn wait_for_exit(children: &[Arc<Mutex<Child>>], timeout: Duration) -> usize {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let alive = children
+            .iter()
+            .filter(|c| matches!(lock(c).try_wait(), Ok(None)))
+            .count();
+        if alive == 0 || std::time::Instant::now() >= deadline {
+            return alive;
+        }
+        std::thread::sleep(EXIT_POLL);
     }
 }
 
