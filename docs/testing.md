@@ -12,8 +12,8 @@ runs what).
 | App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
-| Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
-| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. macOS has no WebDriver for its webview. | `pnpm e2e:app` |
+| Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
+| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
 | Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check` | Types, lint and formatting | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
@@ -38,7 +38,8 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 | Rust tests | in the coverage run | yes | yes |
 | Rust coverage (with the voice pack and a virtual microphone and speaker) | yes | | |
 | App build (debug) | in the real-app job | yes | yes |
-| Real-app tests (`pnpm e2e:app`) and the smoke test | WebKitGTK | WebView2 (switched off: see CLAUDE.md) | not possible |
+| Smoke test (`pnpm smoke`) | in the real-app job | yes | yes |
+| Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2, in its own workflow (`.github/workflows/real-app-windows.yml`: pushes to `release/**`, and by hand) | not possible |
 | Playwright (Chromium and WebKit) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
@@ -54,7 +55,44 @@ app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints
 how long each part of starting and stopping the app took.
 
 When a test fails, CI keeps the Playwright report and traces, and the
-real-app tests' data folders (app database and logs), as artefacts of the run.
+real-app tests' data folders (app database and logs, and a screenshot of the
+app as the failed test left it, `failed-<test name>.png`), as artefacts of the run.
+
+### Smoke test
+
+`pnpm smoke <app>` starts the built app twice on a new folder, then removes
+it. Linux keeps the data under `XDG_DATA_HOME`, so the app's normal way of
+finding its folder is tested too; Windows and macOS use the app's own switch
+`EIGHTH_RANK_DATA_DIR` (Windows finds its folder through a system call that
+ignores `APPDATA`), and on Windows `WEBVIEW2_USER_DATA_FOLDER` moves WebView2's
+own files into the test folder too (WebView2 ignores it when the app runs as
+administrator, as on CI). A crash is a kill; a quit is SIGTERM on Linux and
+macOS, and on Windows `taskkill` without `/F`, which closes the window as its
+close button does. Stockfish left running is looked for by its path: `ps` on
+Linux and macOS, `Get-CimInstance Win32_Process` on Windows. Run it with no
+other copy of the same build open. The per-system parts are in
+`scripts/lib/smoke.mjs`, with their tests next to it.
+
+### Real app on Windows
+
+The real-app tests run on Windows in `.github/workflows/real-app-windows.yml`,
+not on every push: a debug build from scratch and one app per test take long,
+and releases are rare. It runs on pushes to `release/**` branches and by hand
+(Actions → Real app (Windows) → Run workflow). Tests that cannot apply on
+Windows skip themselves and say why (`appimage.test.ts`: the Linux AppImage;
+`sound.test.ts`: records through PipeWire).
+
+The tests must run **without administrator rights**. msedgedriver starts the
+app with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which carries its debugging
+port, and since WebView2 Runtime 150 an app running elevated ignores every
+`WEBVIEW2_*` variable (Microsoft's
+[WebView2 security guidance](https://learn.microsoft.com/microsoft-edge/webview2/concepts/security)):
+the debugging port never opens and the session times out
+([tauri-apps/wry#1782](https://github.com/tauri-apps/wry/issues/1782)). GitHub's Windows
+runners run as administrator, so the workflow runs the tests through
+`gsudo --integrity Medium` (as WebdriverIO's own CI does) and the app itself is
+unchanged. On your own Windows machine, run `pnpm e2e:app` from a terminal that
+is not elevated; if a session fails in an elevated one, the driver says so.
 
 ## Every test stands alone
 

@@ -1,0 +1,164 @@
+name: Real app (Windows)
+
+# The built app in its real webview on Windows (WebView2), driven through
+# tauri-driver and msedgedriver: the same e2e-app/ suite the CI workflow runs
+# on Linux in WebKitGTK, with the real Stockfish and a real database in a
+# temporary folder. Tests that cannot apply on Windows skip themselves and say
+# why (the AppImage's sound plugins; sound recorded through PipeWire).
+#
+# Slow (a debug build from scratch, then one app per test), so it does not run
+# on every push: on release branches, and by hand (Actions → Real app (Windows)
+# → Run workflow, once this file is on the default branch).
+#
+# GitHub's Windows runners run as administrator. Since WebView2 Runtime 150, an
+# app running elevated ignores the WEBVIEW2_* variables msedgedriver starts it
+# with (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS carries its debugging port), so
+# the session times out (learn.microsoft.com/microsoft-edge/webview2/concepts/security,
+# tauri-apps/wry#1782). The tests therefore run de-elevated, at Medium
+# integrity, through gsudo, as WebdriverIO's own CI does; the app is unchanged.
+on:
+  push:
+    # TEMPORARY, while this workflow is developed: remove test/windows-real-app before merging.
+    branches: ["release/**", "test/windows-real-app"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-app-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-app:
+    name: Real app (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      # First, so every file made from here on (dependencies, the build, the
+      # tests' folders) lets the de-elevated tests in: they write into folders
+      # the elevated runner made (Vitest's cache in the workspace, the tests'
+      # data folders in RUNNER_TEMP).
+      - name: gsudo, to run the tests without administrator rights
+        shell: pwsh
+        run: |
+          winget install --id gerardog.gsudo --exact --version 2.6.1 --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
+          # winget changes the saved PATH, not this shell's: find gsudo there, and pass its folder on.
+          $env:PATH = [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH', 'User')
+          $gsudo = (Get-Command gsudo -ErrorAction Stop).Source
+          Split-Path $gsudo | Add-Content -Path $env:GITHUB_PATH
+          & $gsudo --version
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          icacls "$env:RUNNER_TEMP" /grant "Everyone:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # Also keeps tauri-driver and msedgedriver-tool (installed below) in ~/.cargo/bin between runs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+      # Stockfish, pinned with its checksum in scripts/engines.lock.json (the
+      # same cache as the CI workflow's Windows job).
+      - name: Engines from the cache
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/engines.lock.json') }}
+      - name: Download and verify engines
+        run: pnpm fetch-engines
+
+      - name: Build the app (debug, no installer)
+        id: build
+        run: pnpm tauri build --debug --no-bundle
+
+      - name: Real-app test tools (tauri-driver)
+        shell: bash
+        run: |
+          cargo install tauri-driver --locked # does nothing when the cached copy is the latest
+          # The tests' temporary data folders (app database, logs, screenshots of failures) go here, to upload on failure.
+          node -e "require('node:fs').mkdirSync(require('node:path').join(process.env.RUNNER_TEMP, 'e2e-app'), { recursive: true })"
+
+      - name: Microsoft Edge WebDriver matching the installed WebView2
+        shell: pwsh
+        run: |
+          cargo install msedgedriver-tool --locked --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:RUNNER_TEMP msedgedriver
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Set-Location $dir
+          msedgedriver-tool # downloads msedgedriver.exe into the current folder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+
+      # For the log: what the run used, so a failure can be matched to a version.
+      - name: Versions (WebView2, msedgedriver, tauri-driver) and the runner's rights
+        shell: pwsh
+        run: |
+          $webview2 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          "WebView2 Runtime: $((Get-ItemProperty $webview2 -ErrorAction SilentlyContinue).pv)"
+          "msedgedriver: $(msedgedriver --version) at $((Get-Command msedgedriver).Source)"
+          cargo install --list | Select-String '^tauri-driver'
+          whoami /groups | Select-String 'Mandatory Level'
+
+      # A failed launch can leave the app running and the test runner waiting
+      # for it, so this step has a time limit (the job's default is 6 hours).
+      - name: Real-app tests (Windows, WebView2, not elevated)
+        timeout-minutes: 45
+        shell: pwsh
+        env:
+          # Not TEMP: msedgedriver keeps its own profile there (see e2e-app/driver.ts).
+          E2E_APP_TMP: ${{ runner.temp }}/e2e-app
+          # How long each part of starting and stopping the app takes, per test.
+          E2E_APP_TIMINGS: "1"
+        run: |
+          # A script file, so no quoting passes through gsudo: it checks that it
+          # runs de-elevated with this step's environment, then runs the tests.
+          $script = Join-Path $env:RUNNER_TEMP 'real-app-tests.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          $groups = whoami /groups
+          $groups | Select-String 'Mandatory Level'
+          if ($groups -match 'S-1-16-12288') { throw 'still elevated (High integrity): gsudo did not de-elevate' }
+          if (-not $env:E2E_APP_TMP) { throw "this step's environment did not reach the de-elevated shell" }
+          Set-Location $env:GITHUB_WORKSPACE
+          pnpm e2e:app --no-build
+          exit $LASTEXITCODE
+          '@ | Set-Content -Path $script
+          gsudo --integrity Medium pwsh -NoProfile -NonInteractive -File $script
+          exit $LASTEXITCODE
+
+      # TEMPORARY, remove before merging: one test as the runner runs it
+      # (administrator), to show the cause above in the log: expected to fail
+      # when the WebDriver session starts. After the real tests, so it cannot
+      # change what they find.
+      - name: "Probe: one test as administrator (expected to fail)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 6
+        env:
+          E2E_APP_TMP: ${{ runner.temp }}/e2e-app-elevated
+        run: pnpm exec vitest run -c vitest.app.config.ts e2e-app/app.test.ts -t "plays a move made with the mouse"
+
+      - name: Upload real-app test data (app database, logs, screenshots of failures)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-app-test-data-Windows
+          path: ${{ runner.temp }}/e2e-app
+          if-no-files-found: ignore
+          retention-days: 14

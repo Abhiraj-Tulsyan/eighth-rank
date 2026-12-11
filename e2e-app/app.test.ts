@@ -171,7 +171,7 @@ describe("the real app", () => {
       /^(king|queen|rook|bishop|knight|[a-h] takes|[a-h][1-8]|short|long)/,
     );
 
-    // The Linux speech command is there (blank text is refused before anything is said).
+    // The speech command is there (blank text is refused before anything is said).
     const answer = await app.execute(() =>
       (
         window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: object) => Promise<unknown> } }
@@ -198,7 +198,7 @@ describe("the real app", () => {
         ),
       ]);
     });
-    // Linux builds have the app's own voice (Kokoro): 1106 MB to listen (Cohere Nano), 93 MB to speak.
+    // Linux and Windows builds have the app's own voice (Kokoro): 1106 MB to listen (Cohere Nano), 93 MB to speak.
     expect(listen[0]).toBe(
       '{"listening":{"installed":false,"downloadMb":1106},"speaking":{"installed":false,"downloadMb":93}}',
     );

@@ -2,16 +2,18 @@
  * Drives the real desktop app (the built binary, its real webview and the
  * real Stockfish) through tauri-driver, the WebDriver server Tauri provides.
  * Linux: WebKitGTK through WebKitWebDriver. Windows: WebView2 through
- * msedgedriver. (macOS has no WebDriver for its webview.)
+ * msedgedriver, from a process that is not elevated (see `elevatedHint`).
+ * (macOS has no WebDriver for its webview.)
  *
  * Every run uses a fresh, temporary data folder, so the owner's games and
  * settings are never touched.
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { TestRunner } from "vitest";
 import { remote } from "webdriverio";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -157,6 +159,51 @@ async function stopCurrentDriver(): Promise<void> {
   }
 }
 
+/**
+ * A screenshot of the app, saved in its data folder as `failed-<what>.png`
+ * (CI uploads the tests' data folders when a run fails). Never throws, and
+ * gives up after 10 s (a hung window): a missing screenshot must not hide, or
+ * hold up, the failure it was taken for.
+ */
+async function saveScreenshot(app: App, what: string): Promise<void> {
+  if (!currentHome) return;
+  const file = join(currentHome, `failed-${what.replace(/[^\w-]+/g, "-").slice(0, 80)}.png`);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const shot = await Promise.race([
+      app.takeScreenshot(),
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error("timed out after 10 s")), 10_000);
+      }),
+    ]);
+    writeFileSync(file, Buffer.from(shot, "base64"));
+    console.warn(`[real-app] screenshot of the failure: ${file}`);
+  } catch (err) {
+    console.warn(`[real-app] no screenshot of the failure: ${String(err)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Why a session could not start, when it is this: on Windows, a process
+ * running as administrator (High integrity) starts the app elevated too, and
+ * WebView2 150+ then ignores the WEBVIEW2_* variables msedgedriver starts it
+ * with (learn.microsoft.com/microsoft-edge/webview2/concepts/security), so
+ * the app never opens its debugging port and the session times out. GitHub's
+ * Windows runners run as administrator: CI runs the tests through
+ * `gsudo --integrity Medium` (.github/workflows/real-app-windows.yml).
+ */
+function elevatedHint(): string {
+  if (process.platform !== "win32") return "";
+  const groups = spawnSync("whoami", ["/groups"], { encoding: "utf8" }).stdout ?? "";
+  if (!groups.includes("S-1-16-12288")) return ""; // the High Mandatory Level
+  return (
+    "\n(This runs as administrator, so WebView2 ignores the settings msedgedriver starts the app" +
+    " with. Run the tests from a terminal that is not elevated, as CI does with gsudo --integrity Medium.)"
+  );
+}
+
 /** Text of the first element matching `selector`, read in the page (WebKitGTK's getText can return ""). */
 export async function text(app: App, selector: string): Promise<string> {
   return app.execute((sel: string) => document.querySelector(sel)?.textContent ?? "", selector);
@@ -181,6 +228,10 @@ export async function launchApp(
       port: PORT,
       logLevel: "warn",
       capabilities: { "tauri:options": { application: APP_BINARY } } as WebdriverIO.Capabilities,
+    }).catch((err: unknown) => {
+      const hint = elevatedHint();
+      if (hint && err instanceof Error) err.message += hint;
+      throw err;
     }),
   );
   try {
@@ -200,14 +251,20 @@ export async function launchApp(
       });
     }
   } catch (err) {
+    await saveScreenshot(app, "start");
     await app.deleteSession().catch(() => undefined);
     throw err;
   }
   return app;
 }
 
-/** Closes the app and everything tauri-driver started (webdriver, app, engines). */
+/**
+ * Closes the app and everything tauri-driver started (webdriver, app, engines).
+ * After a failed test, a screenshot of the app as the test left it is saved first.
+ */
 export async function closeApp(app: App | undefined): Promise<void> {
+  const test = TestRunner.getCurrentTest();
+  if (app && test?.result?.state === "fail") await saveScreenshot(app, test.name);
   await timed("close the app (end the session)", async () => app?.deleteSession().catch(() => undefined));
   await stopDriver();
 }
