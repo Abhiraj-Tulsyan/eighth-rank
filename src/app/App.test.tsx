@@ -1627,8 +1627,7 @@ describe("board vision (Learn)", () => {
           answers: session.answers.map((a) => ({
             ...a,
             sessionId: id,
-            side: session.side,
-            endedAt: session.endedAt,
+            endedAt: session.endedAt, // each answer keeps its own side
           })),
         });
         return summary;
@@ -1689,7 +1688,12 @@ describe("board vision (Learn)", () => {
     expect(
       within(screen.getByRole("radiogroup", { name: "Length" })).getByLabelText("10 questions"),
     ).toBeChecked();
-    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+    // No answers from this side yet: one line instead of the heat map's switch and legend.
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      "Do a session from this side to see your progress here.",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Heat map on the board" })).toBeNull();
+    expect(screen.queryByTestId("heat-legend")).toBeNull();
     await choose("Mode", "Every square it reaches");
     expect(screen.getByTestId("vision-how")).toHaveTextContent("Click every square the piece can move to");
     await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
@@ -1788,7 +1792,10 @@ describe("board vision (Learn)", () => {
     );
     expect(screen.getByTestId("heat-legend")).toHaveTextContent("Median time:");
     await choose("Show progress", "As White");
-    expect(screen.getByTestId("vision-summary")).toHaveTextContent("No answers yet as White.");
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      "Do a session from this side to see your progress here.",
+    );
+    expect(screen.queryByRole("radiogroup", { name: "Heat map on the board" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Back to the drills" }));
     const list = await screen.findByRole("list", { name: "Board vision drills" });
@@ -2068,5 +2075,118 @@ describe("board vision (Learn)", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     expect(screen.getByTestId("vision-prompt")).toHaveTextContent(/^[a-h][1-8]$/);
+  });
+  /** The side shown in the panel and under the board, and the flash if it is showing. */
+  const sideShown = () => ({
+    tag: screen.getByTestId("vision-side-tag").getAttribute("data-side"),
+    tagText: screen.getByTestId("vision-side-tag").textContent,
+    pill: screen.getByTestId("vision-prompt").parentElement?.getAttribute("data-side"),
+    strip: screen.getByTestId("vision-side-strip").getAttribute("data-side"),
+    board: screen.getByTestId("board").getAttribute("data-orientation"),
+    flash: screen.queryByTestId("vision-side-flash")?.textContent ?? null,
+  });
+
+  it("every drill names the side: a tag by the prompt, the prompt in its colour, a strip under the board, a flash at the start", async () => {
+    visionBackend();
+    renderApp("/learn");
+    const drills: [string, string | null][] = [
+      ["Find the square", null],
+      ["Name the square", null],
+      ["Light or dark", null],
+      ["Piece moves", "Play the move"],
+      ["Piece moves", "Every square it reaches"],
+      ["Diagonals", "Same diagonal?"],
+      ["Diagonals", "Which shares it?"],
+      ["Diagonals", "Name the diagonal"],
+      ["Piece distance", null],
+    ];
+    for (const [title, mode] of drills) {
+      await userEvent.click(await screen.findByRole("button", { name: title }));
+      if (mode) await choose("Mode", mode);
+      for (const side of ["Black", "White"] as const) {
+        await choose("Board seen from", side);
+        await userEvent.click(screen.getByRole("button", { name: "Start" }));
+        const value = side.toLowerCase();
+        expect(sideShown(), `${title} ${mode ?? ""} as ${side}`).toEqual({
+          tag: value,
+          tagText: `Seen from ${side}`,
+          pill: value,
+          strip: value,
+          board: value,
+          flash: `${side} at the bottom`,
+        });
+        await userEvent.click(screen.getByRole("button", { name: "Stop the session" })); // nothing answered: back
+      }
+      await userEvent.click(await screen.findByRole("button", { name: "Back to the drills" }));
+    }
+  });
+
+  it("the side's flash goes after about a second; the tag and strip stay", async () => {
+    visionBackend();
+    await openDrill("Name the square");
+    await choose("Board seen from", "White");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    const flash = screen.getByTestId("vision-side-flash");
+    expect(flash).toHaveTextContent("White at the bottom");
+    expect(flash).toHaveAttribute("data-side", "white");
+    // It never holds the question back: the choices can be used at once.
+    expect(screen.getAllByRole("button", { name: /^[a-h][1-8]/ })).toHaveLength(3);
+    await waitFor(() => expect(screen.queryByTestId("vision-side-flash")).toBeNull(), { timeout: 2000 });
+    expect(sideShown()).toMatchObject({ tag: "white", strip: "white", flash: null });
+  });
+
+  it("with Random, each question's side is drawn: the tag, strip and board follow it, and a new side flashes", async () => {
+    visionBackend();
+    await openDrill("Find the square");
+    await choose("Length", "20 questions");
+    act(() => vision().start({ seed: 7 }));
+    const sides: string[] = [];
+    let flashes = 0;
+    for (let i = 0; i < 20; i++) {
+      const s = current();
+      sides.push(s.side);
+      const shown = sideShown();
+      expect(shown).toMatchObject({ tag: s.side, pill: s.side, strip: s.side, board: s.side });
+      // The flash shows exactly when the side is new (and at the start).
+      expect(shown.flash !== null, `question ${i + 1}`).toBe(s.flash);
+      expect(s.flash).toBe(i === 0 || sides[i] !== sides[i - 1]);
+      if (s.flash) {
+        flashes++;
+        expect(shown.flash).toBe(`${s.side === "white" ? "White" : "Black"} at the bottom`);
+      }
+      play();
+    }
+    expect(new Set(sides)).toEqual(new Set(["white", "black"]));
+    expect(flashes).toBeGreaterThan(1);
+  });
+
+  it("progress counts a Random session's answers under the side each was asked from", async () => {
+    const { saved } = visionBackend();
+    await openDrill("Light or dark");
+    act(() => vision().start({ seed: 11 }));
+    for (let i = 0; i < 10; i++) play();
+    await screen.findByTestId("vision-saved");
+    const answers = saved[0]?.answers ?? [];
+    expect(saved[0]?.side).toBe("random");
+    const white = answers.filter((a) => a.side === "white").length;
+    const black = answers.filter((a) => a.side === "black").length;
+    expect(white + black).toBe(10);
+    expect(white).toBeGreaterThan(0);
+    expect(black).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await choose("Show progress", "As White");
+    expect(await screen.findByTestId("vision-summary")).toHaveTextContent(
+      `Your last ${white} ${white === 1 ? "answer" : "answers"} as White: 100% right first time`,
+    );
+    await waitFor(() => expect(marks("heat")).toHaveLength(white));
+    await choose("Show progress", "As Black");
+    expect(screen.getByTestId("vision-summary")).toHaveTextContent(
+      `Your last ${black} ${black === 1 ? "answer" : "answers"} as Black: 100% right first time`,
+    );
+    await waitFor(() => expect(marks("heat")).toHaveLength(black));
+    expect(
+      within(screen.getByRole("list", { name: "Last sessions" })).getByText(/Random/),
+    ).toBeInTheDocument();
   });
 });

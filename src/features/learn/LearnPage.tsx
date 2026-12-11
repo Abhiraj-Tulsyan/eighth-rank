@@ -18,7 +18,7 @@ export function LearnPage() {
   const tab = useLearnStore((s) => s.tab);
   const tabs = (
     <Tabs value={tab} onChange={(value) => value && useLearnStore.setState({ tab: value as LearnTab })}>
-      <Tabs.List grow aria-label="Learn" className={classes.tabList}>
+      <Tabs.List aria-label="Learn" className={classes.tabList}>
         {TABS.map((t) => (
           <Tabs.Tab key={t.value} value={t.value} px={6} className={classes.tab}>
             {t.label}

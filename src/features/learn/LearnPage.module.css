@@ -35,10 +35,11 @@
 
 /*
  * Four tabs in one row: the short names keep their width, and the long last one
- * ("World Championships") wraps inside its tab instead of moving to a second row.
+ * ("World Championships") wraps inside its tab. With a wider system font, the
+ * last tab moves to a second row rather than reaching past the panel.
  */
 .tabList {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .tab {
@@ -48,7 +49,7 @@
 }
 
 .tab:last-child {
-  flex: 1 1 auto;
+  flex: 1 0 0;
   min-width: min-content;
   white-space: normal;
   text-align: center;

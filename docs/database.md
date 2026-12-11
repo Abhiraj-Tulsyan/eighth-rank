@@ -73,7 +73,7 @@ Added since:
 | Version | Migration | Tables |
 |---|---|---|
 | 2 | `0002_puzzle_progress.sql` | `puzzle_progress`: what you did with each puzzle you tried. |
-| 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, side, coordinates, length, start and end) and `vision_answers` (one row per answer: what was asked, the first answer, right or wrong, the time). |
+| 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, the side setting (`white`, `black`, or `random` for a side drawn per question), coordinates, length, start and end) and `vision_answers` (one row per answer: the side the board was seen from for it (`white` or `black`), what was asked, the first answer, right or wrong, the time). Progress "as White" or "as Black" counts answers by their own side. |
 
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,

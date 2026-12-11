@@ -3,6 +3,7 @@
  * asked, the answers so far. Every step takes the time (Unix ms) so tests can
  * replay a session exactly; the store (visionStore.ts) only holds it.
  */
+import { opposite } from "chessops/util";
 import type { Color, SquareName } from "@/features/game/game";
 import type { VisionSessionInput_Deserialize } from "@/lib/bindings";
 import {
@@ -34,7 +35,20 @@ export const DEFAULT_VISION_SETTINGS: VisionSettings = { side: "random", coordin
 /** A sprint lasts this long. */
 export const SPRINT_SECONDS = 30;
 
+/**
+ * When the side changes (and at the start), "White at the bottom" or "Black at
+ * the bottom" is shown on the board this long. The question can be answered at
+ * once, but its time starts when the label has gone: reading the side is not
+ * part of the answer's time (an answer given while it shows counts as 0 s).
+ */
+export const SIDE_FLASH_MS = 1000;
+
+/** With Random, the same side never comes more than this many times in a row. */
+export const MAX_SAME_SIDE = 3;
+
 export interface SessionAnswer {
+  /** The side the board was seen from for this question. */
+  side: Color;
   target: string;
   code: string;
   given: string;
@@ -47,18 +61,25 @@ export interface VisionSession {
   drill: DrillId;
   pieces: PieceChoice;
   settings: VisionSettings;
-  /** The side the board is seen from (chosen at the start when the setting is Random). */
+  /** The side the board is seen from for the question on screen (drawn for each question with Random). */
   side: Color;
+  /** The side of every question asked so far, the one on screen last. */
+  sides: Color[];
+  /** The question on screen came with the side shown large on the board (at the start, or a new side). */
+  flash: boolean;
+  /** When the question appeared (its time to answer starts at `askedAt`, after the side's flash). */
+  shownAt: number;
   startedAt: number;
   /** A sprint's end; null for a session of so many questions. */
   endsAt: number | null;
   /** The random generator's state (random.ts). */
   rng: number;
-  /** Earlier answers in this drill from this side, oldest first, then this session's. */
-  history: PastAnswer[];
+  /** Earlier answers in this drill from each side, oldest first, then this session's. */
+  history: Record<Color, PastAnswer[]>;
   status: "asking" | "answered" | "done";
   /** The question on screen (the last one once the session is done). */
   question: Question;
+  /** When the time to answer starts: when the question appeared, or when its side's flash ended. */
   askedAt: number;
   /** The verdict on the question on screen, once answered. */
   verdict: Verdict | null;
@@ -86,16 +107,34 @@ export function plannedQuestions(settings: VisionSettings): number | null {
   return settings.length === "sprint" ? null : Number(settings.length);
 }
 
+/**
+ * The side for the next question: the setting's own, or with Random either
+ * side, each as likely, except after `MAX_SAME_SIDE` of one side in a row.
+ */
+export function chooseSide(setting: SideSetting, earlier: readonly Color[], rng: Rng): Color {
+  if (setting !== "random") return setting;
+  const run = earlier.slice(-MAX_SAME_SIDE);
+  if (run.length === MAX_SAME_SIDE && run.every((s) => s === run[0])) return opposite(run[0] as Color);
+  return rng.next() < 0.5 ? "white" : "black";
+}
+
 function ask(session: Omit<VisionSession, "question"> & { question?: Question }, now: number): VisionSession {
   const rng = new Rng(session.rng);
-  const pick = pickNext(itemsOf(session.drill), session.history, rng);
+  const side = chooseSide(session.settings.side, session.sides, rng);
+  const flash = session.sides.at(-1) !== side; // the first question, or a new side
+  const lately = session.answers.map((a) => a.target);
+  const pick = pickNext(itemsOf(session.drill), session.history[side], rng, lately);
   const question = makeQuestion(session.drill, pick, { rng, pieces: session.pieces, yesNo: session.yesNo });
   return {
     ...session,
     rng: rng.state,
+    side,
+    sides: [...session.sides, side],
+    flash,
     status: "asking",
     question,
-    askedAt: now,
+    shownAt: now,
+    askedAt: flash ? now + SIDE_FLASH_MS : now,
     verdict: null,
     picked: [],
   };
@@ -103,18 +142,19 @@ function ask(session: Omit<VisionSession, "question"> & { question?: Question },
 
 export function startVisionSession(options: StartOptions): VisionSession {
   const { drill, pieces, settings, seed, now } = options;
-  const rng = new Rng(seed);
-  const side: Color = settings.side === "random" ? (rng.next() < 0.5 ? "white" : "black") : settings.side;
   return ask(
     {
       drill,
       pieces,
       settings,
-      side,
+      side: settings.side === "black" ? "black" : "white", // replaced by the first question's
+      sides: [],
+      flash: false,
+      shownAt: now,
       startedAt: now,
       endsAt: settings.length === "sprint" ? now + SPRINT_SECONDS * 1000 : null,
-      rng: rng.state,
-      history: [...options.history[side]],
+      rng: new Rng(seed).state,
+      history: { white: [...options.history.white], black: [...options.history.black] },
       status: "asking",
       askedAt: now,
       verdict: null,
@@ -143,6 +183,7 @@ export function answer(
   const verdict = judge(q, given, session.side);
   const ms = Math.max(0, Math.round(now - session.askedAt));
   const record: SessionAnswer = {
+    side: session.side,
     target: q.target,
     code: q.code,
     given: verdict.given,
@@ -161,7 +202,13 @@ export function answer(
     status: "answered",
     verdict,
     answers: [...session.answers, record],
-    history: [...session.history, { target: q.target, correct: verdict.correct, ms, review: q.review }],
+    history: {
+      ...session.history,
+      [session.side]: [
+        ...session.history[session.side],
+        { target: q.target, correct: verdict.correct, ms, review: q.review },
+      ],
+    },
     yesNo,
   };
 }
@@ -236,7 +283,7 @@ export function toSaved(session: VisionSession): VisionSessionInput_Deserialize 
       session.drill === "piece-move" || session.drill === "piece-reach" || session.drill === "distance"
         ? session.pieces
         : "",
-    side: session.side,
+    side: session.settings.side,
     coordinates: session.settings.coordinates,
     plannedQuestions: plannedQuestions(session.settings),
     sprintSeconds: session.settings.length === "sprint" ? SPRINT_SECONDS : null,
@@ -244,6 +291,7 @@ export function toSaved(session: VisionSession): VisionSessionInput_Deserialize 
     endedAt: session.endedAt ?? session.startedAt,
     completed: !session.stopped,
     answers: session.answers.map((a) => ({
+      side: a.side,
       target: a.target,
       prompt: a.code,
       given: a.given,

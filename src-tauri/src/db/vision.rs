@@ -25,7 +25,7 @@ pub struct VisionSessionInput {
     pub drill: String,
     /// The drill's own choice, e.g. the piece ("knight", "all"); "" if none.
     pub variant: String,
-    /// "white" or "black": the side the board was seen from.
+    /// The setting: "white" or "black" for the whole session, or "random" (a side drawn for each question).
     pub side: String,
     /// "edges", "squares" or "hidden".
     pub coordinates: String,
@@ -43,6 +43,8 @@ pub struct VisionSessionInput {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VisionAnswerInput {
+    /// "white" or "black": the side the board was seen from for this question.
+    pub side: String,
     /// A square ("e4") or a diagonal ("b1-h7").
     pub target: String,
     /// The question in short form ("Nb1-c3").
@@ -77,7 +79,7 @@ pub struct VisionSessionSummary {
     pub median_ms: Option<u32>,
 }
 
-/// One saved answer, with the side its session was played from.
+/// One saved answer, with the side the board was seen from for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VisionAnswer {
@@ -122,8 +124,8 @@ fn validate(input: &VisionSessionInput) -> AppResult<()> {
             input.variant
         )));
     }
-    if !matches!(input.side.as_str(), "white" | "black") {
-        return Err(invalid(format!("unknown side {:?}", input.side)));
+    if !matches!(input.side.as_str(), "white" | "black" | "random") {
+        return Err(invalid(format!("unknown side setting {:?}", input.side)));
     }
     if !matches!(input.coordinates.as_str(), "edges" | "squares" | "hidden") {
         return Err(invalid(format!(
@@ -149,6 +151,16 @@ fn validate(input: &VisionSessionInput) -> AppResult<()> {
         )));
     }
     for (i, a) in input.answers.iter().enumerate() {
+        if !matches!(a.side.as_str(), "white" | "black") {
+            return Err(invalid(format!("answer {i}: unknown side {:?}", a.side)));
+        }
+        // A session seen from one side has every answer from that side.
+        if input.side != "random" && a.side != input.side {
+            return Err(invalid(format!(
+                "answer {i} is from {} in a session seen from {}",
+                a.side, input.side
+            )));
+        }
         let ok = !a.target.is_empty()
             && a.target.len() <= 16
             && a.prompt.len() <= 64
@@ -184,13 +196,14 @@ pub fn save(conn: &Connection, input: &VisionSessionInput) -> AppResult<VisionSe
     )?;
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO vision_answers (session_id, ordinal, target, prompt, given, correct, review, ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO vision_answers (session_id, ordinal, side, target, prompt, given, correct, review, ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for (ordinal, a) in input.answers.iter().enumerate() {
             stmt.execute(params![
                 id,
                 ordinal as i64,
+                a.side,
                 a.target,
                 a.prompt,
                 a.given,
@@ -265,7 +278,7 @@ fn summaries(
 pub fn progress(conn: &Connection, drill: &str) -> AppResult<VisionProgress> {
     let mut stmt = conn.prepare(
         "SELECT session_id, side, target, prompt, given, correct, review, ms, ended_at FROM (
-           SELECT a.session_id, s.side, a.target, a.prompt, a.given, a.correct, a.review, a.ms, s.ended_at, a.ordinal
+           SELECT a.session_id, a.side, a.target, a.prompt, a.given, a.correct, a.review, a.ms, s.ended_at, a.ordinal
            FROM vision_answers a JOIN vision_sessions s ON s.id = a.session_id
            WHERE s.drill = ?1
            ORDER BY s.ended_at DESC, s.id DESC, a.ordinal DESC
@@ -314,6 +327,7 @@ mod tests {
 
     fn answer(target: &str, correct: bool, ms: u32) -> VisionAnswerInput {
         VisionAnswerInput {
+            side: "white".into(),
             target: target.into(),
             prompt: target.into(),
             given: if correct { target.into() } else { "a1".into() },
@@ -329,6 +343,18 @@ mod tests {
         ended_at: i64,
         answers: Vec<VisionAnswerInput>,
     ) -> VisionSessionInput {
+        // A session seen from one side: every answer from that side.
+        let answers = answers
+            .into_iter()
+            .map(|a| VisionAnswerInput {
+                side: if side == "random" {
+                    a.side
+                } else {
+                    side.into()
+                },
+                ..a
+            })
+            .collect();
         VisionSessionInput {
             drill: drill.into(),
             variant: String::new(),
@@ -447,6 +473,39 @@ mod tests {
     }
 
     #[test]
+    fn a_random_session_keeps_each_answers_own_side() {
+        let conn = migrated_memory_db();
+        let mut from_black = answer("d5", false, 2000);
+        from_black.side = "black".into();
+        let saved = save(
+            &conn,
+            &session(
+                "name-square",
+                "random",
+                NOW,
+                vec![
+                    answer("e4", true, 1000),
+                    from_black,
+                    answer("a1", true, 900),
+                ],
+            ),
+        )
+        .unwrap();
+        assert_eq!(saved.side, "random");
+        let p = progress(&conn, "name-square").unwrap();
+        let read: Vec<(String, String)> = p
+            .answers
+            .iter()
+            .map(|a| (a.target.clone(), a.side.clone()))
+            .collect();
+        assert_eq!(
+            read,
+            [("e4", "white"), ("d5", "black"), ("a1", "white")]
+                .map(|(t, s)| (t.to_string(), s.to_string()))
+        );
+    }
+
+    #[test]
     fn the_latest_session_of_each_drill() {
         let conn = migrated_memory_db();
         save(
@@ -504,6 +563,12 @@ mod tests {
         c.side = "both".into();
         cases.push(("side", c));
         let mut c = good.clone();
+        c.answers[0].side = "random".into();
+        cases.push(("an answer from a random side", c));
+        let mut c = good.clone();
+        c.answers[0].side = "black".into();
+        cases.push(("an answer from Black in a session seen from White", c));
+        let mut c = good.clone();
         c.coordinates = "inside".into();
         cases.push(("coordinates", c));
         let mut c = good.clone();
@@ -553,15 +618,22 @@ mod tests {
         assert!(insert("white", Some(10), None, 5).is_err());
         assert!(insert("white", Some(0), None, 20).is_err());
         insert("white", Some(10), None, 20).unwrap();
-        // An answer must belong to a session, and its flags are 0 or 1.
-        assert!(
+        insert("random", None, Some(30), 20).unwrap(); // a session's side may be random…
+        // An answer must belong to a session, and its own side is white or black (never random).
+        let answer_with = |session: &str, side: &str| {
             conn.execute(
-                "INSERT INTO vision_answers (session_id, ordinal, target, prompt, given, correct, review, ms)
-                 VALUES ('nope', 0, 'e4', 'e4', 'e4', 1, 0, 5)",
-                [],
+                "INSERT INTO vision_answers (session_id, ordinal, side, target, prompt, given, correct, review, ms)
+                 VALUES (?1, 0, ?2, 'e4', 'e4', 'e4', 1, 0, 5)",
+                params![session, side],
             )
-            .is_err()
-        );
+        };
+        assert!(answer_with("nope", "white").is_err());
+        let id: String = conn
+            .query_row("SELECT id FROM vision_sessions LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(answer_with(&id, "random").is_err());
+        assert!(answer_with(&id, "").is_err());
+        answer_with(&id, "black").unwrap();
     }
 
     #[test]
