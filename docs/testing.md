@@ -171,7 +171,8 @@ In-app updates are tested at every layer:
   backup); real checks and downloads through tauri-plugin-updater against a local server with
   keys made in the test (newer, same, older, offline, error pages, a broken file, no build for
   this computer, a changed file, another key, an older file announced as newer, a download that
-  stops mid-file and is given up, then tried again); no engine starting while the new version is
+  stops mid-file and is given up, then tried again; a server address that does not answer
+  is left for the next); no engine starting while the new version is
   put in place; the commands through IPC; and the shipped configuration (the release key, HTTPS,
   passive per-user Windows setup, the window's permissions, the link scope checked as matched on
   Linux and macOS and as on Windows, no `update-test` feature in the release workflow, test tags

@@ -196,7 +196,9 @@ start-up (setting on, online) or "Check for updates"
 "Download and install"
   window ──update_install(progress channel)──► Rust:
            1. download the file for this install type, with progress (given
-              up when nothing arrives for 60 s, so it never hangs)
+              up when nothing arrives for 60 s, so it never hangs; connecting
+              gets 10 s split across the server's addresses, so one that does
+              not answer from this network is left for the next)
            2. check its minisign signature against plugins.updater.pubkey
               (and that it was signed for the version announced)
            3. verified backup: backups/pre-update-<old>-to-<new>-<time>.db (last 3 kept)

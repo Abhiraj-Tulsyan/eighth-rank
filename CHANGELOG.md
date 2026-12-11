@@ -4,6 +4,17 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.3.2] — 2026-12-11
+
+### Fixed
+
+- **Checking for updates no longer fails now and then on some networks.** GitHub's download
+  servers have several addresses, and from some networks one of them does not answer: 8th Rank
+  waited on it for the whole 20 seconds and then said it could not reach GitHub (about one check
+  in four on such a network), and a download could wait minutes before trying another address.
+  It now gives each address a few seconds and moves on to the next. Sending an error report does
+  the same. (Found by the first real update, 0.3.0 → 0.3.1, which itself worked.)
+
 ## [0.3.1] — 2026-12-11
 
 ### Added

@@ -1094,6 +1094,27 @@ fn a_download_that_stops_coming_is_given_up_and_can_be_tried_again() {
 }
 
 #[test]
+fn an_address_that_does_not_answer_is_left_for_the_next_one() {
+    // GitHub's download servers have several addresses, and from some
+    // networks one does not answer. Here the name's first address never does
+    // (192.0.2.1, kept for documentation, RFC 5737) and its second is the
+    // server: the check must move on, not wait out its 20 s.
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let port = server.addr.port();
+    let app = app_checking(&format!("http://updates.example:{port}/latest.json"), &key);
+    let dead: std::net::SocketAddr = format!("192.0.2.1:{port}").parse().unwrap();
+    app.state()
+        .updates
+        .resolve_for_tests("updates.example", vec![dead, server.addr]);
+    let started = std::time::Instant::now();
+    let found = app.check().unwrap();
+    let took = started.elapsed();
+    assert!(matches!(found, UpdateCheck::Available(_)), "{found:?}");
+    assert!(took < Duration::from_secs(12), "took {took:?}");
+}
+
+#[test]
 fn installing_needs_a_check_first_and_runs_once_at_a_time() {
     let key = Key::new();
     let server = offering(b"new version", &key, "0.2.0");

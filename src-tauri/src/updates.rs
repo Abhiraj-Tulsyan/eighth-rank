@@ -46,6 +46,12 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// up (per read, so a slow download still finishes). Without it a connection
 /// that stays open but stops sending would leave "Downloading" forever.
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long connecting may take, split evenly across a name's addresses.
+/// GitHub's download servers have several, and from some networks one does
+/// not answer: without this, a check waited on it for its whole 20 s and said
+/// "unreachable" (about one check in four on such a network), and a download
+/// waited minutes before trying the next address.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Name of the backups taken before an update (`pre-update-<from>-to-<to>-<time>.db`).
 pub const BACKUP_KIND: &str = "pre-update";
 /// How many pre-update backups are kept (the newest); older ones are deleted.
@@ -309,6 +315,9 @@ pub struct UpdateState {
     replacing: AtomicBool,
     /// [`STALL_TIMEOUT`] in milliseconds (tests shorten it).
     stall_timeout_ms: AtomicU64,
+    /// Tests: the addresses a name resolves to.
+    #[cfg(test)]
+    test_resolve: Mutex<Option<(String, Vec<std::net::SocketAddr>)>>,
 }
 
 impl Default for UpdateState {
@@ -318,6 +327,8 @@ impl Default for UpdateState {
             installing: AtomicBool::new(false),
             replacing: AtomicBool::new(false),
             stall_timeout_ms: AtomicU64::new(STALL_TIMEOUT.as_millis() as u64),
+            #[cfg(test)]
+            test_resolve: Mutex::default(),
         }
     }
 }
@@ -335,6 +346,12 @@ impl UpdateState {
 
     fn stall_timeout(&self) -> Duration {
         Duration::from_millis(self.stall_timeout_ms.load(Ordering::SeqCst))
+    }
+
+    /// Tests: `host` resolves to `addrs`, in this order.
+    #[cfg(test)]
+    pub(crate) fn resolve_for_tests(&self, host: &str, addrs: Vec<std::net::SocketAddr>) {
+        *self.test_resolve.lock().unwrap() = Some((host.to_owned(), addrs));
     }
 
     #[cfg(test)]
@@ -421,7 +438,17 @@ pub(crate) async fn check_unless<R: Runtime>(
         // The download inherits this client; the check has its own timeout.
         .configure_client({
             let stall = state.stall_timeout();
-            move |client| client.read_timeout(stall)
+            #[cfg(test)]
+            let resolve = state.test_resolve.lock().unwrap().clone();
+            move |client| {
+                let client = client.read_timeout(stall).connect_timeout(CONNECT_TIMEOUT);
+                #[cfg(test)]
+                let client = match &resolve {
+                    Some((host, addrs)) => client.resolve_to_addrs(host, addrs),
+                    None => client,
+                };
+                client
+            }
         })
         .build()
         .map_err(|e| AppError::Update(e.to_string()))?;

@@ -437,6 +437,9 @@ pub fn send(report: &Report) -> AppResult<ReportSent> {
 pub fn send_to(url: &str, report: &Report) -> AppResult<ReportSent> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(SEND_TIMEOUT))
+        // Split across the relay's addresses: one that does not answer from
+        // this network is left for the next (as for updates: CONNECT_TIMEOUT).
+        .timeout_connect(Some(crate::updates::CONNECT_TIMEOUT))
         .http_status_as_error(false)
         .user_agent(format!("8th-Rank/{}", report.app.version))
         .build()
