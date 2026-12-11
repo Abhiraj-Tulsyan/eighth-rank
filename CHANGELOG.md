@@ -23,10 +23,9 @@ All notable changes are listed here. The format follows
   (`pre-update-<old>-to-<new>-<time>.db`; the last three are kept). If that copy cannot be
   made (a full disk, say), nothing is installed and you are told why; you can try again or
   choose **Install without a backup** (the new version still backs up your data before it
-  changes how it is stored). If a new version gives
-  you trouble, the backup and the previous version's release page take you back (see the
-  README). Updating from inside the app starts with 0.3.0: from 0.2.0 or older, download
-  0.3.0 once from the Releases page.
+  changes how it is stored). If a new version gives you trouble, the backup and the previous
+  version's release page take you back (see the README). Updating from inside the app starts
+  with 0.3.0: from 0.2.0 or older, download 0.3.0 once from the Releases page.
 - **Support 8th Rank** in Settings → About 8th Rank (Buy Me a Coffee).
 
 ### Changed
