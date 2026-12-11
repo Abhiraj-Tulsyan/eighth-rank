@@ -45,7 +45,13 @@ function engineRunning() {
 function run(patterns) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(app, [], {
-      env: { ...process.env, XDG_DATA_HOME: data, WEBKIT_DISABLE_DMABUF_RENDERER: "1" },
+      // EIGHTH_RANK_NO_UPDATE_CHECK: never ask GitHub for updates from a test.
+      env: {
+        ...process.env,
+        XDG_DATA_HOME: data,
+        WEBKIT_DISABLE_DMABUF_RENDERER: "1",
+        EIGHTH_RANK_NO_UPDATE_CHECK: "1",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

@@ -9,7 +9,14 @@
  *   ?db=corrupt     simulate a database that failed its integrity check
  *   ?engine=missing simulate a missing engine program
  *   ?engine=slow    the engine takes 1.5 s per move
+ *   ?update=…       what checking for updates finds (the app is 0.1.0 here):
+ *                   none (default: up to date), available (0.3.1, installs
+ *                   itself), manual (0.3.1, a .deb install: download page),
+ *                   offline (GitHub unreachable), error (the check fails),
+ *                   backup-fails (the install stops: no backup), bad-signature
+ *                   (the install stops: the download does not match)
  *
+ * Links open nothing here: the addresses asked for are recorded.
  * Sound is silent here: the move sound is recorded instead of played (so a
  * test run makes no noise), and tests read the record through the hooks below.
  */
@@ -22,6 +29,7 @@ import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
+import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
 import {
   type AppInfo_Serialize,
   type GameRecord_Serialize,
@@ -29,6 +37,7 @@ import {
   type VisionAnswer,
   type VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
+import { setLinkOpener } from "@/lib/links";
 import { TEST_PUZZLES } from "./puzzleFixtures";
 
 declare global {
@@ -48,6 +57,14 @@ declare global {
       installVoicePack(): void;
       /** Every built-in sound file, by kind. */
       soundUrls: Record<string, string>;
+      /** Every web address the app asked the browser to open, in order. */
+      openedUrls(): string[];
+      /** How often the app checked for updates, and asked to restart. */
+      updateChecks(): number;
+      restarts(): number;
+      /** Holds the next install after 40% of the download, until `releaseInstall`. */
+      holdInstall(): void;
+      releaseInstall(): void;
     };
   }
 }
@@ -295,7 +312,100 @@ setListeningBackend({
   sounds: async (texts) => texts.map(fakeSounds),
 });
 
+// Updates: what the check finds comes from `?update=…`; nothing is downloaded.
+const updateMode = new URLSearchParams(window.location.search).get("update") ?? "none";
+const openedUrls: string[] = [];
+let updateChecks = 0;
+let restarts = 0;
+let installHold: Promise<void> | null = null;
+let releaseHold: (() => void) | null = null;
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+const OFFERED: AvailableUpdate = {
+  currentVersion: "0.1.0",
+  version: "0.3.1",
+  notes: "### Added\n\n- In-app updates.\n- Clickable links in Settings.",
+  date: "2026-12-20T10:00:00Z",
+  releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
+  install:
+    updateMode === "manual"
+      ? {
+          kind: "deb",
+          canInstall: false,
+          reason:
+            "8th Rank was installed from its .deb package, which only your system's package manager can update (it asks for your administrator password). Download the new .deb from the release page and open it.",
+        }
+      : { kind: "appImage", canInstall: true, reason: null },
+};
+
+setUpdaterBackend({
+  async check() {
+    updateChecks += 1;
+    await pause(50);
+    switch (updateMode) {
+      case "available":
+      case "manual":
+      case "backup-fails":
+      case "bad-signature":
+        return { kind: "available", ...OFFERED };
+      case "offline":
+        return { kind: "unreachable", reason: "error sending request: dns error" };
+      case "error":
+        throw { kind: "update", message: "the platform `linux-x86_64` was not found in the response" };
+      default:
+        return { kind: "upToDate", current: "0.1.0" };
+    }
+  },
+  async install(onProgress) {
+    for (const percent of [0, 40]) {
+      onProgress({ step: "downloading", percent });
+      await pause(30);
+    }
+    if (installHold) await installHold;
+    if (updateMode === "bad-signature") {
+      throw { kind: "update", message: "update error: signature verification failed" };
+    }
+    onProgress({ step: "downloading", percent: 100 });
+    onProgress({ step: "backingUp" });
+    await pause(30);
+    if (updateMode === "backup-fails") {
+      throw {
+        kind: "backup",
+        message:
+          "backup failed: the update was not installed, because a backup of your data could not be made first: disk full",
+      };
+    }
+    onProgress({ step: "installing" });
+    await pause(30);
+    return {
+      version: "0.3.1",
+      previousVersion: "0.1.0",
+      backupPath: `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
+      previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
+    };
+  },
+  async restart() {
+    restarts += 1;
+  },
+});
+
+setLinkOpener(async (url) => {
+  openedUrls.push(url);
+});
+
 window.__eighthRankE2e = {
+  openedUrls: () => [...openedUrls],
+  updateChecks: () => updateChecks,
+  restarts: () => restarts,
+  holdInstall() {
+    installHold = new Promise((done) => {
+      releaseHold = done;
+    });
+  },
+  releaseInstall() {
+    releaseHold?.();
+    installHold = null;
+  },
   soundsPlayed: () => [...soundsPlayed],
   spoken: () => [...spoken],
   hear: (...phrases) => void toHear.push(...phrases),

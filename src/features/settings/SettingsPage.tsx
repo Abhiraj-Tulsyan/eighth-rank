@@ -19,9 +19,12 @@ import { IconPlayerPlay } from "@tabler/icons-react";
 import { useLocation } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
+import { ExternalLink } from "@/app/ExternalLink";
 import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
 import { playMoveSound } from "@/features/sound/player";
+import { UpdateSection } from "@/features/updates/UpdateSection";
 import { commands } from "@/lib/bindings";
+import { SUPPORT_URL } from "@/lib/links";
 import { ListenKeySetting } from "./ListenKeySetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
@@ -36,47 +39,17 @@ const KEEP_OPTIONS = [
 
 const yearsLabel = (y: number) => (y === 1 ? "1 year" : `${y} years`);
 
-/** Where new versions are published. */
-export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases";
-/** Where people who like 8th Rank can support it (as in the README). */
-export const SUPPORT_URL = "https://buymeacoffee.com/abhiraj_tulsyan";
-
-/** A web address and a button that copies it (opening the browser comes with in-app updates). */
-function CopyableLink({ url, testId }: { url: string; testId: string }) {
-  const [notice, setNotice] = useState<string | null>(null);
-  return (
-    <Group mt="xs" gap="xs" wrap="nowrap">
-      <Code>{url}</Code>
-      <Button
-        size="xs"
-        variant="default"
-        onClick={() =>
-          navigator.clipboard.writeText(url).then(
-            () => setNotice("Link copied."),
-            () => setNotice("Could not copy: select the address instead."),
-          )
-        }
-      >
-        Copy link
-      </Button>
-      {notice && (
-        <Text size="xs" c="dimmed" data-testid={testId}>
-          {notice}
-        </Text>
-      )}
-    </Group>
-  );
-}
-
 export function SettingsPage() {
   const { settings, update, saveError } = useSettingsStore();
   const info = useAppStore((s) => s.info);
   const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
-  // "Set up voice" in a blindfold game comes here: show that section.
+  // "Set up voice" in a blindfold game, and the status bar's update notice,
+  // come here: show that section.
   const { hash } = useLocation();
   useEffect(() => {
-    if (hash === "blindfold") document.getElementById("blindfold")?.scrollIntoView({ block: "start" });
+    if (hash === "blindfold" || hash === "about")
+      document.getElementById(hash)?.scrollIntoView({ block: "start" });
   }, [hash]);
 
   const chooseKeep = async (value: string | null) => {
@@ -236,21 +209,17 @@ export function SettingsPage() {
             <Title order={4} mb="sm">
               About 8th Rank
             </Title>
-            <Text size="sm" data-testid="settings-version">
-              Version {info.version}
-            </Text>
-            <Text size="sm" c="dimmed" mt={4}>
-              New versions are published on GitHub. Updating from inside the app comes in a later version.
-            </Text>
-            <CopyableLink url={RELEASES_URL} testId="settings-link-notice" />
-            <Title order={5} mt="md" mb={4}>
+            <UpdateSection version={info.version} />
+            <Title order={5} mt="lg" mb={4}>
               Support 8th Rank
             </Title>
             <Text size="sm" c="dimmed" data-testid="settings-support">
               8th Rank is free and open source, made in spare time. If it helps you, you can support it with a
               coffee ☕. Thank you!
             </Text>
-            <CopyableLink url={SUPPORT_URL} testId="settings-support-notice" />
+            <ExternalLink url={SUPPORT_URL} testId="link-support">
+              Buy me a coffee
+            </ExternalLink>
           </Paper>
         )}
 
@@ -263,8 +232,9 @@ export function SettingsPage() {
               Everything is stored on this computer, in <Code data-testid="data-dir">{info.dataDir}</Code>
             </Text>
             <Text size="sm" c="dimmed" mt={4}>
-              Database schema version {info.database.schemaVersion}. Automatic backups arrive in a later
-              version; a verified backup is always taken before any upgrade changes your data.
+              Database schema version {info.database.schemaVersion}. A verified backup of your data is taken
+              before an update is installed and before an upgrade changes your data, in the backups folder
+              there (the last three update backups are kept). Automatic backups arrive in a later version.
             </Text>
           </Paper>
         )}

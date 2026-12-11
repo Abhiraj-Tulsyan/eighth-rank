@@ -322,6 +322,8 @@ struct Server {
     base: String,
     addr: SocketAddr,
     routes: Routes,
+    /// Every path asked for, in order.
+    requests: Arc<std::sync::Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -332,15 +334,16 @@ impl Server {
         let addr = listener.local_addr().unwrap();
         let routes: Routes = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
+        let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let thread = {
-            let (routes, stop) = (routes.clone(), stop.clone());
+            let (routes, stop, requests) = (routes.clone(), stop.clone(), requests.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
                     if let Ok(stream) = stream {
-                        answer(stream, &routes);
+                        answer(stream, &routes, &requests);
                     }
                 }
             })
@@ -349,6 +352,7 @@ impl Server {
             base: format!("http://{addr}"),
             addr,
             routes,
+            requests,
             stop,
             thread: Some(thread),
         }
@@ -376,7 +380,11 @@ impl Drop for Server {
     }
 }
 
-fn answer(mut stream: TcpStream, routes: &std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>) {
+fn answer(
+    mut stream: TcpStream,
+    routes: &std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>,
+    requests: &std::sync::Mutex<Vec<String>>,
+) {
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -387,6 +395,7 @@ fn answer(mut stream: TcpStream, routes: &std::sync::Mutex<HashMap<String, (u16,
     }
     let head = String::from_utf8_lossy(&request);
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    requests.lock().unwrap().push(path.clone());
     let (status, body) = routes
         .lock()
         .unwrap()
@@ -575,6 +584,21 @@ fn a_newer_version_is_found_with_its_notes_date_and_release_page() {
     );
     // A test program is not an installed app.
     assert!(!found.install.can_install);
+}
+
+#[test]
+fn switched_off_for_tests_no_request_is_made() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    let result =
+        tauri::async_runtime::block_on(check_unless(app.app.handle(), &app.state().updates, true))
+            .unwrap();
+    assert!(matches!(result, UpdateCheck::Unreachable { reason } if reason.contains(NO_CHECK_ENV)));
+    assert!(server.requests.lock().unwrap().is_empty());
+    // Without the switch, the same app asks.
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(_)));
+    assert_eq!(*server.requests.lock().unwrap(), ["/latest.json"]);
 }
 
 #[test]

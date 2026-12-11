@@ -3,6 +3,7 @@ import { useEngineStore } from "@/engine/engineStore";
 import { useGameStore } from "@/features/game/gameStore";
 import { fromRecord } from "@/features/games/savedGames";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useUpdateStore } from "@/features/updates/updateStore";
 import { type AppInfo_Serialize, commands, type EngineRecord } from "@/lib/bindings";
 
 interface AppStore {
@@ -11,7 +12,7 @@ interface AppStore {
   startupError: string | null;
   engines: EngineRecord[];
   started: boolean;
-  /** Runs once: app info → settings → engines → start the default engine. */
+  /** Runs once: app info → settings (→ the start-up update check) → engines → start the default engine. */
   start(): Promise<void>;
 }
 
@@ -43,6 +44,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
     try {
       await useSettingsStore.getState().load();
+      // In the background, once per start, if the setting allows it.
+      void useUpdateStore.getState().checkOnStart();
       const engines = await commands.enginesList();
       set({ engines });
       const engine = engines.find((e) => e.isBundled) ?? engines[0];

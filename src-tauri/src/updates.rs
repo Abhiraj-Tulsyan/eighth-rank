@@ -268,8 +268,30 @@ fn classify(err: tauri_plugin_updater::Error) -> AppResult<UpdateCheck> {
     }
 }
 
+/// Set (to anything) by the real-app tests and the smoke test: the app then
+/// never asks GitHub, and a check answers "unreachable" (said calmly, silent
+/// at start-up). Tests stay off the network and their screenshots never show
+/// an update notice.
+pub const NO_CHECK_ENV: &str = "EIGHTH_RANK_NO_UPDATE_CHECK";
+
 /// Asks GitHub whether a newer version is published, and remembers it for [`install`].
 pub async fn check<R: Runtime>(app: &AppHandle<R>, state: &UpdateState) -> AppResult<UpdateCheck> {
+    let switched_off = std::env::var_os(NO_CHECK_ENV).is_some_and(|v| !v.is_empty());
+    check_unless(app, state, switched_off).await
+}
+
+/// [`check`], or no request at all when `switched_off`.
+pub(crate) async fn check_unless<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &UpdateState,
+    switched_off: bool,
+) -> AppResult<UpdateCheck> {
+    if switched_off {
+        state.set_pending(None);
+        return Ok(UpdateCheck::Unreachable {
+            reason: format!("update checks are switched off ({NO_CHECK_ENV})"),
+        });
+    }
     let current = app.package_info().version.to_string();
     let updater = app
         .updater_builder()
