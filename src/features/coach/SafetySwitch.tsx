@@ -11,9 +11,10 @@ export function SafetySwitch() {
   const update = useSettingsStore((s) => s.update);
   return (
     <Tooltip
+      // What a click does: "Safety view off" read like the state while the view was on.
       label={
         on
-          ? "Safety view off"
+          ? "Turn the safety view off"
           : "Safety view: mark your pieces that can be taken for free, and show the opponent's threats"
       }
       openDelay={400}

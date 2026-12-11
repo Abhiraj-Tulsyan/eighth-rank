@@ -39,6 +39,9 @@ test.describe("safety view", () => {
 
     await safetySwitch(page).click();
     await expect(safetySwitch(page)).toHaveAttribute("aria-pressed", "true");
+    // Its tip says what a click does now, never something that reads like the state.
+    await safetySwitch(page).hover();
+    await expect(page.getByText("Turn the safety view off")).toBeVisible();
     await expect(marks(page)).toHaveCount(1);
     await expect(marks(page)).toHaveAttribute("data-square", "e4");
     // Two red arrows: Ra1 (mate) and Rxe4.

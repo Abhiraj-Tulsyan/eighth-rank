@@ -29,11 +29,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-light.png" alt="8th Rank: a game against Stockfish with the eval bar, engine lines and marked moves" width="820" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshot-dark.png" />
+    <img src="docs/assets/screenshot-light.png" alt="8th Rank's analysis board: after 3…Nf6?? the coach says “After Nf6, White can checkmate with Qxf7#.”, and the safety view marks the queen and pawn the knight attacks" width="820" />
+  </picture>
 </p>
-
-> **Status: early development (milestone M2 of 6).** You can play Stockfish at eight levels with
-> hints, an eval bar, engine lines and move feedback. Installers come with the first release.
 
 ## Why 8th Rank
 
@@ -49,7 +49,7 @@
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
 
-## What works today
+## Features
 
 - **Play the computer:** Stockfish 19 at eight levels, as White, Black or a random colour. Take
   back, resign, and draws by repetition and the 50-move rule. A card over the board tells you who
@@ -89,6 +89,11 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   - 3,865 **opening** lines to browse and practise;
   - 14 **endgame** positions to play out against Stockfish;
   - 1,162 **World Championship** games, 1886 to 2024.
+
+<p align="center">
+  <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />
+</p>
+
 - **Any UCI engine:** Stockfish 19 is included. The Engines page shows its options and a live
   engine log.
 - Light and dark themes, board coordinates, sounds for moves, captures, castling, check and mate.
@@ -99,7 +104,7 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 
 Get the installer for your system from the
 **[latest release](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)**
-(all versions are on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases)):
+:
 
 | System                                     | File to download                                  |
 | ------------------------------------------ | ------------------------------------------------- |
@@ -150,8 +155,8 @@ now** opens it. On Windows the app closes and reopens by itself. Installed with 
   release page: download the new package and open it.
 - **macOS:** move 8th Rank to Applications first; a copy opened from the disk image or straight
   from Downloads cannot replace itself (the app tells you).
-- **Coming from 0.1.0:** download 0.3.0 once from the Releases page; after that, updates
-  come from inside the app.
+- **Coming from 0.1.0:** download the latest version once (above); after that, updates come
+  from inside the app.
 - **Privacy:** the check fetches one file, `latest.json`, from GitHub's release page. Nothing
   about you or your games is sent; GitHub sees the request like any web page visit. Switch off
   **Check for updates when 8th Rank starts** and 8th Rank never goes online by itself (you can
@@ -221,20 +226,17 @@ All data lives in one SQLite file in your user folder. Updates never lose it:
   macOS and Linux that an update from inside the app installs, keeps your data and refuses a
   download that is not signed by 8th Rank.
 
-### Going back to an earlier version
+### If a new version gives you trouble
 
-If a new version gives you trouble, you can go back:
-
-1. In **Settings → Updates**, the update message links to the version you had; every
-   version is also on the [Releases page](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases).
-   Download its installer.
-2. Close 8th Rank and install the earlier version over it.
-3. If 8th Rank then says your data was saved by a newer version (the update changed how data
-   is stored), put back the backup taken just before the update: in your data folder (shown in
-   **Settings → Your data**), move `eighth-rank.db`, and `eighth-rank.db-wal` and
-   `eighth-rank.db-shm` if they are there, somewhere safe, then copy
-   `backups/pre-update-<old>-to-<new>-<time>.db` to `eighth-rank.db`. Games played after the
-   update are only in the files you moved aside.
+Only the latest version is offered for download. If it gives you trouble, send an error report
+from the app or [open an issue](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues): a fix
+comes as an update. Your data is safe either way: a verified backup is taken before every update,
+in the `backups` folder of your data folder (shown in **Settings → About**), named
+`pre-update-<old>-to-<new>-<time>.db`. Every earlier version can still be built from its tag
+(see [Build from source](#build-from-source)); an earlier version cannot open data saved by a
+newer one, so put that backup back first: move `eighth-rank.db` (and `eighth-rank.db-wal` and
+`eighth-rank.db-shm` if they are there) somewhere safe, then copy the backup to
+`eighth-rank.db`. Games played after the update are only in the files you moved aside.
 
 A Backups screen that does this for you is planned. Details:
 [docs/database.md](docs/database.md).
