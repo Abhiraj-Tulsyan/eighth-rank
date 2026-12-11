@@ -14,7 +14,7 @@ runs what).
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
 | Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
 | Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. macOS has no WebDriver for its webview. | `pnpm e2e:app` |
-| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build updates itself to a real new one from a local server, signed with a throwaway key: the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
+| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check` | Types, lint and formatting | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
 
@@ -37,7 +37,7 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 | Migrations guard, `pnpm check`, `pnpm test:coverage`, `pnpm test:rust`, app build | yes | yes | yes |
 | Rust coverage (with the voice pack and a virtual microphone and speaker), smoke test, Playwright | yes | | |
 | Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2 | not possible |
-| Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage | NSIS setup, per user | `.app` |
+| Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs), as artefacts of the run.
@@ -179,11 +179,24 @@ In-app updates are tested at every layer:
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
   "new" app (the repository's version and the next patch version) with the test-only cargo
   feature `update-test` and a throwaway key pair, serves the new one and `latest.json` from
-  `127.0.0.1`, installs the old one (Linux: the AppImage file; macOS: the `.app` copied to a
-  folder; Windows: the NSIS setup, silently, per user) and drives it through instructions in its
-  test folder (fixed at build time, because the restarted app does not inherit the test's
-  environment). Each run's events are JSON lines in `<work folder>/app/events.jsonl`, uploaded
-  when the job fails.
+  `127.0.0.1`, installs the old one (Linux: the AppImage file; macOS: the `.app` copied to
+  `/Applications` on CI, as a person would, and removed afterwards, or to the work folder
+  elsewhere, so a Mac's own copy is never touched; Windows: the NSIS setup, silently, per user)
+  and drives it through instructions in its test folder (fixed at build time, because the
+  restarted app does not inherit the test's environment). Each run's events are JSON lines in
+  `<work folder>/app/events.jsonl`, uploaded when the job fails.
+
+  Each build makes every installer the release makes on that system from one build (Linux:
+  AppImage, .deb and .rpm; Windows: setup.exe and .msi). The bundler writes the install type
+  into each installer's copy of the program, and the app picks its update file by it, so the old
+  app must say it was installed from the AppImage, the macOS app or the NSIS setup (not just that
+  it can update). The served `latest.json` has every entry a release's has; the entries of the
+  other installers, systems and processors (such as `windows-x86_64-msi`) name a file that is
+  never served, and the test fails if one is asked for. Before installing, the old app starts
+  the bundled Stockfish as a game does and leaves it running: on Windows the app must stop it
+  before the installer replaces `stockfish.exe` (a locked file stops the passive installer at a
+  question, and the new version never opens). The test checks that the engine was running when
+  the install began, that it stopped, and that the new version's own Stockfish starts.
 
   The `update-test` feature is never on in a release: the release workflow builds without
   features, and a Rust test fails if it ever mentions one.

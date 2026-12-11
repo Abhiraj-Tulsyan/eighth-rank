@@ -237,6 +237,14 @@ impl EngineSessions {
     pub fn running(&self) -> usize {
         lock(&self.sessions).len()
     }
+
+    /// The system's process id of a running engine (`None` once it has
+    /// exited, or for an unknown session). The end-to-end update test uses it
+    /// to check that an engine is gone before the new version is installed.
+    pub fn pid(&self, id: u32) -> Option<u32> {
+        let child = lock(&self.sessions).get(&id).map(|s| s.child.clone())?;
+        lock(&child).id()
+    }
 }
 
 /// Waits, up to `timeout`, until every one of `children` has exited; returns

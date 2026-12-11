@@ -4,23 +4,32 @@
  * "new" one, with no person, on this computer's own installer type:
  *
  *   Linux    the AppImage file is replaced
- *   macOS    the .app is replaced in place
+ *   macOS    the .app is replaced in place (in /Applications on CI)
  *   Windows  the per-user NSIS setup runs in passive mode and reopens the app
  *
  * Both apps are built here with the test-only cargo feature `update-test`
  * (src-tauri/src/update_test.rs), signed with a THROWAWAY key pair made for
  * this run (never the release key), and check a local web server instead of
- * GitHub. Checked, in order:
+ * GitHub. Each build makes every installer the release makes on this system
+ * from one build (Linux AppImage, .deb and .rpm; Windows setup.exe and .msi):
+ * the bundler writes the installer type into each installer's copy of the
+ * program, and the app picks its update file by it. The served latest.json has
+ * every entry a release's has; the entries of the other installers (and other
+ * systems and processors) name a file that is never served. Checked, in order:
  *
- *   1. the old app stores a marker in its database;
+ *   1. the old app knows how it was installed (AppImage / macOS app / NSIS
+ *      setup) and stores a marker in its database;
  *   2. with the server down, a check is "unreachable" (not an error);
  *   3. the same version on the server: "up to date";
  *   4. a download with one byte changed is refused, nothing is installed and
  *      no backup is made;
  *   5. a download signed by another key is refused;
  *   6. a manifest that passes the new file off as a later version is refused;
- *   7. the real update installs: the new version starts by itself and
- *      reports its version, the database still has the marker, and a verified
+ *   7. the real update installs while the bundled Stockfish runs (on Windows
+ *      the app must stop it, or the installer cannot replace it): only this
+ *      installer's file is downloaded, the engine is stopped, the new version
+ *      starts by itself, reports its version and install type and starts its
+ *      own Stockfish, the database still has the marker, and a verified
  *      pre-update backup with the marker is in the backups folder;
  *   8. the new version finds nothing newer.
  *
@@ -32,7 +41,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
@@ -48,15 +59,22 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { buildManifest, verifyUpdate } from "./lib/updater-manifest.mjs";
+import { buildManifest, RELEASE_PLATFORMS, verifyUpdate } from "./lib/updater-manifest.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { values: options } = parseArgs({ options: { "skip-build": { type: "boolean", default: false } } });
 const WORK = resolve(process.env.UPDATE_TEST_DIR ?? join(tmpdir(), "eighth-rank-update-test"));
 const PORT = Number(process.env.UPDATE_TEST_PORT ?? 47613);
 const PLATFORM = process.platform; // linux, darwin, win32
-const BUNDLE = { linux: "appimage", darwin: "app", win32: "nsis" }[PLATFORM];
-if (!BUNDLE) throw new Error(`no update test for ${PLATFORM}`);
+// What the release builds on this system (.github/workflows/release.yml; on
+// macOS the .dmg only wraps the same .app), the installers each build must
+// make, the one the old app is installed from and the install type it reports.
+const BUNDLES = { linux: "deb,rpm,appimage", darwin: "app", win32: "nsis,msi" }[PLATFORM];
+if (!BUNDLES) throw new Error(`no update test for ${PLATFORM}`);
+const INSTALLERS = { linux: [".AppImage", ".deb", ".rpm"], darwin: [".app"], win32: ["-setup.exe", ".msi"] }[
+  PLATFORM
+];
+const KIND = { linux: "appImage", darwin: "macApp", win32: "windowsSetup" }[PLATFORM];
 
 const APP_DIR = join(WORK, "app"); // fixed in the builds: the apps' data and instructions
 const DATA = join(APP_DIR, "data");
@@ -112,19 +130,11 @@ function makeKey(name) {
   };
 }
 
-/** The bundle folder of this platform's build. */
-const bundleDir = () =>
-  join(
-    ROOT,
-    "src-tauri",
-    "target",
-    "release",
-    "bundle",
-    { linux: "appimage", darwin: "macos", win32: "nsis" }[PLATFORM],
-  );
+/** Where the bundler puts every installer, one folder per type. */
+const BUNDLE_DIR = join(ROOT, "src-tauri", "target", "release", "bundle");
 
 function build(version, key, into) {
-  step(`build ${version} (${BUNDLE}, feature update-test)`);
+  step(`build ${version} (${BUNDLES}, feature update-test)`);
   const config = join(WORK, `tauri.${version}.conf.json`);
   writeFileSync(
     config,
@@ -140,10 +150,10 @@ function build(version, key, into) {
       },
     }),
   );
-  rmSync(bundleDir(), { recursive: true, force: true });
+  rmSync(BUNDLE_DIR, { recursive: true, force: true });
   run(
     "pnpm",
-    ["tauri", "build", "--ci", "--bundles", BUNDLE, "--features", "update-test", "--config", config],
+    ["tauri", "build", "--ci", "--bundles", BUNDLES, "--features", "update-test", "--config", config],
     {
       TAURI_SIGNING_PRIVATE_KEY: key.secret,
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: PASSWORD,
@@ -152,7 +162,15 @@ function build(version, key, into) {
   );
   rmSync(into, { recursive: true, force: true });
   mkdirSync(into, { recursive: true });
-  cpSync(bundleDir(), into, { recursive: true, verbatimSymlinks: true });
+  // The installers, update files and signatures, and the macOS .app; not the
+  // bundlers' work folders.
+  for (const type of readdirSync(BUNDLE_DIR)) {
+    for (const name of readdirSync(join(BUNDLE_DIR, type))) {
+      const file = join(BUNDLE_DIR, type, name);
+      if (statSync(file).isFile() || name.endsWith(".app"))
+        cpSync(file, join(into, name), { recursive: true, verbatimSymlinks: true });
+    }
+  }
 }
 
 /** The built bundle (to install) and the update file with its signature. */
@@ -163,6 +181,8 @@ function artifacts(dir) {
     if (!name) throw new Error(`no build output matching ${test} in ${dir}: ${names.join(", ")}`);
     return join(dir, name);
   };
+  // One build made every installer.
+  for (const installer of INSTALLERS) find((n) => n.endsWith(installer));
   if (PLATFORM === "linux") {
     const file = find((n) => n.endsWith(".AppImage"));
     return { install: file, update: file, signature: `${file}.sig` };
@@ -187,7 +207,28 @@ function releaseName(version) {
 // The installed "old" app
 // ---------------------------------------------------------------------------
 
-const INSTALL = join(WORK, "install");
+/**
+ * macOS: on CI the old app goes where a person puts it, /Applications (a
+ * fresh runner, which may write there), and is removed at the end. Elsewhere
+ * (a Mac of your own, where a copy of 8th Rank you use may be in
+ * /Applications) it goes to the work folder.
+ */
+function macInstallDir() {
+  if (process.env.GITHUB_ACTIONS === "true") {
+    try {
+      accessSync("/Applications", constants.W_OK);
+      return "/Applications";
+    } catch {
+      console.log("/Applications is not writable here: the old app goes to the work folder");
+    }
+  }
+  return join(WORK, "install");
+}
+
+const INSTALL = PLATFORM === "darwin" ? macInstallDir() : join(WORK, "install");
+const INSTALL_IS_OURS = INSTALL.startsWith(WORK);
+/** The app this test put outside its work folder, removed at the end. */
+let placedOutside = null;
 const installed = {
   linux: { path: join(INSTALL, "8th-Rank.AppImage"), exe: join(INSTALL, "8th-Rank.AppImage") },
   darwin: {
@@ -202,12 +243,22 @@ const installed = {
 
 function installOld(old) {
   step(`install ${OLD}`);
-  rmSync(INSTALL, { recursive: true, force: true });
-  mkdirSync(INSTALL, { recursive: true });
   if (PLATFORM === "linux") {
+    rmSync(INSTALL, { recursive: true, force: true });
+    mkdirSync(INSTALL, { recursive: true });
     copyFileSync(old.install, installed.path);
     chmodSync(installed.path, 0o755);
   } else if (PLATFORM === "darwin") {
+    if (INSTALL_IS_OURS) {
+      rmSync(INSTALL, { recursive: true, force: true });
+      mkdirSync(INSTALL, { recursive: true });
+    } else if (existsSync(installed.path)) {
+      // Never replace (or, at the end, delete) a copy this test did not put there.
+      throw new Error(`${installed.path} is already there; remove it first`);
+    } else {
+      placedOutside = installed.path;
+    }
+    console.log(`  into ${installed.path}`);
     run("ditto", [old.install, installed.path]);
   } else {
     // The per-user setup, silently (no admin rights needed).
@@ -307,6 +358,9 @@ async function runApp(command, done, timeoutMs = 120_000) {
 
 const has = (list, name) => list.find((e) => e.event === name);
 
+/** The engine processes the apps reported, to stop any left over. */
+const enginePids = new Set();
+
 // ---------------------------------------------------------------------------
 // The local server standing in for GitHub
 // ---------------------------------------------------------------------------
@@ -331,7 +385,15 @@ function startServer() {
   });
 }
 
-/** Serves latest.json announcing `version` with `url` and `signature` (built as a release builds it). */
+/** The folder of the files the manifest names for other installers: never served. */
+const WRONG = "not-this-installer";
+
+/**
+ * Serves latest.json announcing `version` with `url` and `signature` (built as
+ * a release builds it) for this installer. The manifest has every entry a
+ * release's has (and the Linux packages'); the others name a file that is
+ * never served, so an app that picks one cannot update, and the request shows.
+ */
 function serveManifest(version, url, signature) {
   const manifest = buildManifest({
     version,
@@ -339,6 +401,9 @@ function serveManifest(version, url, signature) {
     pubDate: new Date().toISOString(),
     files: [{ name: releaseName(NEW), url, signature }],
   });
+  for (const platform of [...RELEASE_PLATFORMS, "linux-x86_64-deb", "linux-x86_64-rpm"]) {
+    manifest.platforms[platform] ??= { signature, url: `http://127.0.0.1:${PORT}/${WRONG}/${platform}` };
+  }
   writeFileSync(join(SERVE, "latest.json"), JSON.stringify(manifest, null, 2));
 }
 
@@ -383,14 +448,13 @@ async function main() {
   installOld(old);
   const installedBefore = installedFingerprint();
 
-  step("1. the old app stores a marker in its database");
+  step("1. the old app knows how it was installed and stores a marker in its database");
   const token = randomBytes(8).toString("hex");
   let run1 = await runApp(`seed ${token}`, (e) => has(e, "exiting"));
   check(has(run1, "started")?.version === OLD, `version ${OLD} started`);
-  check(
-    has(run1, "started")?.install?.canInstall === true,
-    `it can update itself (${JSON.stringify(has(run1, "started")?.install)})`,
-  );
+  const support = has(run1, "started")?.install;
+  check(support?.kind === KIND, `installed from: ${KIND} (${JSON.stringify(support)})`);
+  check(support?.canInstall === true, "it can update itself");
   check(has(run1, "seeded")?.token === token, "the marker was stored");
 
   step("2. GitHub unreachable (no server): said so, not an error");
@@ -490,17 +554,45 @@ async function main() {
   );
   check(has(updateRun, "update-found")?.update?.version === NEW, `found ${NEW}`);
   check(
+    has(updateRun, "update-found")?.update?.install?.kind === KIND,
+    `the check says installed from: ${KIND}`,
+  );
+  check(
     requests.slice(before).some((r) => r.includes(encodeURIComponent(updateName))),
     "the update file was downloaded from the server",
   );
+  check(
+    !requests.some((r) => r.startsWith(`/${WRONG}/`)),
+    `no other installer's file was asked for (${requests.filter((r) => r.startsWith(`/${WRONG}/`)).join(", ")})`,
+  );
+  const engine = has(updateRun, "engine-started")?.engine;
+  if (engine?.pid) enginePids.add(engine.pid);
+  check(engine?.ok === true, `${OLD}'s Stockfish was running (${JSON.stringify(engine)})`);
+  check(has(updateRun, "installing")?.enginesRunning >= 1, "it was still running when the install began");
+  if (engine?.pid) {
+    // Windows: stopped by the app before the installer runs; elsewhere it
+    // ends with the old app.
+    const stopped = await waitFor("the engine to stop", () => !alive(engine.pid), 30_000).then(
+      () => true,
+      () => false,
+    );
+    check(stopped, `${OLD}'s Stockfish (process ${engine.pid}) has stopped`);
+  }
   const steps = updateRun.filter((e) => e.event === "progress").map((e) => e.step.step);
   check(
     JSON.stringify(steps) === JSON.stringify(["downloading", "backingUp", "installing"]),
     `download, then backup, then install (${steps.join(", ")})`,
   );
   const report = has(updateRun, "report");
-  const starts = updateRun.filter((e) => e.event === "started").map((e) => e.version);
+  const started = updateRun.filter((e) => e.event === "started");
+  const starts = started.map((e) => e.version);
   check(starts.join(",") === `${OLD},${NEW}`, `${OLD} ran, then ${NEW} (started: ${starts.join(", ")})`);
+  check(
+    started.every((e) => e.install?.kind === KIND && e.install?.canInstall === true),
+    `both say installed from: ${KIND}, and can update (${started.map((e) => JSON.stringify(e.install)).join(", ")})`,
+  );
+  if (report?.engine?.pid) enginePids.add(report.engine.pid);
+  check(report?.engine?.ok === true, `${NEW}'s Stockfish starts (${JSON.stringify(report?.engine)})`);
   check(
     report?.version === NEW && report?.appInfoVersion === NEW,
     `the running version is ${NEW} (${report?.version})`,
@@ -556,13 +648,18 @@ try {
 } finally {
   server?.close();
   for (const e of events()) if (e.event === "started") seenPids.add(e.pid);
-  for (const pid of seenPids) {
+  for (const pid of [...seenPids, ...enginePids]) {
     if (alive(pid)) {
-      console.log(`  stopping app process ${pid}, still running`);
+      console.log(`  stopping process ${pid}, still running`);
       try {
         process.kill(pid);
       } catch {}
     }
+  }
+  if (placedOutside) {
+    await waitFor("the app to exit", () => [...seenPids].every((pid) => !alive(pid)), 30_000).catch(() => {});
+    console.log(`  removing ${placedOutside}`);
+    rmSync(placedOutside, { recursive: true, force: true });
   }
 }
 if (error) {
