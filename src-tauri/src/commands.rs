@@ -996,18 +996,22 @@ fn online_env<R: tauri::Runtime>(
             let handle = app.clone();
             Arc::new(move || {
                 use tauri::Manager;
-                let state = handle.state::<AppState>();
-                let Ok(db) = state.db() else {
-                    return (None, None);
-                };
-                let conn = db.lock();
-                (
-                    settings::get_string(&conn, CALL_MICROPHONE_SETTING),
-                    settings::get_string(&conn, CALL_SPEAKER_SETTING),
-                )
+                saved_call_devices(&handle.state::<AppState>())
             })
         },
     }
+}
+
+/// The call's microphone and speaker saved in the settings (None: the default).
+fn saved_call_devices(state: &AppState) -> (Option<String>, Option<String>) {
+    let Ok(db) = state.db() else {
+        return (None, None);
+    };
+    let conn = db.lock();
+    (
+        settings::get_string(&conn, CALL_MICROPHONE_SETTING),
+        settings::get_string(&conn, CALL_SPEAKER_SETTING),
+    )
 }
 
 /// The settings holding the call's microphone and speaker: a device id
@@ -2373,6 +2377,50 @@ mod ipc_tests {
         assert_eq!(call["kind"], "online");
         assert_eq!(call["message"], "No online game is running.");
         assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
+        // A device chosen with no game: nothing to switch (it is saved by the window).
+        assert_eq!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "microphone", "device": "pulseaudio:x" })
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "camera", "device": null })
+            )
+            .is_err()
+        );
+        // What a call opens: the devices the window saved.
+        {
+            use tauri::Manager;
+            let state = app.window.state::<AppState>();
+            assert_eq!(saved_call_devices(&state), (None, None));
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.microphone", "valueJson": "\"pulseaudio:usb\"" }),
+            )
+            .unwrap();
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.speaker", "valueJson": "null" }),
+            )
+            .unwrap();
+            assert_eq!(
+                saved_call_devices(&state),
+                (Some("pulseaudio:usb".into()), None)
+            );
+        }
+        // The device list has its shape (whatever this computer has: it is only listed).
+        let devices = invoke(&app, "call_devices", json!({})).unwrap();
+        assert!(devices["microphones"].is_array() && devices["speakers"].is_array());
+        assert!(devices.get("defaultMicrophone").is_some());
         assert_eq!(
             invoke(&app, "online_saved", json!({})).unwrap(),
             json!(null)
