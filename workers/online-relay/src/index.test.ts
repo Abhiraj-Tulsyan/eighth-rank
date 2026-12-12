@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, create, HttpRefusal, join, newRoom, startGame } from "../test/client";
 import { counted, IP, setUp, tearDown } from "../test/fakes";
 import { SALT } from "../test/runtime";
+import * as entry from "./index";
 
 afterEach(tearDown);
 
@@ -291,5 +292,27 @@ describe("requests that are not the app", () => {
     expect(error).toBeInstanceOf(HttpRefusal);
     expect((error as HttpRefusal).status).toBe(404);
     expect(relay.runtime.limiter.keys).toEqual([]);
+  });
+});
+
+describe("the Worker's entry module, as workerd loads it", () => {
+  // workerd takes every named export of the entry module as a handler or a
+  // class (a Durable Object, an entrypoint) and refuses to start the Worker
+  // at all otherwise: a stray `export const` (a number, a string) stopped
+  // `wrangler dev` with "Incorrect type for map entry …", while these Node
+  // tests, which import the module, still passed.
+  test("exports only Room, Budget and handlers: no other value, so the runtime starts it", () => {
+    const refused = Object.entries(entry).filter(([name, value]) => {
+      if (name === "default") return false;
+      const handler =
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { fetch?: unknown }).fetch === "function";
+      return typeof value !== "function" && !handler;
+    });
+    expect(refused.map(([name]) => name)).toEqual([]);
+    expect(entry.Room).toBeTypeOf("function");
+    expect(entry.Budget).toBeTypeOf("function");
+    expect(entry.default.fetch).toBeTypeOf("function");
   });
 });

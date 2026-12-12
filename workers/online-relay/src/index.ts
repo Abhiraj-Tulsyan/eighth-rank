@@ -42,7 +42,7 @@ export { Budget, Room };
 /** The longest range /v1/stats answers in one request (the rows kept). */
 const STATS_MAX_DAYS = 90;
 /** The longest bearer token /v1/stats reads (ours: 64 hex characters). */
-export const STATS_TOKEN_MAX = 256;
+const STATS_TOKEN_MAX = 256;
 
 const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
