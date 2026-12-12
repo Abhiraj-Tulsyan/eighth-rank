@@ -24,16 +24,18 @@
  *   message stamped at or after the side to move's deadline settles its flag
  *   first: it loses on time, or it is a draw when the opponent cannot
  *   checkmate by any series of legal moves (FIDE 6.9, `outcomeOf`).
- * - **Decisions from absence wait for proof.** A flag (no move came in time)
- *   or an abort (one side had not moved yet) is final only on a settled log
- *   whose horizon is past that moment (`endIsFinal`); until then it is shown
- *   as waiting for confirmation, and a move stamped before the deadline that
+ * - **No end is final before the log is settled** (`endIsFinal`): a stamp
+ *   not yet confirmed could still move a frame to the other side of a
+ *   deadline. **Decisions from absence wait for proof too.** A flag (no move
+ *   came in time) or an abort (one side had not moved yet) is final only once
+ *   the horizon is past that moment as well; until then it is shown as
+ *   waiting for confirmation, and a move stamped before the deadline that
  *   arrives late cancels it.
  * - **Draw offers** (FIDE 9.1.2): at any time; one open at a time; it stands
  *   until the friend accepts, declines or makes a move. After a declined offer,
  *   the player can offer again after their own next move. Two offers that cross
  *   (each sent before the other arrived) agree to the draw.
- * - **Resign:** at any time, final. **Abort:** while either side has yet to
+ * - **Resign:** at any time (final once the log is settled). **Abort:** while either side has yet to
  *   make its first move; aborted games are not kept.
  * - **After the game:** a rematch (colours swap, the same time control, the
  *   next game number) when one offers and the other accepts (crossing offers
@@ -191,7 +193,7 @@ export interface OnlineGameState {
   game: Game;
   clock: OnlineClock;
   end: GameEnd | null;
-  /** What `end` waits for before it is final (a flag or an abort); null when nothing. */
+  /** What `end` waits for besides a settled log before it is final (a flag or an abort); null when nothing. */
   proof: Proof | null;
   drawOffer: Offer | null;
   /** Seats whose last offer was declined: they may offer again after their next move. */
@@ -331,16 +333,20 @@ export function canAbort(state: OnlineGameState): boolean {
 }
 
 /**
- * Whether the game's end can no longer change. A resignation, an agreed draw,
- * checkmate or an illegal move came in a message: final. A flag or an abort
- * was decided from a message not coming: final only on a settled log, once
- * the friend's messages are known past that moment (it is before the horizon).
+ * Whether the game's end can no longer change. No end is final before the
+ * log is settled: while a stamp still waits for the friend's app to confirm
+ * it, the two apps may place a frame on different sides of a deadline (one
+ * sees a resignation, the other a flag that fell just before it). Once
+ * settled, an end that came in a message (a resignation, an agreed draw,
+ * checkmate, a move that is not legal) is final; a flag or an abort, decided
+ * from a message not coming, is final once the friend's messages are known
+ * past that moment too (it is before the horizon).
  */
 export function endIsFinal(state: OnlineGameState, evidence: Evidence): boolean {
   if (!state.end) return false;
+  if (!evidence.settled) return false;
   const proof = state.proof;
   if (proof === null) return true;
-  if (!evidence.settled) return false;
   const horizon = evidence.horizon;
   return proof.seats.every((seat) => seat === evidence.me || (horizon !== null && proof.at < horizon));
 }

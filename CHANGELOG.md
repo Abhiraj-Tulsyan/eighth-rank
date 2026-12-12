@@ -126,6 +126,15 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- **Online games: a result is final only once both apps agree on the times.** After a short drop
+  in a time scramble, a move sent twice could carry two different times on the two apps for a
+  moment, and a resignation or an accepted draw counted at once on one of them: one app could
+  save "Your friend resigned" while the other saved "lost on time", or "draw agreed" against
+  "won on time". Every end of a game (a resignation, an agreed draw, checkmate, a flag) now waits
+  until the friend's app has confirmed every time, usually a fraction of a second: the game
+  shows "The game is over. Waiting for your friend's app to confirm the result." meanwhile, and
+  nothing is saved as finished before. If your friend's app is gone before it confirms, the
+  game is kept unfinished instead of with a guessed result.
 - **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough
   to mate" with a king and a bishop or a knight against a king, the board did not move at all,
   with no word why: the position is a draw by the rules already (FIDE Laws 5.2.2), and the app

@@ -600,7 +600,19 @@ and no take-backs.
 - **Draw offers:** either player can offer at any time. The offer stands until the
   friend accepts, declines or makes a move (FIDE 9.1.2). Only one offer can be open at
   a time; after a declined offer, the player can offer again after their next move.
-- **Resign:** at any time; final.
+- **Resign:** at any time; final once both apps' times are confirmed (below).
+- **No result is final before the log is settled** (0.7.1, G1). A frame sent twice
+  after a short drop can carry two stamps, one on each app, until the friend's `sync`
+  reports which one its app holds. Until then the two apps may place a resignation, an
+  accepted draw or a move on different sides of a deadline: one sees "resigned", the
+  other "lost on time". So every end (a resignation, an agreed draw, checkmate, a
+  flag, an abort, a move that is not legal, boards that differ) waits until Rust says
+  the log is settled: every stamp final, nothing after a gap, and nothing the friend's
+  `sync` says it sent missing (`GameLog::settled`). A flag or an abort also waits for
+  the horizon ([§6](#6-who-keeps-time)). Meanwhile the window shows "The game is over.
+  Waiting for your friend's app to confirm the result." (about one round trip), and
+  nothing is saved finished. If the friend's app leaves for good first, the game is
+  saved unfinished, never with a guessed result.
 - **Abort:** possible while either side has yet to make its first move. Aborted games
   are not kept.
 - **Away:** there is no away claim (owner, 2026-12-11). When the friend is away, the

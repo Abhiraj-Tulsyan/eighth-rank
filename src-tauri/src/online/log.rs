@@ -553,9 +553,12 @@ impl GameLog {
             .collect()
     }
 
-    /// Every stamp final and nothing waiting after a gap.
+    /// Every stamp final, nothing waiting after a gap, and nothing the
+    /// friend's sync says it sent that we do not hold yet (a frame still on
+    /// its way could fall before a deadline or an end: docs/online-play.md §9).
     pub fn settled(&self) -> bool {
         self.buffered.is_empty()
+            && !self.missing_from_peer()
             && self.own.iter().all(OwnEntry::certain)
             && self.effective().0.iter().all(Option::is_some)
     }
@@ -1151,6 +1154,25 @@ mod tests {
         // A buffered frame does not count.
         log.arrive(peer(4, mv(4), 0, 400));
         assert_eq!(log.peer_horizon(), Some(300));
+    }
+
+    #[test]
+    fn a_log_is_not_settled_while_the_friends_sync_says_a_frame_is_missing() {
+        let mut log = GameLog::new(1, Role::Creator);
+        log.push_own(own(1, mv(0), 0, Some(50)));
+        log.arrive(peer(1, mv(1), 1, 100));
+        assert!(log.settled());
+        // The friend's sync (stamped 300) says it has sent 2 frames: the
+        // second is on its way (or lost), and could be stamped before any
+        // deadline we would judge. Every stamp we hold is final, yet the log
+        // is not settled.
+        log.peer_synced(300, 2);
+        assert!(log.buffered.is_empty());
+        assert!(log.own.iter().all(OwnEntry::certain));
+        assert!(log.missing_from_peer());
+        assert!(!log.settled());
+        log.arrive(peer(2, Message::Game(OnlineMessage::Resign), 1, 200));
+        assert!(log.settled());
     }
 
     #[test]

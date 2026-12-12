@@ -596,6 +596,29 @@ test.describe("the online game", () => {
     await expect(status(page)).toContainText("Your move");
   });
 
+  test("an end waits while our move's stamp is unconfirmed: no result, no card, until it is settled", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendMove", "e7e5");
+    // Our next move's receipt is late; the friend resigns meanwhile.
+    await friend(page, "holdReceipts");
+    await play(page, "g1", "f3");
+    await friend(page, "friendResigns");
+    await expect(page.getByTestId("online-pending")).toHaveText(
+      "The game is over. Waiting for your friend's app to confirm the result.",
+    );
+    await expect(page.getByTestId("online-result")).toHaveCount(0);
+    await expect(page.getByTestId("game-over")).toHaveCount(0);
+    await friend(page, "releaseReceipts");
+    await expect(page.getByTestId("online-pending")).toHaveCount(0);
+    const card = page.getByTestId("game-over");
+    await expect(card).toContainText("You won!");
+    await expect(card).toContainText("Your friend resigned · 1-0");
+  });
+
   test("both press Rematch at the same moment: the offers cross and the rematch starts", async ({ page }) => {
     await openApp(page);
     await createAndStart(page);
