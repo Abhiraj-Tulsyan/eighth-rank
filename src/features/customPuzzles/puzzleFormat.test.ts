@@ -9,11 +9,13 @@ import {
   type PortablePuzzle,
   PUZZLE_FORMAT,
   PuzzlePgnError,
+  pgnToInput,
   puzzleFromPgn,
   puzzleProblem,
   puzzleToPgn,
   SOLUTION_VERSION,
   storedProblem,
+  storedToPgn,
   toInput,
   toPortable,
 } from "./puzzleFormat";
@@ -130,6 +132,18 @@ describe("PGN", () => {
       fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
       line: ["e2e4"],
     });
+  });
+
+  it("goes from a stored puzzle to PGN and back to what is stored", () => {
+    const stored = madePuzzle();
+    expect(pgnToInput(storedToPgn(stored))).toEqual({
+      name: stored.name,
+      note: stored.note,
+      fen: stored.fen,
+      solution: stored.solution,
+    });
+    // A PGN without a name keeps none: the person names it before it is saved.
+    expect(pgnToInput("1. e4 *").name).toBe("");
   });
 
   it("says in plain words why a PGN is not a puzzle", () => {

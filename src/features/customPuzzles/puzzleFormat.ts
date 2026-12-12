@@ -160,3 +160,13 @@ export function puzzleFromPgn(text: string): PortablePuzzle {
   const note = (game.comments ?? []).join(" ").trim();
   return { name: event === "?" ? "" : event, note: note || null, fen, line };
 }
+
+/** A stored puzzle as PGN: what a lesson or a share sends. */
+export function storedToPgn(p: CustomPuzzle): string {
+  return puzzleToPgn(toPortable(p));
+}
+
+/** A puzzle from PGN, ready to be stored (throws PuzzlePgnError when it is not a playable puzzle). */
+export function pgnToInput(text: string): CustomPuzzleInput {
+  return toInput(puzzleFromPgn(text));
+}

@@ -385,11 +385,3 @@ export function problems(setup: EditorSetup): string[] {
 export function readyFen(setup: EditorSetup): string | null {
   return problems(setup).length === 0 ? editorFen(setup) : null;
 }
-
-/** "White to play", "Black to play". */
-export function sideToPlay(fen: string): string {
-  return `${SIDE[positionFromFen(fen).turn]} to play`;
-}
-
-/** The board part of a FEN: what chessground draws. */
-export { placementFen } from "@/features/learn/vision/positionMemory";

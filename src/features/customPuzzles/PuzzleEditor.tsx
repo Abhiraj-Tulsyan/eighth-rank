@@ -356,17 +356,21 @@ function SolutionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
   };
   const last = game.moves.at(-1);
   const lastQuality = qualityOf(game.moves.length - 1);
-  const badges: BoardBadge[] =
-    last && lastQuality
-      ? [
-          {
-            square: last.to,
-            text: QUALITY_LABEL[lastQuality].symbol,
-            color: QUALITY_LABEL[lastQuality].color,
-            name: lastQuality,
-          },
-        ]
-      : [];
+  // The same array while the mark stays, so the board does not redraw its shapes on every engine line.
+  const badges = useMemo<BoardBadge[]>(
+    () =>
+      last && lastQuality
+        ? [
+            {
+              square: last.to,
+              text: QUALITY_LABEL[lastQuality].symbol,
+              color: QUALITY_LABEL[lastQuality].color,
+              name: lastQuality,
+            },
+          ]
+        : [],
+    [last, lastQuality],
+  );
   const best = analysis.fen === fen ? analysis.lines[0] : undefined;
 
   const onMove = (from: SquareName, to: SquareName) => {

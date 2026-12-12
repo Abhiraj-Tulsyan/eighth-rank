@@ -14,7 +14,7 @@ import {
   IconRepeat,
   IconTrash,
 } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { longDate } from "@/features/myPuzzles/days";
 import { PuzzleBoard, PuzzleFeedback, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
@@ -57,7 +57,8 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
   }, []);
 
   const current = puzzles?.find((p) => p.id === trying) ?? null;
-  const problem = current ? storedProblem(current) : null;
+  // Checked by the rules once per puzzle shown, not on every move.
+  const problem = useMemo(() => (current ? storedProblem(current) : null), [current]);
   const { start } = play;
   // A new puzzle on the board whenever another one is chosen, or this one was changed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the puzzle's id and version decide

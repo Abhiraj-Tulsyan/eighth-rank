@@ -41,6 +41,7 @@ describe("setting up the position", () => {
     expect(draft().changed).toBe(false);
     store().place("e1"); // nothing picked: nothing happens
     expect(draft().setup.placement).toEqual({});
+    expect(draft().changed).toBe(false);
     store().pick("K");
     store().place("e1");
     store().pick("k");
@@ -277,16 +278,21 @@ describe("with the editor closed", () => {
 });
 
 describe("the list", () => {
-  it("loads the puzzles; a puzzle tried that is gone is no longer on the board", async () => {
-    const puzzles = [madePuzzle()];
+  it("loads the puzzles with the newest on the board; one chosen stays, one gone is replaced by the newest", async () => {
+    const puzzles = [madePuzzle({ id: "newest" }), madePuzzle({ id: "older" })];
     mockCommands({ customPuzzlesList: () => puzzles });
-    store().tryPuzzle("gone");
     await store().load();
     expect(store().puzzles).toEqual(puzzles);
-    expect(store().trying).toBeNull();
-    store().tryPuzzle(puzzles[0]?.id ?? null);
+    expect(store().trying).toBe("newest");
+    store().tryPuzzle("older");
     await store().load();
-    expect(store().trying).toBe(puzzles[0]?.id);
+    expect(store().trying).toBe("older");
+    store().tryPuzzle("gone");
+    await store().load();
+    expect(store().trying).toBe("newest");
+    mockCommands({ customPuzzlesList: () => [] });
+    await store().load();
+    expect(store().trying).toBeNull();
   });
 
   it("says when the puzzles cannot be loaded", async () => {

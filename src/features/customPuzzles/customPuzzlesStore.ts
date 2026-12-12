@@ -74,7 +74,7 @@ interface CustomPuzzlesState {
   /** Newest first; null until loaded. */
   puzzles: CustomPuzzle[] | null;
   loadError: string | null;
-  /** The puzzle on the board to try (list view). */
+  /** The puzzle on the board to try (list view): the newest, until another is chosen. */
   trying: string | null;
   /** Said once after a save, over the puzzle just saved. */
   saved: string | null;
@@ -179,7 +179,8 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
         set((s) => ({
           puzzles,
           loadError: null,
-          trying: puzzles.some((p) => p.id === s.trying) ? s.trying : null,
+          // The puzzle tried stays on the board; otherwise the newest one is.
+          trying: puzzles.some((p) => p.id === s.trying) ? s.trying : (puzzles[0]?.id ?? null),
         }));
       } catch (err) {
         set({ puzzles: [], loadError: `Your puzzles could not be loaded: ${message(err)}` });
@@ -220,11 +221,9 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
     },
 
     place(square) {
-      setSetup((setup) =>
-        get().draft?.picked
-          ? withPlacement(setup, clickWithPiece(setup.placement, square, get().draft?.picked as PieceCode))
-          : setup,
-      );
+      const picked = get().draft?.picked;
+      if (!picked) return;
+      setSetup((setup) => withPlacement(setup, clickWithPiece(setup.placement, square, picked)));
     },
 
     setPlacement(placement) {

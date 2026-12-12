@@ -21,7 +21,6 @@ import {
   readyFen,
   removePiece,
   setupFromFen,
-  sideToPlay,
   startingSetup,
   withCastling,
   withEpSquare,
@@ -108,7 +107,6 @@ describe("the side to play", () => {
     expect(black.epSquare).toBeNull();
     expect(editorFen(black)).toBe("4k3/8/8/3pP3/8/8/8/4K3 b - - 0 2");
     expect(withTurn(s, "white")).toBe(s);
-    expect(sideToPlay(editorFen(black))).toBe("Black to play");
   });
 });
 
