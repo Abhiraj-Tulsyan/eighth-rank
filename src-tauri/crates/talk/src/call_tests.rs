@@ -873,27 +873,89 @@ fn a_socket_that_cannot_open() {
     assert!(matches!(err, Some(ChannelError::Internal(_))), "{err:?}");
 }
 
-/// A computer whose microphone hears its own speaker: what it plays comes
-/// back after `delay` (the speaker's buffer and the room) at `gain`, with
-/// its own talker (silence here) on top. Paced in real time like `TestAudio`.
+/// A computer whose microphone hears its own speaker, as real sound
+/// devices do: they keep their own clock, apart from the channel's thread.
+/// The speaker takes what it was given from its queue, 10 ms at a time,
+/// once 40 ms are waiting (and again after running dry, as `CpalAudio`'s
+/// speaker does); what it plays reaches the microphone through the room
+/// (`delay` later, at `gain`); the microphone's sound waits in its own
+/// queue until the channel reads it. The channel's thread may be held up
+/// (`stall`: every so many frames it read, for so long: a busy computer, a
+/// slow CI runner) and its reads and plays come in bursts then, but the
+/// devices keep time, so the echo stays the same sound, the same delay
+/// after it was played: the echo path a real room has.
 struct EchoingRoom {
     started: Option<Instant>,
-    frames: u64,
-    /// What was played and has not come back yet.
-    played: std::collections::VecDeque<f32>,
+    /// Device ticks (10 ms) done so far.
+    ticks: u64,
+    /// Given to the speaker, not played yet.
+    queue: std::collections::VecDeque<f32>,
+    primed: bool,
+    /// Played, on its way through the room (starts as `delay` of silence).
+    room: std::collections::VecDeque<f32>,
+    /// Heard by the microphone, not read yet.
+    mic: std::collections::VecDeque<f32>,
     gain: f32,
+    stall: Option<(u64, Duration)>,
+    reads: u64,
     /// Everything that reached the microphone (to measure the echo).
     heard: Arc<Mutex<Vec<f32>>>,
 }
+
+const TICK: usize = crate::FRAME / 2;
 
 impl EchoingRoom {
     fn new(delay_ms: usize, gain: f32) -> EchoingRoom {
         EchoingRoom {
             started: None,
-            frames: 0,
-            played: std::iter::repeat_n(0.0, delay_ms * 48).collect(),
+            ticks: 0,
+            queue: std::collections::VecDeque::new(),
+            primed: false,
+            room: std::iter::repeat_n(0.0, delay_ms * 48).collect(),
+            mic: std::collections::VecDeque::new(),
             gain,
+            stall: None,
+            reads: 0,
             heard: Arc::default(),
+        }
+    }
+
+    /// The channel's thread is held up for `pause` every `every` frames it reads.
+    fn stalling(mut self, every: u64, pause: Duration) -> EchoingRoom {
+        self.stall = Some((every, pause));
+        self
+    }
+
+    /// The devices' clock: every 10 ms gone by, the speaker plays 10 ms and
+    /// the microphone hears 10 ms.
+    fn keep_time(&mut self) {
+        let Some(started) = self.started else {
+            return;
+        };
+        let due = started.elapsed().as_millis() as u64 / 10;
+        while self.ticks < due {
+            self.ticks += 1;
+            self.primed |= self.queue.len() >= 4 * TICK;
+            for _ in 0..TICK {
+                let played = if self.primed {
+                    self.queue.pop_front()
+                } else {
+                    None
+                };
+                // Ran dry: silence, then 40 ms again before playing.
+                self.primed &= played.is_some();
+                self.room.push_back(played.unwrap_or(0.0));
+                let echo = self.room.pop_front().unwrap_or(0.0) * self.gain;
+                self.mic.push_back(echo);
+            }
+        }
+        // At most 200 ms wait on either side, as in `CpalAudio`.
+        let max = 20 * TICK;
+        while self.queue.len() > max {
+            self.queue.pop_front();
+        }
+        while self.mic.len() > max {
+            self.mic.pop_front();
         }
     }
 }
@@ -906,19 +968,23 @@ impl crate::AudioIo for EchoingRoom {
         Ok(())
     }
     fn mic_frame(&mut self) -> Option<Vec<f32>> {
-        let started = self.started?;
-        if started.elapsed() < Duration::from_millis(20 * (self.frames + 1)) {
+        self.keep_time();
+        if self.mic.len() < crate::FRAME {
             return None;
         }
-        self.frames += 1;
-        let frame: Vec<f32> = (0..crate::FRAME)
-            .map(|_| self.played.pop_front().unwrap_or(0.0) * self.gain)
-            .collect();
+        self.reads += 1;
+        if let Some((every, pause)) = self.stall
+            && self.reads.is_multiple_of(every)
+        {
+            std::thread::sleep(pause);
+        }
+        let frame: Vec<f32> = self.mic.drain(..crate::FRAME).collect();
         self.heard.lock().unwrap().extend_from_slice(&frame);
         Some(frame)
     }
     fn play_frame(&mut self, frame: &[f32]) {
-        self.played.extend(frame);
+        self.keep_time();
+        self.queue.extend(frame);
     }
     fn stop(&mut self) {
         self.started = None;
@@ -931,14 +997,32 @@ impl crate::AudioIo for EchoingRoom {
 /// level its voice reached B's microphone; with it, what comes back to A
 /// is at least 20 dB below that (ITU-T G.168) once it has converged.
 #[test]
+#[test]
 fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
+    let erle = echo_taken_out(EchoingRoom::new(120, 0.5));
+    assert!(erle >= 20.0, "{erle:.1} dB");
+}
+
+/// The same on a busy computer (CI's macOS and Windows runners were):
+/// the channel's thread is held up 35 ms every third frame it reads, so its
+/// reads and plays come late and in bursts. The sound devices keep their
+/// own time, so the echo is still the same sound at the same delay, and it
+/// is still taken out. (Run against a speaker that played only when the
+/// thread read the microphone, these hold-ups chopped the echo and moved
+/// its delay at every one: 3 dB taken out, as the runners showed.)
+#[test]
+fn a_busy_computer_still_does_not_send_our_voice_back() {
+    let erle = echo_taken_out(EchoingRoom::new(120, 0.5).stalling(3, Duration::from_millis(35)));
+    assert!(erle >= 20.0, "{erle:.1} dB");
+}
+
+fn echo_taken_out(room: EchoingRoom) -> f64 {
     let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
     let board = Switchboard::new(sfu.clone());
     let speech = Arc::new(crate::echo::tests::speechlike(21, 130.0, 6.0));
     let a_audio = TestAudio::silence();
     *a_audio.source().lock().unwrap() = Source::Samples(speech);
     let a = join(&board, 0, a_audio, keys(0), local());
-    let room = EchoingRoom::new(120, 0.5);
     let echo_in_b = room.heard.clone();
     let events = Log::default();
     let log = events.clone();
@@ -975,8 +1059,8 @@ fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
         10.0 * came_back.max(1e-20).log10()
     );
     assert!(echo_at_b > 1e-4, "B's microphone heard A: {echo_at_b}");
-    assert!(erle >= 20.0, "{erle:.1} dB");
     *a.source.lock().unwrap() = Source::Silence;
     a.channel.leave();
     b.leave();
+    erle
 }
