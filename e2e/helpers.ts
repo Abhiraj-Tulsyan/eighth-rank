@@ -32,13 +32,15 @@ export async function clickMove(page: Page, from: string, to: string): Promise<v
  * Plays moves like a person: after each one, waits until the app has recorded
  * it. (chessground reports a move about 1 ms after the mouse is released; a
  * test robot clicking faster than that would lose the next click, a human
- * cannot.)
+ * cannot.) Against the computer its reply can be recorded before the first
+ * look, so the list may have grown by more than the move played; the test
+ * checks the moves themselves.
  */
 export async function playMoves(page: Page, list: readonly (readonly [string, string])[]): Promise<void> {
   for (const [from, to] of list) {
     const before = (await moves(page)).length;
     await clickMove(page, from, to);
-    await expect.poll(async () => (await moves(page)).length).toBe(before + 1);
+    await expect.poll(async () => (await moves(page)).length).toBeGreaterThanOrEqual(before + 1);
   }
 }
 

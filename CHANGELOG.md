@@ -15,13 +15,14 @@ All notable changes are listed here. The format follows
   1,175 World Championship games, from 1886 to 2026.
 - **Championships: World Rapid and World Blitz.** Learn → World Championships is now
   **Championships**, with three parts: the World Championship matches (as before), **World
-  Rapid** and **World Blitz**, open and women's, 2024 and 2025: every game the official lichess
-  broadcasts recorded, board by board, each result checked against the official one (9,414
-  games). Pick a year and a section to see
-  its champion, as FIDE reported them, and its rounds; a round lists its boards; type a player's
-  name to see every game they played in that edition. A game opens move by move, as the matches
-  do, and goes to Analysis in one click. Each section's games load only when it is opened, so the
-  app starts as fast as before. The games are CC BY-SA 4.0, from lichess.org.
+  Rapid** and **World Blitz**, open and women's, 2024 and 2025: 9,414 games from the official
+  lichess broadcasts, board by board, every Swiss result the official one (games whose broadcast
+  disagrees with the official results are left out: 10). Pick a year and a section to see its
+  champion, as FIDE reported them, and its rounds; a round lists its boards; type a player's name
+  to see every game they played in that edition. A game opens move by move, as the matches do,
+  and goes to Analysis in one click. Each section's games load only when it is opened, so the
+  app starts as fast as before. The games are CC BY-SA 4.0, from lichess.org. 2023 and earlier
+  editions come later: their broadcasts need more cleaning than is safe to do by script.
 - **Credits**, a page opened from the status bar (bottom right): every piece 8th Rank ships that
   others made, what it is used for, where it comes from and its licence (the engine, the board and
   pieces, the rules library, the puzzles, the openings, the championship games, the voice models,
