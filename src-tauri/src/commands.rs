@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::db::custom_puzzles;
 use crate::db::my_puzzles::{self, Day};
 use crate::db::puzzles as db_puzzles;
 use crate::db::vision;
@@ -425,6 +426,51 @@ pub async fn my_puzzles_delete(
     id: String,
 ) -> Result<bool, CommandError> {
     Ok(my_puzzles::delete(&state.db()?.lock(), &id)?)
+}
+
+/// Every puzzle you made, the newest first.
+#[tauri::command]
+pub async fn custom_puzzles_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<custom_puzzles::CustomPuzzle>, CommandError> {
+    Ok(custom_puzzles::list(&state.db()?.lock())?)
+}
+
+/// Saves a puzzle you made and returns it with its id.
+#[tauri::command]
+pub async fn custom_puzzles_create(
+    state: State<'_, AppState>,
+    puzzle: custom_puzzles::CustomPuzzleInput,
+) -> Result<custom_puzzles::CustomPuzzle, CommandError> {
+    Ok(custom_puzzles::create(
+        &state.db()?.lock(),
+        &puzzle,
+        now_ms(),
+    )?)
+}
+
+/// Replaces the name, position, solution and note of a puzzle you made.
+#[tauri::command]
+pub async fn custom_puzzles_update(
+    state: State<'_, AppState>,
+    id: String,
+    puzzle: custom_puzzles::CustomPuzzleInput,
+) -> Result<custom_puzzles::CustomPuzzle, CommandError> {
+    Ok(custom_puzzles::update(
+        &state.db()?.lock(),
+        &id,
+        &puzzle,
+        now_ms(),
+    )?)
+}
+
+/// Deletes a puzzle you made. False if there was none.
+#[tauri::command]
+pub async fn custom_puzzles_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, CommandError> {
+    Ok(custom_puzzles::delete(&state.db()?.lock(), &id)?)
 }
 
 /// The most recent unfinished game, to continue it.
@@ -1324,7 +1370,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 4);
+        assert_eq!(info["database"]["schemaVersion"], 5);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1664,6 +1710,8 @@ mod ipc_tests {
             ("my_puzzles_list", json!({})),
             ("my_puzzles_due_count", json!({ "today": "2026-12-11" })),
             ("my_puzzles_delete", json!({ "id": "x" })),
+            ("custom_puzzles_list", json!({})),
+            ("custom_puzzles_delete", json!({ "id": "x" })),
         ] {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
@@ -2034,6 +2082,83 @@ mod ipc_tests {
         assert_eq!(
             invoke(&app, "my_puzzles_delete", json!({ "id": id })).unwrap(),
             false
+        );
+    }
+
+    #[test]
+    fn puzzles_you_make_are_created_listed_edited_and_deleted_through_ipc() {
+        let app = app();
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([])
+        );
+        // 1.e4 e5 2.Bc4 Nc6 3.Qh5 Nf6: 4.Qxf7 is mate.
+        let fen = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
+        let made = invoke(
+            &app,
+            "custom_puzzles_create",
+            json!({ "puzzle": { "name": "Mate on f7", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": "Scholar's mate" } }),
+        )
+        .unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        assert_eq!(made["name"], "Mate on f7");
+        assert_eq!(made["fen"], fen);
+        assert_eq!(made["solution"], json!({ "v": 1, "line": ["h5f7"] }));
+        assert_eq!(made["side"], "white");
+        assert_eq!(made["format"], 1);
+        assert_eq!(made["problem"], Value::Null);
+        assert_eq!(made["note"], "Scholar's mate");
+        assert_eq!(made["createdAt"], made["updatedAt"]);
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([made])
+        );
+
+        // Edited: another name, no note.
+        let edited = invoke(
+            &app,
+            "custom_puzzles_update",
+            json!({ "id": id, "puzzle": { "name": "Mate in one", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+        )
+        .unwrap();
+        assert_eq!(edited["id"], id.as_str());
+        assert_eq!(edited["name"], "Mate in one");
+        assert_eq!(edited["note"], Value::Null);
+        assert_eq!(edited["createdAt"], made["createdAt"]);
+
+        // Bad input says why; an unknown puzzle is not found.
+        for args in [
+            json!({ "puzzle": { "name": "", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": [] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5h8"] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": "nonsense", "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+        ] {
+            assert_eq!(
+                invoke(&app, "custom_puzzles_create", args).unwrap_err()["kind"],
+                "invalidInput"
+            );
+        }
+        assert_eq!(
+            invoke(
+                &app,
+                "custom_puzzles_update",
+                json!({ "id": "nope", "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+            )
+            .unwrap_err()["kind"],
+            "notFound"
+        );
+
+        assert_eq!(
+            invoke(&app, "custom_puzzles_delete", json!({ "id": id })).unwrap(),
+            true
+        );
+        assert_eq!(
+            invoke(&app, "custom_puzzles_delete", json!({ "id": id })).unwrap(),
+            false
+        );
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([])
         );
     }
 

@@ -1,0 +1,583 @@
+/**
+ * Create a puzzle (or change one), in two steps:
+ * 1. the position: pieces dragged on and off the board (EditorBoard), the
+ *    side to play, castling and en passant where they apply, and what is
+ *    wrong with the position in plain words until it is fixed;
+ * 2. the solution, played on the board for both sides with the engine's help
+ *    (eval bar, engine lines, move marks; each can be switched off), then a
+ *    name and a note, and Save.
+ */
+import {
+  ActionIcon,
+  Alert,
+  Button,
+  Checkbox,
+  Divider,
+  Group,
+  Paper,
+  SegmentedControl,
+  Stack,
+  Switch,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconArrowBack,
+  IconArrowsUpDown,
+  IconChessKnight,
+  IconDeviceFloppy,
+  IconEraser,
+  IconFileImport,
+  IconPlayerSkipBack,
+  IconPlayerTrackNext,
+} from "@tabler/icons-react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { addAnalysisViewer, useAnalysisStore } from "@/features/analysis/analysis";
+import { EngineLines } from "@/features/analysis/EngineLines";
+import { EvalBar } from "@/features/analysis/EvalBar";
+import { moveKey, QUALITY_LABEL } from "@/features/analysis/moveQuality";
+import { Board, type BoardBadge } from "@/features/board/Board";
+import { PromotionDialog } from "@/features/board/PromotionDialog";
+import {
+  checkedColor,
+  currentFen,
+  gameOutcome,
+  legalDests,
+  needsPromotion,
+  positionFromFen,
+  type Role,
+  type SquareName,
+} from "@/features/game/game";
+import { pieceName } from "@/features/learn/vision/positionMemory";
+import classes from "@/features/puzzles/PuzzlesPage.module.css";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useMoveSounds } from "@/features/sound/useMoveSounds";
+import own from "./CustomPuzzles.module.css";
+import { type Draft, MAX_NAME, MAX_NOTE, useCustomPuzzlesStore } from "./customPuzzlesStore";
+import { EditorBoard } from "./EditorBoard";
+import { type CastlingRight, castlingOptions, editorFen, epOptions, problems } from "./editor";
+import { MAX_SOLUTION_PLIES, solutionGame, solutionProblem } from "./solution";
+
+const store = useCustomPuzzlesStore.getState;
+const SIDE = { white: "White", black: "Black" } as const;
+const PROMOTION_LETTER: Partial<Record<Role, string>> = { queen: "q", rook: "r", bishop: "b", knight: "n" };
+const CASTLING_LABEL: Record<CastlingRight, string> = {
+  K: "White can castle short (O-O)",
+  Q: "White can castle long (O-O-O)",
+  k: "Black can castle short (O-O)",
+  q: "Black can castle long (O-O-O)",
+};
+
+export function PuzzleEditor({ tabs }: { tabs: ReactNode }) {
+  const draft = useCustomPuzzlesStore((s) => s.draft);
+  if (!draft) return null;
+  return draft.stage === "position" ? (
+    <PositionStep tabs={tabs} draft={draft} />
+  ) : (
+    <SolutionStep tabs={tabs} draft={draft} />
+  );
+}
+
+/** The editor's title, which step this is, and Cancel (asking first when something was changed). */
+function EditorHeader({ draft, step }: { draft: Draft; step: string }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className={own.header}>
+      <Group justify="space-between" wrap="nowrap" mih={32}>
+        <Title order={4}>{draft.id ? "Edit puzzle" : "New puzzle"}</Title>
+        {confirm ? (
+          <Group gap={4} wrap="nowrap">
+            <Text size="xs">Leave without saving?</Text>
+            <Button size="compact-xs" color="red" onClick={() => store().close()}>
+              Leave
+            </Button>
+            <Button size="compact-xs" variant="default" onClick={() => setConfirm(false)}>
+              Stay
+            </Button>
+          </Group>
+        ) : (
+          <Button
+            size="compact-sm"
+            variant="subtle"
+            color="gray"
+            onClick={() => (draft.changed ? setConfirm(true) : store().close())}
+          >
+            Cancel
+          </Button>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed" fw={600} data-testid="editor-step">
+        {step}
+      </Text>
+    </div>
+  );
+}
+
+function FenLoader() {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const load = () => {
+    const why = store().loadFen(text);
+    setError(why);
+    if (!why) setText("");
+  };
+  return (
+    <Stack gap={4}>
+      <Group gap="xs" wrap="nowrap" align="flex-start">
+        <TextInput
+          size="xs"
+          flex={1}
+          aria-label="FEN"
+          placeholder="Paste a FEN"
+          value={text}
+          error={error}
+          onChange={(e) => {
+            setText(e.currentTarget.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") load();
+          }}
+        />
+        <Button size="xs" variant="default" leftSection={<IconFileImport size={14} />} onClick={load}>
+          Load
+        </Button>
+      </Group>
+    </Stack>
+  );
+}
+
+function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
+  const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
+  const { setup } = draft;
+  const found = useMemo(() => problems(setup), [setup]);
+  const castling = castlingOptions(setup.placement);
+  const enPassant = useMemo(() => epOptions(setup), [setup]);
+  const fen = editorFen(setup);
+
+  return (
+    <div className={classes.page}>
+      <div className={classes.boardArea}>
+        <div className={classes.boardFrame}>
+          <EditorBoard
+            placement={setup.placement}
+            orientation={draft.orientation}
+            coordinates={coordinates}
+            picked={draft.picked}
+            onChange={(placement) => store().setPlacement(placement)}
+            onPlace={(square) => store().place(square)}
+            onPick={(code) => store().pick(code)}
+          />
+        </div>
+      </div>
+
+      <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="puzzle-editor">
+        {tabs}
+        <EditorHeader draft={draft} step="Step 1 of 2: set up the position" />
+        <div className={own.content}>
+          <Stack gap="sm" p="sm">
+            <Text size="sm">
+              Drag pieces onto the board from above and under it; drag a piece off the board to take it away.
+              Or pick a piece, then click squares.
+            </Text>
+            {draft.picked && (
+              <Group gap="xs" wrap="nowrap" data-testid="editor-picked">
+                <Text size="sm" fw={600}>
+                  Clicks put a {pieceName(draft.picked)} on the board (click it again to take it off).
+                </Text>
+                <Button size="compact-xs" variant="default" onClick={() => store().pick(null)}>
+                  Stop
+                </Button>
+              </Group>
+            )}
+            <Group gap="xs">
+              <Button
+                size="xs"
+                variant="default"
+                leftSection={<IconEraser size={14} />}
+                onClick={() => store().clear()}
+              >
+                Clear board
+              </Button>
+              <Button
+                size="xs"
+                variant="default"
+                leftSection={<IconChessKnight size={14} />}
+                onClick={() => store().startFrom("start")}
+              >
+                Starting position
+              </Button>
+              <Button size="xs" variant="default" onClick={() => store().startFrom("analysis")}>
+                From the Analysis board
+              </Button>
+              <Tooltip label="Flip board" openDelay={400}>
+                <ActionIcon
+                  variant="default"
+                  size={30}
+                  aria-label="Flip board"
+                  onClick={() => store().flip()}
+                >
+                  <IconArrowsUpDown size={16} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+            <FenLoader />
+
+            <div>
+              <Text size="xs" fw={600} c="dimmed" mb={4}>
+                Side to play (the one who solves the puzzle)
+              </Text>
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                aria-label="Side to play"
+                value={setup.turn}
+                onChange={(turn) => store().setTurn(turn as "white" | "black")}
+                data={[
+                  { value: "white", label: "White to play" },
+                  { value: "black", label: "Black to play" },
+                ]}
+              />
+            </div>
+            {castling.length > 0 && (
+              <Stack gap={6} data-testid="editor-castling">
+                {castling.map((right) => (
+                  <Checkbox
+                    key={right}
+                    size="xs"
+                    label={CASTLING_LABEL[right]}
+                    checked={setup.castling[right]}
+                    onChange={(e) => store().setCastling(right, e.currentTarget.checked)}
+                  />
+                ))}
+              </Stack>
+            )}
+            {enPassant.length > 0 && (
+              <Stack gap={6} data-testid="editor-en-passant">
+                {enPassant.map((option) => (
+                  <Checkbox
+                    key={option.square}
+                    size="xs"
+                    label={`${SIDE[setup.turn === "white" ? "black" : "white"]}'s last move was ${option.from}–${option.to}: ${SIDE[setup.turn]} may take it en passant on ${option.square}`}
+                    checked={setup.epSquare === option.square}
+                    onChange={(e) => store().setEpSquare(e.currentTarget.checked ? option.square : null)}
+                  />
+                ))}
+              </Stack>
+            )}
+
+            {found.length > 0 ? (
+              <Alert
+                color="orange"
+                variant="light"
+                py="xs"
+                title="Fix this first"
+                data-testid="editor-problems"
+              >
+                <ul className={own.problems}>
+                  {found.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+              </Alert>
+            ) : (
+              <Text size="sm" c="teal" fw={600} data-testid="editor-ready">
+                The position is ready.
+              </Text>
+            )}
+            {draft.solutionCleared ? (
+              <Text size="xs" c="dimmed" data-testid="editor-solution-cleared">
+                The position changed, so the solution you played was cleared.
+              </Text>
+            ) : (
+              draft.fen &&
+              draft.solution.length > 0 &&
+              draft.fen === fen && (
+                <Text size="xs" c="dimmed">
+                  Changing the position clears the solution you played.
+                </Text>
+              )
+            )}
+            <Button
+              rightSection={<IconPlayerTrackNext size={16} />}
+              disabled={found.length > 0}
+              onClick={() => store().toSolution()}
+            >
+              Next: play the solution
+            </Button>
+            <Text size="xs" c="dimmed" data-testid="editor-fen">
+              {fen}
+            </Text>
+          </Stack>
+        </div>
+      </Paper>
+    </div>
+  );
+}
+
+/** The engine follows the end of the solution while any help is on; nothing runs otherwise. */
+function useEngineHelp(on: boolean, startFen: string, moves: readonly string[], fen: string) {
+  useEffect(() => {
+    if (!on) return;
+    return addAnalysisViewer();
+  }, [on]);
+  const line = moves.join(" ");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the line's text stands for its moves
+  useEffect(() => {
+    useAnalysisStore.setState({ board: on ? { startFen, moves: [...moves], fen } : null });
+  }, [on, startFen, line, fen]);
+  useEffect(() => () => useAnalysisStore.setState({ board: null }), []);
+}
+
+function SolutionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
+  const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
+  const help = useCustomPuzzlesStore((s) => s.help);
+  const analysis = useAnalysisStore();
+  const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
+  const [sync, setSync] = useState(0);
+  const startFen = draft.fen as string;
+  const game = useMemo(() => solutionGame(startFen, draft.solution), [startFen, draft.solution]);
+  const fen = currentFen(game);
+  const pos = useMemo(() => positionFromFen(fen), [fen]);
+  const ended = gameOutcome(pos);
+  const full = draft.solution.length >= MAX_SOLUTION_PLIES;
+  const solver = positionFromFen(startFen).turn;
+  useMoveSounds(game);
+  useEngineHelp(help.evalBar || help.lines || help.marks, game.startFen, draft.solution, fen);
+
+  const qualityOf = (i: number) => {
+    const move = game.moves[i];
+    if (!help.marks || !move) return null;
+    const before = i === 0 ? game.startFen : (game.moves[i - 1]?.fenAfter ?? "");
+    return analysis.judgements[moveKey(before, move.uci)] ?? null;
+  };
+  const last = game.moves.at(-1);
+  const lastQuality = qualityOf(game.moves.length - 1);
+  const badges: BoardBadge[] =
+    last && lastQuality
+      ? [
+          {
+            square: last.to,
+            text: QUALITY_LABEL[lastQuality].symbol,
+            color: QUALITY_LABEL[lastQuality].color,
+            name: lastQuality,
+          },
+        ]
+      : [];
+  const best = analysis.fen === fen ? analysis.lines[0] : undefined;
+
+  const onMove = (from: SquareName, to: SquareName) => {
+    if (needsPromotion(pos, from, to)) {
+      setPromotion({ from, to });
+      return;
+    }
+    if (!store().play(`${from}${to}`)) setSync((n) => n + 1);
+  };
+
+  const unfinished = solutionProblem(startFen, draft.solution);
+  const start = positionFromFen(startFen);
+  const blackFirst = start.turn === "black";
+
+  return (
+    <div className={classes.page}>
+      <div className={classes.boardArea}>
+        <div className={classes.boardFrame}>
+          <Board
+            fen={fen}
+            orientation={draft.orientation}
+            turnColor={pos.turn}
+            dests={ended || full ? new Map() : legalDests(pos)}
+            lastMove={last ? [last.from, last.to] : undefined}
+            check={checkedColor(pos)}
+            coordinates={coordinates}
+            interactive={!ended && !full}
+            syncToken={sync}
+            onMove={onMove}
+            badges={badges}
+            aside={
+              help.evalBar ? (
+                <EvalBar
+                  score={best?.score ?? null}
+                  turn={pos.turn}
+                  orientation={draft.orientation}
+                  outcome={ended}
+                />
+              ) : undefined
+            }
+          />
+        </div>
+        <Group gap={6} justify="center">
+          <Button
+            variant="default"
+            leftSection={<IconArrowBack size={16} />}
+            disabled={draft.solution.length === 0}
+            onClick={() => store().takeBack()}
+          >
+            Take back
+          </Button>
+          <Button
+            variant="default"
+            leftSection={<IconPlayerSkipBack size={16} />}
+            disabled={draft.solution.length === 0}
+            onClick={() => store().restart()}
+          >
+            Start again
+          </Button>
+          <Tooltip label="Flip board" openDelay={400}>
+            <ActionIcon
+              variant="default"
+              size="lg"
+              aria-label="Flip board"
+              onClick={() => store().flip()}
+              ml="sm"
+            >
+              <IconArrowsUpDown size={18} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
+      </div>
+
+      <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="puzzle-editor">
+        {tabs}
+        <EditorHeader draft={draft} step="Step 2 of 2: play the solution, then name the puzzle" />
+        <div className={own.content}>
+          <Stack gap="sm" p="sm">
+            <Text size="sm">
+              Play the solution on the board: {SIDE[solver]}'s moves and the replies. It ends with{" "}
+              {SIDE[solver]}'s move.
+            </Text>
+            <Group gap="md">
+              <Switch
+                size="xs"
+                label="Eval bar"
+                checked={help.evalBar}
+                onChange={(e) => store().setHelp({ evalBar: e.currentTarget.checked })}
+              />
+              <Switch
+                size="xs"
+                label="Engine lines"
+                checked={help.lines}
+                onChange={(e) => store().setHelp({ lines: e.currentTarget.checked })}
+              />
+              <Switch
+                size="xs"
+                label="Move marks"
+                checked={help.marks}
+                onChange={(e) => store().setHelp({ marks: e.currentTarget.checked })}
+              />
+            </Group>
+            {help.lines && (
+              <EngineLines
+                fen={fen}
+                selected={null}
+                onSelect={(line) => line.pv[0] && store().play(line.pv[0])}
+                lineTitle="Play this line's first move"
+              />
+            )}
+
+            {draft.solution.length === 0 ? (
+              <Text size="sm" c="dimmed" data-testid="solution-empty">
+                No moves yet.
+              </Text>
+            ) : (
+              <ol className={own.solution} aria-label="Solution" data-testid="solution-moves">
+                {game.moves.map((move, i) => {
+                  const ply = i + (blackFirst ? 1 : 0);
+                  const number = start.fullmoves + Math.floor(ply / 2);
+                  const white = ply % 2 === 0;
+                  const quality = qualityOf(i);
+                  const prefix = white ? `${number}.` : i === 0 ? `${number}…` : null;
+                  return (
+                    <li key={move.fenAfter} data-uci={move.uci}>
+                      {prefix && <span className={own.moveNumber}>{prefix}</span>}
+                      <span className={i % 2 === 0 ? undefined : own.reply}>{move.san}</span>
+                      {quality && (
+                        <span
+                          className={own.quality}
+                          style={{ color: QUALITY_LABEL[quality].color }}
+                          title={QUALITY_LABEL[quality].name}
+                          data-quality={quality}
+                          data-testid="move-quality"
+                        >
+                          {QUALITY_LABEL[quality].symbol}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+            {unfinished && (
+              <Text size="xs" c="dimmed" data-testid="solution-problem">
+                {unfinished}
+              </Text>
+            )}
+            {full && (
+              <Text size="xs" c="dimmed">
+                That is as long as a solution can be.
+              </Text>
+            )}
+            <Button
+              variant="default"
+              size="xs"
+              w="fit-content"
+              onClick={() => store().toPosition()}
+              data-testid="change-position"
+            >
+              Change the position
+            </Button>
+
+            <Divider />
+            <TextInput
+              label="Name"
+              withAsterisk
+              description={`Up to ${MAX_NAME} characters. Names may repeat.`}
+              placeholder="Mate in two on the back rank"
+              maxLength={MAX_NAME}
+              value={draft.name}
+              onChange={(e) => store().setName(e.currentTarget.value)}
+            />
+            <Textarea
+              label="Note"
+              description="Optional, shown with the puzzle: a hint, or where it comes from."
+              maxLength={MAX_NOTE}
+              autosize
+              minRows={2}
+              maxRows={4}
+              value={draft.note}
+              onChange={(e) => store().setNote(e.currentTarget.value)}
+            />
+            {draft.error && (
+              <Alert color="red" variant="light" py="xs" data-testid="editor-error">
+                {draft.error}
+              </Alert>
+            )}
+            <Button
+              leftSection={<IconDeviceFloppy size={16} />}
+              loading={draft.saving}
+              onClick={() => void store().save()}
+            >
+              Save puzzle
+            </Button>
+          </Stack>
+        </div>
+      </Paper>
+
+      <PromotionDialog
+        opened={promotion !== null}
+        color={pos.turn}
+        onChoose={(role) => {
+          if (promotion) store().play(`${promotion.from}${promotion.to}${PROMOTION_LETTER[role] ?? ""}`);
+          setPromotion(null);
+        }}
+        onCancel={() => {
+          setPromotion(null);
+          setSync((n) => n + 1);
+        }}
+      />
+    </div>
+  );
+}

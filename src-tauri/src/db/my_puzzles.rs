@@ -273,7 +273,7 @@ fn invalid(msg: impl Into<String>) -> AppError {
 }
 
 /// A move in UCI notation: e2e4, e7e8q.
-fn is_uci(text: &str) -> bool {
+pub(crate) fn is_uci(text: &str) -> bool {
     let b = text.as_bytes();
     let square =
         |file: u8, rank: u8| (b'a'..=b'h').contains(&file) && (b'1'..=b'8').contains(&rank);
@@ -284,7 +284,7 @@ fn is_uci(text: &str) -> bool {
 
 /// The first four fields of a FEN (pieces, side to move, castling, en passant),
 /// or None if it does not look like a FEN. Chess legality is the frontend's job.
-fn position_of(fen: &str) -> Option<String> {
+pub(crate) fn position_of(fen: &str) -> Option<String> {
     let fields: Vec<&str> = fen.split(' ').collect();
     let ok = fen.len() <= 100
         && fields.len() == 6

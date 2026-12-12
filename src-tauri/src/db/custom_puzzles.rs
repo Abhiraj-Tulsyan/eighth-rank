@@ -1,0 +1,639 @@
+//! "Create your own puzzle" (migration 0005; the format is in
+//! docs/database.md, "Puzzles you make"): a position you set up, the solution
+//! you played on it (your moves and the replies), a name and an optional note.
+//!
+//! Live lessons will load and send puzzles in this format, so it holds only
+//! the puzzle itself. Every puzzle is checked by the rules of chess (with
+//! shakmaty) when it is written and again when it is read: the position is
+//! legal, every move of the solution is legal in turn, and the solution ends
+//! with a move of the side to solve. The frontend checks the same with
+//! chessops (src/features/customPuzzles/puzzleFormat.ts). Names need not be
+//! unique.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use shakmaty::fen::Fen;
+use shakmaty::uci::UciMove;
+use shakmaty::{CastlingMode, Chess, Color, Position};
+
+use crate::error::{AppError, AppResult};
+
+/// The puzzle format this version writes, and the newest it reads.
+pub const FORMAT: u32 = 1;
+/// The solution format (`"v"` in the solution) this version writes, and the newest it reads.
+pub const SOLUTION_VERSION: u32 = 1;
+/// A name is 1 to 60 characters (after trimming spaces).
+pub const MAX_NAME_CHARS: usize = 60;
+/// A note is at most 200 characters.
+pub const MAX_NOTE_CHARS: usize = 200;
+/// At most 30 moves of the solver's, with the 29 replies between them.
+pub const MAX_SOLUTION_PLIES: usize = 59;
+
+/// The side that solves the puzzle: the side to move in its position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    White,
+    Black,
+}
+
+impl Side {
+    fn as_str(self) -> &'static str {
+        match self {
+            Side::White => "white",
+            Side::Black => "black",
+        }
+    }
+}
+
+/// A puzzle's solution as it is stored: `{"v": 1, "line": ["h5f7"]}`. A later
+/// version may add to the object (other moves that also count, say) without a
+/// migration; `line` always stays the main line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PuzzleSolution {
+    /// The solution's format: 1.
+    pub v: u32,
+    /// UCI moves: the solver's, the reply, the solver's… (it ends with the solver's).
+    pub line: Vec<String>,
+}
+
+/// A puzzle as the editor sends it, to create or to replace one.
+#[derive(Debug, Clone, PartialEq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPuzzleInput {
+    /// "Back-rank mate in two".
+    pub name: String,
+    /// Shown with the puzzle (a hint, where it comes from); none when empty.
+    pub note: Option<String>,
+    /// The start position, the side to solve to move.
+    pub fen: String,
+    pub solution: PuzzleSolution,
+}
+
+/// A stored puzzle.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPuzzle {
+    pub id: String,
+    /// The puzzle format it was written in (1).
+    pub format: u32,
+    pub name: String,
+    pub note: Option<String>,
+    pub fen: String,
+    pub side: Side,
+    pub solution: PuzzleSolution,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Why this version cannot use the puzzle (made by a newer version, or
+    /// damaged), in plain words; none when it can.
+    pub problem: Option<String>,
+}
+
+fn invalid(msg: impl Into<String>) -> AppError {
+    AppError::InvalidInput(msg.into())
+}
+
+/// Checks a puzzle by the rules of chess (standard chess, the FIDE Laws):
+/// the position is legal, every move of `line` is legal in turn, and the line
+/// ends with a move of the side to solve. Returns that side, or why not.
+pub fn check_chess(fen: &str, line: &[String]) -> Result<Side, String> {
+    let parsed = Fen::from_ascii(fen.as_bytes()).map_err(|_| format!("not a FEN: {fen:?}"))?;
+    let mut pos: Chess = parsed
+        .into_position(CastlingMode::Standard)
+        .map_err(|e| format!("the position is not legal ({e})"))?;
+    if pos.is_insufficient_material() {
+        return Err("neither side has the pieces to checkmate".into());
+    }
+    let side = match pos.turn() {
+        Color::White => Side::White,
+        Color::Black => Side::Black,
+    };
+    if line.is_empty() || line.len() > MAX_SOLUTION_PLIES || line.len().is_multiple_of(2) {
+        return Err(format!(
+            "a solution has 1 to {MAX_SOLUTION_PLIES} moves and ends with the solver's move"
+        ));
+    }
+    for (ply, text) in line.iter().enumerate() {
+        let legal = text
+            .parse::<UciMove>()
+            .ok()
+            .and_then(|uci| uci.to_move(&pos).ok());
+        let Some(m) = legal else {
+            return Err(format!(
+                "move {} of the solution ({text:?}) is not legal there",
+                ply + 1
+            ));
+        };
+        pos.play_unchecked(m);
+    }
+    Ok(side)
+}
+
+/// What is stored: the name and note trimmed (an empty note is none), the solution as JSON.
+struct Clean {
+    name: String,
+    note: Option<String>,
+    side: Side,
+    solution: String,
+}
+
+fn validate(p: &CustomPuzzleInput) -> AppResult<Clean> {
+    let name = p.name.trim();
+    let chars = name.chars().count();
+    if chars == 0 || chars > MAX_NAME_CHARS {
+        return Err(invalid(format!(
+            "a puzzle's name is 1-{MAX_NAME_CHARS} characters"
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(invalid("a puzzle's name is one line of text"));
+    }
+    let note = p.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    if note.is_some_and(|n| n.chars().count() > MAX_NOTE_CHARS) {
+        return Err(invalid(format!(
+            "a note is at most {MAX_NOTE_CHARS} characters"
+        )));
+    }
+    if p.solution.v != SOLUTION_VERSION {
+        return Err(invalid(format!(
+            "this version writes solutions of format {SOLUTION_VERSION}, not {}",
+            p.solution.v
+        )));
+    }
+    let side = check_chess(&p.fen, &p.solution.line).map_err(invalid)?;
+    Ok(Clean {
+        name: name.to_owned(),
+        note: note.map(str::to_owned),
+        side,
+        solution: serde_json::to_string(&p.solution).expect("strings serialize"),
+    })
+}
+
+const SELECT: &str = "SELECT id, format, name, note, fen, side, solution, created_at, updated_at FROM custom_puzzles";
+
+/// A row as it is read. A puzzle this version cannot use (written by a newer
+/// one, or damaged) still comes back, with its `problem`: it can be deleted.
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomPuzzle> {
+    let format: u32 = r.get(1)?;
+    let fen: String = r.get(4)?;
+    let side_text: String = r.get(5)?;
+    let side = if side_text == "black" {
+        Side::Black
+    } else {
+        Side::White
+    };
+    let stored: String = r.get(6)?;
+    let parsed = serde_json::from_str::<PuzzleSolution>(&stored);
+    let problem = match &parsed {
+        Err(_) => Some("Its solution cannot be read.".to_owned()),
+        Ok(s) if format > FORMAT || s.v > SOLUTION_VERSION => {
+            Some("It was made with a newer version of 8th Rank.".to_owned())
+        }
+        Ok(s) => check_chess(&fen, &s.line)
+            .err()
+            .map(|why| format!("It is damaged: {why}.")),
+    };
+    Ok(CustomPuzzle {
+        id: r.get(0)?,
+        format,
+        name: r.get(2)?,
+        note: r.get(3)?,
+        fen,
+        side,
+        solution: parsed.unwrap_or(PuzzleSolution {
+            v: SOLUTION_VERSION,
+            line: Vec::new(),
+        }),
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        problem,
+    })
+}
+
+/// Saves a new puzzle and returns it with its id.
+pub fn create(
+    conn: &Connection,
+    input: &CustomPuzzleInput,
+    now_ms: i64,
+) -> AppResult<CustomPuzzle> {
+    let clean = validate(input)?;
+    let id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO custom_puzzles (id, format, name, note, fen, side, solution, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            id,
+            FORMAT,
+            clean.name,
+            clean.note,
+            input.fen,
+            clean.side.as_str(),
+            clean.solution,
+            now_ms
+        ],
+    )?;
+    get(conn, &id)
+}
+
+/// Replaces a puzzle's name, note, position and solution; it keeps its id and
+/// when it was made.
+pub fn update(
+    conn: &Connection,
+    id: &str,
+    input: &CustomPuzzleInput,
+    now_ms: i64,
+) -> AppResult<CustomPuzzle> {
+    let clean = validate(input)?;
+    // A clock set back never makes a puzzle changed before it was made.
+    let changed = conn.execute(
+        "UPDATE custom_puzzles
+         SET format = ?2, name = ?3, note = ?4, fen = ?5, side = ?6, solution = ?7,
+             updated_at = max(?8, created_at)
+         WHERE id = ?1",
+        params![
+            id,
+            FORMAT,
+            clean.name,
+            clean.note,
+            input.fen,
+            clean.side.as_str(),
+            clean.solution,
+            now_ms
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("puzzle {id}")));
+    }
+    get(conn, id)
+}
+
+/// Every puzzle you made, the newest first.
+pub fn list(conn: &Connection) -> AppResult<Vec<CustomPuzzle>> {
+    let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY created_at DESC, id DESC"))?;
+    let rows = stmt.query_map([], row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn get(conn: &Connection, id: &str) -> AppResult<CustomPuzzle> {
+    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row)
+        .optional()?
+        .ok_or_else(|| AppError::NotFound(format!("puzzle {id}")))
+}
+
+/// Deletes a puzzle. False if there was none.
+pub fn delete(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.execute("DELETE FROM custom_puzzles WHERE id = ?1", [id])? > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::{NOW, migrated_memory_db};
+
+    /// 1.e4 e5 2.Bc4 Nc6 3.Qh5 Nf6: White's queen and bishop aim at f7, and 4.Qxf7 is mate.
+    const FEN: &str = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
+
+    fn line(moves: &[&str]) -> PuzzleSolution {
+        PuzzleSolution {
+            v: 1,
+            line: moves.iter().map(|m| (*m).to_owned()).collect(),
+        }
+    }
+
+    fn input(name: &str, moves: &[&str]) -> CustomPuzzleInput {
+        CustomPuzzleInput {
+            name: name.into(),
+            note: Some("Scholar's mate".into()),
+            fen: FEN.into(),
+            solution: line(moves),
+        }
+    }
+
+    fn at(fen: &str, moves: &[&str]) -> CustomPuzzleInput {
+        CustomPuzzleInput {
+            fen: fen.into(),
+            ..input("A puzzle", moves)
+        }
+    }
+
+    #[test]
+    fn a_puzzle_is_saved_and_read_back_whole() {
+        let conn = migrated_memory_db();
+        let made = create(&conn, &input("  Mate on f7  ", &["h5f7"]), NOW).unwrap();
+        assert_eq!(
+            made.name, "Mate on f7",
+            "spaces around the name are trimmed"
+        );
+        assert_eq!(made.format, FORMAT);
+        assert_eq!(made.fen, FEN);
+        assert_eq!(made.side, Side::White);
+        assert_eq!(made.solution, line(&["h5f7"]));
+        assert_eq!(made.note.as_deref(), Some("Scholar's mate"));
+        assert_eq!((made.created_at, made.updated_at), (NOW, NOW));
+        assert_eq!(made.problem, None);
+        assert_eq!(
+            uuid::Uuid::parse_str(&made.id).unwrap().get_version_num(),
+            7,
+            "ids are UUID v7, as games'"
+        );
+        assert_eq!(get(&conn, &made.id).unwrap(), made);
+        assert_eq!(list(&conn).unwrap(), std::slice::from_ref(&made));
+        // Stored exactly as docs/database.md describes it.
+        let (stored, side): (String, String) = conn
+            .query_row(
+                "SELECT solution, side FROM custom_puzzles WHERE id = ?1",
+                [&made.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, r#"{"v":1,"line":["h5f7"]}"#);
+        assert_eq!(side, "white");
+    }
+
+    #[test]
+    fn the_side_to_solve_is_the_side_to_move() {
+        let conn = migrated_memory_db();
+        // Black mates on the back rank: 1…Rd1#.
+        let black = create(
+            &conn,
+            &at("3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30", &["d8d1"]),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(black.side, Side::Black);
+    }
+
+    #[test]
+    fn names_may_repeat_and_the_newest_comes_first() {
+        let conn = migrated_memory_db();
+        let first = create(&conn, &input("Mate", &["h5f7"]), NOW).unwrap();
+        let second = create(&conn, &input("Mate", &["h5f7"]), NOW + 1).unwrap();
+        let third = create(&conn, &input("Another", &["h5f7"]), NOW + 2).unwrap();
+        let ids: Vec<String> = list(&conn).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, [third.id, second.id, first.id]);
+    }
+
+    #[test]
+    fn an_empty_note_is_no_note() {
+        let conn = migrated_memory_db();
+        for note in [None, Some(String::new()), Some("   ".into())] {
+            let made = create(
+                &conn,
+                &CustomPuzzleInput {
+                    note,
+                    ..input("Mate", &["h5f7"])
+                },
+                NOW,
+            )
+            .unwrap();
+            assert_eq!(made.note, None);
+        }
+    }
+
+    #[test]
+    fn editing_replaces_everything_but_the_id_and_when_it_was_made() {
+        let conn = migrated_memory_db();
+        let made = create(&conn, &input("Mate", &["h5f7"]), NOW).unwrap();
+        let edited = update(
+            &conn,
+            &made.id,
+            &CustomPuzzleInput {
+                name: "Back rank".into(),
+                note: None,
+                fen: "3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30".into(),
+                solution: line(&["d8d1"]),
+            },
+            NOW + 5_000,
+        )
+        .unwrap();
+        assert_eq!(edited.id, made.id);
+        assert_eq!(edited.name, "Back rank");
+        assert_eq!(edited.fen, "3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30");
+        assert_eq!(
+            edited.side,
+            Side::Black,
+            "the side follows the new position"
+        );
+        assert_eq!(edited.solution, line(&["d8d1"]));
+        assert_eq!(edited.note, None);
+        assert_eq!((edited.created_at, edited.updated_at), (NOW, NOW + 5_000));
+        // A clock set back: never changed before it was made.
+        let back = update(&conn, &made.id, &input("Mate", &["h5f7"]), NOW - 60_000).unwrap();
+        assert_eq!(back.updated_at, NOW);
+        assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_missing_puzzle_is_not_found_and_deleting_says_whether_there_was_one() {
+        let conn = migrated_memory_db();
+        assert!(matches!(
+            update(&conn, "nope", &input("Mate", &["h5f7"]), NOW),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(get(&conn, "nope"), Err(AppError::NotFound(_))));
+        let made = create(&conn, &input("Mate", &["h5f7"]), NOW).unwrap();
+        assert!(delete(&conn, &made.id).unwrap());
+        assert!(!delete(&conn, &made.id).unwrap());
+        assert_eq!(list(&conn).unwrap(), []);
+    }
+
+    /// Positions and lines against the FIDE Laws of Chess, each with the article it breaks.
+    #[test]
+    fn the_rules_of_chess_decide_what_is_kept() {
+        // Legal: a mate in one; a longer line with castling (3.8.2) and a reply; a promotion
+        // (3.7.5); en passant right after the two-square move (3.7.3.1).
+        let legal: [(&str, &[&str]); 4] = [
+            (FEN, &["h5f7"]),
+            (
+                "r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R w KQkq - 0 8",
+                &["e1g1", "e8c8", "d4e5"],
+            ),
+            (
+                "8/4P1k1/8/8/8/8/6K1/8 w - - 0 60",
+                &["e7e8q", "g7f6", "e8e5"],
+            ),
+            ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", &["e5d6"]),
+        ];
+        for (fen, moves) in legal {
+            let moves: Vec<String> = moves.iter().map(|m| (*m).to_owned()).collect();
+            assert!(check_chess(fen, &moves).is_ok(), "{fen} {moves:?}");
+        }
+        let refused: [(&str, &[&str], &str); 11] = [
+            // 2.2: each side has one king.
+            ("8/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
+            ("4k3/8/8/8/8/8/8/3KK3 w - - 0 1", &["e1e2"], "not legal"),
+            // 3.7.5: no pawn on the last rank (it is promoted there).
+            ("3Pk3/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
+            // 3.9.2: the side not to move is never in check.
+            ("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
+            // En passant only right after the two-square move (3.7.3.1): no pawn passed d6.
+            ("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 2", &["e1e2"], "not legal"),
+            // 5.2.2: no checkmate possible (a dead position).
+            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "checkmate"),
+            // 3.1: a move must be legal: the rook on h1 cannot jump to h8 over the pawn.
+            ("4k3/8/8/8/8/8/7P/4K2R w K - 0 1", &["h1h8"], "move 1"),
+            // A reply must be legal too.
+            (FEN, &["h5f7", "e8e7", "c4d5"], "move 2"),
+            // The solution ends with the solver's move, and has one.
+            (FEN, &[], "solution"),
+            (FEN, &["c4f7", "e8f7"], "ends with the solver's move"),
+            // Not UCI at all.
+            (FEN, &["Qxf7#"], "move 1"),
+        ];
+        for (fen, moves, why) in refused {
+            let moves: Vec<String> = moves.iter().map(|m| (*m).to_owned()).collect();
+            let err = check_chess(fen, &moves).unwrap_err();
+            assert!(err.contains(why), "{fen} {moves:?}: {err}");
+        }
+        let too_long: Vec<String> = ["g1f3", "g8f6", "f3g1", "f6g8"]
+            .iter()
+            .cycle()
+            .take(MAX_SOLUTION_PLIES + 2)
+            .map(|m| (*m).to_owned())
+            .collect();
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert!(check_chess(start, &too_long).is_err());
+        assert!(check_chess(start, &too_long[..MAX_SOLUTION_PLIES]).is_ok());
+    }
+
+    #[test]
+    fn invalid_puzzles_are_refused_with_a_reason_and_nothing_is_saved() {
+        let conn = migrated_memory_db();
+        let long_name = "x".repeat(MAX_NAME_CHARS + 1);
+        let long_note = "y".repeat(MAX_NOTE_CHARS + 1);
+        let cases: Vec<(CustomPuzzleInput, &str)> = vec![
+            (input("", &["h5f7"]), "name"),
+            (input("   ", &["h5f7"]), "name"),
+            (input(&long_name, &["h5f7"]), "name"),
+            (input("two\nlines", &["h5f7"]), "one line"),
+            (
+                CustomPuzzleInput {
+                    note: Some(long_note),
+                    ..input("Mate", &["h5f7"])
+                },
+                "note",
+            ),
+            (at("not a fen", &["h5f7"]), "FEN"),
+            (
+                at("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"]),
+                "not legal",
+            ),
+            (input("Mate", &[]), "solution"),
+            (
+                input("Mate", &["c4f7", "e8f7"]),
+                "ends with the solver's move",
+            ),
+            (input("Mate", &["h5h8"]), "not legal"),
+            (
+                CustomPuzzleInput {
+                    solution: PuzzleSolution {
+                        v: 2,
+                        line: vec!["h5f7".into()],
+                    },
+                    ..input("Mate", &["h5f7"])
+                },
+                "format",
+            ),
+        ];
+        for (bad, reason) in cases {
+            let err = create(&conn, &bad, NOW).unwrap_err();
+            assert!(
+                matches!(&err, AppError::InvalidInput(msg) if msg.contains(reason)),
+                "{bad:?}: {err}"
+            );
+        }
+        assert_eq!(list(&conn).unwrap(), []);
+        // The longest name and note are fine.
+        let made = create(
+            &conn,
+            &CustomPuzzleInput {
+                name: "名".repeat(MAX_NAME_CHARS),
+                note: Some("ü".repeat(MAX_NOTE_CHARS)),
+                ..input("Mate", &["h5f7"])
+            },
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(made.name.chars().count(), MAX_NAME_CHARS);
+        // An edit is checked the same way and changes nothing when refused.
+        assert!(update(&conn, &made.id, &input("", &["h5f7"]), NOW).is_err());
+        assert!(update(&conn, &made.id, &input("Mate", &["h5h8"]), NOW).is_err());
+        assert_eq!(get(&conn, &made.id).unwrap(), made);
+    }
+
+    #[test]
+    fn puzzles_this_version_cannot_use_are_read_with_the_reason() {
+        let conn = migrated_memory_db();
+        let made = create(&conn, &input("Mate", &["h5f7"]), NOW).unwrap();
+        let problem = |sql: &str| {
+            conn.execute(sql, [&made.id]).unwrap();
+            get(&conn, &made.id).unwrap().problem
+        };
+        // A newer version added alternatives: the line is still read; the puzzle is not used here.
+        let newer = problem(
+            r#"UPDATE custom_puzzles SET solution = '{"v":2,"line":["h5f7"],"also":[["c4f7"]]}' WHERE id = ?1"#,
+        );
+        assert_eq!(
+            newer.as_deref(),
+            Some("It was made with a newer version of 8th Rank.")
+        );
+        assert_eq!(get(&conn, &made.id).unwrap().solution.line, ["h5f7"]);
+        let newer_format = problem(
+            r#"UPDATE custom_puzzles SET solution = '{"v":1,"line":["h5f7"]}', format = 2 WHERE id = ?1"#,
+        );
+        assert_eq!(
+            newer_format.as_deref(),
+            Some("It was made with a newer version of 8th Rank.")
+        );
+        // Damaged by hand: an illegal move, or a line that is not text.
+        let illegal = problem(
+            r#"UPDATE custom_puzzles SET format = 1, solution = '{"v":1,"line":["h5h8"]}' WHERE id = ?1"#,
+        );
+        assert!(
+            illegal
+                .as_deref()
+                .is_some_and(|p| p.starts_with("It is damaged: move 1")),
+            "{illegal:?}"
+        );
+        let unreadable =
+            problem(r#"UPDATE custom_puzzles SET solution = '{"v":1,"line":[1,2]}' WHERE id = ?1"#);
+        assert_eq!(unreadable.as_deref(), Some("Its solution cannot be read."));
+        // Still listed, so it can be deleted.
+        assert_eq!(list(&conn).unwrap().len(), 1);
+        assert!(delete(&conn, &made.id).unwrap());
+    }
+
+    #[test]
+    fn the_table_itself_refuses_inconsistent_rows() {
+        // The checks in the migration, independent of this module's own validation.
+        let conn = migrated_memory_db();
+        create(&conn, &input("Mate", &["h5f7"]), NOW).unwrap();
+        for bad in [
+            "UPDATE custom_puzzles SET name = ''",
+            "UPDATE custom_puzzles SET name = '  '",
+            "UPDATE custom_puzzles SET name = printf('%.61c', 'x')", // 61 characters
+            "UPDATE custom_puzzles SET note = ''",
+            "UPDATE custom_puzzles SET note = printf('%.201c', 'x')",
+            "UPDATE custom_puzzles SET format = 0",
+            "UPDATE custom_puzzles SET side = 'black'", // the FEN says White to move
+            "UPDATE custom_puzzles SET side = 'w'",
+            "UPDATE custom_puzzles SET fen = 'nonsense'", // no side to move to agree with
+            "UPDATE custom_puzzles SET solution = '[\"h5f7\"]'", // not the object
+            "UPDATE custom_puzzles SET solution = '{\"line\":[\"h5f7\"]}'", // no version
+            "UPDATE custom_puzzles SET solution = '{\"v\":\"1\",\"line\":[\"h5f7\"]}'",
+            "UPDATE custom_puzzles SET solution = '{\"v\":1,\"line\":[]}'",
+            "UPDATE custom_puzzles SET solution = '{\"v\":1,\"line\":\"h5f7\"}'",
+            "UPDATE custom_puzzles SET solution = '{oops'",
+            "UPDATE custom_puzzles SET updated_at = created_at - 1",
+            "UPDATE custom_puzzles SET created_at = 'yesterday'",
+        ] {
+            assert!(conn.execute(bad, []).is_err(), "{bad}");
+        }
+        // A later version may add to the solution without a migration.
+        conn.execute(
+            r#"UPDATE custom_puzzles SET solution = '{"v":2,"line":["h5f7"],"also":[]}'"#,
+            [],
+        )
+        .unwrap();
+    }
+}

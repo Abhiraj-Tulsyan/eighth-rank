@@ -91,6 +91,12 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 webpki-roots = "1.0.12"
 
+# Chess rules for the puzzles you make (db/custom_puzzles.rs): every stored
+# puzzle's position and solution are checked as legal when written and read,
+# as the frontend checks them with chessops (by the same author; GPL-3.0-or-later,
+# pure Rust). Pre-1.0: pinned.
+shakmaty = "=0.30.3"
+
 # Speaking with a natural voice (prototype, voice/tts.rs): eSpeak NG's text to
 # phonemes (a pure-Rust port, GPL-3.0-or-later; its English data is compiled
 # in) and ONNX Runtime for the Piper and Kokoro voices. `ort` downloads a

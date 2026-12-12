@@ -114,6 +114,14 @@ export const commands = {
 	myPuzzlesRecord: (id: string, result: ReviewResult, timeMs: number, today: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonalPuzzle_Serialize>("my_puzzles_record", { id, result, timeMs, today }, options),
 	/** Deletes one of your puzzles and its tries. False if there was none. */
 	myPuzzlesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("my_puzzles_delete", { id }, options),
+	/** Every puzzle you made, the newest first. */
+	customPuzzlesList: (options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize[]>("custom_puzzles_list", undefined, options),
+	/** Saves a puzzle you made and returns it with its id. */
+	customPuzzlesCreate: (puzzle: CustomPuzzleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize>("custom_puzzles_create", { puzzle }, options),
+	/** Replaces the name, position, solution and note of a puzzle you made. */
+	customPuzzlesUpdate: (id: string, puzzle: CustomPuzzleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize>("custom_puzzles_update", { id, puzzle }, options),
+	/** Deletes a puzzle you made. False if there was none. */
+	customPuzzlesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("custom_puzzles_delete", { id }, options),
 	/**
 	 * Asks GitHub whether a newer version of 8th Rank is published. Only the
 	 * release's small `latest.json` file is fetched; nothing is sent.
@@ -318,6 +326,72 @@ export type CommandError = {
 };
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
+
+/**  A stored puzzle. */
+export type CustomPuzzle = CustomPuzzle_Serialize | CustomPuzzle_Deserialize;
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput = CustomPuzzleInput_Serialize | CustomPuzzleInput_Deserialize;
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput_Deserialize = {
+	/**  "Back-rank mate in two". */
+	name: string,
+	/**  Shown with the puzzle (a hint, where it comes from); none when empty. */
+	note?: string | null,
+	/**  The start position, the side to solve to move. */
+	fen: string,
+	solution: PuzzleSolution,
+};
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput_Serialize = {
+	/**  "Back-rank mate in two". */
+	name: string,
+	/**  Shown with the puzzle (a hint, where it comes from); none when empty. */
+	note: string | null,
+	/**  The start position, the side to solve to move. */
+	fen: string,
+	solution: PuzzleSolution,
+};
+
+/**  A stored puzzle. */
+export type CustomPuzzle_Deserialize = {
+	id: string,
+	/**  The puzzle format it was written in (1). */
+	format: number,
+	name: string,
+	note?: string | null,
+	fen: string,
+	side: Side,
+	solution: PuzzleSolution,
+	createdAt: number,
+	updatedAt: number,
+	/**
+	 *  Why this version cannot use the puzzle (made by a newer version, or
+	 *  damaged), in plain words; none when it can.
+	 */
+	problem?: string | null,
+};
+
+/**  A stored puzzle. */
+export type CustomPuzzle_Serialize = {
+	id: string,
+	/**  The puzzle format it was written in (1). */
+	format: number,
+	name: string,
+	note: string | null,
+	fen: string,
+	side: Side,
+	solution: PuzzleSolution,
+	createdAt: number,
+	updatedAt: number,
+	/**
+	 *  Why this version cannot use the puzzle (made by a newer version, or
+	 *  damaged), in plain words; none when it can.
+	 */
+	problem: string | null,
+};
 
 export type DatabaseStatus = DatabaseStatus_Serialize | DatabaseStatus_Deserialize;
 
@@ -939,6 +1013,18 @@ export type PuzzleRound = {
 	rounds: number,
 };
 
+/**
+ *  A puzzle's solution as it is stored: `{"v": 1, "line": ["h5f7"]}`. A later
+ *  version may add to the object (other moves that also count, say) without a
+ *  migration; `line` always stays the main line.
+ */
+export type PuzzleSolution = {
+	/**  The solution's format: 1. */
+	v: number,
+	/**  UCI moves: the solver's, the reply, the solver's… (it ends with the solver's). */
+	line: string[],
+};
+
 export type RatingRange = {
 	min: number,
 	max: number,
@@ -1062,6 +1148,9 @@ export type SettingEntry = {
 	/**  The value as JSON text. */
 	valueJson: string,
 };
+
+/**  The side that solves the puzzle: the side to move in its position. */
+export type Side = "white" | "black";
 
 export type ThemeCount = {
 	theme: string,
@@ -1341,6 +1430,10 @@ export type MockCommandHandlers = {
     myPuzzlesDueCount: (args: { today: string }) => number | Promise<number>,
     myPuzzlesRecord: (args: { id: string; result: ReviewResult; timeMs: number; today: string }) => PersonalPuzzle_Serialize | Promise<PersonalPuzzle_Serialize>,
     myPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
+    customPuzzlesList: () => CustomPuzzle_Serialize[] | Promise<CustomPuzzle_Serialize[]>,
+    customPuzzlesCreate: (args: { puzzle: CustomPuzzleInput_Deserialize }) => CustomPuzzle_Serialize | Promise<CustomPuzzle_Serialize>,
+    customPuzzlesUpdate: (args: { id: string; puzzle: CustomPuzzleInput_Deserialize }) => CustomPuzzle_Serialize | Promise<CustomPuzzle_Serialize>,
+    customPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
@@ -1483,6 +1576,10 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "my_puzzles_due_count": calls.push({ command: "myPuzzlesDueCount", args }); return mockCommandHandler(mockHandlers.myPuzzlesDueCount, "my_puzzles_due_count", args);
             case "my_puzzles_record": calls.push({ command: "myPuzzlesRecord", args }); return mockCommandHandler(mockHandlers.myPuzzlesRecord, "my_puzzles_record", args);
             case "my_puzzles_delete": calls.push({ command: "myPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.myPuzzlesDelete, "my_puzzles_delete", args);
+            case "custom_puzzles_list": calls.push({ command: "customPuzzlesList", args }); return mockCommandHandler(mockHandlers.customPuzzlesList, "custom_puzzles_list", args);
+            case "custom_puzzles_create": calls.push({ command: "customPuzzlesCreate", args }); return mockCommandHandler(mockHandlers.customPuzzlesCreate, "custom_puzzles_create", args);
+            case "custom_puzzles_update": calls.push({ command: "customPuzzlesUpdate", args }); return mockCommandHandler(mockHandlers.customPuzzlesUpdate, "custom_puzzles_update", args);
+            case "custom_puzzles_delete": calls.push({ command: "customPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.customPuzzlesDelete, "custom_puzzles_delete", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);

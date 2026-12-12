@@ -1,8 +1,10 @@
 /**
- * Puzzles has two tabs: the lichess puzzles, and your own (positions from
- * your games, made by the game review), with how many are due today.
+ * Puzzles has three tabs: the lichess puzzles; My puzzles (positions from
+ * your games, made by the game review), with how many are due today; and
+ * Made by you (puzzles you set up yourself, and "Create a puzzle").
  */
 import { Badge, Tabs } from "@mantine/core";
+import { CustomPuzzlesSection } from "@/features/customPuzzles/CustomPuzzlesSection";
 import { MyPuzzlesSection } from "@/features/myPuzzles/MyPuzzlesSection";
 import { type PuzzlesTab, useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { PuzzlesPage } from "./PuzzlesPage";
@@ -30,6 +32,9 @@ function PuzzlesTabList() {
         >
           My puzzles
         </Tabs.Tab>
+        <Tabs.Tab value="made" className={classes.tab}>
+          Made by you
+        </Tabs.Tab>
       </Tabs.List>
     </Tabs>
   );
@@ -39,5 +44,7 @@ function PuzzlesTabList() {
 export function PuzzlesSection({ seed }: { seed?: () => number }) {
   const tab = useMyPuzzlesStore((s) => s.tab);
   const tabs = <PuzzlesTabList />;
-  return tab === "mine" ? <MyPuzzlesSection tabs={tabs} /> : <PuzzlesPage seed={seed} tabs={tabs} />;
+  if (tab === "mine") return <MyPuzzlesSection tabs={tabs} />;
+  if (tab === "made") return <CustomPuzzlesSection tabs={tabs} />;
+  return <PuzzlesPage seed={seed} tabs={tabs} />;
 }

@@ -46,6 +46,13 @@ fn seed(conn: &Connection, version: usize) {
             seed_v3(conn);
             seed_v4(conn);
         }
+        5 => {
+            seed_v1(conn);
+            seed_v2(conn);
+            seed_v3(conn);
+            seed_v4(conn);
+            seed_v5(conn);
+        }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
 }
@@ -139,6 +146,30 @@ fn seed_v4(conn: &Connection) {
           (2, '01938a6b-0000-7000-8000-0000000000d1', 1765000002800, '2026-12-12', 'with_hint', 15000, 0, 0),
           (3, '01938a6b-0000-7000-8000-0000000000d1', 1765000003000, '2026-12-13', 'first_try', 4000, 0, 1),
           (4, '01938a6b-0000-7000-8000-0000000000d3', 1765000009000, '2027-02-13', 'first_try', 0, 5, 6);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v5(conn: &Connection) {
+    // Puzzles you made: a mate in one with a note, a longer line with a
+    // promotion and no note, an edited one, two sharing a name, one for Black.
+    conn.execute_batch(
+        r#"
+        INSERT INTO custom_puzzles (id, format, name, note, fen, side, solution, created_at, updated_at) VALUES
+          ('01938a6b-0000-7000-8000-0000000000f1', 1, 'Mate on f7',
+           'Scholar''s mate: the queen and the bishop aim at f7.',
+           'r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4', 'white',
+           '{"v":1,"line":["h5f7"]}', 1765000010000, 1765000010000),
+          ('01938a6b-0000-7000-8000-0000000000f2', 1, 'Ångström ♞ 名前', NULL,
+           '8/4P1k1/8/8/8/8/6K1/8 w - - 0 60', 'white', '{"v":1,"line":["e7e8q","g7f6","e8e5"]}',
+           1765000011000, 1765000019000),
+          ('01938a6b-0000-7000-8000-0000000000f3', 1, 'Back rank', NULL,
+           '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 30', 'white', '{"v":1,"line":["d1d8"]}',
+           1765000012000, 1765000012000),
+          ('01938a6b-0000-7000-8000-0000000000f4', 1, 'Back rank', 'Black this time',
+           '3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30', 'black', '{"v":1,"line":["d8d1"]}',
+           1765000013000, 1765000013000);
         "#,
     )
     .unwrap();
@@ -502,4 +533,58 @@ fn upgrading_from_v3_adds_your_puzzles_empty_and_keeps_everything_else() {
     // The games and progress of v3 are all there to make puzzles from.
     assert_eq!(super::games::count(&conn).unwrap(), 3);
     assert_eq!(super::my_puzzles::list(&conn).unwrap(), []);
+}
+
+#[test]
+fn upgrading_from_v4_adds_your_own_puzzles_empty_and_keeps_everything_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(4), &db_path).unwrap();
+    let backups = dir.path().join(BACKUPS_DIR_NAME);
+    let (conn, report) = open(&db_path, &backups, 1_765_372_500_042).unwrap();
+    assert_eq!(report.migrated_from, Some(4));
+    let backup = report.backup.expect("a backup before adding the table");
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!(
+                "pre-migration-v4-to-v{}-",
+                migrations::LATEST_VERSION
+            ))
+    );
+    assert_eq!(super::custom_puzzles::list(&conn).unwrap(), []);
+    // Everything of v4 is there: the games and the puzzles from them.
+    assert_eq!(super::games::count(&conn).unwrap(), 3);
+    assert_eq!(super::my_puzzles::list(&conn).unwrap().len(), 3);
+}
+
+#[test]
+fn puzzles_made_with_schema_v5_are_listed() {
+    // The upgrade fixture holds puzzles written by the first schema that had them.
+    let conn = Connection::open(fixture_path(5)).unwrap();
+    let all = super::custom_puzzles::list(&conn).unwrap();
+    let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Back rank", "Back rank", "Ångström ♞ 名前", "Mate on f7"],
+        "the newest first"
+    );
+    assert_eq!(all[0].note.as_deref(), Some("Black this time"));
+    assert_eq!(all[0].side, super::custom_puzzles::Side::Black);
+    assert_eq!(all[2].solution.line, ["e7e8q", "g7f6", "e8e5"]);
+    assert!(
+        all.iter()
+            .all(|p| p.problem.is_none() && p.format == 1 && p.solution.v == 1),
+        "every puzzle of the fixture is legal and of format 1"
+    );
+    assert_eq!(
+        (all[2].created_at, all[2].updated_at),
+        (1_765_000_011_000, 1_765_000_019_000)
+    );
+    assert_eq!(
+        all[3].note.as_deref(),
+        Some("Scholar's mate: the queen and the bishop aim at f7.")
+    );
 }

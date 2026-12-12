@@ -26,6 +26,7 @@ import {
   expectedMove,
   hintSquare,
   isYourTurn,
+  type PuzzleOpening,
   type PuzzleSession,
   playReply,
   playYourMove,
@@ -67,8 +68,8 @@ export interface PuzzlePlay {
   finished: boolean;
   /** The hint is on the board now. */
   hint: boolean;
-  /** Starts `puzzle` (null: none shown). */
-  start(puzzle: Puzzle | null): void;
+  /** Starts `puzzle` (null: none shown); "yours" when it opens with your move (a puzzle you made). */
+  start(puzzle: Puzzle | null, opening?: PuzzleOpening): void;
   /** Stops a reply that is waiting and takes the hint away (before the next puzzle loads). */
   pause(): void;
   showHint(): void;
@@ -103,9 +104,10 @@ export function usePuzzlePlay(): PuzzlePlay {
   );
 
   const start = useCallback(
-    (puzzle: Puzzle | null) => {
+    (puzzle: Puzzle | null, opening?: PuzzleOpening) => {
       pause();
-      setSession(puzzle ? startPuzzle(puzzle) : null);
+      setWrongMove(null);
+      setSession(puzzle ? startPuzzle(puzzle, opening) : null);
       setFeedback("your-turn");
     },
     [pause],

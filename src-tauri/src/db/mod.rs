@@ -9,6 +9,7 @@
 //!   6. after migrating: `integrity_check` + `foreign_key_check`
 
 pub mod backup;
+pub mod custom_puzzles;
 pub mod engines;
 pub mod games;
 pub mod migrations;
@@ -238,6 +239,7 @@ mod tests {
         assert_eq!(
             table_names(&conn),
             [
+                "custom_puzzles",
                 "engines",
                 "games",
                 "personal_puzzle_reviews",

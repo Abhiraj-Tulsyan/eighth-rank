@@ -11,10 +11,17 @@ export interface EngineLinesProps {
   /** The line open on the board, if any. */
   selected: number | null;
   onSelect(line: InfoLine): void;
+  /** What a click on a line does, for the pointer's tooltip (default: shows it on the board). */
+  lineTitle?: string;
 }
 
 /** The analysis engine's best lines for the current position, under its name. Click one to play it through on the board. */
-export function EngineLines({ fen, selected, onSelect }: EngineLinesProps) {
+export function EngineLines({
+  fen,
+  selected,
+  onSelect,
+  lineTitle = "Show this line on the board",
+}: EngineLinesProps) {
   const { status, error, lines, finished, engineName } = useAnalysisStore();
   const current = useAnalysisStore((s) => s.fen === fen);
   const count = useSettingsStore((s) => s.settings.engineLineCount);
@@ -61,7 +68,7 @@ export function EngineLines({ fen, selected, onSelect }: EngineLinesProps) {
               data-selected={selected === line.multipv || undefined}
               data-testid="engine-line"
               onClick={() => onSelect(line)}
-              title="Show this line on the board"
+              title={lineTitle}
             >
               <Group gap={8} wrap="nowrap" align="flex-start">
                 <Badge variant="light" color="gray" radius="sm" className={classes.score}>

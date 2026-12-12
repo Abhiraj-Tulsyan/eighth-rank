@@ -50,6 +50,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
+import { puzzleProblem } from "@/features/customPuzzles/puzzleFormat";
 import { type ErrorReport, setErrorReportBackend } from "@/features/errors/errorReports";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -63,6 +64,8 @@ import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
 import {
   type AppInfo_Serialize,
+  type CustomPuzzle_Serialize,
+  type CustomPuzzleInput_Deserialize,
   type GameRecord_Serialize,
   mockCommands,
   type PersonalPuzzle_Serialize,
@@ -72,6 +75,7 @@ import {
 } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
+import { SAMPLE_MADE_PUZZLES } from "../madePuzzleFixtures";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
 import { installOnlineMock, type OnlineHooks } from "./onlineMock";
@@ -218,6 +222,34 @@ export function installE2eMocks(): void {
       myPuzzles.set(p.id, p);
     }
   }
+  // Puzzles you made, newest first: checked as Rust checks them (db/custom_puzzles.rs).
+  const madePuzzles = new Map<string, CustomPuzzle_Serialize>();
+  if (params.get("madepuzzles") === "sample") {
+    for (const p of SAMPLE_MADE_PUZZLES) madePuzzles.set(p.id, p);
+  }
+  const madePuzzle = (
+    input: CustomPuzzleInput_Deserialize,
+    id: string,
+    createdAt: number,
+  ): CustomPuzzle_Serialize => {
+    const name = input.name.trim();
+    if (!name || [...name].length > 60)
+      throw { kind: "invalidInput", message: "invalid input: a puzzle's name is 1-60 characters" };
+    const problem = input.solution.v === 1 ? puzzleProblem(input.fen, input.solution.line) : "format";
+    if (problem) throw { kind: "invalidInput", message: `invalid input: ${problem}` };
+    return {
+      id,
+      format: 1,
+      name,
+      note: input.note?.trim() || null,
+      fen: input.fen,
+      side: input.fen.split(" ")[1] === "b" ? "black" : "white",
+      solution: { v: 1, line: [...input.solution.line] },
+      createdAt,
+      updatedAt: Math.max(Date.now(), createdAt),
+      problem: null,
+    };
+  };
   const myPuzzleTries: { id: string; result: ReviewResult; today: string }[] = [];
   const withGame = (p: PersonalPuzzle_Serialize): PersonalPuzzle_Serialize => ({
     ...p,
@@ -416,6 +448,22 @@ export function installE2eMocks(): void {
       return withGame(updated);
     },
     myPuzzlesDelete: ({ id }) => myPuzzles.delete(id),
+    customPuzzlesList: () =>
+      [...madePuzzles.values()].sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id)),
+    customPuzzlesCreate: ({ puzzle }) => {
+      const id = `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+      const made = madePuzzle(puzzle, id, Date.now());
+      madePuzzles.set(id, made);
+      return made;
+    },
+    customPuzzlesUpdate: ({ id, puzzle }) => {
+      const old = madePuzzles.get(id);
+      if (!old) throw { kind: "notFound", message: `not found: puzzle ${id}` };
+      const made = madePuzzle(puzzle, id, old.createdAt);
+      madePuzzles.set(id, made);
+      return made;
+    },
+    customPuzzlesDelete: ({ id }) => madePuzzles.delete(id),
     puzzlesStats: ({ levels }) =>
       levels.map((l) => ({
         total: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max).length,
