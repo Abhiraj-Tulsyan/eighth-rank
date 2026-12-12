@@ -116,10 +116,18 @@ struct RoomModel {
     joiner: Option<ConnId>,
     attempts: u32,
     last_stamp: u64,
-    /// The call on in the room (its tag), and which seats joined it
-    /// (creator, joiner).
-    call: Option<String>,
-    opened: [bool; 2],
+}
+
+/// A room's call as the relay keeps it (contract §11): its tag, which
+/// seats published, and what each published last (the SDP's words after
+/// `offer `, so an offer names the track it carries). Kept apart from the
+/// rooms, as the Budget's ledger is (it outlives a restart of the room and
+/// a seat's lost connection; a seat that comes back finds its part there).
+#[derive(Debug, Clone, Default)]
+pub struct VoiceRoom {
+    pub call: String,
+    pub opened: [bool; 2],
+    pub tracks: [Option<String>; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +170,11 @@ pub struct RelayModel {
     /// Voice (contract §11): None, a relay from before calls (no `voice`
     /// flag, and `voice-*` closes 4400); otherwise how it answers.
     pub voice: Option<VoiceModel>,
+    /// The rooms' calls (the Budget's ledger: never cleared by a restart).
+    pub calls: BTreeMap<String, VoiceRoom>,
+    /// Connections whose app closed them for good (left the room): their
+    /// seat's call ends. Any other close is a lost line: the call stays.
+    left: std::collections::HashSet<ConnId>,
 }
 
 /// How the relay model answers calls: the signalling of contract §11 with a
@@ -292,8 +305,6 @@ impl RelayModel {
                         joiner: None,
                         attempts: 0,
                         last_stamp: 0,
-                        call: None,
-                        opened: [false; 2],
                     },
                 );
                 let c = self.conns.get_mut(&conn).unwrap();
@@ -365,6 +376,12 @@ impl RelayModel {
             ),
             RelayOut::Close(conn, code),
         ]
+    }
+
+    /// The app closes this connection for good (it leaves the room): the
+    /// close, when noticed, ends its seat's call.
+    pub fn will_leave(&mut self, conn: ConnId) {
+        self.left.insert(conn);
     }
 
     /// The relay notices a connection closed.
@@ -448,25 +465,30 @@ impl RelayModel {
                         other,
                         format!(r#"{{"type":"peer","state":"away","now":{t}}}"#),
                     ));
-                    // A seat that leaves ends its call (contract §11.3, 6).
-                    if let Some(call) = r.call.take() {
-                        r.opened = [false; 2];
-                        out.push(RelayOut::Text(
-                            other,
-                            format!(
-                                r#"{{"type":"voice-closed","call":"{call}","why":"left","now":{t}}}"#
-                            ),
-                        ));
-                    }
                 }
-                r.call = None;
-                r.opened = [false; 2];
+                // A seat that leaves the room ends its call (contract §11.3,
+                // 6); one whose line was lost keeps it (the media does not go
+                // through the relay; its part waits in the ledger).
+                if self.left.remove(&conn)
+                    && let Some(v) = self.calls.remove(&c.room)
+                    && let Some(other) = other
+                {
+                    out.push(RelayOut::Text(
+                        other,
+                        format!(
+                            r#"{{"type":"voice-closed","call":"{}","why":"left","now":{t}}}"#,
+                            v.call
+                        ),
+                    ));
+                }
             }
         }
         out
     }
 
-    /// A seat's `voice-*` message (contract §11.3), Cloudflare stood in for.
+    /// A seat's `voice-*` message (contract §11.3), Cloudflare stood in for:
+    /// an answer names the offer it answers (`v=0 answer to <offer>`), an
+    /// offer of a track names what was published (`v=0 offer of <offer>`).
     fn voice_text(
         &mut self,
         room: &str,
@@ -479,9 +501,10 @@ impl RelayModel {
             Some(VoiceModel::Refuse(reason)) => Some(reason),
             _ => None,
         };
-        let r = self.rooms.get_mut(room).expect("the caller found it");
+        let r = self.rooms.get(room).expect("the caller found it");
         let seats = [r.creator, r.joiner];
         let me = seats[role.rank() as usize];
+        let mine = role.rank() as usize;
         let Some(call) = v["call"].as_str().map(str::to_owned) else {
             let conn = me.expect("the sender is seated");
             return self.refuse(conn, 4400, "bad-json", t);
@@ -489,7 +512,35 @@ impl RelayModel {
         let say = |conn: Option<ConnId>, body: String| {
             conn.map(|c| RelayOut::Text(c, format!(r#"{{{body},"now":{t}}}"#)))
         };
+        let track = |sdp: &serde_json::Value| {
+            sdp.as_str()
+                .unwrap_or("")
+                .strip_prefix("v=0 offer ")
+                .unwrap_or("?")
+                .to_owned()
+        };
         let mut out = Vec::new();
+        // Each seat hears the other's newest track (once both published).
+        let offers = |v: &VoiceRoom, to: Option<usize>| -> Vec<RelayOut> {
+            let mut out = Vec::new();
+            if v.opened != [true, true] {
+                return out;
+            }
+            for (seat, from) in [(0usize, 1usize), (1, 0)] {
+                if to.is_some_and(|x| x != seat) {
+                    continue;
+                }
+                let of = v.tracks[from].clone().unwrap_or_default();
+                out.extend(say(
+                    seats[seat],
+                    format!(
+                        r#""type":"voice-offer","call":"{}","sdp":"v=0 offer of {of}""#,
+                        v.call
+                    ),
+                ));
+            }
+            out
+        };
         match kind {
             "voice-check" => out.extend(say(
                 me,
@@ -500,7 +551,7 @@ impl RelayModel {
                     None => format!(r#""type":"voice-ready","call":"{call}""#),
                 },
             )),
-            "voice-open" => {
+            "voice-open" | "voice-replace" => {
                 if let Some(reason) = refusal {
                     out.extend(say(
                         me,
@@ -510,8 +561,17 @@ impl RelayModel {
                     ));
                     return out;
                 }
-                if r.call.as_deref() != Some(call.as_str()) {
-                    if let Some(old) = r.call.take() {
+                let current = self.calls.get(room).map(|v| v.call.clone());
+                if kind == "voice-replace" && current.as_deref() != Some(call.as_str()) {
+                    // A call the room no longer has: the app settles.
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                    ));
+                    return out;
+                }
+                if current.as_deref() != Some(call.as_str()) {
+                    if let Some(old) = current {
                         for seat in seats {
                             out.extend(say(
                                 seat,
@@ -519,31 +579,31 @@ impl RelayModel {
                             ));
                         }
                     }
-                    r.call = Some(call.clone());
-                    r.opened = [false; 2];
+                    self.calls.insert(
+                        room.to_owned(),
+                        VoiceRoom {
+                            call: call.clone(),
+                            ..VoiceRoom::default()
+                        },
+                    );
                 }
-                r.opened[role.rank() as usize] = true;
+                let published = track(&v["sdp"]);
+                let room_call = self.calls.get_mut(room).expect("just made");
+                room_call.opened[mine] = true;
+                room_call.tracks[mine] = Some(published);
+                let v = room_call;
                 out.extend(say(
                     me,
                     format!(
-                        r#""type":"voice-answer","call":"{call}","sdp":"v=0 answer {}""#,
-                        role.word()
+                        r#""type":"voice-answer","call":"{call}","sdp":"v=0 answer to {}""#,
+                        v.tracks[mine].clone().unwrap_or_default()
                     ),
                 ));
-                if r.opened == [true, true] {
-                    for (seat, from) in [(r.creator, Role::Joiner), (r.joiner, Role::Creator)] {
-                        out.extend(say(
-                            seat,
-                            format!(
-                                r#""type":"voice-offer","call":"{call}","sdp":"v=0 offer of {}""#,
-                                from.word()
-                            ),
-                        ));
-                    }
-                }
+                let v = v.clone();
+                out.extend(offers(&v, None));
             }
             "voice-answer" => {
-                if r.call.as_deref() == Some(call.as_str()) {
+                if self.calls.get(room).is_some_and(|v| v.call == call) {
                     out.extend(say(
                         me,
                         format!(r#""type":"voice-peer","call":"{call}","state":"on""#),
@@ -551,9 +611,8 @@ impl RelayModel {
                 }
             }
             "voice-close" => {
-                if r.call.as_deref() == Some(call.as_str()) {
-                    r.call = None;
-                    r.opened = [false; 2];
+                if self.calls.get(room).is_some_and(|v| v.call == call) {
+                    self.calls.remove(room);
                     for seat in seats {
                         out.extend(say(
                             seat,
@@ -722,8 +781,6 @@ impl RelayModel {
             joiner: None,
             attempts: 0,
             last_stamp: 0,
-            call: None,
-            opened: [false; 2],
         };
         // What the room becomes if the ticket is accepted (contract §5.4);
         // a refused resume changes nothing. `created` 0: not known (rebuilt
@@ -866,22 +923,9 @@ impl RelayModel {
                 if voice { r#","voice":true"# } else { "" }
             ),
         ));
-        // A seat taken by a new connection ends the room's call (contract
-        // §11.3, 6), after the new connection's `resumed`.
-        if replaced
-            && let Some(r) = self.rooms.get_mut(&room)
-            && let Some(call) = r.call.take()
-        {
-            r.opened = [false; 2];
-            for seat in [r.creator, r.joiner].into_iter().flatten() {
-                out.push(RelayOut::Text(
-                    seat,
-                    format!(
-                        r#"{{"type":"voice-closed","call":"{call}","why":"replaced","now":{t}}}"#
-                    ),
-                ));
-            }
-        }
+        // A seat taken by a new connection keeps the room's call (its part
+        // goes to the new connection: contract §11.3, 6).
+        let _ = replaced;
         if let Some(c) = brought {
             // The waiting creator takes its seat: its ticket, then peer here.
             out.push(seat_ticket(&room, c, Role::Creator, session, t, voice));
@@ -1066,10 +1110,20 @@ enum Event {
     Player(usize),
     /// An app's call machine is due (call.rs `next_wake`).
     CallWake(usize),
+    /// An app's voice connection has heard nothing for a while: lost, if
+    /// its network is still blocked (the generation it was up on).
+    MediaQuiet(usize, u32),
+    /// A first voice connection that never came up: `talk` gives up.
+    MediaGiveUp(usize, u32),
 }
 
 /// One app's voice call in the simulation: the call machine as the runner
-/// drives it, and a stand-in voice channel that answers at once (no audio).
+/// drives it, and a stand-in voice channel (no audio) that behaves as
+/// `talk` does on the network the test gives it: up once the server
+/// answered its offer (unless its network is blocked), lost when its
+/// network has been blocked for [`MEDIA_LOST_AFTER`], up again only with a
+/// new offer (a replacement), and hearing the friend while both are up and
+/// it answered the offer of the friend's newest track.
 #[derive(Debug)]
 pub struct SimCall {
     pub machine: super::call::Call,
@@ -1081,7 +1135,24 @@ pub struct SimCall {
     /// What the window shows.
     pub view: Option<super::call::CallView>,
     wake_at: Option<u64>,
+    /// The channel's peer connections so far (each offer names its own).
+    pub generation: u32,
+    /// The current one is up; one was up before (a loss is then Reconnecting).
+    pub up: bool,
+    was_up: bool,
+    /// The offer of the friend's track this channel answered (what it hears).
+    listening_to: Option<String>,
+    /// What the channel last said about hearing the friend.
+    hearing: bool,
+    /// Replacements made (all calls).
+    pub replaces: u32,
 }
+
+/// The stand-in voice channel says it lost a connection whose network has
+/// been blocked this long (`talk`'s `lost_after`).
+pub const MEDIA_LOST_AFTER: u64 = 4_000;
+/// A first connection that never comes up is given up after this (`talk`'s connect timeout).
+pub const MEDIA_CONNECT_TIMEOUT: u64 = 15_000;
 
 impl SimCall {
     /// Call ids from a seed, so a seed's story is the same every run.
@@ -1096,7 +1167,18 @@ impl SimCall {
             joins: Vec::new(),
             view: None,
             wake_at: None,
+            generation: 0,
+            up: false,
+            was_up: false,
+            listening_to: None,
+            hearing: false,
+            replaces: 0,
         }
+    }
+
+    /// The offer of this app's current peer connection.
+    fn offer(&self, app: usize) -> String {
+        format!("{app} g{}", self.generation)
     }
 }
 
@@ -1250,6 +1332,8 @@ pub struct Net {
     /// Tests: a fixed delay for one app's link, (to the relay, from the relay) in ms,
     /// instead of the random latency (a slow line, possibly lopsided).
     pub links: [Option<(u64, u64)>; 2],
+    /// Each app's voice network (UDP to the SFU) is blocked (both ways).
+    pub media_blocked: [bool; 2],
 }
 
 fn setup() -> GameSetup {
@@ -1379,6 +1463,7 @@ impl Net {
             scripted: false,
             dead: std::collections::HashSet::new(),
             links: [None, None],
+            media_blocked: [false, false],
             chat: false,
             chat_stats: ChatStats::default(),
             talk: Dice::new(seed ^ 0x7A1C),
@@ -1495,8 +1580,11 @@ impl Net {
                     },
                 );
             }
-            Action::Disconnect { .. } => {
+            Action::Disconnect { for_good } => {
                 if let Some(conn) = self.apps[app].conn.take() {
+                    if for_good {
+                        self.relay.will_leave(conn);
+                    }
                     let at = self.now + self.delay();
                     self.at(at, Event::RelayNoticesClose(conn));
                 }
@@ -2214,6 +2302,20 @@ impl Net {
         self.crash(app);
     }
 
+    /// Tests: the relay restarts now (every connection closes 1001).
+    pub fn restart_relay_now(&mut self) {
+        self.restart_relay();
+    }
+
+    /// Tests: the person leaves the room in app `app` (the window's Leave).
+    pub fn leave_now(&mut self, app: usize) {
+        let now = self.now;
+        if let Some(s) = self.apps[app].session.as_mut() {
+            let actions = s.leave(now);
+            self.run_actions(app, actions);
+        }
+    }
+
     /// Tests: the app sleeps (no ticks, nothing processed) until `until`.
     pub fn sleep_now(&mut self, app: usize, ms: u64) {
         self.apps[app].asleep_until = self.now + ms;
@@ -2475,11 +2577,67 @@ impl Net {
                         .push_back(super::call::CallInput::Tick);
                 }
             }
+            Event::MediaQuiet(app, generation) => {
+                let c = &mut self.apps[app].call;
+                if self.media_blocked[app] && c.up && c.generation == generation {
+                    c.up = false;
+                    // As `talk`: a loss starts hearing again from nothing.
+                    c.hearing = false;
+                    c.pending.push_back(super::call::CallInput::Media(
+                        super::call::MediaEvent::Reconnecting,
+                    ));
+                }
+            }
+            Event::MediaGiveUp(app, generation) => {
+                let c = &mut self.apps[app].call;
+                if c.media.is_some() && !c.up && !c.was_up && c.generation == generation {
+                    c.pending.push_back(super::call::CallInput::Media(
+                        super::call::MediaEvent::Failed(super::call::MediaProblem::CannotConnect),
+                    ));
+                }
+            }
         }
         if self.relay.voice.is_some() {
             for app in 0..self.apps.len() {
+                self.hear(app);
                 self.drive_call(app);
             }
+        }
+    }
+
+    /// Whether app `app` hears its friend now: both channels in the same
+    /// call and up, neither network blocked, and it answered the offer of
+    /// the friend's current track. Said to the call machine when it changes.
+    fn hear(&mut self, app: usize) {
+        let friend = 1 - app;
+        let (me, them) = (&self.apps[app].call, &self.apps[friend].call);
+        let hears = me.media.is_some()
+            && me.media == them.media
+            && me.up
+            && them.up
+            && !self.media_blocked[app]
+            && !self.media_blocked[friend]
+            && self.apps[friend].session.is_some()
+            && me.listening_to.as_deref() == Some(them.offer(friend).as_str());
+        let c = &mut self.apps[app].call;
+        if c.media.is_some() && hears != c.hearing {
+            c.hearing = hears;
+            c.pending.push_back(super::call::CallInput::Media(
+                super::call::MediaEvent::Hearing(hears),
+            ));
+        }
+    }
+
+    /// Tests: app `app`'s voice network (UDP to the SFU) is blocked or open
+    /// again. A connection that was up is lost after [`MEDIA_LOST_AFTER`]
+    /// if it is still blocked then.
+    pub fn block_media(&mut self, app: usize, blocked: bool) {
+        self.trace(format!("media of app {app} blocked: {blocked}"));
+        self.media_blocked[app] = blocked;
+        let c = &self.apps[app].call;
+        if blocked && c.up {
+            let (at, g) = (self.now + MEDIA_LOST_AFTER, c.generation);
+            self.at(at, Event::MediaQuiet(app, g));
         }
     }
 
@@ -2574,33 +2732,73 @@ impl Net {
                     let c = &mut self.apps[app].call;
                     c.media = Some(call);
                     c.joins.push(call);
+                    c.generation += 1;
+                    c.up = false;
+                    c.was_up = false;
+                    c.listening_to = None;
+                    c.hearing = false;
+                    let offer = c.offer(app);
+                    let g = c.generation;
                     c.pending.push_back(CallInput::Media(MediaEvent::Signal(
                         MediaSignalOut::Publish {
-                            offer: format!("v=0 offer {app}"),
+                            offer: format!("v=0 offer {offer}"),
                         },
                     )));
+                    let at = now + MEDIA_CONNECT_TIMEOUT;
+                    self.at(at, Event::MediaGiveUp(app, g));
+                }
+                CallOutput::Replace => {
+                    let c = &mut self.apps[app].call;
+                    if c.media.is_some() {
+                        c.generation += 1;
+                        c.replaces += 1;
+                        c.up = false;
+                        c.listening_to = None;
+                        // As `talk`: the new connection's first frame is said as heard.
+                        c.hearing = false;
+                        let offer = c.offer(app);
+                        c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                            MediaSignalOut::Replace {
+                                offer: format!("v=0 offer {offer}"),
+                            },
+                        )));
+                    }
                 }
                 CallOutput::Signal(signal) => {
+                    let blocked = self.media_blocked[app];
                     let c = &mut self.apps[app].call;
                     if c.media.is_some() {
                         match signal {
-                            MediaSignalIn::Answer { .. } => {
-                                c.pending.push_back(CallInput::Media(MediaEvent::Connected));
+                            // Up, if the answer is to our current offer and
+                            // the network lets it through.
+                            MediaSignalIn::Answer { sdp } => {
+                                let current = format!("v=0 answer to {}", c.offer(app));
+                                if sdp == current && !blocked {
+                                    c.up = true;
+                                    c.was_up = true;
+                                    c.pending.push_back(CallInput::Media(MediaEvent::Connected));
+                                }
                             }
-                            MediaSignalIn::Offer { .. } => {
+                            MediaSignalIn::Offer { sdp } => {
+                                c.listening_to =
+                                    sdp.strip_prefix("v=0 offer of ").map(str::to_owned);
                                 c.pending.push_back(CallInput::Media(MediaEvent::Signal(
                                     MediaSignalOut::Answer {
                                         sdp: format!("v=0 answer {app}"),
                                     },
                                 )));
-                                c.pending
-                                    .push_back(CallInput::Media(MediaEvent::Hearing(true)));
                             }
                         }
                     }
                 }
                 CallOutput::Mute(_) => {}
-                CallOutput::Leave => self.apps[app].call.media = None,
+                CallOutput::Leave => {
+                    let c = &mut self.apps[app].call;
+                    c.media = None;
+                    c.up = false;
+                    c.listening_to = None;
+                    c.hearing = false;
+                }
                 CallOutput::View(view) => self.apps[app].call.view = Some(view),
             }
             // A crash while sending took the app (and its call) away.
@@ -2735,6 +2933,7 @@ impl Net {
     /// Stops the faults and lets everything settle.
     pub fn heal(&mut self) {
         self.healed = true;
+        self.media_blocked = [false, false];
         for app in 0..self.apps.len() {
             self.apps[app].asleep_until = 0;
             // A dead line is noticed now (its ping would fail on waking).

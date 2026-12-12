@@ -178,6 +178,12 @@ pub enum OnlineEvent {
         level: u8,
         speaking: bool,
     },
+    /// During a call, the system's default microphone or speaker took the
+    /// chosen one's place (not there when the call started, or stopped
+    /// working): the call goes on.
+    CallDevice {
+        notice: super::media::DeviceNotice,
+    },
 }
 
 #[cfg(test)]
@@ -331,10 +337,34 @@ mod tests {
                         muted: true,
                         friend_muted: false,
                         hearing: true,
+                        not_arriving: false,
                         notice: Some(crate::online::call::CallNotice::NotThisMonth),
                     },
                 },
-                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notice":"notThisMonth"}}),
+                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
+            ),
+            (
+                OnlineEvent::Call {
+                    call: crate::online::call::CallView {
+                        available: crate::online::call::CallAvailability::Yes,
+                        phase: crate::online::call::CallPhase::Reconnecting,
+                        muted: false,
+                        friend_muted: false,
+                        hearing: false,
+                        not_arriving: false,
+                        notice: None,
+                    },
+                },
+                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","muted":false,"friendMuted":false,"hearing":false,"notArriving":false,"notice":null}}),
+            ),
+            (
+                OnlineEvent::CallDevice {
+                    notice: crate::online::media::DeviceNotice {
+                        kind: crate::online::media::DeviceKind::Microphone,
+                        why: crate::online::media::DeviceFallback::Missing,
+                    },
+                },
+                json!({"type":"callDevice","notice":{"kind":"microphone","why":"missing"}}),
             ),
             (
                 OnlineEvent::CallLevel {

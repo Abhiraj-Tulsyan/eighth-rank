@@ -8,18 +8,47 @@ use std::time::{Duration, Instant};
 
 use crate::{ChannelError, FRAME, SAMPLE_RATE};
 
+/// Which device: the microphone or the speaker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Which {
+    Microphone,
+    Speaker,
+}
+
+impl Which {
+    /// The error when none of this kind can be opened.
+    pub fn none_error(self) -> ChannelError {
+        match self {
+            Which::Microphone => ChannelError::NoMicrophone,
+            Which::Speaker => ChannelError::NoSpeaker,
+        }
+    }
+}
+
+/// Why a device would not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// No device with that id is on this computer now (or none at all, for the default).
+    NotThere,
+    /// It is there but would not open (busy, refused…).
+    Failed(ChannelError),
+}
+
 /// Sound in and out, in 20 ms frames of mono 48 kHz samples (−1.0..1.0).
-/// The channel's thread calls everything but `start`.
+/// The channel opens both sides before it starts (`open`), may open either
+/// again while it runs (another device chosen, or the one in use lost), and
+/// calls everything else from its thread.
 pub trait AudioIo: Send + 'static {
-    /// Opens the devices (called once, by `join`, before the channel starts).
-    fn start(&mut self) -> Result<(), ChannelError>;
+    /// Opens `which` on the device with this id ([`crate::devices`]; None:
+    /// the system's default), in place of the one open before.
+    fn open(&mut self, which: Which, device: Option<&str>) -> Result<(), OpenError>;
     /// The next 20 ms of the microphone ([`FRAME`] samples), if one is
     /// ready. Called every few milliseconds.
     fn mic_frame(&mut self) -> Option<Vec<f32>>;
     /// 20 ms of the friend's voice to play.
     fn play_frame(&mut self, frame: &[f32]);
-    /// A device problem since the last call (a device unplugged…).
-    fn error(&mut self) -> Option<ChannelError> {
+    /// A device that stopped working since the last call (unplugged…).
+    fn lost(&mut self) -> Option<Which> {
         None
     }
     /// Closes the devices.
@@ -31,6 +60,8 @@ pub trait AudioIo: Send + 'static {
 pub enum Source {
     /// A sine: frequency (Hz) and peak amplitude.
     Tone(f32, f32),
+    /// These samples, over and over (a recording of speech…).
+    Samples(Arc<Vec<f32>>),
     Silence,
 }
 
@@ -55,6 +86,24 @@ impl Recording {
     }
 }
 
+/// The devices of a [`TestAudio`] (shared with the test): which are
+/// plugged in, which are open, and what goes wrong.
+#[derive(Debug, Default)]
+pub struct TestDevices {
+    /// Microphones and speakers that can be opened by id (the default always can).
+    pub microphones: Vec<String>,
+    pub speakers: Vec<String>,
+    /// What is open now on each side (Some(None): the default).
+    pub microphone: Option<Option<String>>,
+    pub speaker: Option<Option<String>>,
+    /// Every open, in order: (which, the id asked for).
+    pub opens: Vec<(Which, Option<String>)>,
+    /// The next `lost` call says this side stopped working.
+    pub lose: Option<Which>,
+    /// Opening this side fails, even the default: (which, the error).
+    pub failing: Vec<(Which, ChannelError)>,
+}
+
 /// A microphone that says a tone (or nothing) in real time, and a speaker
 /// that records. For tests: no device is opened.
 pub struct TestAudio {
@@ -62,8 +111,7 @@ pub struct TestAudio {
     started: Option<Instant>,
     frames: u64,
     played: Recording,
-    fail: Option<ChannelError>,
-    lost: Arc<Mutex<Option<ChannelError>>>,
+    devices: Arc<Mutex<TestDevices>>,
 }
 
 impl TestAudio {
@@ -81,17 +129,36 @@ impl TestAudio {
             started: None,
             frames: 0,
             played: Recording::default(),
-            fail: None,
-            lost: Arc::default(),
+            devices: Arc::default(),
         }
     }
 
-    /// One whose `start` fails with `error` (no microphone…).
+    /// One that cannot open its microphone (`NoMicrophone`), its speaker
+    /// (`NoSpeaker`), or either (any other error), not even the default.
     pub fn failing(error: ChannelError) -> TestAudio {
-        TestAudio {
-            fail: Some(error),
-            ..TestAudio::silence()
+        let a = TestAudio::silence();
+        {
+            let mut d = a.devices.lock().unwrap_or_else(|e| e.into_inner());
+            match error {
+                ChannelError::NoMicrophone => d.failing.push((Which::Microphone, error)),
+                ChannelError::NoSpeaker => d.failing.push((Which::Speaker, error)),
+                e => {
+                    d.failing.push((Which::Microphone, e.clone()));
+                    d.failing.push((Which::Speaker, e));
+                }
+            }
         }
+        a
+    }
+
+    /// With these devices plugged in, besides the default.
+    pub fn plugged(self, microphones: &[&str], speakers: &[&str]) -> TestAudio {
+        {
+            let mut d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+            d.microphones = microphones.iter().map(|s| (*s).to_owned()).collect();
+            d.speakers = speakers.iter().map(|s| (*s).to_owned()).collect();
+        }
+        self
     }
 
     /// What it plays, as it plays.
@@ -104,18 +171,36 @@ impl TestAudio {
         self.source.clone()
     }
 
-    /// A handle to make a device fail while the channel runs.
-    pub fn breaker(&self) -> Arc<Mutex<Option<ChannelError>>> {
-        self.lost.clone()
+    /// Its devices: what is open, and what to unplug or break while the channel runs.
+    pub fn devices(&self) -> Arc<Mutex<TestDevices>> {
+        self.devices.clone()
     }
 }
 
 impl AudioIo for TestAudio {
-    fn start(&mut self) -> Result<(), ChannelError> {
-        if let Some(e) = self.fail.take() {
-            return Err(e);
+    fn open(&mut self, which: Which, device: Option<&str>) -> Result<(), OpenError> {
+        let mut d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        d.opens.push((which, device.map(str::to_owned)));
+        if let Some((_, e)) = d.failing.iter().find(|(w, _)| *w == which) {
+            return Err(OpenError::Failed(e.clone()));
         }
-        self.started = Some(Instant::now());
+        let present = match which {
+            Which::Microphone => &d.microphones,
+            Which::Speaker => &d.speakers,
+        };
+        if device.is_some_and(|id| !present.iter().any(|p| p == id)) {
+            return Err(OpenError::NotThere);
+        }
+        let open = Some(device.map(str::to_owned));
+        match which {
+            Which::Microphone => d.microphone = open,
+            Which::Speaker => d.speaker = open,
+        }
+        drop(d);
+        if which == Which::Microphone {
+            self.started = Some(Instant::now());
+            self.frames = 0;
+        }
         Ok(())
     }
 
@@ -137,6 +222,8 @@ impl AudioIo for TestAudio {
             Source::Tone(hz, amp) => (first..first + FRAME)
                 .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / SAMPLE_RATE as f32).sin())
                 .collect(),
+            Source::Samples(s) if s.is_empty() => vec![0.0; FRAME],
+            Source::Samples(s) => (first..first + FRAME).map(|i| s[i % s.len()]).collect(),
         })
     }
 
@@ -148,12 +235,21 @@ impl AudioIo for TestAudio {
             .extend_from_slice(frame);
     }
 
-    fn error(&mut self) -> Option<ChannelError> {
-        self.lost.lock().unwrap_or_else(|e| e.into_inner()).take()
+    fn lost(&mut self) -> Option<Which> {
+        let mut d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        let lost = d.lose.take()?;
+        match lost {
+            Which::Microphone => d.microphone = None,
+            Which::Speaker => d.speaker = None,
+        }
+        Some(lost)
     }
 
     fn stop(&mut self) {
         self.started = None;
+        let mut d = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+        d.microphone = None;
+        d.speaker = None;
     }
 }
 
@@ -207,9 +303,13 @@ mod tests {
 
     #[test]
     fn test_audio_paces_a_tone_and_records() {
-        let mut a = TestAudio::tone(1000.0, 0.5);
-        assert!(a.mic_frame().is_none(), "nothing before start");
-        a.start().unwrap();
+        let mut a = TestAudio::tone(1000.0, 0.5).plugged(&["usb mic"], &["usb speaker"]);
+        assert!(
+            a.mic_frame().is_none(),
+            "nothing before the microphone opens"
+        );
+        a.open(Which::Microphone, None).unwrap();
+        a.open(Which::Speaker, Some("usb speaker")).unwrap();
         let rec = a.recording();
         let t = Instant::now();
         let mut frames = Vec::new();
@@ -226,18 +326,51 @@ mod tests {
         *a.source().lock().unwrap() = Source::Silence;
         std::thread::sleep(Duration::from_millis(25));
         assert_eq!(a.mic_frame().unwrap(), vec![0.0; FRAME]);
+        *a.source().lock().unwrap() = Source::Samples(Arc::new(vec![0.5, -0.5]));
+        std::thread::sleep(Duration::from_millis(25));
+        let f = a.mic_frame().unwrap();
+        assert!(f.iter().all(|v| v.abs() == 0.5), "a recording, looped");
+        *a.source().lock().unwrap() = Source::Samples(Arc::new(Vec::new()));
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(a.mic_frame().unwrap(), vec![0.0; FRAME]);
         a.play_frame(&[0.25; 10]);
         assert_eq!(rec.len(), 10);
         assert_eq!(rec.last(3), vec![0.25; 3]);
         assert!(!rec.is_empty());
-        assert!(a.error().is_none());
-        *a.breaker().lock().unwrap() = Some(ChannelError::DeviceLost);
-        assert_eq!(a.error(), Some(ChannelError::DeviceLost));
+        assert_eq!(rec.samples().len(), 10);
+        let devices = a.devices();
+        {
+            let d = devices.lock().unwrap();
+            assert_eq!(d.microphone, Some(None));
+            assert_eq!(d.speaker, Some(Some("usb speaker".into())));
+        }
+        assert_eq!(
+            a.open(Which::Microphone, Some("not plugged in")),
+            Err(OpenError::NotThere)
+        );
+        a.open(Which::Microphone, Some("usb mic")).unwrap();
+        assert!(a.lost().is_none());
+        devices.lock().unwrap().lose = Some(Which::Speaker);
+        assert_eq!(a.lost(), Some(Which::Speaker));
+        assert!(a.lost().is_none(), "told once");
+        assert_eq!(devices.lock().unwrap().speaker, None);
         a.stop();
         assert!(a.mic_frame().is_none());
+        assert_eq!(devices.lock().unwrap().opens.len(), 4);
         let mut f = TestAudio::failing(ChannelError::NoMicrophone);
-        assert_eq!(f.start(), Err(ChannelError::NoMicrophone));
-        assert!(f.start().is_ok(), "fails once");
+        assert_eq!(
+            f.open(Which::Microphone, None),
+            Err(OpenError::Failed(ChannelError::NoMicrophone))
+        );
+        assert!(f.open(Which::Speaker, None).is_ok());
+        let mut f = TestAudio::failing(ChannelError::NoSpeaker);
+        assert!(f.open(Which::Microphone, None).is_ok());
+        assert!(f.open(Which::Speaker, None).is_err());
+        let mut f = TestAudio::failing(ChannelError::Internal("x".into()));
+        assert!(f.open(Which::Microphone, None).is_err());
+        assert!(f.open(Which::Speaker, None).is_err());
+        assert_eq!(Which::Microphone.none_error(), ChannelError::NoMicrophone);
+        assert_eq!(Which::Speaker.none_error(), ChannelError::NoSpeaker);
     }
 
     fn tone_at(hz: f32, rate: u32, seconds: f32) -> Vec<f32> {

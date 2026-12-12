@@ -16,6 +16,20 @@
 //! - [`channel`]: the thread that owns the UDP socket, the core and the audio.
 //! - [`audio`]: the [`AudioIo`] the channel reads and plays, and a test one.
 //! - [`devices`]: the computer's microphones and speakers (cpal).
+//!
+//! **Reconnecting** (docs/voice-channel-plan.md §4.6): a connection that was
+//! up and goes quiet (nothing from the server for [`JoinOptions::lost_after`],
+//! or ICE says it is gone) is told as [`ChannelState::Reconnecting`]. The
+//! owner decides when to try again ([`Channel::replace`]): a new socket on
+//! this computer's address now, a new peer connection and a new publish offer
+//! ([`SignalOut::Replace`]); the server makes a new session of it and offers
+//! the friend's track again. The SFrame counters and keys go on, so nothing
+//! is ever sealed twice under one key.
+//!
+//! **Devices**: the microphone and speaker are chosen by id ([`devices`]) and
+//! can be switched while the call goes on ([`Channel::set_device`]). One that
+//! is not there, or stops working, is replaced by the system's default and
+//! told ([`Event::Device`]).
 
 pub mod audio;
 pub mod channel;
@@ -23,6 +37,7 @@ pub(crate) mod codec;
 pub(crate) mod core;
 pub mod devices;
 pub(crate) mod e2ee;
+pub mod echo;
 pub(crate) mod jitter;
 pub(crate) mod level;
 pub(crate) mod net;
@@ -37,9 +52,9 @@ mod fake_realtime_tests;
 #[cfg(test)]
 mod sim_tests;
 
-pub use audio::{AudioIo, TestAudio};
+pub use audio::{AudioIo, OpenError, TestAudio, Which};
 pub use channel::{Channel, ChannelHandle, JoinOptions, LOCALHOST};
-pub use devices::{Devices, devices};
+pub use devices::{Device, Devices, devices};
 
 /// Every sample inside the crate is mono at this rate.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -67,9 +82,9 @@ pub struct ChannelConfig {
     /// The SFrame key id of our frames (0 or 1); the friend's is `1 - me`.
     pub me: u8,
     pub keys: ChannelKeys,
-    /// A microphone by name ([`devices`]); None: the system's default.
+    /// A microphone by id ([`devices`]); None: the system's default.
     pub input: Option<String>,
-    /// A speaker by name; None: the system's default.
+    /// A speaker by id; None: the system's default.
     pub output: Option<String>,
 }
 
@@ -80,6 +95,10 @@ pub enum SignalOut {
     Publish { offer: String },
     /// Our answer to an offer from the server (the friend's track).
     Answer { sdp: String },
+    /// After [`Channel::replace`]: a new peer connection's publish offer,
+    /// for a new session that replaces the lost one (answered with
+    /// [`SignalIn::Answer`]; the friend's track is offered again).
+    Replace { offer: String },
 }
 
 /// What the signalling server said.
@@ -103,7 +122,21 @@ pub enum ChannelState {
     Connecting,
     /// ICE and DTLS are up: our track is going out.
     Connected,
+    /// It was connected and is lost (nothing came from the server for a
+    /// while, or ICE failed): waiting for [`Channel::replace`]. Back to
+    /// `Connected` when it comes back by itself or a replacement connects.
+    Reconnecting,
     Closed,
+}
+
+/// Why a device other than the one asked for is used: the system's default
+/// took its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// The device asked for is not on this computer now (or would not open).
+    Missing,
+    /// The device in use stopped working (unplugged, taken away).
+    Lost,
 }
 
 /// What the channel tells its owner (from the channel's thread).
@@ -120,6 +153,12 @@ pub enum Event {
     /// The friend's audio started arriving, or stopped (nothing for 3 s).
     Hearing {
         ok: bool,
+    },
+    /// The system's default microphone or speaker is used instead of the
+    /// one asked for (the call goes on).
+    Device {
+        which: Which,
+        why: Fallback,
     },
     Error(ChannelError),
 }

@@ -7,6 +7,16 @@
  *   PUT  {base}/apps/{appId}/sessions/{session}/renegotiate
  *   PUT  {base}/apps/{appId}/sessions/{session}/tracks/close (force: true, no SDP)
  *
+ * A seat whose voice connection was lost gets a new session (`voice-replace`,
+ * room.ts), never the old one again: Cloudflare keeps a session and its
+ * tracks for a 30-second reuse window after it loses WebRTC connectivity and
+ * advises "Replace failed or closed connections immediately, or reconnect
+ * with a new session after the window"; a track that receives no media for
+ * 30 seconds is garbage-collected (docs/voice-channel-plan.md §2.3, S7). The
+ * old session's tracks are closed with force at once, so nothing is sent to
+ * an address that is gone (that egress would count), and a muted app keeps
+ * its track alive with Opus DTX updates (about every 400 ms).
+ *
  * Signed in with `Authorization: Bearer <app secret>`. A non-2xx answer, or a
  * body with an `errorCode` (at the top or on a track), is an error. The app id
  * and secret never appear in an error's text: an error says which call failed,

@@ -1,6 +1,7 @@
 import { ActionIcon, Button, Group, Text, Tooltip } from "@mantine/core";
 import { IconMicrophone, IconMicrophoneOff, IconPhone, IconPhoneOff, IconX } from "@tabler/icons-react";
 import type { CSSProperties } from "react";
+import { CallDeviceNotice, CallDevices } from "./CallDevices";
 import type { Level } from "./callStore";
 import { useCallStore } from "./callStore";
 import { CALL_NOTICES, FRIEND_TOO_OLD } from "./messages";
@@ -32,8 +33,10 @@ function Speaker({ who, level, muted }: { who: "You" | "Friend"; level: Level; m
  * decisions 2026-12-12), in its own section below the chat: **Invite to
  * talk** asks the friend; the friend sees "Your friend wants to talk." with
  * Accept and Decline; nothing opens a microphone before that. In a call: who
- * is speaking, **Mute** and **Hang up**, on one row that keeps its layout
- * muted or not. Rust decides everything; this shows it and passes the presses on.
+ * is speaking, the microphone and speaker button, **Mute** and **Hang up**,
+ * on one row that keeps its layout muted or not; "Reconnecting voice…" while
+ * the call connects again by itself. Rust decides everything; this shows it
+ * and passes the presses on.
  */
 export function OnlineCall({ ended }: { ended: boolean }) {
   const view = useCallStore((s) => s.view);
@@ -45,7 +48,7 @@ export function OnlineCall({ ended }: { ended: boolean }) {
   if (!view) return null;
   const phase = view.phase;
   const notice = view.notice ? CALL_NOTICES[view.notice] : null;
-  const live = phase === "connecting" || phase === "inCall";
+  const live = phase === "connecting" || phase === "inCall" || phase === "reconnecting";
 
   const noticeLine = notice && (
     <div
@@ -66,17 +69,22 @@ export function OnlineCall({ ended }: { ended: boolean }) {
       </ActionIcon>
     </div>
   );
-  const errorLine = error && (
-    <Text size="xs" c="orange" px="sm" role="alert" data-testid="online-call-error">
-      {error}
-    </Text>
+  const errorLine = (
+    <>
+      {error && (
+        <Text size="xs" c="orange" px="sm" role="alert" data-testid="online-call-error">
+          {error}
+        </Text>
+      )}
+      <CallDeviceNotice />
+    </>
   );
 
   // Not in a call: Invite to talk when calls are possible, a word when the friend's app cannot.
   const idle = phase === "idle";
   const talk =
     idle && !ended && view.available === "yes" ? (
-      <Tooltip label="Talk to your friend. Use headphones: there is no echo cancelling yet." openDelay={400}>
+      <Tooltip label="Talk to your friend." openDelay={400}>
         <Button
           size="compact-sm"
           variant="default"
@@ -95,13 +103,18 @@ export function OnlineCall({ ended }: { ended: boolean }) {
         {FRIEND_TOO_OLD}
       </Text>
     ) : null;
-  if (idle && !talk && !tooOld && !noticeLine && !errorLine) return null;
+  if (idle && !talk && !tooOld && !noticeLine && !error) return null;
 
   return (
     <section className={classes.talk} data-testid="online-call" data-phase={phase} aria-label="Talk">
       <div className={classes.chatHeader}>
         <span className={classes.sectionTitle}>Talk</span>
-        {talk}
+        {talk && (
+          <Group gap={6} wrap="nowrap">
+            {talk}
+            <CallDevices />
+          </Group>
+        )}
       </div>
       {tooOld}
       {phase === "ringing" && (
@@ -158,6 +171,16 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             <Text size="xs" c="dimmed" className={classes.callWho} data-testid="online-call-connecting">
               Connecting voice…
             </Text>
+          ) : phase === "reconnecting" ? (
+            <Text
+              size="xs"
+              c="dimmed"
+              className={classes.callWho}
+              aria-live="polite"
+              data-testid="online-call-reconnecting"
+            >
+              Reconnecting voice…
+            </Text>
           ) : (
             <Group gap="sm" wrap="nowrap" className={classes.callWho} data-testid="online-call-on">
               <Speaker who="You" level={me} muted={view.muted} />
@@ -165,6 +188,7 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             </Group>
           )}
           <Group gap={6} wrap="nowrap" className={classes.callButtons}>
+            <CallDevices />
             <Button
               size="compact-sm"
               variant={view.muted ? "filled" : "default"}
@@ -189,9 +213,9 @@ export function OnlineCall({ ended }: { ended: boolean }) {
           </Group>
         </div>
       )}
-      {phase === "inCall" && !view.hearing && !view.friendMuted && (
+      {phase === "inCall" && view.notArriving && (
         <Text size="xs" c="dimmed" px="sm" data-testid="online-call-not-hearing">
-          Your friend's voice is not arriving yet.
+          Your friend's voice is not arriving.
         </Text>
       )}
       {noticeLine}

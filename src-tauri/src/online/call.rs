@@ -17,8 +17,22 @@
 //!   as accepted (both pressed Talk, both agreed).
 //! - No answer in [`RING_FOR`]: the caller ends it ("No answer.").
 //! - Media not up [`CONNECT_WAIT`] after the agreement: "Voice could not
-//!   connect from this network."
-//! - The relay link dropping, the room ending, or leaving ends the call.
+//!   connect: this network may block calls" (the friend: "Your friend's
+//!   network blocked the call."). A call that never connected is never
+//!   reconnected.
+//! - **Reconnecting** (§4.6): media that was up and is lost (Wi-Fi to a
+//!   hotspot, sleep) shows "Reconnecting voice…"; the side that lost it makes
+//!   a new session (`voice-replace`) after [`RECONNECT_FIRST`], then after
+//!   each of [`RECONNECT_WAITS`] (the last one again), and gives up at
+//!   [`RECONNECT_FOR`]: "Voice was lost." on both sides. The consent of the
+//!   call stands: nobody accepts again.
+//! - The friend's voice not arriving while the friend is not muted, for
+//!   [`NOT_ARRIVING`]: "Your friend's voice is not arriving", and the
+//!   friend's side is asked to make a new session ([`CallMessage::Reconnect`]).
+//! - The relay link dropping (the game resumes it) does not end a call: the
+//!   media does not go through the relay. `voice-*` messages wait for the
+//!   resume. A request still ringing goes on ringing (its messages are resent).
+//! - The room ending, or leaving, ends the call.
 //!
 //! The machine knows nothing about audio: the runner turns [`CallOutput::Join`]
 //! into a `talk` channel and feeds back its signals and events.
@@ -40,6 +54,20 @@ pub const STALE: u64 = 30_000;
 pub const CHECK_WAIT: u64 = 10_000;
 /// From the agreement to our media being up.
 pub const CONNECT_WAIT: u64 = 25_000;
+/// Voice lost: the first new session is made this long after…
+pub const RECONNECT_FIRST: u64 = 2_000;
+/// …and the next ones after these waits (the last one repeats).
+pub const RECONNECT_WAITS: [u64; 3] = [4_000, 8_000, 16_000];
+/// Reconnecting gives up this long after the loss: "Voice was lost."
+pub const RECONNECT_FOR: u64 = 60_000;
+/// The friend's voice not arriving (and not muted) this long: said, and the
+/// friend's side is asked to connect again…
+pub const NOT_ARRIVING: u64 = 10_000;
+/// …again this long after, at most [`MAX_ASKS`] times while it lasts.
+pub const ASK_AGAIN: u64 = 20_000;
+pub const MAX_ASKS: u8 = 3;
+/// `voice-*` messages kept while the relay link is down (sent on its return).
+const MAX_WAITING: usize = 8;
 
 /// What the person pressed (the window's `online_call` command).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -81,6 +109,8 @@ pub enum CallPhase {
     /// Both agreed; the voice connection is being made.
     Connecting,
     InCall,
+    /// The voice connection was lost: a new one is being made (no new Accept).
+    Reconnecting,
 }
 
 /// The last thing worth telling the person about a call (shown until the
@@ -92,7 +122,7 @@ pub enum CallNotice {
     NotThisMonth,
     /// "Voice is not available right now."
     NotNow,
-    /// "Voice could not connect from this network."
+    /// "Voice could not connect: this network may block calls (…). The game goes on."
     Network,
     /// "Your friend declined."
     Declined,
@@ -108,7 +138,7 @@ pub enum CallNotice {
     TooLong,
     /// "Voice was lost. Call again?"
     Lost,
-    /// "Your friend's voice could not connect."
+    /// "Your friend's network blocked the call. The game goes on."
     FriendFailed,
     /// "No microphone found."
     NoMicrophone,
@@ -126,6 +156,9 @@ pub struct CallView {
     pub friend_muted: bool,
     /// The friend's audio is arriving (only in a call).
     pub hearing: bool,
+    /// In a call, the friend not muted, and nothing of the friend's voice
+    /// for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
+    pub not_arriving: bool,
     pub notice: Option<CallNotice>,
 }
 
@@ -164,8 +197,16 @@ impl VoiceIn {
 /// What the voice channel asks the relay to carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaSignalOut {
-    Publish { offer: String },
-    Answer { sdp: String },
+    Publish {
+        offer: String,
+    },
+    Answer {
+        sdp: String,
+    },
+    /// A new session's offer, after [`CallOutput::Replace`].
+    Replace {
+        offer: String,
+    },
 }
 
 /// What the relay said, for the voice channel.
@@ -189,7 +230,10 @@ pub enum MediaProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaEvent {
     Signal(MediaSignalOut),
+    /// Up (the first time, or again after a loss).
     Connected,
+    /// It was up and is lost: waiting for [`CallOutput::Replace`].
+    Reconnecting,
     Hearing(bool),
     Failed(MediaProblem),
 }
@@ -205,6 +249,8 @@ pub struct CallLink {
     pub relay_voice: bool,
     /// The friend's hello came (and whether it said `+calls`).
     pub friend_calls: Option<bool>,
+    /// The relay says the friend's app is connected (meaningful while we are seated).
+    pub friend_here: bool,
     /// The relay's time now, as estimated (None until a round trip).
     pub relay_now: Option<u64>,
 }
@@ -239,6 +285,9 @@ pub enum CallOutput {
     },
     Signal(MediaSignalIn),
     Mute(bool),
+    /// The voice connection was lost: make a new one (a new session's offer
+    /// comes back as [`MediaSignalOut::Replace`]).
+    Replace,
     /// Close the voice channel.
     Leave,
     /// Tell the window.
@@ -270,7 +319,35 @@ enum State {
         muted: bool,
         friend_muted: bool,
         hearing: bool,
+        /// Our media was lost and is being replaced.
+        lost: Option<Lost>,
+        /// Since when the friend's voice has not been arriving (in a call, not muted).
+        silent_since: Option<u64>,
+        not_arriving: bool,
+        /// Asks to the friend to connect again, and when the next may go.
+        asks: u8,
+        next_ask: u64,
+        /// Since when the relay has said the friend's app is away (its
+        /// window closed, its computer off): after [`RECONNECT_FOR`] the
+        /// call is lost.
+        away_since: Option<u64>,
     },
+}
+
+/// A lost voice connection being replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lost {
+    since: u64,
+    /// New sessions asked for so far.
+    attempts: u8,
+    /// When the next one is due.
+    next: u64,
+}
+
+/// The wait after attempt `n` (1, 2, …).
+fn wait_after(attempts: u8) -> u64 {
+    let i = usize::from(attempts.max(1) - 1).min(RECONNECT_WAITS.len() - 1);
+    RECONNECT_WAITS[i]
 }
 
 /// Where call ids come from (the OS in the app; seeded in tests).
@@ -284,6 +361,8 @@ pub struct Call {
     shown: Option<CallView>,
     out: Vec<CallOutput>,
     random: CallIds,
+    /// `voice-*` messages waiting for the relay link to come back.
+    waiting: Vec<ControlOut>,
 }
 
 impl std::fmt::Debug for Call {
@@ -317,6 +396,7 @@ impl Call {
             shown: None,
             out: Vec::new(),
             random: Box::new(random),
+            waiting: Vec::new(),
         }
     }
 
@@ -333,28 +413,38 @@ impl Call {
     }
 
     pub fn view(&self) -> CallView {
-        let (phase, muted, friend_muted, hearing) = match self.state {
-            State::Idle => (CallPhase::Idle, false, false, false),
-            State::Checking { .. } => (CallPhase::Checking, false, false, false),
-            State::Calling { .. } => (CallPhase::Calling, false, false, false),
-            State::Ringing { .. } => (CallPhase::Ringing, false, false, false),
+        let (phase, muted, friend_muted, hearing, not_arriving) = match self.state {
+            State::Idle => (CallPhase::Idle, false, false, false, false),
+            State::Checking { .. } => (CallPhase::Checking, false, false, false, false),
+            State::Calling { .. } => (CallPhase::Calling, false, false, false, false),
+            State::Ringing { .. } => (CallPhase::Ringing, false, false, false, false),
             State::Live {
                 connected,
                 offered,
                 muted,
                 friend_muted,
                 hearing,
+                lost,
+                not_arriving,
                 ..
-            } => (
-                if connected && offered {
+            } => {
+                let phase = if lost.is_some() {
+                    CallPhase::Reconnecting
+                } else if connected && offered {
                     CallPhase::InCall
                 } else {
                     CallPhase::Connecting
-                },
-                muted,
-                friend_muted,
-                connected && offered && hearing,
-            ),
+                };
+                let in_call = phase == CallPhase::InCall;
+                (
+                    phase,
+                    muted,
+                    friend_muted,
+                    in_call && hearing,
+                    // A muted friend is shown as muted.
+                    in_call && not_arriving && !friend_muted,
+                )
+            }
         };
         CallView {
             available: self.available(),
@@ -362,6 +452,7 @@ impl Call {
             muted,
             friend_muted,
             hearing,
+            not_arriving,
             notice: self.notice,
         }
     }
@@ -384,17 +475,52 @@ impl Call {
 
     /// When [`CallInput::Tick`] is due.
     pub fn next_wake(&self) -> Option<u64> {
+        let base = self.next_wake_of_state();
+        match self.state {
+            State::Live {
+                away_since: Some(t),
+                ..
+            } => Some(base.map_or(t + RECONNECT_FOR, |b| b.min(t + RECONNECT_FOR))),
+            _ => base,
+        }
+    }
+
+    fn next_wake_of_state(&self) -> Option<u64> {
         match self.state {
             State::Idle => None,
             State::Checking { since, .. } => Some(since + CHECK_WAIT),
             State::Calling { since, .. } => Some(since + RING_FOR),
             State::Ringing { since, .. } => Some(since + RINGING_FOR),
+            State::Live { lost: Some(l), .. } => {
+                let give_up = l.since + RECONNECT_FOR;
+                // The next attempt only once the relay can carry it.
+                Some(if self.link.seated {
+                    l.next.min(give_up)
+                } else {
+                    give_up
+                })
+            }
             State::Live {
                 since,
                 connected,
                 offered,
                 ..
             } if !(connected && offered) => Some(since + CONNECT_WAIT),
+            State::Live {
+                silent_since: Some(t),
+                not_arriving,
+                asks,
+                next_ask,
+                ..
+            } => {
+                if !not_arriving {
+                    Some(t + NOT_ARRIVING)
+                } else if asks < MAX_ASKS {
+                    Some(next_ask)
+                } else {
+                    None
+                }
+            }
             State::Live { .. } => None,
         }
     }
@@ -407,7 +533,7 @@ impl Call {
             CallInput::Peer { stamp, message } => self.peer(now, stamp, message),
             CallInput::Relay(v) => self.relay(now, v),
             CallInput::Media(e) => self.media(now, e),
-            CallInput::Link(link) => self.on_link(link),
+            CallInput::Link(link) => self.on_link(now, link),
             CallInput::SendFailed => {
                 if let Some(call) = self.current() {
                     self.stop(call, Some(CallNotice::NotNow), None);
@@ -419,9 +545,51 @@ impl Call {
                 if let Some(call) = self.current() {
                     self.stop(call, None, None);
                 }
+                self.waiting.clear();
             }
         }
+        self.watch_hearing(now);
         Ok(self.finish())
+    }
+
+    /// In a call where the friend should be heard but is not: since when.
+    /// (A muted friend's app still sends a small update about every 400 ms,
+    /// so the friend's track is "arriving" while muted too.) Heard again:
+    /// forgotten.
+    fn watch_hearing(&mut self, now: u64) {
+        if let State::Live {
+            connected,
+            offered,
+            hearing,
+            lost,
+            silent_since,
+            not_arriving,
+            asks,
+            ..
+        } = &mut self.state
+        {
+            if *connected && *offered && lost.is_none() && !*hearing {
+                silent_since.get_or_insert(now);
+            } else {
+                *silent_since = None;
+                *not_arriving = false;
+                if *hearing {
+                    *asks = 0;
+                }
+            }
+        }
+    }
+
+    /// A `voice-*` message to the relay: now, or once the link is back.
+    fn relay_out(&mut self, control: ControlOut) {
+        if self.link.seated {
+            self.out.push(CallOutput::SendRelay(control));
+        } else {
+            if self.waiting.len() >= MAX_WAITING {
+                self.waiting.remove(0);
+            }
+            self.waiting.push(control);
+        }
     }
 
     fn finish(&mut self) -> Vec<CallOutput> {
@@ -446,9 +614,9 @@ impl Call {
                 let call = (self.random)();
                 self.notice = None;
                 self.state = State::Checking { call, since: now };
-                self.out.push(CallOutput::SendRelay(ControlOut::VoiceCheck {
+                self.relay_out(ControlOut::VoiceCheck {
                     call: call_tag(&call),
-                }));
+                });
             }
             (CallAction::Talk, State::Ringing { .. }) => {
                 return self.press(now, CallAction::Accept);
@@ -513,6 +681,12 @@ impl Call {
             muted: false,
             friend_muted: false,
             hearing: false,
+            lost: None,
+            silent_since: None,
+            not_arriving: false,
+            asks: 0,
+            next_ask: 0,
+            away_since: None,
         };
         self.out.push(CallOutput::Join { call });
     }
@@ -526,9 +700,9 @@ impl Call {
         }
         if self.live() {
             self.out.push(CallOutput::Leave);
-            self.out.push(CallOutput::SendRelay(ControlOut::VoiceClose {
+            self.relay_out(ControlOut::VoiceClose {
                 call: call_tag(&call),
-            }));
+            });
         }
         self.state = State::Idle;
         if notice.is_some() {
@@ -587,9 +761,33 @@ impl Call {
                 let notice = match (self.state, why) {
                     (State::Ringing { .. }, _) => CallNotice::Missed,
                     (_, CallEndWhy::Failed) => CallNotice::FriendFailed,
+                    (_, CallEndWhy::Lost) => CallNotice::Lost,
                     _ => CallNotice::Ended,
                 };
                 self.stop(call, Some(notice), None);
+            }
+            // The friend does not hear us: a new session, as after a loss
+            // of our own (unless one is being made already).
+            CallMessage::Reconnect { .. } if ours => {
+                if let State::Live {
+                    connected: true,
+                    lost: None,
+                    ..
+                } = self.state
+                {
+                    self.lose(now);
+                    if let State::Live { lost: Some(l), .. } = &mut self.state {
+                        l.next = now;
+                    }
+                    self.replace_if_due(now);
+                }
+            }
+            // A call this app no longer has: the friend must not wait in it.
+            CallMessage::Reconnect { call } => {
+                self.out.push(CallOutput::SendPeer(CallMessage::End {
+                    call,
+                    why: CallEndWhy::HangUp,
+                }));
             }
             CallMessage::Mute { muted, .. } if ours => {
                 if let State::Live { friend_muted, .. } = &mut self.state {
@@ -647,7 +845,7 @@ impl Call {
         }
     }
 
-    fn media(&mut self, _now: u64, e: MediaEvent) {
+    fn media(&mut self, now: u64, e: MediaEvent) {
         let State::Live {
             call, connected, ..
         } = self.state
@@ -657,65 +855,123 @@ impl Call {
         let tag = call_tag(&call);
         match e {
             MediaEvent::Signal(MediaSignalOut::Publish { offer }) => {
-                self.out.push(CallOutput::SendRelay(ControlOut::VoiceOpen {
+                self.relay_out(ControlOut::VoiceOpen {
                     call: tag,
                     sdp: offer,
-                }));
+                });
+            }
+            MediaEvent::Signal(MediaSignalOut::Replace { offer }) => {
+                self.relay_out(ControlOut::VoiceReplace {
+                    call: tag,
+                    sdp: offer,
+                });
             }
             MediaEvent::Signal(MediaSignalOut::Answer { sdp }) => {
-                self.out
-                    .push(CallOutput::SendRelay(ControlOut::VoiceAnswer {
-                        call: tag,
-                        sdp,
-                    }));
+                self.relay_out(ControlOut::VoiceAnswer { call: tag, sdp });
             }
             MediaEvent::Connected => {
-                if let State::Live { connected, .. } = &mut self.state {
+                if let State::Live {
+                    connected, lost, ..
+                } = &mut self.state
+                {
                     *connected = true;
+                    *lost = None;
                 }
             }
+            MediaEvent::Reconnecting if connected => self.lose(now),
+            MediaEvent::Reconnecting => {}
             MediaEvent::Hearing(ok) => {
                 if let State::Live { hearing, .. } = &mut self.state {
                     *hearing = ok;
                 }
             }
+            // Trouble on a connection that was up (a signal it could not
+            // use…): a new one, as after a loss; the give-up time decides.
+            MediaEvent::Failed(MediaProblem::Other | MediaProblem::CannotConnect) if connected => {
+                self.lose(now);
+            }
             MediaEvent::Failed(problem) => {
-                let notice = match problem {
-                    MediaProblem::NoMicrophone => CallNotice::NoMicrophone,
-                    MediaProblem::NoSpeaker => CallNotice::NoSpeaker,
-                    MediaProblem::CannotConnect if connected => CallNotice::Lost,
-                    MediaProblem::CannotConnect => CallNotice::Network,
-                    MediaProblem::Other if connected => CallNotice::Lost,
-                    MediaProblem::Other => CallNotice::NotNow,
+                // The friend hears "Call ended." for a device of ours (not
+                // "your friend's network blocked the call").
+                let (notice, why) = match problem {
+                    MediaProblem::NoMicrophone => (CallNotice::NoMicrophone, CallEndWhy::HangUp),
+                    MediaProblem::NoSpeaker => (CallNotice::NoSpeaker, CallEndWhy::HangUp),
+                    MediaProblem::CannotConnect => (CallNotice::Network, CallEndWhy::Failed),
+                    MediaProblem::Other => (CallNotice::NotNow, CallEndWhy::Failed),
                 };
-                self.stop(call, Some(notice), Some(CallEndWhy::Failed));
+                self.stop(call, Some(notice), Some(why));
             }
         }
     }
 
-    fn on_link(&mut self, link: CallLink) {
+    /// Our media was up and is lost: reconnecting starts (once).
+    fn lose(&mut self, now: u64) {
+        if let State::Live {
+            lost: lost @ None,
+            hearing,
+            ..
+        } = &mut self.state
+        {
+            *lost = Some(Lost {
+                since: now,
+                attempts: 0,
+                next: now + RECONNECT_FIRST,
+            });
+            *hearing = false;
+        }
+    }
+
+    /// A new session, if one is due and the relay can carry its offer.
+    fn replace_if_due(&mut self, now: u64) {
+        if !self.link.seated {
+            return;
+        }
+        if let State::Live { lost: Some(l), .. } = &mut self.state
+            && now >= l.next
+        {
+            l.attempts = l.attempts.saturating_add(1);
+            l.next = now + wait_after(l.attempts);
+            self.out.push(CallOutput::Replace);
+        }
+    }
+
+    fn on_link(&mut self, now: u64, link: CallLink) {
         let was_seated = self.link.seated;
         self.link = link;
+        if let State::Live { away_since, .. } = &mut self.state {
+            if link.seated && !link.friend_here {
+                away_since.get_or_insert(now);
+            } else if link.friend_here {
+                *away_since = None;
+            }
+        }
+        if link.seated && !was_seated {
+            // Back: what waited goes now (in order).
+            for control in std::mem::take(&mut self.waiting) {
+                self.out.push(CallOutput::SendRelay(control));
+            }
+        }
         let Some(call) = self.current() else {
             return;
         };
         if !link.playing {
             self.stop(call, None, None);
         } else if was_seated && !link.seated {
-            // The relay ends the call when our connection drops (contract
-            // §11.3, 6): end it here too, and tell the friend when back (a
-            // ring we started stops ringing there; one ringing here just goes).
-            let (tell, notice) = match self.state {
-                State::Ringing { .. } => (None, None),
-                State::Checking { .. } => (None, Some(CallNotice::Dropped)),
-                State::Calling { .. } => (Some(CallEndWhy::HangUp), Some(CallNotice::Dropped)),
-                _ => (Some(CallEndWhy::Failed), Some(CallNotice::Dropped)),
-            };
-            self.stop(call, notice, tell);
+            // The game resumes the relay link by itself. A call goes on: its
+            // media does not use the relay (its `voice-*` messages wait); a
+            // ring goes on (its messages are resent; it times out as ever).
+            // Only a check the relay has not answered is lost with it.
+            if let State::Checking { .. } = self.state {
+                self.stop(call, Some(CallNotice::Dropped), None);
+            }
         }
     }
 
     fn tick(&mut self, now: u64) {
+        // Reconnecting: a new session when due (and the relay link is up).
+        if let State::Live { lost: Some(_), .. } = self.state {
+            self.replace_if_due(now);
+        }
         let due = self.next_wake().is_some_and(|t| t <= now);
         if !due {
             return;
@@ -738,10 +994,28 @@ impl Call {
                 self.state = State::Idle;
                 self.notice = Some(CallNotice::Missed);
             }
+            // The friend's app has been away for a minute (closed, off).
+            State::Live {
+                call,
+                away_since: Some(t),
+                ..
+            } if now >= t + RECONNECT_FOR => {
+                self.stop(call, Some(CallNotice::Lost), Some(CallEndWhy::Lost));
+            }
+            State::Live {
+                call,
+                lost: Some(l),
+                ..
+            } => {
+                if now >= l.since + RECONNECT_FOR {
+                    self.stop(call, Some(CallNotice::Lost), Some(CallEndWhy::Lost));
+                }
+            }
             // Up here, but the friend's side never joined.
             State::Live {
                 call,
                 connected: true,
+                offered: false,
                 ..
             } => {
                 self.stop(
@@ -750,9 +1024,38 @@ impl Call {
                     Some(CallEndWhy::Failed),
                 );
             }
-            State::Live { call, .. } => {
+            State::Live {
+                call,
+                connected: false,
+                ..
+            } => {
                 self.stop(call, Some(CallNotice::Network), Some(CallEndWhy::Failed));
             }
+            // In a call, the friend's voice not arriving.
+            State::Live {
+                call,
+                silent_since: Some(t),
+                ..
+            } => {
+                if let State::Live {
+                    not_arriving,
+                    asks,
+                    next_ask,
+                    ..
+                } = &mut self.state
+                {
+                    if now >= t + NOT_ARRIVING {
+                        *not_arriving = true;
+                    }
+                    if *not_arriving && *asks < MAX_ASKS && now >= *next_ask {
+                        *asks += 1;
+                        *next_ask = now + ASK_AGAIN;
+                        self.out
+                            .push(CallOutput::SendPeer(CallMessage::Reconnect { call }));
+                    }
+                }
+            }
+            State::Live { .. } => {}
         }
     }
 }

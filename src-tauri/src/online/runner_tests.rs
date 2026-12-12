@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::online::code::Room;
 use crate::online::events::{ColorChoice, OnlineEnd};
+use crate::online::media::DeviceKind;
 use crate::online::message::TimeControl;
 use crate::online::relay::Endpoint;
 use crate::online::sim::{RelayModel, RelayOut};
@@ -20,6 +21,8 @@ struct MediaLog {
     signals: Vec<crate::online::call::MediaSignalIn>,
     mutes: Vec<bool>,
     leaves: usize,
+    replaces: usize,
+    devices: Vec<(DeviceKind, Option<String>)>,
 }
 
 /// A voice channel that behaves as `talk` does on a good network: it
@@ -30,6 +33,8 @@ struct FakeMedia {
     log: Arc<Mutex<MediaLog>>,
     /// Join fails with this (no microphone, …).
     refuse: Mutex<Option<crate::online::call::MediaProblem>>,
+    /// Each joined channel's sink (a test speaks as the channel through it).
+    sinks: Mutex<Vec<crate::online::media::MediaSink>>,
 }
 
 struct FakeCall {
@@ -62,6 +67,18 @@ impl crate::online::media::MediaCall for FakeCall {
     fn set_muted(&self, muted: bool) {
         self.log.lock().unwrap().mutes.push(muted);
     }
+    /// As `talk` does: a new peer connection's offer.
+    fn replace(&self) {
+        self.log.lock().unwrap().replaces += 1;
+        (self.sink)(MediaOut::Event(crate::online::call::MediaEvent::Signal(
+            crate::online::call::MediaSignalOut::Replace {
+                offer: format!("v=0 offer again from {}", self.me),
+            },
+        )));
+    }
+    fn set_device(&self, kind: DeviceKind, device: Option<String>) {
+        self.log.lock().unwrap().devices.push((kind, device));
+    }
     fn leave(self: Box<Self>) {
         self.log.lock().unwrap().leaves += 1;
     }
@@ -78,6 +95,7 @@ impl CallMedia for FakeMedia {
         }
         let me = config.me;
         self.log.lock().unwrap().joins.push(config);
+        self.sinks.lock().unwrap().push(sink.clone());
         sink(MediaOut::Event(crate::online::call::MediaEvent::Signal(
             crate::online::call::MediaSignalOut::Publish {
                 offer: format!("v=0 offer from {me}"),
@@ -258,6 +276,8 @@ struct App {
     media: Arc<FakeMedia>,
     /// The live test: a real relay (its address and connector) and real voice channels.
     live: Option<Live>,
+    /// The microphone and speaker "saved in the settings".
+    devices: Arc<Mutex<(Option<String>, Option<String>)>>,
 }
 
 impl App {
@@ -271,6 +291,7 @@ impl App {
             index,
             media: Arc::default(),
             live: None,
+            devices: Arc::default(),
         }
     }
 
@@ -294,11 +315,19 @@ impl App {
             events: Arc::new(move |e| events.lock().unwrap().push(e)),
             report: Arc::new(move |p, _| reports.lock().unwrap().push(p)),
             media,
+            devices: {
+                let devices = self.devices.clone();
+                Arc::new(move || devices.lock().unwrap().clone())
+            },
         }
     }
 
     async fn wait_for(&self, what: &str, f: impl Fn(&[OnlineEvent]) -> bool) {
-        for _ in 0..400 {
+        self.wait_long(what, 4_000, f).await;
+    }
+
+    async fn wait_long(&self, what: &str, ms: u64, f: impl Fn(&[OnlineEvent]) -> bool) {
+        for _ in 0..ms / 10 {
             if f(&self.events.lock().unwrap()) {
                 return;
             }
@@ -480,6 +509,7 @@ async fn a_restarted_app_comes_back_to_its_game() {
         index: 1,
         media: Arc::default(),
         live: None,
+        devices: Arc::default(),
     };
     b2.online.start(b2.env(), Start::Resume).unwrap();
     b2.wait_for("the game back", |e| {
@@ -669,6 +699,7 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
         index: 1,
         media: Arc::default(),
         live: None,
+        devices: Arc::default(),
     };
     b2.online.start(b2.env(), Start::Resume).unwrap();
     b2.wait_for("the game back", |e| !last_log_in(e, 1).is_empty())
@@ -826,10 +857,10 @@ async fn a_call_rings_connects_mutes_and_hangs_up_through_two_runners() {
             la.signals,
             vec![
                 S::Answer {
-                    sdp: "v=0 answer creator".into()
+                    sdp: "v=0 answer to from 0".into()
                 },
                 S::Offer {
-                    sdp: "v=0 offer of joiner".into()
+                    sdp: "v=0 offer of from 1".into()
                 }
             ]
         );
@@ -954,8 +985,9 @@ async fn no_microphone_ends_the_call_on_both_sides() {
         c.notice == Some(CallNotice::NoMicrophone)
     })
     .await;
-    a.wait_call("the friend failed", |c| {
-        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::FriendFailed)
+    // The friend's microphone is not the network's fault: "Call ended."
+    a.wait_call("the call ended", |c| {
+        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
     })
     .await;
 }
@@ -997,41 +1029,140 @@ async fn call_on() -> (App, App) {
     (a, b)
 }
 
+/// The owner's 0.7.0 choice: the relay connection dropping (the game
+/// resumes it by itself) does not end a call; its media does not go
+/// through the relay. Nobody presses anything; the call is still on with
+/// the same channels once the game is back, and ends as ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_connection_during_a_call_ends_it_on_both_sides_and_a_new_one_works() {
+async fn a_lost_relay_connection_during_a_call_keeps_the_call() {
     let (a, b) = call_on().await;
     a.relay.cut(0);
-    a.wait_call("dropped", |c| {
-        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Dropped)
+    // The game resumes (A seated again); the call is on all along.
+    a.wait_for("A back", |e| {
+        e.iter()
+            .filter(|e| matches!(e, OnlineEvent::Connection { .. }))
+            .count()
+            >= 3
     })
     .await;
-    b.wait_call("ended by the relay", |c| {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for app in [&a, &b] {
+        let call = last_call(&app.events.lock().unwrap()).unwrap();
+        assert_eq!(call.phase, CallPhase::InCall, "{call:?}");
+        assert_eq!(call.notice, None);
+    }
+    assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
+    assert_eq!(a.media.log.lock().unwrap().leaves, 0);
+    assert_eq!(b.media.log.lock().unwrap().leaves, 0);
+    // Mute still reaches the friend, and Hang up ends it on both sides.
+    a.online.call(CallAction::Mute).await.unwrap();
+    b.wait_call("the friend muted", |c| c.friend_muted).await;
+    a.online.call(CallAction::HangUp).await.unwrap();
+    b.wait_call("ended", |c| {
         c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
     })
     .await;
-    // A comes back (the game resumes) and calls again.
-    a.wait_call("Talk offered again", |c| {
-        c.available == CallAvailability::Yes
+}
+
+/// The voice connection lost during a call: "Reconnecting voice…", a new
+/// session through the relay (voice-replace) after 2 s, and back in the
+/// call; the friend is offered the new track and nobody accepts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_voice_is_replaced_through_the_relay_and_the_call_goes_on() {
+    let (a, b) = call_on().await;
+    let sink = a.media.sinks.lock().unwrap()[0].clone();
+    sink(MediaOut::Event(
+        crate::online::call::MediaEvent::Reconnecting,
+    ));
+    a.wait_call("reconnecting", |c| c.phase == CallPhase::Reconnecting)
+        .await;
+    tokio::time::sleep(Duration::from_millis(2_300)).await;
+    a.wait_call("back in the call", |c| c.phase == CallPhase::InCall)
+        .await;
+    assert_eq!(a.media.log.lock().unwrap().replaces, 1);
+    assert_eq!(a.media.log.lock().unwrap().joins.len(), 1, "no new call");
+    // The relay offered B A's new track.
+    b.wait_for("the new track", |_| {
+        b.media
+            .log
+            .lock()
+            .unwrap()
+            .signals
+            .contains(&crate::online::call::MediaSignalIn::Offer {
+                sdp: "v=0 offer of again from 0".into(),
+            })
     })
     .await;
-    a.online.call(CallAction::Talk).await.unwrap();
-    b.wait_call("ringing again", |c| c.phase == CallPhase::Ringing)
-        .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    let texts = a.relay.texts.lock().unwrap().clone();
+    assert!(
+        texts
+            .iter()
+            .any(|(app, t)| *app == 0 && t.contains(r#""type":"voice-replace""#)),
+        "{texts:?}"
+    );
     for app in [&a, &b] {
-        app.wait_call("in call again", |c| c.phase == CallPhase::InCall)
+        app.wait_call("in the call", |c| c.phase == CallPhase::InCall)
             .await;
     }
-    assert_eq!(a.media.log.lock().unwrap().joins.len(), 2);
-    assert_eq!(a.media.log.lock().unwrap().leaves, 1);
-    // The two calls had different keys.
-    let la = a.media.log.lock().unwrap();
-    assert_ne!(la.joins[0].send, la.joins[1].send);
+}
+
+/// A device chosen during a call reaches the voice channel at once; the
+/// one saved in the settings is what a new call opens with; a device
+/// notice from the channel reaches the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chosen_devices_reach_the_voice_channel() {
+    let relay = MemoryRelay::with_voice(Some(VoiceModel::On));
+    let a = App::new(&relay, 0);
+    let b = App::new(&relay, 1);
+    *a.devices.lock().unwrap() = (Some("pulseaudio:headset".into()), None);
+    let (a, b) = start_pair(a, b, "0.6.0").await;
+    // No call yet: nothing to switch.
+    a.online
+        .call_device(DeviceKind::Speaker, Some("x".into()))
+        .await;
+    assert!(a.media.log.lock().unwrap().devices.is_empty());
+    a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
+        .await;
+    a.online.call(CallAction::Talk).await.unwrap();
+    b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
+        .await;
+    b.online.call(CallAction::Accept).await.unwrap();
+    a.wait_call("in call", |c| c.phase == CallPhase::InCall)
+        .await;
+    {
+        let log = a.media.log.lock().unwrap();
+        assert_eq!(log.joins[0].input.as_deref(), Some("pulseaudio:headset"));
+        assert_eq!(log.joins[0].output, None);
+    }
+    a.online
+        .call_device(DeviceKind::Speaker, Some("pulseaudio:usb".into()))
+        .await;
+    assert_eq!(
+        a.media.log.lock().unwrap().devices,
+        vec![(DeviceKind::Speaker, Some("pulseaudio:usb".into()))]
+    );
+    let sink = a.media.sinks.lock().unwrap()[0].clone();
+    let notice = crate::online::media::DeviceNotice {
+        kind: DeviceKind::Microphone,
+        why: crate::online::media::DeviceFallback::Lost,
+    };
+    sink(MediaOut::Device(notice));
+    a.wait_for("the device notice", |e| {
+        e.contains(&OnlineEvent::CallDevice { notice })
+    })
+    .await;
+    // Closing the app hangs up first: the friend hears "Call ended."
+    drop(a.online);
+    b.wait_call("ended", |c| {
+        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_connection_while_ringing_stops_the_ring_on_both_sides() {
-    // The caller's line goes: the friend's prompt goes once A is back.
+async fn a_lost_connection_while_ringing_keeps_the_ring_and_an_answer_after_works() {
+    // The caller's line goes while the friend's app rings: the prompt stays,
+    // and the friend's Accept reaches A once A is back.
     let (a, b) = started_pair_on(MemoryRelay::with_voice(Some(VoiceModel::On)), "0.6.0").await;
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
@@ -1039,29 +1170,18 @@ async fn a_lost_connection_while_ringing_stops_the_ring_on_both_sides() {
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
     a.relay.cut(0);
-    a.wait_call("A dropped", |c| c.notice == Some(CallNotice::Dropped))
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let call = last_call(&b.events.lock().unwrap()).unwrap();
+    assert_eq!(call.phase, CallPhase::Ringing);
+    b.online.call(CallAction::Accept).await.unwrap();
+    // The Accept reaches A when its messages are resent after the resume.
+    for app in [&a, &b] {
+        app.wait_long("in call", 40_000, |e| {
+            last_call(e).is_some_and(|c| c.phase == CallPhase::InCall)
+        })
         .await;
-    b.wait_call("the ring stopped", |c| {
-        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Missed)
-    })
-    .await;
-    assert!(b.media.log.lock().unwrap().joins.is_empty());
-    // The friend's line goes while it rings: its prompt just goes.
-    a.wait_call("Talk offered again", |c| {
-        c.available == CallAvailability::Yes
-    })
-    .await;
-    a.online.call(CallAction::Talk).await.unwrap();
-    b.wait_call("ringing again", |c| c.phase == CallPhase::Ringing)
-        .await;
-    a.relay.cut(1);
-    b.wait_call("prompt gone", |c| c.phase == CallPhase::Idle)
-        .await;
-    // B is back: an Accept now is refused, nothing opens.
-    b.wait_call("B back", |c| c.available == CallAvailability::Yes)
-        .await;
-    assert!(b.online.call(CallAction::Accept).await.is_err());
-    assert!(b.media.log.lock().unwrap().joins.is_empty());
+    }
+    assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1161,19 +1281,55 @@ struct ToneMedia {
     hz: f32,
     recordings: Mutex<Vec<talk::audio::Recording>>,
     stats: Arc<Mutex<Vec<talk::Stats>>>,
+    /// Each channel's handle (a test replaces its connection through it).
+    handles: Mutex<Vec<talk::ChannelHandle>>,
 }
 
 struct ToneCall {
     channel: talk::Channel,
     stats: Arc<Mutex<Vec<talk::Stats>>>,
+    hz: f32,
+}
+
+/// An SDP in short, for the live test's log: its ICE ufrag and each
+/// section's mid and direction (no address, no key).
+fn sdp_summary(sdp: &str) -> String {
+    let mut out = Vec::new();
+    for line in sdp.lines().map(str::trim_end) {
+        if let Some(u) = line.strip_prefix("a=ice-ufrag:") {
+            out.push(format!("ufrag {u}"));
+        } else if let Some(m) = line.strip_prefix("a=mid:") {
+            out.push(format!("mid {m}"));
+        } else if matches!(
+            line,
+            "a=sendonly" | "a=recvonly" | "a=sendrecv" | "a=inactive"
+        ) {
+            out.push(line[2..].to_owned());
+        } else if line.starts_with("m=") {
+            out.push(line.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        }
+    }
+    out.join(", ")
 }
 
 impl MediaCall for ToneCall {
     fn signal(&self, signal: crate::online::call::MediaSignalIn) {
+        use crate::online::call::MediaSignalIn as S;
+        let (kind, sdp) = match &signal {
+            S::Answer { sdp } => ("answer", sdp),
+            S::Offer { sdp } => ("offer", sdp),
+        };
+        println!("[live {}] in: {kind}: {}", self.hz, sdp_summary(sdp));
         self.channel.signal(crate::online::media::to_talk(signal));
     }
     fn set_muted(&self, muted: bool) {
         self.channel.set_muted(muted);
+    }
+    fn replace(&self) {
+        self.channel.replace();
+    }
+    fn set_device(&self, kind: DeviceKind, device: Option<String>) {
+        self.channel.set_device(kind.to_talk(), device);
     }
     fn leave(self: Box<Self>) {
         self.stats.lock().unwrap().push(self.channel.stats());
@@ -1190,8 +1346,25 @@ impl CallMedia for ToneMedia {
     ) -> Result<Box<dyn MediaCall>, crate::online::call::MediaProblem> {
         let audio = talk::TestAudio::tone(self.hz, 0.3);
         self.recordings.lock().unwrap().push(audio.recording());
-        let channel = crate::online::media::join_channel(config, sink, Some(Box::new(audio)))?;
+        let hz = self.hz;
+        let logged: crate::online::media::MediaSink = Arc::new(move |out: MediaOut| {
+            use crate::online::call::{MediaEvent as E, MediaSignalOut as O};
+            match &out {
+                MediaOut::Event(E::Signal(O::Publish { offer } | O::Replace { offer })) => {
+                    println!("[live {hz}] out: offer: {}", sdp_summary(offer));
+                }
+                MediaOut::Event(E::Signal(O::Answer { sdp })) => {
+                    println!("[live {hz}] out: answer: {}", sdp_summary(sdp));
+                }
+                MediaOut::Event(e) => println!("[live {hz}] event: {e:?}"),
+                _ => {}
+            }
+            sink(out);
+        });
+        let channel = crate::online::media::join_channel(config, logged, Some(Box::new(audio)))?;
+        self.handles.lock().unwrap().push(channel.handle());
         Ok(Box::new(ToneCall {
+            hz,
             channel,
             stats: self.stats.clone(),
         }))
@@ -1212,6 +1385,7 @@ async fn a_call_through_the_real_cloudflare_sfu() {
                 hz,
                 recordings: Mutex::default(),
                 stats: Arc::default(),
+                handles: Mutex::default(),
             })
         })
         .collect();
@@ -1242,15 +1416,35 @@ async fn a_call_through_the_real_cloudflare_sfu() {
     }
     // Four seconds of talking each way.
     tokio::time::sleep(Duration::from_secs(4)).await;
-    for (i, media) in medias.iter().enumerate() {
-        let heard = media.recordings.lock().unwrap()[0].last(48_000);
-        let (mine, friends) = (tones[i], tones[1 - i]);
-        let (f, m) = (goertzel(&heard, friends), goertzel(&heard, mine));
-        assert!(
-            f > 20.0 * m.max(1e-6) && f > 1.0,
-            "app {i} hears its friend's {friends} Hz (power {f}) over its own {mine} Hz ({m})"
-        );
+    let hears_friend = |when: &str| {
+        for (i, media) in medias.iter().enumerate() {
+            let heard = media.recordings.lock().unwrap()[0].last(48_000);
+            let (mine, friends) = (tones[i], tones[1 - i]);
+            let (f, m) = (goertzel(&heard, friends), goertzel(&heard, mine));
+            assert!(
+                f > 20.0 * m.max(1e-6) && f > 1.0,
+                "{when}: app {i} hears its friend's {friends} Hz (power {f}) over its own {mine} Hz ({m})"
+            );
+        }
+    };
+    hears_friend("at first");
+    // A's connection is replaced in the middle of the call, as after a lost
+    // network: a new socket, peer connection and Cloudflare session
+    // (voice-replace through the relay); both are heard again on it.
+    let played = |i: usize| medias[i].recordings.lock().unwrap()[0].len();
+    let before = (played(0), played(1));
+    medias[0].handles.lock().unwrap()[0].replace();
+    a.wait_call("reconnecting", |c| c.phase == CallPhase::Reconnecting)
+        .await;
+    for app in [&a, &b] {
+        app.wait_long("back in the call, hearing", 30_000, |e| {
+            last_call(e).is_some_and(|c| c.phase == CallPhase::InCall && c.hearing)
+        })
+        .await;
     }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(played(0) > before.0 + 96_000 && played(1) > before.1 + 96_000);
+    hears_friend("after the replacement");
     a.online.call(CallAction::HangUp).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("the call over", |c| c.phase == CallPhase::Idle)

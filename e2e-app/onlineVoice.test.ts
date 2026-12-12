@@ -13,6 +13,12 @@
  * direction is proven by muting the other side: with B muted, a tone in the
  * speaker can only be A's voice played by B, and the other way round.
  * Without the virtual devices only the call's screens are checked.
+ *
+ * Also: voice lost for a few seconds (the stand-in's UDP blocked) comes back
+ * by itself on new sessions; a microphone chosen during a call is used at
+ * once (the second virtual microphone, named through the private
+ * PulseAudio server); and an app on a computer with no sound device says
+ * "No microphone found." while the game goes on.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,9 +31,11 @@ import {
   exists,
   type Online,
   openChat,
+  playLine,
   sayInChat,
   startGame,
   startOnline,
+  visibleText,
   waitForChat,
   waitForTestId,
   waitForText,
@@ -42,6 +50,9 @@ const canRecord =
   has("pw-play");
 const SPEAKER = "eighth-rank-test-speaker";
 const MIC_FEED = "eighth-rank-test-mic-feed";
+/** The second virtual microphone's feed and the name the app lists it by (scripts/virtual-audio.mjs). */
+const MIC2_FEED = "eighth-rank-test-mic2-feed";
+const MIC2_NAME = "8th Rank test microphone 2";
 const dir = mkdtempSync(join(tmpdir(), "eighth-rank-voice-"));
 
 let online: Online | undefined;
@@ -117,6 +128,13 @@ function toneLevel(x: Float64Array, rate: number, hz: number): number {
     s1 = s0;
   }
   return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (x.length * x.length);
+}
+
+/** Plays a 1 kHz tone into a virtual microphone's feed for a minute (stopped after the test). */
+function playTone(feed: string): void {
+  const tone = join(dir, "tone.wav");
+  toneWav(tone, 1_000, 60);
+  children.push(spawn("pw-play", ["--target", feed, tone]));
 }
 
 /** Records the test speaker for `ms` and says how much 1 kHz it held (the last second). */
@@ -264,5 +282,115 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       "Friend: yes, loud and clear",
       "Friend: still here after the call",
     ]);
+  }, 300_000);
+
+  it("voice blocked for a few seconds comes back by itself: Reconnecting voice…, then the call again, heard both ways", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    online = await startOnline({ voice: fake.voice });
+    const shots = mkdtempSync(join(dir, "shots-"));
+    await callBetween(online, shots);
+    const newSessions = async () =>
+      (await fake?.stats())?.requests.filter((r) => r === "POST sessions/new").length ?? 0;
+    expect(await newSessions()).toBe(2);
+    // The SFU's UDP is blocked both ways (a Wi-Fi drop, a sleep).
+    await fake.blackhole(true);
+    await Promise.all([
+      waitForTestId(online.A.app, "online-call-reconnecting", 30_000),
+      waitForTestId(online.B.app, "online-call-reconnecting", 30_000),
+    ]);
+    await online.A.app.saveScreenshot(join(shots, "a-reconnecting.png"));
+    console.warn(`[real-app] reconnecting screenshots: ${shots}`);
+    // Nobody is asked to accept again.
+    expect(await exists(online.B.app, "online-call-accept")).toBe(false);
+    await new Promise((r) => setTimeout(r, 3_000));
+    await fake.blackhole(false);
+    await Promise.all([
+      waitForTestId(online.A.app, "online-call-on", 40_000),
+      waitForTestId(online.B.app, "online-call-on", 40_000),
+    ]);
+    // New sessions replaced the lost ones (voice-replace through the relay).
+    expect(await newSessions()).toBeGreaterThan(2);
+    // The game is untouched.
+    await playLine(online, [["e2", "e4"]]);
+    if (canRecord) {
+      playTone(MIC_FEED);
+      await new Promise((r) => setTimeout(r, 1_500));
+      await clickTestId(online.B.app, "online-call-mute");
+      const aToB = await speakerTone(3_000);
+      await clickTestId(online.B.app, "online-call-mute");
+      await clickTestId(online.A.app, "online-call-mute");
+      const bToA = await speakerTone(3_000);
+      await clickTestId(online.B.app, "online-call-mute");
+      const muted = await speakerTone(3_000);
+      console.warn(
+        `[real-app] after reconnecting, 1 kHz: A to B ${aToB}, B to A ${bToA}, both muted ${muted}`,
+      );
+      expect(aToB, "A's voice reached B's speaker again").toBeGreaterThan(20 * muted + 1e-6);
+      expect(bToA, "B's voice reached A's speaker again").toBeGreaterThan(20 * muted + 1e-6);
+    }
+    await clickTestId(online.A.app, "online-call-hang-up");
+    for (const app of [online.A.app, online.B.app])
+      await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
+  }, 300_000);
+
+  it("a microphone chosen during a call is used at once, without dropping the call", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    online = await startOnline({ voice: fake.voice });
+    const shots = mkdtempSync(join(dir, "shots-"));
+    await callBetween(online, shots);
+    await clickTestId(online.B.app, "online-call-devices");
+    await waitForTestId(online.B.app, "online-call-devices-popover", 10_000);
+    await clickTestId(online.B.app, "call-device-microphone");
+    const options = await online.B.app.$$('[role="option"]');
+    const names: string[] = [];
+    for (const o of options) names.push(await o.getText());
+    console.warn(`[real-app] microphones listed: ${JSON.stringify(names)}`);
+    await online.B.app.saveScreenshot(join(shots, "b-devices.png"));
+    expect(names[0]).toMatch(/^Default/);
+    const second = names.indexOf(MIC2_NAME);
+    if (second < 0) {
+      // ALSA only (no PulseAudio server): no device names of their own to switch between.
+      console.warn("[real-app] no second named microphone (no PulseAudio server): the switch is not checked");
+      return;
+    }
+    // Before the switch: a tone said only into the second microphone reaches nobody.
+    if (canRecord) playTone(MIC2_FEED);
+    await new Promise((r) => setTimeout(r, 1_500));
+    const before = canRecord ? await speakerTone(3_000) : 0;
+    await options[second]?.click();
+    await waitForTestId(online.B.app, "online-call-on", 10_000);
+    if (canRecord) {
+      // A plays B's voice: the second microphone's tone.
+      const after = await speakerTone(4_000);
+      console.warn(`[real-app] 1 kHz in the speaker: before the switch ${before}, after ${after}`);
+      expect(after, "B's new microphone reached A's speaker").toBeGreaterThan(20 * before + 1e-6);
+    }
+    expect(await exists(online.A.app, "online-call-on")).toBe(true);
+    expect(await exists(online.B.app, "online-call-on")).toBe(true);
+  }, 300_000);
+
+  it("a computer with no sound device: No microphone found., the friend's call ends, and the game goes on", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    const empty = join(dir, "no-sound-card.conf");
+    writeFileSync(empty, "# no sound card at all\n");
+    online = await startOnline({
+      voice: fake.voice,
+      env: {
+        // No sound server (PulseAudio or PipeWire) and an ALSA with no card: as CI's runner was.
+        A: { PULSE_SERVER: `unix:${join(dir, "no-such-socket")}`, ALSA_CONFIG_PATH: empty },
+      },
+    });
+    await startGame(online);
+    await waitForTestId(online.A.app, "online-call-talk", 30_000);
+    await clickTestId(online.A.app, "online-call-talk");
+    await waitForTestId(online.B.app, "online-call-ringing", 30_000);
+    await clickTestId(online.B.app, "online-call-accept");
+    await waitForText(online.A.app, "online-call-notice", "No microphone found.", 30_000);
+    await waitForText(online.B.app, "online-call-notice", /Call ended\./, 30_000);
+    console.warn(`[real-app] A showed: ${(await visibleText(online.A.app)).slice(0, 300)}`);
+    await playLine(online, [["e2", "e4"]]);
   }, 300_000);
 });

@@ -85,6 +85,13 @@ pub enum ControlOut {
         call: String,
         sdp: String,
     },
+    /// Our voice connection was lost: a new session with this offer replaces
+    /// this seat's (contract §11.3; docs/voice-channel-plan.md §4.6).
+    #[serde(rename = "voice-replace")]
+    VoiceReplace {
+        call: String,
+        sdp: String,
+    },
     /// Hang up.
     #[serde(rename = "voice-close")]
     VoiceClose {
@@ -582,6 +589,14 @@ mod tests {
             }
             .to_json(),
             format!(r#"{{"type":"voice-answer","call":"{call}","sdp":"v=0"}}"#)
+        );
+        assert_eq!(
+            ControlOut::VoiceReplace {
+                call: call.clone(),
+                sdp: "v=0".into()
+            }
+            .to_json(),
+            format!(r#"{{"type":"voice-replace","call":"{call}","sdp":"v=0"}}"#)
         );
         assert_eq!(
             ControlOut::VoiceClose { call: call.clone() }.to_json(),

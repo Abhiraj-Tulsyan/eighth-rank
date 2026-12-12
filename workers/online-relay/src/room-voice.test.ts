@@ -195,26 +195,57 @@ describe("one call per room, one part per seat", () => {
     expect(await counted(relay)).toMatchObject({ "voice.ended.replaced": 1 });
   });
 
-  test("a seat taken by a new connection (4001) during a call: the call ends (replaced)", async () => {
+  test("a seat taken by a new connection (4001) during a call: the call goes on with the new connection", async () => {
     const { relay, g } = await game();
     await startCall(g, CALL);
     const back = await resume(relay, g.room, g.tickets.creator);
     await g.creator.refused("replaced");
     expect(await back.json("resumed")).toMatchObject({ voice: true });
-    expect(await back.json("voice-closed")).toMatchObject({ call: CALL, why: "replaced" });
-    expect(await g.joiner.json("voice-closed")).toMatchObject({ call: CALL, why: "replaced" });
+    expect(relay.realtime.openTracks()).toHaveLength(4);
+    // The part moved: a renewal, a hang-up and the tracks are the new connection's.
+    const parts = attachments(relay).filter((f) => !f.gone && f.voice);
+    expect(parts).toHaveLength(2);
+    back.sendJson({ type: "voice-close", call: CALL });
+    expect(await back.json("voice-closed")).toMatchObject({ call: CALL, why: "hangup" });
+    expect(await g.joiner.json("voice-closed")).toMatchObject({ call: CALL, why: "hangup" });
     expect(relay.realtime.openTracks()).toEqual([]);
     expect((await relay.budget()).voice).toMatchObject({ leases: 0 });
+    expect(await counted(relay)).not.toHaveProperty("voice.ended.replaced");
   });
 
-  test("a connection lost (1006) during a call ends it (left); the friend hears so after `peer away`", async () => {
+  test("a connection lost (1006) during a call keeps it: the friend hears `peer away` only, the tracks stay; the seat back on a new connection finds its part in the ledger", async () => {
     const { relay, g } = await game();
     await startCall(g, CALL);
     g.joiner.link.drop();
     expect((await g.creator.json("peer")).state).toBe("away");
-    expect(await g.creator.json("voice-closed")).toMatchObject({ call: CALL, why: "left" });
-    expect(relay.realtime.openTracks()).toEqual([]);
-    expect(await counted(relay)).toMatchObject({ "voice.ended.left": 1 });
+    expect(relay.realtime.openTracks()).toHaveLength(4);
+    const back = await resume(relay, g.room, g.tickets.joiner);
+    expect(await back.json("resumed")).toMatchObject({ voice: true, peer: "here" });
+    const rebuilt = attachments(relay).find((f) => !f.gone && f.role === "joiner")?.voice;
+    expect(rebuilt).toMatchObject({ call: CALL, mid: "a1", track: "s1", listening: true });
+    expect(await counted(relay)).toMatchObject({ "voice.rebuilt": 1 });
+    expect(await counted(relay)).not.toHaveProperty("voice.ended.left");
+  });
+
+  test("an app that closes its connection with 4000 (it reconnects) keeps the call too", async () => {
+    const { relay, g } = await game();
+    await startCall(g, CALL);
+    g.joiner.link.close(4000, "away");
+    expect((await g.creator.json("peer")).state).toBe("away");
+    expect(relay.realtime.openTracks()).toHaveLength(4);
+    expect((await relay.budget()).voice).toMatchObject({ leases: 1 });
+  });
+
+  test("the ledger unreachable when a seat comes back: it resumes with no part (its friend's app asks it to replace later)", async () => {
+    const { relay, g } = await game();
+    await startCall(g, CALL);
+    g.joiner.link.drop();
+    expect((await g.creator.json("peer")).state).toBe("away");
+    relay.runtime.budgetFails = (path) => path === "/voice/seat";
+    const back = await resume(relay, g.room, g.tickets.joiner);
+    expect(await back.json("resumed")).toMatchObject({ voice: true });
+    expect(attachments(relay).find((f) => !f.gone && f.role === "joiner")?.voice ?? null).toBeNull();
+    expect(await counted(relay)).toMatchObject({ "errors.budget": 1 });
   });
 
   test("the room's 12 hours run out during a call: both seats closed, the call ended", async () => {

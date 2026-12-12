@@ -7,8 +7,11 @@
  * `a_call_through_the_real_cloudflare_sfu`: two apps' runners play a game
  * through that relay, call each other with `talk` on test audio (440 Hz and
  * 660 Hz tones, no device is opened), and check each hears the other with no
- * frame failing to decrypt. About ten seconds of two streams: well under a
- * megabyte of Cloudflare's allowance.
+ * frame failing to decrypt; then one side's connection is replaced in the
+ * middle of the call (a new socket, peer connection and Cloudflare session,
+ * as after a lost network: `voice-replace`) and both are heard again on it.
+ * About twenty seconds of two streams: well under a megabyte of
+ * Cloudflare's allowance. It uses no fixed port (the relay's is free).
  *
  *   pnpm voice:live --voice-keys <prefix>   reads <prefix>-app-id and <prefix>-app-secret
  *

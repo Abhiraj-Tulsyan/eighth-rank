@@ -58,13 +58,29 @@ All notable changes are listed here. The format follows
   until they accept. In a call you see who is speaking, and either of you can **Mute** or **Hang
   up** at any time; the call goes on through a rematch and ends when someone leaves. Your voice
   is encrypted end to end with a key made fresh for each call from your game's secret: the
-  Cloudflare service that carries the sound cannot hear it, and neither can our relay. Use
-  headphones for now: there is no echo cancelling yet. When voice cannot be used the app says
-  why in plain words ("Voice is not available this month.", "Voice is not available right
-  now.", "Your friend's app is too old for calls.", "Voice could not connect from this
-  network."). Calls need the newest app on both sides; networks that block UDP cannot carry
-  voice yet. **Talk** has its own section right below the chat, and Mute and Hang up keep their
-  place when you mute.
+  Cloudflare service that carries the sound cannot hear it, and neither can our relay. When voice
+  cannot be used the app says why in plain words ("Voice is not available this month.", "Voice
+  is not available right now.", "Your friend's app is too old for calls.", "Voice could not
+  connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes
+  on."; your friend then sees "Your friend's network blocked the call. The game goes on.").
+  Calls need the newest app on both sides; networks that block UDP cannot carry voice yet.
+  **Talk** has its own section right below the chat, and Mute and Hang up keep their place when
+  you mute.
+- **Voice reconnects by itself.** A Wi-Fi blip, a switch to a phone hotspot or a laptop that
+  slept no longer ends the call: it shows "Reconnecting voice…" and makes a new voice connection
+  (after 2 s, then 4, 8 and 16 s), with no need to accept again. After a minute without it: "Voice
+  was lost." Losing the connection to the game's server for a moment does not end a call
+  either. When your friend's voice stops arriving for 10 seconds the call says so, and your
+  friend's app connects again by itself.
+- **Echo cancelling in calls.** With laptop speakers your friend's voice no longer comes back to
+  them from your microphone: WebRTC's echo canceller (AEC3) runs on your microphone, always on,
+  with moderate noise suppression; no headphones needed. It is a pure-Rust port (sonora) that
+  runs inside the app, on your computer.
+- **Choose your microphone and speaker for calls.** A small settings button next to Invite to talk
+  (and Mute, in a call) opens two lists, the system's default first. The choice is kept for the
+  next call and, during a call, switches at once without dropping it. A saved device that is not
+  connected, or one unplugged during a call, gives way to the default with a short note. On Linux
+  the devices have the names your desktop shows (through PulseAudio or PipeWire).
 - **Chat asks first, as Talk does.** Press **Invite to chat**: your friend sees "Your friend wants
   to chat." with **Accept** and **Decline**, and nothing either of you writes is shown until they
   accept. Either of you can **End chat** for both at any time, and invite again later. Chat and a

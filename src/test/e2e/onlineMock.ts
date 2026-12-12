@@ -24,6 +24,7 @@ import type { Color } from "@/features/game/game";
 import type {
   CallAction,
   CallAvailability,
+  CallDevices,
   CallNotice,
   CallView,
   ChatAction,
@@ -31,6 +32,8 @@ import type {
   ChatNotice,
   ChatView,
   ConnectionState,
+  DeviceKind,
+  DeviceNotice,
   OnlineBackend,
   OnlineEnd,
   OnlineEvent,
@@ -136,6 +139,20 @@ export interface OnlineHooks {
   releaseVoice(): void;
   /** The friend's audio stops or starts arriving. */
   friendHeard(ok: boolean): void;
+  /** Rust's "not arriving" after 10 s without the friend's voice (or arriving again). */
+  friendNotArriving(on: boolean): void;
+  /** Our voice connection is lost: "Reconnecting voice…" (until `voiceBack` or `voiceGone`). */
+  voiceLost(): void;
+  /** A new session connected: back in the call. */
+  voiceBack(): void;
+  /** Reconnecting gave up after a minute: "Voice was lost." */
+  voiceGone(): void;
+  /** The microphones and speakers `callDevices` lists from now on. */
+  setDevices(devices: CallDevices): void;
+  /** Rust used the default device instead of the chosen one (a `callDevice` event). */
+  deviceNotice(kind: DeviceKind, why: DeviceNotice["why"]): void;
+  /** Every device switch the window asked for, in order. */
+  deviceChoices(): [DeviceKind, string | null][];
   /** Every press on the call bar, in order. */
   callPresses(): CallAction[];
   /** What this app sent, in order. */
@@ -207,8 +224,23 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     muted: false,
     friendMuted: false,
     hearing: false,
+    notArriving: false,
     notice: null,
   });
+  // The computer's devices, as Rust would list them (default first).
+  let devices: CallDevices = {
+    microphones: [
+      { id: "mock:laptop-mic", name: "Laptop microphone" },
+      { id: "mock:usb-headset-mic", name: "USB headset microphone" },
+    ],
+    speakers: [
+      { id: "mock:laptop-speakers", name: "Laptop speakers" },
+      { id: "mock:usb-headset", name: "USB headset" },
+    ],
+    defaultMicrophone: { id: "mock:laptop-mic", name: "Laptop microphone" },
+    defaultSpeaker: { id: "mock:laptop-speakers", name: "Laptop speakers" },
+  };
+  const deviceChoices: [DeviceKind, string | null][] = [];
   let call: CallView = idleCall("no");
   let callAvailability: CallAvailability = "yes";
   let refusal: CallNotice | null = null;
@@ -296,7 +328,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     setCall({ phase: "connecting", notice: null, muted: false, friendMuted: false, hearing: false });
     if (!voiceHeld) setCall({ phase: "inCall", hearing: true });
   };
-  const live = () => call.phase === "connecting" || call.phase === "inCall";
+  const live = () => call.phase === "connecting" || call.phase === "inCall" || call.phase === "reconnecting";
   const callError = (message: string) => ({ kind: "online", message });
   const setChat = (next: Partial<ChatView>) => {
     chatView = { ...chatView, ...next };
@@ -627,6 +659,16 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       }
     },
 
+    async callDevices() {
+      count("callDevices");
+      return structuredClone(devices);
+    },
+
+    async callDevice(kind, device) {
+      count("callDevice");
+      deviceChoices.push([kind, device]);
+    },
+
     async leave() {
       count("leave");
       saved = null;
@@ -875,6 +917,26 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     friendHeard(ok) {
       if (live()) setCall({ hearing: ok });
     },
+    friendNotArriving(on) {
+      if (call.phase === "inCall") setCall({ notArriving: on, hearing: !on });
+    },
+    voiceLost() {
+      if (live()) setCall({ phase: "reconnecting", hearing: false, notArriving: false });
+    },
+    voiceBack() {
+      if (call.phase === "reconnecting") setCall({ phase: "inCall", hearing: true });
+    },
+    voiceGone() {
+      if (live())
+        setCall({ phase: "idle", notice: "lost", muted: false, friendMuted: false, hearing: false });
+    },
+    setDevices(next) {
+      devices = structuredClone(next);
+    },
+    deviceNotice(kind, why) {
+      emit({ type: "callDevice", notice: { kind, why } });
+    },
+    deviceChoices: () => deviceChoices.map(([k, d]) => [k, d]),
     callPresses: () => [...presses],
     sent: () => [...sent],
     calls: () => ({ ...calls }),

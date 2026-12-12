@@ -9,6 +9,7 @@ const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView
   muted: false,
   friendMuted: false,
   hearing: false,
+  notArriving: false,
   notice: null,
   ...extra,
 });

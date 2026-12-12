@@ -974,11 +974,14 @@ describe("the voice call", () => {
     const cases: [Parameters<OnlineHooks["callFails"]>[0], string][] = [
       ["notThisMonth", "Voice is not available this month."],
       ["notNow", "Voice is not available right now."],
-      ["network", "Voice could not connect from this network."],
+      [
+        "network",
+        "Voice could not connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes on.",
+      ],
       ["noMicrophone", "No microphone found."],
       ["noSpeaker", "No speaker found."],
       ["lost", "Voice was lost. Call again?"],
-      ["friendFailed", "Your friend's voice could not connect."],
+      ["friendFailed", "Your friend's network blocked the call. The game goes on."],
       ["dropped", "Call ended: your connection to the server dropped."],
       ["tooLong", "Call ended: it reached the longest a call can last."],
       ["noAnswer", "No answer."],
@@ -998,6 +1001,101 @@ describe("the voice call", () => {
     await settle();
     await friendDoes(() => hooks.friendAnswersCall(false));
     expect(notice()).toBe("Your friend declined.");
+  });
+
+  it("lost voice: Reconnecting voice…, back in the call by itself, or Voice was lost and Talk again", async () => {
+    await openApp();
+    await startGame();
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    await friendDoes(() => hooks.voiceLost());
+    expect(callBar().dataset.phase).toBe("reconnecting");
+    expect(screen.getByTestId("online-call-reconnecting")).toHaveTextContent("Reconnecting voice…");
+    // Mute and Hang up stay; nobody is asked to accept again.
+    expect(screen.getByTestId("online-call-mute")).toBeVisible();
+    expect(screen.getByTestId("online-call-hang-up")).toBeVisible();
+    expect(screen.queryByTestId("online-call-accept")).toBeNull();
+    await friendDoes(() => hooks.voiceBack());
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    // The friend's voice not arriving (said after 10 s by Rust), then arriving again.
+    await friendDoes(() => hooks.friendNotArriving(true));
+    expect(screen.getByTestId("online-call-not-hearing")).toHaveTextContent(
+      "Your friend's voice is not arriving.",
+    );
+    await friendDoes(() => hooks.friendNotArriving(false));
+    expect(screen.queryByTestId("online-call-not-hearing")).toBeNull();
+    // Lost again, for good this time.
+    await friendDoes(() => hooks.voiceLost());
+    await friendDoes(() => hooks.voiceGone());
+    expect(notice()).toBe("Voice was lost. Call again?");
+    expect(screen.getByTestId("online-call-talk")).toBeVisible();
+    expect(hooks.callPresses()).toEqual(["talk"]);
+  });
+
+  it("Microphone and speaker: the default first, a choice saved and passed on; a saved one not there says so", async () => {
+    await openApp();
+    await startGame();
+    fireEvent.click(screen.getByTestId("online-call-devices"));
+    await settle();
+    const microphone = screen.getByTestId("call-device-microphone");
+    expect(microphone).toHaveAccessibleName("Microphone");
+    expect(microphone).toHaveValue("Default (Laptop microphone)");
+    expect(screen.getByTestId("call-device-speaker")).toHaveValue("Default (Laptop speakers)");
+    fireEvent.click(microphone);
+    await settle();
+    // Both lists: the default first, then the others (the default once).
+    const options = screen.getAllByRole("option", { hidden: true }).map((o) => o.textContent);
+    expect(options).toEqual([
+      "Default (Laptop microphone)",
+      "USB headset microphone",
+      "Default (Laptop speakers)",
+      "USB headset",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "USB headset microphone", hidden: true }));
+    await settle();
+    expect(useSettingsStore.getState().settings.callMicrophone).toBe("mock:usb-headset-mic");
+    expect(hooks.deviceChoices()).toEqual([["microphone", "mock:usb-headset-mic"]]);
+    // The headset is unplugged: the saved one is not there; the default is shown, and why.
+    await friendDoes(() =>
+      hooks.setDevices({
+        microphones: [{ id: "mock:laptop-mic", name: "Laptop microphone" }],
+        speakers: [{ id: "mock:laptop-speakers", name: "Laptop speakers" }],
+        defaultMicrophone: { id: "mock:laptop-mic", name: "Laptop microphone" },
+        defaultSpeaker: { id: "mock:laptop-speakers", name: "Laptop speakers" },
+      }),
+    );
+    fireEvent.click(screen.getByTestId("online-call-devices"));
+    await settle();
+    fireEvent.click(screen.getByTestId("online-call-devices"));
+    await settle();
+    expect(await screen.findByTestId("call-device-microphone-missing")).toHaveTextContent(
+      "Your saved microphone is not connected: using the default one.",
+    );
+    expect(screen.getByTestId("call-device-microphone")).toHaveValue("Your saved microphone (not connected)");
+    // Back to the default.
+    fireEvent.click(screen.getByTestId("call-device-microphone"));
+    await settle();
+    fireEvent.click(screen.getByRole("option", { name: "Default (Laptop microphone)", hidden: true }));
+    await settle();
+    expect(useSettingsStore.getState().settings.callMicrophone).toBeNull();
+    expect(hooks.deviceChoices()).toEqual([
+      ["microphone", "mock:usb-headset-mic"],
+      ["microphone", null],
+    ]);
+    // During a call, Rust says the default took the place of an unplugged speaker.
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    expect(within(callBar()).getByTestId("online-call-devices")).toBeVisible();
+    await friendDoes(() => hooks.deviceNotice("speaker", "lost"));
+    expect(screen.getByTestId("call-device-notice")).toHaveTextContent(
+      "Your speaker stopped working: using the default one.",
+    );
+    fireEvent.click(within(screen.getByTestId("call-device-notice")).getByRole("button"));
+    await settle();
+    expect(screen.queryByTestId("call-device-notice")).toBeNull();
   });
 
   it("offers no Talk with an old friend's app (and says so) or when calls are off", async () => {

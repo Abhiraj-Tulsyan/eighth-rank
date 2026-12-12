@@ -770,6 +770,7 @@ impl Session {
             seated: self.is_seated() && self.seat_ticket.is_some(),
             relay_voice: self.relay_voice,
             friend_calls,
+            friend_here: self.friend_here,
             relay_now: self
                 .relay_clock
                 .offset()

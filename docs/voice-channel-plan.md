@@ -82,9 +82,9 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
   track on the same connection; SFrame `AES_128_GCM_SHA256_128` per Opus frame (keys from the
   app); Opus 48 kHz mono, 20 ms, 24 kbit/s, DTX and in-band FEC; a small adaptive jitter buffer
   (60 ms, at most 200 ms) with concealment; speaking levels; device lists (default first); typed
-  errors. UDP only: no TURN, no echo cancelling (headphones), no automatic reconnect yet. A
-  stand-in SFU (`talk::testing`) carries real calls in its tests; `fake-realtime` answers
-  Cloudflare's API locally for the real-app tests.
+  errors. UDP only: no TURN, no echo cancelling (headphones). A stand-in SFU (`talk::testing`)
+  carries real calls in its tests; `fake-realtime` answers Cloudflare's API locally for the
+  real-app tests.
 - **Signalling in the game** (`online/call.rs`, sans-I/O): Talk → the relay is asked first
   (`voice-check`), so a refusal never rings the friend → a sealed call request → the friend's
   Accept or Decline → each app joins for itself → the relay subscribes each side to the other.
@@ -99,6 +99,112 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
   muted mark beside a name keeps its room), and each message in plain words. Chat asks first in
   the same way (Invite to chat, Accept, Decline, End chat; docs/online-play.md §7); the two are
   independent, and both may be open at once.
+
+### 0.2a Built for 0.7.0 (owner's choices, 2026-12-12): reconnecting, and choosing devices
+
+- **Reconnect by itself (§4.6, UDP only; TURN comes in 0.7.1).**
+  - `talk` tells a loss: a connection that was up and has heard nothing from the SFU for 4 s
+    (our ICE checks go out every second, `set_max_stun_rto`, so a live connection always
+    answers), or that ICE or DTLS gives up on, is `ChannelState::Reconnecting`. It comes back by
+    itself if the SFU is heard again before a replacement. `Channel::replace()` binds a new
+    socket on this computer's address now (a new network), builds a new `str0m` peer and sends
+    its offer as `SignalOut::Replace`. The SFrame sealer and opener, the encoder and the frame
+    count go on: no counter is used twice under a key, and the friend's buffer sees time go on.
+    An offer from the session that was replaced (it crossed the replacement) is recognised by its
+    ICE ufrag and dropped; the friend's new track (a new receive mid) restarts the jitter buffer.
+    A connection that never came up is never `Reconnecting`: `CannotConnect` at the connect
+    timeout, as before. After a loss or a replacement the friend's next frame is said as heard
+    again (found through Cloudflare's SFU in `pnpm voice:live`: a replacement made while the sound
+    flowed left a gap shorter than the 3 s that says "not hearing", and the call stayed "not
+    arriving"). Seen there too: Cloudflare keeps a force-closed subscription's section in later
+    offers (still `sendonly`) and gives the new subscription a new mid; each session keeps its ICE
+    ufrag across renegotiations, which is what tells a stale offer.
+  - The call machine (`call.rs`, sans-I/O) owns the schedule, so the simulations test it: phase
+    `reconnecting` ("Reconnecting voice…"); a replacement 2 s after the loss, then after 4, 8,
+    16, 16 s; give up 60 s after the loss: "Voice was lost." here and (`CallEndWhy::Lost`) at the
+    friend's. No new Accept: the consent of the call stands. Attempts wait while the relay link is
+    down (a new network loses both), and go when the game has resumed it.
+  - The friend's voice not arriving for 10 s (`not_arriving`, "Your friend's voice is not
+    arriving."): the friend's app is asked (new sealed message `0x85` reconnect) and makes a new
+    session at once; asked at most three times, 20 s apart. A muted friend's app still sends a
+    small DTX update about every 400 ms, so nothing arriving is a fault then too (the window shows
+    "muted"). An app asked about a call it no longer has (it restarted) ends it.
+  - **The relay link dropping does not end a call** (it replaces §0.3, 4): the media does not go
+    through the relay. `voice-*` messages wait in the call machine (at most 8) and go when the link
+    is back. A ring goes on through a drop and times out as ever. Only a check the relay never
+    answered is lost ("Call ended: your connection to the server dropped."). A friend whose app
+    is away (the relay says so) for a minute: "Voice was lost." Closing the window hangs up first.
+  - Relay: `voice-replace` (old tracks of the seat and the friend's subscription to them closed
+    with `force: true`, a new session, both subscribed again; no new lease: the ledger counts
+    listeners, so a replacement never counts twice). One offer at a time per SFU session: a
+    re-subscription waits for the seat's answer to its last offer. A connection that is only lost
+    (1006, 4000) keeps the call; a seat taken by a new connection (4001) hands its part over; a seat
+    back on a new connection after its old one closed gets its part from Budget's ledger
+    (`/voice/seat`); when a call ends, the Budget closes any seat's session the room no longer
+    held. Cloudflare's 30 s reuse window (S7) does not apply: a replacement is always a new
+    session, and the old one's tracks are closed at once (egress to an address that is gone would
+    count).
+- **Choose microphone and speaker.**
+  - A settings button (tooltip "Microphone and speaker") next to Talk, and next to Mute in a call,
+    opens two lists: "Default (<name>)" first, then the others. The choice is saved
+    (`call.microphone`, `call.speaker`: a device id, or null for the default) and used for the next
+    call (Rust reads it when a call starts); during a call it switches at once
+    (`online_call_device` → `Channel::set_device`) without dropping. A saved device that is not
+    there, or one unplugged during the call, gives way to the default with a short notice ("Your
+    saved microphone is not connected: using the default one." / "Your microphone stopped
+    working: using the default one."); only when not even the default opens does the call end
+    ("No microphone found."). A saved device that is not connected stays in the list ("Your saved
+    microphone (not connected)") and is used again when it is back.
+  - `talk` lists devices by id (cpal's `DeviceId`, stable while plugged in) and name, the default
+    first; `AudioIo` opens each side by id and says which stopped working, and the channel's thread
+    falls back to the default.
+  - **Linux names: cpal's PulseAudio host.** cpal 0.18.2's `pulseaudio` feature uses the
+    `pulseaudio` crate 0.3.2 (MIT), a pure-Rust client of the PulseAudio protocol: nothing to build
+    against (no libpulse), nothing new to ship in the .deb, .rpm or AppImage, no glibc constraint.
+    `default_host()` takes it when a server's socket is there (PulseAudio, or PipeWire's
+    `pipewire-pulse`, which every current desktop runs) and falls back to ALSA when none runs.
+    Devices then have the names a desktop shows ("B100 Analog Stereo"); "monitor" sources (what a
+    speaker plays) are left out of the microphones. It asks for 20 ms buffers: left to choose, a
+    PulseAudio record stream delivered seconds at a time (found by the virtual-audio tests). In
+    tests it is the private sound server's `pipewire-pulse` (CI installs it); the real-app tests'
+    private D-Bus session does not matter (the protocol needs no D-Bus). The blindfold voice
+    stays on ALSA (`voice::devices::host()`), as it was built and tested.
+
+### 0.2b Echo cancelling (owner's choice for 0.7.0, 2026-12-12): sonora
+
+- **What runs.** WebRTC's AEC3 through `sonora` 0.3.0 (crates.io, pinned; a pure-Rust port of
+  WebRTC's audio processing, BSD-3-Clause), always on in a call (no setting), with noise
+  suppression at its moderate level and a full-band high-pass filter; no automatic gain
+  (`talk::echo`). The render reference is exactly what we give the speaker (the 48 kHz frames
+  before the device's own resampling), fed before the microphone's frame of the same moment, in
+  10 ms halves of our 20 ms frames. It runs in the channel's own thread, which starts no thread
+  (sonora sets flush-to-zero on the calling thread for each call and restores it).
+- **0.3.0 or main.** sonora's main (commit `6f6aaa8`, unreleased #65) fixes the high-pass filter
+  running only on the lowest split band when AEC or NS is on. Measured on our scenario at 48 kHz:
+  with the high-pass filter left to the echo canceller (sonora's default), 0.3.0 and main differ by
+  up to 0.165 (9.2 dB below the output: the bug is real for us); with the filter asked for on the
+  whole band (`HighPassFilter { apply_in_full_band: true }`), 0.3.0 and main give the same samples
+  (difference 0). So: the crates.io release, with the full-band filter (pinned by a test).
+- **Measured** (simulated room, seeded speech-like talkers; `echo_tests.rs`): ERLE after
+  convergence 52–53 dB with noise suppression (41–42 dB without) at echo delays of 40, 120 and 250
+  ms, 26–29 dB in the first 3 s; ITU-T G.168's bar is 20 dB. Double talk: our voice at −0.7 dB of
+  what we said (ITU-T P.340 type 1, full duplex: ≤ 3 dB); 2 of 45 talking frames (20 ms) more than
+  10 dB below the no-echo call, at the start of the double talk. A delay change from 60 to 200 ms in
+  the middle: 2.5 dB in the 2 s after, 52 dB from 6 s after. Our voice alone: −0.5 dB. A steady
+  1 kHz tone is lowered by about 13 dB by noise suppression (taken for noise) but stays that tone.
+  Through two real channels (a friend whose microphone hears its laptop speaker 120 ms later, 6 dB
+  down): 66 dB taken out. On real speech (`pnpm echo:listen`, the app's Kokoro and Piper voices in
+  a simulated room): ERLE 61 dB with the friend alone, our voice at −2.6 dB during double talk;
+  AEC3 found the 120 ms delay (116 ms).
+- **Cost.** CPU per 10 ms frame (render + capture, release, this computer): mean 41 µs, p99 51 µs,
+  max 65 µs with noise suppression (38 µs without): about 0.4 % of one core. Size: a stripped
+  release program grows by about 0.70 MB with it (369 KB → 1,067 KB). In debug builds sonora is
+  compiled optimised (`[profile.dev.package.sonora*]`), so the real-app tests' debug app keeps up.
+- **Instruction sets.** sonora picks AVX2+FMA, SSE2 or NEON at run time (`cpufeatures`), with no
+  switch to force one; a test checks that the kernels of every backend this CPU has agree with the
+  plain (scalar) code, which is the path of a CPU without AVX2. Intel Macs take the SSE2 path, which
+  sonora's own CI does not run: check it in the x86_64-apple-darwin release build.
+- **Not yet.** The neural residual echo estimator is not ported (fine); no AGC.
 
 ### 0.3 Decided while building (these replace the sections below where they differ)
 
@@ -116,8 +222,8 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
    "Your friend's app is too old for calls."
 3. **A call belongs to the room, not to one game**: it goes on when a game ends and through a
    rematch; it ends when someone hangs up, leaves the room, or the room ends.
-4. **A dropped relay connection ends the call** (both apps and the relay end it). Surviving relay
-   blips through the Budget's ledger (§4.6) is later.
+4. ~~A dropped relay connection ends the call.~~ Replaced in 0.7.0 (§0.2a): a call goes on through a
+   dropped relay connection.
 5. **In a call** means: our media is up *and* the relay offered the friend's track. Up here but
    the friend never joined within 25 s: "Your friend's voice could not connect."
 6. **An Accept for a call this app no longer has** (it restarted, or ended it) is answered with
@@ -669,8 +775,12 @@ What the Room object does, in order, for the seat's socket (one queue per SFU se
 | UDP and TURN/TLS both failed | Voice could not connect from this network. |
 | No input device / nothing heard for 5 s / macOS denied | No microphone found. / We hear nothing from your microphone (with the way to Windows' "Let desktop apps access your microphone" or macOS Privacy & Security). |
 | Network lost during a call | Reconnecting voice… then, after 60 s, Voice was lost. Call again? |
+| UDP blocked from the start (a call that never connected) | Voice could not connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes on. The friend: Your friend's network blocked the call. The game goes on. |
 
 ### 4.6 Reconnect behaviour
+
+(As built for 0.7.0, with what differs from the design below: §0.2a. TURN and `NeedRelay` come
+in 0.7.1.)
 
 - **Relay socket drops** (0.6.0 resumes it): media does not use the relay, so **the call goes on**.
   - Voice signalling waits for the resume.

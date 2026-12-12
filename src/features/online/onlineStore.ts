@@ -46,6 +46,7 @@ import {
   type SavedOnline,
   type WaitingReason,
 } from "./backend";
+import { useCallDevicesStore } from "./callDevicesStore";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
@@ -870,6 +871,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           // A new room: the last room's call and chat are not shown (a rematch keeps both).
           if (!session) {
             useCallStore.getState().reset();
+            useCallDevicesStore.getState().dismiss();
             set({ chatConsent: null, chatBusy: false, chatPressError: null });
           }
           // The room's start (the same on both apps) names its Games row, so a game returned to
@@ -949,6 +951,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         }
         case "callLevel":
           useCallStore.getState().level(event.me, event.level, event.speaking);
+          return;
+        case "callDevice":
+          useCallDevicesStore.getState().takeNotice(event.notice);
           return;
         case "ended":
           if (session) {

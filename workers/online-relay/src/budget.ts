@@ -53,7 +53,10 @@
  *   POST /voice/start {room, call}       take the call's lease (once: the second seat finds it)
  *   POST /voice/sessions {room, call, seat, session, mids}   what the alarm must close
  *   POST /voice/renew {room, call}       extend the lease 10 minutes from now
- *   POST /voice/end {room, call}         the call ended: keep what it used, forget the rest
+ *   POST /voice/end {room, call, closed} the call ended: keep what it used, forget the rest;
+ *                                        the tracks of sessions not in `closed` (a seat away) are closed here
+ *   POST /voice/seat {room, seat}        a seat back on a new connection: its part of the room's call
+ *                                        (`call`, `session`, `mids`, `leaseEnd`), or {"ok":false}
  * Answers: {"ok":true} (with `leaseEnd` for start and renew) or
  * {"ok":false,"reason":"off"|"month"|"expired"|"max-length"}. Rows keep no
  * address and nothing of a call once it has ended: only the period's totals.
@@ -150,7 +153,14 @@ export function decide(day: Day, limits: Limits, now: number): Verdict {
 export const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
 /** The voice requests a room may make (see the top of this file). */
-const VOICE_PATHS = ["/voice/check", "/voice/start", "/voice/sessions", "/voice/renew", "/voice/end"];
+const VOICE_PATHS = [
+  "/voice/check",
+  "/voice/start",
+  "/voice/sessions",
+  "/voice/renew",
+  "/voice/end",
+  "/voice/seat",
+];
 
 const EMPTY_DAY: Day = {
   games: 0,
@@ -234,8 +244,8 @@ interface Lease {
 }
 
 type VoiceVerdict =
-  | { ok: true; leaseEnd?: number }
-  | { ok: false; reason: "off" | "month" | "expired" | "max-length" };
+  | { ok: true; leaseEnd?: number; call?: string; session?: string; mids?: string[] }
+  | { ok: false; reason: "off" | "month" | "expired" | "max-length" | "none" };
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -542,6 +552,22 @@ export class Budget {
       if (!settings) return { ok: false, reason: "off" };
       return this.fits(settings, now) ? { ok: true } : { ok: false, reason: "month" };
     }
+    if (path === "/voice/seat") {
+      const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+      const room = typeof b.room === "string" && ROOM_PATTERN.test(b.room) ? b.room : null;
+      const seat = b.seat === 0 || b.seat === 1 ? String(b.seat) : null;
+      if (!room || !seat) return null;
+      const leases = this.sql
+        .exec("SELECT * FROM voice_lease WHERE room = ? AND lease_end > ?", room, now)
+        .toArray()
+        .map(rowToLease);
+      for (const l of leases) {
+        const part = l.sessions[seat];
+        if (part)
+          return { ok: true, call: l.call, session: part.session, mids: part.mids, leaseEnd: l.leaseEnd };
+      }
+      return { ok: false, reason: "none" };
+    }
     const id = readCall(body);
     if (!id) return null;
     const lease = this.lease(id.room, id.call);
@@ -594,8 +620,18 @@ export class Budget {
         return { ok: true, leaseEnd };
       }
       default: {
-        // /voice/end
+        // /voice/end: the room closed the tracks of the seats it holds; a
+        // seat away (its connection lost, its part only here) is closed now,
+        // so nothing of the call is left sending.
         if (lease) {
+          const b = body as Record<string, unknown>;
+          const closed = Array.isArray(b.closed) ? b.closed.filter((x) => typeof x === "string") : [];
+          if (settings) {
+            for (const part of Object.values(lease.sessions)) {
+              if (closed.includes(part.session)) continue;
+              await closeTracks(settings.realtime, part.session, part.mids).catch(() => undefined);
+            }
+          }
           this.endLease(lease, now, day);
           await this.reschedule();
         }

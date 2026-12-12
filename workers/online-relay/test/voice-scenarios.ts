@@ -615,7 +615,7 @@ export const voiceScenarios: Scenario[] = [
     },
   },
   {
-    name: "voice: every way a call ends (hang-up, close 1000, lost 1006, replaced 4001, closed 4400, the room's 12 hours) closes both sessions' tracks with force:true, once",
+    name: "voice: every way a call ends (hang-up, close 1000, lost 1006 then a hang-up, replaced 4001 then a hang-up, closed 4400, the room's 12 hours) closes both sessions' tracks with force:true, once",
     async run(relay) {
       const ways: [string, (g: Awaited<ReturnType<typeof startGame>>) => Promise<void>][] = [
         [
@@ -635,21 +635,41 @@ export const voiceScenarios: Scenario[] = [
           },
         ],
         [
-          "lost 1006",
+          // A lost connection keeps the call; the seat comes back (its part
+          // from the Budget's ledger) and hangs up.
+          "lost 1006, back, hang-up",
           async (g) => {
             g.creator.link.drop();
             expect((await g.joiner.json("peer")).state).toBe("away");
-            expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "left" });
+            const back = await resume(relay, g.room, g.tickets.creator);
+            expect(await back.json("resumed")).toMatchObject({ voice: true });
+            expect((await g.joiner.json("peer")).state).toBe("here");
+            back.sendJson({ type: "voice-close", call: callTag(80) });
+            expect(await back.json("voice-closed")).toMatchObject({ why: "hangup" });
+            expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "hangup" });
           },
         ],
         [
-          "replaced 4001",
+          // A seat taken by a new connection: the call goes on with it.
+          "replaced 4001, hang-up",
           async (g) => {
             const back = await resume(relay, g.room, g.tickets.creator);
             await g.creator.refused("replaced");
             expect(await back.json("resumed")).toMatchObject({ voice: true });
-            expect(await back.json("voice-closed")).toMatchObject({ why: "replaced" });
-            expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "replaced" });
+            back.sendJson({ type: "voice-close", call: callTag(80) });
+            expect(await back.json("voice-closed")).toMatchObject({ why: "hangup" });
+            expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "hangup" });
+          },
+        ],
+        [
+          // The seat away never comes back; the friend hangs up: the Budget
+          // closes the away seat's tracks (its part is only in the ledger).
+          "lost 1006, the friend hangs up",
+          async (g) => {
+            g.creator.link.drop();
+            expect((await g.joiner.json("peer")).state).toBe("away");
+            g.joiner.sendJson({ type: "voice-close", call: callTag(80) });
+            expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "hangup" });
           },
         ],
         [
@@ -678,6 +698,131 @@ export const voiceScenarios: Scenario[] = [
         await expect.poll(async () => (await relay.budget()).voice.leases, { message: name }).toBe(0);
         expect((await relay.budget()).voice, name).toMatchObject({ leases: 0, reserved: 0 });
       }
+    },
+  },
+  {
+    name: "voice: voice-replace (a seat's voice connection lost): its old tracks and the friend's subscription close, a new session publishes, both hear each other again; the lease goes on, counted once",
+    async run(relay) {
+      const api = relay.realtime;
+      const call = callTag(82);
+      const { g, sessions } = await callUp(relay, call);
+      const before = (await relay.budget()).voice;
+      expect(before).toMatchObject({ leases: 1, calls: 1, reserved: LEASE });
+      const requests = api.requests.length;
+      g.creator.sendJson({ type: "voice-replace", call, sdp: offerSdp("n1") });
+      const answer = await g.creator.json("voice-answer");
+      const fresh = newest(api);
+      expect(fresh).not.toBe(sessions.creator);
+      expect(answer).toMatchObject({ call });
+      expect(String(answer.sdp)).toContain(fresh);
+      // Each is offered the other's (new) track, and answers.
+      const creatorOffer = await g.creator.json("voice-offer");
+      const joinerOffer = await g.joiner.json("voice-offer");
+      expect(String(creatorOffer.sdp)).toContain(fresh);
+      expect(String(joinerOffer.sdp)).toContain(sessions.joiner);
+      g.creator.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+      expect(await g.creator.json("voice-peer")).toMatchObject({ call, state: "on" });
+      g.joiner.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+      expect(await g.joiner.json("voice-peer")).toMatchObject({ call, state: "on" });
+      expect(generic(api.lines().slice(requests))).toEqual([
+        "PUT sessions/{id}/tracks/close",
+        "PUT sessions/{id}/tracks/close",
+        "POST sessions/new",
+        "POST sessions/{id}/tracks/new",
+        "POST sessions/{id}/tracks/new",
+        "POST sessions/{id}/tracks/new",
+        "PUT sessions/{id}/renegotiate",
+        "PUT sessions/{id}/renegotiate",
+      ]);
+      // The old session sends nothing more; the friend's old subscription is closed.
+      expect(api.openTracks().filter((t) => t.startsWith(sessions.creator))).toEqual([]);
+      expect(api.openTracks().filter((t) => t.startsWith(sessions.joiner))).toHaveLength(2);
+      expect(api.openTracks().filter((t) => t.startsWith(fresh))).toHaveLength(2);
+      // No new lease and no second count: the call's goes on.
+      expect((await relay.budget()).voice).toMatchObject({ leases: 1, calls: 1, reserved: LEASE });
+      // The call ends as ever: both sessions of now closed once, and the lease ends.
+      g.joiner.sendJson({ type: "voice-close", call });
+      expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "hangup" });
+      expect(await g.creator.json("voice-closed")).toMatchObject({ why: "hangup" });
+      await expect.poll(() => api.openTracks()).toEqual([]);
+      await expect.poll(async () => (await relay.budget()).voice.leases).toBe(0);
+      expect((await relay.budget()).voice).toMatchObject({ reserved: 0, calls: 1 });
+    },
+  },
+  {
+    name: "voice: both seats replace at once: a subscription whose offer waits is made again only after its answer (one renegotiation at a time); both hear each other in the end",
+    async run(relay) {
+      const api = relay.realtime;
+      const call = callTag(83);
+      const { g } = await callUp(relay, call);
+      g.creator.sendJson({ type: "voice-replace", call, sdp: offerSdp("c2") });
+      await g.creator.json("voice-answer");
+      const creatorOffer1 = await g.creator.json("voice-offer");
+      const joinerOffer1 = await g.joiner.json("voice-offer");
+      // The joiner replaces too, before answering its offer of the creator's new track.
+      g.joiner.sendJson({ type: "voice-replace", call, sdp: offerSdp("j2") });
+      await g.joiner.json("voice-answer");
+      const joinerOffer2 = await g.joiner.json("voice-offer");
+      // The creator's first offer still waits for its answer: nothing new for it yet.
+      g.creator.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+      expect(await g.creator.json("voice-peer")).toMatchObject({ state: "on" });
+      // Now its subscription to the joiner's new track.
+      const creatorOffer2 = await g.creator.json("voice-offer");
+      expect(creatorOffer2.sdp).not.toEqual(creatorOffer1.sdp);
+      g.creator.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+      expect(await g.creator.json("voice-peer")).toMatchObject({ state: "on" });
+      g.joiner.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+      expect(await g.joiner.json("voice-peer")).toMatchObject({ state: "on" });
+      expect(joinerOffer2.sdp).not.toEqual(joinerOffer1.sdp);
+      // No 406, no error: the call is on.
+      expect(api.requests.every((r) => r.path !== "error")).toBe(true);
+      g.creator.sendJson({ type: "voice-close", call });
+      expect(await g.creator.json("voice-closed")).toMatchObject({ why: "hangup" });
+      await expect.poll(() => api.openTracks()).toEqual([]);
+    },
+  },
+  {
+    name: "voice: voice-replace for a call the room no longer has: voice-closed hangup to that seat only; a seat with no part while the friend is in the call publishes as voice-open would",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      const call = callTag(84);
+      g.creator.sendJson({ type: "voice-replace", call, sdp: offerSdp("0") });
+      expect(await g.creator.json("voice-closed")).toMatchObject({ call, why: "hangup" });
+      expect(relay.realtime.requests).toEqual([]);
+      // The joiner is in the call; the creator's own part was never made.
+      g.joiner.sendJson({ type: "voice-open", call, sdp: offerSdp("a1") });
+      await g.joiner.json("voice-answer");
+      g.creator.sendJson({ type: "voice-replace", call, sdp: offerSdp("0") });
+      await g.creator.json("voice-answer");
+      await g.creator.json("voice-offer");
+      await g.joiner.json("voice-offer");
+      expect((await relay.budget()).voice).toMatchObject({ leases: 1, calls: 1 });
+    },
+  },
+  {
+    name: "voice: a lost connection keeps the call: the friend is told `peer away` only; back on a new connection, the seat's part comes from the Budget's ledger and renewals go on",
+    async run(relay) {
+      const api = relay.realtime;
+      const call = callTag(85);
+      const { g, sessions } = await callUp(relay, call);
+      g.joiner.link.drop();
+      expect((await g.creator.json("peer")).state).toBe("away");
+      // Nothing closed meanwhile; the media goes on at Cloudflare.
+      expect(api.openTracks()).toHaveLength(4);
+      const back = await resume(relay, g.room, g.tickets.joiner);
+      expect(await back.json("resumed")).toMatchObject({ voice: true, peer: "here" });
+      expect((await g.creator.json("peer")).state).toBe("here");
+      // The rebuilt part works: a replacement from the new connection.
+      back.sendJson({ type: "voice-replace", call, sdp: offerSdp("a9") });
+      expect(await back.json("voice-answer")).toMatchObject({ call });
+      expect(api.openTracks().filter((t) => t.startsWith(sessions.joiner))).toEqual([]);
+      await back.json("voice-offer");
+      await g.creator.json("voice-offer");
+      expect((await relay.budget()).voice).toMatchObject({ leases: 1, calls: 1 });
+      back.sendJson({ type: "voice-close", call });
+      expect(await back.json("voice-closed")).toMatchObject({ why: "hangup" });
+      await expect.poll(() => api.openTracks()).toEqual([]);
+      await expect.poll(async () => (await relay.budget()).voice.leases).toBe(0);
     },
   },
   {

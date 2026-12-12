@@ -1065,7 +1065,56 @@ fn online_env<R: tauri::Runtime>(
             }
         }),
         media: Arc::new(crate::online::media::TalkMedia),
+        devices: {
+            let handle = app.clone();
+            Arc::new(move || {
+                use tauri::Manager;
+                saved_call_devices(&handle.state::<AppState>())
+            })
+        },
     }
+}
+
+/// The call's microphone and speaker saved in the settings (None: the default).
+fn saved_call_devices(state: &AppState) -> (Option<String>, Option<String>) {
+    let Ok(db) = state.db() else {
+        return (None, None);
+    };
+    let conn = db.lock();
+    (
+        settings::get_string(&conn, CALL_MICROPHONE_SETTING),
+        settings::get_string(&conn, CALL_SPEAKER_SETTING),
+    )
+}
+
+/// The settings holding the call's microphone and speaker: a device id
+/// (`call_devices`), or null for the system's default. The window writes
+/// them (src/features/settings/settingsStore.ts); a call reads them when it starts.
+pub const CALL_MICROPHONE_SETTING: &str = "call.microphone";
+pub const CALL_SPEAKER_SETTING: &str = "call.speaker";
+
+/// The computer's microphones and speakers for the call's device choice:
+/// the system's default of each and every one (on Linux by the names the
+/// desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
+#[tauri::command]
+pub async fn call_devices() -> Result<crate::online::media::CallDevices, CommandError> {
+    tokio::task::spawn_blocking(|| crate::online::media::CallDevices::from(talk::devices()))
+        .await
+        .map_err(|e| {
+            crate::error::AppError::Online(format!("the devices could not be listed: {e}")).into()
+        })
+}
+
+/// A microphone or speaker was chosen (the window saved it already): a call
+/// on switches to it at once, without dropping (None: the system's default).
+#[tauri::command]
+pub async fn online_call_device(
+    state: State<'_, AppState>,
+    kind: crate::online::media::DeviceKind,
+    device: Option<String>,
+) -> Result<(), CommandError> {
+    state.online.call_device(kind, device).await;
+    Ok(())
 }
 
 fn online_error(message: String) -> CommandError {
@@ -2526,6 +2575,50 @@ mod ipc_tests {
         assert_eq!(call["kind"], "online");
         assert_eq!(call["message"], "No online game is running.");
         assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
+        // A device chosen with no game: nothing to switch (it is saved by the window).
+        assert_eq!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "microphone", "device": "pulseaudio:x" })
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "camera", "device": null })
+            )
+            .is_err()
+        );
+        // What a call opens: the devices the window saved.
+        {
+            use tauri::Manager;
+            let state = app.window.state::<AppState>();
+            assert_eq!(saved_call_devices(&state), (None, None));
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.microphone", "valueJson": "\"pulseaudio:usb\"" }),
+            )
+            .unwrap();
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.speaker", "valueJson": "null" }),
+            )
+            .unwrap();
+            assert_eq!(
+                saved_call_devices(&state),
+                (Some("pulseaudio:usb".into()), None)
+            );
+        }
+        // The device list has its shape (whatever this computer has: it is only listed).
+        let devices = invoke(&app, "call_devices", json!({})).unwrap();
+        assert!(devices["microphones"].is_array() && devices["speakers"].is_array());
+        assert!(devices.get("defaultMicrophone").is_some());
         assert_eq!(
             invoke(&app, "online_saved", json!({})).unwrap(),
             json!(null)

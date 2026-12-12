@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use crate::core::{Core, Limits, Output, Played};
 use crate::jitter::MAX_FRAMES;
 use crate::testing::SfuCore;
+use crate::{ChannelError, ChannelState};
 use crate::{ChannelKeys, FRAME, SignalIn, SignalOut};
 
 /// splitmix64.
@@ -103,7 +104,14 @@ struct Sim {
     cores: [Core; 2],
     addrs: [SocketAddr; 2],
     sessions: [Option<String>; 2],
-    subscribed: bool,
+    /// Each member's published mid and subscription mid (on its session).
+    mids: [Option<String>; 2],
+    subs: [Option<String>; 2],
+    replacements: u32,
+    /// When (ms) to call `replace` on a member, as the app's call machine would.
+    replace_at: Vec<(u64, usize)>,
+    /// Every event each member told.
+    events: [Vec<crate::Event>; 2],
     /// What each side played, in order: the samples of each 20 ms.
     heard: [Vec<Vec<f32>>; 2],
     signals_sent: Vec<String>,
@@ -140,7 +148,11 @@ impl Sim {
             cores,
             addrs,
             sessions: [None, None],
-            subscribed: false,
+            mids: [None, None],
+            subs: [None, None],
+            replacements: 0,
+            replace_at: Vec::new(),
+            events: [Vec::new(), Vec::new()],
             heard: [Vec::new(), Vec::new()],
             signals_sent: Vec::new(),
             mic_frame: 0,
@@ -223,7 +235,7 @@ impl Sim {
                         }
                         Output::Signal(s) => self.signal(m, s),
                         Output::Play(pcm) => self.heard[m].push(pcm),
-                        Output::Event(_) => {}
+                        Output::Event(e) => self.events[m].push(e),
                     }
                 }
             }
@@ -237,19 +249,38 @@ impl Sim {
     fn signal(&mut self, m: usize, s: SignalOut) {
         let now = self.now;
         match s {
-            SignalOut::Publish { offer } => {
+            SignalOut::Publish { offer } | SignalOut::Replace { offer } => {
                 self.signals_sent.push(offer.clone());
+                // A replacement: the old session's tracks and the friend's
+                // subscription to them close, as the relay closes them.
+                if let Some(old) = self.sessions[m].take() {
+                    let mids: Vec<String> = [self.mids[m].take(), self.subs[m].take()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    let _ = self.sfu.close_tracks(&old, &mids);
+                    if let (Some(f), Some(sub)) =
+                        (self.sessions[1 - m].clone(), self.subs[1 - m].take())
+                    {
+                        let _ = self.sfu.close_tracks(&f, &[sub]);
+                    }
+                    self.replacements += 1;
+                }
                 let session = self.sfu.new_session(now);
                 let answer = self
                     .sfu
                     .publish(now, &session, &offer, None, &format!("s{m}"))
                     .unwrap();
+                self.mids[m] = crate::sdp::first_audio_mid(&offer).map(str::to_owned);
                 self.sessions[m] = Some(session);
                 self.cores[m].signal(now, SignalIn::Answer { sdp: answer });
-                if let ([Some(a), Some(b)], false) = (self.sessions.clone(), self.subscribed) {
-                    self.subscribed = true;
+                if let [Some(a), Some(b)] = self.sessions.clone() {
                     for (who, mine, theirs, track) in [(0, &a, &b, "s1"), (1, &b, &a, "s0")] {
-                        let (offer, _) = self.sfu.subscribe(now, mine, theirs, track).unwrap();
+                        if self.subs[who].is_some() {
+                            continue;
+                        }
+                        let (offer, mid) = self.sfu.subscribe(now, mine, theirs, track).unwrap();
+                        self.subs[who] = Some(mid);
                         self.cores[who].signal(now, SignalIn::Offer { sdp: offer });
                     }
                 }
@@ -315,6 +346,21 @@ impl Sim {
                 self.cores[1].mic(now, &Sim::tone(B_HZ, self.mic_frame));
                 self.mic_frame += 1;
                 mic_at += Duration::from_millis(20);
+            }
+            let ms = self.ms();
+            let due: Vec<usize> = self
+                .replace_at
+                .iter()
+                .filter(|(at, _)| *at <= ms)
+                .map(|(_, m)| *m)
+                .collect();
+            self.replace_at.retain(|(at, _)| *at > ms);
+            for m in due {
+                // A new socket: the same address, another port.
+                let mut local = self.addrs[m];
+                local.set_port(local.port() + 1);
+                self.addrs[m] = local;
+                self.cores[m].replace(now, local).unwrap();
             }
             for c in &mut self.cores {
                 c.timeout(now);
@@ -604,6 +650,79 @@ fn a_one_way_blackhole_is_concealed_and_the_audio_comes_back() {
             back - (sim.t0 + Duration::from_millis(4_000)) <= Duration::from_millis(1_000),
             "seed {seed}: A was back after {:?}",
             back - (sim.t0 + Duration::from_millis(4_000))
+        );
+    }
+}
+
+/// A's network goes away for 7 s (both directions): its core says
+/// `Reconnecting` once the server has been quiet for 5 s, never
+/// `CannotConnect`; a replacement made while still dark does not connect,
+/// one made after does: a new session, B hears A again within a second and
+/// a half of it, A hears B, and every frame still opens (the SFrame counter
+/// went on across the sessions).
+#[test]
+fn a_long_outage_is_lost_then_replaced_and_the_audio_comes_back() {
+    let dark = Link {
+        delay_ms: 20,
+        jitter_ms: 5,
+        blackhole: Some((3_000, 10_000)),
+        ..Link::default()
+    };
+    let s = Scenario {
+        name: "outage then replacement",
+        up: [dark, clean(20)],
+        down: [dark, clean(20)],
+        faults_from_ms: 1_500,
+        length_ms: 16_000,
+    };
+    for seed in seeds(400, 6) {
+        let mut sim = Sim::new(seed, s);
+        // As the call machine would: 2 s after the loss, then 4 s later.
+        sim.replace_at = vec![(9_000, 0), (11_000, 0)];
+        sim.run();
+        let a = &sim.events[0];
+        let lost = a
+            .iter()
+            .position(|e| *e == crate::Event::State(ChannelState::Reconnecting))
+            .unwrap_or_else(|| panic!("seed {seed}: A never lost it: {a:?}"));
+        assert!(
+            a[lost..].contains(&crate::Event::State(ChannelState::Connected)),
+            "seed {seed}: A never came back: {:?} {:?} {:?}",
+            &a[lost..],
+            sim.cores[0].stats(),
+            sim.cores[1].stats()
+        );
+        assert!(
+            !a.iter()
+                .any(|e| matches!(e, crate::Event::Error(ChannelError::CannotConnect))),
+            "seed {seed}"
+        );
+        assert_eq!(sim.cores[0].state(), ChannelState::Connected);
+        assert_eq!(sim.replacements, 2, "seed {seed}");
+        let back_at = sim.t0 + Duration::from_millis(11_000);
+        let back = |m: usize| {
+            sim.cores[m]
+                .trace
+                .played
+                .iter()
+                .filter(|(at, p, _)| matches!(p, Played::Packet { .. }) && *at >= back_at)
+                .map(|(at, _, _)| *at - back_at)
+                .next()
+        };
+        for m in 0..2 {
+            let after = back(m).unwrap_or_else(|| panic!("seed {seed}: {m} never heard again"));
+            assert!(
+                after <= Duration::from_millis(1_500),
+                "seed {seed}: {m} heard again after {after:?}"
+            );
+            let st = sim.cores[m].stats();
+            assert_eq!(st.decrypt_failures, 0, "seed {seed}: {m} {st:?}");
+            assert_eq!(st.replayed, 0, "seed {seed}: {m} {st:?}");
+        }
+        // B kept its session (it never lost the server): only A replaced.
+        assert!(
+            !sim.events[1].contains(&crate::Event::State(ChannelState::Reconnecting)),
+            "seed {seed}"
         );
     }
 }

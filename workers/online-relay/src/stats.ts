@@ -106,6 +106,8 @@ export const STAT_KEYS = [
   "voice.ended.expired",
   "voice.ended.error",
   "voice.ended.replaced",
+  "voice.replaced",
+  "voice.rebuilt",
   "voice.listenerMinutes",
   // Internal errors (4500), by kind only.
   "errors.exception",

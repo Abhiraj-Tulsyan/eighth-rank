@@ -20,7 +20,7 @@ use super::chat::ChatAction;
 use super::code::GameCode;
 use super::diary::Problem;
 use super::events::{OnlineEvent, OnlineSetup, SavedOnline, SentMessage};
-use super::media::{CallMedia, MediaCall, MediaConfig, MediaOut};
+use super::media::{CallMedia, DeviceKind, MediaCall, MediaConfig, MediaOut};
 use super::message::{Color, GameSetup, OnlineMessage};
 use super::relay;
 use super::saved::{self, SavedSession, SessionLock};
@@ -40,6 +40,9 @@ pub struct Env {
     pub report: Arc<dyn Fn(Problem, Vec<String>) + Send + Sync>,
     /// Opens a call's voice channel (the `talk` crate; a fake in tests).
     pub media: Arc<dyn CallMedia>,
+    /// The microphone and speaker chosen in the settings (ids; None: the
+    /// system's default), read when a call starts.
+    pub devices: Arc<dyn Fn() -> (Option<String>, Option<String>) + Send + Sync>,
 }
 
 /// How a session begins.
@@ -59,6 +62,7 @@ enum Command {
     TestLog(oneshot::Sender<serde_json::Value>),
     Call(CallAction, oneshot::Sender<Result<(), String>>),
     Chat(ChatAction, oneshot::Sender<Result<(), String>>),
+    Device(DeviceKind, Option<String>, oneshot::Sender<()>),
 }
 
 /// This computer's time in ms, monotonic but anchored to the wall clock at
@@ -257,6 +261,12 @@ impl Online {
     /// A press on the chat's header (Invite to chat, Accept, Decline, Cancel, End chat…).
     pub async fn chat(&self, action: ChatAction) -> Result<(), String> {
         self.ask(|r| Command::Chat(action, r)).await?
+    }
+
+    /// Another microphone or speaker chosen: the call on (if any) switches
+    /// to it at once. With no game running there is nothing to switch.
+    pub async fn call_device(&self, kind: DeviceKind, device: Option<String>) {
+        let _ = self.ask(|r| Command::Device(kind, device, r)).await;
     }
 }
 
@@ -506,6 +516,17 @@ impl Task {
         self.driving = false;
     }
 
+    /// The app is closing: a call (or a ring) ends as with Hang up, so the
+    /// friend hears of it now rather than when the relay times it out.
+    fn hang_up_before_closing(&mut self) {
+        if self.call.current().is_some() {
+            let now = self.clock.now();
+            if let Ok(outputs) = self.call.handle(now, CallInput::Press(CallAction::HangUp)) {
+                self.call_outputs(now, outputs);
+            }
+        }
+    }
+
     /// A press on the call bar.
     fn press(&mut self, action: CallAction) -> Result<(), String> {
         let now = self.clock.now();
@@ -530,6 +551,7 @@ impl Task {
                 level,
                 speaking,
             }),
+            MediaOut::Device(notice) => (self.env.events)(OnlineEvent::CallDevice { notice }),
             MediaOut::Event(e) => {
                 self.call_inputs.push_back(CallInput::Media(e));
                 self.drive_call();
@@ -565,10 +587,13 @@ impl Task {
                     self.joins += 1;
                     let join = self.joins;
                     let tx = self.media_tx.clone();
+                    let (input, output) = (self.env.devices)();
                     let config = MediaConfig {
                         me: self.session.role().rank(),
                         send,
                         receive,
+                        input,
+                        output,
                     };
                     let sink = Arc::new(move |out| {
                         let _ = tx.send((join, out));
@@ -588,6 +613,11 @@ impl Task {
                 CallOutput::Mute(muted) => {
                     if let Some((_, m)) = &self.media {
                         m.set_muted(muted);
+                    }
+                }
+                CallOutput::Replace => {
+                    if let Some((_, m)) = &self.media {
+                        m.replace();
                     }
                 }
                 CallOutput::Leave => {
@@ -642,8 +672,12 @@ async fn run(
             command = commands.recv() => {
                 let now = task.clock.now();
                 match command {
-                    // The app is closing: the session stays saved.
-                    None => break,
+                    // The app is closing: the session stays saved; a call
+                    // ends (the friend is told before the link closes).
+                    None => {
+                        task.hang_up_before_closing();
+                        break;
+                    }
                     Some(Command::Send(message, reply)) => match task.session.send(now, message) {
                         Ok((sent, actions)) => {
                             let _ = reply.send(Ok(sent));
@@ -690,6 +724,13 @@ async fn run(
                             Vec::new()
                         }
                     },
+                    Some(Command::Device(kind, device, reply)) => {
+                        if let Some((_, m)) = &task.media {
+                            m.set_device(kind, device);
+                        }
+                        let _ = reply.send(());
+                        Vec::new()
+                    }
                 }
             }
             Some((join, out)) = media_rx.recv() => {

@@ -69,14 +69,20 @@ describe("control messages: JSON objects with a string type, at most 256 bytes",
   });
 });
 
-describe("voice messages (§11): the four voice types may be up to 4,096 bytes", () => {
+describe("voice messages (§11): the five voice types may be up to 4,096 bytes", () => {
   const sized = (type: string, n: number, char = "a") => {
     const base = `{"type":"${type}","sdp":""}`;
     return `${base.slice(0, -2)}${char.repeat(n - base.length)}"}`;
   };
 
   test("the types", () => {
-    expect(VOICE_TYPES).toEqual(["voice-check", "voice-open", "voice-answer", "voice-close"]);
+    expect(VOICE_TYPES).toEqual([
+      "voice-check",
+      "voice-open",
+      "voice-answer",
+      "voice-replace",
+      "voice-close",
+    ]);
     expect(VOICE_CONTROL_MAX).toBe(4096);
     for (const type of VOICE_TYPES) expect(isVoiceType(type)).toBe(true);
     for (const type of ["voice-ready", "voice-offer", "voice", "start", ""])

@@ -9,8 +9,8 @@ use crate::audio::{Recording, Source};
 use crate::codec::tests::tone_share;
 use crate::testing::{StandInSfu, Switchboard};
 use crate::{
-    Channel, ChannelConfig, ChannelError, ChannelKeys, ChannelState, Event, JoinOptions, LOCALHOST,
-    SignalIn, SignalOut, TestAudio, Who,
+    Channel, ChannelConfig, ChannelError, ChannelKeys, ChannelState, Event, Fallback, JoinOptions,
+    LOCALHOST, SignalIn, SignalOut, TestAudio, Which, Who,
 };
 
 const A_HZ: f32 = 440.0;
@@ -180,7 +180,7 @@ fn each_side_hears_the_other_through_the_sfu_encrypted() {
     assert_eq!(sent.len(), 4, "a publish and an answer from each");
     for (_, s) in sent {
         let text = match s {
-            SignalOut::Publish { offer } => offer,
+            SignalOut::Publish { offer } | SignalOut::Replace { offer } => offer,
             SignalOut::Answer { sdp } => sdp,
         };
         assert_private(&text);
@@ -389,7 +389,7 @@ fn an_early_offer_waits_and_bad_signals_are_refused() {
 }
 
 #[test]
-fn a_missing_microphone_or_speaker_fails_the_join_and_an_unplugged_device_is_told() {
+fn a_missing_microphone_or_speaker_fails_the_join() {
     let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
     let board = Switchboard::new(sfu.clone());
     let err = Channel::join_with_options(
@@ -411,28 +411,114 @@ fn a_missing_microphone_or_speaker_fails_the_join_and_an_unplugged_device_is_tol
     )
     .err();
     assert_eq!(err, Some(ChannelError::NoSpeaker));
-    // Unplugged in the middle of a call: told once as DeviceLost; nothing
-    // panics, the channel still leaves cleanly.
-    let audio = TestAudio::tone(A_HZ, 0.5);
-    let breaker = audio.breaker();
-    let a = join(&board, 0, audio, keys(0), local());
+    // A microphone asked for that is not there, and no default either.
+    let err = Channel::join_with_options(
+        ChannelConfig {
+            input: Some("a headset that is not plugged in".into()),
+            ..config(0, keys(0))
+        },
+        Box::new(TestAudio::failing(ChannelError::NoMicrophone)),
+        local(),
+        board.signals_of(0),
+        Box::new(|_| {}),
+    )
+    .err();
+    assert_eq!(err, Some(ChannelError::NoMicrophone));
+}
+
+/// The owner's choice (2026-12-12): the devices are chosen by id; one that
+/// is not there when the call starts is replaced by the default and said
+/// once; switching during the call keeps the call and the friend hears the
+/// new microphone; a device unplugged during the call falls back to the
+/// default the same way; only when not even the default opens is the call told.
+#[test]
+fn devices_switch_during_a_call_and_fall_back_to_the_default() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let audio = TestAudio::tone(A_HZ, 0.5).plugged(&["usb mic"], &["usb speaker"]);
+    let devices = audio.devices();
+    let events = Log::default();
+    let log = events.clone();
+    let heard = audio.recording();
+    let source = audio.source();
+    let channel = Channel::join_with_options(
+        ChannelConfig {
+            input: Some("headset mic, unplugged".into()),
+            output: Some("usb speaker".into()),
+            ..config(0, keys(0))
+        },
+        Box::new(audio),
+        local(),
+        board.signals_of(0),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(0, channel.handle());
+    let a = Side {
+        channel,
+        events,
+        heard,
+        source,
+    };
     let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+    let fallbacks = |side: &Side, which: Which, why: Fallback| {
+        side.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == Event::Device { which, why })
+            .count()
+    };
+    assert_eq!(fallbacks(&a, Which::Microphone, Fallback::Missing), 1);
+    {
+        let d = devices.lock().unwrap();
+        assert_eq!(d.microphone, Some(None), "the default microphone");
+        assert_eq!(d.speaker, Some(Some("usb speaker".into())));
+    }
     wait("the call", Duration::from_secs(10), || {
         hears(&b, A_HZ) && hears(&a, B_HZ)
     });
-    *breaker.lock().unwrap() = Some(ChannelError::DeviceLost);
-    wait("DeviceLost", Duration::from_secs(5), || {
-        a.saw(|e| *e == Event::Error(ChannelError::DeviceLost))
+    // Another microphone while talking: the call goes on, B hears it.
+    a.channel
+        .set_device(Which::Microphone, Some("usb mic".into()));
+    wait("the usb mic", Duration::from_secs(5), || {
+        devices.lock().unwrap().microphone == Some(Some("usb mic".into()))
     });
-    std::thread::sleep(Duration::from_millis(100));
-    let lost = a
-        .events
+    *a.source.lock().unwrap() = Source::Tone(550.0, 0.5);
+    wait("B hears the new microphone", Duration::from_secs(5), || {
+        hears(&b, 550.0)
+    });
+    // A speaker that is not there: the default, said.
+    a.channel
+        .set_device(Which::Speaker, Some("bluetooth speaker, away".into()));
+    wait("the default speaker", Duration::from_secs(5), || {
+        fallbacks(&a, Which::Speaker, Fallback::Missing) == 1
+    });
+    assert_eq!(devices.lock().unwrap().speaker, Some(None));
+    wait("A still hears B", Duration::from_secs(5), || {
+        hears(&a, B_HZ)
+    });
+    // The usb mic is unplugged during the call: the default, said; B still hears A.
+    devices.lock().unwrap().microphones.clear();
+    devices.lock().unwrap().lose = Some(Which::Microphone);
+    wait("the fallback", Duration::from_secs(5), || {
+        fallbacks(&a, Which::Microphone, Fallback::Lost) == 1
+    });
+    assert_eq!(devices.lock().unwrap().microphone, Some(None));
+    wait("B still hears A", Duration::from_secs(5), || {
+        hears(&b, 550.0)
+    });
+    assert!(!a.saw(|e| matches!(e, Event::Error(_))), "the call went on");
+    // Not even a default speaker any more: the call is told.
+    devices
         .lock()
         .unwrap()
-        .iter()
-        .filter(|e| **e == Event::Error(ChannelError::DeviceLost))
-        .count();
-    assert_eq!(lost, 1);
+        .failing
+        .push((Which::Speaker, ChannelError::NoSpeaker));
+    devices.lock().unwrap().lose = Some(Which::Speaker);
+    wait("no speaker", Duration::from_secs(5), || {
+        a.saw(|e| *e == Event::Error(ChannelError::NoSpeaker))
+    });
     *a.source.lock().unwrap() = Source::Silence;
     a.channel.leave();
     b.channel.leave();
@@ -472,7 +558,7 @@ fn the_default_address_connects_where_there_is_a_network() {
     });
     for (_, s) in board.sent() {
         let text = match s {
-            SignalOut::Publish { offer } => offer,
+            SignalOut::Publish { offer } | SignalOut::Replace { offer } => offer,
             SignalOut::Answer { sdp } => sdp,
         };
         assert!(
@@ -529,27 +615,33 @@ fn a_call_through_the_real_microphone_and_speaker() {
     if let Some(p) = playing {
         let _ = p.wait_with_output();
     }
+    // Noise suppression takes a steady tone for noise and turns it down over
+    // the first seconds (its gain moving spreads the tone a little): each
+    // side's tone is still what is heard, far above the other's.
+    let heard_tone = |x: &[f32], hz: f32, other: f32| {
+        let loud = loudest(x);
+        let (mine, theirs) = (tone_share(loud, hz), tone_share(loud, other));
+        println!("{hz} Hz: share {mine}, the other tone {theirs}");
+        mine > 0.3 && mine > 1_000.0 * theirs
+    };
+    assert!(heard_tone(&speaker, B_HZ, A_HZ), "A's speaker played B");
     assert!(
-        tone_share(loudest(&speaker), B_HZ) > 0.8,
-        "A's speaker played B"
-    );
-    assert!(
-        tone_share(loudest(&b.heard.samples()), A_HZ) > 0.8,
+        heard_tone(&b.heard.samples(), A_HZ, B_HZ),
         "B heard A's microphone"
     );
     a.leave();
     b.channel.leave();
 }
 
-/// A connection that was up and is lost (the network went away): told once
-/// str0m gives up on ICE (about 22 s with its default retransmissions) and
-/// the limit has passed.
+/// A connection that was up and goes quiet (the network went away) is
+/// `Reconnecting` within `lost_after`, never `CannotConnect`: what to do
+/// then is the owner's call (the app's call machine replaces it).
 #[test]
-fn a_lost_connection_is_told() {
+fn a_lost_connection_is_told_as_reconnecting() {
     let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
     let board = Switchboard::new(sfu.clone());
     let options = JoinOptions {
-        lost_after: Duration::from_millis(500),
+        lost_after: Duration::from_millis(1_500),
         ..local()
     };
     let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), options);
@@ -557,10 +649,209 @@ fn a_lost_connection_is_told() {
         a.saw(|e| *e == Event::State(ChannelState::Connected))
     });
     sfu.set_blackhole(true);
-    wait("CannotConnect", Duration::from_secs(40), || {
-        a.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+    let lost = Instant::now();
+    wait("Reconnecting", Duration::from_secs(10), || {
+        a.saw(|e| *e == Event::State(ChannelState::Reconnecting))
+    });
+    assert!(
+        lost.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        lost.elapsed()
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!a.saw(|e| matches!(e, Event::Error(_))));
+    a.channel.leave();
+}
+
+/// The owner's 0.7.0 choice: voice reconnects by itself. The UDP path is
+/// blocked for a few seconds in the middle of a call: both sides lose it;
+/// each makes a new socket, peer connection and server session
+/// (`SignalOut::Replace`, the relay's `voice-replace`); once the path is
+/// open again both hear each other on the new sessions. The SFrame
+/// counters went on: no frame failed to open, none was taken twice.
+#[test]
+fn a_blocked_path_is_replaced_and_the_call_is_heard_again_on_new_sessions() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        lost_after: Duration::from_millis(1_500),
+        ..local()
+    };
+    let a = join(
+        &board,
+        0,
+        TestAudio::tone(A_HZ, 0.5),
+        keys(0),
+        options.clone(),
+    );
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), options);
+    wait("the call", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    let first = [board.session(0).unwrap(), board.session(1).unwrap()];
+    let before = (a.heard.len(), b.heard.len());
+    sfu.set_blackhole(true);
+    for side in [&a, &b] {
+        wait("Reconnecting", Duration::from_secs(10), || {
+            side.saw(|e| *e == Event::State(ChannelState::Reconnecting))
+        });
+    }
+    // A replaces while the path is still blocked: it cannot connect yet.
+    a.channel.replace();
+    wait("A's replacement", Duration::from_secs(5), || {
+        board.replaced() == 1
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    sfu.set_blackhole(false);
+    // Then B, and A again (the app's call machine retries after 4 s).
+    b.channel.replace();
+    a.channel.replace();
+    wait("both replaced", Duration::from_secs(5), || {
+        board.replaced() == 3
+    });
+    let connected = |side: &Side| {
+        let events = side.events.lock().unwrap();
+        let lost = events
+            .iter()
+            .rposition(|e| *e == Event::State(ChannelState::Reconnecting))
+            .unwrap();
+        events[lost..].contains(&Event::State(ChannelState::Connected))
+    };
+    wait("both connected again", Duration::from_secs(15), || {
+        connected(&a) && connected(&b)
+    });
+    // Heard again, after the gap.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !(a.heard.len() > before.0 + 48_000
+        && b.heard.len() > before.1 + 48_000
+        && hears(&b, A_HZ)
+        && hears(&a, B_HZ))
+    {
+        assert!(
+            Instant::now() < until,
+            "not heard again: A {:?} {:?}\nB {:?} {:?}\n{:?}",
+            a.channel.stats(),
+            a.events.lock().unwrap(),
+            b.channel.stats(),
+            b.events.lock().unwrap(),
+            board.errors()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let now = [board.session(0).unwrap(), board.session(1).unwrap()];
+    assert_ne!(first[0], now[0], "A is on a new session");
+    assert_ne!(first[1], now[1], "B is on a new session");
+    for side in [&a, &b] {
+        let s = side.channel.stats();
+        assert_eq!(s.decrypt_failures, 0, "{s:?}");
+        assert_eq!(s.replayed, 0, "{s:?}");
+        assert!(!side.saw(|e| matches!(e, Event::Error(_))));
+    }
+    // What left the apps stayed private: no candidate, no address.
+    for (_, s) in board.sent() {
+        if let SignalOut::Replace { offer } = s {
+            assert_private(&offer);
+        }
+    }
+    assert!(board.errors().is_empty(), "{:?}", board.errors());
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// A replacement made while everything works (the friend's app asked for
+/// it, or Cloudflare's session was replaced in a live test): the old
+/// connection goes at once, so the friend's audio stops for less than the
+/// 3 s that would say "not hearing". The new connection's first frame is
+/// still said as heard: the owner took the replacement as "not hearing".
+/// (Found through Cloudflare's real SFU: the call stayed "not arriving"
+/// although the audio flowed.)
+#[test]
+fn a_replacement_while_all_is_well_says_hearing_again() {
+    let (_sfu, board, a, b) = call();
+    wait("the call", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    let heard = |side: &Side| {
+        side.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == Event::Hearing { ok: true })
+            .count()
+    };
+    let before = heard(&a);
+    a.channel.replace();
+    wait("A's replacement", Duration::from_secs(5), || {
+        board.replaced() == 1
+    });
+    wait(
+        "A hears again, and says so",
+        Duration::from_secs(10),
+        || heard(&a) > before,
+    );
+    let events = a.events.lock().unwrap().clone();
+    let lost = events
+        .iter()
+        .rposition(|e| *e == Event::State(ChannelState::Reconnecting))
+        .unwrap();
+    assert!(events[lost..].contains(&Event::State(ChannelState::Connected)));
+    assert!(events[lost..].contains(&Event::Hearing { ok: true }));
+    wait("both hear", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
     });
     a.channel.leave();
+    b.channel.leave();
+}
+
+/// A network that blocks UDP from the start (some office, college or hotel
+/// Wi-Fi): both sides say `CannotConnect` once, within the connect timeout
+/// (the app's call machine waits 25 s, more than this), and nothing ever
+/// says `Reconnecting`: a connection that never came up is not reconnected
+/// (no loop on a network that never worked).
+#[test]
+fn a_network_that_blocks_udp_from_the_start_cannot_connect_and_never_reconnects() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    sfu.set_blackhole(true);
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        connect_timeout: Duration::from_secs(3),
+        ..local()
+    };
+    let started = Instant::now();
+    let a = join(
+        &board,
+        0,
+        TestAudio::tone(A_HZ, 0.5),
+        keys(0),
+        options.clone(),
+    );
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), options);
+    for side in [&a, &b] {
+        wait("CannotConnect", Duration::from_secs(10), || {
+            side.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+        });
+    }
+    assert!(started.elapsed() < Duration::from_secs(8));
+    // Some time later: still nothing else, said once.
+    std::thread::sleep(Duration::from_secs(2));
+    for side in [&a, &b] {
+        let events = side.events.lock().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Error(_)))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::State(ChannelState::Connected | ChannelState::Reconnecting)
+        )));
+        assert_eq!(side.channel.stats().packets_sent, 0);
+    }
+    assert_eq!(board.replaced(), 0);
+    a.channel.leave();
+    b.channel.leave();
 }
 
 /// An address that is not this computer's: the socket cannot open.
@@ -580,4 +871,112 @@ fn a_socket_that_cannot_open() {
     )
     .err();
     assert!(matches!(err, Some(ChannelError::Internal(_))), "{err:?}");
+}
+
+/// A computer whose microphone hears its own speaker: what it plays comes
+/// back after `delay` (the speaker's buffer and the room) at `gain`, with
+/// its own talker (silence here) on top. Paced in real time like `TestAudio`.
+struct EchoingRoom {
+    started: Option<Instant>,
+    frames: u64,
+    /// What was played and has not come back yet.
+    played: std::collections::VecDeque<f32>,
+    gain: f32,
+    /// Everything that reached the microphone (to measure the echo).
+    heard: Arc<Mutex<Vec<f32>>>,
+}
+
+impl EchoingRoom {
+    fn new(delay_ms: usize, gain: f32) -> EchoingRoom {
+        EchoingRoom {
+            started: None,
+            frames: 0,
+            played: std::iter::repeat_n(0.0, delay_ms * 48).collect(),
+            gain,
+            heard: Arc::default(),
+        }
+    }
+}
+
+impl crate::AudioIo for EchoingRoom {
+    fn open(&mut self, which: Which, _: Option<&str>) -> Result<(), crate::OpenError> {
+        if which == Which::Microphone {
+            self.started = Some(Instant::now());
+        }
+        Ok(())
+    }
+    fn mic_frame(&mut self) -> Option<Vec<f32>> {
+        let started = self.started?;
+        if started.elapsed() < Duration::from_millis(20 * (self.frames + 1)) {
+            return None;
+        }
+        self.frames += 1;
+        let frame: Vec<f32> = (0..crate::FRAME)
+            .map(|_| self.played.pop_front().unwrap_or(0.0) * self.gain)
+            .collect();
+        self.heard.lock().unwrap().extend_from_slice(&frame);
+        Some(frame)
+    }
+    fn play_frame(&mut self, frame: &[f32]) {
+        self.played.extend(frame);
+    }
+    fn stop(&mut self) {
+        self.started = None;
+    }
+}
+
+/// Echo cancelling in a real call: A talks (speech-like), B's microphone
+/// hears B's own speaker playing A (120 ms later, 6 dB down) and B says
+/// nothing. Without echo cancelling A would hear itself back at about the
+/// level its voice reached B's microphone; with it, what comes back to A
+/// is at least 20 dB below that (ITU-T G.168) once it has converged.
+#[test]
+fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let speech = Arc::new(crate::echo::tests::speechlike(21, 130.0, 6.0));
+    let a_audio = TestAudio::silence();
+    *a_audio.source().lock().unwrap() = Source::Samples(speech);
+    let a = join(&board, 0, a_audio, keys(0), local());
+    let room = EchoingRoom::new(120, 0.5);
+    let echo_in_b = room.heard.clone();
+    let events = Log::default();
+    let log = events.clone();
+    let b = Channel::join_with_options(
+        config(1, keys(1)),
+        Box::new(room),
+        local(),
+        board.signals_of(1),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(1, b.handle());
+    wait("B hears A", Duration::from_secs(10), || {
+        events
+            .lock()
+            .unwrap()
+            .contains(&Event::Hearing { ok: true })
+    });
+    // 14 s of A talking: converged after the first few seconds.
+    std::thread::sleep(Duration::from_secs(14));
+    let at_b: Vec<f32> = echo_in_b.lock().unwrap().clone();
+    let back: Vec<f32> = a.heard.samples();
+    let last = 6 * 48_000;
+    let power = |x: &[f32]| {
+        let x = &x[x.len().saturating_sub(last)..];
+        x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64
+    };
+    let echo_at_b = power(&at_b);
+    let came_back = power(&back);
+    let erle = 10.0 * (echo_at_b / came_back.max(1e-20)).log10();
+    println!(
+        "A's voice in B's microphone {:.1} dBFS; what came back to A {:.1} dBFS: {erle:.1} dB taken out",
+        10.0 * echo_at_b.log10(),
+        10.0 * came_back.max(1e-20).log10()
+    );
+    assert!(echo_at_b > 1e-4, "B's microphone heard A: {echo_at_b}");
+    assert!(erle >= 20.0, "{erle:.1} dB");
+    *a.source.lock().unwrap() = Source::Silence;
+    a.channel.leave();
+    b.leave();
 }
