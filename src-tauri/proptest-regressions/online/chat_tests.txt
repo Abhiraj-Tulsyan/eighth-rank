@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 94d32ff3b1094291dcf091944bd1bfd7151f554978dcf32917df59f73a475daa # shrinks to inputs = [(0, Link(ChatLink { playing: false, friend_asks: Some(true), relay_now: Some(1000000) })), (0, Peer { stamp: 960000, signal: Accept { chat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } })]

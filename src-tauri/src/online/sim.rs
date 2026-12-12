@@ -16,9 +16,17 @@
 //!   from their own log), draw offers and answers, flag claims, resignation,
 //!   a rematch, and leaving; and, in rooms that chat, chat messages at any
 //!   time (ASCII, Hindi, emoji, markup, the longest allowed).
+//! - **Chat asks first**: in rooms that chat, the players invite, accept,
+//!   decline, take back and end chat at any time (both at once too), and
+//!   try to send lines in every state (refused unless chat is open). Some
+//!   rooms have an older app on one side (no mark in its hello): chat is
+//!   open there without asking, and no invitation is ever sent.
 //! - **The window** of each app records every chat message of the friend as
-//!   it is shown: each once, never with other words, in order; after the
-//!   room, every chat message sent must have been shown to the friend.
+//!   it is shown: each once, never with other words, in order, and only ones
+//!   the friend sent while its chat was open, shown while this window was
+//!   told chat is open here too. After the room, the two agree on whether
+//!   chat is open (the same chat, or none), and every line sent in a chat
+//!   the friend is still in was shown to the friend.
 //!
 //! Everything random comes from the seed, which a failing test prints.
 
@@ -41,6 +49,9 @@ use super::session::{Action, Input, Jitter, Session};
 pub const EPOCH: u64 = 1_765_400_000_000;
 const SECRET: &[u8] = b"simulated relay secret";
 pub const APP_VERSION: &str = "0.6.0";
+/// An app whose hello carries no marks (too long for them), as a 0.6.0 app's
+/// carries none: chat is open without asking with it, and it takes no calls.
+pub const OLD_APP_VERSION: &str = "0.6.0-an-app-from-before-0.7";
 
 fn mac16(parts: &[&[u8]]) -> [u8; 16] {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(SECRET).unwrap();
@@ -1189,6 +1200,20 @@ pub struct App {
     pub chat_shown: BTreeMap<(u32, u64), String>,
     /// Voice calls (only when the relay model answers them).
     pub call: SimCall,
+    /// The version this app says it is (its hello is marked unless it is too long).
+    pub version: &'static str,
+    /// Every chat this app's chat machine was open in, across restarts.
+    pub chat_opened: std::collections::BTreeSet<super::message::ChatId>,
+    /// For each chat line this app sent: the chat open here when it went
+    /// (none with an older friend's app, where chat is open without asking).
+    pub chat_sent_in: BTreeMap<(u32, u64), Option<super::message::ChatId>>,
+    /// The latest chat view the window was given.
+    pub chat_view: Option<super::chat::ChatView>,
+    /// Whether the window was told chat is open in the batch of events it
+    /// is taking now (at its start, or by one of them).
+    chat_told_open: bool,
+    /// The games the window has been shown a log of.
+    shown_games: std::collections::BTreeSet<u32>,
 }
 
 pub struct Net {
@@ -1217,6 +1242,8 @@ pub struct Net {
     /// The players chat too (with their own dice, so the rest of a seed's
     /// story starts the same).
     pub chat: bool,
+    /// What the chatting players did (for the run's counts).
+    pub chat_stats: ChatStats,
     talk: Dice,
     /// Connections cut but maybe not noticed yet by their app.
     dead: std::collections::HashSet<ConnId>,
@@ -1265,7 +1292,7 @@ const UCI: [&str; 8] = [
 ];
 
 /// How often a player step sends a chat message (per mille).
-const CHAT_PER_MILLE: u64 = 40;
+const CHAT_PER_MILLE: u64 = 80;
 /// How many different chat lines the players use.
 pub const CHAT_LINES: usize = 6;
 
@@ -1323,6 +1350,12 @@ impl Net {
                 chat_life: BTreeMap::new(),
                 chat_shown: BTreeMap::new(),
                 call: SimCall::new(seed.wrapping_add(i as u64)),
+                version: APP_VERSION,
+                chat_opened: std::collections::BTreeSet::new(),
+                chat_sent_in: BTreeMap::new(),
+                chat_view: None,
+                chat_told_open: false,
+                shown_games: std::collections::BTreeSet::new(),
             })
             .collect();
         Net {
@@ -1347,6 +1380,7 @@ impl Net {
             dead: std::collections::HashSet::new(),
             links: [None, None],
             chat: false,
+            chat_stats: ChatStats::default(),
             talk: Dice::new(seed ^ 0x7A1C),
         }
     }
@@ -1398,15 +1432,20 @@ impl Net {
             )
             .unwrap()
         });
-        let (s, actions) =
-            Session::create(self.now, setup(), APP_VERSION, self.apps[0].seed, codes);
+        let (s, actions) = Session::create(
+            self.now,
+            setup(),
+            self.apps[0].version,
+            self.apps[0].seed,
+            codes,
+        );
         self.apps[0].session = Some(s);
         self.apps[0].generation += 1;
         self.run_actions(0, actions);
     }
 
     fn join(&mut self, code: GameCode) {
-        let (s, actions) = Session::join(self.now, code, APP_VERSION, self.apps[1].seed);
+        let (s, actions) = Session::join(self.now, code, self.apps[1].version, self.apps[1].seed);
         self.apps[1].session = Some(s);
         self.apps[1].generation += 1;
         self.apps[1].player.ended = None;
@@ -1422,6 +1461,9 @@ impl Net {
             None
         };
         let generation = self.apps[app].generation;
+        self.apps[app].chat_told_open = self.apps[app]
+            .chat_view
+            .is_some_and(|v| v.phase == super::chat::ChatPhase::Open);
         for (i, action) in actions.into_iter().enumerate() {
             if Some(i) == crash_at {
                 self.crash(app);
@@ -1594,7 +1636,11 @@ impl Net {
             })
             .cloned()
             .collect();
+        a.chat_sent_in
+            .retain(|k, _| kept.iter().any(|(g, s, _)| (*g, *s) == *k));
         a.sent = kept;
+        a.chat_view = None;
+        a.shown_games.clear();
         a.player.ply_sent = None;
         a.player.answered.clear();
         a.player.resigned.clear();
@@ -1637,7 +1683,7 @@ impl Net {
         let (s, actions) = Session::restore(
             self.now,
             &saved,
-            APP_VERSION,
+            self.apps[app].version,
             self.apps[app].seed + self.now,
         )
         .unwrap_or_else(|e| panic!("seed {}: restore failed: {e}", self.seed));
@@ -1699,7 +1745,15 @@ impl Net {
                 p.view.insert(game, entries);
                 let at = now + 50;
                 self.at(at, Event::Player(app));
-                self.chat_shown(app, game, chats);
+                self.note_chats_opened(app);
+                let first_view = self.apps[app].shown_games.insert(game);
+                self.chat_shown(app, game, chats, first_view);
+            }
+            OnlineEvent::Chat { chat } => {
+                let a = &mut self.apps[app];
+                a.chat_view = Some(chat);
+                a.chat_told_open |= chat.phase == super::chat::ChatPhase::Open;
+                self.note_chats_opened(app);
             }
             // The window keeps the estimate with its game: before one starts it has nowhere to go.
             OnlineEvent::Clock { .. } if !p.color.is_empty() => p.clock = Some(event),
@@ -1772,7 +1826,7 @@ impl Net {
 
     /// The window shows the friend's chat messages of a log: each once, with
     /// the words it came with, in the order they were sent.
-    fn chat_shown(&mut self, app: usize, game: u32, chats: Vec<(u64, String)>) {
+    fn chat_shown(&mut self, app: usize, game: u32, chats: Vec<(u64, String)>, first_view: bool) {
         let mut last = self.apps[app]
             .chat_life
             .range((game, 0)..=(game, u64::MAX))
@@ -1791,6 +1845,26 @@ impl Net {
                             "app {app}: chat {game}/{seq} shown after {game}/{last}"
                         ));
                     }
+                    // Shown only when both agreed: the friend sent it while its
+                    // chat was open, and this window was told chat is open as
+                    // it was shown (or, with an older app on either side, chat
+                    // is open without asking). A game's first view may carry
+                    // lines that came before it started here, while chat was
+                    // open (chat_shown_after_the_rematch_starts... in session_tests).
+                    match self.apps[1 - app].chat_sent_in.get(&(game, seq)).copied() {
+                        Some(None) if !self.legacy() => self.fail(&format!(
+                            "app {app}: chat {game}/{seq} was sent outside any chat, and shown"
+                        )),
+                        None => self.fail(&format!(
+                            "app {app}: chat {game}/{seq} shown, but the friend never sent it"
+                        )),
+                        _ => {}
+                    }
+                    if !self.legacy() && !a.chat_told_open && !first_view {
+                        self.fail(&format!(
+                            "app {app}: chat {game}/{seq} shown while the window was not told chat is open"
+                        ));
+                    }
                     if a.chat_shown.get(&(game, seq)).is_some_and(|t| *t != text) {
                         self.fail(&format!(
                             "app {app}: chat {game}/{seq} came again with other words"
@@ -1800,6 +1874,53 @@ impl Net {
                     let a = &mut self.apps[app];
                     a.chat_life.insert((game, seq), text.clone());
                     a.chat_shown.insert((game, seq), text);
+                }
+            }
+        }
+    }
+
+    /// What a chatting player does now, from what its window shows.
+    fn chat_step(&mut self, app: usize) {
+        use super::chat::{ChatAction, ChatPhase};
+        let phase = self.apps[app].chat_view.map(|v| v.phase);
+        let roll = self.talk.between(0, 100);
+        let mut action = match phase {
+            Some(ChatPhase::Open) => (roll < 8).then_some(ChatAction::End),
+            Some(ChatPhase::Invited) if roll < 60 => Some(ChatAction::Accept),
+            Some(ChatPhase::Invited) if roll < 80 => Some(ChatAction::Decline),
+            // Otherwise the invitation is left to lapse.
+            Some(ChatPhase::Invited) => None,
+            Some(ChatPhase::Inviting) => (roll < 10).then_some(ChatAction::Cancel),
+            _ => (roll < 50).then_some(ChatAction::Invite),
+        };
+        // Now and then any press at all (refused when it does not fit).
+        if self.talk.chance(60) {
+            action = Some(match self.talk.between(0, 6) {
+                0 => ChatAction::Invite,
+                1 => ChatAction::Accept,
+                2 => ChatAction::Decline,
+                3 => ChatAction::Cancel,
+                4 => ChatAction::End,
+                _ => ChatAction::Dismiss,
+            });
+        }
+        match action {
+            Some(action) => {
+                let ok = self.chat_press(app, action).is_ok();
+                if ok
+                    && action == ChatAction::Invite
+                    && self.apps[1 - app].session.as_ref().is_some_and(|s| {
+                        matches!(s.chat().state(), super::chat::ChatState::Inviting { .. })
+                    })
+                {
+                    self.chat_stats.both_inviting += 1;
+                }
+            }
+            None => {
+                let text = chat_line(self.talk.between(0, CHAT_LINES as u64));
+                if !self.send(app, OnlineMessage::Chat { text }) && self.apps[app].session.is_some()
+                {
+                    self.chat_stats.refused += 1;
                 }
             }
         }
@@ -1853,11 +1974,11 @@ impl Net {
             self.at(now + long + 1, Event::Player(app));
             return;
         }
-        // A chat message now and then, during the game and after it (refused
-        // when it comes too soon after the last, or before the game).
+        // Chat now and then, during the game and after it: invitations and
+        // their answers, ending it, and lines in every state (refused unless
+        // chat is open, or too soon after the last).
         if self.chat && !self.healed && self.talk.chance(CHAT_PER_MILLE) {
-            let text = chat_line(self.talk.between(0, CHAT_LINES as u64));
-            self.send(app, OnlineMessage::Chat { text });
+            self.chat_step(app);
             if self.apps[app].session.is_none() {
                 return;
             }
@@ -1990,12 +2111,72 @@ impl Net {
     ) -> Result<super::events::SentMessage, String> {
         let now = self.now;
         let s = self.apps[app].session.as_mut().ok_or("no session")?;
+        let open = s.chat().open_chat();
         let (sent, actions) = s.send(now, message.clone())?;
         if sent.seq > 0 {
+            if message.is_chat() {
+                self.apps[app]
+                    .chat_sent_in
+                    .insert((sent.game, sent.seq), open);
+            }
             self.apps[app].sent.push((sent.game, sent.seq, message));
         }
         self.run_actions(app, actions);
         Ok(sent)
+    }
+
+    /// Tests: a press on app `app`'s chat header (an error when it does not fit).
+    pub fn chat_press(
+        &mut self,
+        app: usize,
+        action: super::chat::ChatAction,
+    ) -> Result<(), String> {
+        let now = self.now;
+        if self.apps[app].asleep_until > now {
+            return Err("the app is asleep".into());
+        }
+        let s = self.apps[app].session.as_mut().ok_or("no session")?;
+        let actions = s.chat_press(now, action)?;
+        self.trace(format!("chat {app} pressed {action:?}"));
+        self.run_actions(app, actions);
+        self.note_chats_opened(app);
+        Ok(())
+    }
+
+    /// Tests: A invites, B accepts; both are in the same open chat.
+    pub fn open_chat_now(&mut self) {
+        use super::chat::ChatAction;
+        self.chat_press(0, ChatAction::Invite).unwrap();
+        self.run_for(2_000);
+        self.chat_press(1, ChatAction::Accept).unwrap();
+        self.run_for(2_000);
+        let open: Vec<_> = (0..2).map(|a| self.open_chat(a)).collect();
+        if open[0].is_none() || open[0] != open[1] {
+            self.fail(&format!("chat did not open on both: {open:?}"));
+        }
+    }
+
+    /// The chat app `app` is open in, if any.
+    pub fn open_chat(&self, app: usize) -> Option<super::message::ChatId> {
+        self.apps[app]
+            .session
+            .as_ref()
+            .and_then(|s| s.chat().open_chat())
+    }
+
+    /// Keeps the chats app `app` was open in (its machine forgets them when it restarts).
+    fn note_chats_opened(&mut self, app: usize) {
+        if let Some(s) = &self.apps[app].session {
+            let opened: Vec<_> = s.chat().opened().to_vec();
+            self.apps[app].chat_opened.extend(opened);
+        }
+    }
+
+    /// Whether an older app is on either side (chat open without asking).
+    pub fn legacy(&self) -> bool {
+        self.apps
+            .iter()
+            .any(|a| !super::message::asks_before_chat(&super::message::hello_version(a.version)))
     }
 
     /// Tests: runs a session's actions as the app would.
@@ -2136,6 +2317,16 @@ impl Net {
     /// Tests: both apps playing game 1 (scripted), each app's link fixed by
     /// `links` from the start (see [`Net::links`]).
     pub fn started_on(seed: u64, latency: (u64, u64), links: [Option<(u64, u64)>; 2]) -> Net {
+        Net::started_as(seed, latency, links, [APP_VERSION; 2])
+    }
+
+    /// Tests: [`Net::started_on`], each app saying `versions` in its hello.
+    pub fn started_as(
+        seed: u64,
+        latency: (u64, u64),
+        links: [Option<(u64, u64)>; 2],
+        versions: [&'static str; 2],
+    ) -> Net {
         let mut net = Net::new(
             seed,
             Faults {
@@ -2143,6 +2334,8 @@ impl Net {
                 ..Faults::CALM
             },
         );
+        net.apps[0].version = versions[0];
+        net.apps[1].version = versions[1];
         net.links = links;
         net.scripted = true;
         net.start();
@@ -2170,10 +2363,16 @@ impl Net {
         let Some(s) = self.apps[app].session.as_mut() else {
             return false;
         };
+        let open = s.chat().open_chat();
         match s.send(now, message.clone()) {
             Ok((sent, actions)) => {
                 // A flag claim is an asking sync (seq 0), not in the log.
                 if sent.seq > 0 {
+                    if message.is_chat() {
+                        self.apps[app]
+                            .chat_sent_in
+                            .insert((sent.game, sent.seq), open);
+                    }
                     self.apps[app].sent.push((sent.game, sent.seq, message));
                 }
                 self.run_actions(app, actions);
@@ -2678,6 +2877,15 @@ impl Net {
     }
 }
 
+/// What the chatting players did in a room.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChatStats {
+    /// An invitation pressed while the friend's was out (they cross unless one arrived first).
+    pub both_inviting: u32,
+    /// Lines the session refused (chat not open, or too soon).
+    pub refused: u32,
+}
+
 /// One entry of a game as both apps must see it: (sender, seq, stamp, message).
 pub type ViewEntry = (Role, u64, Option<u64>, OnlineMessage);
 
@@ -2688,8 +2896,19 @@ pub struct Outcome {
     pub quiet_drops: u64,
     pub plies: usize,
     pub messages: usize,
-    /// Chat messages sent (and checked to have reached the friend's window).
+    /// Chat messages sent (and checked to have reached the friend's window
+    /// when both were in the same chat).
     pub chats: usize,
+    /// Chats opened (by consent), lines shown to a friend, lines refused
+    /// (chat not open), invitations pressed while the friend's was out.
+    pub chats_opened: usize,
+    pub chat_lines_shown: usize,
+    pub chat_refused: u32,
+    /// The friend's lines dropped because chat was not open on arrival.
+    pub chat_dropped: u32,
+    pub both_inviting: u32,
+    /// Rooms with an older app on one side (chat open without asking).
+    pub legacy_rooms: u32,
     pub frames: u64,
     pub resends_with_receipt: u64,
     pub rate_drops: u64,
@@ -2705,11 +2924,15 @@ pub fn play_room(seed: u64, faults: Faults, games: u32) -> Outcome {
     play_room_with(seed, faults, games, false)
 }
 
-/// The same, with the players chatting when `chat`.
+/// The same, with the players chatting when `chat`. One chatting room in
+/// ten has an older app on the joiner's side.
 pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outcome {
     let mut net = Net::new(seed, faults);
     net.games = games;
     net.chat = chat;
+    if chat && seed % 10 == 7 {
+        net.apps[1].version = OLD_APP_VERSION;
+    }
     net.start();
     // Play with faults for up to 3 simulated hours, then heal and settle.
     let mut until = 0;
@@ -2761,10 +2984,21 @@ pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outc
             .flat_map(|a| &a.sent)
             .filter(|(_, _, m)| m.is_chat())
             .count(),
+        chats_opened: net
+            .apps
+            .iter()
+            .flat_map(|a| &a.chat_opened)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        chat_lines_shown: net.apps.iter().map(|a| a.chat_shown.len()).sum(),
+        chat_refused: net.chat_stats.refused,
+        both_inviting: net.chat_stats.both_inviting,
+        legacy_rooms: u32::from(chat && net.legacy()),
         ..Outcome::default()
     };
     for a in &net.apps {
         if let Some(s) = &a.session {
+            o.chat_dropped += s.chat_dropped();
             o.reconnects += s.diary().reconnects;
             o.gaps += s.diary().gaps;
             o.resends += s.diary().resends;
@@ -2820,8 +3054,18 @@ fn finished_playing(net: &Net) -> bool {
     })
 }
 
-/// Both logs equal for every game, settled, nothing waiting.
+/// Both logs equal for every game, settled, nothing waiting; chat open in
+/// the same chat on both, or on neither.
 fn agreed(net: &Net) -> Result<(), String> {
+    if !net.legacy() {
+        use super::chat::ChatState;
+        let state = |app: usize| net.apps[app].session.as_ref().map(|s| s.chat().state());
+        match (state(0), state(1)) {
+            (Some(ChatState::Idle), Some(ChatState::Idle)) => {}
+            (Some(ChatState::Open { chat: a }), Some(ChatState::Open { chat: b })) if a == b => {}
+            (a, b) => return Err(format!("chat: the apps disagree: {a:?} vs {b:?}")),
+        }
+    }
     for g in 1..=net.games {
         // A chat's words may be gone on an app restarted from its file.
         let a = without_chat_words(net.view(0, g).ok_or(format!("creator has no game {g}"))?);
@@ -2960,16 +3204,45 @@ fn check(net: &Net) {
                 ));
             }
         }
-        // Every chat message sent reached the friend's window, with its words.
+        // Every chat line went in a chat (or with an older app, open without
+        // asking), and each sent in the chat the friend is still in reached
+        // the friend's window, with its words.
         let friend = &net.apps[1 - app];
+        let friend_open = net.open_chat(1 - app);
         for (game, seq, msg) in &a.sent {
-            if let OnlineMessage::Chat { text } = msg
-                && friend.chat_shown.get(&(*game, *seq)) != Some(text)
-            {
+            let OnlineMessage::Chat { text } = msg else {
+                continue;
+            };
+            let sent_in = a.chat_sent_in.get(&(*game, *seq)).copied().flatten();
+            if sent_in.is_none() && !net.legacy() {
+                net.fail(&format!(
+                    "app {app}'s chat {game}/{seq} was sent while chat was not open"
+                ));
+            }
+            let must_arrive = net.legacy() || (sent_in.is_some() && sent_in == friend_open);
+            if must_arrive && friend.chat_shown.get(&(*game, *seq)) != Some(text) {
                 net.fail(&format!(
                     "app {app}'s chat {game}/{seq} never reached the friend's window ({:?})",
                     friend.chat_shown.get(&(*game, *seq))
                 ));
+            }
+        }
+        // Nothing about inviting is ever sent to (or by) an older app.
+        if net.legacy() {
+            for g in 1..=net.games {
+                if let Some(l) = s.log(g)
+                    && (l
+                        .own
+                        .iter()
+                        .any(|e| matches!(e.message, super::message::Message::ChatSignal(_)))
+                        || l.peer
+                            .iter()
+                            .any(|e| matches!(e.message, super::message::Message::ChatSignal(_))))
+                {
+                    net.fail(&format!(
+                        "app {app}: a chat invitation went to an older app"
+                    ));
+                }
             }
         }
         // The session file never holds a chat's words.

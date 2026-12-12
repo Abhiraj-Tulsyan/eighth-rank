@@ -23,6 +23,7 @@
 //! stay in the window: Rust carries moves without reading them.
 
 pub mod call;
+pub mod chat;
 pub mod code;
 pub mod diary;
 pub mod events;

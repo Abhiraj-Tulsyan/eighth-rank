@@ -91,6 +91,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::online_accept,
             commands::online_send,
             commands::online_call,
+            commands::online_chat,
             commands::online_leave::<R>,
             commands::online_saved::<R>,
             commands::online_resume::<R>,

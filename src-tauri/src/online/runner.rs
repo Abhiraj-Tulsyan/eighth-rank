@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
 use super::call::{Call, CallAction, CallInput, CallLink, CallOutput};
+use super::chat::ChatAction;
 use super::code::GameCode;
 use super::diary::Problem;
 use super::events::{OnlineEvent, OnlineSetup, SavedOnline, SentMessage};
@@ -57,6 +58,7 @@ enum Command {
     Diagnostics(oneshot::Sender<String>),
     TestLog(oneshot::Sender<serde_json::Value>),
     Call(CallAction, oneshot::Sender<Result<(), String>>),
+    Chat(ChatAction, oneshot::Sender<Result<(), String>>),
 }
 
 /// This computer's time in ms, monotonic but anchored to the wall clock at
@@ -250,6 +252,11 @@ impl Online {
     /// A press on the call bar (Talk, Accept, Decline, Hang up, Mute…).
     pub async fn call(&self, action: CallAction) -> Result<(), String> {
         self.ask(|r| Command::Call(action, r)).await?
+    }
+
+    /// A press on the chat's header (Invite to chat, Accept, Decline, Cancel, End chat…).
+    pub async fn chat(&self, action: ChatAction) -> Result<(), String> {
+        self.ask(|r| Command::Chat(action, r)).await?
     }
 }
 
@@ -673,6 +680,16 @@ async fn run(
                         let _ = reply.send(task.press(action));
                         Vec::new()
                     }
+                    Some(Command::Chat(action, reply)) => match task.session.chat_press(now, action) {
+                        Ok(actions) => {
+                            let _ = reply.send(Ok(()));
+                            actions
+                        }
+                        Err(err) => {
+                            let _ = reply.send(Err(err));
+                            Vec::new()
+                        }
+                    },
                 }
             }
             Some((join, out)) = media_rx.recv() => {

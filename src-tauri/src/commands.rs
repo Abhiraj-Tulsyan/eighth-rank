@@ -1061,6 +1061,16 @@ pub async fn online_call(
     state.online.call(action).await.map_err(online_error)
 }
 
+/// A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+/// End chat, or closing the last notice (chat asks first; online/chat.rs).
+#[tauri::command]
+pub async fn online_chat(
+    state: State<'_, AppState>,
+    action: crate::online::chat::ChatAction,
+) -> Result<(), CommandError> {
+    state.online.chat(action).await.map_err(online_error)
+}
+
 /// Sends one message of the current game.
 #[tauri::command]
 pub async fn online_send(

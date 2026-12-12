@@ -161,6 +161,11 @@ pub enum OnlineEvent {
     Ended {
         reason: OnlineEnd,
     },
+    /// Chat's consent: whether chat can ask, where it is (idle, inviting,
+    /// invited, open) and the last notice (chat.rs). Sent when any of it changes.
+    Chat {
+        chat: super::chat::ChatView,
+    },
     /// The voice call: whether Talk can be offered, where the call is, mute
     /// states and the last notice (call.rs). Sent when any of it changes.
     Call {
@@ -297,6 +302,26 @@ mod tests {
                     reason: OnlineEnd::AlreadyStarted,
                 },
                 json!({"type":"ended","reason":{"kind":"alreadyStarted"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::Yes,
+                        phase: crate::online::chat::ChatPhase::Invited,
+                        notice: Some(crate::online::chat::ChatNotice::NoAnswer),
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"yes","phase":"invited","notice":"noAnswer"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::FriendOld,
+                        phase: crate::online::chat::ChatPhase::Open,
+                        notice: None,
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"friendOld","phase":"open","notice":null}}),
             ),
             (
                 OnlineEvent::Call {

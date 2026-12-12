@@ -506,9 +506,115 @@ fn chats_in(entries: &[crate::online::events::OnlineLogEntry]) -> Vec<(bool, Str
         .collect()
 }
 
+fn last_chat(events: &[OnlineEvent]) -> Option<crate::online::chat::ChatView> {
+    events.iter().rev().find_map(|e| match e {
+        OnlineEvent::Chat { chat } => Some(*chat),
+        _ => None,
+    })
+}
+
+impl App {
+    async fn wait_chat(&self, what: &str, f: impl Fn(&crate::online::chat::ChatView) -> bool) {
+        self.wait_for(what, |e| last_chat(e).is_some_and(|c| f(&c)))
+            .await;
+    }
+}
+
+/// A invites, B accepts: chat is open on both.
+async fn open_chat(a: &App, b: &App) {
+    use crate::online::chat::{ChatAction, ChatAvailability, ChatPhase};
+    for app in [a, b] {
+        app.wait_chat("chat can ask", |c| c.available == ChatAvailability::Yes)
+            .await;
+    }
+    a.online.chat(ChatAction::Invite).await.unwrap();
+    b.wait_chat("the invitation", |c| c.phase == ChatPhase::Invited)
+        .await;
+    b.online.chat(ChatAction::Accept).await.unwrap();
+    for app in [a, b] {
+        app.wait_chat("chat open", |c| c.phase == ChatPhase::Open)
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_asks_first_through_two_runners_and_ends_for_both() {
+    use crate::online::chat::{ChatAction, ChatNotice, ChatPhase};
+    let (a, b) = started_pair().await;
+    a.wait_chat("chat idle", |c| c.phase == ChatPhase::Idle)
+        .await;
+    assert_eq!(
+        a.online.send(chat("too early")).await.unwrap_err(),
+        "Chat is not open. Invite your friend to chat first."
+    );
+    // Declined first.
+    a.online.chat(ChatAction::Invite).await.unwrap();
+    b.wait_chat("invited", |c| c.phase == ChatPhase::Invited)
+        .await;
+    b.online.chat(ChatAction::Decline).await.unwrap();
+    a.wait_chat("declined", |c| c.notice == Some(ChatNotice::Declined))
+        .await;
+    assert_eq!(
+        b.online.chat(ChatAction::Accept).await.unwrap_err(),
+        "There is no invitation to answer."
+    );
+    // Then accepted: lines go, then B ends it for both.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    open_chat(&a, &b).await;
+    a.online.send(chat("now we talk")).await.unwrap();
+    b.wait_for("A's line", |e| chats_in(&last_log_in(e, 1)).len() == 1)
+        .await;
+    assert_eq!(
+        chats_in(&b.last_log(1)),
+        vec![(false, "now we talk".to_owned())]
+    );
+    b.online.chat(ChatAction::End).await.unwrap();
+    a.wait_chat("ended", |c| {
+        c.phase == ChatPhase::Idle && c.notice == Some(ChatNotice::Ended)
+    })
+    .await;
+    assert!(a.online.send(chat("after")).await.is_err());
+    a.online.chat(ChatAction::Dismiss).await.unwrap();
+    a.wait_chat("no notice", |c| c.notice.is_none()).await;
+    // The diagnostics name the signals by their kind only.
+    let text = a.online.diagnostics().await.unwrap();
+    assert!(text.contains("kind=chatSignal"), "{text}");
+    assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_an_older_friends_app_chat_is_open_without_asking() {
+    use crate::online::chat::{ChatAction, ChatAvailability, ChatPhase};
+    // B's version is too long to carry the marks, as an old app's has none.
+    let old = "0.6.0-a-long-pre-release-name.1";
+    let (a, b) = started_pair_on(MemoryRelay::new(), old).await;
+    for app in [&a, &b] {
+        app.wait_chat("open without asking", |c| {
+            c.available == ChatAvailability::FriendOld && c.phase == ChatPhase::Open
+        })
+        .await;
+    }
+    assert_eq!(
+        a.online.chat(ChatAction::Invite).await.unwrap_err(),
+        "Your friend's app is older, so chat is open without asking."
+    );
+    a.online.send(chat("hi from new")).await.unwrap();
+    b.online.send(chat("hi from old")).await.unwrap();
+    for app in [&a, &b] {
+        app.wait_for("both lines", |e| chats_in(&last_log_in(e, 1)).len() == 2)
+            .await;
+    }
+    let text = a.online.diagnostics().await.unwrap();
+    assert!(
+        !text.contains("kind=chatSignal"),
+        "nothing to ask was sent: {text}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_the_test_log() {
     let (a, b) = started_pair().await;
+    open_chat(&a, &b).await;
     let hello = "Hello Black! नमस्ते 👋";
     let markup = "<b>not bold</b> <script>x</script>";
     a.online.send(chat(hello)).await.unwrap();

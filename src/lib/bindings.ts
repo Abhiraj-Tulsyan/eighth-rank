@@ -186,6 +186,11 @@ export const commands = {
 	 */
 	onlineCall: (action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { action }, options),
 	/**
+	 * A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+	 * End chat, or closing the last notice (chat asks first; online/chat.rs).
+	 */
+	onlineChat: (action: ChatAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_chat", { action }, options),
+	/**
 	 * Leaves the room (cancel, decline or leave); with no session running but
 	 * one saved, comes back to it only to tell the friend, then forgets it.
 	 */
@@ -390,6 +395,64 @@ export type CallView_Serialize = {
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
 	notice: CallNotice | null,
+};
+
+/**  What the person pressed (the window's `online_chat` command). */
+export type ChatAction = "invite" | "accept" | "decline" | 
+/**  Take back our invitation. */
+"cancel" | 
+/**  End the open chat for both. */
+"end" | 
+/**  Close the last notice. */
+"dismiss";
+
+/**  Whether chat can ask, or is open without asking. */
+export type ChatAvailability = 
+/**  Both apps ask first: Invite to chat. */
+"yes" | 
+/**  The friend's app is older (0.6.0): chat is open without asking. */
+"friendOld" | 
+/**  Not now: not in a game (before it starts, or after the room ended). */
+"no";
+
+/**
+ *  The last thing worth telling the person about chat (shown until the next
+ *  invitation or dismissed).
+ */
+export type ChatNotice = 
+/**  "Your friend declined." */
+"declined" | 
+/**  "No answer." */
+"noAnswer" | 
+/**  "You missed an invitation to chat." */
+"missed" | 
+/**  "Chat ended." */
+"ended";
+
+/**  Where chat is, for the window. */
+export type ChatPhase = "idle" | 
+/**  Our invitation is out; the friend has not answered. */
+"inviting" | 
+/**  The friend wants to chat: Accept or Decline. */
+"invited" | 
+/**  Both agreed (or the friend's app is older): lines go both ways. */
+"open";
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView = ChatView_Serialize | ChatView_Deserialize;
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView_Deserialize = {
+	available: ChatAvailability,
+	phase: ChatPhase,
+	notice?: ChatNotice | null,
+};
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView_Serialize = {
+	available: ChatAvailability,
+	phase: ChatPhase,
+	notice: ChatNotice | null,
 };
 
 /**  A colour. */
@@ -801,6 +864,11 @@ lost: boolean; since: number } |
  */
 { type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
 /**
+ *  Chat's consent: whether chat can ask, where it is (idle, inviting,
+ *  invited, open) and the last notice (chat.rs). Sent when any of it changes.
+ */
+{ type: "chat"; chat: ChatView_Deserialize } | 
+/**
  *  The voice call: whether Talk can be offered, where the call is, mute
  *  states and the last notice (call.rs). Sent when any of it changes.
  */
@@ -834,6 +902,11 @@ lost: boolean; since: number } |
  *  (docs/online-play.md §6).
  */
 { type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
+/**
+ *  Chat's consent: whether chat can ask, where it is (idle, inviting,
+ *  invited, open) and the last notice (chat.rs). Sent when any of it changes.
+ */
+{ type: "chat"; chat: ChatView_Serialize } | 
 /**
  *  The voice call: whether Talk can be offered, where the call is, mute
  *  states and the last notice (call.rs). Sent when any of it changes.
@@ -1465,6 +1538,7 @@ export type MockCommandHandlers = {
     onlineAccept: () => null | Promise<null>,
     onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
     onlineCall: (args: { action: CallAction }) => null | Promise<null>,
+    onlineChat: (args: { action: ChatAction }) => null | Promise<null>,
     onlineLeave: () => null | Promise<null>,
     onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
     onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
@@ -1608,6 +1682,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);
             case "online_send": calls.push({ command: "onlineSend", args }); return mockCommandHandler(mockHandlers.onlineSend, "online_send", args);
             case "online_call": calls.push({ command: "onlineCall", args }); return mockCommandHandler(mockHandlers.onlineCall, "online_call", args);
+            case "online_chat": calls.push({ command: "onlineChat", args }); return mockCommandHandler(mockHandlers.onlineChat, "online_chat", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
             case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
             case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);
