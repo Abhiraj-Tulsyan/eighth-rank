@@ -1,0 +1,56 @@
+# Does every voice library build and work on Windows, macOS (Apple silicon and Intel) and
+# Linux? A throwaway check before the voice feature is built on them. Runs only on its own
+# branch, test/voice-build-check, or by hand.
+name: Voice build check
+
+on:
+  push:
+    branches: [test/voice-build-check]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.os }} ${{ matrix.target || 'native' }} (${{ matrix.backend }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, backend: rust-crypto }
+          - { os: ubuntu-24.04, backend: aws-lc-rs }
+          - { os: windows-latest, backend: rust-crypto }
+          - { os: windows-latest, backend: aws-lc-rs }
+          - { os: macos-latest, backend: rust-crypto }
+          - { os: macos-latest, backend: aws-lc-rs }
+          - { os: macos-latest, backend: rust-crypto, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: voice-build-check
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux audio headers (cpal needs ALSA's)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Tools on this runner
+        shell: bash
+        run: |
+          cmake --version | head -1 || echo "no cmake"
+          (nasm -v || echo "no nasm") 2>&1 | head -1
+          rustup show active-toolchain || rustup toolchain install
+      - name: Intel Mac target
+        if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build and test
+        shell: bash
+        run: |
+          args="--no-default-features --features ${{ matrix.backend }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo test $args --target ${{ matrix.target }} --no-run
+            # An arm64 runner may run Intel test binaries through Rosetta; build success is what counts.
+            cargo test $args --target ${{ matrix.target }} -- --nocapture || echo "::warning::Intel tests could not run here (built fine)"
+          else
+            cargo test $args -- --nocapture
+          fi

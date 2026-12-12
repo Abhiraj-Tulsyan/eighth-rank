@@ -1,0 +1,21 @@
+# A throwaway check that the voice libraries build and work on Windows, macOS and Linux
+# before the voice feature is built on them (owner, 2026-12-12). Not part of the app.
+[package]
+name = "voice-build-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+
+[features]
+default = ["rust-crypto"]
+rust-crypto = ["str0m/rust-crypto"]
+aws-lc-rs = ["str0m/aws-lc-rs"]
+
+[dependencies]
+str0m = { version = "=0.26.0", default-features = false }
+sframe = { version = "=2.1.0", default-features = false, features = ["rust-crypto"] }
+opus = "=0.4.0"
+cpal = "0.18"
+hkdf = "0.13"
+sha2 = "0.11"
