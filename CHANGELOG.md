@@ -135,6 +135,9 @@ All notable changes are listed here. The format follows
   shows "The game is over. Waiting for your friend's app to confirm the result." meanwhile, and
   nothing is saved as finished before. If your friend's app is gone before it confirms, the
   game is kept unfinished instead of with a guessed result.
+- **Online games: both pressing Rematch at the same moment starts the rematch.** The two offers
+  crossed, both screens showed the rematch as agreed, and the next game never started (since
+  0.6.0). Your app now answers the crossing offer for you, and the rematch begins.
 - **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough
   to mate" with a king and a bishop or a knight against a king, the board did not move at all,
   with no word why: the position is a draw by the rules already (FIDE Laws 5.2.2), and the app

@@ -690,6 +690,22 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     if (found) send({ type: "boardMismatch", ply: found.ply, on: found.on });
   };
 
+  /**
+   * Both pressed Rematch at the same moment (docs/online-play.md §9): the two
+   * offers crossed, so the log says the rematch is agreed, but Rust starts the
+   * next game only on an accept (an old, declined offer must never count as a
+   * yes). This app then sends one `rematchAccept`: once per game (none while an
+   * accept of either side is in the log or on its way), only once the game is
+   * final, and never after either player left.
+   */
+  const acceptCrossedRematch = () => {
+    const s = get().session;
+    if (!s || s.ended || !isFinal(s) || !stampedState(s).rematch.agreed) return;
+    const said = [...s.log.map((e) => e.body), ...s.unstamped, ...s.local.map((p) => p.body)];
+    if (said.some((b) => b.type === "rematchAccept" || b.type === "leave")) return;
+    send({ type: "rematchAccept" });
+  };
+
   return {
     dialogOpen: false,
     tab: "create",
@@ -935,6 +951,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
               },
             });
             checkBoards();
+            acceptCrossedRematch();
           } else if (session && event.game < session.game) {
             // The last game's late messages (a chat sent as the rematch began): chat only.
             set({

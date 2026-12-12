@@ -627,9 +627,10 @@ test.describe("the online game", () => {
     const card = page.getByTestId("game-over");
     await card.getByTestId("online-card-rematch").click();
     await friend(page, "friendOffersRematch"); // sent before theirs saw yours
+    // Rust starts the next game only on an accept: this window sends one by itself (G3).
     await expect(card).toHaveCount(0);
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
-    expect((await sent(page)).map((m) => m.type)).toEqual(["move", "rematchOffer"]);
+    expect((await sent(page)).map((m) => m.type)).toEqual(["move", "rematchOffer", "rematchAccept"]);
   });
 
   test("abort before both have moved; an aborted game is not kept in Games", async ({ page }) => {

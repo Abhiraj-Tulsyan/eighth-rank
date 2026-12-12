@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
-import { type OnlineBackend, type OnlineEvent, setOnlineBackend } from "./backend";
+import {
+  type OnlineBackend,
+  type OnlineEvent,
+  type OnlineLogEntry,
+  type OnlineMessage,
+  setOnlineBackend,
+} from "./backend";
 import { boardOfFen } from "./board";
 
 const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
@@ -463,6 +469,67 @@ describe("the game", () => {
     store().offerRematch();
     await settle();
     expect(session().game).toBe(2);
+  });
+
+  it("both press Rematch at the same moment: the offers cross, and this app sends one accept (G3)", async () => {
+    await createdGame();
+    store().resign();
+    await settle();
+    store().offerRematch();
+    hooks.friendOffersRematch(); // sent before the friend's app saw ours
+    await settle(30);
+    // Rust starts the next game only on an accept: the window sends exactly one.
+    expect(hooks.sent()).toEqual([{ type: "resign" }, { type: "rematchOffer" }, { type: "rematchAccept" }]);
+    expect(session()).toMatchObject({ game: 2, you: "black" });
+  });
+
+  it("sends one accept for crossing offers: none while one is on its way or in the log, none after a leave (G3)", async () => {
+    await createdGame();
+    const said: OnlineMessage[] = [];
+    // Rust takes each message and never answers: what the window sends stays on its way.
+    setOnlineBackend({
+      ...backend,
+      send: (m) => {
+        said.push(m);
+        return new Promise<never>(() => {});
+      },
+    });
+    type Entry = OnlineLogEntry;
+    const mine = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      mine: true,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const friends = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      ...mine(seq, stamp, message),
+      mine: false,
+    });
+    const log = (entries: Entry[], settled = true) =>
+      store().handle(
+        { type: "log", game: 1, entries, settled, horizon: 10_000, friendBoard: null },
+        store().flow,
+      );
+    const crossed = [
+      mine(1, 1_000, { type: "resign" }),
+      mine(2, 2_000, { type: "rematchOffer" }),
+      friends(1, 2_001, { type: "rematchOffer" }),
+    ];
+    // Not final yet (a stamp still unconfirmed): nothing.
+    log(crossed, false);
+    expect(said).toEqual([]);
+    // The friend's app accepted already (or left): Rust starts the next game on that, or never.
+    log([...crossed, friends(2, 2_500, { type: "rematchAccept" })]);
+    log([...crossed, friends(2, 2_500, { type: "leave" })]);
+    expect(said).toEqual([]);
+    // Final, agreed by the crossing offers, nobody accepted: one accept, and only one.
+    log(crossed);
+    log(crossed);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
+    // In the log now, unstamped: still one.
+    log([...crossed, { ...mine(3, 0, { type: "rematchAccept" }), stamp: null }]);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
   });
 
   it("shows a flag waiting for confirmation, then cancelled when the friend's move had come in time", async () => {

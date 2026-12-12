@@ -622,6 +622,16 @@ and no take-backs.
 - **Rematch:** either player offers, and the other accepts. The game number goes up,
   so the keys are new; the colours swap and the time control stays. Rematches are
   possible while the room lives (12 h).
+  - **Both press Rematch at the same moment** (0.7.1, G3): the two offers cross, and
+    both logs say the rematch is agreed (`log.ts`). Rust starts the next game only on
+    a `rematchAccept` (`check_rematch`; two offers alone must never start one, or an
+    old offer the friend declined would count as a yes). So each window, when its log
+    shows the rematch agreed by crossing offers, sends one `rematchAccept` itself:
+    once per game, only when the game is final, and never when an accept of either
+    side is already in the log or on its way, or a player left
+    (`onlineStore.ts` `acceptCrossedRematch`). The first accept to arrive starts the
+    next game on both apps; a second one, sent at the same moment, lands in the old
+    game's log and changes nothing. Until 0.7.1 the game never started.
 - **Illegal move from the friend's app** (only possible with a modified or broken app):
   the game stops with "Your friend's app sent a move that is not legal", and it is
   saved unfinished.

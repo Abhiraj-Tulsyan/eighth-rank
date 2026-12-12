@@ -397,18 +397,9 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     r.seq[friend] += 1;
     r.entries.push({ sender: friend, seq: r.seq[friend], stamp: at ?? stamp(), delivered: true, message });
     emitLogSoon();
-    // Both agreed to a rematch (an accept, or two offers that crossed): the next game starts.
-    if (message.type === "rematchAccept" || (message.type === "rematchOffer" && standingOffer(r, r.role))) {
-      nextGame(r);
-    }
-  };
-
-  /** `seat`'s rematch offer stands: made, and not declined since (the entries are in arrival order). */
-  const standingOffer = (r: Room, seat: Seat) => {
-    const at = r.entries.findLastIndex((e) => e.sender === seat && e.message.type === "rematchOffer");
-    return (
-      at >= 0 && !r.entries.slice(at).some((e) => e.sender !== seat && e.message.type === "rematchDecline")
-    );
+    // As Rust (session.rs `check_rematch`): the next game starts only on an accept. Two offers that
+    // crossed agree in the log, and the window then sends the accept.
+    if (message.type === "rematchAccept") nextGame(r);
   };
 
   const nextGame = (r: Room) => {
@@ -622,9 +613,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
         message,
       });
       emitLogSoon();
-      if (message.type === "rematchAccept" || (message.type === "rematchOffer" && standingOffer(r, friend))) {
-        nextGame(r);
-      }
+      if (message.type === "rematchAccept") nextGame(r);
       return { game: r.game, seq };
     },
 
