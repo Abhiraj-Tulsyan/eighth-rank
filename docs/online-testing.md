@@ -545,7 +545,10 @@ handling one event at a time, and on each socket delivering in order.
   the relay forwards every frame it stamps from the friend to `s`, in order.
 
 After a reconnect, (b) applies only once (a) has closed the gap. The friend's resends
-come with their original stamps, then a frame stamped after `R_s`.
+come with their original stamps, then a frame stamped after `R_s`. (Built in
+`Session::horizon`; until 0.7.1 it left out "once (a) has closed the gap", G2. A
+rematch's frames all come after one of ours of the game before, so a socket taken
+before those were stamped needs no wait: `Session::begun_after`.)
 
 ### 4.5 Gaps: found and repaired
 

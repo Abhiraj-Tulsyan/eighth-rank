@@ -125,6 +125,28 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- **Online games: a result is final only once both apps agree on the times.** After a short drop
+  in a time scramble, a move sent twice could carry two different times on the two apps for a
+  moment, and a resignation or an accepted draw counted at once on one of them: one app could
+  save "Your friend resigned" while the other saved "lost on time", or "draw agreed" against
+  "won on time". Every end of a game (a resignation, an agreed draw, checkmate, a flag) now waits
+  until the friend's app has confirmed every time, usually a fraction of a second: the game
+  shows "The game is over. Waiting for your friend's app to confirm the result." meanwhile, and
+  nothing is saved as finished before. If your friend's app is gone before it confirms, the
+  game is kept unfinished instead of with a guessed result.
+- **Online games: a draw accepted while you were offline is never lost to a flag.** If you
+  offered a draw, lost your connection, and your friend accepted while you were away, the move
+  you had made meanwhile went out when you came back, and your app could decide your friend had
+  run out of time before their acceptance reached it: you saw a win on time, your friend a draw.
+  Your app now waits for everything your friend sent while you were away before it decides a
+  flag.
+- **Online games stop reconnecting to a server that keeps failing.** After an error on the online
+  play server the app tried again for ever; a fault that repeated could keep one game reconnecting
+  for hours. The third server error within 10 minutes now ends the game with "The online play
+  server had a problem. You can return to this game later.", and the game stays saved.
+- **Online games: both pressing Rematch at the same moment starts the rematch.** The two offers
+  crossed, both screens showed the rematch as agreed, and the next game never started (since
+  0.6.0). Your app now answers the crossing offer for you, and the rematch begins.
 - **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough
   to mate" with a king and a bishop or a knight against a king, the board did not move at all,
   with no word why: the position is a draw by the rules already (FIDE Laws 5.2.2), and the app

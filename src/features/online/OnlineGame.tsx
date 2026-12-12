@@ -113,7 +113,11 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
     : { title: "Your friend won", reason: `${reason} · ${result}`, tone: "loss" };
 }
 
-/** What waits for a confirmation (a flag, an abort decided from a message not coming). */
+/**
+ * What waits for a confirmation: a flag or an abort (decided from a message not
+ * coming), or any other end while a stamp still waits for the friend's app to
+ * confirm it (docs/online-play.md §9: no end is final before the log is settled).
+ */
 function pendingText(state: OnlineGameState, session: Session): string | null {
   const end = state.end;
   if (!end || isFinal(session)) return null;
@@ -124,7 +128,7 @@ function pendingText(state: OnlineGameState, session: Session): string | null {
       ? "You ran out of time. Waiting for the server to confirm."
       : "Your friend ran out of time. Waiting for their app to confirm.";
   }
-  return null;
+  return "The game is over. Waiting for your friend's app to confirm the result.";
 }
 
 /** "Copy diagnostics": what Rust knows about the connection (never moves, the code or keys). */

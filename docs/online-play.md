@@ -347,6 +347,18 @@ left'   = left − charged + increment
     was stamped before it.
   - The waiting app sends a `flag-claim` when its estimate of relay time passes the
     deadline, and again each second if the claim arrived early.
+  - A flag is final only once Rust's **horizon** is past the deadline: every frame
+    of the friend's stamped up to the horizon is held. Rust takes it from the
+    friend's frames and syncs, and from the relay's time on a connection that has
+    stayed open since our last move's receipt came on it, **but only once the
+    friend's frames from before that connection was seated are all held** and
+    nothing is known to be missing (0.7.1, G2). Without that, a reconnect could
+    pass a frame the friend sent while we were away (the relay keeps no copy, the
+    friend resends it when it hears we are back): you offer a draw and drop, your
+    friend accepts, you come back and your waiting move goes out, and your app
+    must not see your friend lose on time before the late acceptance arrives
+    (`Session::horizon`). A rematch begun on a connection open since before it
+    needs no such wait (`Session::begun_after`).
   - When the opponent cannot checkmate by any legal sequence of moves, the game is
     drawn, as in the local game (FIDE 6.9, `outcomeOf`).
 - **Same answer on both sides.** Both apps hold the same stamps and the same reported
@@ -600,7 +612,19 @@ and no take-backs.
 - **Draw offers:** either player can offer at any time. The offer stands until the
   friend accepts, declines or makes a move (FIDE 9.1.2). Only one offer can be open at
   a time; after a declined offer, the player can offer again after their next move.
-- **Resign:** at any time; final.
+- **Resign:** at any time; final once both apps' times are confirmed (below).
+- **No result is final before the log is settled** (0.7.1, G1). A frame sent twice
+  after a short drop can carry two stamps, one on each app, until the friend's `sync`
+  reports which one its app holds. Until then the two apps may place a resignation, an
+  accepted draw or a move on different sides of a deadline: one sees "resigned", the
+  other "lost on time". So every end (a resignation, an agreed draw, checkmate, a
+  flag, an abort, a move that is not legal, boards that differ) waits until Rust says
+  the log is settled: every stamp final, nothing after a gap, and nothing the friend's
+  `sync` says it sent missing (`GameLog::settled`). A flag or an abort also waits for
+  the horizon ([§6](#6-who-keeps-time)). Meanwhile the window shows "The game is over.
+  Waiting for your friend's app to confirm the result." (about one round trip), and
+  nothing is saved finished. If the friend's app leaves for good first, the game is
+  saved unfinished, never with a guessed result.
 - **Abort:** possible while either side has yet to make its first move. Aborted games
   are not kept.
 - **Away:** there is no away claim (owner, 2026-12-11). When the friend is away, the
@@ -610,6 +634,16 @@ and no take-backs.
 - **Rematch:** either player offers, and the other accepts. The game number goes up,
   so the keys are new; the colours swap and the time control stays. Rematches are
   possible while the room lives (12 h).
+  - **Both press Rematch at the same moment** (0.7.1, G3): the two offers cross, and
+    both logs say the rematch is agreed (`log.ts`). Rust starts the next game only on
+    a `rematchAccept` (`check_rematch`; two offers alone must never start one, or an
+    old offer the friend declined would count as a yes). So each window, when its log
+    shows the rematch agreed by crossing offers, sends one `rematchAccept` itself:
+    once per game, only when the game is final, and never when an accept of either
+    side is already in the log or on its way, or a player left
+    (`onlineStore.ts` `acceptCrossedRematch`). The first accept to arrive starts the
+    next game on both apps; a second one, sent at the same moment, lands in the old
+    game's log and changes nothing. Until 0.7.1 the game never started.
 - **Illegal move from the friend's app** (only possible with a modified or broken app):
   the game stops with "Your friend's app sent a move that is not legal", and it is
   saved unfinished.
@@ -636,6 +670,7 @@ and no take-backs.
 | Wrong secret | The code is burned and the creator gets a new one. The joiner is told: "That code did not work." |
 | Typing mistake | Caught by the check character, before connecting. |
 | Relay restart or object eviction | Cloudflare closes the sockets (V5). The apps resume with tickets, and resent frames keep their stamps. The downtime is charged to the side to move. |
+| The relay keeps failing (4500) | Each relay error is reported once and retried, but the third within 10 minutes ends the game (0.7.1): "The online play server had a problem. You can return to this game later." It stays saved, in Games and to return to. A relay bug that repeats would otherwise keep one stuck game reconnecting for hours (about a quarter of the free plan's daily requests in 12 hours). |
 | Relay deployed with new code | Hibernated sockets stay connected. A forced update closes them (V3), and the apps resume as above. |
 | Clock skew between computers | Has no effect ([§6](#6-who-keeps-time)). |
 | Duplicate, out-of-order or replayed frame | Dropped, buffered or rejected ([§8](#8-reliability)). A frame from another game, room or direction does not decrypt. |

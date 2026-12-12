@@ -24,16 +24,18 @@
  *   message stamped at or after the side to move's deadline settles its flag
  *   first: it loses on time, or it is a draw when the opponent cannot
  *   checkmate by any series of legal moves (FIDE 6.9, `outcomeOf`).
- * - **Decisions from absence wait for proof.** A flag (no move came in time)
- *   or an abort (one side had not moved yet) is final only on a settled log
- *   whose horizon is past that moment (`endIsFinal`); until then it is shown
- *   as waiting for confirmation, and a move stamped before the deadline that
+ * - **No end is final before the log is settled** (`endIsFinal`): a stamp
+ *   not yet confirmed could still move a frame to the other side of a
+ *   deadline. **Decisions from absence wait for proof too.** A flag (no move
+ *   came in time) or an abort (one side had not moved yet) is final only once
+ *   the horizon is past that moment as well; until then it is shown as
+ *   waiting for confirmation, and a move stamped before the deadline that
  *   arrives late cancels it.
  * - **Draw offers** (FIDE 9.1.2): at any time; one open at a time; it stands
  *   until the friend accepts, declines or makes a move. After a declined offer,
  *   the player can offer again after their own next move. Two offers that cross
  *   (each sent before the other arrived) agree to the draw.
- * - **Resign:** at any time, final. **Abort:** while either side has yet to
+ * - **Resign:** at any time (final once the log is settled). **Abort:** while either side has yet to
  *   make its first move; aborted games are not kept.
  * - **After the game:** a rematch (colours swap, the same time control, the
  *   next game number) when one offers and the other accepts (crossing offers
@@ -161,8 +163,8 @@ export type GameEnd =
   | { kind: "mismatch"; by: Seat; ply: number; on: "move" | "sync" };
 
 /**
- * What an end decided from absence still needs: Rust's confirmation that the
- * log holds every frame of `seats` stamped up to `at`.
+ * What an end still needs besides a settled log: Rust's confirmation that the
+ * log holds every frame of `seats` stamped up to `at` (the horizon is past it).
  */
 export interface Proof {
   seats: Seat[];
@@ -191,7 +193,7 @@ export interface OnlineGameState {
   game: Game;
   clock: OnlineClock;
   end: GameEnd | null;
-  /** What `end` waits for before it is final (a flag or an abort); null when nothing. */
+  /** What `end` waits for besides a settled log before it is final: the frames that could come before it. */
   proof: Proof | null;
   drawOffer: Offer | null;
   /** Seats whose last offer was declined: they may offer again after their next move. */
@@ -331,16 +333,23 @@ export function canAbort(state: OnlineGameState): boolean {
 }
 
 /**
- * Whether the game's end can no longer change. A resignation, an agreed draw,
- * checkmate or an illegal move came in a message: final. A flag or an abort
- * was decided from a message not coming: final only on a settled log, once
- * the friend's messages are known past that moment (it is before the horizon).
+ * Whether the game's end can no longer change. No end is final before the
+ * log is settled: while a stamp still waits for the friend's app to confirm
+ * it, the two apps may place a frame on different sides of a deadline (one
+ * sees a resignation, the other a flag that fell just before it). Then each
+ * end waits for the frames that could still come before it (`proof`): a flag
+ * or an abort, decided from a message not coming, for the friend's messages
+ * up to that moment; an end decided by a frame of this app's own (a
+ * resignation, an accepted draw, a mating move) for the friend's frames up
+ * to it, as one stamped earlier and still on its way would come first. The
+ * friend's messages are known up to the horizon. An end the friend's frame
+ * decided needs only the settled log: its earlier frames are all here.
  */
 export function endIsFinal(state: OnlineGameState, evidence: Evidence): boolean {
   if (!state.end) return false;
+  if (!evidence.settled) return false;
   const proof = state.proof;
   if (proof === null) return true;
-  if (!evidence.settled) return false;
   const horizon = evidence.horizon;
   return proof.seats.every((seat) => seat === evidence.me || (horizon !== null && proof.at < horizon));
 }
@@ -384,9 +393,22 @@ function settled(
   };
 }
 
+/**
+ * What an end decided by a frame of `sender`'s placed at `at` waits for: the
+ * other seat's frames up to that moment. One of them stamped earlier (still
+ * on its way) would have come first: the friend's resignation before yours,
+ * a draw accepted before your mating move; so would one stamped at the same
+ * time by the creator (equal stamps after a relay restart). So they must be
+ * known up to `at` itself: the horizon at least `at`, past `at − 1`. The
+ * sender's own earlier frames are all held wherever its frame is (they come
+ * in order), so an end the friend's frame decided needs only a settled log.
+ */
+const before = (sender: Seat, at: number): Proof => ({ seats: [otherSeat(sender)], at: at - 1 });
+
 const illegal = (state: OnlineGameState, e: LogEvent, uci: unknown): OnlineGameState => ({
   ...state,
   end: { kind: "illegal", by: e.sender, ply: state.game.moves.length, uci: String(uci) },
+  proof: before(e.sender, e.stamp),
 });
 
 /** A move placed at `at` (its stamp, or the move before it's time where its stamp looks older). */
@@ -420,7 +442,7 @@ function applyMove(
     },
   };
   const over = outcomeOf(next) !== null;
-  return settled(after, next, over ? { ...timing.clock, stoppedAt: at } : timing.clock);
+  return settled(after, next, over ? { ...timing.clock, stoppedAt: at } : timing.clock, before(e.sender, at));
 }
 
 function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGameState {
@@ -436,13 +458,14 @@ function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGam
         state,
         resign(state.game, colorOf(setup, e.sender)),
         stopOnlineClock(state.clock, toMove, e.stamp),
+        before(e.sender, e.stamp),
       );
     case "boardMismatch":
       // The two apps play different games: it stops where it was found, no result.
       return {
         ...state,
         end: { kind: "mismatch", by: e.sender, ply: body.ply, on: body.on },
-        proof: null,
+        proof: before(e.sender, e.stamp),
         drawOffer: null,
         clock: stopOnlineClock(state.clock, toMove, e.stamp),
       };
@@ -460,7 +483,12 @@ function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGam
       const open = state.drawOffer;
       // Offers that cross: both want the draw.
       if (open && open.by !== e.sender) {
-        return settled(state, agreeDraw(state.game), stopOnlineClock(state.clock, toMove, e.stamp));
+        return settled(
+          state,
+          agreeDraw(state.game),
+          stopOnlineClock(state.clock, toMove, e.stamp),
+          before(e.sender, e.stamp),
+        );
       }
       if (open || state.drawBlocked[e.sender]) return state;
       return { ...state, drawOffer: { by: e.sender, seq: e.seq } };
@@ -468,7 +496,12 @@ function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGam
     case "drawAccept": {
       const open = state.drawOffer;
       if (!open || open.by === e.sender || open.seq !== body.offerSeq) return state;
-      return settled(state, agreeDraw(state.game), stopOnlineClock(state.clock, toMove, e.stamp));
+      return settled(
+        state,
+        agreeDraw(state.game),
+        stopOnlineClock(state.clock, toMove, e.stamp),
+        before(e.sender, e.stamp),
+      );
     }
     case "drawDecline": {
       const open = state.drawOffer;

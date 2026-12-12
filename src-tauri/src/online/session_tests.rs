@@ -156,6 +156,136 @@ fn replay_one_seed() {
     println!("{o:?}");
 }
 
+// ---------------------------------------------------------------------------
+// Impolite players (sim_impolite.rs), and the window's rules on their games
+// (src/features/online/simTraces.test.ts)
+// ---------------------------------------------------------------------------
+
+const IMPOLITE_ROOMS_PER_TEST: u64 = 150;
+
+fn impolite_rooms(first: u64, count: u64) -> sim::Outcome {
+    let mut total = sim::Outcome::default();
+    for seed in first..first + count {
+        let (o, _) = sim::impolite::play_impolite_room(seed, faults_for(seed), GAMES_PER_ROOM);
+        total.games += o.games;
+        total.plies += o.plies;
+        total.messages += o.messages;
+        total.rate_drops += o.rate_drops;
+        total.reconnects += o.reconnects;
+        total.crashes += o.crashes;
+        total.restarts += o.restarts;
+        total.rudeness.add(&o.rudeness);
+    }
+    println!("impolite rooms {first}..{}: {total:?}", first + count);
+    total
+}
+
+macro_rules! impolite_rooms {
+    ($($name:ident: $block:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            let o = impolite_rooms(30_000 + $block * IMPOLITE_ROOMS_PER_TEST, IMPOLITE_ROOMS_PER_TEST);
+            assert_eq!(o.games, IMPOLITE_ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
+            assert_eq!(o.rate_drops, 0, "an honest app never goes over the relay's rate");
+            // Every kind of rudeness happened.
+            let r = o.rudeness;
+            for (what, n) in [
+                ("moves in the last second", r.last_second),
+                ("moves after zero", r.after_zero),
+                ("resignations as the flag falls", r.resign_at_flag),
+                ("going away in a scramble", r.away_in_scramble),
+                ("draw offers with moves", r.offers),
+                ("late accepts", r.accepts),
+                ("late declines", r.declines),
+                ("flag claims", r.claims),
+                ("rematch offers", r.rematch_offers),
+                ("accepts of crossing rematch offers", r.crossed_rematch_accepts),
+            ] {
+                assert!(n > 0, "no {what}: {r:?}");
+            }
+        }
+    )*};
+}
+
+impolite_rooms! {
+    impolite_rooms_0: 0,
+    impolite_rooms_1: 1,
+    impolite_rooms_2: 2,
+    impolite_rooms_3: 3,
+}
+
+/// The sample `pnpm test` replays through the window's rules for both seats
+/// (`simTraces.test.ts`): these seeds' traces, gzipped JSON.
+const SAMPLE_FROM: u64 = 50_000;
+const SAMPLE_COUNT: u64 = 60;
+
+fn sample_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("src")
+        .join("test")
+        .join("fixtures")
+        .join("online-sim-traces.json.gz")
+}
+
+/// The committed sample is what this code plays: a change to the session,
+/// the relay model or the players changes it, and the sample must be made
+/// again (`UPDATE_SIM_TRACES=1`), so `pnpm test` runs today's games through
+/// the window's rules.
+#[test]
+fn the_impolite_sample_is_current() {
+    use std::io::{Read, Write};
+    let traces =
+        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, faults_for);
+    let path = sample_path();
+    if std::env::var("UPDATE_SIM_TRACES").is_ok_and(|v| v == "1") {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::best());
+        gz.write_all(&serde_json::to_vec(&traces).unwrap()).unwrap();
+        gz.finish().unwrap();
+        return;
+    }
+    let bytes =
+        std::fs::read(&path).expect("the sample (src/test/fixtures/online-sim-traces.json.gz)");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&bytes[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let committed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rooms = |v: &serde_json::Value| v["rooms"].as_array().cloned().unwrap_or_default();
+    let (now, then) = (rooms(&traces), rooms(&committed));
+    let first = now
+        .iter()
+        .zip(&then)
+        .position(|(a, b)| a != b)
+        .map(|i| now[i]["seed"].clone());
+    assert!(
+        now == then,
+        "the impolite sample changed (first at seed {first:?}, {} rooms now, {} committed): make it again with \
+         `UPDATE_SIM_TRACES=1 cargo test --manifest-path src-tauri/Cargo.toml --features talk/testing --lib \
+         online::session::tests::the_impolite_sample_is_current`, then `pnpm test` replays it through log.ts",
+        now.len(),
+        then.len()
+    );
+}
+
+/// Replays one impolite seed (`SIM_SEED`) with its whole story, and writes
+/// its trace to `SIM_TRACE_OUT` if set.
+#[test]
+#[ignore]
+fn replay_one_impolite_seed() {
+    let seed = std::env::var("SIM_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let (o, trace) = sim::impolite::play_impolite_room(seed, faults_for(seed), GAMES_PER_ROOM);
+    println!("{o:?}");
+    if let Ok(path) = std::env::var("SIM_TRACE_OUT") {
+        let all = serde_json::json!({ "format": 1, "rooms": [trace] });
+        std::fs::write(path, serde_json::to_vec(&all).unwrap()).unwrap();
+    }
+}
+
 #[test]
 fn a_calm_room_plays_three_games_and_both_logs_agree() {
     let o = play_room(8, Faults::CALM, 3);
@@ -270,6 +400,183 @@ fn after_a_sleep_a_flag_waits_for_proof_that_nothing_was_missed() {
         b.2.unwrap() < b_sent_at + 1_000,
         "B's move keeps the stamp of when it was made"
     );
+}
+
+/// G2 (research-online-robustness.md): A offers a draw on its turn and its
+/// network drops; B accepts while A is away (the relay delivers nothing to an
+/// absent seat and keeps no copy); A comes back and the move it made offline
+/// goes out first, stamped after B's acceptance, its receipt on the new
+/// connection. A's horizon must stay below the acceptance until A holds it:
+/// otherwise A's window could see B lose on time (the draw arriving later),
+/// while B's window shows a draw.
+#[test]
+fn a_reconnect_does_not_pass_the_friends_frames_sent_while_we_were_away() {
+    // B's link is slow (1 s each way), A's fast: A's move's receipt comes
+    // long before B's resend of the acceptance.
+    let mut net = Net::started_on(62, (30, 30), [Some((30, 30)), Some((1_000, 1_000))]);
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(3_000);
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(3_000);
+    let offer = net
+        .send_now(0, OnlineMessage::DrawOffer { ply: 2 })
+        .unwrap();
+    net.run_for(3_000);
+    assert!(
+        net.window_view(1, 1)
+            .iter()
+            .any(|e| matches!(e.message, OnlineMessage::DrawOffer { .. })),
+        "B sees the offer"
+    );
+    // A's network drops: the relay notices at once, A's app soon after, and
+    // A cannot get back for 3 s.
+    net.cut_now(0, 50, 100);
+    net.run_for(150);
+    assert_eq!(
+        net.apps[0].session.as_ref().unwrap().connection_label(),
+        "reconnecting"
+    );
+    net.sleep_now(0, 3_000);
+    net.run_for(50);
+    let accept = net
+        .send_now(
+            1,
+            OnlineMessage::DrawAccept {
+                offer_seq: offer.seq,
+            },
+        )
+        .unwrap();
+    // Meanwhile A plays on, offline: its move waits for the connection.
+    net.send_now(0, mv(2)).unwrap();
+    net.run_for(2_500);
+    let accepted_at = net.apps[1]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .own(accept.seq)
+        .and_then(|e| e.receipt_stamp)
+        .expect("the relay stamped B's acceptance while A was away");
+    let mut a_move_back = false;
+    let mut passed = None;
+    for _ in 0..400 {
+        net.run_for(25);
+        let s = net.apps[0].session.as_ref().unwrap();
+        let log = s.log(1).unwrap();
+        let held = log.recv_upto() >= accept.seq;
+        if held {
+            break;
+        }
+        let mine = log.last_own_move().unwrap();
+        if mine.receipt_stamp.is_some_and(|t| t > accepted_at) {
+            a_move_back = true;
+        }
+        if s.horizon(1).is_some_and(|h| h >= accepted_at) {
+            passed = Some(s.horizon(1));
+        }
+    }
+    assert!(
+        a_move_back,
+        "A's move went out after B's acceptance was stamped"
+    );
+    assert_eq!(
+        passed, None,
+        "A's horizon passed B's acceptance ({accepted_at}) before A held it"
+    );
+    net.run_for(20_000);
+    agree(&net, 1);
+    // Once held, the horizon moves on (B's later frames and syncs).
+    let h = net.apps[0].session.as_ref().unwrap().horizon(1);
+    assert!(h.is_some_and(|h| h >= accepted_at), "{h:?}");
+}
+
+/// Found by the impolite players (sim_impolite.rs, replayed through log.ts):
+/// the horizon moved back when the connection dropped (the relay's time on
+/// the old line no longer counted), so a flag the window had shown final
+/// ("Your friend ran out of time") became undecided again, and the game came
+/// back to life on the screen until the line was back. A horizon is a
+/// promise about frames held, and held frames stay held: it never moves back.
+#[test]
+fn the_horizon_never_moves_back_when_the_line_drops() {
+    let mut net = Net::started(64, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(2_000);
+    // B thinks, its app quiet: A's horizon comes from the relay's time on A's line.
+    net.sleep_now(1, 60_000);
+    net.send_now(0, mv(2)).unwrap();
+    net.run_for(150);
+    let before = net.apps[0].session.as_ref().unwrap().horizon(1);
+    let from_b = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .peer_horizon();
+    assert!(before > from_b, "{before:?} vs {from_b:?}");
+    let moved = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .last_own_move()
+        .unwrap()
+        .receipt_stamp;
+    assert!(
+        before.is_some_and(|h| moved.is_some_and(|m| h >= m)),
+        "the relay's time on this line: {before:?} vs {moved:?}"
+    );
+    // A's line dies; A notices and reconnects meanwhile.
+    net.cut_now(0, 50, 100);
+    for _ in 0..200 {
+        net.run_for(50);
+        let h = net.apps[0].session.as_ref().unwrap().horizon(1);
+        assert!(h >= before, "the horizon moved back: {h:?} < {before:?}");
+    }
+    net.run_for(60_000);
+    agree(&net, 1);
+}
+
+/// The other side of G2: on a connection open since before a rematch
+/// began, the friend can have sent nothing in the new game while we were
+/// away (we never were). So if the friend's app is gone without a word in
+/// the new game, its flag still falls here: the horizon follows the relay's
+/// time (`Session::begun_after`).
+#[test]
+fn after_a_rematch_the_friends_silence_still_counts_on_a_line_open_since_before_it() {
+    let mut net = Net::started(63, (30, 30));
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.run_for(2_000);
+    net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.run_for(2_000);
+    // The creator's app is gone for good as the joiner accepts: it never
+    // hears of game 2, and sends nothing in it.
+    net.cut_now(0, 10, 10_000_000);
+    net.sleep_now(0, 10_000_000);
+    net.run_for(20);
+    net.send_now(1, OnlineMessage::RematchAccept).unwrap();
+    net.run_for(2_000);
+    assert_eq!(net.apps[0].session.as_ref().unwrap().current_game(), 1);
+    assert_eq!(net.apps[1].session.as_ref().unwrap().current_game(), 2);
+    // Game 2: the joiner is White.
+    net.send_now(1, mv(0)).unwrap();
+    net.run_for(2_000);
+    let s = net.apps[1].session.as_ref().unwrap();
+    let log = s.log(2).unwrap();
+    assert!(log.peer.is_empty(), "nothing from the creator in game 2");
+    assert_eq!(log.peer_horizon(), None);
+    let moved = log.last_own_move().unwrap().receipt_stamp.unwrap();
+    // White's move started Black's clock: 5 min + 0.5 s.
+    let deadline = moved + 300_000 + 500;
+    net.run_for(301_000);
+    net.send_now(1, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(2_000);
+    let h = net.apps[1].session.as_ref().unwrap().horizon(2);
+    assert!(h.is_some_and(|h| h > deadline), "{h:?} vs {deadline}");
 }
 
 #[test]
@@ -544,6 +851,62 @@ fn a_second_protocol_close_ends_the_game_with_one_report() {
         1
     );
     assert!(second.contains(&Action::Finished));
+}
+
+/// The relay's own error (4500) is retried, but not for ever: the third
+/// within 10 minutes ends the game, kept to return to later ("The online play
+/// server had a problem. You can return to this game later."), and is
+/// reported once. Errors further apart are each retried.
+#[test]
+fn a_third_relay_error_within_ten_minutes_ends_the_game_kept_to_return_to() {
+    let mut net = Net::started(20, (30, 30));
+    let start = net.now;
+    let s = net.apps[0].session.as_mut().unwrap();
+    let close = |s: &mut Session, at: u64| {
+        s.handle(
+            at,
+            Input::Closed {
+                code: Some(4500),
+                no_pong: false,
+            },
+        )
+    };
+    let back = |s: &mut Session, at: u64| {
+        let tick = s.handle(at + 20_000, Input::Tick);
+        assert!(
+            tick.iter().any(|a| matches!(a, Action::Connect { .. })),
+            "reconnects after a relay error"
+        );
+        s.handle(at + 20_100, Input::Connected);
+    };
+    // Two errors, then one 10 minutes after the first: each is retried.
+    for at in [start, start + 300_000, start + 600_000] {
+        let out = close(s, at);
+        assert!(!out.contains(&Action::Finished), "{at}");
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Emit(OnlineEvent::Connection {
+                state: crate::online::events::ConnectionState::Reconnecting,
+                ..
+            })
+        )));
+        back(s, at);
+    }
+    // A third within 10 minutes of the second: the game ends, saved.
+    let out = close(s, start + 610_000);
+    assert!(out.contains(&Action::Finished));
+    assert!(out.contains(&Action::Emit(OnlineEvent::Ended {
+        reason: OnlineEnd::RelayError
+    })));
+    assert!(
+        out.iter().any(|a| matches!(a, Action::Save(_))),
+        "the game stays saved, to be returned to"
+    );
+    assert!(!out.contains(&Action::DeleteSaved));
+    assert!(s.ended());
+    // Reported once in the session (the first error), never again.
+    assert!(!out.iter().any(|a| matches!(a, Action::Report(_))));
+    assert!(s.handle(start + 700_000, Input::Tick).is_empty());
 }
 
 #[test]
@@ -1933,39 +2296,91 @@ fn random_chat_on_a_rough_network_never_leaves_the_two_sides_in_different_chats(
 // G3 (research-online-robustness.md): crossing rematch offers
 // ---------------------------------------------------------------------------
 
-/// Both players press Rematch before either has seen the other's offer.
-/// Both logs then hold two offers: `log.ts` (the window) counts that as
-/// agreed and hides Rematch, and Rust's own rule (`GameLog::rematch_agreed`)
-/// agrees, but `Session::check_rematch` runs only when a `RematchAccept` is
-/// sent or delivered, which neither window sends now. So game 2 never starts
-/// on either app. Kept ignored until it is fixed (it fails today).
+/// What the window does when its log shows the rematch agreed by two
+/// crossing offers and nobody has accepted (onlineStore.ts
+/// `acceptCrossedRematch`): it sends one `RematchAccept`.
+fn window_accepts_crossed_rematch(net: &mut Net, app: usize, game: u32) -> bool {
+    let view = net.window_view(app, game);
+    let offers = view
+        .iter()
+        .filter(|e| e.message == OnlineMessage::RematchOffer)
+        .count();
+    let answered = view.iter().any(|e| {
+        matches!(
+            e.message,
+            OnlineMessage::RematchAccept | OnlineMessage::Leave
+        )
+    });
+    let on_game = net.apps[app]
+        .session
+        .as_ref()
+        .is_some_and(|s| s.current_game() == game);
+    offers == 2 && !answered && on_game && net.send_now(app, OnlineMessage::RematchAccept).is_ok()
+}
+
+/// Both players press Rematch before either has seen the other's offer
+/// (G3, a bug since 0.6.0). Both logs then hold two offers: `log.ts` counts
+/// that as agreed and hides Rematch. Rust starts the next game only on an
+/// accept (`check_rematch`), so two offers alone never start it (an old,
+/// declined offer must never count as a yes); the window then sends one
+/// accept, and game 2 starts on both apps.
 #[test]
-#[ignore = "G3: crossing rematch offers never start the next game (bug in 0.6.0, not fixed yet)"]
 fn crossing_rematch_offers_start_the_next_game_on_both_apps() {
-    let mut net = Net::started(61, (200, 200));
-    net.send_now(1, OnlineMessage::Resign).unwrap();
-    net.run_for(2_000);
-    // Both press Rematch at the same moment: each offer is on its way while
-    // the other is sent (200 ms each way), so they cross.
-    net.send_now(0, OnlineMessage::RematchOffer).unwrap();
-    net.send_now(1, OnlineMessage::RematchOffer).unwrap();
-    net.run_for(10_000);
-    for app in 0..2 {
-        let s = net.apps[app].session.as_ref().unwrap();
-        // Both apps hold both offers: by every rule, the rematch is agreed…
-        assert!(s.log(1).unwrap().rematch_agreed(), "app {app}");
-        let offers = net
-            .window_view(app, 1)
-            .iter()
-            .filter(|e| e.message == OnlineMessage::RematchOffer)
-            .count();
-        assert_eq!(offers, 2, "app {app}: both offers in the window's log");
+    for both_accept in [false, true] {
+        let mut net = Net::started(61, (200, 200));
+        net.send_now(1, OnlineMessage::Resign).unwrap();
+        net.run_for(2_000);
+        // Both press Rematch at the same moment: each offer is on its way while
+        // the other is sent (200 ms each way), so they cross.
+        net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+        net.send_now(1, OnlineMessage::RematchOffer).unwrap();
+        net.run_for(10_000);
+        for app in 0..2 {
+            let s = net.apps[app].session.as_ref().unwrap();
+            // Both apps hold both offers…
+            assert!(s.log(1).unwrap().rematch_agreed(), "app {app}");
+            let offers = net
+                .window_view(app, 1)
+                .iter()
+                .filter(|e| e.message == OnlineMessage::RematchOffer)
+                .count();
+            assert_eq!(offers, 2, "app {app}: both offers in the window's log");
+            // …and Rust's rules are unchanged: no game starts on offers alone.
+            assert_eq!(s.current_game(), 1, "app {app}");
+        }
+        // The windows: the joiner's sends its accept first; the creator's at
+        // the same moment too, or only when it has not been told of game 2.
+        assert!(window_accepts_crossed_rematch(&mut net, 1, 1));
+        if both_accept {
+            assert!(window_accepts_crossed_rematch(&mut net, 0, 1));
+        }
+        net.run_for(10_000);
+        if !both_accept {
+            // The joiner's accept reached the creator's app, which started game 2:
+            // its window has nothing to send.
+            assert!(!window_accepts_crossed_rematch(&mut net, 0, 1));
+        }
+        let games: Vec<u32> = (0..2)
+            .map(|app| net.apps[app].session.as_ref().unwrap().current_game())
+            .collect();
+        assert_eq!(games, vec![2, 2], "the game each app is on ({both_accept})");
+        // Game 2 is played as usual; a second accept for game 1 changed nothing.
+        net.send_now(1, mv(0)).unwrap(); // colours swap: the joiner is White now
+        net.run_for(5_000);
+        agree(&net, 1);
+        agree(&net, 2);
+        for app in 0..2 {
+            let a = &net.apps[app];
+            assert!(a.reports.is_empty(), "app {app}: {:?}", a.reports);
+            assert_eq!(net.plies_shown(app, 2), 1, "app {app}");
+            let accepts = net
+                .window_view(app, 1)
+                .iter()
+                .filter(|e| e.message == OnlineMessage::RematchAccept)
+                .count();
+            assert_eq!(accepts, 1 + usize::from(both_accept), "app {app}");
+        }
     }
-    // …so game 2 must start on both. Today it starts on neither.
-    let games: Vec<u32> = (0..2)
-        .map(|app| net.apps[app].session.as_ref().unwrap().current_game())
-        .collect();
-    assert_eq!(games, vec![2, 2], "the game each app is on");
 }
 
 // ---------------------------------------------------------------------------

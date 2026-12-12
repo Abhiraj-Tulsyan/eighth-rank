@@ -431,6 +431,29 @@ describe("the online game", () => {
     expect(await screen.findByTestId("game-over")).toHaveTextContent("Draw");
   });
 
+  it("an end waits while a stamp of ours is unconfirmed: no result until the log is settled (§9)", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    // Our move's receipt is late: its stamp is not known yet, and the friend resigns meanwhile.
+    hooks.holdReceipts();
+    await move("g1", "f3");
+    await friendDoes(() => hooks.friendResigns());
+    expect(store().session?.settled).toBe(false);
+    expect(screen.getByTestId("online-pending")).toHaveTextContent(
+      "The game is over. Waiting for your friend's app to confirm the result.",
+    );
+    expect(screen.queryByTestId("online-result")).toBeNull();
+    expect(screen.queryByTestId("game-over")).toBeNull();
+    // Nothing is saved finished before it is final.
+    expect(screen.queryByTestId("online-card-rematch")).toBeNull();
+    await friendDoes(() => hooks.releaseReceipts());
+    expect(screen.queryByTestId("online-pending")).toBeNull();
+    expect(screen.getByTestId("online-result")).toHaveTextContent("You won!: Your friend resigned · 1-0");
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("You won!");
+  });
+
   it("a required update confirmed during an online game waits until the game is over, then blocks", async () => {
     await openApp();
     await startGame();

@@ -751,14 +751,259 @@ describe("flaky connections (docs/online-testing.md)", () => {
     expect(goesOn.game.moves).toHaveLength(2);
   });
 
-  it("needs no proof for an end decided by a frame that came: a resignation, an agreed draw, checkmate", () => {
+  it("needs no horizon for an end the friend's frame decided, only a settled log; its own needs the friend's frames up to it", () => {
     const log = new LogBuilder();
     log.move(W, 1_000, "e2e4");
     log.add(B, 2_000, { type: "resign" });
     const s = replay(SETUP, log.events);
-    expect(s.proof).toBeNull();
-    expect(endIsFinal(s, holds(W, false, null))).toBe(true);
+    // White's frames must be known up to the resignation itself (one stamped at 2 000 too would come first).
+    expect(s.proof).toEqual({ seats: [W], at: 1_999 });
+    // White got Black's resignation: Black's earlier frames all came before it (in order).
+    expect(endIsFinal(s, holds(W, true, null))).toBe(true);
+    // Black resigned: a frame of White's stamped before it, still on its way, would come first.
+    expect(endIsFinal(s, holds(B, true, null))).toBe(false);
+    expect(endIsFinal(s, holds(B, true, 1_999))).toBe(false);
+    expect(endIsFinal(s, holds(B, true, 2_000))).toBe(true);
     expect(endIsFinal(replay(SETUP, []), holds(W, true, 10))).toBe(false); // no end yet
+  });
+
+  it("both resign at about the same moment: the earlier counts on both apps, and this app's own waits until it knows", () => {
+    // White resigns at 5 000; Black's resignation was stamped at 4 900 and is still on its way to White.
+    const log = new LogBuilder();
+    log.moves(W, 1_000, ["e2e4", "e7e5"]);
+    const black = log.add(B, 4_900, { type: "resign" });
+    log.add(W, 5_000, { type: "resign" });
+    const white = log.events.filter((e) => !(e.sender === B && e.seq === black));
+    const alone = replay(SETUP, white);
+    expect(alone.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "black" } });
+    // White's app: settled (every stamp of its own is confirmed), but Black's frames are known only to 4 950.
+    expect(endIsFinal(alone, holds(W, true, 4_950))).toBe(false);
+    // Black's resignation arrives: it came first, on both apps.
+    const both = replay(SETUP, log.events);
+    expect(both.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
+    expect(endIsFinal(both, holds(W, true, 4_950))).toBe(true);
+    expect(endIsFinal(both, holds(B, true, 4_950))).toBe(true);
+  });
+
+  /**
+   * Found by the impolite players (sim_impolite.rs through simTraces.test.ts): an end this app's
+   * own frame decided (a resignation, an accepted draw, a mating move) was final on a settled log,
+   * while the friend's frame stamped earlier was still on its way. When it came it came first, and
+   * the result changed. It now waits for the friend's frames up to it (the horizon).
+   */
+  describe("an end decided by this app's own frame, against the friend's earlier frame still on its way", () => {
+    const opening = () => {
+      const log = new LogBuilder();
+      log.moves(W, 1_000, ["e2e4", "e7e5", "g1f3"]); // Black to move
+      return log;
+    };
+    /** The log as White holds it before Black's frame `seq` arrives. */
+    const without = (log: LogBuilder, seq: number) =>
+      log.events.filter((e) => !(e.sender === B && e.seq === seq));
+
+    it("an accepted draw: Black's resignation stamped before it comes first, on both apps", () => {
+      const log = opening();
+      const offer = log.offer(B, 3_500);
+      const resign = log.add(B, 4_900, { type: "resign" });
+      log.add(W, 5_000, { type: "drawAccept", offerSeq: offer });
+      const white = replay(SETUP, without(log, resign));
+      expect(white.end).toEqual({ kind: "over", outcome: { kind: "drawAgreed" } });
+      expect(endIsFinal(white, holds(W, true, 4_950))).toBe(false); // Black's frames known only to 4 950
+      const both = replay(SETUP, log.events);
+      expect(both.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
+      expect(endIsFinal(both, holds(W, true, 4_950))).toBe(true);
+      // Black's app: its own resignation, final once White's frames are known up to it.
+      expect(endIsFinal(both, holds(B, true, 4_899))).toBe(false);
+      expect(endIsFinal(both, holds(B, true, 4_900))).toBe(true);
+    });
+
+    it("a mating move: Black's resignation stamped before it comes first, on both apps", () => {
+      // Scholar's mate: White's Qxf7# at 7 000; Black resigned at 6 950, on its way to White.
+      const log = new LogBuilder();
+      log.moves(W, 1_000, ["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6"]);
+      const resign = log.add(B, 6_950, { type: "resign" });
+      log.move(W, 7_000, "h5f7");
+      const white = replay(SETUP, without(log, resign));
+      expect(white.end).toEqual({ kind: "over", outcome: { kind: "checkmate", winner: "white" } });
+      expect(white.proof).toEqual({ seats: [B], at: 6_999 });
+      expect(endIsFinal(white, holds(W, true, 6_999))).toBe(false);
+      const both = replay(SETUP, log.events);
+      expect(both.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
+      expect(both.game.moves).toHaveLength(6); // the mating move came after the end
+      expect(endIsFinal(both, holds(W, true, 6_999))).toBe(true);
+    });
+
+    it("the usual case: nothing of the friend's on its way, final as soon as the horizon reaches the frame", () => {
+      const log = opening();
+      log.add(B, 5_000, { type: "resign" });
+      const s = replay(SETUP, log.events);
+      // Black's own resignation: final once White's frames are known up to it (its receipt brings that).
+      expect(endIsFinal(s, holds(B, true, 5_000))).toBe(true);
+      // White got it: final at once on a settled log.
+      expect(endIsFinal(s, holds(W, true, null))).toBe(true);
+    });
+
+    it("a frame of the friend's stamped after this app's own changes nothing", () => {
+      const log = opening();
+      log.add(B, 5_000, { type: "resign" });
+      const before = replay(SETUP, log.events);
+      log.add(W, 5_100, { type: "resign" });
+      log.offer(W, 5_200);
+      const after = replay(SETUP, log.events);
+      expect(after.end).toEqual(before.end);
+      expect(after.clock).toEqual(before.clock);
+      expect(endIsFinal(after, holds(B, true, 5_200))).toBe(true);
+    });
+
+    it("equal stamps (after a relay restart): the creator's frame comes first, and this app waits for it", () => {
+      const log = opening();
+      const black = log.add(B, 5_000, { type: "resign" });
+      const white = log.add(W, 5_000, { type: "resign" });
+      // Both resign at 5 000: the creator (White) first (docs/online-play.md §8), on both apps.
+      const both = replay(SETUP, log.events);
+      expect(both.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "black" } });
+      // Black's app before White's frame arrives: its own resignation, final only once White's
+      // frames are known up to 5 000 itself (one stamped 5 000 comes first).
+      const blackApp = replay(
+        SETUP,
+        log.events.filter((e) => !(e.sender === W && e.seq === white)),
+      );
+      expect(blackApp.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
+      expect(endIsFinal(blackApp, holds(B, true, 4_999))).toBe(false);
+      expect(endIsFinal(both, holds(B, true, 5_000))).toBe(true);
+      // White's app: its own resignation at 5 000 comes first whatever Black stamped at 5 000.
+      const whiteApp = replay(
+        SETUP,
+        log.events.filter((e) => !(e.sender === B && e.seq === black)),
+      );
+      expect(whiteApp.end).toEqual(both.end);
+      expect(endIsFinal(whiteApp, holds(W, true, 5_000))).toBe(true);
+      expect(replay(SETUP, log.events)).toEqual(both);
+    });
+  });
+
+  // G1 (docs/online-play.md §9): every end waits for a settled log, whatever ended the game.
+  it("makes no end final while the log is not settled: resignation, agreed draw, checkmate, an illegal move, boards that differ", () => {
+    const resigned = new LogBuilder();
+    resigned.move(W, 1_000, "e2e4");
+    resigned.add(B, 2_000, { type: "resign" });
+
+    const agreed = new LogBuilder();
+    agreed.move(W, 1_000, "e2e4");
+    const offer = agreed.offer(B, 1_500);
+    agreed.add(W, 2_000, { type: "drawAccept", offerSeq: offer });
+
+    // Fool's mate: 1. f3 e5 2. g4 Qh4#.
+    const mated = new LogBuilder();
+    mated.moves(W, 1_000, ["f2f3", "e7e5", "g2g4", "d8h4"]);
+
+    const illegal = new LogBuilder();
+    illegal.move(W, 1_000, "e2e4");
+    illegal.move(B, 2_000, "e7e4");
+
+    const differ = new LogBuilder();
+    differ.move(W, 1_000, "e2e4");
+    differ.add(B, 2_000, { type: "boardMismatch", ply: 1, on: "move" });
+
+    const ends = [resigned, agreed, mated, illegal, differ].map((l) => replay(SETUP, l.events));
+    // Who decided each: Black resigned, White accepted, Black mated, Black's app sent the moves.
+    const by = [B, W, B, B, B] as const;
+    expect(ends.map((s) => s.end?.kind)).toEqual(["over", "over", "over", "illegal", "mismatch"]);
+    expect(ends.map((s) => (s.end?.kind === "over" ? s.end.outcome.kind : null))).toEqual([
+      "resignation",
+      "drawAgreed",
+      "checkmate",
+      null,
+      null,
+    ]);
+    for (const [i, s] of ends.entries()) {
+      const decider = by[i] as "creator" | "joiner";
+      expect(s.proof?.seats).toEqual([decider === W ? B : W]);
+      for (const me of [W, B] as const) {
+        // A stamp still waiting for the friend's app: not final, whatever the horizon says.
+        expect(endIsFinal(s, holds(me, false, null))).toBe(false);
+        expect(endIsFinal(s, holds(me, false, 10_000_000))).toBe(false);
+        // Settled: final on the app that got the deciding frame; on the app that sent it, once the
+        // friend's frames are known past it.
+        expect(endIsFinal(s, holds(me, true, null))).toBe(me !== decider);
+        expect(endIsFinal(s, holds(me, true, 10_000_000))).toBe(true);
+      }
+    }
+  });
+
+  /**
+   * G1, the race the research found (docs/online-play.md §9): A's move reached the relay
+   * at T1 and was forwarded to B; A's receipt was lost, A resent the move without it, and the
+   * relay stamped the resend T2 > T1. Until B's sync reports T1, A holds T2. Black (B) has 4 s
+   * left after its last move, so its deadline is T1 + 4.5 s by B's stamp, T2 + 4.5 s by A's.
+   * B's frame at T1 + 4.6 s lands after the deadline by B's stamp, before it by A's.
+   */
+  describe("a resent move with two stamps races a resignation or an accepted draw", () => {
+    // White moves at 1 s; Black thinks 299 s: 300 − 299 + 3 = 4 s left.
+    const opening = () => {
+      const log = new LogBuilder();
+      log.move(W, 1_000, "e2e4");
+      log.move(B, 300_000, "e7e5", 299_000);
+      return log;
+    };
+    const T1 = 310_000;
+    const T2 = T1 + 300;
+    const R = T1 + 4_600;
+
+    /** The two apps' logs: A (White) with its own move's stamp as A holds it, and B with T1. */
+    const apps = (last: (log: LogBuilder) => void, aMoveStamp: number) => {
+      const log = opening();
+      log.move(W, T1, "g1f3", 9_000);
+      last(log);
+      const aMove = log.events.find((e) => e.sender === W && e.seq === 2) as LogEvent;
+      const appA = log.events.map((e) =>
+        e === aMove ? { ...e, stamp: aMoveStamp, copy: "sender" as const } : e,
+      );
+      // B's sync reports the stamp B holds for A's move (the receiver's copy, which wins).
+      const report: LogEvent = { ...aMove, copy: "receiver" };
+      return { appA, appB: log.events, report };
+    };
+
+    it("resigning: B's flag fell first by B's stamp; A shows nothing final until B's report", () => {
+      const { appA, appB, report } = apps((log) => log.add(B, R, { type: "resign" }), T2);
+      // B (receiver's copy T1): the flag fell at T1 + 4.5 s, before the resignation. B's own
+      // flag: final as soon as its log is settled.
+      const b = replay(SETUP, appB);
+      expect(b.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
+      expect(b.proof).toEqual({ seats: [B], at: T1 + 4_500 });
+      expect(endIsFinal(b, holds(B, true, null))).toBe(true);
+      // A (its own copy T2, not confirmed): a resignation in time. Not final: A's log is not settled.
+      const a = replay(SETUP, appA);
+      expect(a.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
+      expect(endIsFinal(a, holds(W, false, R))).toBe(false);
+      // B's sync reports T1 (the receiver's copy wins): A now holds B's game, and it is final.
+      const reported = replay(SETUP, [...appA, report]);
+      expect(reported.end).toEqual(b.end);
+      expect(reported.clock).toEqual(b.clock);
+      expect(endIsFinal(reported, holds(W, true, R))).toBe(true);
+    });
+
+    it("accepting a draw: a draw by A's stamp, a loss on time by B's; the same once reported", () => {
+      const accepted = (log: LogBuilder) => {
+        const offer = log.offer(W, T1 + 100);
+        log.add(B, R, { type: "drawAccept", offerSeq: offer });
+      };
+      const { appA, appB, report } = apps(accepted, T2);
+      const b = replay(SETUP, appB);
+      expect(b.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
+      const a = replay(SETUP, appA);
+      expect(a.end).toEqual({ kind: "over", outcome: { kind: "drawAgreed" } });
+      // Two different results: neither may be final on A until A's stamp is confirmed.
+      expect(endIsFinal(a, holds(W, false, R + 1))).toBe(false);
+      const reported = replay(SETUP, [...appA, report]);
+      expect(reported.end).toEqual(b.end);
+      expect(endIsFinal(reported, holds(W, true, R + 1))).toBe(true);
+    });
+
+    it("the same race with one stamp only (no resend): both apps hold the same game at once", () => {
+      const { appA, appB } = apps((log) => log.add(B, R, { type: "resign" }), T1);
+      expect(replay(SETUP, appA)).toEqual(replay(SETUP, appB));
+    });
   });
 
   it("decides a flag from the horizon alone once relay time is known to be past the deadline", () => {
@@ -930,8 +1175,9 @@ describe("the boards differ (protocol 2, board.ts)", () => {
     expect(s.end).toEqual({ kind: "mismatch", by: B, ply: 3, on: "move" });
     expect(s.game.moves.map((m) => m.uci)).toEqual(["e2e4", "e7e5", "g1f3"]);
     expect(outcomeOf(s.game)).toBeNull();
-    expect(s.proof).toBeNull();
-    // Final at once (it depends on no missing frame), and no rematch.
+    // Final on the app that got it once settled; on the app that found it, once White's frames up to it are known.
+    expect(s.proof).toEqual({ seats: [W], at: 4_499 });
+    // No rematch.
     log.add(W, 6_000, { type: "rematchOffer" });
     expect(replay(SETUP, log.events).rematch.offer).toBeNull();
     // Shown at once by the app that found it, before the relay stamped it.

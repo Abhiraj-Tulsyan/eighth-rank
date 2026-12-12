@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
-import { type OnlineBackend, type OnlineEvent, setOnlineBackend } from "./backend";
+import {
+  type OnlineBackend,
+  type OnlineEvent,
+  type OnlineLogEntry,
+  type OnlineMessage,
+  setOnlineBackend,
+} from "./backend";
 import { boardOfFen } from "./board";
 
 const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
@@ -463,6 +469,148 @@ describe("the game", () => {
     store().offerRematch();
     await settle();
     expect(session().game).toBe(2);
+  });
+
+  it("both press Rematch at the same moment: the offers cross, and this app sends one accept (G3)", async () => {
+    await createdGame();
+    store().resign();
+    await settle();
+    store().offerRematch();
+    hooks.friendOffersRematch(); // sent before the friend's app saw ours
+    await settle(30);
+    // Rust starts the next game only on an accept: the window sends exactly one.
+    expect(hooks.sent()).toEqual([{ type: "resign" }, { type: "rematchOffer" }, { type: "rematchAccept" }]);
+    expect(session()).toMatchObject({ game: 2, you: "black" });
+  });
+
+  it("sends one accept for crossing offers: none while one is on its way or in the log, none after a leave (G3)", async () => {
+    await createdGame();
+    const said: OnlineMessage[] = [];
+    // Rust takes each message and never answers: what the window sends stays on its way.
+    setOnlineBackend({
+      ...backend,
+      send: (m) => {
+        said.push(m);
+        return new Promise<never>(() => {});
+      },
+    });
+    type Entry = OnlineLogEntry;
+    const mine = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      mine: true,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const friends = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      ...mine(seq, stamp, message),
+      mine: false,
+    });
+    const log = (entries: Entry[], settled = true) =>
+      store().handle(
+        { type: "log", game: 1, entries, settled, horizon: 10_000, friendBoard: null },
+        store().flow,
+      );
+    const crossed = [
+      mine(1, 1_000, { type: "resign" }),
+      mine(2, 2_000, { type: "rematchOffer" }),
+      friends(1, 2_001, { type: "rematchOffer" }),
+    ];
+    // Not final yet (a stamp still unconfirmed): nothing.
+    log(crossed, false);
+    expect(said).toEqual([]);
+    // The friend's app accepted already (or left): Rust starts the next game on that, or never.
+    log([...crossed, friends(2, 2_500, { type: "rematchAccept" })]);
+    log([...crossed, friends(2, 2_500, { type: "leave" })]);
+    expect(said).toEqual([]);
+    // Final, agreed by the crossing offers, nobody accepted: one accept, and only one.
+    log(crossed);
+    log(crossed);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
+    // In the log now, unstamped: still one.
+    log([...crossed, { ...mine(3, 0, { type: "rematchAccept" }), stamp: null }]);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
+  });
+
+  // Found by the impolite players (simTraces.test.ts): a message sent after the game (a rematch
+  // offer, chat) leaves the log unsettled until its receipt comes, and the final result went back
+  // to "waiting" meanwhile (and the Games row to unfinished). A final end now stays final while it
+  // stays the same.
+  it("a final result stays final while a rematch offer or a chat message sent after it waits for its receipt", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    hooks.friendMove("e7e5");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+    const result = stampedState(session()).end;
+    hooks.holdReceipts();
+    store().offerRematch();
+    await settle();
+    expect(session().settled).toBe(false); // our offer's stamp is not known yet
+    expect(isFinal(session())).toBe(true);
+    expect(stampedState(session()).end).toEqual(result);
+    hooks.chatOpens();
+    await settle();
+    store().sendChat("gg");
+    await settle();
+    expect(session().settled).toBe(false);
+    expect(isFinal(session())).toBe(true);
+    hooks.releaseReceipts();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("the usual case: a final result with nothing sent after it is final, as before", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(session().settled).toBe(true);
+    expect(session().finalEnd).not.toBeNull();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("an end that is different from the one that was final is not taken as final on that account", async () => {
+    await createdGame();
+    const entry = (
+      mine: boolean,
+      seq: number,
+      stamp: number | null,
+      message: OnlineMessage,
+    ): OnlineLogEntry => ({
+      mine,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const e4: OnlineMessage = { type: "move", ply: 0, uci: "e2e4", thinkMs: 0, board: "0000000000000000" };
+    const log = (entries: OnlineLogEntry[], settled: boolean, horizon: number | null) =>
+      store().handle({ type: "log", game: 1, entries, settled, horizon, friendBoard: null }, store().flow);
+    // The friend resigned at 2 000: final.
+    log([entry(true, 1, 1_000, e4), entry(false, 1, 2_000, { type: "resign" })], true, 2_000);
+    expect(isFinal(session())).toBe(true);
+    const first = session().finalEnd;
+    // A log (that could never come from Rust) where this app resigned first, not settled: the
+    // remembered end is not this one, so this one is not final.
+    log(
+      [
+        entry(true, 1, 1_000, e4),
+        entry(true, 2, 1_500, { type: "resign" }),
+        entry(false, 1, 2_000, { type: "resign" }),
+      ],
+      false,
+      2_000,
+    );
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "resignation", winner: "black" },
+    });
+    expect(isFinal(session())).toBe(false);
+    expect(session().finalEnd).toBe(first); // the first final end is what is remembered
   });
 
   it("shows a flag waiting for confirmation, then cancelled when the friend's move had come in time", async () => {

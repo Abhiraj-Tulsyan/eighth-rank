@@ -310,8 +310,11 @@ type OnlineLogEntry = {
   same rule to the same facts, so both get the same stamps and the same order,
   and a side's entries are always in its own order.
 - **`settled`** is true when every stamp is final (none is `null` or still
-  waiting for the friend's app to confirm it). Decide a result from the clocks
-  only on a settled log; a resignation, agreed draw or checkmate does not need it.
+  waiting for the friend's app to confirm it), nothing waits after a gap, and
+  nothing the friend's `sync` says it sent is missing. **No result is final on a
+  log that is not settled** (online-play.md §9): a resignation, agreed draw or
+  checkmate waits for it too, since an unconfirmed stamp can still move a frame
+  to the other side of a deadline.
 - **Two stamps for one frame** (a frame sent again without its receipt) are
   resolved by Rust: the stamp of the copy the friend's app received first wins,
   on both sides (online-testing.md).
@@ -335,7 +338,9 @@ promised yet.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,
-  "decisions from absence").
+  "decisions from absence"), the last only once every frame of the friend's
+  stamped before that connection was seated is held and none is known to be
+  missing (online-play.md §6).
 
 ### Why online play ended (`OnlineEnd`)
 
