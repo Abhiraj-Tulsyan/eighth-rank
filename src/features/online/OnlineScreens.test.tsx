@@ -9,6 +9,7 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setUpdaterBackend } from "@/features/updates/updater";
+import { useUpdateStore } from "@/features/updates/updateStore";
 import { mockCommands } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
@@ -68,6 +69,10 @@ beforeEach(async () => {
       return { version: "0.3.1", previousVersion: "0.1.0", backupPath: null, previousReleaseUrl: "" };
     },
     restart: async () => undefined,
+    prepare: async () => {
+      throw new Error("no required update here");
+    },
+    quit: async () => undefined,
   });
   copied = [];
   setClipboardWriter(async (text) => void copied.push(text));
@@ -423,6 +428,43 @@ describe("the online game", () => {
     fireEvent.click(screen.getByTestId("online-draw-accept"));
     await settle();
     expect(await screen.findByTestId("game-over")).toHaveTextContent("Draw");
+  });
+
+  it("a required update confirmed during an online game waits until the game is over, then blocks", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    const update = {
+      currentVersion: "0.1.0",
+      version: "0.7.1",
+      notes: "### Required\n\n- Fixes a way to cheat in online games.",
+      date: null,
+      releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.7.1",
+      install: { kind: "appImage" as const, canInstall: true, reason: null },
+      critical: true,
+      required: true,
+    };
+    // The check (here: online play's) found it and it was confirmed genuine meanwhile.
+    act(() =>
+      useUpdateStore.setState({
+        status: { kind: "available", update },
+        notice: "0.7.1",
+        required: { kind: "ready", update, confirmed: "downloaded", blocked: false },
+      }),
+    );
+    await settle();
+    // The game goes on undisturbed: the board and the panel are there, nothing blocks.
+    expect(screen.queryByRole("dialog", { name: "Update required" })).toBeNull();
+    expect(screen.getByTestId("online-game")).toBeInTheDocument();
+    expect(screen.getByTestId("update-notice")).toHaveTextContent("Version 0.7.1 is required");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    expect(screen.queryByRole("dialog", { name: "Update required" })).toBeNull();
+    // The game ends: now it blocks.
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByRole("dialog", { name: "Update required" })).toHaveTextContent(
+      "This version of 8th Rank has a problem that is fixed in 0.7.1.",
+    );
+    expect(screen.queryByTestId("online-game")).toBeNull();
   });
 
   it("abort, then rematch from the card; the friend declines, then leaves", async () => {

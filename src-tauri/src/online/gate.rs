@@ -110,6 +110,7 @@ mod tests {
                 reason: Some("deb".into()),
             },
             critical: false,
+            required: false,
         }
     }
 

@@ -1193,6 +1193,8 @@ dependencies = [
  "nnnoiseless",
  "ort",
  "proptest",
+ "reqwest",
+ "ring",
  "rusqlite",
  "rusqlite_migration",
  "rustls",

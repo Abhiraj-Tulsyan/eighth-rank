@@ -11,8 +11,10 @@
  *     [--config src-tauri/tauri.conf.json] [--endpoint <url>] [--pubkey <base64>] \
  *     [--changelog CHANGELOG.md] [--retry-for <seconds, 120 by default>]
  *
- * With --changelog, latest.json's `critical` must match the version's
- * CHANGELOG section (a `### Critical` heading marks a critical update).
+ * With --changelog, latest.json's `critical` and `required` must match the
+ * version's CHANGELOG section (a `### Critical` heading marks a critical
+ * update, a `### Required` heading a required one, which is critical too).
+ * `required` must be true or false in any case.
  *
  * Right after publishing, GitHub can take a moment to serve the new file:
  * latest.json is asked again for up to --retry-for seconds. Fails (exit code
@@ -66,7 +68,7 @@ try {
     log: console.log,
   });
   console.log(
-    `ok: installed copies can update to ${result.version} (${result.platforms.length} entries, ${result.files.length} files)${result.critical ? ", marked critical" : ""}`,
+    `ok: installed copies can update to ${result.version} (${result.platforms.length} entries, ${result.files.length} files)${result.required ? ", marked required (and critical)" : result.critical ? ", marked critical" : ""}`,
   );
 } catch (err) {
   fail(err.message);

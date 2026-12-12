@@ -65,6 +65,8 @@ export function UpdateDialog() {
   const reportOpen = useErrorReportStore((s) => s.status.kind !== "idle");
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
   const onlineGame = useOnlineStore(onlineGameInProgress);
+  // A required update has its own window (RequiredUpdate.tsx).
+  const requiredOnItsWay = useUpdateStore((s) => s.required.kind !== "none");
   const navigate = useNavigate();
 
   const moment = dialogMoment({
@@ -80,7 +82,7 @@ export function UpdateDialog() {
 
   // Only while that update is still the one on offer (not being installed from Settings).
   const offered = status.kind === "available" && dialog !== null && status.update.version === dialog.version;
-  if (!dialog || !offered || moment !== "show") return null;
+  if (!dialog || !offered || moment !== "show" || requiredOnItsWay) return null;
   const { canInstall, reason } = dialog.install;
   return (
     <Modal

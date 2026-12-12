@@ -102,6 +102,7 @@ const OFFERED: AvailableUpdate = {
   version: "0.3.1",
   notes: "### Added\n\n- Online play.",
   critical: false,
+  required: false,
   date: "2026-12-20T10:00:00Z",
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install: { kind: "appImage", canInstall: true, reason: null },

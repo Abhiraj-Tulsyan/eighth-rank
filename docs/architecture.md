@@ -410,7 +410,12 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
 start-up (setting on, online) or "Check for updates"
   window ──update_check──► Rust: tauri-plugin-updater fetches
                            github.com/…/releases/latest/download/latest.json
-         ◄── upToDate | available {version, notes, install support, critical} | unreachable
+         ◄── upToDate | available {version, notes, install support, critical, required} | unreachable
+a required update (any check)
+  window ──update_prepare──► Rust: self-updating copies download the file and check its
+           signature (kept for the install); .deb/.rpm check the release key's signature of
+           the version in latest.json and HEAD the package
+         ◄── {version, confirmed: downloaded | published} (blocks) | error (stays usable)
 "Download and install"
   window ──update_install(progress channel)──► Rust:
            1. download the file for this install type, with progress (given
@@ -459,6 +464,14 @@ start-up (setting on, online) or "Check for updates"
   from a `### Critical` heading in its CHANGELOG section; docs/signing.md, "Critical updates")
   says so and comes at every start until installed. latest.json is not signed, so the flag only
   changes wording and frequency, never what is installed.
+- **Required updates** (src/features/updates/RequiredUpdate.tsx; docs/signing.md, "Required
+  updates"): a release marked required (`"required": true`, from a `### Required` heading) is
+  first confirmed genuine by `update_prepare` while the app stays usable; confirmed, AppLayout
+  draws only the required-update window (no app underneath, no Later, Escape does nothing):
+  Update now (the usual install, from the download already verified) or Quit; .deb and .rpm get
+  the download page and Quit. It waits while a game is in progress, then blocks for the rest of
+  that start. Not confirmed (offline, a failed download, signature or HEAD request), it falls
+  back to the critical dialog; a build from source is never blocked. `update_quit` closes the app.
 - **Links.** The Releases page, a version's page and the Support page open in the browser through
   tauri-plugin-opener, scoped to exactly those addresses (src/lib/links.ts checks them too).
 - **Going back** in this version is the pre-update backup plus the previous version's release page

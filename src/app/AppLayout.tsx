@@ -23,6 +23,7 @@ import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
 import { ReportIssueDialog } from "@/features/report/ReportIssueDialog";
 import { useReportIssueStore } from "@/features/report/reportIssueStore";
+import { RequiredUpdate, useRequiredBlock } from "@/features/updates/RequiredUpdate";
 import { UpdateDialog } from "@/features/updates/UpdateDialog";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
@@ -138,6 +139,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
   useEffect(() => {
     void useMyPuzzlesStore.getState().refresh();
   }, [pathname]);
+  // A required update, confirmed genuine: only its window, nothing of the app underneath.
+  const required = useRequiredBlock();
+  if (required) return <RequiredUpdate required={required} />;
 
   return (
     <AppShell navbar={{ width: 196, breakpoint: 0 }} footer={{ height: 30 }} padding={0}>

@@ -8,6 +8,17 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- **Updates can now be marked required.** A release that closes a hole no one may keep (a way to
+  cheat in online games, say) can be marked required (a `### Required` heading in its notes).
+  8th Rank then cannot be used until it is updated: a window over the whole app says "Update
+  required", shows what is new, and offers **Update now** (checked against 8th Rank's signature,
+  your data backed up first) or **Quit**; a .deb or .rpm install offers the download page instead.
+  It never interrupts a game: it waits until your game is over. And it never locks you out by
+  mistake: it appears only once the update has been downloaded and its signature checked (for a
+  .deb or .rpm, once its signature and the package on the server are checked). Offline, or if
+  anything fails, 8th Rank keeps working, asks you to update with Later, and tries again at the
+  next start. Copies from this version on follow it; older ones show the important-update dialog.
+
 - **Create your own puzzle** (Puzzles → Made by you). Press **New puzzle** and set up the
   position: drag pieces from above and under the board onto it, move them, drag one off the board
   to take it away, or pick a piece and click squares. Start from an empty board, the Analysis

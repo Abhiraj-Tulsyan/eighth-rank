@@ -107,6 +107,7 @@ describe("the version gate (§11)", () => {
     notes: null,
     date: null,
     critical: false,
+    required: false,
     releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.6.0",
     install: { kind: "appImage" as const, canInstall: true, reason: null },
   };

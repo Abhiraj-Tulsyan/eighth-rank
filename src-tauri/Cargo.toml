@@ -70,6 +70,13 @@ nnnoiseless = { version = "0.5.2", default-features = false }
 tauri-plugin-updater = "=2.14.1"
 tauri-plugin-process = "=2.4.0"
 tauri-plugin-opener = "=2.7.3"
+# Required updates (updates.rs, `prepare`): a .deb or .rpm copy, which cannot
+# install the file itself, checks the release key's signature of the version
+# in latest.json (Ed25519, ring) and asks the server whether the file is there
+# (a HEAD request, reqwest). Both are already in the build through the updater
+# and rustls: the same versions, no new code. Pinned with the updater.
+reqwest = { version = "=0.13.5", default-features = false }
+ring = "=0.17.14"
 
 # Online play with a friend (src/online/, docs/online-play.md): the key
 # exchange (SPAKE2, RustCrypto, behind our own `Pake` interface in

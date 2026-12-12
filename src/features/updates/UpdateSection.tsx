@@ -87,6 +87,11 @@ function Available({
       <Text size="sm" c="dimmed">
         You have version {update.currentVersion}.
       </Text>
+      {update.required && update.install.kind !== "other" && (
+        <Text size="sm" c="red.8" fw={600} mt={4} data-testid="update-required-note">
+          This update is required: 8th Rank fixes a problem with it, and cannot be used without it.
+        </Text>
+      )}
       {update.notes && (
         <>
           <Text size="sm" fw={600} mt="sm">
@@ -178,7 +183,7 @@ const STEP_LABEL = {
   installing: "Installing…",
 } as const;
 
-function Installing({ status }: { status: Extract<UpdateStatus, { kind: "installing" }> }) {
+export function Installing({ status }: { status: Extract<UpdateStatus, { kind: "installing" }> }) {
   const kind = status.update.install.kind;
   const label =
     status.step === "downloading"
@@ -209,7 +214,11 @@ function Installing({ status }: { status: Extract<UpdateStatus, { kind: "install
   );
 }
 
-function Installed({ status }: { status: Extract<UpdateStatus, { kind: "installed" | "restartFailed" }> }) {
+export function Installed({
+  status,
+}: {
+  status: Extract<UpdateStatus, { kind: "installed" | "restartFailed" }>;
+}) {
   const restart = useUpdateStore((s) => s.restart);
   const { result } = status;
   return (

@@ -33,6 +33,22 @@
  *      pre-update backup with the marker is in the backups folder;
  *   8. the new version finds nothing newer.
  *
+ * Then required updates (docs/signing.md, "Required updates"), from the old
+ * version installed again: the app blocks only once `updates::prepare` has
+ * confirmed the update (the `required` instruction does what the window does
+ * before it blocks, then installs as "Update now" does):
+ *
+ *   9. a forged latest.json marking the release required, pointing at a file
+ *      whose signature does not match: not confirmed (the window would stay
+ *      usable, with Later), nothing installed, no backup;
+ *  10. Linux: the old .deb's program (a copy that cannot install the file
+ *      itself) is confirmed by the signed version in latest.json and a HEAD
+ *      request, without downloading the package; with another key's signature
+ *      it is not;
+ *  11. the real required update: confirmed by downloading the file and checking
+ *      its signature, then installed from that download (the file is fetched
+ *      once), and the new version starts with the data kept and a new backup.
+ *
  * Usage: pnpm update-test [--skip-build]   (node scripts/update-test.mjs)
  *   UPDATE_TEST_DIR   work folder (default: a folder in the system temp dir)
  *   UPDATE_TEST_PORT  the local server's port (default 47613)
@@ -60,6 +76,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { buildManifest, RELEASE_PLATFORMS, verifyUpdate } from "./lib/updater-manifest.mjs";
+
+/** How many entries of `list` are exactly `item`. */
+const count = (list, item) => list.filter((x) => x === item).length;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { values: options } = parseArgs({ options: { "skip-build": { type: "boolean", default: false } } });
@@ -252,6 +271,9 @@ function installOld(old) {
     if (INSTALL_IS_OURS) {
       rmSync(INSTALL, { recursive: true, force: true });
       mkdirSync(INSTALL, { recursive: true });
+    } else if (placedOutside === installed.path) {
+      // This test's own copy (installed again for the required update).
+      rmSync(installed.path, { recursive: true, force: true });
     } else if (existsSync(installed.path)) {
       // Never replace (or, at the end, delete) a copy this test did not put there.
       throw new Error(`${installed.path} is already there; remove it first`);
@@ -345,13 +367,13 @@ let runCount = 0;
  * Starts the installed app with `command` and returns the events of this run
  * once `done(events)` says it is over and every app process has exited.
  */
-async function runApp(command, done, timeoutMs = 120_000) {
+async function runApp(command, done, timeoutMs = 120_000, exe = installed.exe) {
   writeFileSync(join(APP_DIR, "command"), command);
   const before = events().length;
   runCount += 1;
   const log = join(WORK, `run-${runCount}-${command.split(" ")[0]}.log`);
   const out = [];
-  const child = spawn(installed.exe, [], {
+  const child = spawn(exe, [], {
     env: {
       ...process.env,
       WEBKIT_DISABLE_DMABUF_RENDERER: "1",
@@ -398,7 +420,7 @@ let server = null;
 
 function startServer() {
   server = createServer((req, res) => {
-    requests.push(req.url);
+    requests.push(req.method === "HEAD" ? `HEAD ${req.url}` : req.url);
     const file = join(SERVE, decodeURIComponent(new URL(req.url, "http://x").pathname.slice(1)));
     if (!file.startsWith(SERVE) || !existsSync(file) || statSync(file).isDirectory()) {
       res.writeHead(404).end("not found");
@@ -422,13 +444,17 @@ const WRONG = "not-this-installer";
  * release's has (and the Linux packages'); the others name a file that is
  * never served, so an app that picks one cannot update, and the request shows.
  */
-function serveManifest(version, url, signature) {
+function serveManifest(version, url, signature, { required = false, deb = null } = {}) {
   const manifest = buildManifest({
     version,
-    notes: "Update test",
+    notes: required ? "### Required\n\n- Update test." : "Update test",
     pubDate: new Date().toISOString(),
     files: [{ name: releaseName(NEW), url, signature }],
+    critical: required,
+    required,
   });
+  // The .deb's own entry (a .deb copy picks it), when the step needs one.
+  if (deb) manifest.platforms["linux-x86_64-deb"] = deb;
   for (const platform of [...RELEASE_PLATFORMS, "linux-x86_64-deb", "linux-x86_64-rpm"]) {
     manifest.platforms[platform] ??= { signature, url: `http://127.0.0.1:${PORT}/${WRONG}/${platform}` };
   }
@@ -666,6 +692,176 @@ async function main() {
     has(last, "no-update")?.result?.kind === "upToDate",
     `up to date (${JSON.stringify(has(last, "no-update")?.result)})`,
   );
+
+  await requiredUpdates({ old, fresh, key, other, token, updateName, tamperedName });
+}
+
+/** Steps 9 to 11: required updates, from the old version installed again. */
+async function requiredUpdates({ old, fresh, key, other, token, updateName, tamperedName }) {
+  const url = (name) => `http://127.0.0.1:${PORT}/${encodeURIComponent(name)}`;
+  const signature = readFileSync(fresh.signature, "utf8").trim();
+  const preUpdateBackups = () =>
+    (existsSync(join(DATA, "backups")) ? readdirSync(join(DATA, "backups")) : []).filter((n) =>
+      n.startsWith("pre-update-"),
+    );
+
+  installOld(old);
+  const reinstalled = installedFingerprint();
+
+  step("9. a forged latest.json marks the release required, with a file that does not match its signature");
+  serveManifest(NEW, url(tamperedName), signature, { required: true });
+  let backupsBefore = preUpdateBackups();
+  const forged = await runApp("required", (e) => has(e, "exiting"));
+  check(has(forged, "started")?.version === OLD, `version ${OLD} started`);
+  check(has(forged, "update-found")?.update?.required === true, "it is found marked required");
+  const refusedRequired = has(forged, "required-not-confirmed");
+  check(
+    Boolean(refusedRequired) && /signature|verif/i.test(refusedRequired.error),
+    `not confirmed, so the window stays usable: ${refusedRequired?.error ?? JSON.stringify(forged.map((e) => e.event))}`,
+  );
+  check(!has(forged, "required-confirmed"), "never confirmed");
+  check(!has(forged, "installing") && !has(forged, "installed"), "nothing was installed");
+  check(installedFingerprint() === reinstalled, "the installed app is unchanged");
+  check(preUpdateBackups().length === backupsBefore.length, "no backup was taken");
+
+  if (PLATFORM === "linux") {
+    step("10. a .deb copy: confirmed by the signed version and a HEAD request, never downloaded");
+    const debOf = (dir) => {
+      const name = readdirSync(dir).find((n) => n.endsWith(".deb"));
+      if (!name) throw new Error(`no .deb in ${dir}`);
+      return join(dir, name);
+    };
+    const debRoot = join(WORK, "deb-old");
+    rmSync(debRoot, { recursive: true, force: true });
+    run("dpkg-deb", ["-x", debOf(join(WORK, "old")), debRoot]);
+    const debExe = join(debRoot, "usr", "bin", "eighth-rank");
+    const newDeb = debOf(join(WORK, "new"));
+    const debName = `8th.Rank_${NEW}_amd64.deb`;
+    copyFileSync(newDeb, join(SERVE, debName));
+    const debSignature = readFileSync(`${newDeb}.sig`, "utf8").trim();
+    check(
+      verifyUpdate(readFileSync(newDeb), debSignature, key.pubkey, NEW).version === NEW,
+      `the new .deb is signed for ${NEW}`,
+    );
+    serveManifest(NEW, url(updateName), signature, {
+      required: true,
+      deb: { url: url(debName), signature: debSignature },
+    });
+    const before = requests.length;
+    const debRun = await runApp("required", (e) => has(e, "exiting"), 120_000, debExe);
+    const debStarted = has(debRun, "started");
+    check(
+      debStarted?.version === OLD &&
+        debStarted?.install?.kind === "deb" &&
+        debStarted?.install?.canInstall === false,
+      `the old .deb's program knows it cannot update itself (${JSON.stringify(debStarted?.install)})`,
+    );
+    const confirmed = has(debRun, "required-confirmed")?.prepared;
+    check(
+      confirmed?.version === NEW && confirmed?.confirmed === "published",
+      `confirmed as published, so the window would block with the download page (${JSON.stringify(confirmed ?? has(debRun, "required-not-confirmed"))})`,
+    );
+    const asked = requests.slice(before);
+    check(
+      count(asked, `HEAD /${encodeURIComponent(debName)}`) === 1,
+      "the server was asked once whether the package is there",
+    );
+    check(
+      !asked.some(
+        (r) => r === `/${encodeURIComponent(debName)}` || r === `/${encodeURIComponent(updateName)}`,
+      ),
+      `nothing was downloaded (${asked.join(", ")})`,
+    );
+    check(!has(debRun, "installing"), "nothing was installed");
+
+    // Another key's signature in latest.json: a forged entry does not block.
+    const otherDebSignature = (() => {
+      const name = `other-key-${debName}`;
+      copyFileSync(newDeb, join(SERVE, name));
+      run("pnpm", [
+        "tauri",
+        "signer",
+        "sign",
+        "-f",
+        other.file,
+        "-p",
+        PASSWORD,
+        "--app-version",
+        NEW,
+        join(SERVE, name),
+      ]);
+      return readFileSync(join(SERVE, `${name}.sig`), "utf8").trim();
+    })();
+    serveManifest(NEW, url(updateName), signature, {
+      required: true,
+      deb: { url: url(debName), signature: otherDebSignature },
+    });
+    const forgedDeb = await runApp("required", (e) => has(e, "exiting"), 120_000, debExe);
+    const notConfirmed = has(forgedDeb, "required-not-confirmed");
+    check(
+      Boolean(notConfirmed) && /another key/.test(notConfirmed.error),
+      `another key's signature is not confirmed: ${notConfirmed?.error ?? JSON.stringify(forgedDeb.map((e) => e.event))}`,
+    );
+  }
+
+  step(
+    `11. the real required update, ${OLD} -> ${NEW}: confirmed by its verified download, then installed from it`,
+  );
+  serveManifest(NEW, url(updateName), signature, { required: true });
+  backupsBefore = preUpdateBackups();
+  const before = requests.length;
+  const mark = events().length;
+  let reopenedByItself = true;
+  try {
+    await runApp(
+      "required",
+      (e) => has(e, "install-failed") || has(e, "required-not-confirmed") || has(e, "report"),
+      PLATFORM === "win32" ? 300_000 : 180_000,
+    );
+  } catch (err) {
+    if (PLATFORM !== "win32" || has(events().slice(mark), "install-failed")) throw err;
+    reopenedByItself = false;
+    console.log(`  ${err.message}; opening the installed app to report`);
+    await runApp("report", (e) => has(e, "report"));
+  }
+  const requiredRun = events().slice(mark);
+  check(reopenedByItself, "the new version was opened by itself after installing");
+  const prepared = has(requiredRun, "required-confirmed")?.prepared;
+  check(
+    prepared?.version === NEW && prepared?.confirmed === "downloaded",
+    `confirmed by downloading it and checking its signature, so the window would block (${JSON.stringify(prepared ?? has(requiredRun, "required-not-confirmed"))})`,
+  );
+  check(
+    !has(requiredRun, "install-failed"),
+    `installed without error ${has(requiredRun, "install-failed")?.error ?? ""}`,
+  );
+  check(
+    count(requests.slice(before), `/${encodeURIComponent(updateName)}`) === 1,
+    `the update file was downloaded once: the install used the verified download (${requests.slice(before).join(", ")})`,
+  );
+  const engine = has(requiredRun, "engine-started")?.engine;
+  if (engine?.pid) enginePids.add(engine.pid);
+  const steps = requiredRun.filter((e) => e.event === "progress").map((e) => e.step.step);
+  check(
+    JSON.stringify(steps) === JSON.stringify(["downloading", "backingUp", "installing"]),
+    `downloaded (before), then backup, then install (${steps.join(", ")})`,
+  );
+  const starts = requiredRun.filter((e) => e.event === "started").map((e) => e.version);
+  check(starts.join(",") === `${OLD},${NEW}`, `${OLD} ran, then ${NEW} (started: ${starts.join(", ")})`);
+  const report = has(requiredRun, "report");
+  if (report?.engine?.pid) enginePids.add(report.engine.pid);
+  check(report?.version === NEW, `the running version is ${NEW} (${report?.version})`);
+  check(report?.database?.integrity === true, "the database passes its integrity check");
+  check(report?.database?.marker === JSON.stringify(token), "the database still has the marker");
+  check(report?.database?.games >= 1, "the database still has the game");
+  const newBackups = preUpdateBackups().filter((n) => !backupsBefore.includes(n));
+  check(
+    newBackups.length === 1 && newBackups[0].startsWith(`pre-update-${OLD}-to-${NEW}-`),
+    `a new pre-update backup was made (${newBackups.join(", ")})`,
+  );
+  check(installedFingerprint() !== reinstalled, "the installed app's files changed");
+  if (PLATFORM === "linux")
+    check(sha256(installed.path) === sha256(fresh.update), "the AppImage file is the new one");
 }
 
 let error = null;
