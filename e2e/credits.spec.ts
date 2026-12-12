@@ -76,10 +76,7 @@ test.describe("credits", () => {
         });
       }, fontScale);
       await openApp(page, "/?firstrun=1&update=available");
-      await page
-        .getByRole("dialog", { name: "8th Rank 0.3.1 is available" })
-        .getByRole("button", { name: "Later" })
-        .click();
+      // At first start the voice offer comes first; the update waits as the notice in the status bar.
       await e2e(page).holdVoiceDownload();
       const offer = page.getByTestId("voice-offer");
       await offer.getByRole("button", { name: "Download now" }).click();

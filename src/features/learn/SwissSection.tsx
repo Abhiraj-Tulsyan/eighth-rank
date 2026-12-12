@@ -74,7 +74,8 @@ function EditionList({ kind, editions }: { kind: SwissKind; editions: readonly S
         })}
       </ul>
       <Text size="xs" c="dimmed" p="sm" data-testid="swiss-editions-note">
-        Every game the official broadcast recorded, board by board. Earlier editions are not in the app yet.
+        The games of the official broadcasts, board by board, with the official results. Earlier editions are
+        not in the app yet.
       </Text>
     </ScrollArea>
   );
