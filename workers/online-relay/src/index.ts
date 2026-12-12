@@ -18,11 +18,11 @@ import type { Env } from "./env";
 import {
   CLOSE_CODES,
   type ErrorCode,
+  OLD_VERSION,
   ROOM_PATTERN,
-  readableUntil,
   refusal,
-  servesVersion,
   subprotocolOf,
+  VERSION,
 } from "./protocol";
 import { Room } from "./room";
 import { sameSecret } from "./signing";
@@ -122,10 +122,10 @@ export function createRelay() {
     if (!(await env.RATE_LIMITER.limit({ key: await limitKey(env, request, "connect") })).success) {
       return refuse("rate-limited", ours);
     }
-    if (!readableUntil(env.PROTOCOL_1_UNTIL)) add(waiting, "errors.badSetting");
-    // Protocol 2 always; protocol 1 (0.6.0) until PROTOCOL_1_UNTIL: then it gets the
-    // version refusal, which 0.6.0 shows as "Update to play online".
-    if (String(version) !== path[1] || !servesVersion(version, env.PROTOCOL_1_UNTIL, Date.now())) {
+    // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
+    // refusal, which 0.6.0 shows as "Update to play online".
+    if (String(version) !== path[1] || version !== VERSION) {
+      if (path[1] === String(OLD_VERSION)) add(waiting, "versions.old");
       return refuse("version", ours, "versions.refused");
     }
     if (!protocols.includes(wanted)) {

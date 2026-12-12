@@ -267,10 +267,8 @@ pub enum Closed {
     Busy,
     /// 4424: the game already started.
     Started,
-    /// 4426: this protocol version is not served (or the room is of a newer one).
+    /// 4426: this protocol version is not served.
     Version,
-    /// 4427: the room was made by an app of an older protocol (the friend must update).
-    FriendVersion,
     /// 4429: too many new connections from this address.
     RateLimited,
     /// 4500: the relay had a problem.
@@ -301,7 +299,6 @@ impl Closed {
             "busy" => Closed::Busy,
             "started" => Closed::Started,
             "version" => Closed::Version,
-            "friend-version" => Closed::FriendVersion,
             "rate-limited" => Closed::RateLimited,
             "relay-error" | "not-configured" => Closed::RelayError,
             "full" => Closed::Full,
@@ -324,7 +321,6 @@ impl Closed {
             Some(4423) => Closed::Busy,
             Some(4424) => Closed::Started,
             Some(4426) => Closed::Version,
-            Some(4427) => Closed::FriendVersion,
             Some(4429) => Closed::RateLimited,
             Some(4500) => Closed::RelayError,
             Some(4503) => Closed::Full,
@@ -347,7 +343,6 @@ impl Closed {
             Closed::Busy => 4423,
             Closed::Started => 4424,
             Closed::Version => 4426,
-            Closed::FriendVersion => 4427,
             Closed::RateLimited => 4429,
             Closed::RelayError => 4500,
             Closed::Full => 4503,
@@ -726,7 +721,6 @@ mod tests {
             (4423, Closed::Busy),
             (4424, Closed::Started),
             (4426, Closed::Version),
-            (4427, Closed::FriendVersion),
             (4429, Closed::RateLimited),
             (4500, Closed::RelayError),
             (4503, Closed::Full),
@@ -760,7 +754,6 @@ mod tests {
             ("busy", 4423),
             ("started", 4424),
             ("version", 4426),
-            ("friend-version", 4427),
             ("rate-limited", 4429),
             ("relay-error", 4500),
             ("not-configured", 4500),

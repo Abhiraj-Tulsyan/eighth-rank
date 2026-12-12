@@ -14,8 +14,8 @@ All notable changes are listed here. The format follows
   game stops on both sides at once ("Your boards don't match: the game stops."), is kept in Games
   unfinished with no winner, and the app offers to send us a report, so a bug can never quietly
   give the two of you different games. This is a new version of the online protocol: **both of
-  you need 8th Rank 0.7.0 to play online**; 0.6.0 is told to update (12 hours after the release,
-  when its last games have ended).
+  you need 8th Rank 0.7.0 to play online**; 0.6.0 cannot play online any more and is told to
+  update.
 
 ### Added
 
@@ -77,12 +77,12 @@ All notable changes are listed here. The format follows
   need the newest app on both sides; networks that block UDP cannot carry voice yet. **Talk** has
   its own section right below the chat, and Mute and Hang up keep their place when you mute.
 - **Voice reconnects by itself.** A Wi-Fi blip, a switch to a phone hotspot or a laptop that
-  slept no longer ends the call: it shows "Reconnecting voice…" and makes a new voice connection
-  (after 2 s, then 4, 8 and 16 s), with no need to accept again. After a minute without it: "Voice
-  was lost." Losing the connection to the game's server for a moment does not end a call
-  either. When your friend's voice stops arriving for 10 seconds the call says so, and your
-  friend's app connects again by itself.
-- **Echo cancelling in calls.** With laptop speakers your friend's voice no longer comes back to
+  slept does not end the call: it shows "Reconnecting voice…" and makes a new voice connection
+  (after 2 s, then 4, 8 and 16 s), with no need to accept again. After a minute without it:
+  "Voice was lost. Call again?" Losing the connection to the game's server for a moment does not
+  end a call either. When your friend's voice stops arriving for 10 seconds the call says so, and
+  your friend's app connects again by itself.
+- **Echo cancelling in calls.** With laptop speakers your friend's voice does not come back to
   them from your microphone: WebRTC's echo canceller (AEC3) runs on your microphone, always on,
   with moderate noise suppression; no headphones needed. It is a pure-Rust port (sonora) that
   runs inside the app, on your computer.
@@ -94,8 +94,7 @@ All notable changes are listed here. The format follows
 - **Chat asks first, as Talk does.** Press **Invite to chat**: your friend sees "Your friend wants
   to chat." with **Accept** and **Decline**, and nothing either of you writes is shown until they
   accept. Either of you can **End chat** for both at any time, and invite again later. Chat and a
-  call can be open at the same time; ending one never ends the other. With a friend whose app is
-  older (0.6.0), chat stays open without asking, as before, and the chat says so.
+  call can be open at the same time; ending one never ends the other.
 - **Updates can now be marked required.** A release that closes a hole no one may keep (a way to
   cheat in online games, say) can be marked required (a `### Required` heading in its notes).
   8th Rank then cannot be used until it is updated: a window over the whole app says "Update

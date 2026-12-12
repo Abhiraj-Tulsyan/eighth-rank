@@ -8,7 +8,9 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import WebSocket from "ws";
 
-export const SUBPROTOCOL = "eighth-rank.1";
+/** The protocol the relay serves (2: the only one; 0.6.0's 1 is refused). */
+export const VERSION = 2;
+export const SUBPROTOCOL = `eighth-rank.${VERSION}`;
 export const SEALED_SIZE = 296;
 export const RECEIPT_SIZE = 24;
 export const STAMPED_SIZE = RECEIPT_SIZE + SEALED_SIZE;
@@ -23,14 +25,14 @@ export function randomRoom() {
 /** A handshake frame (contract §3.1) of join attempt `attempt`: header, then `payloadLength` filler bytes. */
 export function handshakeFrame(role, attempt, payloadLength = 33) {
   const bytes = randomBytes(4 + payloadLength);
-  bytes.set([1, 1, ROLE[role], attempt]);
+  bytes.set([VERSION, 1, ROLE[role], attempt]);
   return bytes;
 }
 
 /** A sealed frame (contract §3.2): header, game, seq, then filler where the nonce and ciphertext go. */
 export function sealedFrame(role, game, seq) {
   const bytes = randomBytes(SEALED_SIZE);
-  bytes.set([1, 2, ROLE[role], 0]);
+  bytes.set([VERSION, 2, ROLE[role], 0]);
   bytes.writeUInt32BE(game, 4);
   bytes.writeBigUInt64BE(BigInt(seq), 8);
   return bytes;
@@ -78,11 +80,11 @@ export class FakeConnection {
     });
   }
 
-  /** Connects to `<base>/v1/<endpoint>/<room>`. */
-  static open(base, endpoint, room, { timeoutMs = 10_000 } = {}) {
+  /** Connects to `<base>/v2/<endpoint>/<room>` (`version`: another protocol's address, as an older app). */
+  static open(base, endpoint, room, { timeoutMs = 10_000, version = VERSION } = {}) {
     return new Promise((resolve, reject) => {
       // No compression, as the app (tokio-tungstenite without its deflate feature).
-      const ws = new WebSocket(`${base}/v1/${endpoint}/${room}`, [SUBPROTOCOL], {
+      const ws = new WebSocket(`${base}/v${version}/${endpoint}/${room}`, [`eighth-rank.${version}`], {
         handshakeTimeout: timeoutMs,
         perMessageDeflate: false,
       });

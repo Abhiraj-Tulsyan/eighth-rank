@@ -68,7 +68,6 @@ export const STAT_KEYS = [
   "closes.4423",
   "closes.4424",
   "closes.4426",
-  "closes.4427",
   "closes.4429",
   "closes.4500",
   "closes.4503",
@@ -89,11 +88,9 @@ export const STAT_KEYS = [
   "frames.rejected.json",
   "frames.rejected.notAllowed",
   "frames.rejected.first",
-  // Versions: connections refused for an unknown protocol version, or for protocol 1 after
-  // PROTOCOL_1_UNTIL (4426); a join or resume into a room of the other protocol (4426 or 4427);
-  // connections of protocol 1 still served (how many 0.6.0 apps are left).
+  // Versions: connections refused for a protocol version other than 2 (4426), and of those
+  // the ones of protocol 1 (how many 0.6.0 apps still try to play online).
   "versions.refused",
-  "versions.mixed",
   "versions.old",
   // Budget: new games refused because the day was full.
   "budget.refusedCap",
@@ -138,7 +135,7 @@ export const STAT_KEYS = [
   // Cloudflare's GraphQL Analytics API: an answer refused or not understood, or none in 10 s.
   "errors.analytics",
   "errors.analyticsTimeout",
-  // PROTOCOL_1_UNTIL is set but is not a time (it counts as passed).
+  // A voice setting the relay cannot use: only one of CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN, or one not valid.
   "errors.badSetting",
 ] as const;
 

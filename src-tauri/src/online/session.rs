@@ -1125,7 +1125,6 @@ impl Session {
         match closed {
             Closed::Replaced => return self.end(now, OnlineEnd::Replaced),
             Closed::Version => return self.end(now, OnlineEnd::UpdateNeeded),
-            Closed::FriendVersion => return self.end(now, OnlineEnd::FriendUpdateNeeded),
             Closed::Full => {
                 let (opens_at, at) = opens
                     .map(|(_, opens_at, at)| (opens_at.unwrap_or(0), at.unwrap_or(0)))
@@ -3000,7 +2999,6 @@ pub fn end_label(reason: &OnlineEnd) -> EndLabel {
         OnlineEnd::Unreachable => EndLabel::Unreachable,
         OnlineEnd::Full { .. } => EndLabel::Full,
         OnlineEnd::UpdateNeeded => EndLabel::UpdateNeeded,
-        OnlineEnd::FriendUpdateNeeded => EndLabel::FriendUpdateNeeded,
         OnlineEnd::RateLimited => EndLabel::RateLimited,
         OnlineEnd::RelayError => EndLabel::RelayError,
         OnlineEnd::Replaced => EndLabel::Replaced,

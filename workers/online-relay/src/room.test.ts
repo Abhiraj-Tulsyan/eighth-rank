@@ -22,7 +22,6 @@ import {
   resetFiller,
   resume,
   sealed,
-  speak,
   startGame,
   within,
 } from "../test/client";
@@ -1096,91 +1095,38 @@ describe("a refused resume leaves the room exactly as it was", () => {
   });
 });
 
-describe("protocols: a room keeps the one it was made with (2 now; 1 for 0.6.0 until PROTOCOL_1_UNTIL)", () => {
-  test("a room of protocol 1 plays protocol 1 end to end, and refuses protocol 2's frames", async () => {
+describe("protocol 2 only: 0.6.0's protocol 1 has no place in a room", () => {
+  test("every socket answers with protocol 2's subprotocol", async () => {
     const relay = setUp();
-    speak(1);
     const g = await startGame(relay, newRoom());
-    expect(g.creator.link.protocol).toBe("eighth-rank.1");
-    await move(g.creator, g.joiner, "creator", 1, 1);
-    await move(g.joiner, g.creator, "joiner", 1, 1);
-    expect(attachments(relay).every((f) => f.p === 1)).toBe(true);
-    // A frame of protocol 2 in it is a breach of the contract.
-    speak(2);
-    g.creator.send(sealed("creator", 1, 2));
-    await g.creator.refused("bad-frame");
-    expect(await counted(relay)).toMatchObject({ "frames.rejected.version": 1, "versions.old": 2 });
+    expect(g.creator.link.protocol).toBe("eighth-rank.2");
+    expect(g.joiner.link.protocol).toBe("eighth-rank.2");
   });
 
-  test("a room of protocol 2 refuses protocol 1's frames", async () => {
+  test("a 0.6.0 game running when this relay is deployed: its next frame is refused (4400), its resume 4426", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
-    expect(attachments(relay).every((f) => f.p === 2)).toBe(true);
-    speak(1);
-    g.joiner.send(sealed("joiner", 1, 1));
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    // A frame of protocol 1 (0.6.0 has no other) is a breach of the contract.
+    const old = sealed("joiner", 1, 1);
+    old[0] = 1;
+    g.joiner.send(old);
     await g.joiner.refused("bad-frame");
+    expect(await counted(relay)).toMatchObject({ "frames.rejected.version": 1 });
+    // 0.6.0 resumes once after a 4400: the Worker refuses its protocol, and 0.6.0 says "Update to play online".
+    const back = new App(await relay.open(`/v1/resume/${g.room}`, { protocols: ["eighth-rank.1"] }));
+    await back.refused("version");
   });
 
-  test("a join of the other protocol is refused: 0.6.0 is told to update, a 0.7 app that its friend must", async () => {
+  test("a handshake frame of protocol 1 during a join is a breach of the contract", async () => {
     const relay = setUp();
-    // 0.6.0 made the code; 0.7 joins: the friend's app is the old one.
-    speak(1);
-    const old = newRoom();
-    const c = await create(relay, old);
-    speak(2);
-    await new App(await relay.open(`/v2/join/${old}`)).refused("friend-version");
-    // The code still works for an app of its own protocol.
-    speak(1);
-    const j = await join(relay, old);
-    expect(j.joined.attempt).toBe(1);
-    expect((await c.app.json("peer")).state).toBe("joining");
-    // 0.7 made the code; 0.6.0 joins: it gets the version refusal it shows as "Update to play online".
-    speak(2);
     const room = newRoom();
-    await create(relay, room);
-    const refused = new App(await relay.open(`/v1/join/${room}`, { protocols: ["eighth-rank.1"] }));
-    expect(refused.link.protocol).toBe("eighth-rank.1");
-    await refused.refused("version");
-    expect(await counted(relay)).toMatchObject({ "versions.mixed": 2, "closes.4427": 1 });
-  });
-
-  test("a resume of the other protocol is refused and changes nothing; its own takes the seat", async () => {
-    const relay = setUp();
-    speak(1);
-    const g = await startGame(relay, newRoom());
-    g.joiner.link.drop();
-    await relay.settle();
-    speak(2);
-    const other = await resume(relay, g.room, g.tickets.joiner);
-    await other.refused("friend-version");
-    speak(1);
-    const back = await resume(relay, g.room, g.tickets.joiner);
-    expect((await back.json("resumed")).state).toBeDefined();
-    // And the other way: a 0.6.0 app back into a room of protocol 2.
-    speak(2);
-    const h = await startGame(relay, newRoom());
-    h.creator.link.drop();
-    await relay.settle();
-    speak(1);
-    await (await resume(relay, h.room, h.tickets.creator)).refused("version");
-  });
-
-  test("a socket written before protocol 2 (no protocol in its attachment) is one of protocol 1", async () => {
-    const relay = setUp();
-    speak(1);
-    const g = await startGame(relay, newRoom());
-    // As the relay wrote it before it knew protocol 2: no `p`.
-    for (const host of relay.runtime.rooms.values()) {
-      for (const socket of host.sockets) {
-        const f = socket.deserializeAttachment() as Facts | null;
-        if (f) {
-          const { p: _, ...before } = f;
-          socket.serializeAttachment(before);
-        }
-      }
-    }
-    await move(g.creator, g.joiner, "creator", 1, 1);
-    speak(2);
-    await new App(await relay.open(`/v2/join/${g.room}`)).refused("started");
+    const c = await create(relay, room);
+    const j = await join(relay, room);
+    await c.app.json("peer");
+    const old = handshake("joiner");
+    old[0] = 1;
+    j.app.send(old);
+    await j.app.refused("bad-frame");
   });
 });

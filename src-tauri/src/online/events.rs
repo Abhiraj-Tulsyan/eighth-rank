@@ -90,8 +90,6 @@ pub enum OnlineEnd {
         now: u64,
     },
     UpdateNeeded,
-    /// The code's room was made by an app of an older protocol: the friend must update.
-    FriendUpdateNeeded,
     RateLimited,
     RelayError,
     Replaced,

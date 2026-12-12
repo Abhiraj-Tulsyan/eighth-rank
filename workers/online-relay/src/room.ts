@@ -74,6 +74,7 @@ import {
   refusal,
   roleIndex,
   SEAT_WAIT_MS,
+  SUBPROTOCOL,
   sayError,
   subprotocolOf,
   toBase64url,
@@ -118,8 +119,6 @@ type Kind = "pending" | "waiting" | "joining" | "seat";
 /** What the room knows about one connection: its WebSocket attachment (well under 16 KB). */
 export interface Facts {
   v: 1;
-  /** The app's protocol (1 or 2); absent in attachments written before protocol 2: 1. */
-  p?: number;
   room: string;
   kind: Kind;
   role: Role | null;
@@ -217,9 +216,6 @@ interface How {
 
 type Control = ({ type: string } & Record<string, unknown>) | null;
 
-/** A socket's protocol: 1 for attachments written before protocol 2. */
-const versionOf = (f: Facts) => f.p ?? OLD_VERSION;
-
 /** How long the room waits for the Budget object before it goes on without its answer. */
 export const BUDGET_TIMEOUT_MS = 3_000;
 
@@ -245,10 +241,13 @@ function readFacts(ws: RelaySocket): Facts | null {
 
 const seatOf = (view: View, role: Role) => (role === "creator" ? view.creator : view.joiner);
 
+/** The addresses the Worker hands on: /v<version>/create|join|resume/<room>. */
+const CONNECT_PATH = /^\/v(\d{1,6})\/(create|join|resume)\/([^/]+)$/;
+
 /** What is wrong with a binary frame the room did not accept. */
-function frameProblem(bytes: Bytes, role: Role | null, kind: number, version: number): StatKey {
+function frameProblem(bytes: Bytes, role: Role | null, kind: number): StatKey {
   if (bytes.byteLength < HEADER_SIZE) return "frames.rejected.size";
-  if (bytes[0] !== version) return "frames.rejected.version";
+  if (bytes[0] !== VERSION) return "frames.rejected.version";
   const attemptByte = bytes[3] ?? 0;
   const byte3 = kind === KIND_SEALED ? attemptByte === 0 : attemptByte >= 1 && attemptByte <= JOIN_ATTEMPTS;
   if (bytes[1] !== kind || !byte3) return "frames.rejected.kind";
@@ -264,8 +263,6 @@ export class Room {
   private readonly known = new WeakMap<RelaySocket, Facts>();
   /** This event's counts, until they find a socket to stay in (or a report). */
   private tallies: Stats = {};
-  /** The protocol of the connection being answered now (requests are handled one at a time). */
-  private answering: number = VERSION;
   /** The side lane: work that waits on the Budget object or Cloudflare's API, one at a time, in order. */
   private side: Promise<void> = Promise.resolve();
   /** The side work the event being handled started (its handler ends after it). */
@@ -290,7 +287,7 @@ export class Room {
       () => {
         this.count("errors.exception.connect");
         this.count(closeKey(CLOSE_CODES["relay-error"]));
-        return this.carryOut(refusal("relay-error", {}, subprotocolOf(this.answering)));
+        return this.carryOut(refusal("relay-error", {}, SUBPROTOCOL));
       },
     );
   }
@@ -435,7 +432,6 @@ export class Room {
   private facts(room: string, kind: Kind, role: Role | null, now: number, country: string): Facts {
     return {
       v: 1,
-      p: this.answering,
       room,
       kind,
       role,
@@ -470,31 +466,20 @@ export class Room {
       response: new Response(null, {
         status: 101,
         webSocket: pair[0],
-        headers: { "Sec-WebSocket-Protocol": subprotocolOf(versionOf(f)) },
+        headers: { "Sec-WebSocket-Protocol": SUBPROTOCOL },
       }),
     };
   }
 
   /** A refusal of a new connection; its request is counted on a socket that stays, if any. */
-  private refuse(code: ErrorCode, extra: Record<string, unknown> = {}): Response {
+  private refuse(code: ErrorCode, extra: Record<string, unknown> = {}, protocol = SUBPROTOCOL): Response {
     this.count(closeKey(CLOSE_CODES[code]));
     const keeper = this.keeper();
     if (keeper) {
       keeper.f.connections += 1;
       this.save(keeper);
     }
-    return refusal(code, extra, subprotocolOf(this.answering));
-  }
-
-  /**
-   * A newcomer of protocol `version` into a room whose other socket speaks
-   * `room`: refused, with the code the newcomer's app understands. An older
-   * app (0.6.0) gets the version refusal it shows as "Update to play online";
-   * a newer one is told its friend's app is the older one.
-   */
-  private mixedVersions(version: number, room: number): Response {
-    this.count("versions.mixed");
-    return this.refuse(version < room ? "version" : "friend-version");
+    return refusal(code, extra, protocol);
   }
 
   /**
@@ -787,12 +772,17 @@ export class Room {
     } catch {
       // Not JSON: nothing to add.
     }
-    const match = /^\/v([12])\/(create|join|resume)\/([^/]+)$/.exec(new URL(request.url).pathname);
+    const match = CONNECT_PATH.exec(new URL(request.url).pathname);
     const room = match?.[3] ?? "";
     if (!match || !ROOM_PATTERN.test(room)) return new Response("not found", { status: 404 });
-    // The Worker let this version in; the room keeps the one it was made with.
-    this.answering = Number(match[1]);
-    if (this.answering === OLD_VERSION) this.count("versions.old");
+    // This Worker refuses every other version, but during a deploy the Worker of the one
+    // before (0.6.0's relay served protocol 1) runs side by side with this code for a while:
+    // what it hands on is refused here as this Worker would.
+    if (match[1] !== String(VERSION)) {
+      this.count("versions.refused");
+      if (match[1] === String(OLD_VERSION)) this.count("versions.old");
+      return this.refuse("version", {}, subprotocolOf(Number(match[1])));
+    }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("expected a WebSocket", { status: 426 });
     }
@@ -838,8 +828,6 @@ export class Room {
       this.count("joins.notFound");
       return this.refuse("not-found");
     }
-    if (versionOf(creator.f) !== this.answering)
-      return this.mixedVersions(this.answering, versionOf(creator.f));
     if (creator.f.kind === "joining") {
       const current = view.joiner;
       if (current && now - current.f.joined < JOIN_STALE_MS) {
@@ -904,7 +892,7 @@ export class Room {
         return this.close([{ s, code: "too-fast" }]);
       }
       this.count("frames.rateDropped");
-      const frame = bytes && s.f.role ? readSealed(bytes, s.f.role, versionOf(s.f)) : null;
+      const frame = bytes && s.f.role ? readSealed(bytes, s.f.role) : null;
       this.send(s, "error", { code: "rate", ...(frame ? { game: frame.game, seq: frame.seq } : {}) });
       return;
     }
@@ -966,9 +954,7 @@ export class Room {
     let code: ErrorCode;
     if (bytes) {
       code = "bad-frame";
-      this.count(
-        frameProblem(bytes, s.f.role, s.f.kind === "seat" ? KIND_SEALED : KIND_HANDSHAKE, versionOf(s.f)),
-      );
+      this.count(frameProblem(bytes, s.f.role, s.f.kind === "seat" ? KIND_SEALED : KIND_HANDSHAKE));
     } else if (control) {
       code = "not-allowed";
       this.count("frames.rejected.notAllowed");
@@ -1000,7 +986,7 @@ export class Room {
     const used = s?.f.attempts ?? 0;
     const current = s?.f.kind === "joining" ? used : 0;
     let attempt: number | null = null;
-    if (bytes) attempt = handshakeAttempt(bytes, "creator", s ? versionOf(s.f) : VERSION);
+    if (bytes) attempt = handshakeAttempt(bytes, "creator");
     else if (control?.type === "start" || control?.type === "failed") attempt = attemptOf(control);
     if (attempt === null || attempt < 1 || attempt > used) return "bad";
     if (attempt === current) return "current";
@@ -1038,7 +1024,7 @@ export class Room {
   }
 
   private async joinerJoining(s: Socket, bytes: Bytes | null, control: Control) {
-    if (bytes && handshakeAttempt(bytes, "joiner", versionOf(s.f)) === s.f.attempts) {
+    if (bytes && handshakeAttempt(bytes, "joiner") === s.f.attempts) {
       const creator = this.view().creator;
       if (creator && trySend(creator.ws, bytes)) this.count("frames.handshake");
       return;
@@ -1111,7 +1097,7 @@ export class Room {
   private async sealed(s: Socket, bytes: Bytes | null, control: Control, arrived: number): Promise<void> {
     if (control && isVoiceType(control.type)) return this.voice(s, control);
     const role = s.f.role;
-    const frame = bytes && role ? readSealed(bytes, role, versionOf(s.f)) : null;
+    const frame = bytes && role ? readSealed(bytes, role) : null;
     if (!frame || !role) return this.protocolError(s, bytes, control);
     // A resend keeps the stamp of its receipt, if the receipt is the relay's for this frame.
     const kept = frame.receipt
@@ -1168,12 +1154,6 @@ export class Room {
     }
     // A refused resume changes nothing in the room: only the new socket is closed.
     const view = this.view();
-    // The room keeps the protocol it was made with.
-    const present = [view.creator, view.joiner].find((x): x is Socket => x !== undefined);
-    if (present && versionOf(present.f) !== versionOf(s.f)) {
-      this.count("versions.mixed");
-      return this.close([{ s, code: versionOf(s.f) < versionOf(present.f) ? "version" : "friend-version" }]);
-    }
     const seats = [view.creator, view.joiner].filter((x): x is Socket => x?.f.kind === "seat");
     const waiting = [view.creator, view.joiner].find((x) => x && x.f.kind !== "seat");
     const inUse = () => {

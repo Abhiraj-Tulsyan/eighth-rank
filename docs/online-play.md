@@ -515,8 +515,8 @@ after every move"; `src/features/online/board.ts`):
 - **Compulsory**: an optional mark would let a changed app pretend to be old and
   leave the check out, so it is protocol 2 (`/v2/`, `eighth-rank.2`, `hello`'s
   protocol 2, the version byte of every frame and of the key's transcript), and a
-  protocol 2 app never speaks protocol 1. The relay serves protocol 1 (0.6.0) only
-  until `PROTOCOL_1_UNTIL`, and a room keeps the protocol it was made with
+  protocol 2 app never speaks protocol 1. The relay serves protocol 2 only: 0.6.0
+  (protocol 1) cannot play online any more and is told to update
   ([online-relay-protocol.md](online-relay-protocol.md) §1, "Versions").
 - A later version can add types in the reserved ranges, and the lobby gets endpoints of
   its own (`/v1/lobby`), so phase 1's frames do not change.
@@ -690,9 +690,11 @@ and no take-backs.
     version first. Check your connection and try again." with **Retry**.
 - A game in progress is never stopped by a new release. Installing waits until the game
   ends.
-- **The relay accepts only the current protocol version.** In a release that changes
-  the protocol, it also accepts the previous one for 12 hours, so games already running
-  can finish. `hello` checks that both apps run the same protocol.
+- **The relay accepts only the current protocol version.** A release that changes the
+  protocol ends online play for the versions before it at once (owner, 2026-12-13, for
+  0.7.0): they get the version refusal and say "Update to play online", and their games
+  still running when the new relay is deployed end there. `hello` checks that both apps
+  run the same protocol.
 
 ## 12. Saved locally (no migration)
 

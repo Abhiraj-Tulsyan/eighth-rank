@@ -242,7 +242,6 @@ pub enum EndLabel {
     Unreachable,
     Full,
     UpdateNeeded,
-    FriendUpdateNeeded,
     RateLimited,
     RelayError,
     Replaced,
