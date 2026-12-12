@@ -29,6 +29,10 @@ enabled = false
 #   VOICE_MAX_CALL_MINUTES  optional: the longest call (5-240; 120)
 #   VOICE_ESTIMATE_KBITS    optional: the estimate per listener (48-200; 80)
 #   VOICE_PERIOD_START_DAY  optional: the day a voice month starts (1-28; 1)
+# Cloudflare's own measure of the voice egress (src/usage.ts), both optional
+# secrets; without them the relay's meter alone decides:
+#   CF_ACCOUNT_ID           the account's id (32 hex characters)
+#   CF_ANALYTICS_TOKEN      an API token with Account Analytics: Read only
 [vars]
 # Games that may start in one UTC day (owner, 2026-12-11).
 DAILY_GAME_CAP = "5000"

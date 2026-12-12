@@ -61,6 +61,15 @@
  * {"ok":false,"reason":"off"|"month"|"expired"|"max-length"}. Rows keep no
  * address and nothing of a call once it has ended: only the period's totals.
  *
+ * **Cloudflare's own measure** (src/usage.ts), when `CF_ACCOUNT_ID` and
+ * `CF_ANALYTICS_TOKEN` are set: the alarm asks Cloudflare every 5 minutes for
+ * the bytes Realtime sent (since the 1st of the month and over the last 30
+ * days, the larger), and a new call fits only if both the meter (reserved +
+ * ended) and that measure, plus what it cannot show yet (the open leases'
+ * reservations and the calls that ended from 15 minutes before it on), leave
+ * room for one more lease. A measure older than 15 minutes, a failed or late
+ * answer (counted), or no settings: the meter alone decides.
+ *
  * **No lost updates.** Durable Objects let another request in while one waits
  * on the network (Cloudflare: "Input gates only protect during storage
  * operations"). So every request reads, changes and writes its rows with no
@@ -73,7 +82,24 @@
 import type { BudgetState, Env, SqlStorage } from "./env";
 import { nextUtcMidnight, ROOM_PATTERN } from "./protocol";
 import { closeTracks, RealtimeError } from "./realtime";
-import { type Countries, merge, mergeCountries, readCountries, readStats, type Stats } from "./stats";
+import {
+  type Countries,
+  merge,
+  mergeCountries,
+  readCountries,
+  readStats,
+  type StatKey,
+  type Stats,
+} from "./stats";
+import {
+  measureUsage,
+  RECENT_KEEP_MS,
+  readAnalytics,
+  USAGE_EVERY_MS,
+  USAGE_FRESH_MS,
+  USAGE_LAG_MS,
+  UsageError,
+} from "./usage";
 import {
   CALL_PATTERN,
   DEFAULT_MAX_CALL_MINUTES,
@@ -340,6 +366,22 @@ export class Budget {
         PRIMARY KEY (room, call)
       )`,
     );
+    // Cloudflare's last measure of the voice egress (one row), and calls that ended lately
+    // (bytes and time only, kept 30 minutes) to add to it while Cloudflare cannot show them yet.
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS voice_usage (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        polled_at INTEGER NOT NULL,
+        measured_at INTEGER,
+        bytes INTEGER
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS voice_recent (
+        ended_at INTEGER NOT NULL,
+        bytes INTEGER NOT NULL
+      )`,
+    );
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS days (
         day TEXT PRIMARY KEY,
@@ -454,7 +496,8 @@ export class Budget {
       day.calls += 1;
       const { verdict, leases, closing } = this.voice(url.pathname, body, now, day);
       this.save(now, day);
-      if (leases) await this.reschedule();
+      // The alarm moves with the leases; it is also set when Cloudflare's measure is due.
+      if (leases || this.usageDue(now)) await this.reschedule();
       await this.closeAll(closing);
       return verdict === null ? answer(400, { error: "bad request" }) : answer(200, verdict);
     }
@@ -533,10 +576,84 @@ export class Budget {
     );
   }
 
-  /** Whether one more call fits in this period: the used part and a first lease stay within the limit. */
-  private fits(settings: VoiceSettings, now: number): boolean {
+  /**
+   * Whether one more call fits in this period: the used part and a first lease
+   * stay within the limit. The used part is the meter's (reserved + ended),
+   * or Cloudflare's fresh measure plus what it cannot show yet, the larger
+   * (`voice.usage.higher` when Cloudflare's is).
+   */
+  private fits(settings: VoiceSettings, now: number, day: Day): boolean {
     const p = this.voicePeriod(periodOf(now, settings.startDay));
-    return p.reserved + p.ended + leaseBytes(settings.rate) <= settings.limitBytes;
+    const meter = p.reserved + p.ended;
+    const measured = this.measured(now);
+    if (measured > meter) merge(day.stats, { "voice.usage.higher": 1 });
+    return Math.max(meter, measured) + leaseBytes(settings.rate) <= settings.limitBytes;
+  }
+
+  /**
+   * Cloudflare's measure, if fresh (at most 15 minutes old), plus what it
+   * cannot show yet: every open lease's reservation and the calls that ended
+   * from 15 minutes before it on. 0 without a fresh measure.
+   */
+  private measured(now: number): number {
+    const [row] = this.sql.exec("SELECT measured_at, bytes FROM voice_usage WHERE id = 1").toArray();
+    const at = row?.measured_at;
+    const bytes = row?.bytes;
+    if (typeof at !== "number" || typeof bytes !== "number" || now - at > USAGE_FRESH_MS) return 0;
+    const [open] = this.sql.exec("SELECT COALESCE(SUM(reserved), 0) AS n FROM voice_lease").toArray();
+    const [recent] = this.sql
+      .exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM voice_recent WHERE ended_at >= ?", at - USAGE_LAG_MS)
+      .toArray();
+    return bytes + Number(open?.n ?? 0) + Number(recent?.n ?? 0);
+  }
+
+  /** When Cloudflare was last asked (0: never). */
+  private polledAt(): number {
+    const [row] = this.sql.exec("SELECT polled_at FROM voice_usage WHERE id = 1").toArray();
+    return typeof row?.polled_at === "number" ? row.polled_at : 0;
+  }
+
+  /** Whether Cloudflare's measure is due (its settings are there and 5 minutes have passed). */
+  private usageDue(now: number): boolean {
+    return readAnalytics(this.env) !== null && now >= this.polledAt() + USAGE_EVERY_MS;
+  }
+
+  /**
+   * Asks Cloudflare for its measure, if it is due. The time of asking is
+   * written first (so a second alarm does not ask again meanwhile), the
+   * answer after; what failed is counted in the day's row, read again then.
+   */
+  private async measureIfDue(now: number): Promise<void> {
+    const analytics = readAnalytics(this.env);
+    if (analytics === null || now < this.polledAt() + USAGE_EVERY_MS) return;
+    this.sql.exec(
+      `INSERT INTO voice_usage (id, polled_at) VALUES (1, ?)
+       ON CONFLICT(id) DO UPDATE SET polled_at = excluded.polled_at`,
+      now,
+    );
+    let key: StatKey;
+    if (analytics === "invalid") key = "errors.badSetting";
+    else {
+      try {
+        const bytes = await measureUsage(analytics, now);
+        this.sql.exec(
+          "UPDATE voice_usage SET measured_at = ?, bytes = ? WHERE id = 1",
+          now,
+          Math.round(bytes),
+        );
+        key = "voice.usage.measured";
+      } catch (error) {
+        key = error instanceof UsageError && error.timedOut ? "errors.analyticsTimeout" : "errors.analytics";
+      }
+    }
+    const limits = readLimits(this.env);
+    if (!limits) return;
+    const at = Date.now();
+    const day = this.today(at, limits);
+    const counted: Stats = {};
+    counted[key] = 1;
+    merge(day.stats, counted);
+    this.save(at, day);
   }
 
   /**
@@ -548,18 +665,25 @@ export class Budget {
     else await this.storage.setAlarm(at);
   }
 
+  /** The alarm: at the earliest lease's end, or when Cloudflare's measure is next due, whichever is first. */
   private async reschedule(): Promise<void> {
     const [row] = this.sql.exec("SELECT MIN(lease_end) AS next FROM voice_lease").toArray();
-    const next = row?.next;
-    await this.schedule(typeof next === "number" ? next : null);
+    const lease = typeof row?.next === "number" ? row.next : null;
+    const usage = readAnalytics(this.env) === null ? null : this.polledAt() + USAGE_EVERY_MS;
+    const times = [lease, usage].filter((t): t is number => t !== null);
+    await this.schedule(times.length > 0 ? Math.min(...times) : null);
   }
 
   /** Ends a lease: the period keeps what the call used, not what it reserved; nothing of the call stays. */
   private endLease(l: Lease, now: number, day: Day): void {
     const p = this.voicePeriod(l.period);
+    const used = usedBytes(now - l.started, l.rate);
     p.reserved = Math.max(0, p.reserved - l.reserved);
-    p.ended += usedBytes(now - l.started, l.rate);
+    p.ended += used;
     this.saveVoicePeriod(p);
+    // For Cloudflare's measure, which may not show it yet: its bytes and when it ended.
+    this.sql.exec("DELETE FROM voice_recent WHERE ended_at < ?", now - RECENT_KEEP_MS);
+    this.sql.exec("INSERT INTO voice_recent (ended_at, bytes) VALUES (?, ?)", now, used);
     this.sql.exec("DELETE FROM voice_lease WHERE room = ? AND call = ?", l.room, l.call);
     const minutes = Math.round((Math.max(0, now - l.started) / 60_000) * 2);
     if (minutes > 0) merge(day.stats, { "voice.listenerMinutes": minutes });
@@ -579,7 +703,7 @@ export class Budget {
     const settings = readVoiceSettings(this.env);
     if (path === "/voice/check") {
       if (!settings) return answer({ ok: false, reason: "off" });
-      return answer(this.fits(settings, now) ? { ok: true } : { ok: false, reason: "month" });
+      return answer(this.fits(settings, now, day) ? { ok: true } : { ok: false, reason: "month" });
     }
     if (path === "/voice/seat") {
       const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
@@ -610,7 +734,7 @@ export class Budget {
       case "/voice/start": {
         if (lease) return answer({ ok: true, leaseEnd: lease.leaseEnd });
         if (!settings) return answer({ ok: false, reason: "off" });
-        if (!this.fits(settings, now)) return answer({ ok: false, reason: "month" });
+        if (!this.fits(settings, now, day)) return answer({ ok: false, reason: "month" });
         const reserved = leaseBytes(settings.rate);
         const period = periodOf(now, settings.startDay);
         const p = this.voicePeriod(period);
@@ -715,9 +839,11 @@ export class Budget {
       merge(scratch.stats, { "voice.ended.expired": 1 });
     }
     if (day && limits && expired.length > 0) this.save(now, day);
+    // Cloudflare's measure, when due (its time of asking is written before the question).
+    const measuring = this.measureIfDue(now);
     await this.reschedule();
     // Then their tracks at Cloudflare (already closed, or Cloudflare unreachable: the leases ended all the same).
-    await this.closeAll(closing);
+    await Promise.all([this.closeAll(closing), measuring]);
   }
 
   /** The voice numbers for GET /state (tests and checks): this period's totals and the open leases. */
@@ -725,6 +851,15 @@ export class Budget {
     const settings = readVoiceSettings(this.env);
     const p = this.voicePeriod(periodOf(now, settings?.startDay ?? 1));
     const [count] = this.sql.exec("SELECT COUNT(*) AS n FROM voice_lease").toArray();
-    return { ...p, leases: Number(count?.n ?? 0), limitBytes: settings?.limitBytes ?? null };
+    const [usage] = this.sql.exec("SELECT measured_at, bytes FROM voice_usage WHERE id = 1").toArray();
+    return {
+      ...p,
+      leases: Number(count?.n ?? 0),
+      limitBytes: settings?.limitBytes ?? null,
+      // Cloudflare's last measure (bytes, when), and what a check now takes as used (0: no fresh measure).
+      measuredBytes: typeof usage?.bytes === "number" ? usage.bytes : null,
+      measuredAt: typeof usage?.measured_at === "number" ? usage.measured_at : null,
+      measuredNow: this.measured(now),
+    };
   }
 }

@@ -117,6 +117,10 @@ export interface BudgetState {
     calls: number;
     leases: number;
     limitBytes: number | null;
+    /** Cloudflare's last measure of the voice egress, and what a check takes as used now (src/usage.ts). */
+    measuredBytes: number | null;
+    measuredAt: number | null;
+    measuredNow: number;
   };
 }
 

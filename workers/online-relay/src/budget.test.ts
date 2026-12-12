@@ -393,6 +393,10 @@ describe("the monthly voice budget (protocol §11)", () => {
       calls: 1,
       leases: 1,
       limitBytes: 2e9,
+      // Without CF_ACCOUNT_ID and CF_ANALYTICS_TOKEN, Cloudflare is never asked.
+      measuredBytes: null,
+      measuredAt: null,
+      measuredNow: 0,
     });
     expect(b.storage.alarm).toBe(T0 + LEASE_MS);
     const tracks = { room: ROOM, call: CALL, seat: 0, session: "s-a", mids: ["0", "r1"] };

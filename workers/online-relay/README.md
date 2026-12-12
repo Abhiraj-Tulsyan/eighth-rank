@@ -97,6 +97,17 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   put any of them in `wrangler.toml`'s `[vars]`: a variable of the same name
   replaces the secret at the next deploy. The month's numbers are in
   `GET /v1/stats` (`voice.*`).
+- **Cloudflare's own measure of the voice egress** (optional; protocol §11.5,
+  `src/usage.ts`): with both secrets set, the Budget asks Cloudflare's GraphQL
+  Analytics API every 5 minutes and a new call fits only if Cloudflare's figure
+  (plus what it cannot show yet) leaves room too. Without them the relay's own
+  meter decides alone. The token needs only Account Analytics: Read:
+
+  ```sh
+  npx wrangler@4.172.1 secret put CF_ACCOUNT_ID       < ~/.secrets/eighth-rank/cf-account-id
+  npx wrangler@4.172.1 secret put CF_ANALYTICS_TOKEN  < ~/.secrets/eighth-rank/cf-analytics-token
+  pnpm relay:usage-live   # the same question once, read-only, from those files: totals only, never the token
+  ```
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.

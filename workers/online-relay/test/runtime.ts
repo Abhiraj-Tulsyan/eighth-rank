@@ -22,6 +22,7 @@ import type { Env, ObjectNamespace, RateLimit, RelaySocket } from "../src/env";
 import { createRelay } from "../src/index";
 import { OPEN } from "../src/protocol";
 import { Room } from "../src/room";
+import { FakeGraphql, GRAPHQL_TEST_URL } from "./fake-graphql";
 import { FakeRealtime, VOICE_ENV } from "./fake-realtime";
 
 const CONNECTING = 0;
@@ -317,8 +318,10 @@ export class Runtime {
   readonly limiter: FakeRateLimiter;
   readonly budgetStorage = new FakeStorage();
   readonly budgetSql = this.budgetStorage.sql;
-  /** Cloudflare Realtime's API, faked: the only address the relay may fetch. */
+  /** Cloudflare Realtime's API, faked: with the GraphQL API below, the only addresses the relay may fetch. */
   readonly realtime = new FakeRealtime();
+  /** Cloudflare's GraphQL Analytics API, faked (asked only when a test sets the analytics settings). */
+  readonly graphql = new FakeGraphql();
   budgetInstance: Budget | null = null;
   budgetCalls: { path: string; body: unknown }[] = [];
   /** Makes the budget fail (as if unreachable), when it returns true. */
@@ -394,10 +397,13 @@ export class Runtime {
     );
     vi.stubGlobal("Response", RuntimeResponse);
     vi.stubGlobal("WebSocketRequestResponsePair", AutoResponsePair);
-    // No network: the relay's only outbound requests go to the fake Realtime API.
-    vi.stubGlobal("fetch", (input: Request | string, init?: RequestInit) =>
-      runtime.realtime.handle(new Request(input, init)),
-    );
+    // No network: the relay's only outbound requests go to the fake Realtime and GraphQL APIs.
+    vi.stubGlobal("fetch", (input: Request | string, init?: RequestInit) => {
+      const request = new Request(input, init);
+      return request.url === GRAPHQL_TEST_URL
+        ? runtime.graphql.handle(request)
+        : runtime.realtime.handle(request);
+    });
   }
 
   /**

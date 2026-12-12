@@ -51,12 +51,15 @@ describe("wrangler.toml", () => {
       "VOICE_MAX_CALL_MINUTES",
       "VOICE_ESTIMATE_KBITS",
       "VOICE_PERIOD_START_DAY",
+      "CF_ACCOUNT_ID",
+      "CF_ANALYTICS_TOKEN",
     ]) {
       expect(toml).toContain(secret);
       expect(settings).not.toMatch(new RegExp(`\\b${secret}\\b`));
       expect(Object.keys(vars)).not.toContain(secret);
     }
     expect(settings).not.toMatch(/REALTIME_API_BASE/);
+    expect(settings).not.toMatch(/CF_GRAPHQL_URL/);
   });
 
   test("two SQLite-backed Durable Object classes, bound as ROOM and BUDGET, and exported by the Worker", () => {

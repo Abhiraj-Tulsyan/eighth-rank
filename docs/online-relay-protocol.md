@@ -751,6 +751,8 @@ deploy, so every voice setting is a secret (`wrangler secret put`, piped, as
 | `VOICE_ESTIMATE_KBITS` | no | whole number 48–200 | 80 | voice off |
 | `VOICE_PERIOD_START_DAY` | no | whole number 1–28 | 1 | voice off |
 | `REALTIME_API_BASE` | no (tests and local fakes only) | `https://…`, or `http://127.0.0.1…`/`http://localhost…`, no trailing `/` | Cloudflare's | voice off |
+| `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` | no (both or neither) | the account's id, `^[0-9a-f]{32}$`; an API token with Account Analytics: Read only, `^[A-Za-z0-9_-]{20,256}$` | the meter alone decides | the meter alone decides (`errors.badSetting`) |
+| `CF_GRAPHQL_URL` | no (tests and local fakes only) | as `REALTIME_API_BASE` | Cloudflare's | the meter alone decides |
 
 ### 11.5 The monthly voice budget (the Budget object)
 
@@ -767,11 +769,32 @@ refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
   from the call's start. At the end the period keeps the call's real time × 2 ×
   the rate instead of its reservation.
 - **Check** (before ringing, and at the first `voice-open`): allowed only if
-  reserved + used + one lease ≤ `VOICE_MONTHLY_LIMIT_GB` × 10⁹ bytes.
+  max(meter, measured) + one lease ≤ `VOICE_MONTHLY_LIMIT_GB` × 10⁹ bytes, where
+  the meter is reserved + used, and measured (0 without a fresh measure) is
+  Cloudflare's own figure plus what it cannot show yet (below).
+- **Cloudflare's measure** (when `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` are
+  set; `src/usage.ts`): every 5 minutes the Budget's alarm asks Cloudflare's
+  GraphQL Analytics API (`https://api.cloudflare.com/client/v4/graphql`) for
+  `sum { egressBytes }` of `callsUsageAdaptiveGroups` (SFU) +
+  `callsTurnUsageAdaptiveGroups` (TURN) in two windows, since the 1st of the
+  month (UTC) and over the last 30 days, and keeps the larger with its time
+  (`voice.usage.measured`). A check then takes that figure + every open lease's
+  reservation + the calls that ended from 15 minutes before the measure on
+  (Cloudflare may not show them yet; the Budget keeps ended calls' bytes and
+  times for 30 minutes, nothing else). A measure older than 15 minutes is not
+  used. GraphQL errors, an HTTP error, an answer of another shape
+  (`errors.analytics`) or none in 10 s (`errors.analyticsTimeout`) leave the
+  last measure in place (until it is 15 minutes old) and the meter decides
+  after that. The question holds the account id and times only; the answer is
+  four totals; the token is never in a row, a number or an error.
+  `pnpm relay:usage-live` asks the same question once (read-only) with the
+  maintainer's own files, to check it against the real account.
 - **Period**: the calendar month in UTC (`YYYY-MM`); with
   `VOICE_PERIOD_START_DAY` d, days before the d-th belong to the previous month's
   period. A call's bytes stay in the period it started in.
-- **Alarm**: set to the earliest lease's end. Each lease past its end (its room
+- **Alarm**: set to the earliest lease's end, or Cloudflare's next measure when
+  that comes first (every 5 minutes once a voice request has come, when the
+  measure's settings are there). Each lease past its end (its room
   vanished, or neither seat sent anything until the lease ran out) is ended and
   its bytes counted, all leases at once; then their tracks are closed at
   Cloudflare (best effort; closing twice is harmless; without the secret nothing
@@ -785,7 +808,10 @@ refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
   finds the lease ended (`expired`), never half-renewed; a lease ends once.
 - **Storage**: `voice_period(period, reserved, ended, calls)` and, while a call
   lasts, `voice_lease(room, call, period, started, lease_end, reserved, rate,
-  sessions)`. Nothing of a call stays after it ended but the period's totals.
+  sessions)`; `voice_usage(polled_at, measured_at, bytes)` (Cloudflare's last
+  measure) and `voice_recent(ended_at, bytes)` (calls ended in the last 30
+  minutes). Nothing of a call stays after it ended but the period's totals and,
+  for 30 minutes, its bytes and end time.
 - Stats ([online-relay-stats.md](online-relay-stats.md)): `voice.checks`,
   `voice.calls`, `voice.refused.*`, `voice.ended.*`, `voice.listenerMinutes`.
 

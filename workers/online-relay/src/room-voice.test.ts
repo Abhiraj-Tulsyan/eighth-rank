@@ -20,6 +20,7 @@ import {
   startCall,
   startGame,
 } from "../test/client";
+import { ANALYTICS_ENV } from "../test/fake-graphql";
 import { APP_ID, APP_SECRET, TEST_BASE } from "../test/fake-realtime";
 import { counted, type ModelRelay, setUp, T0, tearDown } from "../test/fakes";
 import { ServerSocket } from "../test/runtime";
@@ -103,6 +104,23 @@ describe("refusals", () => {
     relay.runtime.budgetSql.exec("UPDATE voice_period SET ended = 988000000");
     g.creator.sendJson({ type: "voice-check", call: CALL });
     expect(await g.creator.json("voice-ready")).toMatchObject({ call: CALL });
+  });
+
+  test("Cloudflare's own measure (its settings set) refuses a call the meter would let in; its token stays out of everything", async () => {
+    const { relay, g } = await game({ ...ANALYTICS_ENV });
+    relay.runtime.graphql.month = 2e9; // the month used up, by Cloudflare's count
+    // The first check: nothing measured yet, the meter decides; it sets the Budget's alarm.
+    g.creator.sendJson({ type: "voice-check", call: CALL });
+    expect(await g.creator.json("voice-ready")).toMatchObject({ call: CALL });
+    expect(await relay.alarm()).toBe(true);
+    expect(relay.runtime.graphql.questions).toHaveLength(1);
+    g.creator.sendJson({ type: "voice-check", call: CALL });
+    expect(await g.creator.json("voice-unavailable")).toMatchObject({ call: CALL, reason: "month" });
+    expect(await open(g.joiner)).toMatchObject({ type: "voice-unavailable", reason: "month" });
+    expect(relay.realtime.requests).toEqual([]);
+    const everything = JSON.stringify([await counted(relay), await relay.budgetRows(), attachments(relay)]);
+    expect(everything).not.toContain(ANALYTICS_ENV.CF_ANALYTICS_TOKEN);
+    expect(everything).not.toContain(ANALYTICS_ENV.CF_ACCOUNT_ID);
   });
 
   test("the budget unreachable: service, and nothing reaches Cloudflare", async () => {
