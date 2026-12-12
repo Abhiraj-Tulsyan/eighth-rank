@@ -27,7 +27,6 @@ import {
 import {
   IconArrowBack,
   IconArrowsUpDown,
-  IconChessKnight,
   IconDeviceFloppy,
   IconEraser,
   IconFileImport,
@@ -170,6 +169,28 @@ function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
             onChange={(placement) => store().setPlacement(placement)}
             onPlace={(square) => store().place(square)}
             onPick={(code) => store().pick(code)}
+            tools={
+              <>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconEraser size={14} />}
+                  onClick={() => store().clear()}
+                >
+                  Clear board
+                </Button>
+                <Tooltip label="Flip board" openDelay={400}>
+                  <ActionIcon
+                    variant="default"
+                    size={30}
+                    aria-label="Flip board"
+                    onClick={() => store().flip()}
+                  >
+                    <IconArrowsUpDown size={16} />
+                  </ActionIcon>
+                </Tooltip>
+              </>
+            }
           />
         </div>
       </div>
@@ -194,35 +215,9 @@ function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
               </Group>
             )}
             <Group gap="xs">
-              <Button
-                size="xs"
-                variant="default"
-                leftSection={<IconEraser size={14} />}
-                onClick={() => store().clear()}
-              >
-                Clear board
-              </Button>
-              <Button
-                size="xs"
-                variant="default"
-                leftSection={<IconChessKnight size={14} />}
-                onClick={() => store().startFrom("start")}
-              >
-                Starting position
-              </Button>
               <Button size="xs" variant="default" onClick={() => store().startFrom("analysis")}>
                 From the Analysis board
               </Button>
-              <Tooltip label="Flip board" openDelay={400}>
-                <ActionIcon
-                  variant="default"
-                  size={30}
-                  aria-label="Flip board"
-                  onClick={() => store().flip()}
-                >
-                  <IconArrowsUpDown size={16} />
-                </ActionIcon>
-              </Tooltip>
             </Group>
             <FenLoader />
 

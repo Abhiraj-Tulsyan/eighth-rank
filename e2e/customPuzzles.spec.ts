@@ -204,6 +204,32 @@ test.describe("create your own puzzle", () => {
     await expect(page.getByTestId("custom-puzzles-empty")).toBeVisible();
   });
 
+  test("Clear board and Flip board sit under the board, on the right; there is no Starting position button", async ({
+    page,
+  }) => {
+    await openMadeByYou(page);
+    await page.getByRole("button", { name: "Create a puzzle" }).click();
+    await expect(page.getByRole("button", { name: "Starting position" })).toHaveCount(0);
+    await dragOn(page, "White king", "g1");
+    await dragOn(page, "Black king", "h8");
+    await expect(boardFen(page)).toHaveAttribute("data-fen", "7k/8/8/8/8/8/8/6K1");
+    const tools = page.getByTestId("editor-tools");
+    const clear = tools.getByRole("button", { name: "Clear board" });
+    // Under the lower palette and at the board's right edge.
+    const [board, lower, button] = await Promise.all([
+      boardFen(page).boundingBox(),
+      page.getByRole("group", { name: "White pieces" }).boundingBox(),
+      clear.boundingBox(),
+    ]);
+    if (!board || !lower || !button) throw new Error("no layout");
+    expect(button.y).toBeGreaterThanOrEqual(lower.y + lower.height);
+    expect(Math.abs(button.x + button.width - (board.x + board.width))).toBeLessThanOrEqual(50);
+    await tools.getByRole("button", { name: "Flip board" }).click();
+    await expect(boardFen(page)).toHaveAttribute("data-orientation", "black");
+    await clear.click();
+    await expect(boardFen(page)).toHaveAttribute("data-fen", "8/8/8/8/8/8/8/8");
+  });
+
   test("a puzzle with a reply: your moves are checked and the reply is played for you", async ({ page }) => {
     await openMadeByYou(page, "?madepuzzles=sample");
     await expect(rows(page)).toHaveCount(2);

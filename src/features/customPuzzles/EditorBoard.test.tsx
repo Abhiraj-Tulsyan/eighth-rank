@@ -49,6 +49,17 @@ describe("the editor's board", () => {
     expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
   });
 
+  it("shows the board's own buttons last, under the lower palette, only when given", () => {
+    const { rerender } = renderWithMantine(<EditorBoard {...props()} />);
+    expect(screen.queryByTestId("editor-tools")).not.toBeInTheDocument();
+    rerender(<EditorBoard {...props({ tools: <button type="button">Clear board</button> })} />);
+    const tools = screen.getByTestId("editor-tools");
+    expect(within(tools).getByRole("button", { name: "Clear board" })).toBeInTheDocument();
+    const lower = screen.getByRole("group", { name: "White pieces" });
+    // After the lower palette in the page's order: under it on screen.
+    expect(lower.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("picks a piece with a click, and the picked one again puts it down", async () => {
     const onPick = vi.fn();
     const { rerender } = renderWithMantine(<EditorBoard {...props({ onPick })} />);

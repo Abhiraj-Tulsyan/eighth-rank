@@ -58,11 +58,16 @@ vi.mock("./EditorBoard", () => ({
     onChange(placement: Record<string, string>): void;
     onPlace(square: string): void;
     onPick(code: string | null): void;
+    tools?: ReactNode;
   }) => {
     editor.onChange = p.onChange;
     editor.onPlace = p.onPlace;
     editor.onPick = p.onPick;
-    return <div data-testid="editor-board" data-orientation={p.orientation} data-picked={p.picked ?? ""} />;
+    return (
+      <div data-testid="editor-board" data-orientation={p.orientation} data-picked={p.picked ?? ""}>
+        {p.tools && <div data-testid="editor-tools">{p.tools}</div>}
+      </div>
+    );
   },
 }));
 
@@ -255,20 +260,23 @@ describe("creating a puzzle", () => {
     expect(screen.getByTestId("solution-moves").querySelectorAll("li")).toHaveLength(1);
   });
 
-  it("sets up the position with the panel's controls: start from, clear, flip, a FEN, side to play, castling, en passant", async () => {
+  it("sets up the position with the controls: clear and flip under the board, a FEN, side to play, castling, en passant", async () => {
     backend();
     await openMadeByYou();
     await userEvent.click(await screen.findByRole("button", { name: "Create a puzzle" }));
     const fen = () => screen.getByTestId("editor-fen").textContent;
-    await userEvent.click(screen.getByRole("button", { name: "Starting position" }));
+    // No "Starting position" button (owner: never needed for a puzzle); Clear and Flip sit under the board.
+    expect(screen.queryByRole("button", { name: "Starting position" })).not.toBeInTheDocument();
+    const tools = screen.getByTestId("editor-tools");
+    const input = screen.getByRole("textbox", { name: "FEN" });
+    await userEvent.type(input, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1{Enter}");
     expect(fen()).toBe("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     expect(screen.getByTestId("editor-ready")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Flip board" }));
+    await userEvent.click(within(tools).getByRole("button", { name: "Flip board" }));
     expect(screen.getByTestId("editor-board")).toHaveAttribute("data-orientation", "black");
-    await userEvent.click(screen.getByRole("button", { name: "Clear board" }));
+    await userEvent.click(within(tools).getByRole("button", { name: "Clear board" }));
     expect(fen()).toBe("8/8/8/8/8/8/8/8 w - - 0 1");
 
-    const input = screen.getByRole("textbox", { name: "FEN" });
     await userEvent.type(input, "nonsense");
     await userEvent.click(screen.getByRole("button", { name: "Load" }));
     expect(

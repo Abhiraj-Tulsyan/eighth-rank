@@ -9,7 +9,7 @@ import { Chessground } from "@lichess-org/chessground";
 import type { Api } from "@lichess-org/chessground/api";
 import type { Pieces } from "@lichess-org/chessground/types";
 import { IconCheck } from "@tabler/icons-react";
-import { type MouseEvent, type TouchEvent, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, type TouchEvent, useLayoutEffect, useRef } from "react";
 import classes from "@/features/board/Board.module.css";
 import type { Color, SquareName } from "@/features/game/game";
 import { PieceIcon } from "@/features/learn/vision/PositionMemoryPlay";
@@ -48,6 +48,8 @@ export interface EditorBoardProps {
   onPlace(square: SquareName): void;
   /** A palette piece clicked (null: the picked one clicked again). */
   onPick(code: PieceCode | null): void;
+  /** Buttons for the board itself (Clear board, Flip board), on the right under the lower palette. */
+  tools?: ReactNode;
 }
 
 function Palette({
@@ -165,7 +167,7 @@ export function EditorBoard(props: EditorBoardProps) {
     />
   );
   return (
-    <div className={`${classes.frame} ${own.editorFrame}`}>
+    <div className={`${classes.frame} ${own.editorFrame}${props.tools ? ` ${own.withTools}` : ""}`}>
       <div className={classes.group}>
         <div className={classes.column}>
           <div className={own.paletteRow}>{palette(top)}</div>
@@ -183,6 +185,11 @@ export function EditorBoard(props: EditorBoardProps) {
             />
           </div>
           <div className={own.paletteRow}>{palette(bottom)}</div>
+          {props.tools && (
+            <div className={own.toolsRow} data-testid="editor-tools">
+              {props.tools}
+            </div>
+          )}
         </div>
       </div>
     </div>
