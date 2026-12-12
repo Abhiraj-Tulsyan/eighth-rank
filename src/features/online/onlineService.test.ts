@@ -155,6 +155,22 @@ describe("the Games row (§12)", () => {
     });
   });
 
+  it("keeps a game stopped by different boards unfinished (abandoned, no result), saying why", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5", "g1f3"]);
+    hooks.friendWrongBoard();
+    hooks.friendMove("b8c6");
+    await settle();
+    const input = onlineGameInput(session());
+    expect(input).toMatchObject({
+      status: "in_progress",
+      result: "*",
+      termination: "Stopped: the two apps' boards did not match",
+      plyCount: 4,
+    });
+    expect(input?.pgn).toContain('[Termination "abandoned"]');
+  });
+
   it("names its own illegal move when this app sent it", async () => {
     await createdGame();
     await play(["e2e4", "e7e5"]);

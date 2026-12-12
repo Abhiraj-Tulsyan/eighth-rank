@@ -2,6 +2,7 @@
 // results come from the rules of chess (FIDE Laws: 6.9, 9.1.2, 5.1–5.2, 9.6), from the design's
 // own rules for online play (§9), and from the clock formula worked out by hand.
 import { describe, expect, it } from "vitest";
+import { outcomeOf } from "@/features/game/game";
 import { LogBuilder, FIVE_PLUS_THREE as SETUP } from "@/test/onlineLog";
 import {
   canAbort,
@@ -493,6 +494,7 @@ describe("after the game: rematch and leave (§9)", () => {
       agreed: true,
       declinedBy: null,
       left: null,
+      mismatch: null,
     });
     // Nothing changes it afterwards.
     log.add(W, 4_000, { type: "leave" });
@@ -519,6 +521,7 @@ describe("after the game: rematch and leave (§9)", () => {
       agreed: false,
       declinedBy: W,
       left: null,
+      mismatch: null,
     });
     log.add(W, 3_400, { type: "rematchAccept" }); // nothing open
     log.add(W, 3_450, { type: "rematchDecline" }); // nothing open
@@ -528,6 +531,7 @@ describe("after the game: rematch and leave (§9)", () => {
       agreed: false,
       declinedBy: null,
       left: null,
+      mismatch: null,
     });
   });
 
@@ -541,6 +545,7 @@ describe("after the game: rematch and leave (§9)", () => {
       agreed: false,
       declinedBy: null,
       left: W,
+      mismatch: null,
     });
   });
 
@@ -911,5 +916,43 @@ describe("chat is not part of the game (owner, 2026-12-12)", () => {
         .moves,
     ).toHaveLength(2);
     expect(withPending(state, SETUP, B, [chat("hi")])).toEqual(state);
+  });
+});
+
+describe("the boards differ (protocol 2, board.ts)", () => {
+  it("a boardMismatch stops the game where it falls in the log, on both apps, with no result", () => {
+    const log = new LogBuilder();
+    log.moves(W, 1_000, ["e2e4", "e7e5", "g1f3"]);
+    log.add(B, 4_500, { type: "boardMismatch", ply: 3, on: "move" });
+    // Whatever comes after it is not played.
+    log.move(B, 5_000, "b8c6");
+    const s = replay(SETUP, log.events);
+    expect(s.end).toEqual({ kind: "mismatch", by: B, ply: 3, on: "move" });
+    expect(s.game.moves.map((m) => m.uci)).toEqual(["e2e4", "e7e5", "g1f3"]);
+    expect(outcomeOf(s.game)).toBeNull();
+    expect(s.proof).toBeNull();
+    // Final at once (it depends on no missing frame), and no rematch.
+    log.add(W, 6_000, { type: "rematchOffer" });
+    expect(replay(SETUP, log.events).rematch.offer).toBeNull();
+    // Shown at once by the app that found it, before the relay stamped it.
+    const before = new LogBuilder();
+    before.moves(W, 1_000, ["e2e4", "e7e5"]);
+    const shown = withPending(replay(SETUP, before.events), SETUP, W, [
+      { type: "boardMismatch", ply: 2, on: "sync" },
+    ]);
+    expect(shown.end).toEqual({ kind: "mismatch", by: W, ply: 2, on: "sync" });
+  });
+
+  it("found after the game ended: the result stands, but there is no rematch", () => {
+    const log = new LogBuilder();
+    log.move(W, 1_000, "e2e4");
+    log.add(B, 2_000, { type: "resign" });
+    log.add(W, 2_500, { type: "boardMismatch", ply: 1, on: "sync" });
+    const s = replay(SETUP, log.events);
+    expect(s.end?.kind).toBe("over");
+    expect(s.rematch.mismatch).toBe(W);
+    log.add(B, 3_000, { type: "rematchOffer" });
+    log.add(W, 3_100, { type: "rematchAccept" });
+    expect(replay(SETUP, log.events).rematch.agreed).toBe(false);
   });
 });

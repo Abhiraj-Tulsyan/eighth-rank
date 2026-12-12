@@ -1967,3 +1967,116 @@ fn crossing_rematch_offers_start_the_next_game_on_both_apps() {
         .collect();
     assert_eq!(games, vec![2, 2], "the game each app is on");
 }
+
+// ---------------------------------------------------------------------------
+// The board check (protocol 2): every move and sync carries the board's
+// fingerprint; the simulated windows compare (sim.rs `check_boards`)
+// ---------------------------------------------------------------------------
+
+use crate::online::message::MismatchOn;
+
+/// The board stops in a game's view: (who said it, ply, where).
+fn stops(net: &Net, app: usize, game: u32) -> Vec<(crate::online::Role, u32, MismatchOn)> {
+    net.view(app, game)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.3 {
+            OnlineMessage::BoardMismatch { ply, on } => Some((e.0, ply, on)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn honest_moves_carry_boards_that_always_match_and_syncs_state_the_current_one() {
+    let mut net = Net::started(70, (30, 30));
+    for ply in 0..6 {
+        net.send_now((ply % 2) as usize, mv(ply)).unwrap();
+        net.run_for(1_000);
+    }
+    // A long quiet: syncs go both ways, each with the current board.
+    net.run_for(40_000);
+    for app in 0..2 {
+        assert!(net.apps[app].mismatches.is_empty(), "app {app}");
+        assert!(stops(&net, app, 1).is_empty());
+        let s = net.apps[app].session.as_ref().unwrap();
+        let log = s.log(1).unwrap();
+        assert_eq!(
+            log.current_board(),
+            (
+                6,
+                crate::online::message::board_from_hex(&board_after(6)).unwrap()
+            )
+        );
+        // The friend's latest sync said the same position.
+        assert_eq!(log.peer_board, Some(log.current_board()), "app {app}");
+    }
+    agree(&net, 1);
+}
+
+#[test]
+fn a_modified_app_that_claims_another_board_stops_the_game_on_both_apps() {
+    let mut net = Net::started(71, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    // B's app claims a board that is not the one its move makes.
+    let wrong = OnlineMessage::Move {
+        ply: 1,
+        uci: LINE[1].into(),
+        think_ms: 500,
+        board: "0000000000000000".into(),
+    };
+    net.send_now(1, wrong).unwrap();
+    net.run_for(5_000);
+    // A's window found it at once and told B: both logs hold the same stop.
+    assert_eq!(net.apps[0].mismatches.get(&1), Some(&MismatchOn::Move));
+    for app in 0..2 {
+        assert_eq!(
+            stops(&net, app, 1),
+            vec![(crate::online::Role::Creator, 2, MismatchOn::Move)],
+            "app {app}"
+        );
+        // Each app files a report: a real mismatch is a bug worth hearing of.
+        assert!(
+            net.apps[app].reports.contains(&Problem::BoardMismatch),
+            "app {app}: {:?}",
+            net.apps[app].reports
+        );
+    }
+    // The diary of the app that found it notes the stop by its kind (no board in it).
+    let diary = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .diary()
+        .lines()
+        .join("\n");
+    assert!(diary.contains("kind=boardMismatch"), "{diary}");
+    assert!(!diary.contains("0000000000000000"));
+    agree(&net, 1);
+}
+
+#[test]
+fn a_sync_stating_another_board_stops_the_game_on_both_apps() {
+    let mut net = Net::started(72, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    // A's app changes its own record of its move's board afterwards (a modified or broken
+    // app): the move itself matched, but A's next sync states another board.
+    {
+        let log = net.apps[0].session.as_mut().unwrap().logs_mut_for_tests(1);
+        if let Message::Game(OnlineMessage::Move { board, .. }) = &mut log.own[1].message {
+            *board = "ffffffffffffffff".into();
+        }
+    }
+    // Quiet for long enough that A syncs.
+    net.run_for(40_000);
+    assert_eq!(net.apps[1].mismatches.get(&1), Some(&MismatchOn::Sync));
+    for app in 0..2 {
+        assert_eq!(
+            stops(&net, app, 1),
+            vec![(crate::online::Role::Joiner, 1, MismatchOn::Sync)],
+            "app {app}"
+        );
+    }
+}

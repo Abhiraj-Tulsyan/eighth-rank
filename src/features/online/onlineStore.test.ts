@@ -6,6 +6,10 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { type OnlineBackend, type OnlineEvent, setOnlineBackend } from "./backend";
+import { boardOfFen } from "./board";
+
+const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+
 import { codeHint } from "./messages";
 import {
   chatShown,
@@ -275,7 +279,14 @@ describe("the game", () => {
     await settle();
     mono += 4_200;
     expect(store().tryMove("g1", "f3")).toBe("played");
-    expect(hooks.sent().at(-1)).toEqual({ type: "move", ply: 2, uci: "g1f3", thinkMs: 4_200 });
+    expect(hooks.sent().at(-1)).toEqual({
+      type: "move",
+      ply: 2,
+      uci: "g1f3",
+      thinkMs: 4_200,
+      // The board after 1. e4 e5 2. Nf3 (FEN's first four fields, SHA-256, 8 bytes).
+      board: boardOfFen("rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -"),
+    });
   });
 
   it("refuses moves that are not yours to make, and redraws the board", async () => {
@@ -347,7 +358,9 @@ describe("the game", () => {
     expect(store().connection.state).toBe("reconnecting");
     store().tryMove("e2", "e4");
     await settle();
-    expect(session().unstamped).toEqual([{ type: "move", ply: 0, uci: "e2e4", thinkMs: 0 }]);
+    expect(session().unstamped).toEqual([
+      { type: "move", ply: 0, uci: "e2e4", thinkMs: 0, board: boardOfFen(FEN_AFTER_E4) },
+    ]);
     expect(session().settled).toBe(false);
     expect(sans()).toEqual(["e4"]);
     hooks.reconnect();
@@ -998,6 +1011,70 @@ describe("chat (owner, 2026-12-12)", () => {
     const chat = chatWithLog(newChat(), 1, entries, true);
     expect(chat.lines).toHaveLength(200);
     expect(chat.lines[0]?.text).toBe("line 51");
+  });
+});
+
+describe("the board check (protocol 2: every move and sync carries the board)", () => {
+  const mismatches = () => hooks.sent().filter((m) => m.type === "boardMismatch");
+
+  it("honest moves both ways, and a sync of the same board, never stop the game", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendMove("e7e5");
+    await settle();
+    store().tryMove("g1", "f3");
+    await settle();
+    hooks.friendSyncs(3);
+    hooks.friendSyncs(0);
+    await settle();
+    expect(shownState(session()).end).toBeNull();
+    expect(mismatches()).toEqual([]);
+  });
+
+  it("a friend's move claiming another board stops the game here at once, and the friend is told once", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendWrongBoard();
+    hooks.friendMove("e7e5");
+    await settle();
+    expect(shownState(session()).end).toEqual({ kind: "mismatch", by: "creator", ply: 2, on: "move" });
+    expect(mismatches()).toEqual([{ type: "boardMismatch", ply: 2, on: "move" }]);
+    // More of the friend's frames change nothing, and nothing is sent again.
+    hooks.friendMove("g8f6");
+    hooks.friendSyncs(1, "0000000000000000");
+    await settle();
+    expect(mismatches()).toHaveLength(1);
+    expect(shownState(session()).game.moves).toHaveLength(2);
+    // No move can be made, no rematch offered.
+    expect(store().tryMove("g1", "f3")).not.toBe("played");
+    store().offerRematch();
+    expect(hooks.sent().some((m) => m.type === "rematchOffer")).toBe(false);
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("a friend's sync stating another board stops it too; one ahead of this window waits", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendSyncs(3, "0000000000000000"); // the friend says 3 moves: we know 1
+    await settle();
+    expect(mismatches()).toEqual([]);
+    hooks.friendSyncs(1, "0123456789abcdef");
+    await settle();
+    expect(mismatches()).toEqual([{ type: "boardMismatch", ply: 1, on: "sync" }]);
+    expect(shownState(session()).end).toMatchObject({ kind: "mismatch", on: "sync", ply: 1 });
+  });
+
+  it("when the friend's app finds it, the game stops here too, and nothing is sent back", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendFindsMismatch("move");
+    await settle();
+    expect(stampedState(session()).end).toEqual({ kind: "mismatch", by: "joiner", ply: 1, on: "move" });
+    expect(mismatches()).toEqual([]);
   });
 });
 

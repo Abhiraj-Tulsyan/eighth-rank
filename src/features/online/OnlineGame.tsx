@@ -332,8 +332,9 @@ export function OnlineGame() {
   );
 
   const rematchLine = (() => {
-    if (!final || !state.end || state.end.kind === "illegal") return null;
+    if (!final || !state.end || state.end.kind === "illegal" || state.end.kind === "mismatch") return null;
     if (rematch.left === session.role) return null;
+    if (rematch.mismatch) return <Text size="sm">{MISMATCH_TITLE} No rematch.</Text>;
     if (rematch.left) return <Text size="sm">Your friend left.</Text>;
     if (rematch.offer?.by === session.role)
       return <Text size="sm">Rematch offered. Waiting for your friend…</Text>;
@@ -372,8 +373,10 @@ export function OnlineGame() {
     final &&
     state.end !== null &&
     state.end.kind !== "illegal" &&
+    state.end.kind !== "mismatch" &&
     !session.ended &&
     !rematch.left &&
+    !rematch.mismatch &&
     !rematch.agreed &&
     rematch.offer?.by !== session.role;
 
@@ -522,6 +525,21 @@ export function OnlineGame() {
             {session.sendError && (
               <Alert mt="xs" py="xs" color="orange" variant="light">
                 {session.sendError}
+              </Alert>
+            )}
+            {state.end?.kind === "mismatch" && (
+              <Alert mt="xs" py="xs" color="red" variant="light" data-testid="online-mismatch">
+                <Stack gap="xs">
+                  <Text size="sm" fw={600}>
+                    {MISMATCH_TITLE}
+                  </Text>
+                  <Text size="sm">{mismatchReason(state.end, session.role)}</Text>
+                  <Text size="xs" c="dimmed">
+                    The two apps no longer play the same game, so neither result would be right. Copy the
+                    diagnostics and send them with a report, please: this should never happen.
+                  </Text>
+                  <CopyDiagnostics />
+                </Stack>
               </Alert>
             )}
             {session.ended && (

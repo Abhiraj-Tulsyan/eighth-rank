@@ -1063,10 +1063,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     offerRematch() {
       const now = shown();
-      if (!now?.state.end || now.state.end.kind === "illegal" || !isFinal(now.session)) return;
+      const end = now?.state.end;
+      if (!now || !end || end.kind === "illegal" || end.kind === "mismatch" || !isFinal(now.session)) return;
       const { session, state } = now;
       const r = state.rematch;
-      if (r.left || r.agreed) return;
+      if (r.left || r.mismatch || r.agreed) return;
       if (r.offer && r.offer.by !== session.role) send({ type: "rematchAccept" });
       else if (!r.offer) send({ type: "rematchOffer" });
     },

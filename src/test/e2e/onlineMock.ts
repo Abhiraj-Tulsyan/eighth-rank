@@ -709,7 +709,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       const sorted = [...latencies].sort((a, b) => a - b);
       const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
       return [
-        "8th Rank 0.1.0 (online protocol 1)",
+        "8th Rank 0.1.0 (online protocol 2)",
         "System: browser test build",
         `Connection: ${connection}`,
         `Latency: median ${at(0.5)} ms, 90th percentile ${at(0.9)} ms`,

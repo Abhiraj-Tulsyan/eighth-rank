@@ -621,6 +621,12 @@ impl Session {
     }
 
     /// The game (for tests and the runner).
+    /// Tests: a game's log to change by hand (a modified app's).
+    #[cfg(test)]
+    pub fn logs_mut_for_tests(&mut self, game: u32) -> &mut GameLog {
+        self.logs.get_mut(&game).expect("a game")
+    }
+
     pub fn log(&self, game: u32) -> Option<&GameLog> {
         self.logs.get(&game)
     }
