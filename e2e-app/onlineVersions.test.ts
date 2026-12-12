@@ -71,6 +71,12 @@ describe.runIf(ONLINE && OLD)("0.6.0 (protocol 1) and this app (protocol 2)", ()
     );
     // 0.6.0's code still waits for a friend of its own version.
     expect(await exists(A.app, "online-code-text")).toBe(true);
+    // This app closes the dialog (Escape), then makes a code of its own.
+    await B.app.keys(["Escape"]);
+    await B.app.waitUntil(async () => !(await exists(B.app, "online-dialog")), {
+      timeout: 10_000,
+      timeoutMsg: "the online dialog did not close",
+    });
     // This app makes a code; 0.6.0 tries it: the update message.
     const code = await createGame(B.app);
     await tryCode(A.app, code);
