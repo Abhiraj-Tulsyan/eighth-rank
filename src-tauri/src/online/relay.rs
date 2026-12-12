@@ -15,6 +15,10 @@ pub const RELAY_BASE: &str = "wss://relay.8thrank.app";
 pub const SUBPROTOCOL: &str = "eighth-rank.1";
 /// Most bytes in one control message (contract §2).
 pub const MAX_CONTROL: usize = 256;
+/// Most bytes in one voice control message (`voice-*`, contract §11.2).
+pub const MAX_VOICE_CONTROL: usize = 4_096;
+/// Most bytes of a relay message the app reads (a `voice-offer` carries an SDP).
+pub const MAX_CONTROL_IN: usize = 16_384;
 
 /// The three ways into a room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -64,6 +68,28 @@ pub enum ControlOut {
         attempt: u8,
     },
     Cancel,
+    /// Could a call start now? (Before ringing the friend; contract §11.)
+    #[serde(rename = "voice-check")]
+    VoiceCheck {
+        call: String,
+    },
+    /// This seat joins call `call`: publish its microphone (`sdp`: our offer).
+    #[serde(rename = "voice-open")]
+    VoiceOpen {
+        call: String,
+        sdp: String,
+    },
+    /// Our answer to the relay's `voice-offer`.
+    #[serde(rename = "voice-answer")]
+    VoiceAnswer {
+        call: String,
+        sdp: String,
+    },
+    /// Hang up.
+    #[serde(rename = "voice-close")]
+    VoiceClose {
+        call: String,
+    },
 }
 
 impl ControlOut {
@@ -124,6 +150,9 @@ pub enum ControlIn {
         started: u64,
         expires: u64,
         now: u64,
+        /// The relay understands `voice-*` (contract §11).
+        #[serde(default)]
+        voice: bool,
     },
     Receipt {
         game: u32,
@@ -138,7 +167,23 @@ pub enum ControlIn {
         peer: PeerState,
         expires: u64,
         now: u64,
+        #[serde(default)]
+        voice: bool,
     },
+    #[serde(rename = "voice-ready")]
+    VoiceReady { call: String },
+    /// The SFU's answer to our publish offer.
+    #[serde(rename = "voice-answer")]
+    VoiceAnswer { call: String, sdp: String },
+    /// The SFU's offer of the friend's track.
+    #[serde(rename = "voice-offer")]
+    VoiceOffer { call: String, sdp: String },
+    #[serde(rename = "voice-peer")]
+    VoicePeer { call: String, state: String },
+    #[serde(rename = "voice-unavailable")]
+    VoiceUnavailable { call: String, reason: String },
+    #[serde(rename = "voice-closed")]
+    VoiceClosed { call: String, why: String },
     Error {
         code: String,
         #[serde(default)]
@@ -158,7 +203,7 @@ pub enum ControlIn {
 /// Reads a control message; `None` for `pong`, an unknown `type` or anything
 /// unreadable (the contract says to ignore unknown messages).
 pub fn read_control(text: &str) -> Option<ControlIn> {
-    if text.len() > 4 * MAX_CONTROL {
+    if text.len() > MAX_CONTROL_IN {
         return None;
     }
     serde_json::from_str(text).ok()
@@ -495,7 +540,8 @@ mod tests {
                 ticket: "S".into(),
                 started: 4,
                 expires: 43_200_004,
-                now: 5
+                now: 5,
+                voice: false
             })
         );
         assert_eq!(
@@ -507,9 +553,110 @@ mod tests {
                 state: RoomState::Waiting,
                 peer: PeerState::None,
                 expires: 9,
-                now: 5
+                now: 5,
+                voice: false
             })
         );
+    }
+
+    /// Contract §11.2: the voice messages, both ways.
+    #[test]
+    fn voice_messages_are_the_contracts_json() {
+        let call = "AAAAAAAAAAAAAAAAAAAAAA".to_owned();
+        assert_eq!(
+            ControlOut::VoiceCheck { call: call.clone() }.to_json(),
+            format!(r#"{{"type":"voice-check","call":"{call}"}}"#)
+        );
+        assert_eq!(
+            ControlOut::VoiceOpen {
+                call: call.clone(),
+                sdp: "v=0".into()
+            }
+            .to_json(),
+            format!(r#"{{"type":"voice-open","call":"{call}","sdp":"v=0"}}"#)
+        );
+        assert_eq!(
+            ControlOut::VoiceAnswer {
+                call: call.clone(),
+                sdp: "v=0".into()
+            }
+            .to_json(),
+            format!(r#"{{"type":"voice-answer","call":"{call}","sdp":"v=0"}}"#)
+        );
+        assert_eq!(
+            ControlOut::VoiceClose { call: call.clone() }.to_json(),
+            format!(r#"{{"type":"voice-close","call":"{call}"}}"#)
+        );
+        let cases = [
+            (
+                r#"{"type":"voice-ready","call":"C","now":5}"#,
+                ControlIn::VoiceReady { call: "C".into() },
+            ),
+            (
+                r#"{"type":"voice-answer","call":"C","sdp":"v=0\r\n","now":5}"#,
+                ControlIn::VoiceAnswer {
+                    call: "C".into(),
+                    sdp: "v=0\r\n".into(),
+                },
+            ),
+            (
+                r#"{"type":"voice-offer","call":"C","sdp":"v=0","now":5}"#,
+                ControlIn::VoiceOffer {
+                    call: "C".into(),
+                    sdp: "v=0".into(),
+                },
+            ),
+            (
+                r#"{"type":"voice-peer","call":"C","state":"on","now":5}"#,
+                ControlIn::VoicePeer {
+                    call: "C".into(),
+                    state: "on".into(),
+                },
+            ),
+            (
+                r#"{"type":"voice-unavailable","call":"C","reason":"month","now":5}"#,
+                ControlIn::VoiceUnavailable {
+                    call: "C".into(),
+                    reason: "month".into(),
+                },
+            ),
+            (
+                r#"{"type":"voice-closed","call":"C","why":"max-length","now":5}"#,
+                ControlIn::VoiceClosed {
+                    call: "C".into(),
+                    why: "max-length".into(),
+                },
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(read_control(text), Some(want), "{text}");
+        }
+        // The relay says it understands voice in `ticket` and `resumed`.
+        assert!(matches!(
+            read_control(
+                r#"{"type":"resumed","role":"joiner","state":"started","peer":"here","expires":9,"now":5,"voice":true}"#
+            ),
+            Some(ControlIn::Resumed { voice: true, .. })
+        ));
+        assert!(matches!(
+            read_control(
+                r#"{"type":"ticket","role":"joiner","ticket":"S","started":4,"expires":9,"now":5,"voice":true}"#
+            ),
+            Some(ControlIn::Ticket { voice: true, .. })
+        ));
+        // An offer of a few kilobytes is read; something absurd is not.
+        let big = format!(
+            r#"{{"type":"voice-offer","call":"C","sdp":"{}"}}"#,
+            "a".repeat(8_000)
+        );
+        assert!(read_control(&big).is_some());
+        let huge = format!(
+            r#"{{"type":"voice-offer","call":"C","sdp":"{}"}}"#,
+            "a".repeat(MAX_CONTROL_IN)
+        );
+        assert_eq!(read_control(&huge), None);
+        // A voice message the relay may send later is ignored.
+        assert_eq!(read_control(r#"{"type":"voice-turn","call":"C"}"#), None);
     }
 
     #[test]
@@ -518,7 +665,7 @@ mod tests {
         assert_eq!(read_control(r#"{"type":"lobby","x":1}"#), None);
         assert_eq!(read_control("{}"), None);
         assert_eq!(read_control(""), None);
-        assert_eq!(read_control(&"x".repeat(5000)), None);
+        assert_eq!(read_control(&"x".repeat(MAX_CONTROL_IN + 1)), None);
         assert_eq!(
             read_control(r#"{"type":"peer","state":"away","now":7,"extra":[1,2]}"#),
             Some(ControlIn::Peer {

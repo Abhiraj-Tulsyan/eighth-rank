@@ -60,6 +60,8 @@ describe("no storage, no alarms, no console (design §5.2)", () => {
       "signing.ts",
       "stats.ts",
       "env.ts",
+      "realtime.ts",
+      "voice.ts",
     ]) {
       expect(source(file), file).not.toMatch(/\bconsole\b/);
     }

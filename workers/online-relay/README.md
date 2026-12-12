@@ -17,6 +17,10 @@ daily health numbers it keeps are in
 - `src/budget.ts`: the `Budget` Durable Object: one row per UTC day (games, the
   measured request budget, the health numbers), kept 90 days.
 - `src/signing.ts`: receipts, tickets and stamp floors (HMAC-SHA256).
+- `src/voice.ts`, `src/realtime.ts`: voice calls (protocol §11): the settings,
+  the monthly voice budget's numbers, and the Cloudflare Realtime SFU API calls
+  (publish, subscribe, renegotiate, forced close). The audio itself never passes
+  the relay.
 - `src/stats.ts`: the names of the health numbers (nothing else can be stored).
 
 ## Test
@@ -74,6 +78,23 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   a custom rule that blocks requests to `relay.8thrank.app` that are not `GET`
   or whose path does not start with `/v` (keep `/v1/stats` reachable), and one
   rate rule per IP (10 s period, generous: many people share an address).
+- **Voice calls** (protocol §11; off until these are set). The SFU app comes
+  from the dashboard (Realtime → Serverless SFU → Create; use a separate app for
+  production). Put its id and secret, piped from files that only you can read,
+  never typed into a chat or a file in the repository, and the monthly limit:
+
+  ```sh
+  npx wrangler@4.172.1 secret put REALTIME_APP_ID     < ~/.secrets/eighth-rank/realtime-app-id
+  npx wrangler@4.172.1 secret put REALTIME_APP_SECRET < ~/.secrets/eighth-rank/realtime-app-secret
+  printf '%s' "$LIMIT_GB" | npx wrangler@4.172.1 secret put VOICE_MONTHLY_LIMIT_GB   # the limit you chose, in GB
+  ```
+
+  Optional, also as secrets: `VOICE_MAX_CALL_MINUTES` (5–240, 120),
+  `VOICE_ESTIMATE_KBITS` (48–200, 80), `VOICE_PERIOD_START_DAY` (1–28, 1). A
+  setting missing or not exactly valid turns voice off (never unlimited); never
+  put any of them in `wrangler.toml`'s `[vars]`: a variable of the same name
+  replaces the secret at the next deploy. The month's numbers are in
+  `GET /v1/stats` (`voice.*`).
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.

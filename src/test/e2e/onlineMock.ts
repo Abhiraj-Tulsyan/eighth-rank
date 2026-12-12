@@ -18,6 +18,10 @@
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
 import type {
+  CallAction,
+  CallAvailability,
+  CallNotice,
+  CallView,
   ConnectionState,
   OnlineBackend,
   OnlineEnd,
@@ -89,6 +93,28 @@ export interface OnlineHooks {
   releaseHorizon(): void;
   /** Online play in the room ends (the relay's problem, another copy took the seat…). */
   end(reason: OnlineEnd): void;
+  /** Calls (docs/voice-channel-plan.md), as Rust's call machine answers them. */
+  /** Whether Talk can be offered (default "yes" once a game starts). */
+  callAvailable(available: CallAvailability): void;
+  /** The friend presses Talk: "Your friend wants to talk." */
+  friendCalls(): void;
+  /** The friend answers our call. */
+  friendAnswersCall(accept: boolean): void;
+  friendHangsUp(): void;
+  friendMutes(muted: boolean): void;
+  /** The next Talk is refused by the server with this (not available this month, right now…). */
+  refuseNextCall(notice: CallNotice): void;
+  /** The call ends here with this notice (no microphone, network, voice lost…). */
+  callFails(notice: CallNotice): void;
+  /** A speaking level of one side (0–100). */
+  callLevel(me: boolean, level: number, speaking: boolean): void;
+  /** The voice connection stays at "Connecting voice…" until released. */
+  holdVoice(): void;
+  releaseVoice(): void;
+  /** The friend's audio stops or starts arriving. */
+  friendHeard(ok: boolean): void;
+  /** Every press on the call bar, in order. */
+  callPresses(): CallAction[];
   /** What this app sent, in order. */
   sent(): OnlineMessage[];
   /** How often each command was called. */
@@ -150,6 +176,20 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   let lastChat: number | null = null;
   const connectionLog: string[] = [];
   const sent: OnlineMessage[] = [];
+  // The call, as Rust's call machine would hold it.
+  const idleCall = (available: CallAvailability): CallView => ({
+    available,
+    phase: "idle",
+    muted: false,
+    friendMuted: false,
+    hearing: false,
+    notice: null,
+  });
+  let call: CallView = idleCall("no");
+  let callAvailability: CallAvailability = "yes";
+  let refusal: CallNotice | null = null;
+  let voiceHeld = false;
+  const presses: CallAction[] = [];
   const calls: Record<string, number> = {};
   const count = (name: string) => {
     calls[name] = (calls[name] ?? 0) + 1;
@@ -214,7 +254,20 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     setTimeout(emitLog, 5);
   };
 
+  const setCall = (next: Partial<CallView>) => {
+    call = { ...call, ...next };
+    emit({ type: "call", call: { ...call } });
+  };
+  /** Both agreed: the voice connects (unless held). */
+  const goLive = () => {
+    setCall({ phase: "connecting", notice: null, muted: false, friendMuted: false, hearing: false });
+    if (!voiceHeld) setCall({ phase: "inCall", hearing: true });
+  };
+  const live = () => call.phase === "connecting" || call.phase === "inCall";
+  const callError = (message: string) => ({ kind: "online", message });
+
   const startGame = (r: Room) => {
+    if (!room) call = idleCall(callAvailability);
     room = r;
     saved = r;
     emit({
@@ -226,6 +279,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       startedAt: r.startedAt,
     });
     emitLog();
+    emit({ type: "call", call: { ...call } });
   };
 
   const friendSends = (message: OnlineMessage, at?: number) => {
@@ -272,6 +326,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
 
   const endRoom = (reason: OnlineEnd) => {
+    call = idleCall("no");
+    emit({ type: "call", call: { ...call } });
     emit({ type: "ended", reason });
     if (reason.kind !== "relayError") saved = null;
     room = null;
@@ -455,9 +511,47 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       return { game: r.game, seq };
     },
 
+    async call(action) {
+      count("call");
+      presses.push(action);
+      if (!room) throw callError("No online game is running.");
+      switch (action) {
+        case "talk":
+          if (call.phase === "ringing") return goLive();
+          if (call.phase !== "idle") throw callError("A call is already on.");
+          if (call.available === "friendTooOld") throw callError("Your friend's app is too old for calls.");
+          if (call.available !== "yes") throw callError("Voice is not available right now.");
+          setCall({ phase: "checking", notice: null });
+          if (refusal) {
+            const notice = refusal;
+            refusal = null;
+            setCall({ phase: "idle", notice });
+          } else setCall({ phase: "calling" });
+          return;
+        case "accept":
+          if (call.phase !== "ringing") throw callError("There is no call to answer.");
+          return goLive();
+        case "decline":
+          if (call.phase !== "ringing") throw callError("There is no call to answer.");
+          return setCall({ phase: "idle" });
+        case "hangUp":
+          if (call.phase === "ringing") return setCall({ phase: "idle" });
+          if (call.phase === "checking" || call.phase === "calling") return setCall({ phase: "idle" });
+          if (live()) return setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+          throw callError("There is no call to hang up.");
+        case "mute":
+        case "unmute":
+          if (!live()) throw callError("There is no call to mute.");
+          return setCall({ muted: action === "mute" });
+        case "dismiss":
+          return setCall({ notice: null });
+      }
+    },
+
     async leave() {
       count("leave");
       saved = null;
+      call = idleCall("no");
       if (room || waitingCode || onEvent) {
         emit({ type: "ended", reason: { kind: "left" } });
       }
@@ -632,6 +726,45 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       emitLog();
     },
     end: (reason) => endRoom(reason),
+    callAvailable(available) {
+      callAvailability = available;
+      if (room) setCall({ available });
+    },
+    friendCalls() {
+      if (call.phase === "idle") setCall({ phase: "ringing", notice: null });
+    },
+    friendAnswersCall(accept) {
+      if (call.phase !== "calling") return;
+      if (accept) goLive();
+      else setCall({ phase: "idle", notice: "declined" });
+    },
+    friendHangsUp() {
+      if (call.phase === "ringing") setCall({ phase: "idle", notice: "missed" });
+      else if (live()) setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+    },
+    friendMutes(muted) {
+      if (live()) setCall({ friendMuted: muted });
+    },
+    refuseNextCall(notice) {
+      refusal = notice;
+    },
+    callFails(notice) {
+      setCall({ phase: "idle", notice, muted: false, friendMuted: false, hearing: false });
+    },
+    callLevel(me, level, speaking) {
+      emit({ type: "callLevel", me, level, speaking });
+    },
+    holdVoice() {
+      voiceHeld = true;
+    },
+    releaseVoice() {
+      voiceHeld = false;
+      if (call.phase === "connecting") setCall({ phase: "inCall", hearing: true });
+    },
+    friendHeard(ok) {
+      if (live()) setCall({ hearing: ok });
+    },
+    callPresses: () => [...presses],
     sent: () => [...sent],
     calls: () => ({ ...calls }),
   };

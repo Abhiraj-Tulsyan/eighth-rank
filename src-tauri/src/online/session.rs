@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sha2::{Digest, Sha256};
 
+use super::call::{CallLink, VoiceIn};
 use super::code::{GameCode, Room};
 use super::diary::{Diary, DiaryEvent, EndLabel, Kind, Latency, Problem, ResendWhy};
 use super::events::{
@@ -34,7 +35,9 @@ use super::events::{
 use super::frame::{self, FLAG_ASK, FLAG_GAP, Handshake, Header, Incoming, Plaintext, RECEIPT_LEN};
 use super::keys::{self, RoomKeys};
 use super::log::{Arrival, GameLog, OwnEntry, PeerEntry};
-use super::message::{Color, GameSetup, Hello, MAX_SYNC_STAMPS, Message, OnlineMessage, Sync};
+use super::message::{
+    CallMessage, Color, GameSetup, Hello, MAX_SYNC_STAMPS, Message, OnlineMessage, Sync,
+};
 use super::pake::{DefaultPake, Pake};
 use super::relay::{self, Closed, ControlIn, ControlOut, Endpoint, Pacer, PeerState, RoomState};
 use super::relay_clock::{RelayClock, RoundTrip};
@@ -46,6 +49,8 @@ pub const MAX_PENDING: usize = 16;
 /// A chat message is refused while this many of our frames wait, so chat can
 /// never take the room a move, an offer or a resignation needs.
 pub const MAX_PENDING_CHAT: usize = 8;
+/// A call message is refused while this many of our frames wait (moves keep room).
+pub const MAX_PENDING_CALL: usize = 12;
 /// At most one chat message a second from each player (owner, 2026-12-12).
 pub const CHAT_GAP: u64 = 1_000;
 /// A frame not acknowledged goes out again after 10 s, then 20 s, then
@@ -128,6 +133,14 @@ pub enum Action {
     Wake(Option<u64>),
     /// The session is over: stop.
     Finished,
+    /// A friend's call message was delivered (with the relay's stamp), for
+    /// the call machine (`call.rs`).
+    Call {
+        stamp: u64,
+        message: CallMessage,
+    },
+    /// The relay's `voice-*` message, for the call machine.
+    Voice(VoiceIn),
 }
 
 /// Where we are.
@@ -339,6 +352,8 @@ pub struct Session {
     pending_checks: BTreeMap<(u32, u64), (u64, [u8; 8], u16)>,
     /// When our last chat message was accepted (local ms): one a second.
     last_chat: Option<u64>,
+    /// The relay said it understands `voice-*` (in its last `ticket` or `resumed`).
+    relay_voice: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -434,6 +449,7 @@ impl Session {
             ever_seated: false,
             pending_checks: BTreeMap::new(),
             last_chat: None,
+            relay_voice: false,
         }
     }
 
@@ -711,6 +727,65 @@ impl Session {
         }
         self.emit_log(game);
         Ok((SentMessage { game, seq }, self.finish(now)))
+    }
+
+    // ---------------------------------------------------------------------
+    // Calls (call.rs; docs/voice-channel-plan.md)
+    // ---------------------------------------------------------------------
+
+    /// What the call machine needs to know about the room now.
+    pub fn call_link(&self, now: u64) -> CallLink {
+        let friend_calls = self.logs.get(&1).and_then(|l| {
+            l.peer.iter().find_map(|e| match &e.message {
+                Message::Hello(h) => Some(super::message::supports_calls(&h.app_version)),
+                _ => None,
+            })
+        });
+        CallLink {
+            playing: self.phase == Phase::Playing,
+            seated: self.is_seated() && self.seat_ticket.is_some(),
+            relay_voice: self.relay_voice,
+            friend_calls,
+            relay_now: self
+                .relay_clock
+                .offset()
+                .map(|offset| (now as i64 + offset).max(0) as u64),
+        }
+    }
+
+    /// Sends a call message to the friend (sequenced and resent like chat;
+    /// not part of the game).
+    pub fn send_call(&mut self, now: u64, message: CallMessage) -> Result<Vec<Action>, String> {
+        if self.phase != Phase::Playing {
+            return Err("No online game is running.".into());
+        }
+        let log = self.logs.get(&self.game).ok_or("no game")?;
+        if log.unacked_count() >= MAX_PENDING_CALL {
+            return Err(
+                "Your last messages have not reached your friend's app yet. Try again when it is back."
+                    .into(),
+            );
+        }
+        self.push_logged(now, Message::Call(message))?;
+        Ok(self.finish(now))
+    }
+
+    /// Sends a `voice-*` message to the relay, if seated (one dropped while
+    /// the connection is down is not resent: the call machine times out).
+    pub fn send_voice(&mut self, now: u64, control: ControlOut) -> Vec<Action> {
+        if self.is_seated() && self.seat_ticket.is_some() && self.relay_voice {
+            self.queue(Out::Text(control.to_json()));
+        }
+        self.finish(now)
+    }
+
+    /// The SFrame base keys of call `call`: (ours, the friend's).
+    pub fn voice_keys(&self, call: &[u8; 16]) -> Option<([u8; 32], [u8; 32])> {
+        let keys = self.keys.as_ref()?;
+        Some((
+            keys.voice_key(call, self.me),
+            keys.voice_key(call, self.me.other()),
+        ))
     }
 
     /// Leaves the room, whatever its state.
@@ -1141,9 +1216,11 @@ impl Session {
                 ticket,
                 started,
                 now: t,
+                voice,
                 ..
             } => {
                 self.saw_relay_time(t);
+                self.relay_voice = voice;
                 self.seat_ticket = Some(ticket);
                 self.started_at = Some(started);
                 // The game started: the code is spent (and never saved).
@@ -1174,9 +1251,11 @@ impl Session {
                 state,
                 peer,
                 now: t,
+                voice,
                 ..
             } => {
                 self.saw_relay_time(t);
+                self.relay_voice = voice;
                 self.seated(now, true);
                 if state == RoomState::Waiting {
                     if self.me == Role::Creator && self.seat_ticket.is_none() {
@@ -1244,6 +1323,19 @@ impl Session {
                     self.on_closed(now, Some(close), false);
                 }
             }
+            ControlIn::VoiceReady { .. }
+            | ControlIn::VoiceAnswer { .. }
+            | ControlIn::VoiceOffer { .. }
+            | ControlIn::VoicePeer { .. }
+            | ControlIn::VoiceUnavailable { .. }
+            | ControlIn::VoiceClosed { .. } => {
+                // Only for a seat in a game; the call machine checks the call.
+                if self.seat_ticket.is_some()
+                    && let Some(v) = super::call::voice_in(&control)
+                {
+                    self.out.push(Action::Voice(v));
+                }
+            }
         }
     }
 
@@ -1263,7 +1355,7 @@ impl Session {
         let hello = Message::Hello(Hello {
             protocol: PROTOCOL_VERSION,
             rules: super::message::RULES_VERSION,
-            app_version: self.app_version.clone(),
+            app_version: super::message::hello_version(&self.app_version),
             setup: if self.me == Role::Creator {
                 self.setup
             } else {
@@ -1913,6 +2005,10 @@ impl Session {
                 self.end(now, OnlineEnd::FriendLeft);
             }
             Message::Game(OnlineMessage::RematchAccept) => self.check_rematch(now),
+            Message::Call(message) => {
+                let stamp = self.logs[&game].peer[seq as usize - 1].stamp;
+                self.out.push(Action::Call { stamp, message });
+            }
             _ => {}
         }
     }

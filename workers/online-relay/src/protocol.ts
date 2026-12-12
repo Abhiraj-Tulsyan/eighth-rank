@@ -35,8 +35,15 @@ export const STAMP_SIZE = 8;
 export const FLOOR_SIZE = RECEIPT_SIZE + 32;
 export const TICKET_SIZE = 28;
 export const MAC_SIZE = 16;
-/** Control messages from the app: UTF-8 JSON, at most this many bytes. */
+/** Control messages from the app: UTF-8 JSON, at most this many bytes… */
 export const CONTROL_MAX = 256;
+/** …except voice messages (they carry an SDP offer or answer): at most this many. */
+export const VOICE_CONTROL_MAX = 4096;
+/** The voice messages an app may send (docs/online-relay-protocol.md, "Voice"). */
+export const VOICE_TYPES = ["voice-check", "voice-open", "voice-answer", "voice-close"] as const;
+export type VoiceType = (typeof VOICE_TYPES)[number];
+export const isVoiceType = (type: string): type is VoiceType =>
+  (VOICE_TYPES as readonly string[]).includes(type);
 
 // Room rules (design §5.2, §5.3).
 export const MINUTE = 60_000;
@@ -96,9 +103,13 @@ export const CLOSE_DONE = 1000;
 /** The WebSocket's readyState while it is open (the same number in every runtime). */
 export const OPEN = 1;
 
-/** A control message from the app: a JSON object with a string `type`, or null. */
+/**
+ * A control message from the app: a JSON object with a string `type`, or null.
+ * At most 256 bytes; a voice message (`VOICE_TYPES`) at most 4,096.
+ */
 export function readControl(message: string): ({ type: string } & Record<string, unknown>) | null {
-  if (new TextEncoder().encode(message).byteLength > CONTROL_MAX) return null;
+  const size = new TextEncoder().encode(message).byteLength;
+  if (size > VOICE_CONTROL_MAX) return null;
   let value: unknown;
   try {
     value = JSON.parse(message);
@@ -107,7 +118,9 @@ export function readControl(message: string): ({ type: string } & Record<string,
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const type = (value as { type?: unknown }).type;
-  return typeof type === "string" ? (value as { type: string } & Record<string, unknown>) : null;
+  if (typeof type !== "string") return null;
+  if (size > CONTROL_MAX && !isVoiceType(type)) return null;
+  return value as { type: string } & Record<string, unknown>;
 }
 
 /** Whether `bytes` starts with the header of protocol 1, this kind and this sender, and byte 3 is 0. */

@@ -31,6 +31,7 @@ describe("the commands", () => {
     await nativeOnline.join("03RJ-0XDW-T5HA", (e) => events.push(e));
     await nativeOnline.accept();
     await expect(nativeOnline.send({ type: "resign" })).resolves.toEqual({ game: 1, seq: 4 });
+    await nativeOnline.call("talk");
     await nativeOnline.leave();
     await nativeOnline.resume((e) => events.push(e));
     await expect(nativeOnline.diagnostics()).resolves.toBe("8th Rank 0.6.0");
@@ -40,6 +41,7 @@ describe("the commands", () => {
       "online_join",
       "online_accept",
       "online_send",
+      "online_call",
       "online_leave",
       "online_resume",
       "online_diagnostics",
@@ -49,8 +51,9 @@ describe("the commands", () => {
     });
     expect(seen[2]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA" });
     expect(seen[4]?.args).toEqual({ message: { type: "resign" } });
+    expect(seen[5]?.args).toEqual({ action: "talk" });
     // Each session's events come on a channel of its own.
-    for (const i of [1, 2, 6])
+    for (const i of [1, 2, 7])
       expect((seen[i]?.args as { onEvent?: unknown } | undefined)?.onEvent).toBeDefined();
   });
 

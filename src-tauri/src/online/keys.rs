@@ -59,6 +59,13 @@ impl RoomKeys {
     pub fn game_key(&self, game: u32, from: Role) -> [u8; KEY_LEN] {
         self.expand(game_label(game, from).as_bytes())
     }
+
+    /// The SFrame base key of `from`'s audio in call `call`
+    /// (docs/voice-channel-plan.md, §4.3). A new call has a new id, so a new
+    /// key: SFrame's counter never repeats under one key.
+    pub fn voice_key(&self, call: &[u8; 16], from: Role) -> [u8; KEY_LEN] {
+        self.expand(voice_label(call, from).as_bytes())
+    }
 }
 
 impl std::fmt::Debug for RoomKeys {
@@ -73,6 +80,24 @@ pub fn confirm_label(role: Role) -> String {
 
 pub fn game_label(game: u32, from: Role) -> String {
     format!("game {game} {} to {}", from.word(), from.other().word())
+}
+
+pub fn voice_label(call: &[u8; 16], from: Role) -> String {
+    let hex: String = call.iter().map(|b| format!("{b:02x}")).collect();
+    format!("voice {hex} {} to {}", from.word(), from.other().word())
+}
+
+/// What the relay knows a call by: base64url of the first 16 bytes of
+/// SHA-256("8th Rank voice call 1" ‖ call), 22 characters. The relay never
+/// sees the call's id (docs/online-relay-protocol.md §11.1).
+pub fn call_tag(call: &[u8; 16]) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let mut h = Sha256::new();
+    h.update(b"8th Rank voice call 1");
+    h.update(call);
+    let digest = h.finalize();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16])
 }
 
 /// The confirmation transcript: label, protocol version, room, both messages.
@@ -186,6 +211,66 @@ mod tests {
         );
         hk.expand(b"confirm creator", &mut want).unwrap();
         assert_eq!(keys().confirm_key(Role::Creator), want);
+    }
+
+    #[test]
+    fn a_calls_keys_are_hkdf_expansions_under_the_voice_label() {
+        let call: [u8; 16] = core::array::from_fn(|i| i as u8);
+        assert_eq!(
+            voice_label(&call, Role::Creator),
+            "voice 000102030405060708090a0b0c0d0e0f creator to joiner"
+        );
+        assert_eq!(
+            voice_label(&call, Role::Joiner),
+            "voice 000102030405060708090a0b0c0d0e0f joiner to creator"
+        );
+        let mut salt = b"8th Rank online 1".to_vec();
+        salt.extend_from_slice(b"7KQ2M");
+        let hk = Hkdf::<Sha256>::new(Some(&salt), &[7u8; 32]);
+        let mut want = [0u8; 32];
+        hk.expand(
+            b"voice 000102030405060708090a0b0c0d0e0f joiner to creator",
+            &mut want,
+        )
+        .unwrap();
+        assert_eq!(keys().voice_key(&call, Role::Joiner), want);
+        // Each direction and each call has its own key, and none is a game's.
+        let k = keys();
+        let other: [u8; 16] = [9; 16];
+        let all = [
+            k.voice_key(&call, Role::Creator),
+            k.voice_key(&call, Role::Joiner),
+            k.voice_key(&other, Role::Creator),
+            k.game_key(1, Role::Creator),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_calls_tag_is_the_start_of_its_hash_in_base64url() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let call = [0xA5u8; 16];
+        let mut input = b"8th Rank voice call 1".to_vec();
+        input.extend_from_slice(&call);
+        let digest = Sha256::digest(&input);
+        let tag = call_tag(&call);
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(&tag)
+                .unwrap(),
+            digest[..16].to_vec()
+        );
+        assert_eq!(tag.len(), 22);
+        assert!(
+            tag.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert_ne!(call_tag(&[0u8; 16]), tag);
     }
 
     #[test]

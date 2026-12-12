@@ -51,9 +51,17 @@ export interface SqlStorage {
   exec(query: string, ...bindings: (string | number | null)[]): { toArray(): Record<string, unknown>[] };
 }
 
-/** The part of a Durable Object's state the Budget uses. */
+/**
+ * The part of a Durable Object's state the Budget uses: its SQL, and its one
+ * alarm (https://developers.cloudflare.com/durable-objects/api/alarms/), which
+ * ends voice leases that nobody renewed.
+ */
 export interface BudgetState {
-  storage: { sql: SqlStorage };
+  storage: {
+    sql: SqlStorage;
+    setAlarm(scheduledTime: number): void | Promise<void>;
+    deleteAlarm(): void | Promise<void>;
+  };
 }
 
 export interface Env {
@@ -79,6 +87,21 @@ export interface Env {
   GAME_REQUEST_ESTIMATE?: string;
   /** Incoming WebSocket messages that make one request: 1, or 20 if Cloudflare confirms 20:1 on the free plan. */
   MESSAGES_PER_REQUEST?: string;
+  // Voice calls (src/voice.ts). All are Worker secrets, never `[vars]`: missing or invalid means voice is off.
+  /** Secret: the Cloudflare Realtime SFU app's id. */
+  REALTIME_APP_ID?: string;
+  /** Secret: the Realtime SFU app's secret (the bearer token of its API). */
+  REALTIME_APP_SECRET?: string;
+  /** Secret: the most voice egress a month may use, in GB (10⁹ bytes), as the relay estimates it. */
+  VOICE_MONTHLY_LIMIT_GB?: string;
+  /** Secret, optional: the longest call in minutes (5–240; 120). */
+  VOICE_MAX_CALL_MINUTES?: string;
+  /** Secret, optional: the estimate per listener in kbit/s (48–200; 80). */
+  VOICE_ESTIMATE_KBITS?: string;
+  /** Secret, optional: the day of the month a voice period starts (1–28; 1). */
+  VOICE_PERIOD_START_DAY?: string;
+  /** Optional, tests and local fakes only: the Realtime API's base (https://rtc.live.cloudflare.com/v1). */
+  REALTIME_API_BASE?: string;
 }
 
 /** The Workers runtime's globals the relay uses (not in TypeScript's WebWorker library). */

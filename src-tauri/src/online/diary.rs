@@ -137,6 +137,8 @@ pub enum Kind {
     Leave,
     /// A chat message (its words are never noted).
     Chat,
+    /// A call's request, answer, end or mute (which call is never noted).
+    Call,
     Handshake,
     Control,
 }
@@ -162,6 +164,7 @@ impl Kind {
                 M::Leave => Kind::Leave,
                 M::Chat { .. } => Kind::Chat,
             },
+            Message::Call(_) => Kind::Call,
         }
     }
 }

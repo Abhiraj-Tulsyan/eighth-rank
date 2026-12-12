@@ -200,3 +200,58 @@
   color: light-dark(var(--mantine-color-orange-8), var(--mantine-color-orange-4));
   font-weight: 600;
 }
+
+/* The voice call (OnlineCall.tsx): Talk, the friend's request, the in-call bar. */
+.call {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--mantine-spacing-xs);
+}
+
+.callBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+}
+
+.callNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 2px var(--mantine-spacing-xs);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+}
+
+.speaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--mantine-font-size-xs);
+}
+
+/* Lit while that side speaks; its ring grows with the level. */
+.speakingDot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--mantine-color-gray-5);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 4px) var(--mantine-color-teal-3);
+  transition:
+    box-shadow 80ms linear,
+    background 80ms linear;
+}
+
+.speakingDot[data-state="speaking"] {
+  background: var(--mantine-color-teal-6);
+}
+
+.speakingDot[data-state="muted"] {
+  background: var(--mantine-color-orange-6);
+  box-shadow: none;
+}

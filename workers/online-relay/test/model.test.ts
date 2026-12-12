@@ -10,7 +10,11 @@ import { scenarios } from "./scenarios";
 afterEach(tearDown);
 
 for (const scenario of scenarios) {
-  test(scenario.name, async () => {
-    await scenario.run(setUp());
-  });
+  test(
+    scenario.name,
+    async () => {
+      await scenario.run(setUp());
+    },
+    scenario.timeout,
+  );
 }

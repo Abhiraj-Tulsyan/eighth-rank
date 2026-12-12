@@ -14,7 +14,7 @@ export { wrongCodeFor } from "../scripts/online/codes.mjs";
 
 import { type ChaosProxy, startChaosProxy } from "../scripts/online/chaos-proxy.mjs";
 import { processesOf } from "../scripts/online/processes.mjs";
-import { type LocalRelay, startRelay } from "../scripts/online/relay.mjs";
+import { type LocalRelay, startRelay, type VoiceSettings } from "../scripts/online/relay.mjs";
 import { type App, AppDriver, freshDataHome, moves, playMove, text, waitUntilStill } from "./driver";
 
 export type Label = "A" | "B";
@@ -54,7 +54,14 @@ export function onlineEnv(label: Label, proxyPort: number): Record<string, strin
 
 /** Starts a relay, two proxies and two apps (by default both the online-test build). */
 export async function startOnline(
-  options: { binaryA?: string; binaryB?: string; connectionsPerMinute?: number; seed?: number } = {},
+  options: {
+    binaryA?: string;
+    binaryB?: string;
+    connectionsPerMinute?: number;
+    seed?: number;
+    /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
+    voice?: VoiceSettings;
+  } = {},
 ): Promise<Online> {
   const binaries: Record<Label, string> = {
     A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
@@ -68,8 +75,12 @@ export async function startOnline(
     const relay = await startRelay({
       runDir: join(freshDataHome(), "relay"),
       connectionsPerMinute: options.connectionsPerMinute,
+      voice: options.voice ?? null,
     });
-    stops.push(() => relay.stop());
+    stops.push(async () => {
+      await relay.stop();
+      relay.removeSecrets();
+    });
     const target = { host: "127.0.0.1", port: relay.port };
     const seed = options.seed ?? 1;
     const proxies = {

@@ -105,6 +105,10 @@ struct RoomModel {
     joiner: Option<ConnId>,
     attempts: u32,
     last_stamp: u64,
+    /// The call on in the room (its tag), and which seats joined it
+    /// (creator, joiner).
+    call: Option<String>,
+    opened: [bool; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +148,18 @@ pub struct RelayModel {
     /// know about yet); receipts still say "here".
     pub void: Option<usize>,
     pub stats: RelayStats,
+    /// Voice (contract §11): None, a relay from before calls (no `voice`
+    /// flag, and `voice-*` closes 4400); otherwise how it answers.
+    pub voice: Option<VoiceModel>,
+}
+
+/// How the relay model answers calls: the signalling of contract §11 with a
+/// stand-in for Cloudflare (SDP texts that name the seat), no audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceModel {
+    On,
+    /// Refuses every call with this reason (`off`, `month`, `service`).
+    Refuse(&'static str),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -167,14 +183,22 @@ fn ticket(room: &str, kind: u8, role: Role, issued: u64) -> String {
 }
 
 /// The `ticket` message giving a seat ticket of `session`.
-fn seat_ticket(room: &str, conn: ConnId, role: Role, session: u64, t: u64) -> RelayOut {
+fn seat_ticket(
+    room: &str,
+    conn: ConnId,
+    role: Role,
+    session: u64,
+    t: u64,
+    voice: bool,
+) -> RelayOut {
     RelayOut::Text(
         conn,
         format!(
-            r#"{{"type":"ticket","role":"{}","ticket":"{}","started":{session},"expires":{},"now":{t}}}"#,
+            r#"{{"type":"ticket","role":"{}","ticket":"{}","started":{session},"expires":{},"now":{t}{}}}"#,
             role.word(),
             ticket(room, 2, role, session),
-            session + 43_200_000
+            session + 43_200_000,
+            if voice { r#","voice":true"# } else { "" }
         ),
     )
 }
@@ -257,6 +281,8 @@ impl RelayModel {
                         joiner: None,
                         attempts: 0,
                         last_stamp: 0,
+                        call: None,
+                        opened: [false; 2],
                     },
                 );
                 let c = self.conns.get_mut(&conn).unwrap();
@@ -411,7 +437,128 @@ impl RelayModel {
                         other,
                         format!(r#"{{"type":"peer","state":"away","now":{t}}}"#),
                     ));
+                    // A seat that leaves ends its call (contract §11.3, 6).
+                    if let Some(call) = r.call.take() {
+                        r.opened = [false; 2];
+                        out.push(RelayOut::Text(
+                            other,
+                            format!(
+                                r#"{{"type":"voice-closed","call":"{call}","why":"left","now":{t}}}"#
+                            ),
+                        ));
+                    }
                 }
+                r.call = None;
+                r.opened = [false; 2];
+            }
+        }
+        out
+    }
+
+    /// A seat's `voice-*` message (contract §11.3), Cloudflare stood in for.
+    fn voice_text(
+        &mut self,
+        room: &str,
+        role: Role,
+        kind: &str,
+        v: &serde_json::Value,
+        t: u64,
+    ) -> Vec<RelayOut> {
+        let refusal = match self.voice {
+            Some(VoiceModel::Refuse(reason)) => Some(reason),
+            _ => None,
+        };
+        let r = self.rooms.get_mut(room).expect("the caller found it");
+        let seats = [r.creator, r.joiner];
+        let me = seats[role.rank() as usize];
+        let Some(call) = v["call"].as_str().map(str::to_owned) else {
+            let conn = me.expect("the sender is seated");
+            return self.refuse(conn, 4400, "bad-json", t);
+        };
+        let say = |conn: Option<ConnId>, body: String| {
+            conn.map(|c| RelayOut::Text(c, format!(r#"{{{body},"now":{t}}}"#)))
+        };
+        let mut out = Vec::new();
+        match kind {
+            "voice-check" => out.extend(say(
+                me,
+                match refusal {
+                    Some(reason) => {
+                        format!(r#""type":"voice-unavailable","call":"{call}","reason":"{reason}""#)
+                    }
+                    None => format!(r#""type":"voice-ready","call":"{call}""#),
+                },
+            )),
+            "voice-open" => {
+                if let Some(reason) = refusal {
+                    out.extend(say(
+                        me,
+                        format!(
+                            r#""type":"voice-unavailable","call":"{call}","reason":"{reason}""#
+                        ),
+                    ));
+                    return out;
+                }
+                if r.call.as_deref() != Some(call.as_str()) {
+                    if let Some(old) = r.call.take() {
+                        for seat in seats {
+                            out.extend(say(
+                                seat,
+                                format!(r#""type":"voice-closed","call":"{old}","why":"replaced""#),
+                            ));
+                        }
+                    }
+                    r.call = Some(call.clone());
+                    r.opened = [false; 2];
+                }
+                r.opened[role.rank() as usize] = true;
+                out.extend(say(
+                    me,
+                    format!(
+                        r#""type":"voice-answer","call":"{call}","sdp":"v=0 answer {}""#,
+                        role.word()
+                    ),
+                ));
+                if r.opened == [true, true] {
+                    for (seat, from) in [(r.creator, Role::Joiner), (r.joiner, Role::Creator)] {
+                        out.extend(say(
+                            seat,
+                            format!(
+                                r#""type":"voice-offer","call":"{call}","sdp":"v=0 offer of {}""#,
+                                from.word()
+                            ),
+                        ));
+                    }
+                }
+            }
+            "voice-answer" => {
+                if r.call.as_deref() == Some(call.as_str()) {
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-peer","call":"{call}","state":"on""#),
+                    ));
+                }
+            }
+            "voice-close" => {
+                if r.call.as_deref() == Some(call.as_str()) {
+                    r.call = None;
+                    r.opened = [false; 2];
+                    for seat in seats {
+                        out.extend(say(
+                            seat,
+                            format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                        ));
+                    }
+                } else {
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                    ));
+                }
+            }
+            _ => {
+                let conn = me.expect("the sender is seated");
+                return self.refuse(conn, 4400, "not-allowed", t);
             }
         }
         out
@@ -481,6 +628,14 @@ impl RelayModel {
                 return self.refuse(conn, 4400, "not-allowed", t);
             }
         }
+        let voice = self.voice.is_some();
+        if kind.starts_with("voice-")
+            && voice
+            && r.stage == RoomStage::Started
+            && let Some(role) = c.role
+        {
+            return self.voice_text(&room, role, kind, &v, t);
+        }
         match (kind, c.role) {
             ("start", Some(Role::Creator)) if r.stage == RoomStage::Joining => {
                 // The session is the joiner's attempt (contract §3.5, item 17).
@@ -491,7 +646,7 @@ impl RelayModel {
                 let mut out = Vec::new();
                 for (seat, role) in [(r.creator, Role::Creator), (r.joiner, Role::Joiner)] {
                     if let Some(seat) = seat {
-                        out.push(seat_ticket(&room, seat, role, session, t));
+                        out.push(seat_ticket(&room, seat, role, session, t, voice));
                     }
                 }
                 out
@@ -533,6 +688,7 @@ impl RelayModel {
     }
 
     fn resume(&mut self, now: u64, conn: ConnId, v: &serde_json::Value) -> Vec<RelayOut> {
+        let voice = self.voice.is_some();
         const CODE_LIFE: u64 = 1_800_000;
         const SEAT_LIFE: u64 = 43_200_000;
         const NOT_YET: u64 = 300_000;
@@ -555,6 +711,8 @@ impl RelayModel {
             joiner: None,
             attempts: 0,
             last_stamp: 0,
+            call: None,
+            opened: [false; 2],
         };
         // What the room becomes if the ticket is accepted (contract §5.4);
         // a refused resume changes nothing. `created` 0: not known (rebuilt
@@ -671,6 +829,7 @@ impl RelayModel {
             ));
             out.push(RelayOut::Close(j, 4402));
         }
+        let replaced = old.is_some_and(|o| o != conn);
         if let Some(old) = old.filter(|o| *o != conn) {
             self.conns.remove(&old);
             out.push(RelayOut::Text(
@@ -681,7 +840,7 @@ impl RelayModel {
         }
         // A code ticket into a started game: its seat ticket first.
         if kind == 1 && stage == RoomStage::Started || creator_ticket {
-            out.push(seat_ticket(&room, conn, role, session, t));
+            out.push(seat_ticket(&room, conn, role, session, t, voice));
         }
         let (state, peer) = match stage {
             RoomStage::Started => ("started", if other.is_some() { "here" } else { "away" }),
@@ -690,14 +849,31 @@ impl RelayModel {
         out.push(RelayOut::Text(
             conn,
             format!(
-                r#"{{"type":"resumed","role":"{}","state":"{state}","peer":"{peer}","expires":{},"now":{t}}}"#,
+                r#"{{"type":"resumed","role":"{}","state":"{state}","peer":"{peer}","expires":{},"now":{t}{}}}"#,
                 role.word(),
-                session + SEAT_LIFE
+                session + SEAT_LIFE,
+                if voice { r#","voice":true"# } else { "" }
             ),
         ));
+        // A seat taken by a new connection ends the room's call (contract
+        // §11.3, 6), after the new connection's `resumed`.
+        if replaced
+            && let Some(r) = self.rooms.get_mut(&room)
+            && let Some(call) = r.call.take()
+        {
+            r.opened = [false; 2];
+            for seat in [r.creator, r.joiner].into_iter().flatten() {
+                out.push(RelayOut::Text(
+                    seat,
+                    format!(
+                        r#"{{"type":"voice-closed","call":"{call}","why":"replaced","now":{t}}}"#
+                    ),
+                ));
+            }
+        }
         if let Some(c) = brought {
             // The waiting creator takes its seat: its ticket, then peer here.
-            out.push(seat_ticket(&room, c, Role::Creator, session, t));
+            out.push(seat_ticket(&room, c, Role::Creator, session, t, voice));
             out.push(RelayOut::Text(
                 c,
                 format!(r#"{{"type":"peer","state":"here","now":{t}}}"#),
@@ -877,6 +1053,40 @@ enum Event {
     Wake(usize),
     Restart(usize),
     Player(usize),
+    /// An app's call machine is due (call.rs `next_wake`).
+    CallWake(usize),
+}
+
+/// One app's voice call in the simulation: the call machine as the runner
+/// drives it, and a stand-in voice channel that answers at once (no audio).
+#[derive(Debug)]
+pub struct SimCall {
+    pub machine: super::call::Call,
+    pending: std::collections::VecDeque<super::call::CallInput>,
+    /// The open channel's call, if one is open.
+    pub media: Option<super::message::CallId>,
+    /// Every call this app joined, in order.
+    pub joins: Vec<super::message::CallId>,
+    /// What the window shows.
+    pub view: Option<super::call::CallView>,
+    wake_at: Option<u64>,
+}
+
+impl SimCall {
+    /// Call ids from a seed, so a seed's story is the same every run.
+    pub fn new(seed: u64) -> SimCall {
+        let mut dice = Dice::new(seed ^ 0xCA11);
+        SimCall {
+            machine: super::call::Call::new(move || {
+                std::array::from_fn(|_| dice.between(0, 256) as u8)
+            }),
+            pending: std::collections::VecDeque::new(),
+            media: None,
+            joins: Vec::new(),
+            view: None,
+            wake_at: None,
+        }
+    }
 }
 
 /// How rough the network is (per mille per event, and delays in ms).
@@ -977,6 +1187,8 @@ pub struct App {
     /// started, by (game, seq), and every one it ever showed.
     pub chat_life: BTreeMap<(u32, u64), String>,
     pub chat_shown: BTreeMap<(u32, u64), String>,
+    /// Voice calls (only when the relay model answers them).
+    pub call: SimCall,
 }
 
 pub struct Net {
@@ -1110,6 +1322,7 @@ impl Net {
                 seed: seed.wrapping_add(i as u64 * 7919),
                 chat_life: BTreeMap::new(),
                 chat_shown: BTreeMap::new(),
+                call: SimCall::new(seed.wrapping_add(i as u64)),
             })
             .collect();
         Net {
@@ -1265,6 +1478,14 @@ impl Net {
             Action::Emit(event) => self.on_event(app, event),
             Action::Report(problem) => self.apps[app].reports.push(problem),
             Action::Ping => {}
+            Action::Call { stamp, message } => self.apps[app]
+                .call
+                .pending
+                .push_back(super::call::CallInput::Peer { stamp, message }),
+            Action::Voice(v) => self.apps[app]
+                .call
+                .pending
+                .push_back(super::call::CallInput::Relay(v)),
             Action::Wake(at) => {
                 // A time already past means "now" (the runner's sleep returns at once).
                 let at = at.map(|t| t.max(self.now));
@@ -1380,8 +1601,10 @@ impl Net {
         a.player.rematch_sent.clear();
         a.player.invited = false;
         a.player.view.clear();
-        // The window starts again: the chat it showed is gone.
+        // The window starts again: the chat it showed is gone, and so is
+        // its call (the voice channel dies with the app).
         a.chat_life.clear();
+        a.call = SimCall::new(a.seed.wrapping_add(u64::from(a.crashes) * 31));
         if let Some(conn) = a.conn.take() {
             self.fifo.insert((conn, true), u64::MAX / 2);
             self.fifo.insert((conn, false), u64::MAX / 2);
@@ -2044,7 +2267,175 @@ impl Net {
             }
             Event::Restart(app) => self.restore(app),
             Event::Player(app) => self.play(app),
+            Event::CallWake(app) => {
+                if self.apps[app].call.wake_at.is_some_and(|t| t <= now) {
+                    self.apps[app].call.wake_at = None;
+                    self.apps[app]
+                        .call
+                        .pending
+                        .push_back(super::call::CallInput::Tick);
+                }
+            }
         }
+        if self.relay.voice.is_some() {
+            for app in 0..self.apps.len() {
+                self.drive_call(app);
+            }
+        }
+    }
+
+    /// Feeds an app's call machine what waits for it, as the runner does,
+    /// and carries out what it says; the voice channel answers at once.
+    fn drive_call(&mut self, app: usize) {
+        use super::call::CallInput;
+        let now = self.now;
+        if self.apps[app].asleep_until > now {
+            return;
+        }
+        let link = match self.apps[app].session.as_ref() {
+            Some(s) if !s.ended() => s.call_link(now),
+            _ => super::call::CallLink::default(),
+        };
+        self.apps[app]
+            .call
+            .pending
+            .push_front(CallInput::Link(link));
+        let generation = self.apps[app].generation;
+        let mut guard = 0;
+        while let Some(input) = self.apps[app].call.pending.pop_front() {
+            guard += 1;
+            if guard > 1_000 {
+                self.fail("the call machine never settles (a loop)");
+            }
+            let traced = !matches!(input, CallInput::Link(_) | CallInput::Tick);
+            let line = format!("call {app} <- {input:?}");
+            let outputs = self.apps[app]
+                .call
+                .machine
+                .handle(now, input)
+                .unwrap_or_default();
+            if traced
+                || outputs
+                    .iter()
+                    .any(|o| !matches!(o, super::call::CallOutput::View(_)))
+            {
+                self.trace(line);
+                for o in &outputs {
+                    self.trace(format!("call {app} -> {o:?}"));
+                }
+            }
+            if !self.call_outputs(app, generation, outputs) {
+                return;
+            }
+        }
+        if self.apps[app].call.media.is_some() != self.apps[app].call.machine.live() {
+            self.fail("the voice channel is open while the call is not (or the other way)");
+        }
+        let wake = self.apps[app].call.machine.next_wake();
+        if wake != self.apps[app].call.wake_at {
+            self.apps[app].call.wake_at = wake;
+            if let Some(at) = wake {
+                self.at(at.max(now + 1), Event::CallWake(app));
+            }
+        }
+    }
+
+    /// Carries out a call machine's outputs; false when the app crashed on
+    /// the way (its call went with it).
+    fn call_outputs(
+        &mut self,
+        app: usize,
+        generation: u64,
+        outputs: Vec<super::call::CallOutput>,
+    ) -> bool {
+        use super::call::{CallInput, CallOutput, MediaEvent, MediaSignalIn, MediaSignalOut};
+        let now = self.now;
+        for output in outputs {
+            match output {
+                CallOutput::SendPeer(message) => {
+                    let result = self.apps[app]
+                        .session
+                        .as_mut()
+                        .map(|s| s.send_call(now, message));
+                    match result {
+                        Some(Ok(actions)) => self.run_actions(app, actions),
+                        _ => self.apps[app].call.pending.push_back(CallInput::SendFailed),
+                    }
+                }
+                CallOutput::SendRelay(control) => {
+                    if let Some(s) = self.apps[app].session.as_mut() {
+                        let actions = s.send_voice(now, control);
+                        self.run_actions(app, actions);
+                    }
+                }
+                CallOutput::Join { call } => {
+                    if self.apps[app].call.media.is_some() {
+                        self.fail("a second voice channel opened before the first closed");
+                    }
+                    let c = &mut self.apps[app].call;
+                    c.media = Some(call);
+                    c.joins.push(call);
+                    c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                        MediaSignalOut::Publish {
+                            offer: format!("v=0 offer {app}"),
+                        },
+                    )));
+                }
+                CallOutput::Signal(signal) => {
+                    let c = &mut self.apps[app].call;
+                    if c.media.is_some() {
+                        match signal {
+                            MediaSignalIn::Answer { .. } => {
+                                c.pending.push_back(CallInput::Media(MediaEvent::Connected));
+                            }
+                            MediaSignalIn::Offer { .. } => {
+                                c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                                    MediaSignalOut::Answer {
+                                        sdp: format!("v=0 answer {app}"),
+                                    },
+                                )));
+                                c.pending
+                                    .push_back(CallInput::Media(MediaEvent::Hearing(true)));
+                            }
+                        }
+                    }
+                }
+                CallOutput::Mute(_) => {}
+                CallOutput::Leave => self.apps[app].call.media = None,
+                CallOutput::View(view) => self.apps[app].call.view = Some(view),
+            }
+            // A crash while sending took the app (and its call) away.
+            if self.apps[app].generation != generation || self.apps[app].session.is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Tests: a press on app `app`'s call bar (an error when it does not fit).
+    pub fn call_press(
+        &mut self,
+        app: usize,
+        action: super::call::CallAction,
+    ) -> Result<(), String> {
+        if self.apps[app].session.is_none() || self.apps[app].asleep_until > self.now {
+            return Err("the app is not running".into());
+        }
+        self.drive_call(app);
+        let now = self.now;
+        let generation = self.apps[app].generation;
+        let outputs = self.apps[app]
+            .call
+            .machine
+            .handle(now, super::call::CallInput::Press(action))?;
+        self.trace(format!("call {app} pressed {action:?}"));
+        for o in &outputs {
+            self.trace(format!("call {app} -> {o:?}"));
+        }
+        if self.call_outputs(app, generation, outputs) {
+            self.drive_call(app);
+        }
+        Ok(())
     }
 
     fn input(&mut self, app: usize, conn: ConnId, input: Input) {
@@ -2593,6 +2984,10 @@ fn check(net: &Net) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "call_sim_tests.rs"]
+mod call_sim_tests;
 
 #[cfg(test)]
 mod tests {

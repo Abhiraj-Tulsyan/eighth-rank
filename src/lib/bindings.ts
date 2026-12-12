@@ -181,6 +181,11 @@ export const commands = {
 	/** Sends one message of the current game. */
 	onlineSend: (message: OnlineMessage, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("online_send", { message }, options),
 	/**
+	 * A press on the online game's call bar: Talk, Accept, Decline, Hang up,
+	 * Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+	 */
+	onlineCall: (action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { action }, options),
+	/**
 	 * Leaves the room (cancel, decline or leave); with no session running but
 	 * one saved, comes back to it only to tell the friend, then forgets it.
 	 */
@@ -303,6 +308,88 @@ export type AvailableUpdate_Serialize = {
 	 *  then says so and offers it at every start until it is installed.
 	 */
 	critical: boolean,
+};
+
+/**  What the person pressed (the window's `online_call` command). */
+export type CallAction = "talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | 
+/**  Close the last notice. */
+"dismiss";
+
+/**  Whether Talk can be offered. */
+export type CallAvailability = 
+/**  This app, the friend's and the relay can all do calls. */
+"yes" | 
+/**  The friend's app cannot ("Your friend's app is too old for calls."). */
+"friendTooOld" | 
+/**  Not now: not in a game, not connected, or the relay cannot. */
+"no";
+
+/**
+ *  The last thing worth telling the person about a call (shown until the
+ *  next call or dismissed).
+ */
+export type CallNotice = 
+/**  "Voice is not available this month." */
+"notThisMonth" | 
+/**  "Voice is not available right now." */
+"notNow" | 
+/**  "Voice could not connect from this network." */
+"network" | 
+/**  "Your friend declined." */
+"declined" | 
+/**  "No answer." */
+"noAnswer" | 
+/**  "You missed a call from your friend." */
+"missed" | 
+/**  "Call ended." */
+"ended" | 
+/**  "Call ended: your connection to the server dropped." */
+"dropped" | 
+/**  "Call ended: calls can last up to the server's limit." */
+"tooLong" | 
+/**  "Voice was lost. Call again?" */
+"lost" | 
+/**  "Your friend's voice could not connect." */
+"friendFailed" | 
+/**  "No microphone found." */
+"noMicrophone" | 
+/**  "No speaker found." */
+"noSpeaker";
+
+/**  Where the call is, for the window. */
+export type CallPhase = "idle" | 
+/**  Talk pressed: asking the server. */
+"checking" | 
+/**  Our request is out; the friend has not answered. */
+"calling" | 
+/**  The friend wants to talk: Accept or Decline. */
+"ringing" | 
+/**  Both agreed; the voice connection is being made. */
+"connecting" | "inCall";
+
+/**  Everything the window shows about the call. */
+export type CallView = CallView_Serialize | CallView_Deserialize;
+
+/**  Everything the window shows about the call. */
+export type CallView_Deserialize = {
+	available: CallAvailability,
+	phase: CallPhase,
+	muted: boolean,
+	friendMuted: boolean,
+	/**  The friend's audio is arriving (only in a call). */
+	hearing: boolean,
+	notice?: CallNotice | null,
+};
+
+/**  Everything the window shows about the call. */
+export type CallView_Serialize = {
+	available: CallAvailability,
+	phase: CallPhase,
+	muted: boolean,
+	friendMuted: boolean,
+	/**  The friend's audio is arriving (only in a call). */
+	hearing: boolean,
+	notice: CallNotice | null,
 };
 
 /**  A colour. */
@@ -712,7 +799,17 @@ lost: boolean; since: number } |
  *  trip now; `upMs`: how long a message takes to reach the relay now
  *  (docs/online-play.md §6).
  */
-{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
+/**
+ *  The voice call: whether Talk can be offered, where the call is, mute
+ *  states and the last notice (call.rs). Sent when any of it changes.
+ */
+{ type: "call"; call: CallView_Deserialize } | 
+/**
+ *  About 10 a second for each side during a call: a level 0–100 for the
+ *  meter, and whether that side is speaking.
+ */
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
@@ -736,7 +833,17 @@ lost: boolean; since: number } |
  *  trip now; `upMs`: how long a message takes to reach the relay now
  *  (docs/online-play.md §6).
  */
-{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
+/**
+ *  The voice call: whether Talk can be offered, where the call is, mute
+ *  states and the last notice (call.rs). Sent when any of it changes.
+ */
+{ type: "call"; call: CallView_Serialize } | 
+/**
+ *  About 10 a second for each side during a call: a level 0–100 for the
+ *  meter, and whether that side is speaking.
+ */
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean };
 
 /**  What the gate says. */
 export type OnlineGate = OnlineGate_Serialize | OnlineGate_Deserialize;
@@ -1357,6 +1464,7 @@ export type MockCommandHandlers = {
     onlineJoin: (args: { code: string; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
     onlineAccept: () => null | Promise<null>,
     onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
+    onlineCall: (args: { action: CallAction }) => null | Promise<null>,
     onlineLeave: () => null | Promise<null>,
     onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
     onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
@@ -1499,6 +1607,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_join": calls.push({ command: "onlineJoin", args }); return mockCommandHandler(mockHandlers.onlineJoin, "online_join", args);
             case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);
             case "online_send": calls.push({ command: "onlineSend", args }); return mockCommandHandler(mockHandlers.onlineSend, "online_send", args);
+            case "online_call": calls.push({ command: "onlineCall", args }); return mockCommandHandler(mockHandlers.onlineCall, "online_call", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
             case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
             case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);

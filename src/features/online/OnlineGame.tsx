@@ -42,6 +42,7 @@ import { useTick } from "./CreateGame";
 import { canAbort, type OnlineGameState } from "./log";
 import { connectionLine, endMessage, SENDING_AFTER_MS, SLOW_SEND_MS, sendingLine } from "./messages";
 import classes from "./Online.module.css";
+import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
 import { Beta } from "./OnlineDialog";
 import {
@@ -460,6 +461,7 @@ export function OnlineGame() {
               </Text>
             )}
             {!state.end && <ConnectionLine session={session} lastPly={game.moves.length - 1} />}
+            <OnlineCall ended={session.ended !== null} />
             {friendOffers && !state.end && (
               <div className={classes.question} data-testid="online-draw-offer">
                 <Text size="sm" fw={600}>

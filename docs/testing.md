@@ -474,6 +474,58 @@ Ctrl-C in the first terminal stops everything it started (by process id) and rem
 real limit of 30 new connections a minute per address; after many `drop`s in a row it answers
 "Too many attempts"; `--connections-per-minute 300` raises it for a session.
 
+## Voice calls
+
+Voice calls in online games ([voice-channel-plan.md](voice-channel-plan.md)) are tested at every
+layer. No test plays through the computer's speakers or listens to its microphone: Rust and the
+real-app tests use test audio (a tone in, a recording out) or the private PipeWire of
+`pnpm virtual-audio`; none needs Cloudflare except `pnpm voice:live`, which is opt-in.
+
+- **The call's consent machine** (`src-tauri/src/online/call_tests.rs`): every press in every
+  state, the friend's messages, the relay's answers, the voice channel's events and time (the
+  30 s ring, the 25 s wait for the voice connection); stale, replayed and foreign messages; both
+  pressing Talk at once; and a property test (proptest, any sequence of inputs) that nothing joins
+  a call without the person's own Talk or Accept and that the channel is open exactly while the
+  call is.
+- **Codecs** (`message.rs`, `relay.rs`, `keys.rs`, `events.rs`): golden bytes for every call
+  message, the `+calls` mark in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
+  the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
+- **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
+  (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
+  relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
+  connection while ringing and during a call, closing the window, and a call that goes on through
+  the end of a game and a rematch.
+- **Two simulated apps through a rough network** (`src-tauri/src/online/call_sim_tests.rs`, on
+  `sim.rs`): random presses by both people on a seeded network that delays, cuts, duplicates and
+  reorders frames, restarts the relay and crashes the apps; afterwards the two sides are never in
+  different calls and calls never broke the game. 120 seeds in every run; more with
+  `SIM_CALL_SEEDS=20000 pnpm test:rust -- call_sim` (the failing seed is printed with the trace).
+- **The relay** (`workers/online-relay`, `pnpm relay:test`): the `voice-*` signalling, consent at
+  the relay, the monthly ledger (made-up limits: under, at, over, missing, invalid), leases and
+  the alarm, month rollover, Cloudflare's errors and timeouts with no retries, tracks closed on
+  every way a call ends, sizes and rates, and a scan that no secret or address leaks anywhere, on
+  the Node model and in workerd, with a fake Cloudflare API.
+- **The `talk` crate** (`cargo test -p talk`; under `pnpm virtual-audio` its device tests run
+  too): SFrame (RFC 9605 vectors, wrong keys and tampering never played), Opus, the jitter
+  buffer, levels, resampling, the str0m SDP fix, and whole calls between two channels through a
+  stand-in SFU on localhost (`talk::testing`) and through a seeded lossy network.
+- **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `e2e/onlineCall.spec.ts` in
+  Chromium and WebKit): Talk, "Your friend wants to talk." with Accept and Decline (also with the
+  keyboard), who is speaking, Mute, Hang up, and every message.
+- **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
+  relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
+  computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
+  microphone and the test speaker is recorded: muting one side at a time proves each direction,
+  and the speaker is silent after Hang up.
+- **Through Cloudflare** (opt-in, never in CI): `pnpm voice:live --voice-keys <prefix>` starts the
+  local relay with the Realtime app's keys (read from `<prefix>-app-id` and `<prefix>-app-secret`,
+  never printed) and runs two runners that call each other on test audio (440 and 660 Hz), each
+  hearing the other with no frame failing to decrypt. About ten seconds of two streams.
+
+To try a call by hand on this computer: `pnpm online:local --voice-keys <prefix>` (two windows,
+the local relay with the keys in its `.dev.vars`, deleted when it stops). Use headphones: there is
+no echo cancelling yet.
+
 ## Update test
 
 In-app updates are tested at every layer:

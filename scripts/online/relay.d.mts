@@ -14,11 +14,27 @@ export interface LocalRelay {
   readonly pid: number | undefined;
   restart(): Promise<void>;
   stop(): Promise<void>;
+  /** Deletes the run folder's `.dev.vars` (its secrets). */
+  removeSecrets(): void;
 }
+
+/** Voice settings for the local relay (never printed). */
+export interface VoiceSettings {
+  appId: string;
+  secret: string;
+  /** A made-up monthly limit in GB for this run (default "1"). */
+  limitGb?: string;
+  /** A local stand-in for Cloudflare's Realtime API (http://127.0.0.1:…/v1). */
+  apiBase?: string | null;
+}
+
+export function voiceVars(voice: VoiceSettings): string[];
+export function readVoiceKeys(prefix: string): { appId: string; secret: string };
 
 export function startRelay(options: {
   runDir: string;
   port?: number;
   connectionsPerMinute?: number;
   readyMs?: number;
+  voice?: VoiceSettings | null;
 }): Promise<LocalRelay>;

@@ -89,6 +89,30 @@ export function setUp(options: RuntimeOptions = {}): ModelRelay {
         .budget()
         .fetch(new Request("https://budget/report", { method: "POST", body: JSON.stringify(used) }));
     },
+    realtime: runtime.realtime,
+    alarm: (options) => runtime.alarm(options),
+    async voicePeriod({ period, reserved = 0, ended = 0, calls = 0 }) {
+      await runtime.settle();
+      runtime.budget(); // its tables exist
+      runtime.budgetSql.exec(
+        `INSERT INTO voice_period (period, reserved, ended, calls) VALUES (?, ?, ?, ?)
+         ON CONFLICT(period) DO UPDATE SET reserved = excluded.reserved, ended = excluded.ended, calls = excluded.calls`,
+        period,
+        reserved,
+        ended,
+        calls,
+      );
+    },
+    async budgetRows() {
+      await runtime.settle();
+      runtime.budget();
+      const tables = runtime.budgetSql.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as { name: string }[];
+      return Object.fromEntries(
+        tables.map(({ name }) => [name, runtime.budgetSql.db.prepare(`SELECT * FROM "${name}"`).all()]),
+      ) as Record<string, Record<string, unknown>[]>;
+    },
   };
   return relay;
 }
@@ -117,6 +141,7 @@ export async function tearDown(): Promise<void> {
       await runtime.settle();
       expect(runtime.storageTouches, "a Room touched storage").toEqual([]);
       expect(runtime.uncaught, "an event handler threw to the runtime").toEqual([]);
+      expect(runtime.realtime.strays, "the relay fetched another address").toEqual([]);
     }
     for (const spy of consoleSpies) expect(spy, "the relay wrote to the console").not.toHaveBeenCalled();
   } finally {

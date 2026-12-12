@@ -15,6 +15,7 @@ import { setLinkOpener } from "@/lib/links";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
+import { useCallStore } from "./callStore";
 import { setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
@@ -735,6 +736,138 @@ describe("the chat", () => {
     await settle();
     expect(screen.getByTestId("online-chat-error")).toHaveTextContent("Not sent: No online game is running.");
     expect(input().value).toBe("lost words");
+  });
+});
+
+describe("the voice call", () => {
+  const callBar = () => screen.getByTestId("online-call");
+  const notice = () => screen.getByTestId("online-call-notice").textContent;
+
+  it("Talk rings the friend; the friend accepts; who speaks, Mute, Hang up", async () => {
+    await openApp();
+    await startGame();
+    expect(callBar().dataset.phase).toBe("idle");
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    expect(hooks.callPresses()).toEqual(["talk"]);
+    expect(screen.getByTestId("online-call-calling")).toHaveTextContent("Calling your friend…");
+    // The friend answers: connecting, then in the call.
+    await friendDoes(() => hooks.holdVoice());
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    expect(screen.getByTestId("online-call-connecting")).toHaveTextContent("Connecting voice…");
+    await friendDoes(() => hooks.releaseVoice());
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    // Speaking lights: the friend speaks, you are quiet.
+    await friendDoes(() => hooks.callLevel(false, 60, true));
+    await friendDoes(() => hooks.callLevel(true, 3, false));
+    expect(screen.getByRole("img", { name: "Your friend: speaking" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "You: quiet" })).toBeVisible();
+    // Mute, and the friend mutes too.
+    fireEvent.click(screen.getByTestId("online-call-mute"));
+    await settle();
+    expect(screen.getByTestId("online-call-mute")).toHaveTextContent("Unmute");
+    expect(screen.getByTestId("online-call-mute")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("img", { name: "You: muted" })).toBeVisible();
+    await friendDoes(() => hooks.friendMutes(true));
+    expect(screen.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
+    fireEvent.click(screen.getByTestId("online-call-mute"));
+    await settle();
+    // Hang up.
+    fireEvent.click(screen.getByTestId("online-call-hang-up"));
+    await settle();
+    expect(hooks.callPresses()).toEqual(["talk", "mute", "unmute", "hangUp"]);
+    expect(notice()).toBe("Call ended.");
+    // The notice closes; Talk is back.
+    fireEvent.click(screen.getByTestId("online-call-dismiss"));
+    await settle();
+    expect(screen.queryByTestId("online-call-notice")).toBeNull();
+    expect(screen.getByTestId("online-call-talk")).toBeVisible();
+  });
+
+  it("the friend wants to talk: Accept joins, Decline does not; a missed call is said", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.friendCalls());
+    const ringing = screen.getByTestId("online-call-ringing");
+    expect(within(ringing).getByText("Your friend wants to talk.")).toBeVisible();
+    fireEvent.click(within(ringing).getByTestId("online-call-decline"));
+    await settle();
+    expect(screen.queryByTestId("online-call-ringing")).toBeNull();
+    await friendDoes(() => hooks.friendCalls());
+    await friendDoes(() => hooks.friendHangsUp());
+    expect(notice()).toBe("You missed a call from your friend.");
+    await friendDoes(() => hooks.friendCalls());
+    fireEvent.click(screen.getByTestId("online-call-accept"));
+    await settle();
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    expect(hooks.callPresses()).toEqual(["decline", "accept"]);
+    // The friend hangs up.
+    await friendDoes(() => hooks.friendHangsUp());
+    expect(notice()).toBe("Call ended.");
+  });
+
+  it("says each reason a call did not happen or ended, in plain words", async () => {
+    await openApp();
+    await startGame();
+    const cases: [Parameters<OnlineHooks["callFails"]>[0], string][] = [
+      ["notThisMonth", "Voice is not available this month."],
+      ["notNow", "Voice is not available right now."],
+      ["network", "Voice could not connect from this network."],
+      ["noMicrophone", "No microphone found."],
+      ["noSpeaker", "No speaker found."],
+      ["lost", "Voice was lost. Call again?"],
+      ["friendFailed", "Your friend's voice could not connect."],
+      ["dropped", "Call ended: your connection to the server dropped."],
+      ["tooLong", "Call ended: it reached the longest a call can last."],
+      ["noAnswer", "No answer."],
+    ];
+    for (const [reason, text] of cases) {
+      await friendDoes(() => hooks.callFails(reason));
+      expect(notice()).toBe(text);
+    }
+    // Refused by the server when Talk is pressed: the friend is never asked.
+    await friendDoes(() => hooks.refuseNextCall("notThisMonth"));
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    expect(notice()).toBe("Voice is not available this month.");
+    expect(screen.queryByTestId("online-call-calling")).toBeNull();
+    // The friend declines.
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(false));
+    expect(notice()).toBe("Your friend declined.");
+  });
+
+  it("offers no Talk with an old friend's app (and says so) or when calls are off", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.callAvailable("friendTooOld"));
+    expect(screen.queryByTestId("online-call-talk")).toBeNull();
+    expect(screen.getByTestId("online-call-too-old")).toHaveTextContent(
+      "Your friend's app is too old for calls.",
+    );
+    await friendDoes(() => hooks.callAvailable("no"));
+    expect(screen.queryByTestId("online-call")).toBeNull();
+    await friendDoes(() => hooks.callAvailable("yes"));
+    expect(screen.getByTestId("online-call-talk")).toBeVisible();
+  });
+
+  it("a press Rust refuses is shown; a room that ends takes the call away", async () => {
+    await openApp();
+    await startGame();
+    await act(async () => {
+      // Two Talks at once: the second is refused by Rust.
+      fireEvent.click(screen.getByTestId("online-call-talk"));
+    });
+    await settle();
+    await act(async () => {
+      await useCallStore.getState().press("talk");
+    });
+    expect(screen.getByTestId("online-call-error")).toHaveTextContent("A call is already on.");
+    await friendDoes(() => hooks.friendLeaves());
+    await settle(30);
+    expect(screen.queryByTestId("online-call-talk")).toBeNull();
+    expect(screen.queryByTestId("online-call-calling")).toBeNull();
   });
 });
 

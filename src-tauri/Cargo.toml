@@ -1,3 +1,9 @@
+# The app and its own crates. `talk` (crates/talk) is the voice channel: it
+# knows nothing about chess, games or the relay (docs/voice-channel-plan.md).
+[workspace]
+members = ["crates/talk"]
+resolver = "3"
+
 [package]
 name = "eighth-rank"
 version = "0.6.0"
@@ -83,6 +89,10 @@ chacha20poly1305 = { version = "=0.11.0", default-features = false, features = [
 getrandom = "=0.4.4"
 # The relay's receipts and tickets travel as base64url (docs/online-relay-protocol.md).
 base64 = "=0.23.1"
+# Voice calls in online games (src/online/call.rs, media.rs): the `talk`
+# crate (crates/talk; docs/voice-channel-plan.md) carries the audio, end to
+# end encrypted, through Cloudflare Realtime SFU. It knows nothing of chess.
+talk = { path = "crates/talk" }
 # The connection to the relay (online/transport.rs): a WebSocket over TLS,
 # with the rustls (aws-lc-rs) already in the build and Mozilla's root
 # certificates. Pre-1.0: pinned.

@@ -6,8 +6,22 @@
  */
 
 import { afterEach, expect, test } from "vitest";
-import { App, create, handshake, join, move, newRoom, readStamped, resend, startGame } from "../client";
+import {
+  ANSWER_SDP,
+  App,
+  callTag,
+  create,
+  handshake,
+  join,
+  move,
+  newRoom,
+  offerSdp,
+  readStamped,
+  resend,
+  startGame,
+} from "../client";
 import { scenarios } from "../scenarios";
+import { leakScan, periodStartDay15 } from "../voice-scenarios";
 import { startWorkerd, type WorkerdRelay } from "./harness";
 
 let relay: WorkerdRelay | null = null;
@@ -30,9 +44,13 @@ afterEach(async () => {
 });
 
 for (const scenario of scenarios) {
-  test(scenario.name, async () => {
-    await scenario.run(await start());
-  });
+  test(
+    scenario.name,
+    async () => {
+      await scenario.run(await start());
+    },
+    scenario.timeout,
+  );
 }
 
 // ---------------------------------------------------------------- what only the real runtime shows
@@ -104,3 +122,58 @@ test("GET /v1/stats: 404 without the token, the day's numbers with it", async ()
   const { days } = (await response.json()) as { days: Record<string, unknown>[] };
   expect(days[0]).toMatchObject({ day: "2026-12-11", games: 1, ended: 1, countries: { FR: 1 } });
 });
+
+test("voice off when a secret is empty: voice-check and voice-open say off, and nothing leaves the relay", async () => {
+  const relay = await start({ bindings: { REALTIME_APP_SECRET: "" } });
+  const g = await startGame(relay, newRoom());
+  const call = callTag(1);
+  g.creator.sendJson({ type: "voice-check", call });
+  expect(await g.creator.json("voice-unavailable")).toMatchObject({ call, reason: "off" });
+  g.creator.sendJson({ type: "voice-open", call, sdp: offerSdp("0") });
+  expect(await g.creator.json("voice-unavailable")).toMatchObject({ call, reason: "off" });
+  expect(relay.realtime.requests).toEqual([]);
+});
+
+test("workerd hibernates in the middle of a call: the call is in the attachments and ends right", async () => {
+  const relay = await start();
+  const g = await startGame(relay, newRoom());
+  const call = callTag(2);
+  g.creator.sendJson({ type: "voice-open", call, sdp: offerSdp("0") });
+  await g.creator.json("voice-answer");
+  const built = await relay.roomConstructions();
+
+  await relay.hibernate();
+
+  g.joiner.sendJson({ type: "voice-open", call, sdp: offerSdp("a1") });
+  await g.joiner.json("voice-answer");
+  await g.joiner.json("voice-offer");
+  await g.creator.json("voice-offer");
+  expect(await relay.roomConstructions()).toBeGreaterThan(built);
+  g.creator.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+  expect(await g.creator.json("voice-peer")).toMatchObject({ call, state: "on" });
+  g.creator.sendJson({ type: "voice-close", call });
+  expect(await g.creator.json("voice-closed")).toMatchObject({ why: "hangup" });
+  expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "hangup" });
+  expect(relay.realtime.openTracks()).toEqual([]);
+  expect((await relay.budget()).voice).toMatchObject({ leases: 0, calls: 1 });
+  expect(relay.realtime.strays).toEqual([]);
+}, 60_000);
+
+test("VOICE_PERIOD_START_DAY 15 in workerd: the voice month rolls over at 00:00 UTC on the 15th", async () => {
+  await periodStartDay15(await start({ bindings: { VOICE_PERIOD_START_DAY: "15" } }));
+});
+
+test("secrets and addresses never leak in workerd: a whole call and its failures, with distinctive settings", async () => {
+  const s = {
+    appId: "LeakScanAppId4f2c9e7d1b3a",
+    secret: "LeakScanSecret8d6b4f2a0c9e7d5b3a1f0e9d8c7b6a5f4e3d2c1b",
+    ip: "198.51.100.231",
+    statsToken: "leak-scan-stats-token-3e8a",
+  };
+  const relay = await start({
+    bindings: { REALTIME_APP_ID: s.appId, REALTIME_APP_SECRET: s.secret, STATS_TOKEN: s.statsToken },
+  });
+  const seen = await leakScan(relay, s);
+  expect(seen.length).toBeGreaterThan(10);
+  // And nothing written to the console (checked after every test): no logs at all.
+}, 60_000);

@@ -118,6 +118,17 @@ back in the log like any other entry; it is never part of the game (`log.ts`
 leaves it out). An entry restored from the session file has `text: ""`: the
 file keeps a chat's place, never its words; show nothing for it.
 
+### `online_call(action: CallAction) → void`
+
+A press on the call bar ([voice-channel-plan.md](voice-channel-plan.md)):
+`"talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | "dismiss"`
+(`dismiss` closes the last notice). Rust's call machine decides everything: a
+press that does not fit the call's state is refused with its reason ("There is
+no call to answer.", "A call is already on.", "Your friend's app is too old for
+calls.", "Voice is not available right now."), and the window shows the next
+`call` event. Talk asks the relay first; the friend is asked only when voice is
+available. Hang up while ringing declines.
+
 ### `online_leave() → void`
 
 Ends online play for this room, whatever its state: the creator cancels the code,
@@ -219,6 +230,16 @@ type OnlineEvent =
   // Relay time ≈ Date.now() + offsetMs (estimated from round trips, docs/online-play.md §6);
   // rttMs: the round trip now; upMs: how long a message takes to reach the relay now.
   | { type: "clock"; offsetMs: number; rttMs: number; upMs: number }
+  // The voice call, whenever any of it changes: whether Talk can be offered
+  // ("yes", "friendTooOld", "no"), where the call is ("idle", "checking",
+  // "calling", "ringing", "connecting", "inCall"), both mute states, whether the
+  // friend's audio arrives, and the last notice (shown until the next call or
+  // dismissed): "notThisMonth", "notNow", "network", "declined", "noAnswer",
+  // "missed", "ended", "dropped", "tooLong", "lost", "friendFailed",
+  // "noMicrophone", "noSpeaker".
+  | { type: "call"; call: CallView }
+  // About 10 a second for each side during a call: a level 0–100 and whether speaking.
+  | { type: "callLevel"; me: boolean; level: number; speaking: boolean }
   // Online play in this room is over; nothing more comes on this channel.
   | { type: "ended"; reason: OnlineEnd };
 

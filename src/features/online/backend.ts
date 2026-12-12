@@ -11,6 +11,11 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  type CallAction,
+  type CallAvailability,
+  type CallNotice,
+  type CallPhase,
+  type CallView_Serialize,
   type ColorChoice,
   type ConnectionState,
   commands,
@@ -32,6 +37,10 @@ import { onTestReset } from "@/lib/resettable";
 export const ONLINE_COMMANDS_READY = true;
 
 export type {
+  CallAction,
+  CallAvailability,
+  CallNotice,
+  CallPhase,
   ColorChoice,
   ConnectionState,
   OnlineEnd,
@@ -44,6 +53,8 @@ export type {
 };
 /** The bindings' `GameSetup`: the time control and the creator's colour in the room's first game. */
 export type RoomSetup = GameSetup;
+/** The voice call as Rust sees it (docs/voice-channel-plan.md). */
+export type CallView = CallView_Serialize;
 /** The version gate (online-play.md §11). */
 export type OnlineGate = OnlineGate_Serialize;
 export type OnlineLogEntry = OnlineLogEntry_Serialize;
@@ -61,6 +72,8 @@ export interface OnlineBackend {
   join(code: string, onEvent: (event: OnlineEvent) => void): Promise<void>;
   accept(): Promise<void>;
   send(message: OnlineMessage): Promise<SentMessage>;
+  /** A press on the call bar (Talk, Accept, Decline, Hang up, Mute, Unmute, Dismiss). */
+  call(action: CallAction): Promise<void>;
   leave(): Promise<void>;
   saved(): Promise<SavedOnline | null>;
   resume(onEvent: (event: OnlineEvent) => void): Promise<void>;
@@ -89,6 +102,7 @@ export const nativeOnline: OnlineBackend = {
   join: async (code, onEvent) => void (await commands.onlineJoin(code, channel(onEvent))),
   accept: async () => void (await commands.onlineAccept()),
   send: (message) => commands.onlineSend(message),
+  call: async (action) => void (await commands.onlineCall(action)),
   leave: async () => void (await commands.onlineLeave()),
   saved: () => commands.onlineSaved(),
   resume: async (onEvent) => void (await commands.onlineResume(channel(onEvent))),
