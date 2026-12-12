@@ -461,7 +461,7 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
 | `0x40–0x5F` | reserved: lobby |
 | `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61–0x7F` reserved (for example preset phrases for a lobby) |
-| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed), `0x84` mute; each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries `+calls`; never part of the game's log the window sees |
+| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed, lost), `0x84` mute, `0x85` reconnect ("your voice is not arriving here: connect again"); each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries `+calls`; never part of the game's log the window sees |
 | `0x90–0xFF` | reserved |
 
 - Both apps must run the same protocol version: the URL carries it and `hello`

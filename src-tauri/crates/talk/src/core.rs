@@ -7,6 +7,14 @@
 //! same peer connection. Each Opus frame is sealed with SFrame before it is
 //! written, and opened before the jitter buffer: a frame that does not open
 //! is counted and never played.
+//!
+//! A connection that was up and hears nothing from the server for
+//! [`Limits::lost`] (a healthy one answers our ICE checks every second), or
+//! that ICE or DTLS gives up on, is `Reconnecting`. It comes back by itself
+//! if the server is heard again before [`Core::replace`]; a replacement is a
+//! new `Rtc` (new ICE and DTLS) on the address given, with a new publish
+//! offer. The SFrame contexts, the encoder and the frame count go on, so no
+//! counter is used twice under a key and the friend's buffer sees time go on.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -31,11 +39,18 @@ pub const HEARING_GAP: Duration = Duration::from_secs(3);
 /// The deadlines of a connection.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// ICE and DTLS must be up this long after the server's answer.
+    /// ICE and DTLS must be up this long after the server's answer (the
+    /// first connection only: [`ChannelError::CannotConnect`]).
     pub connect: Duration,
-    /// ICE lost for this long after it was up: the connection is gone.
+    /// Nothing from the server for this long after it was up: the
+    /// connection is lost ([`ChannelState::Reconnecting`]).
     pub lost: Duration,
 }
+
+/// Our ICE checks on a connection that is up go out this often (str0m's
+/// default is 3 s): the server's answers are what tells a live connection
+/// from a lost one, so [`Limits::lost`] can be a few seconds.
+const ICE_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// What a core did, for the simulations' checks (tests only).
 #[cfg(test)]
@@ -77,6 +92,9 @@ pub struct Core {
     pending: Option<SdpPendingOffer>,
     /// An offer from the server that came before the answer to ours.
     early_offer: Option<String>,
+    /// The ICE ufrag of the server's session we are on (from its answer):
+    /// an offer from another one (the session we replaced) is old news.
+    server_ufrag: Option<String>,
     send_mid: Mid,
     send_pt: Option<Pt>,
     recv_mid: Option<Mid>,
@@ -98,7 +116,15 @@ pub struct Core {
     limits: Limits,
     /// CannotConnect was said (once).
     failed: bool,
-    disconnected_since: Option<Instant>,
+    /// It was connected once (a loss after that is Reconnecting, never CannotConnect).
+    was_connected: bool,
+    /// The last datagram the peer connection took (any: ICE, DTLS, RTP, RTCP).
+    last_rx: Option<Instant>,
+    /// ICE says the connection is up.
+    ice_up: bool,
+    /// A replacement was made since the connection was lost (no coming back
+    /// by itself then: the old session's tracks are gone).
+    replaced: bool,
     stats: Stats,
     rtc_wake: Instant,
     out: VecDeque<Output>,
@@ -116,31 +142,14 @@ impl Core {
         limits: Limits,
     ) -> Result<Core, ChannelError> {
         let internal = |e: String| ChannelError::Internal(e);
-        let mut rtc = Rtc::builder()
-            .clear_codecs()
-            .enable_opus(true, false)
-            // Every frame at once, in any order: the jitter buffer orders them.
-            // str0m's default holds up to 15 frames (300 ms) behind a lost one,
-            // up to a second, which the simulations showed as a buffer of 41
-            // frames after burst loss.
-            .set_reordering_size_audio(0)
-            .set_reordering_timeout_audio(None)
-            .build(now);
-        // The ICE agent sends its checks from this host candidate; the SDP
-        // we send carries no candidate at all (privacy, see sdp.rs).
-        let candidate = Candidate::host(local, "udp").map_err(|e| internal(e.to_string()))?;
-        rtc.add_local_candidate(candidate);
-        let mut change = rtc.sdp_api();
-        let send_mid = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
-        let (offer, pending) = change
-            .apply()
-            .ok_or_else(|| internal("no offer was made".into()))?;
+        let (rtc, send_mid, offer, pending) = Core::peer(local, now)?;
         let mut core = Core {
             rtc,
             local,
             state: ChannelState::Connecting,
             pending: Some(pending),
             early_offer: None,
+            server_ufrag: None,
             send_mid,
             send_pt: None,
             recv_mid: None,
@@ -159,7 +168,10 @@ impl Core {
             answered_at: None,
             limits,
             failed: false,
-            disconnected_since: None,
+            was_connected: false,
+            last_rx: None,
+            ice_up: false,
+            replaced: false,
             stats: Stats::default(),
             rtc_wake: now,
             out: VecDeque::new(),
@@ -169,12 +181,82 @@ impl Core {
         core.out
             .push_back(Output::Event(Event::State(ChannelState::Connecting)));
         core.out.push_back(Output::Signal(SignalOut::Publish {
-            offer: sdp::strip_candidates(&offer.to_sdp_string()),
+            offer: sdp::strip_candidates(&offer),
         }));
         core.drain(now);
         Ok(core)
     }
 
+    /// A new peer connection on `local` with our track to publish: the
+    /// connection, the track's mid, the offer and what waits for its answer.
+    fn peer(
+        local: SocketAddr,
+        now: Instant,
+    ) -> Result<(Rtc, Mid, String, SdpPendingOffer), ChannelError> {
+        let internal = |e: String| ChannelError::Internal(e);
+        let mut builder = Rtc::builder()
+            .clear_codecs()
+            .enable_opus(true, false)
+            // Every frame at once, in any order: the jitter buffer orders them.
+            // str0m's default holds up to 15 frames (300 ms) behind a lost one,
+            // up to a second, which the simulations showed as a buffer of 41
+            // frames after burst loss.
+            .set_reordering_size_audio(0)
+            .set_reordering_timeout_audio(None);
+        builder.set_max_stun_rto(ICE_CHECK_EVERY);
+        let mut rtc = builder.build(now);
+        // The ICE agent sends its checks from this host candidate; the SDP
+        // we send carries no candidate at all (privacy, see sdp.rs).
+        let candidate = Candidate::host(local, "udp").map_err(|e| internal(e.to_string()))?;
+        rtc.add_local_candidate(candidate);
+        let mut change = rtc.sdp_api();
+        let send_mid = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+        let (offer, pending) = change
+            .apply()
+            .ok_or_else(|| internal("no offer was made".into()))?;
+        Ok((rtc, send_mid, offer.to_sdp_string(), pending))
+    }
+
+    /// The connection was lost: a new one on `local` (this computer's
+    /// address now), with a new publish offer ([`SignalOut::Replace`]) for a
+    /// new session. Our sealing and frame count go on; what we were hearing
+    /// starts again when the server offers the friend's track anew.
+    pub fn replace(&mut self, now: Instant, local: SocketAddr) -> Result<(), ChannelError> {
+        if self.state == ChannelState::Closed {
+            return Ok(());
+        }
+        let (rtc, send_mid, offer, pending) = Core::peer(local, now)?;
+        self.rtc.disconnect();
+        self.rtc = rtc;
+        self.local = local;
+        self.send_mid = send_mid;
+        self.send_pt = None;
+        self.recv_mid = None;
+        self.pending = Some(pending);
+        self.early_offer = None;
+        self.server_ufrag = None;
+        self.jitter = Jitter::new();
+        self.play_at = None;
+        self.ice_up = false;
+        self.last_rx = None;
+        self.answered_at = None;
+        self.rtc_wake = now;
+        if self.was_connected {
+            self.replaced = true;
+            self.set_state(ChannelState::Reconnecting);
+        }
+        self.out.push_back(Output::Signal(SignalOut::Replace {
+            offer: sdp::strip_candidates(&offer),
+        }));
+        self.drain(now);
+        Ok(())
+    }
+
+    /// Where the connection is.
+    #[cfg(test)]
+    pub fn state(&self) -> ChannelState {
+        self.state
+    }
     pub fn poll(&mut self) -> Option<Output> {
         self.out.pop_front()
     }
@@ -192,13 +274,16 @@ impl Core {
         if let Some(p) = self.play_at {
             at = at.min(p);
         }
-        if let (Some(a), false, ChannelState::Connecting) =
-            (self.answered_at, self.failed, self.state)
-        {
+        if let (Some(a), false, false, ChannelState::Connecting) = (
+            self.answered_at,
+            self.failed,
+            self.was_connected,
+            self.state,
+        ) {
             at = at.min(a + self.limits.connect);
         }
-        if let (Some(d), false) = (self.disconnected_since, self.failed) {
-            at = at.min(d + self.limits.lost);
+        if let (Some(r), ChannelState::Connected) = (self.last_rx, self.state) {
+            at = at.min(r + self.limits.lost);
         }
         if let (Some(h), true) = (self.last_heard, self.hearing) {
             at = at.min(h + HEARING_GAP);
@@ -225,7 +310,16 @@ impl Core {
         if self.rtc.accepts(&input) {
             // A datagram str0m cannot use is dropped; the call goes on.
             let _ = self.rtc.handle_input(input);
+            self.last_rx = Some(now);
             self.drain(now);
+            // Lost for a while, then heard again before a replacement: back.
+            if self.state == ChannelState::Reconnecting
+                && !self.replaced
+                && self.ice_up
+                && self.rtc.is_connected()
+            {
+                self.set_state(ChannelState::Connected);
+            }
         }
     }
 
@@ -244,12 +338,15 @@ impl Core {
         let late =
             |since: Option<Instant>, limit: Duration| since.is_some_and(|s| now >= s + limit);
         if !self.failed
-            && ((self.state == ChannelState::Connecting
-                && late(self.answered_at, self.limits.connect))
-                || late(self.disconnected_since, self.limits.lost))
+            && !self.was_connected
+            && self.state == ChannelState::Connecting
+            && late(self.answered_at, self.limits.connect)
         {
             self.failed = true;
             self.event(Event::Error(ChannelError::CannotConnect));
+        }
+        if self.state == ChannelState::Connected && late(self.last_rx, self.limits.lost) {
+            self.lose();
         }
         if self.hearing && late(self.last_heard, HEARING_GAP) {
             self.hearing = false;
@@ -275,6 +372,7 @@ impl Core {
                     return self.bad(&format!("answer: {e}"));
                 }
                 self.answered_at = Some(now);
+                self.server_ufrag = sdp::ice_ufrag(&sdp).map(str::to_owned);
                 self.drain(now);
                 if let Some(offer) = self.early_offer.take() {
                     self.offer(now, &offer);
@@ -292,6 +390,14 @@ impl Core {
     }
 
     fn offer(&mut self, now: Instant, text: &str) {
+        // An offer from the session we replaced (it crossed our replacement
+        // on the way): that session is gone, and the server offers the
+        // friend's track on the new one.
+        if let (Some(ours), Some(theirs)) = (self.server_ufrag.as_deref(), sdp::ice_ufrag(text))
+            && ours != theirs
+        {
+            return;
+        }
         let offer = match SdpOffer::from_sdp_string(&sdp::fix_candidate_order(text)) {
             Ok(o) => o,
             Err(e) => return self.bad(&format!("offer: {e}")),
@@ -304,6 +410,14 @@ impl Core {
                 self.drain(now);
             }
             Err(e) => self.bad(&format!("offer: {e}")),
+        }
+    }
+
+    /// The connection that was up is gone: wait for [`Core::replace`].
+    fn lose(&mut self) {
+        if self.state == ChannelState::Connected {
+            self.replaced = false;
+            self.set_state(ChannelState::Reconnecting);
         }
     }
 
@@ -450,8 +564,10 @@ impl Core {
                 }),
                 Ok(str0m::Output::Event(e)) => self.on_event(now, e),
                 Err(_) => {
-                    // str0m failed for good: wake soon and let the deadlines decide.
+                    // str0m failed for good (DTLS…): a connection that was up
+                    // is lost; otherwise the deadlines decide.
                     self.rtc_wake = now + Duration::from_millis(100);
+                    self.lose();
                     return;
                 }
             }
@@ -461,20 +577,32 @@ impl Core {
     fn on_event(&mut self, now: Instant, e: str0m::Event) {
         match e {
             str0m::Event::Connected => {
-                if self.state == ChannelState::Connecting {
+                if matches!(
+                    self.state,
+                    ChannelState::Connecting | ChannelState::Reconnecting
+                ) {
+                    self.was_connected = true;
+                    self.last_rx = Some(now);
                     self.set_state(ChannelState::Connected);
                 }
             }
             str0m::Event::IceConnectionStateChange(s) => match s {
                 IceConnectionState::Disconnected => {
-                    self.disconnected_since.get_or_insert(now);
+                    self.ice_up = false;
+                    self.lose();
                 }
                 IceConnectionState::Connected | IceConnectionState::Completed => {
-                    self.disconnected_since = None;
+                    self.ice_up = true;
                 }
                 _ => {}
             },
+            // The friend's track (again, after either side replaced its
+            // session): the newest is the one to hear, from its first frame.
             str0m::Event::MediaAdded(m) if m.direction == Direction::RecvOnly => {
+                if self.recv_mid.is_some_and(|old| old != m.mid) {
+                    self.jitter = Jitter::new();
+                    self.play_at = None;
+                }
                 self.recv_mid = Some(m.mid);
             }
             str0m::Event::MediaData(md) if Some(md.mid) == self.recv_mid => {

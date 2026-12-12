@@ -96,7 +96,7 @@ where
 }
 
 fn play_blocking(samples: &[f32], sample_rate: u32, stop: &AtomicBool) -> AppResult<()> {
-    let host = cpal::default_host();
+    let host = super::devices::host();
     let device = host
         .default_output_device()
         .ok_or_else(|| AppError::Speech("no speaker was found".into()))?;

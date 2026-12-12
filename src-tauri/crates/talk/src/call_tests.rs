@@ -9,8 +9,8 @@ use crate::audio::{Recording, Source};
 use crate::codec::tests::tone_share;
 use crate::testing::{StandInSfu, Switchboard};
 use crate::{
-    Channel, ChannelConfig, ChannelError, ChannelKeys, ChannelState, Event, JoinOptions, LOCALHOST,
-    SignalIn, SignalOut, TestAudio, Who,
+    Channel, ChannelConfig, ChannelError, ChannelKeys, ChannelState, Event, Fallback, JoinOptions,
+    LOCALHOST, SignalIn, SignalOut, TestAudio, Which, Who,
 };
 
 const A_HZ: f32 = 440.0;
@@ -180,7 +180,7 @@ fn each_side_hears_the_other_through_the_sfu_encrypted() {
     assert_eq!(sent.len(), 4, "a publish and an answer from each");
     for (_, s) in sent {
         let text = match s {
-            SignalOut::Publish { offer } => offer,
+            SignalOut::Publish { offer } | SignalOut::Replace { offer } => offer,
             SignalOut::Answer { sdp } => sdp,
         };
         assert_private(&text);
@@ -389,7 +389,7 @@ fn an_early_offer_waits_and_bad_signals_are_refused() {
 }
 
 #[test]
-fn a_missing_microphone_or_speaker_fails_the_join_and_an_unplugged_device_is_told() {
+fn a_missing_microphone_or_speaker_fails_the_join() {
     let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
     let board = Switchboard::new(sfu.clone());
     let err = Channel::join_with_options(
@@ -411,28 +411,114 @@ fn a_missing_microphone_or_speaker_fails_the_join_and_an_unplugged_device_is_tol
     )
     .err();
     assert_eq!(err, Some(ChannelError::NoSpeaker));
-    // Unplugged in the middle of a call: told once as DeviceLost; nothing
-    // panics, the channel still leaves cleanly.
-    let audio = TestAudio::tone(A_HZ, 0.5);
-    let breaker = audio.breaker();
-    let a = join(&board, 0, audio, keys(0), local());
+    // A microphone asked for that is not there, and no default either.
+    let err = Channel::join_with_options(
+        ChannelConfig {
+            input: Some("a headset that is not plugged in".into()),
+            ..config(0, keys(0))
+        },
+        Box::new(TestAudio::failing(ChannelError::NoMicrophone)),
+        local(),
+        board.signals_of(0),
+        Box::new(|_| {}),
+    )
+    .err();
+    assert_eq!(err, Some(ChannelError::NoMicrophone));
+}
+
+/// The owner's choice (2026-12-12): the devices are chosen by id; one that
+/// is not there when the call starts is replaced by the default and said
+/// once; switching during the call keeps the call and the friend hears the
+/// new microphone; a device unplugged during the call falls back to the
+/// default the same way; only when not even the default opens is the call told.
+#[test]
+fn devices_switch_during_a_call_and_fall_back_to_the_default() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let audio = TestAudio::tone(A_HZ, 0.5).plugged(&["usb mic"], &["usb speaker"]);
+    let devices = audio.devices();
+    let events = Log::default();
+    let log = events.clone();
+    let heard = audio.recording();
+    let source = audio.source();
+    let channel = Channel::join_with_options(
+        ChannelConfig {
+            input: Some("headset mic, unplugged".into()),
+            output: Some("usb speaker".into()),
+            ..config(0, keys(0))
+        },
+        Box::new(audio),
+        local(),
+        board.signals_of(0),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(0, channel.handle());
+    let a = Side {
+        channel,
+        events,
+        heard,
+        source,
+    };
     let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+    let fallbacks = |side: &Side, which: Which, why: Fallback| {
+        side.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == Event::Device { which, why })
+            .count()
+    };
+    assert_eq!(fallbacks(&a, Which::Microphone, Fallback::Missing), 1);
+    {
+        let d = devices.lock().unwrap();
+        assert_eq!(d.microphone, Some(None), "the default microphone");
+        assert_eq!(d.speaker, Some(Some("usb speaker".into())));
+    }
     wait("the call", Duration::from_secs(10), || {
         hears(&b, A_HZ) && hears(&a, B_HZ)
     });
-    *breaker.lock().unwrap() = Some(ChannelError::DeviceLost);
-    wait("DeviceLost", Duration::from_secs(5), || {
-        a.saw(|e| *e == Event::Error(ChannelError::DeviceLost))
+    // Another microphone while talking: the call goes on, B hears it.
+    a.channel
+        .set_device(Which::Microphone, Some("usb mic".into()));
+    wait("the usb mic", Duration::from_secs(5), || {
+        devices.lock().unwrap().microphone == Some(Some("usb mic".into()))
     });
-    std::thread::sleep(Duration::from_millis(100));
-    let lost = a
-        .events
+    *a.source.lock().unwrap() = Source::Tone(550.0, 0.5);
+    wait("B hears the new microphone", Duration::from_secs(5), || {
+        hears(&b, 550.0)
+    });
+    // A speaker that is not there: the default, said.
+    a.channel
+        .set_device(Which::Speaker, Some("bluetooth speaker, away".into()));
+    wait("the default speaker", Duration::from_secs(5), || {
+        fallbacks(&a, Which::Speaker, Fallback::Missing) == 1
+    });
+    assert_eq!(devices.lock().unwrap().speaker, Some(None));
+    wait("A still hears B", Duration::from_secs(5), || {
+        hears(&a, B_HZ)
+    });
+    // The usb mic is unplugged during the call: the default, said; B still hears A.
+    devices.lock().unwrap().microphones.clear();
+    devices.lock().unwrap().lose = Some(Which::Microphone);
+    wait("the fallback", Duration::from_secs(5), || {
+        fallbacks(&a, Which::Microphone, Fallback::Lost) == 1
+    });
+    assert_eq!(devices.lock().unwrap().microphone, Some(None));
+    wait("B still hears A", Duration::from_secs(5), || {
+        hears(&b, 550.0)
+    });
+    assert!(!a.saw(|e| matches!(e, Event::Error(_))), "the call went on");
+    // Not even a default speaker any more: the call is told.
+    devices
         .lock()
         .unwrap()
-        .iter()
-        .filter(|e| **e == Event::Error(ChannelError::DeviceLost))
-        .count();
-    assert_eq!(lost, 1);
+        .failing
+        .push((Which::Speaker, ChannelError::NoSpeaker));
+    devices.lock().unwrap().lose = Some(Which::Speaker);
+    wait("no speaker", Duration::from_secs(5), || {
+        a.saw(|e| *e == Event::Error(ChannelError::NoSpeaker))
+    });
     *a.source.lock().unwrap() = Source::Silence;
     a.channel.leave();
     b.channel.leave();
@@ -472,7 +558,7 @@ fn the_default_address_connects_where_there_is_a_network() {
     });
     for (_, s) in board.sent() {
         let text = match s {
-            SignalOut::Publish { offer } => offer,
+            SignalOut::Publish { offer } | SignalOut::Replace { offer } => offer,
             SignalOut::Answer { sdp } => sdp,
         };
         assert!(
@@ -541,15 +627,15 @@ fn a_call_through_the_real_microphone_and_speaker() {
     b.channel.leave();
 }
 
-/// A connection that was up and is lost (the network went away): told once
-/// str0m gives up on ICE (about 22 s with its default retransmissions) and
-/// the limit has passed.
+/// A connection that was up and goes quiet (the network went away) is
+/// `Reconnecting` within `lost_after`, never `CannotConnect`: what to do
+/// then is the owner's call (the app's call machine replaces it).
 #[test]
-fn a_lost_connection_is_told() {
+fn a_lost_connection_is_told_as_reconnecting() {
     let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
     let board = Switchboard::new(sfu.clone());
     let options = JoinOptions {
-        lost_after: Duration::from_millis(500),
+        lost_after: Duration::from_millis(1_500),
         ..local()
     };
     let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), options);
@@ -557,10 +643,164 @@ fn a_lost_connection_is_told() {
         a.saw(|e| *e == Event::State(ChannelState::Connected))
     });
     sfu.set_blackhole(true);
-    wait("CannotConnect", Duration::from_secs(40), || {
-        a.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+    let lost = Instant::now();
+    wait("Reconnecting", Duration::from_secs(10), || {
+        a.saw(|e| *e == Event::State(ChannelState::Reconnecting))
     });
+    assert!(
+        lost.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        lost.elapsed()
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!a.saw(|e| matches!(e, Event::Error(_))));
     a.channel.leave();
+}
+
+/// The owner's 0.7.0 choice: voice reconnects by itself. The UDP path is
+/// blocked for a few seconds in the middle of a call: both sides lose it;
+/// each makes a new socket, peer connection and server session
+/// (`SignalOut::Replace`, the relay's `voice-replace`); once the path is
+/// open again both hear each other on the new sessions. The SFrame
+/// counters went on: no frame failed to open, none was taken twice.
+#[test]
+fn a_blocked_path_is_replaced_and_the_call_is_heard_again_on_new_sessions() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        lost_after: Duration::from_millis(1_500),
+        ..local()
+    };
+    let a = join(
+        &board,
+        0,
+        TestAudio::tone(A_HZ, 0.5),
+        keys(0),
+        options.clone(),
+    );
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), options);
+    wait("the call", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    let first = [board.session(0).unwrap(), board.session(1).unwrap()];
+    let before = (a.heard.len(), b.heard.len());
+    sfu.set_blackhole(true);
+    for side in [&a, &b] {
+        wait("Reconnecting", Duration::from_secs(10), || {
+            side.saw(|e| *e == Event::State(ChannelState::Reconnecting))
+        });
+    }
+    // A replaces while the path is still blocked: it cannot connect yet.
+    a.channel.replace();
+    wait("A's replacement", Duration::from_secs(5), || {
+        board.replaced() == 1
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    sfu.set_blackhole(false);
+    // Then B, and A again (the app's call machine retries after 4 s).
+    b.channel.replace();
+    a.channel.replace();
+    wait("both replaced", Duration::from_secs(5), || {
+        board.replaced() == 3
+    });
+    let connected = |side: &Side| {
+        let events = side.events.lock().unwrap();
+        let lost = events
+            .iter()
+            .rposition(|e| *e == Event::State(ChannelState::Reconnecting))
+            .unwrap();
+        events[lost..].contains(&Event::State(ChannelState::Connected))
+    };
+    wait("both connected again", Duration::from_secs(15), || {
+        connected(&a) && connected(&b)
+    });
+    // Heard again, after the gap.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !(a.heard.len() > before.0 + 48_000
+        && b.heard.len() > before.1 + 48_000
+        && hears(&b, A_HZ)
+        && hears(&a, B_HZ))
+    {
+        assert!(
+            Instant::now() < until,
+            "not heard again: A {:?} {:?}\nB {:?} {:?}\n{:?}",
+            a.channel.stats(),
+            a.events.lock().unwrap(),
+            b.channel.stats(),
+            b.events.lock().unwrap(),
+            board.errors()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let now = [board.session(0).unwrap(), board.session(1).unwrap()];
+    assert_ne!(first[0], now[0], "A is on a new session");
+    assert_ne!(first[1], now[1], "B is on a new session");
+    for side in [&a, &b] {
+        let s = side.channel.stats();
+        assert_eq!(s.decrypt_failures, 0, "{s:?}");
+        assert_eq!(s.replayed, 0, "{s:?}");
+        assert!(!side.saw(|e| matches!(e, Event::Error(_))));
+    }
+    // What left the apps stayed private: no candidate, no address.
+    for (_, s) in board.sent() {
+        if let SignalOut::Replace { offer } = s {
+            assert_private(&offer);
+        }
+    }
+    assert!(board.errors().is_empty(), "{:?}", board.errors());
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// A network that blocks UDP from the start (some office, college or hotel
+/// Wi-Fi): both sides say `CannotConnect` once, within the connect timeout
+/// (the app's call machine waits 25 s, more than this), and nothing ever
+/// says `Reconnecting`: a connection that never came up is not reconnected
+/// (no loop on a network that never worked).
+#[test]
+fn a_network_that_blocks_udp_from_the_start_cannot_connect_and_never_reconnects() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    sfu.set_blackhole(true);
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        connect_timeout: Duration::from_secs(3),
+        ..local()
+    };
+    let started = Instant::now();
+    let a = join(
+        &board,
+        0,
+        TestAudio::tone(A_HZ, 0.5),
+        keys(0),
+        options.clone(),
+    );
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), options);
+    for side in [&a, &b] {
+        wait("CannotConnect", Duration::from_secs(10), || {
+            side.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+        });
+    }
+    assert!(started.elapsed() < Duration::from_secs(8));
+    // Some time later: still nothing else, said once.
+    std::thread::sleep(Duration::from_secs(2));
+    for side in [&a, &b] {
+        let events = side.events.lock().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Error(_)))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            Event::State(ChannelState::Connected | ChannelState::Reconnecting)
+        )));
+        assert_eq!(side.channel.stats().packets_sent, 0);
+    }
+    assert_eq!(board.replaced(), 0);
+    a.channel.leave();
+    b.channel.leave();
 }
 
 /// An address that is not this computer's: the socket cannot open.

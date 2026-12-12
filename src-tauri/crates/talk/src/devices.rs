@@ -1,5 +1,11 @@
 //! The computer's microphones and speakers (cpal), and [`CpalAudio`], the
 //! [`AudioIo`] a real call uses.
+//!
+//! On Linux, cpal's PulseAudio host (a pure-Rust client of the PulseAudio
+//! protocol, which PipeWire's `pipewire-pulse` speaks too) comes first: its
+//! devices have the names a desktop shows ("B100 Analog Stereo"). Without a
+//! sound server cpal falls back to ALSA, whose names are codes
+//! (`plughw:CARD=B100,DEV=0`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -7,28 +13,52 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
-use crate::audio::{AudioIo, Resampler};
+use crate::audio::{AudioIo, OpenError, Resampler, Which};
 use crate::{ChannelError, FRAME, SAMPLE_RATE};
 
-/// The microphones and speakers, by name; the system's default first in each list.
+/// A microphone or speaker: an id to ask for it by (stable while it is
+/// plugged in, and again when it comes back) and a name to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphones and speakers; the system's default first in each list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Devices {
-    pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
-    pub default_input: Option<String>,
-    pub default_output: Option<String>,
+    pub inputs: Vec<Device>,
+    pub outputs: Vec<Device>,
+    pub default_input: Option<Device>,
+    pub default_output: Option<Device>,
 }
 
 fn name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned())
 }
 
-/// `default` first, then the others once each, in the host's order.
-fn ordered(default: Option<String>, all: impl Iterator<Item = String>) -> Vec<String> {
-    let mut out: Vec<String> = default.into_iter().collect();
-    for n in all {
-        if !out.contains(&n) {
-            out.push(n);
+fn id(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|i| i.to_string())
+}
+
+fn describe(device: &cpal::Device) -> Option<Device> {
+    Some(Device {
+        id: id(device)?,
+        name: name(device)?,
+    })
+}
+
+/// A PulseAudio "monitor" source: what a speaker plays, not a microphone.
+fn is_monitor(id: &str) -> bool {
+    id.starts_with("pulseaudio:") && id.ends_with(".monitor")
+}
+
+/// `default` first, then the others once each (by id), in the host's order.
+fn ordered(default: Option<Device>, all: impl Iterator<Item = Device>) -> Vec<Device> {
+    let mut out: Vec<Device> = default.into_iter().collect();
+    for d in all {
+        if !out.iter().any(|o| o.id == d.id) {
+            out.push(d);
         }
     }
     out
@@ -36,18 +66,21 @@ fn ordered(default: Option<String>, all: impl Iterator<Item = String>) -> Vec<St
 
 pub fn devices() -> Devices {
     let host = cpal::default_host();
-    let default_input = host.default_input_device().as_ref().and_then(name);
-    let default_output = host.default_output_device().as_ref().and_then(name);
-    let inputs: Vec<String> = host
+    let default_input = host.default_input_device().as_ref().and_then(describe);
+    let default_output = host.default_output_device().as_ref().and_then(describe);
+    let inputs: Vec<Device> = host
         .input_devices()
-        .map(|ds| ds.filter_map(|d| name(&d)).collect())
+        .map(|ds| ds.filter_map(|d| describe(&d)).collect())
         .unwrap_or_default();
-    let outputs: Vec<String> = host
+    let outputs: Vec<Device> = host
         .output_devices()
-        .map(|ds| ds.filter_map(|d| name(&d)).collect())
+        .map(|ds| ds.filter_map(|d| describe(&d)).collect())
         .unwrap_or_default();
     Devices {
-        inputs: ordered(default_input.clone(), inputs.into_iter()),
+        inputs: ordered(
+            default_input.clone(),
+            inputs.into_iter().filter(|d| !is_monitor(&d.id)),
+        ),
         outputs: ordered(default_output.clone(), outputs.into_iter()),
         default_input,
         default_output,
@@ -61,13 +94,13 @@ const MAX_QUEUED_MS: usize = 200;
 const PRIME_MS: usize = 40;
 
 type Queue = Arc<Mutex<VecDeque<f32>>>;
-type Lost = Arc<Mutex<Option<ChannelError>>>;
+/// Which stream stopped working (set from cpal's error callbacks).
+type Lost = Arc<Mutex<Option<Which>>>;
 
 /// The computer's microphone and speaker.
 pub struct CpalAudio {
-    input: Option<String>,
-    output: Option<String>,
-    streams: Vec<cpal::Stream>,
+    mic_stream: Option<cpal::Stream>,
+    speaker_stream: Option<cpal::Stream>,
     mic: Queue,
     mic_rate: u32,
     mic48: VecDeque<f32>,
@@ -78,12 +111,17 @@ pub struct CpalAudio {
     lost: Lost,
 }
 
+impl Default for CpalAudio {
+    fn default() -> CpalAudio {
+        CpalAudio::new()
+    }
+}
+
 impl CpalAudio {
-    pub fn new(input: Option<String>, output: Option<String>) -> CpalAudio {
+    pub fn new() -> CpalAudio {
         CpalAudio {
-            input,
-            output,
-            streams: Vec::new(),
+            mic_stream: None,
+            speaker_stream: None,
             mic: Queue::default(),
             mic_rate: SAMPLE_RATE,
             mic48: VecDeque::new(),
@@ -96,7 +134,7 @@ impl CpalAudio {
     }
 }
 
-/// The device named `wanted`, or the default one.
+/// The device with id `wanted`, or the default one.
 fn find(
     wanted: Option<&str>,
     default: Option<cpal::Device>,
@@ -104,21 +142,19 @@ fn find(
 ) -> Option<cpal::Device> {
     match wanted {
         None => default,
-        // The default device's own name may not be among the listed ones.
-        Some(w) if default.as_ref().and_then(name).as_deref() == Some(w) => default,
-        Some(w) => all.find(|d| name(d).as_deref() == Some(w)),
+        // The default device itself may not be among the listed ones.
+        Some(w) if default.as_ref().and_then(id).as_deref() == Some(w) => default,
+        Some(w) => all.find(|d| id(d).as_deref() == Some(w)),
     }
 }
 
-/// What a stream's error means for the call (glitches and reroutes are not errors).
-fn device_error(e: &cpal::Error) -> Option<ChannelError> {
+/// Whether a stream's error means its device is gone (glitches and reroutes are not).
+fn device_gone(e: &cpal::Error) -> bool {
     use cpal::ErrorKind as K;
-    match e.kind() {
-        K::DeviceNotAvailable | K::StreamInvalidated | K::HostUnavailable => {
-            Some(ChannelError::DeviceLost)
-        }
-        _ => None,
-    }
+    matches!(
+        e.kind(),
+        K::DeviceNotAvailable | K::StreamInvalidated | K::HostUnavailable
+    )
 }
 
 fn keep_last(q: &mut VecDeque<f32>, max: usize) {
@@ -173,12 +209,6 @@ impl Speaker {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Which {
-    Microphone,
-    Speaker,
-}
-
 /// A device that would not open: one that is missing or that the system
 /// refuses us (macOS and Windows privacy settings) is "no microphone" (or
 /// speaker) for the person; anything else is a failure.
@@ -218,8 +248,8 @@ where
             keep_last(&mut q, max);
         },
         move |e| {
-            if let Some(err) = device_error(&e) {
-                *lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+            if device_gone(&e) {
+                *lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(Which::Microphone);
             }
         },
         None,
@@ -244,67 +274,84 @@ where
             speaker.fill(&mut q, data, channels);
         },
         move |e| {
-            if let Some(err) = device_error(&e) {
-                *lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+            if device_gone(&e) {
+                *lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(Which::Speaker);
             }
         },
         None,
     )
 }
 
-impl AudioIo for CpalAudio {
-    fn start(&mut self) -> Result<(), ChannelError> {
+impl CpalAudio {
+    fn open_microphone(&mut self, wanted: Option<&str>) -> Result<(), OpenError> {
         let host = cpal::default_host();
         let mic = find(
-            self.input.as_deref(),
+            wanted,
             host.default_input_device(),
             host.input_devices().into_iter().flatten(),
         )
-        .ok_or(ChannelError::NoMicrophone)?;
+        .ok_or(OpenError::NotThere)?;
+        let failed = |e: &cpal::Error| OpenError::Failed(open_error(Which::Microphone, e));
+        let cfg = mic.default_input_config().map_err(|e| failed(&e))?;
+        // The old stream stops before the new one starts.
+        self.mic_stream = None;
+        self.mic = Queue::default();
+        self.mic48.clear();
+        self.mic_rate = cfg.sample_rate();
+        self.mic_resampler = Resampler::new(self.mic_rate, SAMPLE_RATE);
+        let (q, l) = (self.mic.clone(), self.lost.clone());
+        let stream = match cfg.sample_format() {
+            SampleFormat::F32 => input_stream::<f32>(&mic, cfg.config(), q, l),
+            SampleFormat::I16 => input_stream::<i16>(&mic, cfg.config(), q, l),
+            SampleFormat::I32 => input_stream::<i32>(&mic, cfg.config(), q, l),
+            SampleFormat::U16 => input_stream::<u16>(&mic, cfg.config(), q, l),
+            SampleFormat::U8 => input_stream::<u8>(&mic, cfg.config(), q, l),
+            SampleFormat::I8 => input_stream::<i8>(&mic, cfg.config(), q, l),
+            _ => return Err(OpenError::Failed(ChannelError::NoMicrophone)),
+        }
+        .map_err(|e| failed(&e))?;
+        stream.play().map_err(|e| failed(&e))?;
+        self.mic_stream = Some(stream);
+        Ok(())
+    }
+
+    fn open_speaker(&mut self, wanted: Option<&str>) -> Result<(), OpenError> {
+        let host = cpal::default_host();
         let speaker = find(
-            self.output.as_deref(),
+            wanted,
             host.default_output_device(),
             host.output_devices().into_iter().flatten(),
         )
-        .ok_or(ChannelError::NoSpeaker)?;
-        let in_cfg = mic
-            .default_input_config()
-            .map_err(|_| ChannelError::NoMicrophone)?;
-        let out_cfg = speaker
-            .default_output_config()
-            .map_err(|_| ChannelError::NoSpeaker)?;
-        self.mic_rate = in_cfg.sample_rate();
-        self.speaker_rate = out_cfg.sample_rate();
-        self.mic_resampler = Resampler::new(self.mic_rate, SAMPLE_RATE);
+        .ok_or(OpenError::NotThere)?;
+        let failed = |e: &cpal::Error| OpenError::Failed(open_error(Which::Speaker, e));
+        let cfg = speaker.default_output_config().map_err(|e| failed(&e))?;
+        self.speaker_stream = None;
+        self.speaker = Queue::default();
+        self.speaker_rate = cfg.sample_rate();
         self.speaker_resampler = Resampler::new(SAMPLE_RATE, self.speaker_rate);
-        let (q, l) = (self.mic.clone(), self.lost.clone());
-        let input = match in_cfg.sample_format() {
-            SampleFormat::F32 => input_stream::<f32>(&mic, in_cfg.config(), q, l),
-            SampleFormat::I16 => input_stream::<i16>(&mic, in_cfg.config(), q, l),
-            SampleFormat::I32 => input_stream::<i32>(&mic, in_cfg.config(), q, l),
-            SampleFormat::U16 => input_stream::<u16>(&mic, in_cfg.config(), q, l),
-            SampleFormat::U8 => input_stream::<u8>(&mic, in_cfg.config(), q, l),
-            SampleFormat::I8 => input_stream::<i8>(&mic, in_cfg.config(), q, l),
-            _ => return Err(ChannelError::NoMicrophone),
-        }
-        .map_err(|e| open_error(Which::Microphone, &e))?;
         let (q, l) = (self.speaker.clone(), self.lost.clone());
-        let output = match out_cfg.sample_format() {
-            SampleFormat::F32 => output_stream::<f32>(&speaker, out_cfg.config(), q, l),
-            SampleFormat::I16 => output_stream::<i16>(&speaker, out_cfg.config(), q, l),
-            SampleFormat::I32 => output_stream::<i32>(&speaker, out_cfg.config(), q, l),
-            SampleFormat::U16 => output_stream::<u16>(&speaker, out_cfg.config(), q, l),
-            SampleFormat::U8 => output_stream::<u8>(&speaker, out_cfg.config(), q, l),
-            SampleFormat::I8 => output_stream::<i8>(&speaker, out_cfg.config(), q, l),
-            _ => return Err(ChannelError::NoSpeaker),
+        let stream = match cfg.sample_format() {
+            SampleFormat::F32 => output_stream::<f32>(&speaker, cfg.config(), q, l),
+            SampleFormat::I16 => output_stream::<i16>(&speaker, cfg.config(), q, l),
+            SampleFormat::I32 => output_stream::<i32>(&speaker, cfg.config(), q, l),
+            SampleFormat::U16 => output_stream::<u16>(&speaker, cfg.config(), q, l),
+            SampleFormat::U8 => output_stream::<u8>(&speaker, cfg.config(), q, l),
+            SampleFormat::I8 => output_stream::<i8>(&speaker, cfg.config(), q, l),
+            _ => return Err(OpenError::Failed(ChannelError::NoSpeaker)),
         }
-        .map_err(|e| open_error(Which::Speaker, &e))?;
-        input
-            .play()
-            .map_err(|e| open_error(Which::Microphone, &e))?;
-        output.play().map_err(|e| open_error(Which::Speaker, &e))?;
-        self.streams = vec![input, output];
+        .map_err(|e| failed(&e))?;
+        stream.play().map_err(|e| failed(&e))?;
+        self.speaker_stream = Some(stream);
         Ok(())
+    }
+}
+
+impl AudioIo for CpalAudio {
+    fn open(&mut self, which: Which, device: Option<&str>) -> Result<(), OpenError> {
+        match which {
+            Which::Microphone => self.open_microphone(device),
+            Which::Speaker => self.open_speaker(device),
+        }
     }
 
     fn mic_frame(&mut self) -> Option<Vec<f32>> {
@@ -334,12 +381,13 @@ impl AudioIo for CpalAudio {
         keep_last(&mut q, self.speaker_rate as usize * MAX_QUEUED_MS / 1000);
     }
 
-    fn error(&mut self) -> Option<ChannelError> {
+    fn lost(&mut self) -> Option<Which> {
         self.lost.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     fn stop(&mut self) {
-        self.streams.clear();
+        self.mic_stream = None;
+        self.speaker_stream = None;
     }
 }
 
@@ -347,14 +395,25 @@ impl AudioIo for CpalAudio {
 mod tests {
     use super::*;
 
+    fn dev(id: &str, name: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
-    fn the_default_comes_first_and_each_name_once() {
-        let names = ["b", "a", "b", "c"].map(String::from);
+    fn the_default_comes_first_and_each_device_once() {
+        let all = [dev("b", "B"), dev("a", "A"), dev("b", "B"), dev("c", "A")];
         assert_eq!(
-            ordered(Some("a".into()), names.clone().into_iter()),
-            ["a", "b", "c"]
+            ordered(Some(dev("a", "A")), all.clone().into_iter()),
+            [dev("a", "A"), dev("b", "B"), dev("c", "A")],
+            "two devices of the same name are both kept (by id)"
         );
-        assert_eq!(ordered(None, names.into_iter()), ["b", "a", "c"]);
+        assert_eq!(
+            ordered(None, all.into_iter()),
+            [dev("b", "B"), dev("a", "A"), dev("c", "A")]
+        );
         let mut q: VecDeque<f32> = (0..10).map(|i| i as f32).collect();
         keep_last(&mut q, 3);
         assert_eq!(q, [7.0, 8.0, 9.0]);
@@ -362,20 +421,28 @@ mod tests {
         assert_eq!(q.len(), 3);
     }
 
+    /// PulseAudio lists what each speaker plays as a "monitor" source: not
+    /// a microphone. ALSA's names are left alone.
+    #[test]
+    fn monitors_are_not_microphones() {
+        assert!(is_monitor(
+            "pulseaudio:alsa_output.usb-B100-00.analog-stereo.monitor"
+        ));
+        assert!(!is_monitor(
+            "pulseaudio:alsa_input.usb-B100-00.mono-fallback"
+        ));
+        assert!(!is_monitor("alsa:something.monitor"));
+    }
+
     #[test]
     fn device_errors_that_end_a_call_and_ones_that_do_not() {
         use cpal::ErrorKind as K;
         let e = |k| cpal::Error::new(k);
-        assert_eq!(
-            device_error(&e(K::DeviceNotAvailable)),
-            Some(ChannelError::DeviceLost)
-        );
-        assert_eq!(
-            device_error(&e(K::StreamInvalidated)),
-            Some(ChannelError::DeviceLost)
-        );
-        assert_eq!(device_error(&e(K::Xrun)), None);
-        assert_eq!(device_error(&e(K::DeviceChanged)), None);
+        assert!(device_gone(&e(K::DeviceNotAvailable)));
+        assert!(device_gone(&e(K::StreamInvalidated)));
+        assert!(device_gone(&e(K::HostUnavailable)));
+        assert!(!device_gone(&e(K::Xrun)));
+        assert!(!device_gone(&e(K::DeviceChanged)));
     }
 
     /// Stereo (or more) in: the channels averaged into mono, from any sample type.
@@ -459,13 +526,20 @@ mod tests {
         ));
     }
 
-    /// A device asked for by a name the computer does not have.
+    /// A device asked for by an id the computer does not have.
     #[test]
     fn a_device_that_is_not_there() {
-        let mut a = CpalAudio::new(Some("no such microphone, 8th Rank test".into()), None);
-        assert_eq!(a.start(), Err(ChannelError::NoMicrophone));
+        let mut a = CpalAudio::default();
+        assert_eq!(
+            a.open(Which::Microphone, Some("no such microphone, 8th Rank test")),
+            Err(OpenError::NotThere)
+        );
+        assert_eq!(
+            a.open(Which::Speaker, Some("no such speaker, 8th Rank test")),
+            Err(OpenError::NotThere)
+        );
         assert!(a.mic_frame().is_none());
-        assert!(a.error().is_none());
+        assert!(a.lost().is_none());
         a.stop();
     }
 }
@@ -486,6 +560,9 @@ pub(crate) mod virtual_audio {
     const SPEAKER: &str = "eighth-rank-test-speaker";
     const FEED: &str = "eighth-rank-test-mic-feed";
     const MICROPHONE: &str = "eighth-rank-test-microphone";
+    /// The second test microphone (scripts/virtual-audio.mjs) and its feed.
+    const SECOND_MICROPHONE: &str = "8th Rank test microphone 2";
+    const SECOND_FEED: &str = "eighth-rank-test-mic2-feed";
     static TURN: Mutex<()> = Mutex::new(());
 
     pub struct Virtual {
@@ -549,13 +626,18 @@ pub(crate) mod virtual_audio {
     impl Virtual {
         /// Plays a tone into the virtual microphone for `seconds`.
         pub fn say(&self, hz: f32, seconds: f32) -> Child {
+            self.say_into(FEED, hz, seconds)
+        }
+
+        /// Plays a tone into the feed of a virtual microphone.
+        pub fn say_into(&self, feed: &str, hz: f32, seconds: f32) -> Child {
             let path = self.dir.join(format!("tone-{hz}.wav"));
             let n = (seconds * 48_000.0) as usize;
             let samples: Vec<f32> = crate::codec::tests::sine(hz, 0.5, 0, n);
             write_wav(&path, &samples);
             Command::new("pw-play")
                 .arg("--target")
-                .arg(FEED)
+                .arg(feed)
                 .arg(&path)
                 .stdin(Stdio::null())
                 .spawn()
@@ -639,10 +721,16 @@ pub(crate) mod virtual_audio {
         );
         assert_eq!(d.inputs.first(), d.default_input.as_ref());
         assert_eq!(d.outputs.first(), d.default_output.as_ref());
-        // The default microphone, also asked for by its name.
-        for input in [None, d.default_input.clone()] {
-            let mut a = CpalAudio::new(input, d.default_output.clone());
-            a.start().unwrap();
+        assert!(
+            !d.inputs.iter().any(|i| is_monitor(&i.id)),
+            "no speaker's monitor among the microphones: {d:?}"
+        );
+        // The default microphone, also asked for by its id.
+        let default_id = d.default_input.as_ref().map(|i| i.id.clone());
+        for input in [None, default_id] {
+            let mut a = CpalAudio::default();
+            a.open(Which::Microphone, input.as_deref()).unwrap();
+            a.open(Which::Speaker, None).unwrap();
             let playing = v.say(700.0, 1.5);
             let mut heard = Vec::new();
             let until = Instant::now() + Duration::from_secs(3);
@@ -655,12 +743,37 @@ pub(crate) mod virtual_audio {
             }
             stop(playing);
             assert!(tone_share(loudest(&heard), 700.0) > 0.8);
-            assert!(a.error().is_none());
+            assert!(a.lost().is_none());
+            a.stop();
+        }
+        // With PulseAudio (pipewire-pulse in the private setup), every
+        // device has an id of its own: switching microphones while running
+        // hears the second one only.
+        if let Some(second) = d.inputs.iter().find(|i| i.name == SECOND_MICROPHONE) {
+            let mut a = CpalAudio::default();
+            a.open(Which::Microphone, None).unwrap();
+            a.open(Which::Microphone, Some(&second.id)).unwrap();
+            let playing = v.say_into(SECOND_FEED, 500.0, 1.5);
+            let first = v.say(700.0, 1.5);
+            let mut heard = Vec::new();
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                while let Some(f) = a.mic_frame() {
+                    heard.extend(f);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop(playing);
+            stop(first);
+            let loud = loudest(&heard);
+            assert!(tone_share(loud, 500.0) > 0.8, "the second microphone");
+            assert!(tone_share(loud, 700.0) < 0.1, "not the first");
             a.stop();
         }
         // The speaker plays what it is given.
-        let mut a = CpalAudio::new(None, None);
-        a.start().unwrap();
+        let mut a = CpalAudio::default();
+        a.open(Which::Microphone, None).unwrap();
+        a.open(Which::Speaker, None).unwrap();
         let heard = v.record(|| {
             // A frame every 20 ms, on time, as the channel plays them.
             let start = Instant::now();
@@ -674,7 +787,10 @@ pub(crate) mod virtual_audio {
         a.stop();
         let share = tone_share(loudest(&heard), 900.0);
         assert!(share > 0.8, "{share} in {} samples", heard.len());
-        let mut no_speaker = CpalAudio::new(None, Some("no such speaker, 8th Rank test".into()));
-        assert_eq!(no_speaker.start(), Err(ChannelError::NoSpeaker));
+        let mut no_speaker = CpalAudio::default();
+        assert_eq!(
+            no_speaker.open(Which::Speaker, Some("no such speaker, 8th Rank test")),
+            Err(OpenError::NotThere)
+        );
     }
 }

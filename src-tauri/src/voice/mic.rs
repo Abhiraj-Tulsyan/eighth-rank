@@ -74,7 +74,7 @@ pub fn measure_room(
     denoiser: &mut Denoiser,
     mut on_level: impl FnMut(f32),
 ) -> AppResult<f32> {
-    let host = cpal::default_host();
+    let host = super::devices::host();
     let device = host
         .default_input_device()
         .ok_or_else(|| AppError::Speech("no microphone was found".into()))?;
@@ -152,7 +152,7 @@ pub fn record_phrase(
     denoiser: &mut Denoiser,
     mut on_event: impl FnMut(MicEvent),
 ) -> AppResult<Vec<f32>> {
-    let host = cpal::default_host();
+    let host = super::devices::host();
     let device = host
         .default_input_device()
         .ok_or_else(|| AppError::Speech("no microphone was found".into()))?;
@@ -424,7 +424,7 @@ mod tools {
     #[test]
     #[ignore]
     fn microphone_levels() {
-        let host = cpal::default_host();
+        let host = super::devices::host();
         println!("host: {:?}", host.id());
         let device = host.default_input_device().expect("a default input");
         println!(

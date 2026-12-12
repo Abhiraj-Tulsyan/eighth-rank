@@ -17,8 +17,9 @@
 //! a move, but nothing about the game reads it, and its text is never saved
 //! or written to the diary (see `log.rs` and docs/online-play.md §7).
 //!
-//! **Calls** (`0x80–0x84`, from the reserved `0x80–0xFF`; docs/voice-channel-plan.md):
-//! a call's request, accept, decline, end and mute. Each names the call by
+//! **Calls** (`0x80–0x85`, from the reserved `0x80–0xFF`; docs/voice-channel-plan.md):
+//! a call's request, accept, decline, end, mute, and "your voice is not
+//! arriving here: connect again" (reconnect). Each names the call by
 //! its 16 random bytes; they travel, are sequenced, acknowledged and resent
 //! like chat, but they are not part of the game ([`Message::Call`], never an
 //! [`OnlineMessage`]), so the window's game log never sees them. A friend's
@@ -66,6 +67,7 @@ pub mod kind {
     pub const CALL_DECLINE: u8 = 0x82;
     pub const CALL_END: u8 = 0x83;
     pub const CALL_MUTE: u8 = 0x84;
+    pub const CALL_RECONNECT: u8 = 0x85;
 }
 
 /// The build metadata an app that can take calls adds to its version in
@@ -104,6 +106,8 @@ pub enum CallEndWhy {
     NoAnswer,
     /// Voice could not start or went wrong on this side.
     Failed,
+    /// Voice was lost and did not come back (reconnecting gave up).
+    Lost,
 }
 
 /// What a call message says (docs/voice-channel-plan.md, §4.3).
@@ -129,6 +133,11 @@ pub enum CallMessage {
         call: CallId,
         muted: bool,
     },
+    /// "Your voice has not been arriving here (and you are not muted):
+    /// make a new voice connection." (docs/voice-channel-plan.md §4.6)
+    Reconnect {
+        call: CallId,
+    },
 }
 
 impl CallMessage {
@@ -138,7 +147,8 @@ impl CallMessage {
             | CallMessage::Accept { call }
             | CallMessage::Decline { call }
             | CallMessage::End { call, .. }
-            | CallMessage::Mute { call, .. } => call,
+            | CallMessage::Mute { call, .. }
+            | CallMessage::Reconnect { call } => call,
         }
     }
 
@@ -149,6 +159,7 @@ impl CallMessage {
             CallMessage::Decline { .. } => kind::CALL_DECLINE,
             CallMessage::End { .. } => kind::CALL_END,
             CallMessage::Mute { .. } => kind::CALL_MUTE,
+            CallMessage::Reconnect { .. } => kind::CALL_RECONNECT,
         }
     }
 }
@@ -472,6 +483,7 @@ impl Message {
                         CallEndWhy::HangUp => 0,
                         CallEndWhy::NoAnswer => 1,
                         CallEndWhy::Failed => 2,
+                        CallEndWhy::Lost => 3,
                     }),
                     CallMessage::Mute { muted, .. } => w.u8(u8::from(*muted)),
                     _ => {}
@@ -579,19 +591,21 @@ impl Message {
                     .to_owned();
                 Message::Game(OnlineMessage::Chat { text })
             }
-            kind::CALL_REQUEST..=kind::CALL_MUTE => {
+            kind::CALL_REQUEST..=kind::CALL_RECONNECT => {
                 let mut call = [0u8; 16];
                 call.copy_from_slice(r.bytes(16)?);
                 Message::Call(match kind {
                     kind::CALL_REQUEST => CallMessage::Request { call },
                     kind::CALL_ACCEPT => CallMessage::Accept { call },
                     kind::CALL_DECLINE => CallMessage::Decline { call },
+                    kind::CALL_RECONNECT => CallMessage::Reconnect { call },
                     kind::CALL_END => CallMessage::End {
                         call,
                         why: match r.u8()? {
                             0 => CallEndWhy::HangUp,
                             1 => CallEndWhy::NoAnswer,
                             2 => CallEndWhy::Failed,
+                            3 => CallEndWhy::Lost,
                             _ => return Err(MessageError::BadBody("not a reason to end a call")),
                         },
                     },
@@ -763,8 +777,13 @@ mod tests {
                 call,
                 why: CallEndWhy::Failed,
             },
+            CallMessage::End {
+                call,
+                why: CallEndWhy::Lost,
+            },
             CallMessage::Mute { call, muted: true },
             CallMessage::Mute { call, muted: false },
+            CallMessage::Reconnect { call },
         ] {
             all.push(Message::Call(c));
         }
@@ -936,6 +955,19 @@ mod tests {
                 0x84,
                 "000102030405060708090a0b0c0d0e0f 01",
             ),
+            (
+                Message::Call(CallMessage::End {
+                    call: CALL,
+                    why: CallEndWhy::Lost,
+                }),
+                0x83,
+                "000102030405060708090a0b0c0d0e0f 03",
+            ),
+            (
+                Message::Call(CallMessage::Reconnect { call: CALL }),
+                0x85,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
         ];
         assert_eq!(RULES_VERSION, 1);
         for (m, k, hex_text) in cases {
@@ -953,7 +985,7 @@ mod tests {
     #[test]
     fn call_bodies_with_a_bad_reason_or_mute_state_are_refused() {
         let mut body = [0u8; BODY_LEN];
-        body[16] = 3;
+        body[16] = 4;
         assert_eq!(
             Message::decode(kind::CALL_END, &body),
             Err(MessageError::BadBody("not a reason to end a call"))
@@ -1027,11 +1059,11 @@ mod tests {
     #[test]
     fn reserved_and_unknown_types_are_refused() {
         // Lobby (0x40–0x5F), the rest of chat's range (0x61–0x7F), the rest of
-        // the calls' (0x85–0x8F) and 0x90–0xFF are reserved; so are the unused
+        // the calls' (0x86–0x8F) and 0x90–0xFF are reserved; so are the unused
         // numbers inside the other ranges.
         let known = [
             0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x30, 0x31, 0x32, 0x33,
-            0x60, 0x80, 0x81, 0x82, 0x83, 0x84,
+            0x60, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
         ];
         for k in 0..=255u8 {
             if known.contains(&k) {

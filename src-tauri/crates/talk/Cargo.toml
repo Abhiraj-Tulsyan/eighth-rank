@@ -30,6 +30,13 @@ thiserror = "2.0.21"
 # Only for the `testing` stand-ins (the fake Realtime API's JSON).
 serde_json = { version = "1.0.157", optional = true }
 
+# On Linux, cpal's PulseAudio host first (devices by the names a desktop
+# shows; PipeWire speaks it through pipewire-pulse), ALSA when no sound
+# server runs. A pure-Rust client of the protocol (the `pulseaudio` crate,
+# MIT): no libpulse to build against or ship.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
 [dev-dependencies]
 serde_json = "1.0.157"
 

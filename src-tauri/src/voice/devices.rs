@@ -61,8 +61,21 @@ fn person_readable(found: Option<String>, target: &str) -> Option<String> {
     found
 }
 
+/// The audio host of the blindfold voice: on Linux ALSA, whose "default"
+/// PipeWire (or PulseAudio) routes to the system's chosen devices. The
+/// `talk` crate turns on cpal's PulseAudio host for calls (named devices to
+/// choose from), and cpal's `default_host` would then pick it here too; this
+/// keeps listening and speaking on the path they were built and tested on.
+pub fn host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(alsa) = cpal::host_from_id(cpal::HostId::Alsa) {
+        return alsa;
+    }
+    cpal::default_host()
+}
+
 pub fn current() -> AudioDevices {
-    let host = cpal::default_host();
+    let host = host();
     AudioDevices {
         microphone: person_readable(name(host.default_input_device()), "@DEFAULT_AUDIO_SOURCE@"),
         speaker: person_readable(name(host.default_output_device()), "@DEFAULT_AUDIO_SINK@"),
@@ -72,6 +85,15 @@ pub fn current() -> AudioDevices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blindfold_voice_stays_on_alsa_on_linux() {
+        let id = host().id();
+        #[cfg(target_os = "linux")]
+        assert_eq!(id, cpal::HostId::Alsa);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(id, cpal::default_host().id());
+    }
 
     #[test]
     fn reads_the_device_name_pipewire_gives() {

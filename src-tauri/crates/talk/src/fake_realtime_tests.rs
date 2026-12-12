@@ -176,6 +176,7 @@ fn two_channels_call_through_the_fake_realtime_api_as_the_relay_drives_it() {
                     }
                 }
             }
+            SignalOut::Replace { .. } => panic!("nothing was lost here"),
             SignalOut::Answer { sdp } => {
                 let session = sessions[m].clone().unwrap();
                 let (status, _) = api(

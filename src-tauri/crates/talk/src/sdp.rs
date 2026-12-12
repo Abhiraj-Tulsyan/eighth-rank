@@ -69,6 +69,14 @@ pub fn strip_candidates(sdp: &str) -> String {
     out
 }
 
+/// The first `a=ice-ufrag:` of an SDP: which ICE agent (which server
+/// session) wrote it.
+pub fn ice_ufrag(sdp: &str) -> Option<&str> {
+    lines(sdp)
+        .find_map(|l| l.strip_prefix("a=ice-ufrag:"))
+        .map(str::trim)
+}
+
 /// The `a=candidate` lines of an SDP.
 #[cfg(test)]
 pub fn candidate_lines(sdp: &str) -> Vec<&str> {
@@ -78,7 +86,13 @@ pub fn candidate_lines(sdp: &str) -> Vec<&str> {
 }
 
 /// The first `a=mid:` of an `m=audio` section.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
+pub fn first_audio_mid_of(sdp: &str) -> Option<&str> {
+    first_audio_mid(sdp)
+}
+
+/// The first `a=mid:` of an `m=audio` section.
+#[cfg(any(test, feature = "testing"))]
 pub fn first_audio_mid(sdp: &str) -> Option<&str> {
     let mut audio = false;
     for line in lines(sdp) {
@@ -94,6 +108,12 @@ pub fn first_audio_mid(sdp: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ice_ufrag_names_the_session() {
+        assert_eq!(ice_ufrag(HEAD), Some("abcd"));
+        assert_eq!(ice_ufrag("v=0\r\nm=audio 9 x 111\r\n"), None);
+    }
 
     const HEAD: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=ice-lite\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=rtcp-mux\r\na=mid:0\r\na=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\na=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\na=setup:passive\r\na=recvonly\r\na=rtpmap:111 opus/48000/2\r\n";
 

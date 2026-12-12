@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use super::call::{MediaEvent, MediaProblem, MediaSignalIn, MediaSignalOut};
 
 /// What a voice channel needs to join a call.
@@ -14,13 +16,88 @@ pub struct MediaConfig {
     pub me: u8,
     pub send: [u8; 32],
     pub receive: [u8; 32],
+    /// The microphone and speaker chosen in the app's settings, by id
+    /// (None: the system's default).
+    pub input: Option<String>,
+    pub output: Option<String>,
 }
 
 impl std::fmt::Debug for MediaConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MediaConfig")
             .field("me", &self.me)
+            .field("input", &self.input)
+            .field("output", &self.output)
             .finish_non_exhaustive()
+    }
+}
+
+/// A microphone or a speaker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Microphone,
+    Speaker,
+}
+
+impl DeviceKind {
+    pub fn to_talk(self) -> talk::Which {
+        match self {
+            DeviceKind::Microphone => talk::Which::Microphone,
+            DeviceKind::Speaker => talk::Which::Speaker,
+        }
+    }
+}
+
+/// Why the system's default device is used instead of the chosen one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceFallback {
+    /// "Your saved microphone is not connected: using the default one."
+    Missing,
+    /// "Your microphone stopped working: using the default one."
+    Lost,
+}
+
+/// Said to the window: the call goes on with the default device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceNotice {
+    pub kind: DeviceKind,
+    pub why: DeviceFallback,
+}
+
+/// A microphone or speaker the window can offer: its id (what is saved) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The computer's microphones and speakers (`call_devices`): the system's
+/// default of each, then all of them (the default among them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CallDevices {
+    pub microphones: Vec<AudioDevice>,
+    pub speakers: Vec<AudioDevice>,
+    pub default_microphone: Option<AudioDevice>,
+    pub default_speaker: Option<AudioDevice>,
+}
+
+impl From<talk::Devices> for CallDevices {
+    fn from(d: talk::Devices) -> CallDevices {
+        let one = |d: talk::Device| AudioDevice {
+            id: d.id,
+            name: d.name,
+        };
+        CallDevices {
+            microphones: d.inputs.into_iter().map(one).collect(),
+            speakers: d.outputs.into_iter().map(one).collect(),
+            default_microphone: d.default_input.map(one),
+            default_speaker: d.default_output.map(one),
+        }
     }
 }
 
@@ -34,6 +111,8 @@ pub enum MediaOut {
         level: u8,
         speaking: bool,
     },
+    /// The default device took the chosen one's place (for the window).
+    Device(DeviceNotice),
 }
 
 pub type MediaSink = Arc<dyn Fn(MediaOut) + Send + Sync>;
@@ -42,6 +121,11 @@ pub type MediaSink = Arc<dyn Fn(MediaOut) + Send + Sync>;
 pub trait MediaCall: Send {
     fn signal(&self, signal: MediaSignalIn);
     fn set_muted(&self, muted: bool);
+    /// The connection was lost: a new one (its offer comes back as a
+    /// [`MediaSignalOut::Replace`]).
+    fn replace(&self);
+    /// Another microphone or speaker while the call goes on (None: the default).
+    fn set_device(&self, kind: DeviceKind, device: Option<String>);
     /// Closes it (without waiting for its thread).
     fn leave(self: Box<Self>);
 }
@@ -55,7 +139,7 @@ pub trait CallMedia: Send + Sync {
     ) -> Result<Box<dyn MediaCall>, MediaProblem>;
 }
 
-/// The real one: the `talk` crate on the system's default microphone and speaker.
+/// The real one: the `talk` crate on the computer's microphone and speaker.
 pub struct TalkMedia;
 
 fn problem(e: &talk::ChannelError) -> MediaProblem {
@@ -73,7 +157,20 @@ fn problem(e: &talk::ChannelError) -> MediaProblem {
 pub fn from_talk(event: talk::Event) -> Option<MediaOut> {
     Some(match event {
         talk::Event::State(talk::ChannelState::Connected) => MediaOut::Event(MediaEvent::Connected),
+        talk::Event::State(talk::ChannelState::Reconnecting) => {
+            MediaOut::Event(MediaEvent::Reconnecting)
+        }
         talk::Event::State(_) => return None,
+        talk::Event::Device { which, why } => MediaOut::Device(DeviceNotice {
+            kind: match which {
+                talk::Which::Microphone => DeviceKind::Microphone,
+                talk::Which::Speaker => DeviceKind::Speaker,
+            },
+            why: match why {
+                talk::Fallback::Missing => DeviceFallback::Missing,
+                talk::Fallback::Lost => DeviceFallback::Lost,
+            },
+        }),
         talk::Event::Hearing { ok } => MediaOut::Event(MediaEvent::Hearing(ok)),
         talk::Event::Level {
             who,
@@ -93,6 +190,7 @@ pub fn signal_from_talk(signal: talk::SignalOut) -> MediaOut {
     MediaOut::Event(MediaEvent::Signal(match signal {
         talk::SignalOut::Publish { offer } => MediaSignalOut::Publish { offer },
         talk::SignalOut::Answer { sdp } => MediaSignalOut::Answer { sdp },
+        talk::SignalOut::Replace { offer } => MediaSignalOut::Replace { offer },
     }))
 }
 
@@ -113,6 +211,14 @@ impl MediaCall for TalkCall {
 
     fn set_muted(&self, muted: bool) {
         self.0.set_muted(muted);
+    }
+
+    fn replace(&self) {
+        self.0.replace();
+    }
+
+    fn set_device(&self, kind: DeviceKind, device: Option<String>) {
+        self.0.set_device(kind.to_talk(), device);
     }
 
     fn leave(self: Box<Self>) {
@@ -154,8 +260,8 @@ pub fn join_channel(
             send: config.send,
             receive: config.receive,
         },
-        input: None,
-        output: None,
+        input: config.input,
+        output: config.output,
     };
     let on_signal: Box<dyn Fn(talk::SignalOut) + Send + Sync> =
         Box::new(move |s| signals(signal_from_talk(s)));
@@ -188,6 +294,8 @@ mod tests {
             me: 0,
             send: [1; 32],
             receive: [2; 32],
+            input: None,
+            output: None,
         };
         let audio: Box<dyn talk::AudioIo> = Box::new(talk::TestAudio::silence());
         let call = match join_talk(config, sink, Some(audio)) {
@@ -207,6 +315,31 @@ mod tests {
         assert!(offer.starts_with("v=0"));
         assert!(!offer.contains("a=candidate"), "no address leaves the app");
         call.set_muted(true);
+        // Another microphone that is not there: the default, said.
+        call.set_device(DeviceKind::Microphone, Some("not plugged in".into()));
+        let notice =
+            std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(10)).ok())
+                .find(|o| matches!(o, MediaOut::Device(_)));
+        assert_eq!(
+            notice,
+            Some(MediaOut::Device(DeviceNotice {
+                kind: DeviceKind::Microphone,
+                why: DeviceFallback::Missing
+            }))
+        );
+        // A new connection: a new offer, still with no address in it.
+        call.replace();
+        let replaced =
+            std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(10)).ok())
+                .find_map(|o| match o {
+                    MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Replace { offer })) => {
+                        Some(offer)
+                    }
+                    _ => None,
+                })
+                .expect("the replacement's offer");
+        assert!(replaced.starts_with("v=0") && !replaced.contains("a=candidate"));
+        assert_ne!(replaced, offer, "a new peer connection");
         call.signal(MediaSignalIn::Answer {
             sdp: "not an answer".into(),
         });
@@ -225,6 +358,8 @@ mod tests {
             me: 1,
             send: [1; 32],
             receive: [2; 32],
+            input: None,
+            output: None,
         };
         assert_eq!(
             join_talk(config, Arc::new(|_| {}), Some(audio)).err(),
@@ -245,6 +380,59 @@ mod tests {
         assert_eq!(
             from_talk(talk::Event::State(talk::ChannelState::Closed)),
             None
+        );
+        assert_eq!(
+            from_talk(talk::Event::State(talk::ChannelState::Reconnecting)),
+            Some(MediaOut::Event(MediaEvent::Reconnecting))
+        );
+        assert_eq!(
+            from_talk(talk::Event::Device {
+                which: talk::Which::Speaker,
+                why: talk::Fallback::Lost
+            }),
+            Some(MediaOut::Device(DeviceNotice {
+                kind: DeviceKind::Speaker,
+                why: DeviceFallback::Lost
+            }))
+        );
+        assert_eq!(
+            from_talk(talk::Event::Device {
+                which: talk::Which::Microphone,
+                why: talk::Fallback::Missing
+            }),
+            Some(MediaOut::Device(DeviceNotice {
+                kind: DeviceKind::Microphone,
+                why: DeviceFallback::Missing
+            }))
+        );
+        assert_eq!(
+            signal_from_talk(talk::SignalOut::Replace { offer: "r".into() }),
+            MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Replace {
+                offer: "r".into()
+            }))
+        );
+        assert_eq!(DeviceKind::Microphone.to_talk(), talk::Which::Microphone);
+        assert_eq!(DeviceKind::Speaker.to_talk(), talk::Which::Speaker);
+        let listed = CallDevices::from(talk::Devices {
+            inputs: vec![talk::Device {
+                id: "m".into(),
+                name: "Mic".into(),
+            }],
+            outputs: vec![],
+            default_input: Some(talk::Device {
+                id: "m".into(),
+                name: "Mic".into(),
+            }),
+            default_output: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&listed).unwrap(),
+            serde_json::json!({
+                "microphones": [{"id": "m", "name": "Mic"}],
+                "speakers": [],
+                "defaultMicrophone": {"id": "m", "name": "Mic"},
+                "defaultSpeaker": null
+            })
         );
         assert_eq!(
             from_talk(talk::Event::Hearing { ok: false }),
@@ -312,8 +500,11 @@ mod tests {
             me: 1,
             send: [0xAB; 32],
             receive: [0xCD; 32],
+            input: Some("pulseaudio:usb-mic".into()),
+            output: None,
         };
         let text = format!("{config:?}");
         assert!(!text.contains("171") && !text.contains("205"), "{text}");
+        assert!(text.contains("usb-mic"), "{text}");
     }
 }

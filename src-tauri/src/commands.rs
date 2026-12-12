@@ -992,7 +992,52 @@ fn online_env<R: tauri::Runtime>(
             }
         }),
         media: Arc::new(crate::online::media::TalkMedia),
+        devices: {
+            let handle = app.clone();
+            Arc::new(move || {
+                use tauri::Manager;
+                let state = handle.state::<AppState>();
+                let Ok(db) = state.db() else {
+                    return (None, None);
+                };
+                let conn = db.lock();
+                (
+                    settings::get_string(&conn, CALL_MICROPHONE_SETTING),
+                    settings::get_string(&conn, CALL_SPEAKER_SETTING),
+                )
+            })
+        },
     }
+}
+
+/// The settings holding the call's microphone and speaker: a device id
+/// (`call_devices`), or null for the system's default. The window writes
+/// them (src/features/settings/settingsStore.ts); a call reads them when it starts.
+pub const CALL_MICROPHONE_SETTING: &str = "call.microphone";
+pub const CALL_SPEAKER_SETTING: &str = "call.speaker";
+
+/// The computer's microphones and speakers for the call's device choice:
+/// the system's default of each and every one (on Linux by the names the
+/// desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
+#[tauri::command]
+pub async fn call_devices() -> Result<crate::online::media::CallDevices, CommandError> {
+    tokio::task::spawn_blocking(|| crate::online::media::CallDevices::from(talk::devices()))
+        .await
+        .map_err(|e| {
+            crate::error::AppError::Online(format!("the devices could not be listed: {e}")).into()
+        })
+}
+
+/// A microphone or speaker was chosen (the window saved it already): a call
+/// on switches to it at once, without dropping (None: the system's default).
+#[tauri::command]
+pub async fn online_call_device(
+    state: State<'_, AppState>,
+    kind: crate::online::media::DeviceKind,
+    device: Option<String>,
+) -> Result<(), CommandError> {
+    state.online.call_device(kind, device).await;
+    Ok(())
 }
 
 fn online_error(message: String) -> CommandError {

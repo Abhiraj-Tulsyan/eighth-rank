@@ -9,6 +9,7 @@ use super::*;
 use crate::online::message::CallEndWhy;
 
 const A: CallId = [1; 16];
+const B: CallId = [2; 16];
 const LOWER: CallId = [0; 16];
 const HIGHER: CallId = [2; 16];
 
@@ -22,6 +23,7 @@ fn link() -> CallLink {
         seated: true,
         relay_voice: true,
         friend_calls: Some(true),
+        friend_here: true,
         relay_now: Some(1_000_000),
     }
 }
@@ -96,6 +98,7 @@ fn in_call() -> Call {
         },
     );
     assert_eq!(phase(&c), CallPhase::InCall);
+    media(&mut c, 32, MediaEvent::Hearing(true));
     c
 }
 
@@ -622,11 +625,10 @@ fn hang_up_from_either_side_closes_everything() {
 fn voice_that_cannot_connect_or_has_no_microphone_ends_the_call_with_its_reason() {
     for (problem, connected, notice) in [
         (MediaProblem::CannotConnect, false, CallNotice::Network),
-        (MediaProblem::CannotConnect, true, CallNotice::Lost),
         (MediaProblem::NoMicrophone, false, CallNotice::NoMicrophone),
+        (MediaProblem::NoMicrophone, true, CallNotice::NoMicrophone),
         (MediaProblem::NoSpeaker, false, CallNotice::NoSpeaker),
         (MediaProblem::Other, false, CallNotice::NotNow),
-        (MediaProblem::Other, true, CallNotice::Lost),
     ] {
         let mut c = calling();
         peer(&mut c, 20, CallMessage::Accept { call: A });
@@ -647,6 +649,13 @@ fn voice_that_cannot_connect_or_has_no_microphone_ends_the_call_with_its_reason(
             "{problem:?}"
         );
         assert_eq!(c.view().notice, Some(notice), "{problem:?}");
+    }
+    // Trouble on a connection that was up is a loss: reconnecting, not the end.
+    for problem in [MediaProblem::CannotConnect, MediaProblem::Other] {
+        let mut c = in_call();
+        let out = media(&mut c, 60, MediaEvent::Failed(problem));
+        assert_eq!(acts(&out), vec![], "{problem:?}");
+        assert_eq!(phase(&c), CallPhase::Reconnecting, "{problem:?}");
     }
     // Up here, but the friend's side never joined (its app restarted).
     let mut c = calling();
@@ -677,66 +686,359 @@ fn voice_that_cannot_connect_or_has_no_microphone_ends_the_call_with_its_reason(
     assert_eq!(phase(&c), CallPhase::Idle);
 }
 
+/// The owner's 0.7.0 choice: the relay link dropping (the game resumes it
+/// by itself) does not end a call: its media does not go through the relay.
+/// What the call has to tell the relay waits for the link and goes, in
+/// order, when it is back. A ring goes on (its messages are resent) and
+/// times out as ever. Only a check the relay never answered is lost.
 #[test]
-fn losing_the_relay_or_the_room_ends_the_call() {
+fn a_dropped_relay_link_keeps_the_call_and_its_messages_wait() {
+    let down = CallLink {
+        seated: false,
+        ..link()
+    };
     let mut c = in_call();
-    let out = c
-        .handle(
-            60,
-            CallInput::Link(CallLink {
-                seated: false,
-                ..link()
-            }),
-        )
-        .unwrap();
-    assert!(acts(&out).contains(&CallOutput::Leave));
-    assert_eq!(c.view().notice, Some(CallNotice::Dropped));
+    let out = c.handle(60, CallInput::Link(down)).unwrap();
+    assert_eq!(acts(&out), vec![]);
+    assert_eq!(phase(&c), CallPhase::InCall);
+    assert_eq!(c.view().notice, None);
+    // Talk is not offered meanwhile (a new call needs the relay)…
     assert_eq!(c.view().available, CallAvailability::No);
-    // Calling: the friend is told to stop ringing (when we are back).
-    let mut c = calling();
-    let out = c
-        .handle(
-            15,
-            CallInput::Link(CallLink {
-                seated: false,
-                ..link()
+    // …but Mute works (sealed messages are resent when the link is back).
+    let out = press(&mut c, 61, CallAction::Mute);
+    assert!(acts(&out).contains(&CallOutput::Mute(true)));
+    // Hanging up while the link is down: the channel closes now, the
+    // relay is told when it is back.
+    let out = press(&mut c, 62, CallAction::HangUp);
+    assert_eq!(
+        acts(&out),
+        vec![
+            CallOutput::SendPeer(CallMessage::End {
+                call: A,
+                why: CallEndWhy::HangUp
             }),
-        )
-        .unwrap();
+            CallOutput::Leave,
+        ]
+    );
+    let out = c.handle(63, CallInput::Link(link())).unwrap();
+    assert_eq!(
+        acts(&out),
+        vec![CallOutput::SendRelay(ControlOut::VoiceClose {
+            call: tag(&A)
+        })]
+    );
+    // Joining while the link is down: the offer waits, then goes.
+    let mut c = calling();
+    c.handle(15, CallInput::Link(down)).unwrap();
+    assert_eq!(phase(&c), CallPhase::Calling, "the ring goes on");
+    peer(&mut c, 16, CallMessage::Accept { call: A });
+    let out = media(
+        &mut c,
+        17,
+        MediaEvent::Signal(MediaSignalOut::Publish {
+            offer: "v=0".into(),
+        }),
+    );
+    assert_eq!(acts(&out), vec![]);
+    let out = c.handle(18, CallInput::Link(link())).unwrap();
+    assert_eq!(
+        acts(&out),
+        vec![CallOutput::SendRelay(ControlOut::VoiceOpen {
+            call: tag(&A),
+            sdp: "v=0".into()
+        })]
+    );
+    // A ring whose link drops goes on, and times out as ever.
+    let mut c = calling();
+    c.handle(15, CallInput::Link(down)).unwrap();
+    let out = c.handle(10 + RING_FOR, CallInput::Tick).unwrap();
+    assert!(acts(&out).contains(&CallOutput::SendPeer(CallMessage::End {
+        call: A,
+        why: CallEndWhy::NoAnswer
+    })));
+    assert_eq!(c.view().notice, Some(CallNotice::NoAnswer));
+    // Ringing here: the prompt stays.
+    let mut c = ready();
+    peer(&mut c, 0, CallMessage::Request { call: A });
+    c.handle(1, CallInput::Link(down)).unwrap();
+    assert_eq!(phase(&c), CallPhase::Ringing);
+    // Asking the relay: that answer is lost with the link.
+    let mut c = ready();
+    press(&mut c, 0, CallAction::Talk);
+    let out = c.handle(1, CallInput::Link(down)).unwrap();
+    assert_eq!(acts(&out), vec![]);
+    assert_eq!(c.view().notice, Some(CallNotice::Dropped));
+    // At most a few messages wait; the oldest go first.
+    let mut c = in_call();
+    c.handle(60, CallInput::Link(down)).unwrap();
+    for i in 0..12 {
+        media(
+            &mut c,
+            61,
+            MediaEvent::Signal(MediaSignalOut::Answer {
+                sdp: format!("v=0 {i}"),
+            }),
+        );
+    }
+    let out = c.handle(70, CallInput::Link(link())).unwrap();
+    let sent: Vec<String> = acts(&out)
+        .into_iter()
+        .filter_map(|o| match o {
+            CallOutput::SendRelay(ControlOut::VoiceAnswer { sdp, .. }) => Some(sdp),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 8);
+    assert_eq!(sent[0], "v=0 4");
+    assert_eq!(sent[7], "v=0 11");
+}
+
+/// docs/voice-channel-plan.md §4.6, as the owner chose it (2026-12-12): lost
+/// media shows "Reconnecting voice…"; a new session after 2 s, then 4, 8,
+/// 16, 16 s; nobody accepts again; back in the call when it connects;
+/// "Voice was lost." on both sides after 60 s.
+#[test]
+fn lost_voice_reconnects_on_a_schedule_and_gives_up_after_a_minute() {
+    let mut c = in_call();
+    assert!(c.view().hearing);
+    let out = media(&mut c, 100, MediaEvent::Reconnecting);
+    assert_eq!(acts(&out), vec![]);
+    assert_eq!(phase(&c), CallPhase::Reconnecting);
+    assert!(!c.view().hearing);
+    // Said once: a second loss changes nothing.
+    media(&mut c, 101, MediaEvent::Reconnecting);
+    let mut attempts = Vec::new();
+    let mut now = 100;
+    while let Some(at) = c.next_wake() {
+        now = at;
+        let out = c.handle(now, CallInput::Tick).unwrap();
+        for o in acts(&out) {
+            match o {
+                CallOutput::Replace => {
+                    attempts.push(now - 100);
+                    // The new offer goes to the relay as voice-replace.
+                    let out = media(
+                        &mut c,
+                        now,
+                        MediaEvent::Signal(MediaSignalOut::Replace {
+                            offer: format!("v=0 {now}"),
+                        }),
+                    );
+                    assert_eq!(
+                        acts(&out),
+                        vec![CallOutput::SendRelay(ControlOut::VoiceReplace {
+                            call: tag(&A),
+                            sdp: format!("v=0 {now}")
+                        })]
+                    );
+                }
+                CallOutput::SendPeer(CallMessage::End { why, .. }) => {
+                    assert_eq!(why, CallEndWhy::Lost);
+                }
+                CallOutput::Leave | CallOutput::SendRelay(ControlOut::VoiceClose { .. }) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        if phase(&c) == CallPhase::Idle {
+            break;
+        }
+        assert_eq!(phase(&c), CallPhase::Reconnecting);
+    }
+    assert_eq!(attempts, vec![2_000, 6_000, 14_000, 30_000, 46_000]);
+    assert_eq!(now - 100, RECONNECT_FOR);
+    assert_eq!(c.view().notice, Some(CallNotice::Lost));
+    assert_eq!(c.next_wake(), None);
+    // The friend's side hears of it as "Voice was lost."
+    let mut f = in_call();
+    peer(
+        &mut f,
+        200,
+        CallMessage::End {
+            call: A,
+            why: CallEndWhy::Lost,
+        },
+    );
+    assert_eq!(f.view().notice, Some(CallNotice::Lost));
+
+    // Back on the second attempt: in the call again, no new Accept.
+    let mut c = in_call();
+    media(&mut c, 100, MediaEvent::Reconnecting);
+    c.handle(2_100, CallInput::Tick).unwrap();
+    c.handle(6_100, CallInput::Tick).unwrap();
+    relay(
+        &mut c,
+        6_200,
+        VoiceIn::Answer {
+            tag: tag(&A),
+            sdp: "v=0 a".into(),
+        },
+    );
+    let out = media(&mut c, 6_300, MediaEvent::Connected);
+    assert_eq!(acts(&out), vec![]);
+    assert_eq!(phase(&c), CallPhase::InCall);
+    // Until the friend is heard again, the not-arriving watch runs.
+    assert_eq!(c.next_wake(), Some(6_300 + NOT_ARRIVING));
+    media(&mut c, 6_400, MediaEvent::Hearing(true));
+    assert_eq!(c.next_wake(), None, "nothing pending");
+    // Back by itself before the first attempt (a short blip): no attempt at all.
+    let mut c = in_call();
+    media(&mut c, 100, MediaEvent::Reconnecting);
+    media(&mut c, 1_500, MediaEvent::Connected);
+    assert_eq!(phase(&c), CallPhase::InCall);
+    assert_eq!(acts(&c.handle(2_100, CallInput::Tick).unwrap()), vec![]);
+
+    // The relay link down too (a new network): the attempts wait for it.
+    let mut c = in_call();
+    let down = CallLink {
+        seated: false,
+        ..link()
+    };
+    c.handle(100, CallInput::Link(down)).unwrap();
+    media(&mut c, 100, MediaEvent::Reconnecting);
+    assert_eq!(c.next_wake(), Some(100 + RECONNECT_FOR), "only the give-up");
+    assert_eq!(acts(&c.handle(2_100, CallInput::Tick).unwrap()), vec![]);
+    c.handle(5_000, CallInput::Link(link())).unwrap();
+    assert_eq!(c.next_wake(), Some(2_100), "due now");
+    let out = c.handle(5_001, CallInput::Tick).unwrap();
+    assert_eq!(acts(&out), vec![CallOutput::Replace]);
+
+    // Hanging up while reconnecting ends it as ever.
+    let mut c = in_call();
+    media(&mut c, 100, MediaEvent::Reconnecting);
+    let out = press(&mut c, 200, CallAction::HangUp);
+    assert!(acts(&out).contains(&CallOutput::Leave));
+    assert_eq!(c.view().notice, Some(CallNotice::Ended));
+    assert_eq!(c.next_wake(), None);
+    // Leaving the room while reconnecting ends it.
+    let mut c = in_call();
+    media(&mut c, 100, MediaEvent::Reconnecting);
+    let out = c.handle(200, CallInput::Closed).unwrap();
+    assert!(acts(&out).contains(&CallOutput::Leave));
+    // A call that never connected is never reconnected.
+    let mut c = calling();
+    peer(&mut c, 20, CallMessage::Accept { call: A });
+    media(&mut c, 21, MediaEvent::Reconnecting);
+    assert_eq!(phase(&c), CallPhase::Connecting);
+    assert_eq!(c.next_wake(), Some(20 + CONNECT_WAIT));
+}
+
+/// "Your friend's voice is not arriving" after 10 s without it; the
+/// friend's side is asked to connect again (at most three times, 20 s
+/// apart), and does so at once, without asking anyone. An app asked about a
+/// call it no longer has (it restarted) ends it, so nobody stays in a call
+/// alone.
+#[test]
+fn the_friends_voice_not_arriving_is_said_and_the_friend_reconnects() {
+    let mut c = in_call();
+    media(&mut c, 100, MediaEvent::Hearing(false));
+    assert!(!c.view().not_arriving);
+    assert_eq!(c.next_wake(), Some(100 + NOT_ARRIVING));
+    let out = c.handle(100 + NOT_ARRIVING, CallInput::Tick).unwrap();
+    assert_eq!(
+        acts(&out),
+        vec![CallOutput::SendPeer(CallMessage::Reconnect { call: A })]
+    );
+    assert!(c.view().not_arriving);
+    assert_eq!(phase(&c), CallPhase::InCall, "still in the call");
+    let mut asked = 1;
+    let mut now = 100 + NOT_ARRIVING;
+    while let Some(at) = c.next_wake() {
+        now = at;
+        asked += acts(&c.handle(now, CallInput::Tick).unwrap()).len();
+    }
+    assert_eq!(asked, usize::from(MAX_ASKS));
+    assert_eq!(now, 100 + NOT_ARRIVING + 2 * ASK_AGAIN);
+    // Heard again: the line goes.
+    media(&mut c, now + 1, MediaEvent::Hearing(true));
+    assert!(!c.view().not_arriving);
+    // A muted friend's app still sends a small update every 400 ms: nothing
+    // arriving then is a fault too, and the friend is asked; the window
+    // shows "muted", not "not arriving".
+    let mut c = in_call();
+    peer(
+        &mut c,
+        100,
+        CallMessage::Mute {
+            call: A,
+            muted: true,
+        },
+    );
+    media(&mut c, 101, MediaEvent::Hearing(false));
+    let out = c.handle(101 + NOT_ARRIVING, CallInput::Tick).unwrap();
+    assert_eq!(
+        acts(&out),
+        vec![CallOutput::SendPeer(CallMessage::Reconnect { call: A })]
+    );
+    assert!(!c.view().not_arriving);
+    assert!(c.view().friend_muted);
+    // The friend's side: asked, it makes a new session at once.
+    let mut f = in_call();
+    let out = peer(&mut f, 300, CallMessage::Reconnect { call: A });
+    assert_eq!(acts(&out), vec![CallOutput::Replace]);
+    assert_eq!(phase(&f), CallPhase::Reconnecting);
+    // Asked again meanwhile: nothing more.
+    assert_eq!(
+        acts(&peer(&mut f, 301, CallMessage::Reconnect { call: A })),
+        vec![]
+    );
+    media(&mut f, 900, MediaEvent::Connected);
+    assert_eq!(phase(&f), CallPhase::InCall);
+    // Asked about a call this app does not have: it is ended for the friend.
+    let mut f = ready();
+    let out = peer(&mut f, 10, CallMessage::Reconnect { call: B });
     assert_eq!(
         acts(&out),
         vec![CallOutput::SendPeer(CallMessage::End {
-            call: A,
+            call: B,
             why: CallEndWhy::HangUp
         })]
     );
-    // Asking the relay: nothing went to the friend yet.
-    let mut c = ready();
-    press(&mut c, 0, CallAction::Talk);
-    let out = c
-        .handle(
-            1,
-            CallInput::Link(CallLink {
-                seated: false,
-                ..link()
+}
+
+/// The friend's app away (its window closed, its computer off) for a
+/// minute during a call: "Voice was lost." here; the friend is told when it
+/// comes back. Back within the minute: nothing happens.
+#[test]
+fn a_friend_away_for_a_minute_loses_the_call() {
+    let away = CallLink {
+        friend_here: false,
+        ..link()
+    };
+    let mut c = in_call();
+    c.handle(100, CallInput::Link(away)).unwrap();
+    assert_eq!(c.next_wake(), Some(100 + RECONNECT_FOR));
+    c.handle(30_000, CallInput::Link(link())).unwrap();
+    assert_eq!(c.next_wake(), None, "back in time");
+    c.handle(40_000, CallInput::Link(away)).unwrap();
+    let out = c.handle(40_000 + RECONNECT_FOR, CallInput::Tick).unwrap();
+    assert_eq!(
+        acts(&out),
+        vec![
+            CallOutput::SendPeer(CallMessage::End {
+                call: A,
+                why: CallEndWhy::Lost
             }),
-        )
-        .unwrap();
-    assert_eq!(acts(&out), vec![]);
-    assert_eq!(c.view().notice, Some(CallNotice::Dropped));
-    // Ringing, the prompt just goes.
-    let mut c = ready();
-    peer(&mut c, 0, CallMessage::Request { call: A });
+            CallOutput::Leave,
+            CallOutput::SendRelay(ControlOut::VoiceClose { call: tag(&A) })
+        ]
+    );
+    assert_eq!(c.view().notice, Some(CallNotice::Lost));
+    // While we are not seated ourselves, the relay's word is old: no clock.
+    let mut c = in_call();
     c.handle(
-        1,
+        100,
         CallInput::Link(CallLink {
             seated: false,
+            friend_here: false,
             ..link()
         }),
     )
     .unwrap();
-    assert_eq!(phase(&c), CallPhase::Idle);
-    assert_eq!(c.view().notice, None);
+    assert_eq!(c.next_wake(), None);
+}
+
+#[test]
+fn the_room_ending_or_leaving_ends_the_call() {
     // The room is over.
     let mut c = in_call();
     let out = c.handle(70, CallInput::Closed).unwrap();
@@ -929,7 +1231,8 @@ fn any_input() -> impl Strategy<Value = CallInput> {
     let why = prop_oneof![
         Just(CallEndWhy::HangUp),
         Just(CallEndWhy::NoAnswer),
-        Just(CallEndWhy::Failed)
+        Just(CallEndWhy::Failed),
+        Just(CallEndWhy::Lost)
     ];
     let message = prop_oneof![
         any_call().prop_map(|call| CallMessage::Request { call }),
@@ -937,6 +1240,7 @@ fn any_input() -> impl Strategy<Value = CallInput> {
         any_call().prop_map(|call| CallMessage::Decline { call }),
         (any_call(), why).prop_map(|(call, why)| CallMessage::End { call, why }),
         (any_call(), any::<bool>()).prop_map(|(call, muted)| CallMessage::Mute { call, muted }),
+        any_call().prop_map(|call| CallMessage::Reconnect { call }),
     ];
     let voice = prop_oneof![
         any_call().prop_map(|c| VoiceIn::Ready { tag: call_tag(&c) }),
@@ -959,22 +1263,29 @@ fn any_input() -> impl Strategy<Value = CallInput> {
     ];
     let event = prop_oneof![
         Just(MediaEvent::Connected),
+        Just(MediaEvent::Reconnecting),
         Just(MediaEvent::Hearing(true)),
+        Just(MediaEvent::Hearing(false)),
         Just(MediaEvent::Failed(MediaProblem::CannotConnect)),
         Just(MediaEvent::Signal(MediaSignalOut::Publish {
             offer: "o".into()
         })),
+        Just(MediaEvent::Signal(MediaSignalOut::Replace {
+            offer: "r".into()
+        })),
     ];
-    let link =
-        (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(playing, seated, voice)| {
+    let link = (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+        |(playing, seated, voice, here)| {
             CallInput::Link(CallLink {
                 playing,
                 seated,
                 relay_voice: voice,
                 friend_calls: Some(true),
+                friend_here: here,
                 relay_now: Some(1_000_000),
             })
-        });
+        },
+    );
     prop_oneof![
         3 => action.prop_map(CallInput::Press),
         3 => (0u64..1_100_000, message).prop_map(|(stamp, message)| CallInput::Peer { stamp, message }),
