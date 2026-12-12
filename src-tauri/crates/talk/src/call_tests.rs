@@ -528,6 +528,43 @@ fn devices_switch_during_a_call_and_fall_back_to_the_default() {
     b.channel.leave();
 }
 
+/// A microphone that takes its time to open (the sound server of a busy
+/// computer: CI's took long enough): what it says after the switch is heard
+/// by the friend, although the sender's frames now run behind the friend's
+/// playing by that long, for good (the real-app test of a microphone chosen
+/// during a call failed so on CI: the friend heard nothing again).
+#[test]
+fn a_microphone_that_is_slow_to_open_is_still_heard_after_the_switch() {
+    for slow in [Duration::from_millis(400), Duration::from_millis(900)] {
+        let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+        let board = Switchboard::new(sfu.clone());
+        let audio = TestAudio::tone(A_HZ, 0.5).plugged(&["usb mic"], &[]);
+        let devices = audio.devices();
+        let a = join(&board, 0, audio, keys(0), local());
+        let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+        wait("the call", Duration::from_secs(10), || {
+            hears(&b, A_HZ) && hears(&a, B_HZ)
+        });
+        devices.lock().unwrap().slow_open = slow;
+        *a.source.lock().unwrap() = Source::Tone(550.0, 0.5);
+        a.channel
+            .set_device(Which::Microphone, Some("usb mic".into()));
+        wait(
+            &format!("B hears the microphone that took {slow:?} to open"),
+            Duration::from_secs(5),
+            || hears(&b, 550.0),
+        );
+        // And goes on hearing it (not a moment between drops).
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(hears(&b, 550.0), "after {slow:?}");
+        // A's own playing stopped while its microphone opened (the same
+        // thread): it catches up, its delay comes back down, and it hears B.
+        wait("A hears B", Duration::from_secs(5), || hears(&a, B_HZ));
+        a.channel.leave();
+        b.channel.leave();
+    }
+}
+
 /// The default address: this computer's on the route to the internet (no
 /// packet sent to find it), with the SFU on the same address.
 #[test]

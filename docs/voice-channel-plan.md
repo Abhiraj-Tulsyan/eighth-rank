@@ -81,7 +81,9 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
   app): one `str0m` peer per call that publishes the microphone and then plays the friend's
   track on the same connection; SFrame `AES_128_GCM_SHA256_128` per Opus frame (keys from the
   app); Opus 48 kHz mono, 20 ms, 24 kbit/s, DTX and in-band FEC; a small adaptive jitter buffer
-  (60 ms, at most 200 ms) with concealment; speaking levels; device lists (default first); typed
+  (60 ms, at most 200 ms) with concealment, which starts again from the newest packet when the
+  friend's time falls behind ours for good (a stalled computer, a slow sound card clock: late
+  packets keep coming with the delay at its most); speaking levels; device lists (default first); typed
   errors. UDP only: no TURN, no echo cancelling (headphones). A stand-in SFU (`talk::testing`)
   carries real calls in its tests; `fake-realtime` answers Cloudflare's API locally for the
   real-app tests.

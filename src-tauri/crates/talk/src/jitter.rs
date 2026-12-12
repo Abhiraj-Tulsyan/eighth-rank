@@ -4,6 +4,14 @@
 //! packet's FEC, else concealment. A packet after its moment is late
 //! (dropped, and the delay grows a frame); a buffer that stays deeper than
 //! needed drops a frame.
+//!
+//! The sender's time can fall behind ours for good: its computer stalled
+//! and dropped some sound (a microphone that took its time to open, a busy
+//! machine), or its sound card's clock runs a little slow. Then every packet
+//! comes after its moment. Once the delay is at its most and packets keep
+//! coming late ([`LATE_RUN`] in a row), the buffer starts again from the
+//! newest, `target` frames behind it, instead of dropping every packet from
+//! then on (the friend would hear nothing again).
 
 use std::collections::BTreeMap;
 
@@ -17,6 +25,9 @@ pub const MAX_FRAMES: u64 = 10;
 /// A packet this far from where the buffer is (either way) means the sender
 /// started again: the buffer starts again from it (1 s).
 const RESYNC_FRAMES: u64 = 50;
+/// Late packets in a row, with the delay at its most, that mean the sender's
+/// time fell behind ours for good.
+pub const LATE_RUN: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Play {
@@ -31,6 +42,8 @@ pub enum Push {
     Accepted,
     Duplicate,
     Late,
+    /// Late again and again: the buffer started again from it (kept, to play).
+    Restarted,
 }
 
 #[derive(Default)]
@@ -46,6 +59,8 @@ pub struct Jitter {
     stretch: bool,
     /// The RTP time of the frame the last pop gave (None: it repeated).
     popped: Option<u64>,
+    /// Late packets in a row with the delay at its most.
+    late_run: u32,
 }
 
 impl Jitter {
@@ -97,9 +112,24 @@ impl Jitter {
             if self.target < MAX_FRAMES {
                 self.target += 1;
                 self.stretch = true;
+                return Push::Late;
             }
-            return Push::Late;
+            self.late_run += 1;
+            if self.late_run < LATE_RUN {
+                return Push::Late;
+            }
+            // The sender's time fell behind ours for good: play from this
+            // packet on, `target` frames from now (the packets held, all
+            // newer, stay).
+            self.target = TARGET_FRAMES;
+            self.next = Some(ts.saturating_sub(self.target * STEP));
+            self.stretch = false;
+            self.deep = 0;
+            self.late_run = 0;
+            self.packets.insert(ts, packet);
+            return Push::Restarted;
         }
+        self.late_run = 0;
         if self.packets.contains_key(&ts) {
             return Push::Duplicate;
         }
@@ -240,10 +270,12 @@ mod tests {
         j.push(ts(2), p(2));
         assert_eq!(j.pop(), Play::Conceal);
         assert_eq!(j.pop(), Play::Packet(p(2)));
-        // The delay never grows past the maximum.
-        for _ in 0..20 {
-            j.push(ts(0), p(0));
+        // The delay never grows past the maximum: a late packet then is only dropped.
+        for _ in TARGET_FRAMES + 1..MAX_FRAMES {
+            assert_eq!(j.push(ts(0), p(0)), Push::Late);
         }
+        assert_eq!(j.target(), MAX_FRAMES);
+        assert_eq!(j.push(ts(0), p(0)), Push::Late);
         assert_eq!(j.target(), MAX_FRAMES);
         // A buffer that then stays deep brings the delay back down.
         let mut j = Jitter::new();
@@ -294,6 +326,84 @@ mod tests {
             }
         }
         assert!(skipped);
+    }
+
+    /// The sender's time falls behind ours for good (it stopped for 100 ms
+    /// to almost 1 s and goes on where it was, as after a microphone that
+    /// took its time to open): its packets are late, the delay grows (to its
+    /// most, then the buffer starts again from the newest), and every packet
+    /// plays again, in order, after no more than a moment of concealment.
+    #[test]
+    fn a_sender_that_falls_behind_for_good_is_heard_again() {
+        for behind in [5u64, 25, 49] {
+            let mut j = Jitter::new();
+            // In time: frame i arrives at 20·i ms; playing runs 60 ms behind.
+            let mut played = Vec::new();
+            for t in 0..50u64 {
+                j.push(ts(t), p(t));
+                if t >= TARGET_FRAMES {
+                    played.push(j.pop());
+                }
+            }
+            assert!(played.iter().all(|x| matches!(x, Play::Packet(_))));
+            // `behind` frames with nothing, then frames 50, 51… each 20 ms apart.
+            for _ in 0..behind {
+                j.pop();
+            }
+            let mut after = Vec::new();
+            for t in 50..150u64 {
+                let push = j.push(ts(t), p(t));
+                assert_ne!(push, Push::Duplicate);
+                after.push(j.pop());
+            }
+            let first = after
+                .iter()
+                .position(|x| matches!(x, Play::Packet(_)))
+                .expect("heard again");
+            assert!(
+                first <= 12,
+                "{behind} behind: heard again only after {first} frames"
+            );
+            // From then on, every frame plays as a packet, in order.
+            let frames: Vec<u8> = after[first..]
+                .iter()
+                .map(|x| match x {
+                    Play::Packet(b) => b[0],
+                    other => panic!("{behind} behind: {other:?} after the first packet"),
+                })
+                .collect();
+            assert!(frames.windows(2).all(|w| w[1] == w[0] + 1), "{frames:?}");
+            assert!(j.target() < MAX_FRAMES);
+        }
+    }
+
+    /// A late packet now and then with the delay at its most is only dropped:
+    /// the buffer starts again only when they keep coming late.
+    #[test]
+    fn late_now_and_then_does_not_start_again() {
+        let mut j = Jitter::new();
+        j.push(ts(0), p(0));
+        for _ in 0..MAX_FRAMES {
+            j.pop();
+        }
+        for _ in TARGET_FRAMES..MAX_FRAMES {
+            j.push(ts(0), p(0));
+        }
+        assert_eq!(j.target(), MAX_FRAMES);
+        for i in 0..LATE_RUN as u64 - 1 {
+            assert_eq!(j.push(ts(1 + i), p(1)), Push::Late);
+        }
+        // One in time (frame 10 is next) breaks the run.
+        assert_eq!(j.push(ts(10), p(10)), Push::Accepted);
+        for i in 0..LATE_RUN as u64 - 1 {
+            assert_eq!(j.push(ts(3 + i), p(3)), Push::Late);
+        }
+        assert_eq!(j.push(ts(6), p(6)), Push::Restarted);
+        assert_eq!(j.target(), TARGET_FRAMES);
+        assert_eq!(j.pop(), Play::Conceal);
+        assert_eq!(j.pop(), Play::Conceal);
+        assert_eq!(j.pop(), Play::Recover(p(6)));
+        assert_eq!(j.pop(), Play::Packet(p(6)));
     }
 
     /// A packet far from where the buffer is: the sender started again.
