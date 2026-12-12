@@ -190,7 +190,7 @@ export function OnlineCall({ ended }: { ended: boolean }) {
   // Not in a call: Talk when calls are possible, a word when the friend's app cannot.
   const talk =
     !ended && view.available === "yes" ? (
-      <Tooltip label="Talk to your friend. Use headphones: there is no echo cancelling yet." openDelay={400}>
+      <Tooltip label="Talk to your friend." openDelay={400}>
         <Button
           size="compact-sm"
           variant="default"

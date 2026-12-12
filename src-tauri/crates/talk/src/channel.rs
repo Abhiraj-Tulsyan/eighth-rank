@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{AudioIo, OpenError, Which};
 use crate::core::{Core, Output};
+use crate::echo::Echo;
 use crate::{ChannelConfig, ChannelError, Event, Fallback, SignalIn, SignalOut, Stats};
 
 /// The microphone is read at least this often.
@@ -144,6 +145,7 @@ impl Channel {
         let runner = Runner {
             core,
             socket,
+            echo: Echo::new(crate::echo::Settings::default()),
             bind: options.bind,
             audio,
             signals,
@@ -257,6 +259,9 @@ fn bind(ip: Option<IpAddr>) -> Result<(UdpSocket, SocketAddr), ChannelError> {
 struct Runner {
     core: Core,
     socket: UdpSocket,
+    /// Echo cancelling on the microphone, with what is played as its
+    /// reference (called only from this thread, which starts none).
+    echo: Echo,
     /// The address to bind a replacement socket to (None: the computer's own, then).
     bind: Option<IpAddr>,
     audio: Box<dyn AudioIo>,
@@ -291,7 +296,8 @@ impl Runner {
             if let Some(which) = self.audio.lost() {
                 self.device(which, None, Fallback::Lost);
             }
-            while let Some(frame) = self.audio.mic_frame() {
+            while let Some(mut frame) = self.audio.mic_frame() {
+                self.echo.capture(&mut frame);
                 self.core.mic(Instant::now(), &frame);
             }
             let now = Instant::now();
@@ -360,7 +366,11 @@ impl Runner {
                     let _ = self.socket.send_to(&data, to);
                 }
                 Output::Signal(s) => (self.signals)(s),
-                Output::Play(pcm) => self.audio.play_frame(&pcm),
+                Output::Play(pcm) => {
+                    // The reference first: what goes to the speaker may come back.
+                    self.echo.render(&pcm);
+                    self.audio.play_frame(&pcm);
+                }
                 Output::Event(e) => (self.events)(e),
             }
         }

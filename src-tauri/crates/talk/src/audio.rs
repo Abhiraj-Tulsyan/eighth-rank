@@ -60,6 +60,8 @@ pub trait AudioIo: Send + 'static {
 pub enum Source {
     /// A sine: frequency (Hz) and peak amplitude.
     Tone(f32, f32),
+    /// These samples, over and over (a recording of speech…).
+    Samples(Arc<Vec<f32>>),
     Silence,
 }
 
@@ -220,6 +222,8 @@ impl AudioIo for TestAudio {
             Source::Tone(hz, amp) => (first..first + FRAME)
                 .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / SAMPLE_RATE as f32).sin())
                 .collect(),
+            Source::Samples(s) if s.is_empty() => vec![0.0; FRAME],
+            Source::Samples(s) => (first..first + FRAME).map(|i| s[i % s.len()]).collect(),
         })
     }
 
@@ -320,6 +324,13 @@ mod tests {
         let joined: Vec<f32> = frames.concat();
         assert!(crate::codec::tests::tone_share(&joined, 1000.0) > 0.95);
         *a.source().lock().unwrap() = Source::Silence;
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(a.mic_frame().unwrap(), vec![0.0; FRAME]);
+        *a.source().lock().unwrap() = Source::Samples(Arc::new(vec![0.5, -0.5]));
+        std::thread::sleep(Duration::from_millis(25));
+        let f = a.mic_frame().unwrap();
+        assert!(f.iter().all(|v| v.abs() == 0.5), "a recording, looped");
+        *a.source().lock().unwrap() = Source::Samples(Arc::new(Vec::new()));
         std::thread::sleep(Duration::from_millis(25));
         assert_eq!(a.mic_frame().unwrap(), vec![0.0; FRAME]);
         a.play_frame(&[0.25; 10]);

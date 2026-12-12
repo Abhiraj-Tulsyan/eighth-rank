@@ -160,6 +160,42 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
     private D-Bus session does not matter (the protocol needs no D-Bus). The blindfold voice
     stays on ALSA (`voice::devices::host()`), as it was built and tested.
 
+### 0.2b Echo cancelling (owner's choice for 0.7.0, 2026-12-12): sonora
+
+- **What runs.** WebRTC's AEC3 through `sonora` 0.3.0 (crates.io, pinned; a pure-Rust port of
+  WebRTC's audio processing, BSD-3-Clause), always on in a call (no setting), with noise
+  suppression at its moderate level and a full-band high-pass filter; no automatic gain
+  (`talk::echo`). The render reference is exactly what we give the speaker (the 48 kHz frames
+  before the device's own resampling), fed before the microphone's frame of the same moment, in
+  10 ms halves of our 20 ms frames. It runs in the channel's own thread, which starts no thread
+  (sonora sets flush-to-zero on the calling thread for each call and restores it).
+- **0.3.0 or main.** sonora's main (commit `6f6aaa8`, unreleased #65) fixes the high-pass filter
+  running only on the lowest split band when AEC or NS is on. Measured on our scenario at 48 kHz:
+  with the high-pass filter left to the echo canceller (sonora's default), 0.3.0 and main differ by
+  up to 0.165 (9.2 dB below the output: the bug is real for us); with the filter asked for on the
+  whole band (`HighPassFilter { apply_in_full_band: true }`), 0.3.0 and main give the same samples
+  (difference 0). So: the crates.io release, with the full-band filter (pinned by a test).
+- **Measured** (simulated room, seeded speech-like talkers; `echo_tests.rs`): ERLE after
+  convergence 52–53 dB with noise suppression (41–42 dB without) at echo delays of 40, 120 and 250
+  ms, 26–29 dB in the first 3 s; ITU-T G.168's bar is 20 dB. Double talk: our voice at −0.7 dB of
+  what we said (ITU-T P.340 type 1, full duplex: ≤ 3 dB); 2 of 45 talking frames (20 ms) more than
+  10 dB below the no-echo call, at the start of the double talk. A delay change from 60 to 200 ms in
+  the middle: 2.5 dB in the 2 s after, 52 dB from 6 s after. Our voice alone: −0.5 dB. A steady
+  1 kHz tone is lowered by about 13 dB by noise suppression (taken for noise) but stays that tone.
+  Through two real channels (a friend whose microphone hears its laptop speaker 120 ms later, 6 dB
+  down): 66 dB taken out. On real speech (`pnpm echo:listen`, the app's Kokoro and Piper voices in
+  a simulated room): ERLE 61 dB with the friend alone, our voice at −2.6 dB during double talk;
+  AEC3 found the 120 ms delay (116 ms).
+- **Cost.** CPU per 10 ms frame (render + capture, release, this computer): mean 41 µs, p99 51 µs,
+  max 65 µs with noise suppression (38 µs without): about 0.4 % of one core. Size: a stripped
+  release program grows by about 0.70 MB with it (369 KB → 1,067 KB). In debug builds sonora is
+  compiled optimised (`[profile.dev.package.sonora*]`), so the real-app tests' debug app keeps up.
+- **Instruction sets.** sonora picks AVX2+FMA, SSE2 or NEON at run time (`cpufeatures`), with no
+  switch to force one; a test checks that the kernels of every backend this CPU has agree with the
+  plain (scalar) code, which is the path of a CPU without AVX2. Intel Macs take the SSE2 path, which
+  sonora's own CI does not run: check it in the x86_64-apple-darwin release build.
+- **Not yet.** The neural residual echo estimator is not ported (fine); no AGC.
+
 ### 0.3 Decided while building (these replace the sections below where they differ)
 
 1. **Message types `0x80–0x84`** (from the reserved `0x80–0xFF`), not `0x40–0x47`: the design

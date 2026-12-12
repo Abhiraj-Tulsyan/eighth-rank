@@ -13,8 +13,8 @@ All notable changes are listed here. The format follows
   until they accept. In a call you see who is speaking, and either of you can **Mute** or **Hang
   up** at any time; the call goes on through a rematch and ends when someone leaves. Your voice
   is encrypted end to end with a key made fresh for each call from your game's secret: the
-  Cloudflare service that carries the sound cannot hear it, and neither can our relay. Use
-  headphones for now: there is no echo cancelling yet. When voice cannot be used the app says
+  Cloudflare service that carries the sound cannot hear it, and neither can our relay. When voice
+  cannot be used the app says
   why in plain words ("Voice is not available this month.", "Voice is not available right
   now.", "Your friend's app is too old for calls.", "Voice could not connect: this network may
   block calls (some office, college or hotel Wi-Fi do). The game goes on."). Calls need the
@@ -25,6 +25,10 @@ All notable changes are listed here. The format follows
   was lost." Losing the connection to the game's server for a moment does not end a call
   either. When your friend's voice stops arriving for 10 seconds the call says so, and your
   friend's app connects again by itself.
+- **Echo cancelling in calls.** With laptop speakers your friend's voice no longer comes back to
+  them from your microphone: WebRTC's echo canceller (AEC3) runs on your microphone, always on,
+  with moderate noise suppression; no headphones needed. It is a pure-Rust port (sonora) that
+  runs inside the app, on your computer.
 - **Choose your microphone and speaker for calls.** A small settings button next to Talk (and
   Mute, in a call) opens two lists, the system's default first. The choice is kept for the next
   call and, during a call, switches at once without dropping it. A saved device that is not

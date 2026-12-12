@@ -508,3 +508,146 @@ mod tests {
         assert!(text.contains("usb-mic"), "{text}");
     }
 }
+
+/// The opt-in listening check of the echo canceller (`pnpm echo:listen`):
+/// two voices of the app's own speech models in a simulated room, written
+/// as WAV files before and after echo cancelling for a person to hear.
+/// Never in CI (it needs the voice models).
+#[cfg(all(
+    test,
+    feature = "dev-tools",
+    not(all(target_os = "macos", target_arch = "x86_64"))
+))]
+mod listening {
+    use std::path::{Path, PathBuf};
+
+    use crate::voice::tts::{KOKORO_AF_HEART, PIPER_LJSPEECH, Synthesizer, Voice};
+
+    const RATE: usize = 48_000;
+
+    fn at_48k(samples: &[f32], rate: u32) -> Vec<f32> {
+        let mut r = talk::audio::Resampler::new(rate, RATE as u32);
+        let mut out = Vec::new();
+        r.process(samples, &mut out);
+        out
+    }
+
+    fn say(data: &Path, voice: Voice, lines: &[&str]) -> Vec<f32> {
+        let t = Synthesizer::load(data, voice).expect("the voice is downloaded");
+        let mut out = Vec::new();
+        for line in lines {
+            let s = t.synthesize(line).expect("speech");
+            out.extend(at_48k(&s.samples, s.sample_rate));
+            out.extend(std::iter::repeat_n(0.0, RATE / 2));
+        }
+        out
+    }
+
+    fn write_wav(path: &Path, samples: &[f32]) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE as u32,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for s in samples {
+            w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// A small room: the speaker's sound back after 120 ms, about 10 dB
+    /// down, with reflections over 200 ms.
+    fn room(x: &[f32]) -> Vec<f32> {
+        let d = RATE * 120 / 1000;
+        let taps: Vec<(usize, f32)> = (0..40)
+            .map(|i| {
+                let after = (i * i * 37 % 9_600) + 96;
+                let decay = 10f32.powf(-3.0 * after as f32 / (0.3 * RATE as f32));
+                (d + after, if i % 2 == 0 { 0.1 } else { -0.08 } * decay)
+            })
+            .chain(std::iter::once((d, 0.25)))
+            .collect();
+        (0..x.len())
+            .map(|i| {
+                taps.iter()
+                    .filter(|(t, _)| *t <= i)
+                    .map(|(t, g)| g * x[i - t])
+                    .sum()
+            })
+            .collect()
+    }
+
+    ///     pnpm echo:listen --tts-data <folder with the voice models> [--out <folder>]
+    #[test]
+    #[ignore = "a listening check for a person: pnpm echo:listen"]
+    fn echo_listening_check() {
+        let data =
+            PathBuf::from(std::env::var("EIGHTH_RANK_TTS_DATA").expect("EIGHTH_RANK_TTS_DATA"));
+        let out =
+            PathBuf::from(std::env::var("EIGHTH_RANK_LISTEN_OUT").expect("EIGHTH_RANK_LISTEN_OUT"));
+        std::fs::create_dir_all(&out).unwrap();
+        // The friend talks all along; we answer in the middle (double talk).
+        let far = say(
+            &data,
+            Voice::Kokoro(&KOKORO_AF_HEART),
+            &[
+                "Good move. I did not see that knight coming at all.",
+                "Let me think about this for a moment. Maybe the bishop can come back.",
+                "If I take on e5, your queen gets in. So I will castle instead.",
+                "Now it is your turn. Take your time, the clock is on my side.",
+            ],
+        );
+        let near_words = say(
+            &data,
+            Voice::Piper(&PIPER_LJSPEECH),
+            &["Thank you. I was worried about the pin on the d file."],
+        );
+        let mut near = vec![0.0f32; far.len()];
+        let start = (far.len() / 2).min(far.len().saturating_sub(near_words.len()));
+        near[start..start + near_words.len()].copy_from_slice(&near_words);
+        let echo = room(&far);
+        let mic: Vec<f32> = echo.iter().zip(&near).map(|(e, n)| e + n).collect();
+        let mut canceller = talk::echo::Echo::new(talk::echo::Settings::default());
+        let mut after = Vec::with_capacity(mic.len());
+        for (f, m) in far
+            .chunks_exact(talk::FRAME)
+            .zip(mic.chunks_exact(talk::FRAME))
+        {
+            canceller.render(f);
+            let mut frame = m.to_vec();
+            canceller.capture(&mut frame);
+            after.extend(frame);
+        }
+        for (name, samples) in [
+            ("1-friend-played.wav", &far),
+            ("2-microphone-before.wav", &mic),
+            ("3-sent-after-echo-cancelling.wav", &after),
+            ("4-what-we-said.wav", &near),
+        ] {
+            let path = out.join(name);
+            write_wav(&path, samples);
+            println!("wrote {}", path.display());
+        }
+        let power = |x: &[f32]| {
+            x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len().max(1) as f64
+        };
+        let db = |r: f64| 10.0 * r.max(1e-20).log10();
+        // The friend alone, once converged (from 3 s until we answer).
+        let (a, b) = (3 * RATE, start);
+        println!(
+            "far end only ({:.1}-{:.1} s): ERLE {:.1} dB",
+            a as f32 / RATE as f32,
+            b as f32 / RATE as f32,
+            db(power(&mic[a..b]) / power(&after[a..b]))
+        );
+        let (a, b) = (start, start + near_words.len());
+        println!(
+            "double talk: what we said came out at {:.1} dB of its level",
+            db(power(&after[a..b]) / power(&near[a..b]))
+        );
+        println!("AEC3's own measure: {:?}", canceller.stats());
+    }
+}

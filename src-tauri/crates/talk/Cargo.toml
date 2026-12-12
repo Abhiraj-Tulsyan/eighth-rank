@@ -27,6 +27,9 @@ opus = "=0.4.0"
 # Microphone and speaker (the app's version).
 cpal = "0.18"
 thiserror = "2.0.21"
+# Echo cancelling (WebRTC's AEC3) and noise suppression: a pure-Rust port of
+# WebRTC's audio processing (BSD-3-Clause). Pre-1.0: pinned.
+sonora = "=0.3.0"
 # Only for the `testing` stand-ins (the fake Realtime API's JSON).
 serde_json = { version = "1.0.157", optional = true }
 
@@ -39,6 +42,8 @@ cpal = { version = "0.18", features = ["pulseaudio"] }
 
 [dev-dependencies]
 serde_json = "1.0.157"
+# The echo canceller's kernels on each instruction set this CPU has.
+sonora-simd = "=0.3.0"
 
 [[bin]]
 name = "fake-realtime"

@@ -821,3 +821,111 @@ fn a_socket_that_cannot_open() {
     .err();
     assert!(matches!(err, Some(ChannelError::Internal(_))), "{err:?}");
 }
+
+/// A computer whose microphone hears its own speaker: what it plays comes
+/// back after `delay` (the speaker's buffer and the room) at `gain`, with
+/// its own talker (silence here) on top. Paced in real time like `TestAudio`.
+struct EchoingRoom {
+    started: Option<Instant>,
+    frames: u64,
+    /// What was played and has not come back yet.
+    played: std::collections::VecDeque<f32>,
+    gain: f32,
+    /// Everything that reached the microphone (to measure the echo).
+    heard: Arc<Mutex<Vec<f32>>>,
+}
+
+impl EchoingRoom {
+    fn new(delay_ms: usize, gain: f32) -> EchoingRoom {
+        EchoingRoom {
+            started: None,
+            frames: 0,
+            played: std::iter::repeat_n(0.0, delay_ms * 48).collect(),
+            gain,
+            heard: Arc::default(),
+        }
+    }
+}
+
+impl crate::AudioIo for EchoingRoom {
+    fn open(&mut self, which: Which, _: Option<&str>) -> Result<(), crate::OpenError> {
+        if which == Which::Microphone {
+            self.started = Some(Instant::now());
+        }
+        Ok(())
+    }
+    fn mic_frame(&mut self) -> Option<Vec<f32>> {
+        let started = self.started?;
+        if started.elapsed() < Duration::from_millis(20 * (self.frames + 1)) {
+            return None;
+        }
+        self.frames += 1;
+        let frame: Vec<f32> = (0..crate::FRAME)
+            .map(|_| self.played.pop_front().unwrap_or(0.0) * self.gain)
+            .collect();
+        self.heard.lock().unwrap().extend_from_slice(&frame);
+        Some(frame)
+    }
+    fn play_frame(&mut self, frame: &[f32]) {
+        self.played.extend(frame);
+    }
+    fn stop(&mut self) {
+        self.started = None;
+    }
+}
+
+/// Echo cancelling in a real call: A talks (speech-like), B's microphone
+/// hears B's own speaker playing A (120 ms later, 6 dB down) and B says
+/// nothing. Without echo cancelling A would hear itself back at about the
+/// level its voice reached B's microphone; with it, what comes back to A
+/// is at least 20 dB below that (ITU-T G.168) once it has converged.
+#[test]
+fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let speech = Arc::new(crate::echo::tests::speechlike(21, 130.0, 6.0));
+    let a_audio = TestAudio::silence();
+    *a_audio.source().lock().unwrap() = Source::Samples(speech);
+    let a = join(&board, 0, a_audio, keys(0), local());
+    let room = EchoingRoom::new(120, 0.5);
+    let echo_in_b = room.heard.clone();
+    let events = Log::default();
+    let log = events.clone();
+    let b = Channel::join_with_options(
+        config(1, keys(1)),
+        Box::new(room),
+        local(),
+        board.signals_of(1),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(1, b.handle());
+    wait("B hears A", Duration::from_secs(10), || {
+        events
+            .lock()
+            .unwrap()
+            .contains(&Event::Hearing { ok: true })
+    });
+    // 14 s of A talking: converged after the first few seconds.
+    std::thread::sleep(Duration::from_secs(14));
+    let at_b: Vec<f32> = echo_in_b.lock().unwrap().clone();
+    let back: Vec<f32> = a.heard.samples();
+    let last = 6 * 48_000;
+    let power = |x: &[f32]| {
+        let x = &x[x.len().saturating_sub(last)..];
+        x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64
+    };
+    let echo_at_b = power(&at_b);
+    let came_back = power(&back);
+    let erle = 10.0 * (echo_at_b / came_back.max(1e-20)).log10();
+    println!(
+        "A's voice in B's microphone {:.1} dBFS; what came back to A {:.1} dBFS: {erle:.1} dB taken out",
+        10.0 * echo_at_b.log10(),
+        10.0 * came_back.max(1e-20).log10()
+    );
+    assert!(echo_at_b > 1e-4, "B's microphone heard A: {echo_at_b}");
+    assert!(erle >= 20.0, "{erle:.1} dB");
+    *a.source.lock().unwrap() = Source::Silence;
+    a.channel.leave();
+    b.leave();
+}

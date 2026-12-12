@@ -44,6 +44,7 @@
     "online:integration": "vitest run -c scripts/online/vitest.config.ts",
     "e2e:online": "node scripts/online/e2e.mjs",
     "voice:live": "node scripts/voice-live-test.mjs",
+    "echo:listen": "node scripts/echo-listening-check.mjs",
     "voice-pack": "cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools --lib -- --ignored --exact --nocapture voice::pack::tools::download_voice_pack"
   },
   "dependencies": {

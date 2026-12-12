@@ -559,8 +559,19 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
   session. About twenty seconds of two streams.
 
 To try a call by hand on this computer: `pnpm online:local --voice-keys <prefix>` (two windows,
-the local relay with the keys in its `.dev.vars`, deleted when it stops). Use headphones: there is
-no echo cancelling yet.
+the local relay with the keys in its `.dev.vars`, deleted when it stops).
+
+**Echo cancelling** (`crates/talk/src/echo_tests.rs`, `call_tests.rs`): silent and
+deterministic, on a simulated room (a direct path after 40–250 ms and about 60 reflections over
+200 ms, 10 dB down) with speech-like talkers made from a seed (a pulse train at a voice's pitch
+through three formant resonators, in syllables and pauses). The echo is taken out by at least
+20 dB once converged at every delay (ITU-T G.168); in a double talk our voice is attenuated by at
+most 3 dB (ITU-T P.340, full duplex) and at most one 20 ms stretch in ten is cut by more than
+10 dB; a delay change in the middle is followed; our voice alone passes within 3 dB; the
+kernels of each instruction set this CPU has agree with the plain code. Through two real
+channels: a friend whose microphone hears its own laptop speaker does not send our voice back
+(at least 20 dB taken out). By ear (opt-in): `pnpm echo:listen --tts-data <folder>` writes WAV
+files of two of the app's voices in a simulated room, before and after.
 
 ## Update test
 

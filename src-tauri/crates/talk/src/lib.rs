@@ -37,6 +37,7 @@ pub(crate) mod codec;
 pub(crate) mod core;
 pub mod devices;
 pub(crate) mod e2ee;
+pub mod echo;
 pub(crate) mod jitter;
 pub(crate) mod level;
 pub(crate) mod net;
