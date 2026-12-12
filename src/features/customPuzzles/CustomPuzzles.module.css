@@ -143,23 +143,18 @@
   font-weight: 700;
 }
 
+/* Your puzzles: one row each, the row opens the puzzle, its "⋯" menu on the right. */
 .list {
-  border-top: 1px solid var(--mantine-color-default-border);
+  list-style: none;
+  margin: 0;
+  padding: 4px;
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: var(--mantine-spacing-xs);
-  width: 100%;
-  padding: 6px var(--mantine-spacing-sm);
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  border-radius: 4px;
+  gap: 2px;
+  border-radius: var(--mantine-radius-sm);
 }
 
 .row:hover {
@@ -170,9 +165,40 @@
   background: var(--mantine-primary-color-light);
 }
 
+.rowOpen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: 6px var(--mantine-spacing-xs);
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .rowMain {
   flex: 1;
   min-width: 0;
+}
+
+.date {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.menuButton {
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+/* "← Your puzzles": the arrow lines up with the panel's text, as in Learn. */
+.back {
+  margin-left: -6px;
 }
 
 .name {

@@ -112,7 +112,7 @@ finds the moves that cost you most and can save each as a puzzle:
 
 ### Puzzles you make (schema 5)
 
-Puzzles → Made by you → Create a puzzle: a position you set up, the solution
+Puzzles → Made by you → New puzzle: a position you set up, the solution
 you play on it, a name. Live lessons (0.7.0) will load these puzzles onto a
 shared board and send them to the students, with the solution kept on the
 teacher's computer until it is revealed. So the row is the puzzle and nothing

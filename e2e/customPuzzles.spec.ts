@@ -1,9 +1,10 @@
 /**
- * Create your own puzzle, in a real browser: Puzzles → Made by you → Create
- * a puzzle; pieces dragged onto the board, moved, dragged off, and put on by
+ * Create your own puzzle, in a real browser: Puzzles → Made by you → New
+ * puzzle; pieces dragged onto the board, moved, dragged off, and put on by
  * clicks; what is wrong with the position said in plain words; the solution
- * played with the engine's help; a name; then the puzzle in the list, tried,
- * changed and deleted.
+ * played with the engine's help; a name; then the puzzle tried, listed,
+ * changed and deleted. Made by you shows the list of your puzzles, or one
+ * open to solve (back to the list with "Your puzzles"); each has a "⋯" menu.
  *
  * The positions and the solutions are checked against the FIDE Laws (named
  * with each step). `?madepuzzles=sample` starts with two puzzles
@@ -25,6 +26,15 @@ const panel = (page: Page) => page.getByTestId("puzzle-editor");
 const problems = (page: Page) => page.getByTestId("editor-problems");
 const feedback = (page: Page) => page.getByTestId("puzzle-feedback");
 const rows = (page: Page) => page.getByTestId("custom-puzzle-row");
+/** Opens a puzzle from the list by its name. */
+const openPuzzle = (page: Page, name: string) =>
+  page.getByRole("list", { name: "Puzzles you made" }).getByRole("button", { name, exact: true }).click();
+/** Chooses an item in a puzzle's "⋯" menu: of the open puzzle, or of the list's row `row`. */
+async function puzzleMenu(page: Page, item: string, row?: number): Promise<void> {
+  const scope = row === undefined ? page.getByTestId("custom-puzzles") : rows(page).nth(row);
+  await scope.getByRole("button", { name: "Puzzle menu" }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+}
 
 /** Opens Puzzles → Made by you. */
 async function openMadeByYou(page: Page, query = ""): Promise<void> {
@@ -95,7 +105,7 @@ test.describe("create your own puzzle", () => {
   }) => {
     await openMadeByYou(page);
     await expect(page.getByTestId("custom-puzzles-empty")).toBeVisible();
-    await page.getByRole("button", { name: "Create a puzzle" }).click();
+    await page.getByRole("button", { name: "New puzzle" }).click();
     await expect(page.getByTestId("editor-step")).toHaveText("Step 1 of 2: set up the position");
 
     // An empty board: each side needs its king (FIDE 2.2).
@@ -172,11 +182,9 @@ test.describe("create your own puzzle", () => {
     await page.getByLabel("Note").fill("Look at the back rank.");
     await save.click();
 
-    // Saved: listed, and on the board to try.
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText("Back-rank mate");
-    await expect(rows(page)).toContainText("White to play · 1 move");
+    // Saved: open to try at once.
     await expect(page.getByTestId("custom-puzzle-saved")).toHaveText("Saved. Try it now.");
+    await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Back-rank mate");
     await expect(page.getByTestId("custom-puzzle-note")).toHaveText("Look at the back rank.");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
 
@@ -190,33 +198,141 @@ test.describe("create your own puzzle", () => {
     await clickMove(page, "a1", "a8");
     await expect(feedback(page)).toHaveText("Solved!");
 
-    // Edit: it opens at its solution; a new name is saved.
-    await page.getByRole("button", { name: "Edit" }).click();
+    // Edit, from its menu: it opens at its solution; a new name is saved.
+    await puzzleMenu(page, "Edit");
     await expect(page.getByTestId("editor-step")).toHaveText(
       "Step 2 of 2: play the solution, then name the puzzle",
     );
     await expect(page.getByLabel("Name")).toHaveValue("Back-rank mate");
     await page.getByLabel("Name").fill("Mate on a8");
     await save.click();
+    await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on a8");
+
+    // Listed.
+    await page.getByRole("button", { name: "Your puzzles" }).click();
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (1)");
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("Mate on a8");
+    await expect(rows(page)).toContainText("White to play · 1 move");
 
     // Delete, after a confirmation.
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await puzzleMenu(page, "Delete", 0);
     await expect(page.getByText("Delete this puzzle for good?")).toBeVisible();
-    await page.getByRole("button", { name: "Keep it" }).click();
+    await page.getByRole("menuitem", { name: "Keep it" }).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(rows(page)).toHaveCount(1);
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await puzzleMenu(page, "Delete", 0);
+    await page.getByRole("menuitem", { name: "Delete" }).click();
     await expect(rows(page)).toHaveCount(0);
     await expect(page.getByTestId("custom-puzzles-empty")).toBeVisible();
+  });
+
+  test("the list, and one puzzle open: the count, New puzzle, each row's side, moves and date, its menu; back to the list", async ({
+    page,
+  }) => {
+    await openMadeByYou(page, "?madepuzzles=sample");
+    const header = page.getByTestId("custom-puzzles-header");
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (2)");
+    await expect(header.getByRole("button", { name: "New puzzle" })).toBeVisible();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).nth(0)).toContainText("Back rank");
+    await expect(rows(page).nth(0)).toContainText("Black to play · 2 moves");
+    await expect(rows(page).nth(0)).toContainText("11 Dec 2026");
+    await expect(rows(page).nth(1)).toContainText("Mate on f7");
+    await expect(rows(page).nth(1)).toContainText("White to play · 1 move");
+    await expect(rows(page).nth(1)).toContainText("10 Dec 2026");
+    // The newest is on the board; nothing to solve in the panel until one is opened.
+    await expect.poll(() => boardPlacement(page)).toBe("3r2k1/5ppp/8/8/8/4R3/5PPP/6K1");
+    await expect(feedback(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Hint" })).toHaveCount(0);
+
+    // The older one opens: back to the list, its menu, its name and side, the task; no New puzzle.
+    await openPuzzle(page, "Mate on f7");
+    await expect(page.getByRole("button", { name: "Your puzzles" })).toBeVisible();
+    await expect(
+      page.getByTestId("custom-puzzles").getByRole("button", { name: "Puzzle menu" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on f7");
+    await expect(page.getByTestId("custom-puzzle").getByText("White to play", { exact: true })).toBeVisible();
+    await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
+    await expect(page.getByRole("button", { name: "Hint" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show solution" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New puzzle" })).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(0);
+    await expect
+      .poll(() => boardPlacement(page))
+      .toBe("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR");
+
+    // Back: the list, with this puzzle on the board and marked.
+    await page.getByRole("button", { name: "Your puzzles" }).click();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).nth(1)).toHaveAttribute("data-current", "true");
+    await expect(feedback(page)).toHaveCount(0);
+    // A move on the board opens the puzzle it shows, and counts: 4.Qxf7# (FIDE 5.1.1).
+    await clickMove(page, "h5", "f7");
+    await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on f7");
+    await expect(feedback(page)).toHaveText("Solved!");
+    await page.getByRole("button", { name: "Your puzzles" }).click();
+
+    // A row's menu: Edit opens the editor on that puzzle; Cancel comes back to the list.
+    await puzzleMenu(page, "Edit", 0);
+    await expect(page.getByLabel("Name")).toHaveValue("Back rank");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (2)");
+    // Delete asks first, in the menu; then only that puzzle goes.
+    await puzzleMenu(page, "Delete", 0);
+    await expect(page.getByRole("menu").getByText("Delete this puzzle for good?")).toBeVisible();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText("Mate on f7");
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (1)");
+  });
+
+  test("with none yet: a friendly line and New puzzle", async ({ page }) => {
+    await openMadeByYou(page);
+    const empty = page.getByTestId("custom-puzzles-empty");
+    await expect(empty).toContainText("No puzzles yet.");
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles");
+    await expect(page.getByRole("button", { name: "New puzzle" })).toHaveCount(1);
+    await empty.getByRole("button", { name: "New puzzle" }).click();
+    await expect(page.getByTestId("editor-step")).toHaveText("Step 1 of 2: set up the position");
+  });
+
+  test("the three Puzzles tabs stay on one line, whole, with My puzzles' due count", async ({ page }) => {
+    for (const size of [
+      { width: 1280, height: 820 },
+      { width: 900, height: 600 },
+      { width: 1600, height: 1000 },
+    ]) {
+      await page.setViewportSize(size);
+      await openMadeByYou(page, "?mypuzzles=sample");
+      await expect(page.getByTestId("my-puzzles-due")).toHaveText("1");
+      const tabs = await page.getByRole("tab").evaluateAll((list) =>
+        list.map((tab) => {
+          const box = tab.getBoundingClientRect();
+          const label = tab.querySelector(".mantine-Tabs-tabLabel");
+          const range = document.createRange();
+          if (label) range.selectNodeContents(label);
+          const text = range.getBoundingClientRect();
+          return {
+            label: label?.textContent,
+            top: Math.round(box.top),
+            // The label's text lies inside its tab: nothing is cut.
+            whole: text.left >= box.left && text.right <= box.right && tab.scrollWidth <= tab.clientWidth,
+          };
+        }),
+      );
+      expect(tabs.map((t) => t.label)).toEqual(["Lichess puzzles", "My puzzles", "Made by you"]);
+      expect(new Set(tabs.map((t) => t.top)).size, `one line at ${size.width}x${size.height}`).toBe(1);
+      expect(tabs.every((t) => t.whole)).toBe(true);
+    }
   });
 
   test("Clear board and Flip board sit under the board, on the right; there is no Starting position button", async ({
     page,
   }) => {
     await openMadeByYou(page);
-    await page.getByRole("button", { name: "Create a puzzle" }).click();
+    await page.getByRole("button", { name: "New puzzle" }).click();
     await expect(page.getByRole("button", { name: "Starting position" })).toHaveCount(0);
     await dragOn(page, "White king", "g1");
     await dragOn(page, "Black king", "h8");
@@ -245,7 +361,7 @@ test.describe("create your own puzzle", () => {
     await expect(rows(page)).toHaveCount(2);
     await expect(rows(page).first()).toContainText("Back rank");
     await expect(rows(page).first()).toContainText("Black to play · 2 moves");
-    await rows(page).first().click();
+    await openPuzzle(page, "Back rank");
     // Black solves it, so Black is at the bottom.
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
@@ -283,7 +399,7 @@ test.describe("create your own puzzle", () => {
     page,
   }) => {
     await openMadeByYou(page, "?madepuzzles=sample");
-    await rows(page).first().click();
+    await openPuzzle(page, "Back rank");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
     const start = "3r2k1/5ppp/8/8/8/4R3/5PPP/6K1"; // BACK_RANK_FEN
     await expect.poll(() => boardPlacement(page)).toBe(start);
@@ -311,7 +427,8 @@ test.describe("create your own puzzle", () => {
     await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/4r1K1");
 
     // The other one, a mate in one: the solution on request, one step away.
-    await rows(page).nth(1).click();
+    await page.getByRole("button", { name: "Your puzzles" }).click();
+    await openPuzzle(page, "Mate on f7");
     await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on f7");
     await page.getByRole("button", { name: "Show solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
@@ -329,7 +446,7 @@ test.describe("create your own puzzle", () => {
     page,
   }) => {
     await openMadeByYou(page);
-    await page.getByRole("button", { name: "Create a puzzle" }).click();
+    await page.getByRole("button", { name: "New puzzle" }).click();
     const fen = page.getByRole("textbox", { name: "FEN" });
     await fen.fill("nonsense");
     await page.getByRole("button", { name: "Load" }).click();
@@ -388,7 +505,7 @@ test.describe("create your own puzzle", () => {
     await expect(page.getByRole("region", { name: "Moves" }).getByText("e4")).toBeVisible();
     await nav.getByRole("link", { name: "Puzzles" }).click();
     await page.getByRole("tab", { name: "Made by you" }).click();
-    await page.getByRole("button", { name: "Create a puzzle" }).click();
+    await page.getByRole("button", { name: "New puzzle" }).click();
     await page.getByRole("button", { name: "From the Analysis board" }).click();
     await expect(page.getByTestId("editor-fen")).toHaveText(
       "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",

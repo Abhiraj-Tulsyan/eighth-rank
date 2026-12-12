@@ -1,7 +1,7 @@
 /**
  * Puzzles has three tabs: the lichess puzzles; My puzzles (positions from
  * your games, made by the game review), with how many are due today; and
- * Made by you (puzzles you set up yourself, and "Create a puzzle").
+ * Made by you (puzzles you set up yourself, and "New puzzle").
  */
 import { Badge, Tabs } from "@mantine/core";
 import { CustomPuzzlesSection } from "@/features/customPuzzles/CustomPuzzlesSection";

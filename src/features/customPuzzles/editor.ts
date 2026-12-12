@@ -1,5 +1,5 @@
 /**
- * Setting up a puzzle's position (Puzzles → Made by you → Create a puzzle):
+ * Setting up a puzzle's position (Puzzles → Made by you → New puzzle):
  * pieces put on and taken off the board, the side to play, castling and en
  * passant, and what is wrong with the position in plain words. Pure: the
  * store keeps an `EditorSetup` and the page draws it.

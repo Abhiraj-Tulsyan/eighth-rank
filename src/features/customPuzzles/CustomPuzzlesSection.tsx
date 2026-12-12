@@ -1,13 +1,19 @@
 /**
- * Puzzles → Made by you: the puzzles you made, newest first, each to try on
- * the board (right or wrong per move, the replies played for you, the
- * solution on request), to change or to delete; and "Create a puzzle", which
- * opens the editor (PuzzleEditor.tsx).
+ * Puzzles → Made by you, in two views (as Learn goes from a list to a lesson):
+ * - the list: "Your puzzles", newest first, each with a menu (Edit, Delete),
+ *   and New puzzle, which opens the editor (PuzzleEditor.tsx);
+ * - one puzzle to solve: back to the list, its menu, the task, Hint and Show
+ *   solution (right or wrong per move, the replies played for you), and
+ *   Try again once it is over.
+ * The board shows the puzzle open, or in the list the one chosen last (at
+ * first the newest); a move on it opens that puzzle.
  */
-import { Alert, Badge, Button, Group, Paper, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Button, Group, Menu, Paper, Stack, Text, Title } from "@mantine/core";
 import {
+  IconArrowLeft,
   IconBulb,
   IconChartLine,
+  IconDots,
   IconEye,
   IconPencil,
   IconPlus,
@@ -16,9 +22,17 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import type { SquareName } from "@/features/game/game";
 import { hintButtonLabel } from "@/features/game/hint";
+import learn from "@/features/learn/LearnPage.module.css";
 import { longDate } from "@/features/myPuzzles/days";
-import { PuzzleBoard, PuzzleFeedback, PuzzleSteps, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
+import {
+  PuzzleBoard,
+  PuzzleFeedback,
+  type PuzzlePlay,
+  PuzzleSteps,
+  usePuzzlePlay,
+} from "@/features/puzzles/PuzzlePlayer";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import type { Puzzle } from "@/lib/bindings";
 import own from "./CustomPuzzles.module.css";
@@ -48,10 +62,8 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
   const puzzles = useCustomPuzzlesStore((s) => s.puzzles);
   const loadError = useCustomPuzzlesStore((s) => s.loadError);
   const trying = useCustomPuzzlesStore((s) => s.trying);
-  const saved = useCustomPuzzlesStore((s) => s.saved);
+  const view = useCustomPuzzlesStore((s) => s.view);
   const play = usePuzzlePlay();
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const openInAnalysis = useOpenInAnalysis();
 
   useEffect(() => {
     void store().load();
@@ -65,184 +77,307 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the puzzle's id and version decide
   useEffect(() => {
     start(current && !problem ? playable(current) : null, "yours");
-    setConfirmDelete(false);
   }, [current?.id, current?.updatedAt, problem, start]);
 
-  const { session, finished, yourTurn } = play;
+  const solving = view === "solve" && current !== null;
+  // In the list, a move on the board opens the puzzle it shows (and counts).
+  const board: PuzzlePlay = solving
+    ? play
+    : {
+        ...play,
+        onMove: (from: SquareName, to: SquareName) => {
+          if (current) store().open(current.id);
+          play.onMove(from, to);
+        },
+      };
 
   return (
     <div className={classes.page}>
       <div className={classes.boardArea}>
         <div className={classes.boardFrame}>
-          <PuzzleBoard play={play} />
+          <PuzzleBoard play={board} />
         </div>
       </div>
 
       <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="custom-puzzles">
         {tabs}
-        <div className={own.content}>
-          <Stack gap="sm" p="sm">
-            {loadError && (
-              <Alert color="red" variant="light" py="xs">
-                {loadError}
-              </Alert>
-            )}
+        {solving ? (
+          <SolveView
+            puzzle={current}
+            problem={problem}
+            play={play}
+            onBack={() => {
+              store().showList();
+              // The board shows the puzzle from its start again.
+              if (!problem) start(playable(current), "yours");
+            }}
+          />
+        ) : (
+          <ListView puzzles={puzzles} loadError={loadError} trying={trying} />
+        )}
+      </Paper>
+    </div>
+  );
+}
+
+/** Your puzzles, newest first: one click opens a puzzle; New puzzle opens the editor. */
+function ListView({
+  puzzles,
+  loadError,
+  trying,
+}: {
+  puzzles: CustomPuzzle[] | null;
+  loadError: string | null;
+  trying: string | null;
+}) {
+  const empty = puzzles?.length === 0;
+  return (
+    <>
+      <div className={learn.header} data-testid="custom-puzzles-header">
+        <Text className={learn.headerTitle} size="sm" fw={600} data-testid="custom-puzzles-title">
+          {puzzles?.length ? `Your puzzles (${puzzles.length})` : "Your puzzles"}
+        </Text>
+        {!empty && (
+          <Button
+            size="compact-sm"
+            variant="light"
+            leftSection={<IconPlus size={14} />}
+            onClick={() => store().startNew()}
+            data-testid="new-puzzle"
+          >
+            New puzzle
+          </Button>
+        )}
+      </div>
+      <div className={own.content}>
+        {loadError && (
+          <Alert color="red" variant="light" py="xs" m="sm">
+            {loadError}
+          </Alert>
+        )}
+        {puzzles === null && (
+          <Text size="sm" c="dimmed" p="sm">
+            Loading your puzzles…
+          </Text>
+        )}
+        {empty && !loadError && (
+          <Stack gap="sm" p="md" align="flex-start" data-testid="custom-puzzles-empty">
+            <Text size="sm">
+              No puzzles yet. Set up a position, play its solution and give it a name: it stays here to solve
+              again.
+            </Text>
             <Button
-              leftSection={<IconPlus size={16} />}
+              size="xs"
+              leftSection={<IconPlus size={14} />}
               onClick={() => store().startNew()}
-              data-testid="create-puzzle"
+              data-testid="new-puzzle"
             >
-              Create a puzzle
+              New puzzle
             </Button>
-            {puzzles === null && (
-              <Text size="sm" c="dimmed">
-                Loading your puzzles…
-              </Text>
-            )}
-            {puzzles?.length === 0 && !loadError && (
-              <Text size="sm" data-testid="custom-puzzles-empty">
-                No puzzles made yet. Set up a position, play its solution and give it a name: it is kept here
-                to solve again.
-              </Text>
-            )}
-
-            {current && (
-              <Stack gap={6} data-testid="custom-puzzle">
-                <Group justify="space-between" wrap="nowrap" align="flex-start">
-                  <Title order={4} className={own.name} data-testid="custom-puzzle-name">
-                    {current.name}
-                  </Title>
-                  <Badge variant="light" color="gray" style={{ flexShrink: 0 }}>
-                    {current.side === "white" ? "White to play" : "Black to play"}
-                  </Badge>
-                </Group>
-                {saved === current.id && (
-                  <Text size="sm" c="teal" fw={600} data-testid="custom-puzzle-saved">
-                    Saved. Try it now.
-                  </Text>
-                )}
-                {current.note && (
-                  <Text size="sm" className={own.note} data-testid="custom-puzzle-note">
-                    {current.note}
-                  </Text>
-                )}
-                {problem ? (
-                  <Alert color="orange" variant="light" py="xs" data-testid="custom-puzzle-problem">
-                    This puzzle cannot be opened. {problem}
-                  </Alert>
-                ) : (
-                  session && <PuzzleFeedback play={play} />
-                )}
-                {session && finished && (
-                  <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />
-                )}
-                <Group gap="xs">
-                  {session && !finished && (
-                    <>
-                      <Button
-                        size="xs"
-                        variant="light"
-                        leftSection={<IconBulb size={14} />}
-                        disabled={!yourTurn || play.hintStep === 2}
-                        onClick={play.showHint}
-                      >
-                        {hintButtonLabel(play.hintStep)}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        leftSection={<IconEye size={14} />}
-                        onClick={play.revealSolution}
-                      >
-                        Show solution
-                      </Button>
-                    </>
-                  )}
-                  {session && finished && (
-                    <>
-                      <Button
-                        size="xs"
-                        leftSection={<IconRepeat size={14} />}
-                        onClick={() => start(playable(current), "yours")}
-                      >
-                        Try again
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="default"
-                        leftSection={<IconChartLine size={14} />}
-                        onClick={() => openInAnalysis(session.game, session.game.moves.length, session.you)}
-                      >
-                        Analyse
-                      </Button>
-                    </>
-                  )}
-                </Group>
-                <Group gap="xs">
-                  {!problem && (
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      leftSection={<IconPencil size={12} />}
-                      onClick={() => store().edit(current)}
-                    >
-                      Edit
-                    </Button>
-                  )}
-                  {confirmDelete ? (
-                    <>
-                      <Text size="xs">Delete this puzzle for good?</Text>
-                      <Button size="compact-xs" color="red" onClick={() => void store().remove(current.id)}>
-                        Delete
-                      </Button>
-                      <Button size="compact-xs" variant="default" onClick={() => setConfirmDelete(false)}>
-                        Keep it
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="gray"
-                      leftSection={<IconTrash size={12} />}
-                      onClick={() => setConfirmDelete(true)}
-                    >
-                      Delete
-                    </Button>
-                  )}
-                </Group>
-              </Stack>
-            )}
           </Stack>
-
-          {puzzles && puzzles.length > 0 && (
-            <nav aria-label="Puzzles you made" className={own.list}>
-              {puzzles.map((p) => (
+        )}
+        {puzzles && puzzles.length > 0 && (
+          <ul aria-label="Puzzles you made" className={own.list}>
+            {puzzles.map((p) => (
+              <li
+                key={p.id}
+                className={own.row}
+                data-current={trying === p.id || undefined}
+                data-testid="custom-puzzle-row"
+              >
                 <button
-                  key={p.id}
                   type="button"
-                  className={own.row}
-                  data-current={trying === p.id || undefined}
-                  data-testid="custom-puzzle-row"
-                  onClick={() => store().tryPuzzle(p.id)}
+                  className={own.rowOpen}
+                  aria-label={p.name}
+                  onClick={() => store().open(p.id)}
                 >
-                  <div className={own.rowMain}>
-                    <Text size="sm" fw={500} truncate>
+                  <span className={own.rowMain}>
+                    <Text component="span" size="sm" fw={500} truncate display="block">
                       {p.name}
                     </Text>
-                    <Text size="xs" c="dimmed" truncate>
+                    <Text component="span" size="xs" c="dimmed" truncate display="block">
                       {puzzleSummary(p)}
                     </Text>
-                  </div>
-                  <Text size="xs" c="dimmed">
+                  </span>
+                  <Text component="span" size="xs" c="dimmed" className={own.date}>
                     {longDate(p.createdAt)}
                   </Text>
                 </button>
-              ))}
-            </nav>
+                <PuzzleMenu puzzle={p} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** One puzzle to solve: back to the list, its menu, the task, the hint and the solution. */
+function SolveView({
+  puzzle,
+  problem,
+  play,
+  onBack,
+}: {
+  puzzle: CustomPuzzle;
+  problem: string | null;
+  play: PuzzlePlay;
+  onBack(): void;
+}) {
+  const saved = useCustomPuzzlesStore((s) => s.saved === puzzle.id);
+  const openInAnalysis = useOpenInAnalysis();
+  const { session, finished, yourTurn } = play;
+  return (
+    <>
+      <div className={learn.header}>
+        <Button
+          size="compact-sm"
+          variant="subtle"
+          color="gray"
+          leftSection={<IconArrowLeft size={16} />}
+          onClick={onBack}
+          className={own.back}
+        >
+          Your puzzles
+        </Button>
+        <span className={learn.headerTitle} />
+        <PuzzleMenu puzzle={puzzle} />
+      </div>
+      <div className={own.content}>
+        <Stack gap="sm" p="sm" data-testid="custom-puzzle">
+          <Group justify="space-between" wrap="nowrap" align="flex-start" gap="xs">
+            <Title order={4} className={own.name} data-testid="custom-puzzle-name">
+              {puzzle.name}
+            </Title>
+            <Badge variant="light" color="gray" style={{ flexShrink: 0 }} mt={3}>
+              {puzzle.side === "white" ? "White to play" : "Black to play"}
+            </Badge>
+          </Group>
+          {saved && (
+            <Text size="sm" c="teal" fw={600} data-testid="custom-puzzle-saved">
+              Saved. Try it now.
+            </Text>
           )}
-        </div>
-      </Paper>
-    </div>
+          {problem ? (
+            <Alert color="orange" variant="light" py="xs" data-testid="custom-puzzle-problem">
+              This puzzle cannot be opened. {problem}
+            </Alert>
+          ) : (
+            session && (
+              <Stack gap={4}>
+                <PuzzleFeedback play={play} />
+              </Stack>
+            )
+          )}
+          {session && finished && <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />}
+          {session && (
+            <Group gap="xs">
+              {finished ? (
+                <>
+                  <Button
+                    size="xs"
+                    leftSection={<IconRepeat size={14} />}
+                    onClick={() => play.start(playable(puzzle), "yours")}
+                  >
+                    Try again
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconChartLine size={14} />}
+                    onClick={() => openInAnalysis(session.game, session.game.moves.length, session.you)}
+                  >
+                    Analyse
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    leftSection={<IconBulb size={14} />}
+                    disabled={!yourTurn || play.hintStep === 2}
+                    onClick={play.showHint}
+                  >
+                    {hintButtonLabel(play.hintStep)}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconEye size={14} />}
+                    onClick={play.revealSolution}
+                  >
+                    Show solution
+                  </Button>
+                </>
+              )}
+            </Group>
+          )}
+          {puzzle.note && (
+            <Text size="sm" className={own.note} data-testid="custom-puzzle-note">
+              {puzzle.note}
+            </Text>
+          )}
+        </Stack>
+      </div>
+    </>
+  );
+}
+
+/**
+ * A puzzle's "⋯" menu: Edit (not for a puzzle this version cannot open) and
+ * Delete, which asks first, in the menu itself.
+ */
+function PuzzleMenu({ puzzle }: { puzzle: CustomPuzzle }) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Menu position="bottom-end" shadow="md" withArrow onClose={() => setConfirming(false)}>
+      <Menu.Target>
+        <ActionIcon variant="subtle" color="gray" aria-label="Puzzle menu" className={own.menuButton}>
+          <IconDots size={18} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {confirming ? (
+          <>
+            <Menu.Label>Delete this puzzle for good?</Menu.Label>
+            {/* Keep it where Delete was: a double click never deletes. */}
+            <Menu.Item>Keep it</Menu.Item>
+            <Menu.Item
+              color="red"
+              leftSection={<IconTrash size={14} />}
+              onClick={() => void store().remove(puzzle.id)}
+            >
+              Delete
+            </Menu.Item>
+          </>
+        ) : (
+          <MenuItems puzzle={puzzle} onDelete={() => setConfirming(true)} />
+        )}
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
+
+/** Edit and Delete; the puzzle is checked by the rules only when its menu opens. */
+function MenuItems({ puzzle, onDelete }: { puzzle: CustomPuzzle; onDelete(): void }) {
+  const canEdit = useMemo(() => storedProblem(puzzle) === null, [puzzle]);
+  return (
+    <>
+      {canEdit && (
+        <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => store().edit(puzzle)}>
+          Edit
+        </Menu.Item>
+      )}
+      <Menu.Item
+        color="red"
+        leftSection={<IconTrash size={14} />}
+        closeMenuOnClick={false}
+        onClick={onDelete}
+      >
+        Delete
+      </Menu.Item>
+    </>
   );
 }

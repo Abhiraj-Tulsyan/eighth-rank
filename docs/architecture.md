@@ -292,6 +292,12 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   load it as it is; nothing in it belongs to a screen.
 - **Trying one** uses the shared puzzle player (`PuzzlePlayer.tsx`), started with the solver's
   move first (`startPuzzle(puzzle, "yours")`) instead of lichess's opponent move first.
+- **Two views** (`CustomPuzzlesSection.tsx`, the store's `view`), as Learn goes from a list to a
+  lesson: the list ("Your puzzles (N)", New puzzle, a row per puzzle with its "⋯" menu: Edit,
+  Delete after asking in the menu) and one puzzle open to solve ("← Your puzzles", its menu, the
+  task, Hint and Show solution). The board shows the open puzzle, or in the list the one chosen
+  last (the newest at first); a move on it there opens that puzzle. Saving opens the puzzle
+  saved; Cancel goes back to the view the editor was opened from.
 
 ## Learn: Theoretical draws
 

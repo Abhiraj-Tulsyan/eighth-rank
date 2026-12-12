@@ -47,7 +47,7 @@ const boardFen = () =>
 describe("create your own puzzle", () => {
   it("set up with the palette, solved with the real Stockfish's marks, saved, tried, and kept after a restart", async () => {
     await openMadeByYou();
-    await clickButton(app, "Create a puzzle");
+    await clickButton(app, "New puzzle");
     await (await app.$('[data-testid="editor-problems"]')).waitForDisplayed({ timeout: 10_000 });
 
     // White: king g1, rook a1; Black: king h8, pawns g7 and h7. White mates with 1.Ra8#.
@@ -89,9 +89,9 @@ describe("create your own puzzle", () => {
     await name.setValue("Back-rank mate");
     await clickButton(app, "Save puzzle");
     await (await app.$('[data-testid="custom-puzzle-saved"]')).waitForDisplayed({ timeout: 10_000 });
-    expect(await text(app, '[data-testid="custom-puzzle-row"]')).toContain("Back-rank mate");
+    expect(await text(app, '[data-testid="custom-puzzle-name"]')).toBe("Back-rank mate");
 
-    // Tried at once: the right move solves it.
+    // Open to try at once: the right move solves it.
     await app.waitUntil(
       async () =>
         (await text(app, '[data-testid="puzzle-feedback"]')) === "Your turn: find the best move for White.",
@@ -102,6 +102,12 @@ describe("create your own puzzle", () => {
       timeout: 5_000,
       timeoutMsg: "the puzzle was not solved",
     });
+    // Back to the list: it is there.
+    await clickButton(app, "Your puzzles");
+    await app.waitUntil(
+      async () => (await text(app, '[data-testid="custom-puzzle-row"]')).includes("Back-rank mate"),
+      { timeout: 5_000, timeoutMsg: "the puzzle is not listed" },
+    );
 
     // Kept in the real database.
     app = await restartApp(app);

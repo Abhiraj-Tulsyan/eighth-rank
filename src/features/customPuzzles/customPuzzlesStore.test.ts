@@ -167,7 +167,7 @@ describe("saving", () => {
     expect(argsOf(calls, "customPuzzlesCreate")).toEqual([]);
   });
 
-  it("creates a new puzzle in the stored format; then the editor closes and the puzzle is on the board to try", async () => {
+  it("creates a new puzzle in the stored format; then the editor closes and the puzzle is open to solve", async () => {
     const saved = madePuzzle({ id: "new" });
     const calls = mockCommands({ customPuzzlesCreate: () => saved, customPuzzlesList: () => [saved] });
     scholarDraft();
@@ -187,6 +187,7 @@ describe("saving", () => {
     ]);
     expect(store().draft).toBeNull();
     expect(store().trying).toBe("new");
+    expect(store().view).toBe("solve");
     expect(store().saved).toBe("new");
     expect(store().puzzles).toEqual([saved]);
   });
@@ -233,10 +234,16 @@ describe("saving", () => {
     expect(draft().solution).toEqual(["h5f7"]);
   });
 
-  it("closes the editor without saving", () => {
+  it("closes the editor without saving, back where it was opened", () => {
     store().startNew();
     store().close();
     expect(store().draft).toBeNull();
+    expect(store().view).toBe("list");
+    store().open("a");
+    store().edit(madePuzzle({ id: "a" }));
+    store().close();
+    expect(store().view).toBe("solve");
+    expect(store().trying).toBe("a");
   });
 });
 
@@ -278,21 +285,34 @@ describe("with the editor closed", () => {
 });
 
 describe("the list", () => {
-  it("loads the puzzles with the newest on the board; one chosen stays, one gone is replaced by the newest", async () => {
+  it("loads the puzzles with the newest on the board; one opened stays, one gone is replaced by the newest, in the list", async () => {
     const puzzles = [madePuzzle({ id: "newest" }), madePuzzle({ id: "older" })];
     mockCommands({ customPuzzlesList: () => puzzles });
+    expect(store().view).toBe("list");
     await store().load();
     expect(store().puzzles).toEqual(puzzles);
     expect(store().trying).toBe("newest");
-    store().tryPuzzle("older");
+    expect(store().view).toBe("list");
+    store().open("older");
+    expect(store().view).toBe("solve");
     await store().load();
     expect(store().trying).toBe("older");
-    store().tryPuzzle("gone");
+    expect(store().view).toBe("solve");
+    store().open("gone");
     await store().load();
     expect(store().trying).toBe("newest");
+    expect(store().view).toBe("list");
     mockCommands({ customPuzzlesList: () => [] });
     await store().load();
     expect(store().trying).toBeNull();
+  });
+
+  it("goes back to the list with the puzzle still on the board; the word after a save goes", () => {
+    useCustomPuzzlesStore.setState({ trying: "a", view: "solve", saved: "a" });
+    store().showList();
+    expect(store()).toMatchObject({ trying: "a", view: "list", saved: null });
+    store().open("b");
+    expect(store()).toMatchObject({ trying: "b", view: "solve", saved: null });
   });
 
   it("says when the puzzles cannot be loaded", async () => {
@@ -308,20 +328,26 @@ describe("the list", () => {
     );
   });
 
-  it("deletes a puzzle (it leaves the board), or says why not", async () => {
+  it("deletes a puzzle (it leaves the board, back to the list), or says why not", async () => {
     const puzzle = madePuzzle();
-    let kept = [puzzle];
+    const other = madePuzzle({ id: "other" });
+    let kept = [puzzle, other];
     const calls = mockCommands({
-      customPuzzlesDelete: () => {
-        kept = [];
+      customPuzzlesDelete: ({ id }) => {
+        kept = kept.filter((p) => p.id !== id);
         return true;
       },
       customPuzzlesList: () => kept,
     });
-    store().tryPuzzle(puzzle.id);
+    await store().load();
+    store().open(puzzle.id);
+    // Another one deleted: the one open stays open.
+    expect(await store().remove(other.id)).toBe(true);
+    expect(store()).toMatchObject({ trying: puzzle.id, view: "solve" });
     expect(await store().remove(puzzle.id)).toBe(true);
-    expect(argsOf(calls, "customPuzzlesDelete")).toEqual([{ id: puzzle.id }]);
+    expect(argsOf(calls, "customPuzzlesDelete")).toEqual([{ id: other.id }, { id: puzzle.id }]);
     expect(store().trying).toBeNull();
+    expect(store().view).toBe("list");
     expect(store().puzzles).toEqual([]);
     mockCommands({
       customPuzzlesDelete: () => {

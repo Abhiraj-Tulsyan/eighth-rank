@@ -12,10 +12,11 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setTransportFactory } from "@/engine/engineStore";
 import { useAnalysisStore } from "@/features/analysis/analysis";
+import { longDate } from "@/features/myPuzzles/days";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { type CustomPuzzle_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
 import { MaterialEngineTransport } from "@/test/e2e/materialEngine";
-import { BACK_RANK_FEN, madePuzzle, SAMPLE_MADE_PUZZLES } from "@/test/madePuzzleFixtures";
+import { BACK_RANK_FEN, madePuzzle, SAMPLE_MADE_PUZZLES, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
 import { renderApp } from "@/test/render";
 import { useCustomPuzzlesStore } from "./customPuzzlesStore";
 import { puzzleProblem } from "./puzzleFormat";
@@ -140,12 +141,15 @@ async function openMadeByYou() {
   await userEvent.click(await screen.findByRole("tab", { name: "Made by you" }));
 }
 
+/** An item of the open "⋯" menu (Mantine's menus never finish opening in jsdom: they count as hidden). */
+const menuItem = (name: string) => screen.findByRole("menuitem", { name, hidden: true });
+
 describe("creating a puzzle", () => {
   it("from an empty board to a saved puzzle: the position fixed, the solution played with the engine's help, a name", async () => {
     const calls = backend();
     await openMadeByYou();
     expect(await screen.findByTestId("custom-puzzles-empty")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Create a puzzle" }));
+    await userEvent.click(screen.getByRole("button", { name: "New puzzle" }));
     const problems = await screen.findByTestId("editor-problems");
     expect(
       within(problems)
@@ -196,9 +200,9 @@ describe("creating a puzzle", () => {
         },
       },
     ]);
-    // Listed, and on the board to try.
+    // Open to try at once; then listed.
     expect(await screen.findByTestId("custom-puzzle-saved")).toHaveTextContent("Saved. Try it now.");
-    expect(screen.getByTestId("custom-puzzle-row")).toHaveTextContent("Back-rank mate");
+    expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Back-rank mate");
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
       "Your turn: find the best move for White.",
     );
@@ -206,12 +210,16 @@ describe("creating a puzzle", () => {
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Solved!");
     // The engine is no longer asked for anything.
     await waitFor(() => expect(useAnalysisStore.getState().board).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Your puzzles" }));
+    expect(screen.getByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (1)");
+    expect(screen.getByTestId("custom-puzzle-row")).toHaveTextContent("Back-rank mate");
+    expect(screen.queryByTestId("custom-puzzle-saved")).toBeNull();
   });
 
   it("the help can be switched off: no eval bar, no lines, no marks, and the engine stops", async () => {
     backend();
     await openMadeByYou();
-    await userEvent.click(await screen.findByRole("button", { name: "Create a puzzle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New puzzle" }));
     act(() => editor.onChange?.({ g1: "K", h8: "k", g7: "p", h7: "p", a1: "R" }));
     await userEvent.click(screen.getByRole("button", { name: "Next: play the solution" }));
     await screen.findByTestId("eval-bar");
@@ -233,7 +241,7 @@ describe("creating a puzzle", () => {
   it("a pawn reaching the last rank asks which piece; the solution must end with the solver's move", async () => {
     backend();
     await openMadeByYou();
-    await userEvent.click(await screen.findByRole("button", { name: "Create a puzzle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New puzzle" }));
     await userEvent.type(
       screen.getByRole("textbox", { name: "FEN" }),
       "8/4P1k1/8/8/8/8/6K1/8 w - - 0 60{Enter}",
@@ -263,7 +271,7 @@ describe("creating a puzzle", () => {
   it("sets up the position with the controls: clear and flip under the board, a FEN, side to play, castling, en passant", async () => {
     backend();
     await openMadeByYou();
-    await userEvent.click(await screen.findByRole("button", { name: "Create a puzzle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New puzzle" }));
     const fen = () => screen.getByTestId("editor-fen").textContent;
     // No "Starting position" button (owner: never needed for a puzzle); Clear and Flip sit under the board.
     expect(screen.queryByRole("button", { name: "Starting position" })).not.toBeInTheDocument();
@@ -306,7 +314,7 @@ describe("creating a puzzle", () => {
   it("is kept while another tab is open, and Cancel asks before leaving it", async () => {
     backend();
     await openMadeByYou();
-    await userEvent.click(await screen.findByRole("button", { name: "Create a puzzle" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New puzzle" }));
     act(() => editor.onChange?.({ e1: "K" }));
     await userEvent.click(screen.getByRole("tab", { name: "Lichess puzzles" }));
     expect(screen.queryByTestId("puzzle-editor")).toBeNull();
@@ -320,6 +328,133 @@ describe("creating a puzzle", () => {
 });
 
 describe("the puzzles you made", () => {
+  it("are listed under a header with their count and New puzzle; one opens to solve, and goes back to the list", async () => {
+    backend([...SAMPLE_MADE_PUZZLES]);
+    await openMadeByYou();
+    expect(await screen.findByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (2)");
+    const header = screen.getByTestId("custom-puzzles-header");
+    expect(within(header).getByRole("button", { name: "New puzzle" })).toBeInTheDocument();
+    const rows = await screen.findAllByTestId("custom-puzzle-row");
+    const row = within(rows[0] as HTMLElement);
+    expect(row.getByText("Back rank")).toBeInTheDocument();
+    expect(row.getByText("Black to play · 2 moves")).toBeInTheDocument();
+    expect(row.getByText(longDate(SAMPLE_MADE_PUZZLES[0]?.createdAt ?? 0))).toBeInTheDocument();
+    expect(row.getByRole("button", { name: "Puzzle menu" })).toBeInTheDocument();
+    // The list alone: the newest on the board, marked in the list; nothing to solve in the panel yet.
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);
+    expect(rows[0]).toHaveAttribute("data-current");
+    expect(screen.queryByTestId("puzzle-feedback")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hint" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Your puzzles" })).toBeNull();
+
+    // The older one opens: back to the list, its menu, its name, side and task; no New puzzle here.
+    await userEvent.click(screen.getByRole("button", { name: "Mate on f7" }));
+    expect(screen.getByRole("button", { name: "Your puzzles" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Puzzle menu" })).toBeInTheDocument();
+    expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Mate on f7");
+    expect(screen.getByText("White to play")).toBeInTheDocument();
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
+      "Your turn: find the best move for White.",
+    );
+    expect(screen.getByRole("button", { name: "Hint" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show solution" })).toBeInTheDocument();
+    expect(screen.getByTestId("custom-puzzle-note")).toHaveTextContent("Scholar's mate");
+    expect(screen.queryByRole("button", { name: "New puzzle" })).toBeNull();
+    expect(screen.queryByTestId("custom-puzzle-row")).toBeNull();
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", SCHOLAR_FEN);
+
+    // Shown, then back: the list again, with the board back at the puzzle's start.
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByTestId("board")).not.toHaveAttribute("data-fen", SCHOLAR_FEN);
+    await userEvent.click(screen.getByRole("button", { name: "Your puzzles" }));
+    expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(2);
+    expect(screen.getAllByTestId("custom-puzzle-row")[1]).toHaveAttribute("data-current");
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", SCHOLAR_FEN);
+    expect(screen.queryByTestId("puzzle-feedback")).toBeNull();
+    // Opened again, it starts afresh.
+    await userEvent.click(screen.getByRole("button", { name: "Mate on f7" }));
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
+      "Your turn: find the best move for White.",
+    );
+
+    // The header's New puzzle opens the editor on an empty board; Cancel comes back to the list.
+    await userEvent.click(screen.getByRole("button", { name: "Your puzzles" }));
+    await userEvent.click(
+      within(screen.getByTestId("custom-puzzles-header")).getByRole("button", { name: "New puzzle" }),
+    );
+    expect(screen.getByTestId("editor-step")).toHaveTextContent("Step 1 of 2");
+    expect(screen.getByTestId("editor-fen")).toHaveTextContent("8/8/8/8/8/8/8/8 w - - 0 1");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (2)");
+  });
+
+  it("in the list, a move on the board opens the puzzle it shows, and counts", async () => {
+    backend([...SAMPLE_MADE_PUZZLES]);
+    await openMadeByYou();
+    await screen.findAllByTestId("custom-puzzle-row");
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);
+    move("d8", "d1");
+    expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Back rank");
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Correct! Keep going.");
+  });
+
+  it("each row's menu edits that puzzle (Cancel goes back to the list) or deletes it after asking", async () => {
+    const calls = backend([...SAMPLE_MADE_PUZZLES]);
+    await openMadeByYou();
+    const older = () => within(screen.getAllByTestId("custom-puzzle-row")[1] as HTMLElement);
+    await waitFor(() => expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(2));
+    await userEvent.click(older().getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Edit"));
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Mate on f7");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (2)");
+    expect(screen.queryByTestId("puzzle-feedback")).toBeNull();
+
+    await userEvent.click(older().getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Delete"));
+    expect(await screen.findByText("Delete this puzzle for good?")).toBeInTheDocument();
+    await userEvent.click(await menuItem("Keep it"));
+    expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(2);
+    await userEvent.click(older().getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Delete"));
+    await userEvent.click(await menuItem("Delete"));
+    await waitFor(() => expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(1));
+    expect(screen.getByTestId("custom-puzzle-row")).toHaveTextContent("Back rank");
+    expect(screen.getByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (1)");
+    expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete").map((c) => c.args)).toEqual([
+      { id: SAMPLE_MADE_PUZZLES[1]?.id },
+    ]);
+  });
+
+  it("with none yet: a friendly line and New puzzle, which opens the editor; Cancel comes back", async () => {
+    backend();
+    await openMadeByYou();
+    const empty = await screen.findByTestId("custom-puzzles-empty");
+    expect(empty).toHaveTextContent("No puzzles yet.");
+    expect(screen.getByTestId("custom-puzzles-title")).toHaveTextContent(/^Your puzzles$/);
+    // One New puzzle button, in the friendly line (none in the header).
+    expect(screen.getAllByRole("button", { name: "New puzzle" })).toHaveLength(1);
+    expect(within(screen.getByTestId("custom-puzzles-header")).queryByRole("button")).toBeNull();
+    await userEvent.click(within(empty).getByRole("button", { name: "New puzzle" }));
+    expect(screen.getByTestId("editor-step")).toHaveTextContent("Step 1 of 2");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("custom-puzzles-empty")).toBeInTheDocument();
+  });
+
+  it("the Puzzles tabs keep their whole names, with My puzzles' due count", async () => {
+    backend([], { myPuzzlesDueCount: () => 3 });
+    await openMadeByYou();
+    expect(await screen.findByTestId("my-puzzles-due")).toHaveTextContent("3");
+    expect(screen.getByTestId("my-puzzles-due")).toHaveAttribute("aria-label", "3 due today");
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Lichess puzzles",
+      "My puzzles3",
+      "Made by you",
+    ]);
+    expect(screen.getByRole("tab", { name: "Made by you" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("are listed newest first; one is tried with its reply played for you, the solution shown on request", async () => {
     backend([...SAMPLE_MADE_PUZZLES]);
     await openMadeByYou();
@@ -328,7 +463,8 @@ describe("the puzzles you made", () => {
       expect.stringContaining("Back rankBlack to play · 2 moves"),
       expect.stringContaining("Mate on f7White to play · 1 move"),
     ]);
-    await userEvent.click(rows[0] as HTMLElement);
+    await userEvent.click(within(rows[0] as HTMLElement).getByRole("button", { name: "Back rank" }));
+    expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Back rank");
     expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -390,12 +526,13 @@ describe("the puzzles you made", () => {
     );
   });
 
-  it("are changed and deleted (after asking)", async () => {
+  it("are changed and deleted from the open puzzle's menu (deleting asks first)", async () => {
     const calls = backend([madePuzzle()]);
     await openMadeByYou();
-    await userEvent.click(await screen.findByTestId("custom-puzzle-row"));
+    await userEvent.click(await screen.findByRole("button", { name: "Mate on f7" }));
     expect(screen.getByTestId("custom-puzzle-note")).toHaveTextContent("Scholar's mate");
-    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Edit"));
     expect(screen.getByTestId("editor-step")).toHaveTextContent("Step 2 of 2");
     const name = screen.getByLabelText(/^Name/);
     expect(name).toHaveValue("Mate on f7");
@@ -409,25 +546,42 @@ describe("the puzzles you made", () => {
     expect(await screen.findByTestId("custom-puzzle-name")).toHaveTextContent("Scholar's mate");
     expect(calls.calls.filter((c) => c.command === "customPuzzlesUpdate")).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(screen.getByText("Delete this puzzle for good?")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Keep it" }));
-    expect(screen.getByTestId("custom-puzzle-row")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    // Edit, then Cancel: back to the puzzle, still open.
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Edit"));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("custom-puzzle-name")).toHaveTextContent("Scholar's mate");
+
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    await userEvent.click(await menuItem("Delete"));
+    expect(await screen.findByText("Delete this puzzle for good?")).toBeInTheDocument();
+    await userEvent.click(await menuItem("Keep it"));
+    expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete")).toHaveLength(0);
+    expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Scholar's mate");
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    // Opened again, the menu asks nothing until Delete is chosen.
+    expect(screen.queryByText("Delete this puzzle for good?")).toBeNull();
+    await userEvent.click(await menuItem("Delete"));
+    await userEvent.click(await menuItem("Delete"));
+    // Gone: back to the list, now empty.
     expect(await screen.findByTestId("custom-puzzles-empty")).toBeInTheDocument();
+    expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete").map((c) => c.args)).toEqual([
+      { id: madePuzzle().id },
+    ]);
   });
 
   it("one this version cannot use says why, and can only be deleted", async () => {
     backend([madePuzzle({ problem: "It was made with a newer version of 8th Rank.", format: 2 })]);
     await openMadeByYou();
-    await userEvent.click(await screen.findByTestId("custom-puzzle-row"));
+    await userEvent.click(await screen.findByRole("button", { name: "Mate on f7" }));
     expect(screen.getByTestId("custom-puzzle-problem")).toHaveTextContent(
       "This puzzle cannot be opened. It was made with a newer version of 8th Rank.",
     );
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByTestId("puzzle-feedback")).toBeNull();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Hint" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    expect(await menuItem("Delete")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Edit", hidden: true })).toBeNull();
   });
 
   it("say so when they cannot be loaded", async () => {

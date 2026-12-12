@@ -1,7 +1,7 @@
 /**
- * Puzzles → Made by you: the puzzles you made, the one on the board to try,
- * and the editor's draft (kept while the app runs, so leaving the tab and
- * coming back finds it as it was).
+ * Puzzles → Made by you: the puzzles you made, the one on the board (shown
+ * from the list, or open to solve), and the editor's draft (kept while the
+ * app runs, so leaving the tab and coming back finds it as it was).
  *
  * Making a puzzle has two steps: set up the position (editor.ts), then play
  * the solution on it (solution.ts) and give it a name. Saving sends it to
@@ -41,6 +41,9 @@ export const MAX_NOTE = 200;
 
 export type Stage = "position" | "solution";
 
+/** Made by you shows the list of your puzzles, or one of them to solve. */
+export type View = "list" | "solve";
+
 /** The help shown while the solution is played: the engine runs only while one is on. */
 export interface Help {
   evalBar: boolean;
@@ -74,8 +77,10 @@ interface CustomPuzzlesState {
   /** Newest first; null until loaded. */
   puzzles: CustomPuzzle[] | null;
   loadError: string | null;
-  /** The puzzle on the board to try (list view): the newest, until another is chosen. */
+  /** The puzzle on the board: the newest, until another is opened. */
   trying: string | null;
+  /** The list, or the puzzle on the board to solve. */
+  view: View;
   /** Said once after a save, over the puzzle just saved. */
   saved: string | null;
   /** The editor, while it is open. */
@@ -88,7 +93,10 @@ interface CustomPuzzlesState {
   edit(puzzle: CustomPuzzle): void;
   /** Leaves the editor without saving. */
   close(): void;
-  tryPuzzle(id: string | null): void;
+  /** Opens a puzzle to solve. */
+  open(id: string): void;
+  /** Back to the list (the puzzle stays on the board). */
+  showList(): void;
   // The position.
   pick(code: PieceCode | null): void;
   place(square: SquareName): void;
@@ -111,7 +119,7 @@ interface CustomPuzzlesState {
   setName(name: string): void;
   setNote(note: string): void;
   setHelp(help: Partial<Help>): void;
-  /** Saves the draft; afterwards the puzzle is on the board to try. False if it was not saved. */
+  /** Saves the draft; afterwards the puzzle is open to solve. False if it was not saved. */
   save(): Promise<boolean>;
   remove(id: string): Promise<boolean>;
 }
@@ -169,6 +177,7 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
     puzzles: null,
     loadError: null,
     trying: null,
+    view: "list",
     saved: null,
     draft: null,
     help: { evalBar: true, lines: true, marks: true },
@@ -176,12 +185,16 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
     async load() {
       try {
         const puzzles = await commands.customPuzzlesList();
-        set((s) => ({
-          puzzles,
-          loadError: null,
-          // The puzzle tried stays on the board; otherwise the newest one is.
-          trying: puzzles.some((p) => p.id === s.trying) ? s.trying : (puzzles[0]?.id ?? null),
-        }));
+        set((s) => {
+          // The puzzle tried stays on the board; otherwise the newest one is, in the list.
+          const kept = puzzles.some((p) => p.id === s.trying);
+          return {
+            puzzles,
+            loadError: null,
+            trying: kept ? s.trying : (puzzles[0]?.id ?? null),
+            view: kept ? s.view : "list",
+          };
+        });
       } catch (err) {
         set({ puzzles: [], loadError: `Your puzzles could not be loaded: ${message(err)}` });
       }
@@ -212,8 +225,12 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
       set({ draft: null });
     },
 
-    tryPuzzle(id) {
-      set({ trying: id, saved: null });
+    open(id) {
+      set({ trying: id, view: "solve", saved: null });
+    },
+
+    showList() {
+      set({ view: "list", saved: null });
     },
 
     pick(code) {
@@ -344,7 +361,7 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
         const saved = draft.id
           ? await commands.customPuzzlesUpdate(draft.id, input)
           : await commands.customPuzzlesCreate(input);
-        set({ draft: null, trying: saved.id, saved: saved.id });
+        set({ draft: null, trying: saved.id, view: "solve", saved: saved.id });
         await get().load();
         return true;
       } catch (err) {
@@ -359,7 +376,7 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
     async remove(id) {
       try {
         await commands.customPuzzlesDelete(id);
-        set((s) => ({ trying: s.trying === id ? null : s.trying, saved: null }));
+        set((s) => (s.trying === id ? { trying: null, view: "list", saved: null } : { saved: null }));
         await get().load();
         return true;
       } catch (err) {
