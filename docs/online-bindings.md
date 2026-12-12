@@ -84,7 +84,7 @@ is known).
 
 ```ts
 type OnlineMessage =
-  | { type: "move"; ply: number; uci: string; thinkMs: number } // ply from 0 (White's first move)
+  | { type: "move"; ply: number; uci: string; thinkMs: number; board: string } // ply from 0 (White's first move); board: 16 hex digits (board.ts)
   | { type: "drawOffer"; ply: number }        // plies played when offered
   | { type: "drawDecline"; offerSeq: number } // seq of the friend's drawOffer entry
   | { type: "drawAccept"; offerSeq: number }
@@ -95,13 +95,16 @@ type OnlineMessage =
   | { type: "rematchAccept" }                 // only while the friend's rematchOffer stands
   | { type: "rematchDecline" }
   | { type: "leave" }                         // not sent this way: use online_leave
-  | { type: "chat"; text: string };           // see "Chat" below
+  | { type: "chat"; text: string }            // see "Chat" below
+  | { type: "boardMismatch"; ply: number; on: "move" | "sync" }; // this window found the boards differ: the game stops
 
 type SentMessage = { game: number; seq: number }; // seq 0 for flagClaim (not logged)
 ```
 
 Fails with kind `"online"` when no game is running, when the message is not
-well formed (`uci` must be `[a-h][1-8][a-h][1-8]` plus an optional `q r b n`),
+well formed (`uci` must be `[a-h][1-8][a-h][1-8]` plus an optional `q r b n`;
+`board` 16 lowercase hex digits: the fingerprint of the board after the move,
+docs/online-play.md §7 "The board check"),
 when `rematchAccept` answers no offer, or when 16 of your messages are still
 waiting for the friend's app (it is away; try again when it is back).
 
@@ -233,7 +236,8 @@ type OnlineEvent =
   // apps (to key the Games row).
   | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; startedAt: number }
   // The whole ordered log of game `game`, sent again whenever it changes.
-  | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null }
+  | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null;
+      friendBoard: { plies: number; board: string } | null } // the friend's position in its latest sync of this game
   // Your own connection to the relay; `latencyMs` is the median round trip
   // (send to receipt) of the last 3 frames, for "Connected · 120 ms".
   | { type: "connection"; state: ConnectionState; retryAt: number | null; latencyMs: number | null }
@@ -415,6 +419,13 @@ EIGHTH_RANK_WINDOW_LABEL=A EIGHTH_RANK_DATA_DIR=/tmp/a src-tauri/target/debug/ei
 | `EIGHTH_RANK_ONLINE_SKIP_GATE` | `1`: the version gate passes without asking GitHub. |
 | `EIGHTH_RANK_WINDOW_LABEL` | added to the window title: "8th Rank — A". |
 | `EIGHTH_RANK_WINDOW_GEOMETRY` | `x,y,width,height` in physical pixels: the window's size, then its place, set after any start-up sizing. A value that does not parse is ignored. |
+
+**`online_test_corrupt_board`** (only in `online-test` builds; not in
+`bindings.ts`): the next move this app sends claims a wrong board (one bit of
+its fingerprint flipped), as a broken or changed app's would, so the real-app
+test of the board check can see the game stop on both apps
+(e2e-app/online.test.ts). Its name is in `scripts/check-no-test-hooks.mjs`, and
+the code behind it is compiled only with the feature (a unit test checks both).
 
 **`online_test_log`** (only in `online-test` builds; not in `bindings.ts`):
 `window.__TAURI_INTERNALS__.invoke("online_test_log")` returns the current game:

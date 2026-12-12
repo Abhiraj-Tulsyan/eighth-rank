@@ -58,7 +58,7 @@ export function moveMismatch(game: Game, events: readonly LogEvent[]): Mismatch 
   for (let ply = 0; ply < game.moves.length; ply++) {
     const e = firstOfPly.get(ply);
     const body = e?.body;
-    if (!body || body.type !== "move" || body.uci !== game.moves[ply]?.uci) continue;
+    if (body?.type !== "move" || body.uci !== game.moves[ply]?.uci) continue;
     if (body.board !== boardAfter(game, ply + 1)) return { ply: ply + 1, on: "move" };
   }
   return null;

@@ -79,6 +79,7 @@ describe("fingerprints", () => {
     const t0 = performance.now();
     for (let i = 0; i < runs; i++) boardOfFen(fens[i % fens.length] ?? "");
     const perBoard = ((performance.now() - t0) * 1000) / runs;
+    // biome-ignore lint/suspicious/noConsole: the measured cost, for the record (docs/online-play.md §7)
     console.info(`[board] ${perBoard.toFixed(2)} µs per fingerprint`);
     // Generous: under coverage instrumentation on a slow machine it stays far below a frame.
     expect(perBoard).toBeLessThan(500);

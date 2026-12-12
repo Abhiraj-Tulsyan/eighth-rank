@@ -423,11 +423,11 @@ the relay costs the relay one line of code and removes the disagreement.
 
 ## 7. Message format
 
-**Client to relay, sealed frame (296 bytes; version 1):**
+**Client to relay, sealed frame (296 bytes; version 2 since 0.7.0, 1 in 0.6.0):**
 
 | Bytes | Field |
 |---|---|
-| 0 | protocol version (1) |
+| 0 | protocol version (2) |
 | 1 | kind: 1 handshake, 2 sealed (3–15 reserved) |
 | 2 | sender: 0 creator, 1 joiner |
 | 3 | reserved (0) |
@@ -457,8 +457,8 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | Range | Types |
 |---|---|
 | `0x01–0x0F` | `hello` (protocol and app version; from the creator: time control and colours), `ready` |
-| `0x10–0x1F` | `move` (ply, UCI move, think ms), `sync` (the stamps the sender holds for the other side's last 8 frames) |
-| `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim` |
+| `0x10–0x1F` | `move` (ply, UCI move, think ms, the board after it: 8 bytes), `sync` (the stamps the sender holds for the other side's last 8 frames, and the sender's current position: the moves played and its board) |
+| `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim`, `0x26` `board-mismatch` (the moves played when found, and where: 0 a move, 1 a sync) |
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
 | `0x40–0x5F` | reserved: lobby |
 | `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61` invite, `0x62` accept, `0x63` decline, `0x64` end (chat asks first, below; each names the chat by its 16 random bytes, nothing after them); `0x65–0x7F` reserved (for example preset phrases for a lobby) |
@@ -467,6 +467,45 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 
 - Both apps must run the same protocol version: the URL carries it and `hello`
   repeats it. A type the version does not know is a protocol error.
+
+**The board check** (protocol 2, 0.7.0; owner 2026-12-12: "compare the whole board
+after every move"; `src/features/online/board.ts`):
+
+- **Every move carries the board after it**: the first 8 bytes of the SHA-256 of
+  the position's FEN, its first four fields (placement, side to move, castling,
+  en passant as chessops writes it: only when a pawn can really take), as the
+  mover's window works it out with chessops. **Every sync carries the sender's
+  current position**: the moves its log holds and the board after the latest
+  (the starting position's, `05bd4852088c5cfd`, before any move). Rust knows no
+  chess: it carries the bytes (the move's body gains 8 bytes, the sync's 10; both
+  fit the 220 body bytes) and puts the friend's latest sync position in the log
+  event (`friendBoard`).
+- **8 bytes**: two different positions share a fingerprint by chance with odds
+  of 2⁻⁶⁴ (about 5 × 10⁻²⁰) per comparison; a billion compared moves would still
+  leave odds of about 5 × 10⁻¹¹ of one slipping through. It is a check against
+  bugs and changed apps, not a secret. Measured cost: about 3.6 µs a board
+  (`board.test.ts`); a 100-move game's whole log is checked in well under a
+  millisecond.
+- **The receiving window compares**, after replaying the log with chessops:
+  each move's board with its own board after that move (only the move the game
+  took for each ply), and the friend's sync with its own board after as many
+  moves (once it has played as far). The first difference **stops the game on
+  both sides**: the window that found it sends `board-mismatch` (sealed, once),
+  shows the stop at once, and both apps then end the game where that message
+  falls in the log: "Your boards don't match: the game stops.", a line saying
+  which app found it and after how many moves, Copy diagnostics, no rematch. The
+  game is kept in Games unfinished, no result (PGN `Termination "abandoned"`,
+  `Result "*"`), with the reason "Stopped: the two apps' boards did not match".
+  Found after a game ended, it leaves the result as it was but allows no
+  rematch. Both apps file an error report (kind `online`, "online
+  board-mismatch", with the diary's newest lines and never a board or a move),
+  so real bugs reach us. A mismatch is never mended silently.
+- **Compulsory**: an optional mark would let a changed app pretend to be old and
+  leave the check out, so it is protocol 2 (`/v2/`, `eighth-rank.2`, `hello`'s
+  protocol 2, the version byte of every frame and of the key's transcript), and a
+  protocol 2 app never speaks protocol 1. The relay serves protocol 1 (0.6.0) only
+  until `PROTOCOL_1_UNTIL`, and a room keeps the protocol it was made with
+  ([online-relay-protocol.md](online-relay-protocol.md) §1, "Versions").
 - A later version can add types in the reserved ranges, and the lobby gets endpoints of
   its own (`/v1/lobby`), so phase 1's frames do not change.
 - Fixed-size frames hide which type a frame is: the relay cannot tell a chat message from a
@@ -510,12 +549,15 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
   - **Talk and chat are independent**: both may be open at once; ending one never ends the
     other. Chat survives reconnects and restarts (its state, never any words, is in the
     session file); it closes with the room (leaving, the friend leaving).
-  - **An older friend's app** (0.6.0) cannot take an invitation: its `hello` has no `chat`
+  - **An older friend's app** cannot take an invitation: its `hello` has no `chat`
     mark (an app says `0.7.0+calls.chat`; a version too long to carry both marks carries
     neither, and an app whose own hello is unmarked behaves as an old one too). With such a
-    friend chat is open without asking, exactly as in 0.6.0, with a small dimmed line "Your
+    friend chat is open without asking, as it was in 0.6.0, with a small dimmed line "Your
     friend's app is older, so chat is open without asking.", and no invitation is ever sent
-    (0.6.0 refuses an unknown type, which would end the game).
+    (an app that does not know the type would refuse it and end the game). Since protocol 2
+    (the board check) a real 0.6.0 app can never be in the same room, so this, and the
+    calls' `calls` mark, only matter between protocol 2 apps of different builds (a later
+    version, or a build whose version is too long for the marks).
 - **Not saved:** not in Games, not in the PGN, not in diagnostics or error reports (the diary
   notes `kind=chat`, never words). During the room the conversation lives in the window's
   memory, across rematches, and is gone when the room is left.
