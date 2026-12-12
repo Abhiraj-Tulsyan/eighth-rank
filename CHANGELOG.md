@@ -16,9 +16,20 @@ All notable changes are listed here. The format follows
   Cloudflare service that carries the sound cannot hear it, and neither can our relay. Use
   headphones for now: there is no echo cancelling yet. When voice cannot be used the app says
   why in plain words ("Voice is not available this month.", "Voice is not available right
-  now.", "Your friend's app is too old for calls.", "Voice could not connect from this
-  network."). Calls need the newest app on both sides; networks that block UDP cannot carry
-  voice yet.
+  now.", "Your friend's app is too old for calls.", "Voice could not connect: this network may
+  block calls (some office, college or hotel Wi-Fi do). The game goes on."). Calls need the
+  newest app on both sides; networks that block UDP cannot carry voice yet.
+- **Voice reconnects by itself.** A Wi-Fi blip, a switch to a phone hotspot or a laptop that
+  slept no longer ends the call: it shows "Reconnecting voice…" and makes a new voice connection
+  (after 2 s, then 4, 8 and 16 s), with no need to accept again. After a minute without it: "Voice
+  was lost." Losing the connection to the game's server for a moment does not end a call
+  either. When your friend's voice stops arriving for 10 seconds the call says so, and your
+  friend's app connects again by itself.
+- **Choose your microphone and speaker for calls.** A small settings button next to Talk (and
+  Mute, in a call) opens two lists, the system's default first. The choice is kept for the next
+  call and, during a call, switches at once without dropping it. A saved device that is not
+  connected, or one unplugged during a call, gives way to the default with a short note. On
+  Linux the devices have the names your desktop shows (through PulseAudio or PipeWire).
 
 ### Fixed
 

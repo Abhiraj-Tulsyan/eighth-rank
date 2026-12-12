@@ -148,6 +148,29 @@ fn find(
     }
 }
 
+/// The buffer a stream asks for. PulseAudio (and PipeWire's pulse server)
+/// picks its own when asked for none: for a record stream that can be
+/// seconds of sound delivered at once, far behind and more than the 200 ms
+/// kept here. A call asks for 20 ms (one frame), within what the device
+/// allows. ALSA keeps its own default (its devices choose well and refuse
+/// sizes they do not like).
+fn buffer_for(
+    host: cpal::HostId,
+    rate: u32,
+    allowed: &cpal::SupportedBufferSize,
+) -> cpal::BufferSize {
+    #[cfg(target_os = "linux")]
+    if host == cpal::HostId::PulseAudio {
+        let want = rate / 50;
+        return cpal::BufferSize::Fixed(match allowed {
+            cpal::SupportedBufferSize::Range { min, max } => want.clamp(*min, *max),
+            cpal::SupportedBufferSize::Unknown => want,
+        });
+    }
+    let _ = (host, rate, allowed);
+    cpal::BufferSize::Default
+}
+
 /// Whether a stream's error means its device is gone (glitches and reroutes are not).
 fn device_gone(e: &cpal::Error) -> bool {
     use cpal::ErrorKind as K;
@@ -293,6 +316,8 @@ impl CpalAudio {
         .ok_or(OpenError::NotThere)?;
         let failed = |e: &cpal::Error| OpenError::Failed(open_error(Which::Microphone, e));
         let cfg = mic.default_input_config().map_err(|e| failed(&e))?;
+        let mut config = cfg.config();
+        config.buffer_size = buffer_for(host.id(), cfg.sample_rate(), cfg.buffer_size());
         // The old stream stops before the new one starts.
         self.mic_stream = None;
         self.mic = Queue::default();
@@ -301,12 +326,12 @@ impl CpalAudio {
         self.mic_resampler = Resampler::new(self.mic_rate, SAMPLE_RATE);
         let (q, l) = (self.mic.clone(), self.lost.clone());
         let stream = match cfg.sample_format() {
-            SampleFormat::F32 => input_stream::<f32>(&mic, cfg.config(), q, l),
-            SampleFormat::I16 => input_stream::<i16>(&mic, cfg.config(), q, l),
-            SampleFormat::I32 => input_stream::<i32>(&mic, cfg.config(), q, l),
-            SampleFormat::U16 => input_stream::<u16>(&mic, cfg.config(), q, l),
-            SampleFormat::U8 => input_stream::<u8>(&mic, cfg.config(), q, l),
-            SampleFormat::I8 => input_stream::<i8>(&mic, cfg.config(), q, l),
+            SampleFormat::F32 => input_stream::<f32>(&mic, config, q, l),
+            SampleFormat::I16 => input_stream::<i16>(&mic, config, q, l),
+            SampleFormat::I32 => input_stream::<i32>(&mic, config, q, l),
+            SampleFormat::U16 => input_stream::<u16>(&mic, config, q, l),
+            SampleFormat::U8 => input_stream::<u8>(&mic, config, q, l),
+            SampleFormat::I8 => input_stream::<i8>(&mic, config, q, l),
             _ => return Err(OpenError::Failed(ChannelError::NoMicrophone)),
         }
         .map_err(|e| failed(&e))?;
@@ -325,18 +350,20 @@ impl CpalAudio {
         .ok_or(OpenError::NotThere)?;
         let failed = |e: &cpal::Error| OpenError::Failed(open_error(Which::Speaker, e));
         let cfg = speaker.default_output_config().map_err(|e| failed(&e))?;
+        let mut config = cfg.config();
+        config.buffer_size = buffer_for(host.id(), cfg.sample_rate(), cfg.buffer_size());
         self.speaker_stream = None;
         self.speaker = Queue::default();
         self.speaker_rate = cfg.sample_rate();
         self.speaker_resampler = Resampler::new(SAMPLE_RATE, self.speaker_rate);
         let (q, l) = (self.speaker.clone(), self.lost.clone());
         let stream = match cfg.sample_format() {
-            SampleFormat::F32 => output_stream::<f32>(&speaker, cfg.config(), q, l),
-            SampleFormat::I16 => output_stream::<i16>(&speaker, cfg.config(), q, l),
-            SampleFormat::I32 => output_stream::<i32>(&speaker, cfg.config(), q, l),
-            SampleFormat::U16 => output_stream::<u16>(&speaker, cfg.config(), q, l),
-            SampleFormat::U8 => output_stream::<u8>(&speaker, cfg.config(), q, l),
-            SampleFormat::I8 => output_stream::<i8>(&speaker, cfg.config(), q, l),
+            SampleFormat::F32 => output_stream::<f32>(&speaker, config, q, l),
+            SampleFormat::I16 => output_stream::<i16>(&speaker, config, q, l),
+            SampleFormat::I32 => output_stream::<i32>(&speaker, config, q, l),
+            SampleFormat::U16 => output_stream::<u16>(&speaker, config, q, l),
+            SampleFormat::U8 => output_stream::<u8>(&speaker, config, q, l),
+            SampleFormat::I8 => output_stream::<i8>(&speaker, config, q, l),
             _ => return Err(OpenError::Failed(ChannelError::NoSpeaker)),
         }
         .map_err(|e| failed(&e))?;
@@ -432,6 +459,38 @@ mod tests {
             "pulseaudio:alsa_input.usb-B100-00.mono-fallback"
         ));
         assert!(!is_monitor("alsa:something.monitor"));
+    }
+
+    /// PulseAudio is asked for 20 ms buffers (within what the device
+    /// allows); ALSA keeps its own.
+    #[test]
+    fn a_call_asks_pulseaudio_for_small_buffers() {
+        use cpal::{BufferSize as B, SupportedBufferSize as S};
+        let range = S::Range { min: 64, max: 4096 };
+        #[cfg(target_os = "linux")]
+        {
+            let pulse = cpal::HostId::PulseAudio;
+            assert_eq!(buffer_for(pulse, 48_000, &range), B::Fixed(960));
+            assert_eq!(buffer_for(pulse, 44_100, &range), B::Fixed(882));
+            assert_eq!(
+                buffer_for(
+                    pulse,
+                    48_000,
+                    &S::Range {
+                        min: 1024,
+                        max: 4096
+                    }
+                ),
+                B::Fixed(1024)
+            );
+            assert_eq!(buffer_for(pulse, 48_000, &S::Unknown), B::Fixed(960));
+            assert_eq!(buffer_for(cpal::HostId::Alsa, 48_000, &range), B::Default);
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            buffer_for(cpal::default_host().id(), 48_000, &range),
+            B::Default
+        );
     }
 
     #[test]

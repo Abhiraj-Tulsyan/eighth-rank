@@ -484,43 +484,79 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
 - **The call's consent machine** (`src-tauri/src/online/call_tests.rs`): every press in every
   state, the friend's messages, the relay's answers, the voice channel's events and time (the
   30 s ring, the 25 s wait for the voice connection); stale, replayed and foreign messages; both
-  pressing Talk at once; and a property test (proptest, any sequence of inputs) that nothing joins
-  a call without the person's own Talk or Accept and that the channel is open exactly while the
-  call is.
+  pressing Talk at once; reconnecting (the schedule 2, 4, 8, 16, 16 s and the give-up at 60 s,
+  back by itself, attempts that wait for the relay link, a call that never connected is never
+  reconnected); the friend's voice not arriving (said after 10 s, the friend asked at most three
+  times); a relay link that drops (the call goes on, `voice-*` messages wait); a friend away for a
+  minute; and a property test (proptest, any sequence of inputs) that nothing joins a call without
+  the person's own Talk or Accept and that the channel is open exactly while the call is.
 - **Codecs** (`message.rs`, `relay.rs`, `keys.rs`, `events.rs`): golden bytes for every call
   message, the `+calls` mark in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
   the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
 - **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
   (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
   relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
-  connection while ringing and during a call, closing the window, and a call that goes on through
-  the end of a game and a rematch.
+  relay connection while ringing and during a call (both go on), lost voice replaced through the
+  relay (`voice-replace`), the chosen devices reaching the channel (at the start and during a
+  call), closing the window (it hangs up first), and a call that goes on through the end of a game
+  and a rematch.
 - **Two simulated apps through a rough network** (`src-tauri/src/online/call_sim_tests.rs`, on
   `sim.rs`): random presses by both people on a seeded network that delays, cuts, duplicates and
-  reorders frames, restarts the relay and crashes the apps; afterwards the two sides are never in
-  different calls and calls never broke the game. 120 seeds in every run; more with
-  `SIM_CALL_SEEDS=20000 pnpm test:rust -- call_sim` (the failing seed is printed with the trace).
+  reorders frames, restarts the relay and crashes the apps, and blocks either app's voice network
+  for a while; afterwards the two sides are never in different calls and calls never broke the
+  game. 120 seeds in every run; more with `SIM_CALL_SEEDS=20000 pnpm test:rust -- call_sim` (the
+  failing seed is printed with the trace). The stand-in voice channel behaves as `talk` does: up
+  once the server answered its offer, lost after 4 s of a blocked network, back only with a new
+  offer. Named scenarios: lost voice coming back by itself, both sides losing it at once, voice
+  that never comes back ("Voice was lost." on both sides), a network that blocks voice from the
+  start (each side's notice, never reconnected, the game untouched), the relay link dropping or
+  the relay restarting during a call (the call goes on; the room finds it in the ledger), a drop
+  while ringing, hang up, leaving and the game ending while reconnecting, and a friend whose voice
+  does not arrive being asked to connect again.
 - **The relay** (`workers/online-relay`, `pnpm relay:test`): the `voice-*` signalling, consent at
   the relay, the monthly ledger (made-up limits: under, at, over, missing, invalid), leases and
   the alarm, month rollover, Cloudflare's errors and timeouts with no retries, tracks closed on
-  every way a call ends, sizes and rates, and a scan that no secret or address leaks anywhere, on
-  the Node model and in workerd, with a fake Cloudflare API.
+  every way a call ends, sizes and rates, `voice-replace` (old tracks and the friend's
+  subscription closed, a new session, both subscribed again, no second lease), both seats
+  replacing at once (one renegotiation at a time per session, as Cloudflare requires: the fake
+  answers 406 otherwise), a lost connection keeping the call and the seat's part rebuilt from the
+  Budget's ledger on its resume, the away seat's tracks closed by the Budget when the call ends,
+  and a scan that no secret or address leaks anywhere, on the Node model and in workerd, with a
+  fake Cloudflare API.
 - **The `talk` crate** (`cargo test -p talk`; under `pnpm virtual-audio` its device tests run
   too): SFrame (RFC 9605 vectors, wrong keys and tampering never played), Opus, the jitter
   buffer, levels, resampling, the str0m SDP fix, and whole calls between two channels through a
-  stand-in SFU on localhost (`talk::testing`) and through a seeded lossy network.
-- **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `e2e/onlineCall.spec.ts` in
-  Chromium and WebKit): Talk, "Your friend wants to talk." with Accept and Decline (also with the
-  keyboard), who is speaking, Mute, Hang up, and every message.
+  stand-in SFU on localhost (`talk::testing`) and through a seeded lossy network. Reconnecting: a
+  path blocked for a few seconds mid-call is `Reconnecting`, replaced on new sessions and heard
+  again both ways with no frame failing to open (threads, sockets) and the same in the seeded
+  simulation; a network that blocks UDP from the start says `CannotConnect` within the connect
+  timeout and never `Reconnecting`. Devices (with `TestAudio`'s plugged-in list): chosen by id,
+  switched during a call (the friend hears the new microphone), a missing or unplugged one
+  replaced by the default and said once, no default at all an error; under `pnpm virtual-audio`
+  the real microphone and speaker, switching to the second virtual microphone (named through the
+  private PulseAudio server).
+- **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `callDevicesStore.test.ts`,
+  `e2e/onlineCall.spec.ts` in Chromium and WebKit): Talk, "Your friend wants to talk." with
+  Accept and Decline (also with the keyboard), who is speaking, Mute, Hang up, "Reconnecting
+  voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network notices,
+  the "Microphone and speaker" popover (the default first, a choice saved and passed on, a saved
+  device not connected, a device notice during a call), and every message.
 - **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
   relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
   computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
   microphone and the test speaker is recorded: muting one side at a time proves each direction,
-  and the speaker is silent after Hang up.
+  and the speaker is silent after Hang up. Also: the stand-in's UDP blocked for a few seconds
+  ("Reconnecting voice…" on both, new sessions, heard both ways again), the second virtual
+  microphone chosen during a call (its tone reaches the friend at once), and an app with no
+  sound device at all (`PULSE_SERVER` to nowhere and an ALSA with no card, as CI's runner had):
+  "No microphone found.", "Call ended." for the friend, and the game goes on. CI runs these in the
+  private sound server (`pnpm virtual-audio pnpm e2e:online`, with `pipewire-pulse`).
 - **Through Cloudflare** (opt-in, never in CI): `pnpm voice:live --voice-keys <prefix>` starts the
   local relay with the Realtime app's keys (read from `<prefix>-app-id` and `<prefix>-app-secret`,
   never printed) and runs two runners that call each other on test audio (440 and 660 Hz), each
-  hearing the other with no frame failing to decrypt. About ten seconds of two streams.
+  hearing the other with no frame failing to decrypt; then one side replaces its session in the
+  middle of the call (as after a lost connection) and both are heard again on Cloudflare's new
+  session. About twenty seconds of two streams.
 
 To try a call by hand on this computer: `pnpm online:local --voice-keys <prefix>` (two windows,
 the local relay with the keys in its `.dev.vars`, deleted when it stops). Use headphones: there is

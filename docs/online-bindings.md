@@ -129,6 +129,21 @@ calls.", "Voice is not available right now."), and the window shows the next
 `call` event. Talk asks the relay first; the friend is asked only when voice is
 available. Hang up while ringing declines.
 
+### `call_devices() → CallDevices`
+
+The computer's microphones and speakers for the call bar's "Microphone and
+speaker" popover: `{ microphones, speakers, defaultMicrophone, defaultSpeaker }`,
+each device `{ id, name }` (the system's default first in each list; on Linux
+the names a desktop shows, through PulseAudio or PipeWire's pulse server; ALSA's
+codes when no sound server runs). Works with no game running.
+
+### `online_call_device(kind: "microphone" | "speaker", device: string | null) → void`
+
+A device was chosen in the popover (the window has saved it already, as the
+settings `call.microphone` / `call.speaker`; `null` is the system's default): a
+call on switches to it at once, without dropping. With no call it does nothing;
+the next call opens the saved devices.
+
 ### `online_leave() → void`
 
 Ends online play for this room, whatever its state: the creator cancels the code,
@@ -232,14 +247,20 @@ type OnlineEvent =
   | { type: "clock"; offsetMs: number; rttMs: number; upMs: number }
   // The voice call, whenever any of it changes: whether Talk can be offered
   // ("yes", "friendTooOld", "no"), where the call is ("idle", "checking",
-  // "calling", "ringing", "connecting", "inCall"), both mute states, whether the
-  // friend's audio arrives, and the last notice (shown until the next call or
-  // dismissed): "notThisMonth", "notNow", "network", "declined", "noAnswer",
-  // "missed", "ended", "dropped", "tooLong", "lost", "friendFailed",
-  // "noMicrophone", "noSpeaker".
+  // "calling", "ringing", "connecting", "inCall", "reconnecting": the voice
+  // connection was lost and a new one is being made), both mute states,
+  // whether the friend's audio arrives, `notArriving` (in a call, nothing of
+  // the friend's voice for 10 s: "Your friend's voice is not arriving."), and
+  // the last notice (shown until the next call or dismissed): "notThisMonth",
+  // "notNow", "network", "declined", "noAnswer", "missed", "ended", "dropped",
+  // "tooLong", "lost", "friendFailed", "noMicrophone", "noSpeaker".
   | { type: "call"; call: CallView }
   // About 10 a second for each side during a call: a level 0–100 and whether speaking.
   | { type: "callLevel"; me: boolean; level: number; speaking: boolean }
+  // During a call the system's default device took the chosen one's place:
+  // kind "microphone" | "speaker", why "missing" (not connected when the call
+  // started) | "lost" (it stopped working during the call). The call goes on.
+  | { type: "callDevice"; notice: { kind: "microphone" | "speaker"; why: "missing" | "lost" } }
   // Online play in this room is over; nothing more comes on this channel.
   | { type: "ended"; reason: OnlineEnd };
 
