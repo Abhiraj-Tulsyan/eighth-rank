@@ -6,7 +6,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -63,7 +63,9 @@ let answer: (auth: string | undefined) => { status: number; body: string } = (au
 
 beforeEach(async () => {
   requests = [];
-  dir = mkdtempSync(join(tmpdir(), "relay-stats-"));
+  // The long spelling of the folder: on Windows the temp folder can come in its 8.3 short form
+  // (RUNNER~1), while the script prints the long one (runneradmin): the same folder.
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), "relay-stats-")));
   server = createServer((req, res) => {
     requests.push({ url: req.url ?? "", auth: req.headers.authorization });
     const { status, body } = answer(req.headers.authorization);
@@ -91,8 +93,11 @@ function keyFile(content = `${KEY}\n`): string {
 
 function run(args: string[]): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [SCRIPT, ...args], { env: { ...process.env, HOME: dir } }, (error, out, err) =>
-      resolve({ code: error ? Number(error.code ?? 1) : 0, out, err }),
+    execFile(
+      process.execPath,
+      [SCRIPT, ...args],
+      { env: { ...process.env, HOME: dir, USERPROFILE: dir } },
+      (error, out, err) => resolve({ code: error ? Number(error.code ?? 1) : 0, out, err }),
     );
   });
 }
