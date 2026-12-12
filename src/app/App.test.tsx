@@ -272,7 +272,7 @@ describe("app start-up", () => {
 });
 
 describe("navigation", () => {
-  it("has Play, Games, Analysis, Puzzles, Learn, Engines, Settings and Report an issue, nothing coming soon", async () => {
+  it("has Play, Games, Analysis, Puzzles, Learn, Engines, Settings, Report an issue and Request a feature, nothing coming soon", async () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
@@ -285,6 +285,7 @@ describe("navigation", () => {
     expect(within(app).getByRole("link", { name: "Engines" })).toBeInTheDocument();
     expect(within(app).getByRole("link", { name: "Settings" })).toBeInTheDocument();
     expect(within(app).getByRole("button", { name: "Report an issue" })).toBeInTheDocument();
+    expect(within(app).getByRole("button", { name: "Request a feature" })).toBeInTheDocument();
 
     await userEvent.click(within(main).getByText("Analysis"));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
@@ -292,7 +293,7 @@ describe("navigation", () => {
   });
 
   it("Report an issue sits under Settings and opens a dialog over the page, which sends through Rust", async () => {
-    const sent: { title: string; description: string }[] = [];
+    const sent: { title: string; description: string; kind: string }[] = [];
     backend({
       settingsGetAll: () => [VOICE_OFFERED],
       userReportAbout: () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
@@ -309,6 +310,7 @@ describe("navigation", () => {
       "Engines",
       "Settings",
       "Report an issue",
+      "Request a feature",
     ]);
     const item = within(app).getByRole("button", { name: "Report an issue" });
     expect(item).toHaveAttribute("aria-haspopup", "dialog");
@@ -323,7 +325,38 @@ describe("navigation", () => {
     await userEvent.type(dialog.getByRole("textbox", { name: "Description" }), "After the mate.");
     await userEvent.click(dialog.getByRole("button", { name: "Send" }));
     expect(await screen.findByTestId("report-issue-sent")).toHaveTextContent("Your report is now issue #9");
-    expect(sent).toEqual([{ title: "The clock runs on", description: "After the mate." }]);
+    expect(sent).toEqual([{ title: "The clock runs on", description: "After the mate.", kind: "issue" }]);
+  });
+
+  it("Request a feature sits under Report an issue and sends an idea through Rust, as a feature", async () => {
+    const sent: { title: string; description: string; kind: string }[] = [];
+    backend({
+      settingsGetAll: () => [VOICE_OFFERED],
+      userReportAbout: () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
+      userReportSend: (args) => {
+        sent.push(args);
+        return { kind: "sent", issue: 10, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/10" };
+      },
+    });
+    const { router } = renderApp("/games");
+    await screen.findByRole("heading", { name: "Games" });
+
+    const item = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
+      name: "Request a feature",
+    });
+    expect(item).toHaveAttribute("aria-haspopup", "dialog");
+    await userEvent.click(item);
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Request a feature" }));
+    expect(router.state.location.pathname).toBe("/games");
+    expect(await dialog.findByTestId("request-feature-about")).toHaveTextContent(
+      "Also sent: 8th Rank 0.1.0 · Linux · x86_64",
+    );
+    await userEvent.type(dialog.getByRole("textbox", { name: "Your idea" }), "Endgames on the clock");
+    await userEvent.type(dialog.getByRole("textbox", { name: "What would it help you do?" }), "Practise.");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(await screen.findByTestId("request-feature-sent")).toHaveTextContent("Your idea is now issue #10");
+    expect(sent).toEqual([{ title: "Endgames on the clock", description: "Practise.", kind: "feature" }]);
   });
 
   it("Engines page lists the engine's real options and the log", async () => {

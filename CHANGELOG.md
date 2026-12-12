@@ -28,6 +28,16 @@ All notable changes are listed here. The format follows
   Champion; game 14 was not needed. The games come from the official lichess broadcast (moves
   and basic headers only), and every one replays legally. Learn → World Championships now has
   1,175 games, from 1886 to 2026.
+- **Request a feature**, at the bottom of the menu under Report an issue: tell us about an idea
+  without a GitHub account. Write your idea (up to 100 characters) and what it would help you do
+  (up to 2,000), and press Send. It becomes a public issue on GitHub labelled `user report` and
+  `enhancement`, with only the app's version, your system and its processor type (shown in the
+  dialog), your words as plain text, as with Report an issue. If it cannot be sent it says why,
+  keeps what you wrote, and offers **Try again** and **Open on GitHub**; **Open it on GitHub
+  instead** opens GitHub's feature-request form with your words filled in. It shares Report an
+  issue's limits (3 a day from one computer, 50 from everyone, both kinds together). Report an
+  issue and Request a feature each keep their own words until sent. The report service takes the
+  new kind and still takes reports from 0.6.0 unchanged.
 
 ### Changed
 

@@ -184,6 +184,8 @@ describe("what is refused", () => {
     ["another schema", report((r) => Object.assign(r, { schema: 2 })), "schema is not valid"],
     ["a missing field", report((r) => delete r.app.os), "missing field app.os"],
     ["an unknown field", report((r) => Object.assign(r, { user: "x" })), "unknown field user"],
+    // A user report's optional `kind` is not an error report's.
+    ["a user report's kind", report((r) => Object.assign(r, { kind: "issue" })), "unknown field kind"],
     [
       "an unknown field in app",
       report((r) => Object.assign(r.app, { device: "x" })),

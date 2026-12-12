@@ -165,16 +165,17 @@ export const commands = {
 	 */
 	errorReportTestPanic: (options?: InvokeOptions) => __TAURI_INVOKE<null>("error_report_test_panic", undefined, options),
 	/**
-	 * What "Report an issue" adds to the person's words (docs/error-reports.md):
-	 * the app's version, the system and the processor type.
+	 * What "Report an issue" and "Request a feature" add to the person's words
+	 * (docs/error-reports.md): the app's version, the system and the processor type.
 	 */
 	userReportAbout: (options?: InvokeOptions) => __TAURI_INVOKE<UserReportApp>("user_report_about", undefined, options),
 	/**
-	 * "Report an issue": sends the title and description, with only what
+	 * "Report an issue" (`kind` issue) and "Request a feature" (`kind`
+	 * feature): sends the title and description, with only what
 	 * `user_report_about` gives, to the relay, which files a public issue.
 	 * Refused (invalidInput) when a text is empty or too long.
 	 */
-	userReportSend: (title: string, description: string, options?: InvokeOptions) => __TAURI_INVOKE<UserReportOutcome>("user_report_send", { title, description }, options),
+	userReportSend: (title: string, description: string, kind: UserReportKind, options?: InvokeOptions) => __TAURI_INVOKE<UserReportOutcome>("user_report_send", { title, description, kind }, options),
 	/**
 	 * The version gate: online play only with the newest version (GitHub's
 	 * latest.json); refused when GitHub cannot be reached.
@@ -1203,6 +1204,13 @@ export type UserReportApp = {
 	arch: string,
 };
 
+/**  Which button a report was sent from. */
+export type UserReportKind = 
+/**  "Report an issue". */
+"issue" | 
+/**  "Request a feature". */
+"feature";
+
 /**  How sending went. */
 export type UserReportOutcome = 
 /**  It became this issue. */
@@ -1444,7 +1452,7 @@ export type MockCommandHandlers = {
     errorReportsTestMode: () => boolean | Promise<boolean>,
     errorReportTestPanic: () => null | Promise<null>,
     userReportAbout: () => UserReportApp | Promise<UserReportApp>,
-    userReportSend: (args: { title: string; description: string }) => UserReportOutcome | Promise<UserReportOutcome>,
+    userReportSend: (args: { title: string; description: string; kind: UserReportKind }) => UserReportOutcome | Promise<UserReportOutcome>,
     onlineGate: () => OnlineGate_Serialize | Promise<OnlineGate_Serialize>,
     onlineCreate: (args: { setup: OnlineSetup; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
     onlineJoin: (args: { code: string; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,

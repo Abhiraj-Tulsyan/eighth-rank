@@ -30,8 +30,9 @@
  *                   a new issue #123), repeat (a known one, #45), fail (the relay
  *                   cannot be reached), panic (a Rust panic's report is waiting
  *                   at start)
- *   ?userReport=…   Report an issue (the relay is faked): sent (default: issue
- *                   #321), offline, too-many-now, too-many-you, too-many-today,
+ *   ?userReport=…   Report an issue and Request a feature (the relay is
+ *                   faked): sent (default: issue #321, a feature request #322),
+ *                   offline, too-many-now, too-many-you, too-many-today,
  *                   refused, unavailable, fail-then-send (offline once, then sent)
  *
  * Settings survive a reload of the page, as they survive a restart of the
@@ -57,7 +58,11 @@ import { useGameStore } from "@/features/game/gameStore";
 import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
 import { localDay } from "@/features/myPuzzles/days";
 import { setOnlineBackend } from "@/features/online/backend";
-import { setUserReportBackend, type UserReportOutcome } from "@/features/report/userReports";
+import {
+  setUserReportBackend,
+  type UserReportKind,
+  type UserReportOutcome,
+} from "@/features/report/userReports";
 import { setAudioBackend } from "@/features/sound/player";
 import { setStartDecoder } from "@/features/sound/soundCheck";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
@@ -115,8 +120,8 @@ declare global {
       releaseInstall(): void;
       /** Every error report sent to the (fake) relay, and every waiting one declined. */
       sentReports(): ErrorReport[];
-      /** Every "Report an issue" report the (fake) relay was asked to file, in order. */
-      sentUserReports(): { title: string; description: string }[];
+      /** Every "Report an issue" and "Request a feature" report the (fake) relay was asked to file, in order. */
+      sentUserReports(): { kind: UserReportKind; title: string; description: string }[];
       forgottenReports(): string[];
       /** Every try at one of your puzzles the app recorded, in order. */
       myPuzzleTries(): { id: string; result: ReviewResult; today: string }[];
@@ -772,9 +777,9 @@ setErrorReportBackend({
   },
 });
 
-// Report an issue: the relay is faked; what Rust adds is fixed.
+// Report an issue and Request a feature: the relay is faked; what Rust adds is fixed.
 const userReportMode = new URLSearchParams(window.location.search).get("userReport") ?? "sent";
-const sentUserReports: { title: string; description: string }[] = [];
+const sentUserReports: { kind: UserReportKind; title: string; description: string }[] = [];
 let userReportTries = 0;
 const USER_REPORT_FAILURES: Record<string, UserReportOutcome> = {
   offline: { kind: "offline" },
@@ -786,7 +791,7 @@ const USER_REPORT_FAILURES: Record<string, UserReportOutcome> = {
 };
 setUserReportBackend({
   about: async () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
-  async send(title, description) {
+  async send(title, description, kind) {
     await pause(150);
     userReportTries += 1;
     const failure =
@@ -796,8 +801,9 @@ setUserReportBackend({
           : undefined
         : USER_REPORT_FAILURES[userReportMode];
     if (failure) return failure;
-    sentUserReports.push({ title, description });
-    return { kind: "sent", issue: 321, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/321" };
+    sentUserReports.push({ kind, title, description });
+    const issue = kind === "feature" ? 322 : 321;
+    return { kind: "sent", issue, url: `https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/${issue}` };
   },
 });
 

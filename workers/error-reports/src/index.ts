@@ -3,13 +3,13 @@
  * at POST /report, checks it, scrubs it again, limits how many come from one
  * sender and how many new issues a day may open, and files it as a GitHub
  * issue, or counts it in the issue it already has. At POST /issue it takes
- * what a person wrote in "Report an issue" and files it, as plain text, as a
- * new issue.
+ * what a person wrote in "Report an issue" or "Request a feature" and files
+ * it, as plain text, as a new issue.
  *
  * The sender's address is used only in memory, salted and hashed, as the rate
  * limit's key; it is never stored or forwarded. For the daily limit on
- * "Report an issue", a salted hash of the address and the day (which cannot
- * be turned back into the address) is kept for two days.
+ * "Report an issue" and "Request a feature", a salted hash of the address and
+ * the day (which cannot be turned back into the address) is kept for two days.
  */
 
 import type { Env } from "./env";
@@ -21,7 +21,10 @@ import { userIssueBody, userIssueLabels, userIssueTitle, validateUserReport } fr
 
 /** New issues a day (UTC) at most; repeats of known errors do not count. */
 export const DAILY_NEW_ISSUES = 100;
-/** "Report an issue": issues a day (UTC) from one sender, and from everyone. */
+/**
+ * "Report an issue" and "Request a feature" together: issues a day (UTC) from
+ * one sender, and from everyone.
+ */
 export const USER_REPORTS_PER_SENDER = 3;
 export const USER_REPORTS_PER_DAY = 50;
 const DAY_KEY_TTL_SECONDS = 2 * 24 * 60 * 60;
@@ -197,9 +200,10 @@ async function count(env: Env, key: string, value: number): Promise<void> {
 }
 
 /**
- * "Report an issue": what a person wrote becomes a new issue, labelled
- * `user report`, as plain text. At most USER_REPORTS_PER_SENDER a day from one
- * sender and USER_REPORTS_PER_DAY from everyone (UTC days).
+ * "Report an issue" and "Request a feature": what a person wrote becomes a new
+ * issue, labelled `user report` (a feature request also `enhancement`), as
+ * plain text. At most USER_REPORTS_PER_SENDER a day from one sender and
+ * USER_REPORTS_PER_DAY from everyone (UTC days), both kinds counted together.
  */
 async function handleUserReport(
   request: Request,

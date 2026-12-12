@@ -13,7 +13,7 @@ const hooks = (page: Page) => ({
     page.evaluate(() =>
       (
         window as unknown as {
-          __eighthRankE2e: { sentUserReports(): { title: string; description: string }[] };
+          __eighthRankE2e: { sentUserReports(): { kind: string; title: string; description: string }[] };
         }
       ).__eighthRankE2e.sentUserReports(),
     ),
@@ -48,7 +48,12 @@ test.describe("Report an issue", () => {
   test("the menu has it under Settings, on every page; it opens over the page", async ({ page }) => {
     await openApp(page);
     const app = page.getByRole("navigation", { name: "App" });
-    await expect(app.locator(":scope > *")).toHaveText(["Engines", "Settings", "Report an issue"]);
+    await expect(app.locator(":scope > *")).toHaveText([
+      "Engines",
+      "Settings",
+      "Report an issue",
+      "Request a feature",
+    ]);
     for (const path of ["/", "/games", "/analysis", "/puzzles", "/learn/basics", "/engines", "/settings"]) {
       await page.goto(`/#${path}`);
       await menuItem(page).click();
@@ -100,6 +105,7 @@ test.describe("Report an issue", () => {
     );
     expect(await hooks(page).sent()).toEqual([
       {
+        kind: "issue",
         title: "The clock keeps running after checkmate",
         description: "I played a friend here.\nAfter the mate the clock ran on.",
       },
@@ -161,11 +167,11 @@ test.describe("Report an issue", () => {
     });
   }
 
-  test("Settings → Error reports says what Report an issue sends", async ({ page }) => {
+  test("Settings → Error reports says what Report an issue and Request a feature send", async ({ page }) => {
     await openApp(page, "/#/settings");
     await page.getByRole("tab", { name: "Error reports" }).click();
     await expect(page.getByTestId("report-issue-privacy")).toHaveText(
-      "You can also write to us yourself with Report an issue, at the bottom of the menu. It sends your words, the version and the kind of computer, and becomes a public issue on GitHub. The address of your computer is never stored.",
+      "You can also write to us yourself with Report an issue or Request a feature, at the bottom of the menu. Each sends your words, the version and the kind of computer, and becomes a public issue on GitHub. The address of your computer is never stored.",
     );
   });
 

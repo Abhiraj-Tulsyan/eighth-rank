@@ -1,9 +1,11 @@
-//! "Report an issue" (docs/error-reports.md, "Report an issue").
+//! "Report an issue" and "Request a feature" (docs/error-reports.md, "Report
+//! an issue" and "Request a feature").
 //!
-//! A person writes a title and what happened; [`prepare`] adds only the app's
-//! version, the system and the processor type, and [`send_to`] posts it to
-//! the error-report relay's `/issue`, which files it as a public issue. The
-//! answer becomes a [`UserReportOutcome`] the window can put in plain words.
+//! A person writes a title and what happened (or an idea and what it would
+//! help them do); [`prepare`] adds only the app's version, the system and the
+//! processor type, and [`send_to`] posts it to the error-report relay's
+//! `/issue`, which files it as a public issue. The answer becomes a
+//! [`UserReportOutcome`] the window can put in plain words.
 
 use std::time::Duration;
 
@@ -27,11 +29,32 @@ pub struct UserReportApp {
     pub arch: String,
 }
 
+/// Which button a report was sent from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UserReportKind {
+    /// "Report an issue".
+    #[default]
+    Issue,
+    /// "Request a feature".
+    Feature,
+}
+
+impl UserReportKind {
+    fn is_issue(&self) -> bool {
+        *self == Self::Issue
+    }
+}
+
 /// A report as it is sent (docs/error-reports.md, "Report an issue").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UserReport {
     pub schema: u32,
+    /// Left out for "Report an issue", which the relay takes as the kind
+    /// when none is given: a report of the kind 0.6.0 sends reaches any relay.
+    #[serde(default, skip_serializing_if = "UserReportKind::is_issue")]
+    pub kind: UserReportKind,
     pub app: UserReportApp,
     pub title: String,
     pub description: String,
@@ -112,6 +135,7 @@ pub fn clean_description(description: &str) -> String {
 /// The report of `title` and `description`, cleaned and checked against the limits.
 pub fn prepare(
     app: UserReportApp,
+    kind: UserReportKind,
     title: &str,
     description: &str,
     test: bool,
@@ -131,6 +155,7 @@ pub fn prepare(
     }
     Ok(UserReport {
         schema: 1,
+        kind,
         app,
         title,
         description,

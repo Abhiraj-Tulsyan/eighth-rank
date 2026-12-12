@@ -4,6 +4,7 @@ import {
   aboutLine,
   characters,
   encodeValue,
+  FEATURE_REQUEST_FORM,
   MAX_NEW_ISSUE_URL,
   MAX_TITLE,
   NEW_ISSUE_FORM,
@@ -14,8 +15,8 @@ import {
 const ABOUT = { version: "0.6.0", os: "windows", arch: "x86_64" };
 
 /** The form's fields, decoded, in order. */
-function fields(url: string): [string, string][] {
-  expect(url.startsWith(`${NEW_ISSUE_FORM}&`)).toBe(true);
+function fields(url: string, form = NEW_ISSUE_FORM): [string, string][] {
+  expect(url.startsWith(`${form}&`)).toBe(true);
   return [...new URL(url).searchParams.entries()];
 }
 
@@ -91,6 +92,50 @@ describe("the GitHub form filled in by Report an issue", () => {
   });
 });
 
+describe("the GitHub form filled in by Request a feature", () => {
+  it("is the feature-request form: the idea as the title and as Your idea, what it would help to do with what the app adds", () => {
+    const { url, shortened } = newIssueUrl(
+      "  Endgames on the clock ",
+      "I lose won endgames (5+3)\nwhen time runs low!",
+      ABOUT,
+      "feature",
+    );
+    expect(shortened).toBe(false);
+    expect(fields(url, FEATURE_REQUEST_FORM)).toEqual([
+      ["template", "feature_request.yml"],
+      ["title", "Endgames on the clock"],
+      ["problem", "I lose won endgames (5+3)\nwhen time runs low!\n\n8th Rank 0.6.0 · Windows · x86_64"],
+      ["idea", "Endgames on the clock"],
+    ]);
+    expect(isAllowedLink(url)).toBe(true);
+    // Without what the app adds: only the words.
+    expect(fields(newIssueUrl("", "", null, "feature").url, FEATURE_REQUEST_FORM)).toEqual([
+      ["template", "feature_request.yml"],
+      ["title", ""],
+      ["problem", ""],
+      ["idea", ""],
+    ]);
+    // The default is Report an issue's form.
+    expect(newIssueUrl("t", "d", ABOUT).url).toBe(newIssueUrl("t", "d", ABOUT, "issue").url);
+  });
+
+  it("long text in other scripts is cut to fit, at a whole character, with …; the idea is never cut", () => {
+    const description = "शतरंज की घड़ी 🙂 ".repeat(150);
+    const title = "घड़ी🙂".repeat(20); // 100 characters, in the address twice
+    const { url, shortened } = newIssueUrl(title, description, ABOUT, "feature");
+    expect(shortened).toBe(true);
+    expect(url.length).toBeLessThanOrEqual(MAX_NEW_ISSUE_URL);
+    expect(url.length).toBeGreaterThan(MAX_NEW_ISSUE_URL - 13);
+    expect(isAllowedLink(url)).toBe(true);
+    const all = Object.fromEntries(fields(url, FEATURE_REQUEST_FORM));
+    expect([all.title, all.idea]).toEqual([title, title]);
+    const [kept = "", line] = (all.problem ?? "").split("\n\n");
+    expect(line).toBe(aboutLine(ABOUT));
+    expect(kept.endsWith("…")).toBe(true);
+    expect(description.trim().startsWith(kept.slice(0, -1))).toBe(true);
+  });
+});
+
 describe("which new-issue addresses open", () => {
   const filled = (rest: string) => `${NEW_ISSUE_FORM}&${rest}`;
   it("only the form filled in exactly as above, and not too long", () => {
@@ -107,6 +152,26 @@ describe("which new-issue addresses open", () => {
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/new?title=a&body=b",
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/new?template=other.yml&title=a&what=b&version=0.6.0&os=Linux",
       "https://github.com/someone/else/issues/new?template=bug_report.yml&title=a&what=b&version=0.6.0&os=Linux",
+    ]) {
+      expect(isAllowedLink(refused), refused).toBe(false);
+    }
+  });
+
+  it("the feature form only filled in as Request a feature fills it, and not too long", () => {
+    const feature = (rest: string) => `${FEATURE_REQUEST_FORM}&${rest}`;
+    expect(isAllowedLink(feature("title=a&problem=b%20c&idea=a"))).toBe(true);
+    for (const refused of [
+      feature("title=a&problem=b c&idea=a"),
+      feature("title=a&problem=b&idea=a&labels=bug"),
+      feature("title=a&problem=b&idea=a&alternatives=c"),
+      feature("title=a&problem=b"),
+      feature("title=a&idea=a&problem=b"),
+      feature("title=a&problem=(b)&idea=a"),
+      feature("title=a&problem=b#x&idea=a"),
+      feature("title=a&what=b&version=0.6.0&os=Linux"),
+      feature(`title=a&problem=${"b".repeat(MAX_NEW_ISSUE_URL)}&idea=a`),
+      `${NEW_ISSUE_FORM}&title=a&problem=b&idea=a`,
+      "https://github.com/someone/else/issues/new?template=feature_request.yml&title=a&problem=b&idea=a",
     ]) {
       expect(isAllowedLink(refused), refused).toBe(false);
     }

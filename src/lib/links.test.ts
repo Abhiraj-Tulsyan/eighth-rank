@@ -2,6 +2,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { describe, expect, it } from "vitest";
 import {
   ERROR_REPORTS_DOC_URL,
+  FEATURE_REQUEST_FORM,
   isAllowedLink,
   NEW_ISSUE_FORM,
   openLink,
@@ -22,8 +23,10 @@ describe("links that open in the browser", () => {
       SUPPORT_URL,
       ERROR_REPORTS_DOC_URL,
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/123",
-      // Report an issue → "Open it on GitHub instead" (src/features/report/newIssueUrl.test.ts has the rest).
+      // Report an issue and Request a feature → "Open it on GitHub instead"
+      // (src/features/report/newIssueUrl.test.ts has the rest).
       `${NEW_ISSUE_FORM}&title=Clock&what=Runs%20on&version=0.6.0&os=Linux`,
+      `${FEATURE_REQUEST_FORM}&title=Clock&problem=Practise&idea=Clock`,
     ]) {
       expect(isAllowedLink(allowed), allowed).toBe(true);
     }
@@ -41,6 +44,7 @@ describe("links that open in the browser", () => {
       "https://buymeacoffee.com/someone_else",
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues",
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/new",
+      FEATURE_REQUEST_FORM,
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12x",
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12/edit",
       "https://github.com/Abhiraj-Tulsyan/other/issues/12",

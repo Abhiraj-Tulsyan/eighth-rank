@@ -1,5 +1,6 @@
 import { AppShell, Badge, Group, Image, NavLink, ScrollArea, Text } from "@mantine/core";
 import {
+  IconBulb,
   IconChartLine,
   IconChess,
   IconChevronDown,
@@ -21,8 +22,8 @@ import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
 import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
-import { ReportIssueDialog } from "@/features/report/ReportIssueDialog";
-import { useReportIssueStore } from "@/features/report/reportIssueStore";
+import { UserReportDialog } from "@/features/report/UserReportDialog";
+import { useReportIssueStore, useRequestFeatureStore } from "@/features/report/userReportStore";
 import { UpdateDialog } from "@/features/updates/UpdateDialog";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
@@ -150,7 +151,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             </Text>
           </Group>
         </AppShell.Section>
-        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines, Settings and Report an issue stay below. */}
+        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines, Settings, Report an issue and Request a feature stay below. */}
         <AppShell.Section
           grow
           component={ScrollArea}
@@ -191,7 +192,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             {BOTTOM.map((item) => (
               <NavItem key={item.to} {...item} active={pathname === item.to} />
             ))}
-            {/* Not a page: it opens a dialog over the page shown. */}
+            {/* Not pages: each opens a dialog over the page shown. */}
             <NavLink
               component="button"
               type="button"
@@ -200,6 +201,15 @@ export function AppLayout({ children }: { children: ReactNode }) {
               aria-haspopup="dialog"
               onClick={() => useReportIssueStore.getState().open()}
               data-testid="nav-report-issue"
+            />
+            <NavLink
+              component="button"
+              type="button"
+              label="Request a feature"
+              leftSection={<IconBulb size={18} />}
+              aria-haspopup="dialog"
+              onClick={() => useRequestFeatureStore.getState().open()}
+              data-testid="nav-request-feature"
             />
           </nav>
         </AppShell.Section>
@@ -214,7 +224,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </AppShell.Main>
       <VoiceOffer />
       <ErrorReportDialog />
-      <ReportIssueDialog />
+      <UserReportDialog kind="issue" />
+      <UserReportDialog kind="feature" />
       <UpdateDialog />
       <OnlineCloseConfirm />
       <TestErrorHooks />

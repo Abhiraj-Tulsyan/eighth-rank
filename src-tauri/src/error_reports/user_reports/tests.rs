@@ -1,6 +1,7 @@
-//! "Report an issue": the report holds the person's words and only the
-//! version, system and processor type; it reaches the relay's `/issue` as
-//! shown; every answer of the relay (docs/error-reports.md) has its outcome.
+//! "Report an issue" and "Request a feature": the report holds the person's
+//! words and only the version, system and processor type; it reaches the
+//! relay's `/issue` as shown; every answer of the relay (docs/error-reports.md)
+//! has its outcome.
 
 use super::*;
 
@@ -26,6 +27,7 @@ fn relay_once(status: u16, body: &'static str) -> (String, std::thread::JoinHand
 fn report() -> UserReport {
     prepare(
         app(),
+        UserReportKind::Issue,
         "The clock does not stop",
         "After the mate\r\nthe clock ran on.",
         false,
@@ -37,6 +39,7 @@ fn report() -> UserReport {
 fn a_report_holds_the_words_and_only_the_version_system_and_processor() {
     let report = prepare(
         app(),
+        UserReportKind::Issue,
         "  Clock\tkeeps\nrunning  ",
         "\n\nAfter the mate\r\nthe clock ran on.\rStill.\n\n",
         true,
@@ -48,7 +51,7 @@ fn a_report_holds_the_words_and_only_the_version_system_and_processor() {
         "After the mate\nthe clock ran on.\nStill."
     );
     assert!(report.test);
-    // The documented shape, field by field: nothing else is in it.
+    // The documented shape, field by field: nothing else is in it (and no kind: 0.6.0's shape).
     assert_eq!(
         serde_json::to_value(&report).unwrap(),
         serde_json::json!({
@@ -67,6 +70,84 @@ fn a_report_holds_the_words_and_only_the_version_system_and_processor() {
 }
 
 #[test]
+fn a_feature_request_says_so_and_a_report_without_a_kind_is_an_issue() {
+    let feature = prepare(
+        app(),
+        UserReportKind::Feature,
+        " Endgames on the clock ",
+        "I lose won endgames\r\nwhen time runs low.",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&feature).unwrap(),
+        serde_json::json!({
+            "schema": 1,
+            "kind": "feature",
+            "app": { "version": "0.6.0", "os": "windows", "arch": "x86_64" },
+            "title": "Endgames on the clock",
+            "description": "I lose won endgames\nwhen time runs low.",
+            "test": false
+        })
+    );
+    // Read back as sent; a body without a kind (0.6.0's) is an issue.
+    let sent: UserReport = serde_json::from_value(serde_json::to_value(&feature).unwrap()).unwrap();
+    assert_eq!(sent, feature);
+    let old: UserReport = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "app": { "version": "0.6.0", "os": "windows", "arch": "x86_64" },
+        "title": "t",
+        "description": "d",
+        "test": false
+    }))
+    .unwrap();
+    assert_eq!(old.kind, UserReportKind::Issue);
+    assert_eq!(UserReportKind::default(), UserReportKind::Issue);
+    // The window's names for the kinds.
+    assert_eq!(
+        serde_json::to_value(UserReportKind::Issue).unwrap(),
+        "issue"
+    );
+    assert_eq!(
+        serde_json::from_value::<UserReportKind>(serde_json::json!("feature")).unwrap(),
+        UserReportKind::Feature
+    );
+    assert!(serde_json::from_value::<UserReportKind>(serde_json::json!("bug")).is_err());
+}
+
+#[test]
+fn a_feature_request_reaches_the_relay_as_shown() {
+    let feature = prepare(
+        app(),
+        UserReportKind::Feature,
+        "Endgames on the clock",
+        "Practise them.",
+        true,
+    )
+    .unwrap();
+    let (url, relay) = relay_once(
+        201,
+        r#"{"issue":322,"url":"https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/322"}"#,
+    );
+    assert_eq!(
+        send_to(&url, &feature, Duration::from_secs(10)),
+        UserReportOutcome::Sent {
+            issue: 322,
+            url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/322".into()
+        }
+    );
+    let request = relay.join().unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /issue HTTP/1.1"), "{head}");
+    let received: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(received["kind"], "feature");
+    assert_eq!(
+        serde_json::from_value::<UserReport>(received).unwrap(),
+        feature
+    );
+}
+
+#[test]
 fn hidden_characters_are_removed_and_tabs_and_line_breaks_kept_in_the_description() {
     let hidden = "a\u{0}b\u{1b}[31mc\u{7f}d\u{85}e\u{202e}f\u{2066}g\u{2069}h";
     assert_eq!(clean_title(hidden), "ab[31mcdefgh");
@@ -82,7 +163,7 @@ fn hidden_characters_are_removed_and_tabs_and_line_breaks_kept_in_the_descriptio
 fn the_limits_are_counted_in_characters_not_bytes() {
     let title = "🙂".repeat(MAX_TITLE);
     let description = "♞".repeat(MAX_DESCRIPTION);
-    let ok = prepare(app(), &title, &description, false).unwrap();
+    let ok = prepare(app(), UserReportKind::Feature, &title, &description, false).unwrap();
     assert_eq!(ok.title.chars().count(), MAX_TITLE);
     assert_eq!(ok.description.chars().count(), MAX_DESCRIPTION);
 
@@ -95,11 +176,13 @@ fn the_limits_are_counted_in_characters_not_bytes() {
         ("x".to_owned(), "\n \r\n\t".to_owned()),
         ("\u{202e}".to_owned(), "x".to_owned()),
     ] {
-        let err = prepare(app(), &title, &description, false).unwrap_err();
-        assert!(
-            matches!(err, AppError::InvalidInput(_)),
-            "{title:?} {description:?}"
-        );
+        for kind in [UserReportKind::Issue, UserReportKind::Feature] {
+            let err = prepare(app(), kind, &title, &description, false).unwrap_err();
+            assert!(
+                matches!(err, AppError::InvalidInput(_)),
+                "{kind:?} {title:?} {description:?}"
+            );
+        }
     }
 }
 
