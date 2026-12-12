@@ -1914,3 +1914,42 @@ fn random_chat_on_a_rough_network_never_leaves_the_two_sides_in_different_chats(
     }
     assert!(opened > seeds as usize, "the people did chat: {opened}");
 }
+
+// ---------------------------------------------------------------------------
+// G3 (research-online-robustness.md): crossing rematch offers
+// ---------------------------------------------------------------------------
+
+/// Both players press Rematch before either has seen the other's offer.
+/// Both logs then hold two offers: `log.ts` (the window) counts that as
+/// agreed and hides Rematch, and Rust's own rule (`GameLog::rematch_agreed`)
+/// agrees, but `Session::check_rematch` runs only when a `RematchAccept` is
+/// sent or delivered, which neither window sends now. So game 2 never starts
+/// on either app. Kept ignored until it is fixed (it fails today).
+#[test]
+#[ignore = "G3: crossing rematch offers never start the next game (bug in 0.6.0, not fixed yet)"]
+fn crossing_rematch_offers_start_the_next_game_on_both_apps() {
+    let mut net = Net::started(61, (200, 200));
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.run_for(2_000);
+    // Both press Rematch at the same moment: each offer is on its way while
+    // the other is sent (200 ms each way), so they cross.
+    net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.send_now(1, OnlineMessage::RematchOffer).unwrap();
+    net.run_for(10_000);
+    for app in 0..2 {
+        let s = net.apps[app].session.as_ref().unwrap();
+        // Both apps hold both offers: by every rule, the rematch is agreed…
+        assert!(s.log(1).unwrap().rematch_agreed(), "app {app}");
+        let offers = net
+            .window_view(app, 1)
+            .iter()
+            .filter(|e| e.message == OnlineMessage::RematchOffer)
+            .count();
+        assert_eq!(offers, 2, "app {app}: both offers in the window's log");
+    }
+    // …so game 2 must start on both. Today it starts on neither.
+    let games: Vec<u32> = (0..2)
+        .map(|app| net.apps[app].session.as_ref().unwrap().current_game())
+        .collect();
+    assert_eq!(games, vec![2, 2], "the game each app is on");
+}
