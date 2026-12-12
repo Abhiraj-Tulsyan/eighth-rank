@@ -268,6 +268,26 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   Lichess puzzles and Tactics and mates. `TacticsSection` is one of the Learn sections in the
   menu (`LEARN_SECTIONS` in `LearnPage.tsx`, the route `/learn/tactics`).
 
+## Puzzles: Made by you
+
+- **Two steps** (`src/features/customPuzzles/`): the position (`editor.ts`: pieces put on and
+  taken off, the side to play, castling only while the king and the rook stand on their first
+  squares, en passant only where the capture would be legal, and what is wrong with the position
+  in plain words from the FIDE Laws), then the solution played on the board (`solution.ts`) with
+  the Analysis board's help: the eval bar, the engine lines and the move marks run on the shared
+  analysis engine (`analysis.ts`, through its `board` and a viewer) only while one of them is on.
+- **The board editor** (`EditorBoard.tsx`) is chessground in free mode: pieces dragged in from
+  the palettes above and under the board (`dragNewPiece`), moved, or dragged off to remove them;
+  a piece picked in a palette is put on squares by clicking (the real-app tests use that). The
+  page keeps the pieces; the board only reports changes.
+- **The stored format is the lesson format.** A puzzle is its position, its solution
+  (`{"v": 1, "line": […]}`), a name and a note, checked by the rules in Rust (shakmaty) and in
+  TypeScript (chessops) on every write and read, with PGN as its portable form
+  (`puzzleFormat.ts`). Details in [database.md](database.md#puzzles-you-make-schema-5). Lessons
+  load it as it is; nothing in it belongs to a screen.
+- **Trying one** uses the shared puzzle player (`PuzzlePlayer.tsx`), started with the solver's
+  move first (`startPuzzle(puzzle, "yours")`) instead of lichess's opponent move first.
+
 ## Learn: Theoretical draws
 
 - **Stockfish judges, as the eval bar reads.** After a defending move the page's own Stockfish
@@ -451,6 +471,7 @@ eighth-rank/
 │   ├── features/
 │   │   ├── board/              chessground wrapper, promotion picker
 │   │   ├── coach/              the coach's sentences and the safety view (exact chess logic)
+│   │   ├── customPuzzles/      Puzzles → Made by you: the position editor, the solution, the stored and portable format
 │   │   ├── game/               game state, SAN move list, game-end rules
 │   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), World Championship games
 │   │   ├── online/             play a friend online: the game from its log, the clocks, codes, store, screens
@@ -496,4 +517,7 @@ eighth-rank/
   interfaces, so it can be replaced by changing one file.
 - Pin exact versions of pre-1.0 and release-candidate packages, such as
   tauri-specta.
+- shakmaty (the chess rules in Rust, by the author of chessops) is used in
+  one function only, `check_chess` in `db/custom_puzzles.rs`: replacing it
+  means changing that function.
 - Licences must be GPL-3.0 compatible: MIT, BSD, Apache-2.0, LGPL, GPL.

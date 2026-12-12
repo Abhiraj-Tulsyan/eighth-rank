@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Create your own puzzle** (Puzzles → Made by you). Press **Create a puzzle** and set up the
+  position: drag pieces from above and under the board onto it, move them, drag one off the board
+  to take it away, or pick a piece and click squares. Start from an empty board, the starting
+  position, the Analysis board's position or a FEN you paste; choose the side to play; castling
+  and en passant are offered only where the rules allow them. Until the position is one a game
+  can reach, the app says what is wrong in plain words ("Pawns never stand on the first or the
+  last rank: move the pawn on c8.") and waits. Then play the solution on the board, your moves
+  and the replies, with the eval bar, Stockfish's lines and the move marks to help (each can be
+  switched off); take back a move or start again. Give it a name and, if you like, a note, and
+  save it. Your puzzles are listed newest first: try one (each move right or wrong, the replies
+  played for you, a hint, the solution on request), change it, or delete it. Each puzzle is kept
+  in the database (a new table; a backup is taken before it is added) in the form live lessons
+  will load, and is checked by the rules every time it is saved and opened.
+
 ### Fixed
 
 - **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough

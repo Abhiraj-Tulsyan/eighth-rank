@@ -76,6 +76,7 @@ Added since:
 | 2 | `0002_puzzle_progress.sql` | `puzzle_progress`: what you did with each puzzle you tried. |
 | 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, the side setting (`white`, `black`, or `random` for a side drawn per question), coordinates, length, start and end) and `vision_answers` (one row per answer: the side the board was seen from for it (`white` or `black`), what was asked, the first answer, right or wrong, the time). Progress "as White" or "as Black" counts answers by their own side. |
 | 4 | `0004_my_puzzles.sql` | `personal_puzzles` (your mistakes become your puzzles: one row per puzzle made by the game review) and `personal_puzzle_reviews` (one row per try at one). See [Your puzzles](#your-puzzles-schema-4). |
+| 5 | `0005_custom_puzzles.sql` | `custom_puzzles`: the puzzles you make yourself (Puzzles → Made by you). See [Puzzles you make](#puzzles-you-make-schema-5). |
 
 ### Your puzzles (schema 4)
 
@@ -108,6 +109,53 @@ finds the moves that cost you most and can save each as a puzzle:
   the result `first_try`, `with_hint` or `missed`, the time taken, the stage
   before and after). Deleting a puzzle deletes its tries. A puzzle practised
   before it is due records nothing.
+
+### Puzzles you make (schema 5)
+
+Puzzles → Made by you → Create a puzzle: a position you set up, the solution
+you play on it, a name. Live lessons (0.7.0) will load these puzzles onto a
+shared board and send them to the students, with the solution kept on the
+teacher's computer until it is revealed. So the row is the puzzle and nothing
+else: no screen state (which tab, the board's side, the editor's step), no
+history of tries.
+
+| Column | What it holds |
+|---|---|
+| `id` | UUID v7, as games'. |
+| `format` | The puzzle format: `1`. A later version that adds to a puzzle (tags, say) writes a higher number; this version then lists the puzzle as "made with a newer version of 8th Rank" and only offers to delete it, never to change it (which would lose what it cannot read). |
+| `name` | 1–60 characters, trimmed, one line. Names may repeat. |
+| `note` | Shown with the puzzle (a hint, where it comes from): 1–200 characters, or NULL for none. |
+| `fen` | The start position. The side to move solves the puzzle. |
+| `side` | `white` or `black`: the side to solve, always the FEN's side to move (a CHECK keeps them equal). Kept as a column so lessons can filter without reading the FEN. |
+| `solution` | JSON `{"v": 1, "line": ["h5f7", …]}`: the main line in UCI, the solver's move, the reply, the solver's…, ending with the solver's move (as lichess's puzzles end). `v` is the solution's format. A later version may add to the object (other first moves that also count, side lines) **without a migration**; `line` always stays the main line. A solution with a higher `v` is treated like a higher `format`. |
+| `created_at`, `updated_at` | Unix milliseconds; an edit never sets `updated_at` before `created_at` (a clock set back). |
+
+**Checked by the rules on the way in and on the way out**, in both languages,
+so a damaged or hand-edited row can never reach a board:
+
+- Rust (`db/custom_puzzles.rs`, `check_chess`, with the shakmaty crate) on
+  every write and every read: the FEN is a legal standard-chess position
+  (one king each, no pawn on the first or last rank, the side not to move not
+  in check, no impossible check, no more material than promotions allow,
+  castling and en passant only where they apply), not a dead position, every
+  move of the line legal in turn, 1 to 59 moves, ending with the solver's.
+  A row that fails on reading is still listed, with the reason in
+  `problem`, so it can be deleted; it is never played or edited.
+- TypeScript (`src/features/customPuzzles/puzzleFormat.ts`,
+  `puzzleProblem` and `storedProblem`, with chessops) before saving and when
+  a puzzle is opened: the same rules, worded for people.
+- The table's own CHECKs (shape only, so the format can grow without a
+  migration): the name and note lengths, `format >= 1`, `side` matching the
+  FEN, `solution` a JSON object with an integer `v` and a non-empty `line`
+  array.
+
+**The portable form** is PGN (`puzzleToPgn` / `puzzleFromPgn` in
+`puzzleFormat.ts`): the Seven Tag Roster with the name as the `Event`,
+`[SetUp "1"]` and `[FEN "…"]`, the note as the comment before the moves (a
+`}` cannot be in a PGN comment and is left out), and the line as the moves.
+Reading takes the first game of any PGN: no FEN tag means the starting
+position, the main line is the solution, and it must pass the same rules.
+Lessons and sharing will send puzzles in this form; no screen uses it yet.
 
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,

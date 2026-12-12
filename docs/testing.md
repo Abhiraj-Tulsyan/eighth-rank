@@ -216,6 +216,12 @@ bug in the test setup: fix the isolation, never the order.
   - Learn → Theoretical draws (`src/features/learn/draws/**`) likewise. Every
     lesson position, question, set of holding moves and quoted line is checked
     with the real Stockfish as the app asks it (see [Theoretical draws](#theoretical-draws));
+  - the puzzles you make (`src/features/customPuzzles/*.ts`: the position editor's rules, the
+    solution, the stored and portable format that lessons will load, the store) stay at 95% of
+    lines, functions and statements, and 90% of branches. Their expected values come from the
+    FIDE Laws (each case names its article) and the PGN standard; the same format is checked in
+    Rust (`db/custom_puzzles.rs`) against the same laws, and the browser tests drag pieces from
+    the palettes onto the board, off it, and around it (`e2e/customPuzzles.spec.ts`);
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
     needs `cargo-llvm-cov`), every file counted, the voice code included. CI
     runs it with the voice pack and the virtual microphone and speaker (see
