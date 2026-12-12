@@ -7,13 +7,17 @@
 // "World Championships"): WorldChamp1886.pgn … WorldChamp2024.pgn,
 // PCAChamp1993.pgn, PCAChamp1995.pgn, FideChamp1993.pgn, FideChamp1996.pgn and
 // FideChamp2005.pgn (the FIDE knockout events of 1998–2004 are not title
-// matches and are left out).
+// matches and are left out). pgnmentor.com has no file for the 2026 match yet:
+// its games come from the PGN export of the official lichess broadcast,
+// https://lichess.org/api/broadcast/qfkdt8mn.pgn, saved in the same folder as
+// WorldChamp2026-lichess.pgn.
 //
 // Only the moves and these headers are kept: Event, Site, Date, Round, White,
-// Black, Result, and WhiteElo / BlackElo when known. Comments, NAGs, side lines
-// and every other header are dropped. Every game is replayed move by move with
-// chessops and written back in standard notation (SAN), so a move that is not
-// legal stops the build.
+// Black, Result, and WhiteElo / BlackElo when known. Comments (the broadcast's
+// clock times and engine evaluations among them), NAGs, side lines and every
+// other header are dropped. Every game is replayed move by move with chessops
+// and written back in standard notation (SAN), so a move that is not legal
+// stops the build.
 //
 // Writes src/features/learn/data/world-championships.pgn (all games, match by
 // match) and world-championships.json (the matches: year, title, number of
@@ -89,7 +93,15 @@ const MATCHES = [
   ["WorldChamp2021.pgn", 2021, "Carlsen – Nepomniachtchi"],
   ["WorldChamp2023.pgn", 2023, "Ding Liren – Nepomniachtchi"],
   ["WorldChamp2024.pgn", 2024, "Gukesh – Ding Liren"],
+  ["WorldChamp2026-lichess.pgn", 2026, "Sindarov – Gukesh"],
 ];
+
+/**
+ * Player names written as in the other matches' games. The lichess broadcast
+ * of 2026 gives Gukesh's FIDE name, "Gukesh D"; the pgnmentor.com file of 2024
+ * writes "Gukesh,D", so both matches name him the same way ("Gukesh").
+ */
+const NAMES = new Map([["Gukesh D", "Gukesh,D"]]);
 
 /**
  * Games that were never played but appear in the source with a placeholder
@@ -135,7 +147,10 @@ function build(folder) {
     const kept = [];
     const events = [];
     parsed.forEach((game, order) => {
-      const header = (name) => (game.headers.get(name) ?? "").trim();
+      const header = (name) => {
+        const value = (game.headers.get(name) ?? "").trim();
+        return name === "White" || name === "Black" ? (NAMES.get(value) ?? value) : value;
+      };
       const round = header("Round");
       const where = `${file} round ${round} (${header("White")} – ${header("Black")})`;
       const start = startingPosition(game.headers);
@@ -183,7 +198,7 @@ function build(folder) {
 
 const folder = process.argv[2];
 if (!folder) {
-  console.error("usage: node scripts/build-wcc-games.mjs <folder with the pgnmentor.com files>");
+  console.error("usage: node scripts/build-wcc-games.mjs <folder with the downloaded .pgn files>");
   process.exit(2);
 }
 const { games, index, dropped } = build(folder);

@@ -23,6 +23,11 @@ All notable changes are listed here. The format follows
   or deletes it (after asking). Each puzzle is kept in the database (a new table; a backup is
   taken before it is added) in the form live lessons will load, and is checked by the rules every
   time it is saved and opened.
+- **World Championships: the 2026 match**, Sindarov – Gukesh (Geneva, 24 November to
+  10 December 2026), all 13 games. Javokhir Sindarov won 7½–5½ and became the new World
+  Champion; game 14 was not needed. The games come from the official lichess broadcast (moves
+  and basic headers only), and every one replays legally. Learn → World Championships now has
+  1,175 games, from 1886 to 2026.
 
 ### Changed
 

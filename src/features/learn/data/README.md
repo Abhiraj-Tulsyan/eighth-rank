@@ -21,10 +21,21 @@ position.
 
 ## world-championships.pgn and world-championships.json
 
-The games of the World Chess Championship matches from 1886 to 2024, the split
+The games of the World Chess Championship matches from 1886 to 2026, the split
 PCA and FIDE title matches of 1993–1996, and the title tournaments of 1948,
 2005 and 2007, from the event files of [pgnmentor.com](https://www.pgnmentor.com/files.html)
 ("Events" → "World Championships", downloaded 2026-12-10).
+
+pgnmentor.com has no file for the 2026 match (Sindarov – Gukesh, Geneva,
+24 November to 10 December 2026) yet. Its 13 games come from the PGN export
+of the official lichess broadcast, [FIDE World Chess Championship 2026](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn)
+(<https://lichess.org/api/broadcast/qfkdt8mn.pgn>, downloaded 2026-12-12),
+saved as `WorldChamp2026-lichess.pgn` next to the pgnmentor.com files. Lichess
+releases broadcast games under the [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+licence ([database.lichess.org](https://database.lichess.org/#broadcasts)),
+which may be used in GPLv3 work. The broadcast spells Gukesh's name as on the
+FIDE rating list, "Gukesh D"; it is written "Gukesh,D" as in the 2024 file,
+so both matches name him the same way.
 
 **Only the moves and basic headers are kept**: Event, Site, Date, Round,
 White, Black, Result, and WhiteElo / BlackElo when known. Comments,
@@ -47,7 +58,8 @@ node scripts/build-wcc-games.mjs <folder with the downloaded .pgn files>
 ```
 
 `championships.test.ts` checks every game again with the app's PGN reader and
-compares match scores with the published results.
+compares match scores with the published results (for 2026, also each game's
+date, colours and result with FIDE's game reports on fide.com).
 
 ## checks-captures.tsv
 
