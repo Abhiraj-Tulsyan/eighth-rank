@@ -57,7 +57,8 @@ both kinds.
 - A daily cap (5,000 games, the owner's choice) and a measured request budget stop new
   games before the allowance runs out; running games always finish.
 - Both players need the newest version, and the app must be able to reach GitHub to check.
-- Chat between friends (owner, 2026-12-12): plain text, on by default, with Mute; never saved.
+- Chat between friends (owner, 2026-12-12): plain text, never saved. It asks first (0.7.0):
+  Invite to chat, the friend's Accept or Decline, End chat for both.
 - Not in phase 1: lobby, take-backs, premoves, spectators.
 
 **Estimate:** phase 1 (play a friend by code), tests included: about 14–18 working
@@ -460,8 +461,8 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim` |
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
 | `0x40–0x5F` | reserved: lobby |
-| `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61–0x7F` reserved (for example preset phrases for a lobby) |
-| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed), `0x84` mute; each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries `+calls`; never part of the game's log the window sees |
+| `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61` invite, `0x62` accept, `0x63` decline, `0x64` end (chat asks first, below; each names the chat by its 16 random bytes, nothing after them); `0x65–0x7F` reserved (for example preset phrases for a lobby) |
+| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed), `0x84` mute; each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries the `calls` mark; never part of the game's log the window sees |
 | `0x90–0xFF` | reserved |
 
 - Both apps must run the same protocol version: the URL carries it and `hello`
@@ -487,8 +488,34 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
   window and again in Rust). The relay is unchanged.
 - **The log hash** counts a chat message by its type and place, not its words, so an app that
   restarted from its session file (which keeps no words, §12) still agrees with its friend's.
-- **Mute** is the app's own: muted, the friend's messages are not shown (not even after
-  unmuting) and no count of new messages grows. The friend is not told.
+- **Chat asks first** (owner, 2026-12-12; 0.7.0, `src-tauri/src/online/chat.rs`). Chat is
+  closed until both agree, the same way a call is:
+  - **Invite to chat** sends `0x61` invite; the inviter sees "Waiting for your friend…" with
+    Cancel (`0x64` end). The friend sees "Your friend wants to chat." with **Accept** (`0x62`)
+    and **Decline** (`0x63`; the inviter sees "Your friend declined."). No answer in 30 s: the
+    inviter takes it back ("No answer."; the friend's prompt goes 5 s later, "You missed an
+    invitation to chat."). An invitation stamped more than 30 s before the relay's time now
+    never pops up (one resent after a reconnect).
+  - **Open**: the lines, the box, Send and **End chat**. Either side ends it for both (`0x64`
+    end; the other sees "Chat ended."), and either can invite again. End chat replaces 0.6.0's
+    Mute.
+  - **Crossing invitations** (both pressed Invite before seeing the other's) are an agreement,
+    as crossing draw offers are: the lower chat id wins, and the other side accepts it at once.
+  - **A friend's line counts only while chat is open here**: one that arrives otherwise (sent
+    just before this side's End reached the friend, say) keeps its place in the log, so both
+    logs still agree, and loses its words on arrival: the window never shows it, and the
+    diary notes `chatDropped` with its number only. The window cannot send unless chat is
+    open, and Rust refuses a chat message then too ("Chat is not open. Invite your friend to
+    chat first.").
+  - **Talk and chat are independent**: both may be open at once; ending one never ends the
+    other. Chat survives reconnects and restarts (its state, never any words, is in the
+    session file); it closes with the room (leaving, the friend leaving).
+  - **An older friend's app** (0.6.0) cannot take an invitation: its `hello` has no `chat`
+    mark (an app says `0.7.0+calls.chat`; a version too long to carry both marks carries
+    neither, and an app whose own hello is unmarked behaves as an old one too). With such a
+    friend chat is open without asking, exactly as in 0.6.0, with a small dimmed line "Your
+    friend's app is older, so chat is open without asking.", and no invitation is ever sent
+    (0.6.0 refuses an unknown type, which would end the game).
 - **Not saved:** not in Games, not in the PGN, not in diagnostics or error reports (the diary
   notes `kind=chat`, never words). During the room the conversation lives in the window's
   memory, across rematches, and is gone when the room is left.
@@ -774,9 +801,9 @@ The `wrangler dev` integration and the real-app tests run in the Linux jobs.
   - Abuse limits, and ignoring a player.
   - Strangers share no secret, so their key exchange (X25519 through the relay) cannot
     stop a dishonest relay from reading along. The app will say so.
-- **Chat with strangers (with a lobby).** Chat between friends is built (§7): on by
-  default, text up to 100 characters or 200 bytes, Mute, links shown as text. A lobby would
-  add preset phrases for strangers (in `0x61–0x7F`).
+- **Chat with strangers (with a lobby).** Chat between friends is built (§7): it asks
+  first, text up to 100 characters or 200 bytes, End chat for both, links shown as text. A
+  lobby would add preset phrases for strangers (in `0x65–0x7F`).
 
 ## 17. The public page (draft for `docs/online-privacy.md`)
 

@@ -1,5 +1,6 @@
-// Voice calls in an online game (docs/voice-channel-plan.md): Talk, the friend's request with
-// Accept and Decline, the in-call bar (who speaks, Mute, Hang up) and every message, with Rust's
+// Voice calls in an online game (docs/voice-channel-plan.md): the Talk section below the chat,
+// Invite to talk, the friend's request with Accept and Decline, the in-call row (who speaks,
+// Mute, Hang up: the same layout muted or not) and every message, with Rust's
 // call machine stood in for by the mock (src/test/e2e/onlineMock.ts). The friend is played
 // through window.__eighthRankE2e.online. No sound is made or recorded here: the audio itself is
 // tested in Rust (crates/talk) and in the real-app tests.
@@ -36,8 +37,82 @@ async function startGame(page: Page) {
   await expect(page.getByTestId("online-call-talk")).toBeVisible();
 }
 
+/** Where the in-call row and its buttons are, rounded to the pixel. */
+async function rowLayout(page: Page) {
+  const box = async (id: string) => {
+    const b = await page.getByTestId(id).boundingBox();
+    return b && { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) };
+  };
+  return {
+    row: await box("online-call-row"),
+    mute: await box("online-call-mute"),
+    hangUp: await box("online-call-hang-up"),
+  };
+}
+
+/** In a call (we called, the friend accepted). */
+async function inCall(page: Page) {
+  await page.getByTestId("online-call-talk").click();
+  await friend(page, "friendAnswersCall", true);
+  await expect(page.getByTestId("online-call-on")).toBeVisible();
+}
+
 test.describe("voice calls", () => {
-  test("Talk calls the friend; in the call, who speaks, Mute and Hang up", async ({ page }) => {
+  test("Talk is its own section directly below Chat, with Invite to talk", async ({ page }) => {
+    await startGame(page);
+    const talk = bar(page);
+    await expect(talk).toHaveAttribute("aria-label", "Talk");
+    await expect(page.getByTestId("online-call-talk")).toHaveText("Invite to talk");
+    // In the document: Chat, then Talk, then the game's buttons; on screen the same, top to bottom.
+    const next = await page
+      .getByTestId("online-chat")
+      .evaluate((chat) => (chat.nextElementSibling as HTMLElement | null)?.dataset.testid ?? null);
+    expect(next).toBe("online-call");
+    await expect(page.getByTestId("game-status").getByTestId("online-call")).toHaveCount(0);
+    const chat = await page.getByTestId("online-chat").boundingBox();
+    const box = await talk.boundingBox();
+    const draw = await page.getByTestId("online-offer-draw").boundingBox();
+    expect(box?.y ?? 0).toBeGreaterThanOrEqual((chat?.y ?? 0) + (chat?.height ?? 0) - 1);
+    expect(draw?.y ?? 0).toBeGreaterThanOrEqual((box?.y ?? 0) + (box?.height ?? 0) - 1);
+    // Chat and Talk can both be open at once: neither takes the other away.
+    await page.getByTestId("online-chat-invite").click();
+    await friend(page, "friendAnswersChat", true);
+    await inCall(page);
+    await expect(page.getByTestId("online-chat-input")).toBeVisible();
+    await page.getByTestId("online-chat-end").click();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    await page.getByTestId("online-call-hang-up").click();
+    await expect(page.getByTestId("online-chat-invite")).toBeVisible();
+  });
+
+  for (const [width, height] of [
+    [1280, 800],
+    [900, 600],
+  ] as const) {
+    test(`Mute and Unmute keep the in-call row as it was at ${width}×${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await startGame(page);
+      await inCall(page);
+      const before = await rowLayout(page);
+      expect(before.row && before.mute && before.hangUp).toBeTruthy();
+      // One row: Mute and Hang up side by side, level with each other.
+      expect(before.mute?.y).toBe(before.hangUp?.y);
+      expect(before.hangUp?.x ?? 0).toBeGreaterThan((before.mute?.x ?? 0) + (before.mute?.w ?? 0) - 1);
+      await page.getByTestId("online-call-mute").click();
+      await expect(page.getByTestId("online-call-mute")).toHaveText("Unmute");
+      expect(await rowLayout(page), "muted").toEqual(before);
+      await friend(page, "friendMutes", true);
+      await expect(page.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
+      expect(await rowLayout(page), "both muted").toEqual(before);
+      await page.getByTestId("online-call-mute").click();
+      await expect(page.getByTestId("online-call-mute")).toHaveText("Mute");
+      expect(await rowLayout(page), "unmuted").toEqual(before);
+      // The row fits the panel.
+      await expect(page.getByTestId("online-call-hang-up")).toBeInViewport({ ratio: 1 });
+    });
+  }
+
+  test("Invite to talk calls the friend; in the call, who speaks, Mute and Hang up", async ({ page }) => {
     await startGame(page);
     await page.getByTestId("online-call-talk").click();
     await expect(page.getByTestId("online-call-calling")).toHaveText("Calling your friend…");
@@ -67,12 +142,12 @@ test.describe("voice calls", () => {
     await expect(page.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
     await page.getByTestId("online-call-mute").click();
     await expect(page.getByTestId("online-call-mute")).toHaveText("Mute");
-    // The call bar fits the panel.
+    // The Talk section fits the panel.
     await expect(bar(page)).toBeInViewport();
     await page.getByTestId("online-call-hang-up").click();
     await expect(notice(page)).toContainText("Call ended.");
     expect(await presses(page)).toEqual(["talk", "mute", "unmute", "hangUp"]);
-    // Close the message; Talk is back.
+    // Close the message; Invite to talk is back.
     await page.getByTestId("online-call-dismiss").click();
     await expect(notice(page)).toHaveCount(0);
     await expect(page.getByTestId("online-call-talk")).toBeVisible();

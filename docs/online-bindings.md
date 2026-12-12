@@ -118,6 +118,20 @@ back in the log like any other entry; it is never part of the game (`log.ts`
 leaves it out). An entry restored from the session file has `text: ""`: the
 file keeps a chat's place, never its words; show nothing for it.
 
+### `online_chat(action: ChatAction) → void`
+
+A press on the chat's header (chat asks first; `src-tauri/src/online/chat.rs`):
+`"invite" | "accept" | "decline" | "cancel" | "end" | "dismiss"` (`cancel`
+takes back our invitation, `end` ends the open chat for both, `dismiss` closes
+the last notice). Rust's chat machine decides everything: a press that does not
+fit is refused with its reason ("There is no invitation to answer.", "Chat is
+already open.", "Your friend's app is older, so chat is open without asking.",
+"Chat is not available now."), and the window shows the next `chat` event.
+`online_send` of a chat message is refused unless chat is open ("Chat is not
+open. Invite your friend to chat first."). A friend's chat message that arrives
+while chat is not open comes in the log with `text: ""`, like one restored from
+the session file: show nothing for it.
+
 ### `online_call(action: CallAction) → void`
 
 A press on the call bar ([voice-channel-plan.md](voice-channel-plan.md)):

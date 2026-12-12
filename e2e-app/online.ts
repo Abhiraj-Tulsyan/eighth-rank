@@ -366,6 +366,18 @@ export async function typeInto(app: App, input: Awaited<ReturnType<App["$"]>>, w
     throw new Error(`the field holds ${JSON.stringify(typed)}, not ${JSON.stringify(words)}`);
 }
 
+/** Chat asks first: `inviter` presses Invite to chat, the other app accepts; both show the box. */
+export async function openChat(inviter: App, friend: App): Promise<void> {
+  await clickTestId(inviter, "online-chat-invite", 30_000);
+  await waitForText(inviter, "online-chat-waiting", "Waiting for your friend…");
+  await waitForText(friend, "online-chat-invited", "Your friend wants to chat.", 30_000);
+  await clickTestId(friend, "online-chat-accept");
+  await Promise.all([
+    waitForTestId(inviter, "online-chat-input", 30_000),
+    waitForTestId(friend, "online-chat-input", 30_000),
+  ]);
+}
+
 /** The chat as shown, oldest first: "You: …" or "Friend: …" (read in the page). */
 export async function chatLines(app: App): Promise<string[]> {
   return app.execute(() =>

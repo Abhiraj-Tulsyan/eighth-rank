@@ -24,8 +24,11 @@ import {
   clickTestId,
   exists,
   type Online,
+  openChat,
+  sayInChat,
   startGame,
   startOnline,
+  waitForChat,
   waitForTestId,
   waitForText,
 } from "./online";
@@ -203,5 +206,63 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       // After the hang-up the speaker is silent although the microphone still hears the tone.
       expect(await speakerTone(2_000)).toBeLessThan(1e-4);
     }
+  }, 300_000);
+
+  it("chat and a call at the same time, each with its own invitation: ending one never ends the other", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    online = await startOnline({ voice: fake.voice });
+    const { A, B } = online;
+    // Screenshots of each state of the panel (E2E_APP_CHAT_SHOTS keeps them where you want them).
+    const shots = process.env.E2E_APP_CHAT_SHOTS || mkdtempSync(join(dir, "chat-shots-"));
+    await startGame(online);
+    await waitForTestId(A.app, "online-call-talk", 30_000);
+    await waitForTestId(A.app, "online-chat-invite", 30_000);
+    await A.app.saveScreenshot(join(shots, "1-idle.png"));
+    // A invites to both; B sees both invitations, each with Accept and Decline.
+    await clickTestId(A.app, "online-chat-invite");
+    await clickTestId(A.app, "online-call-talk");
+    await waitForTestId(B.app, "online-chat-invited", 30_000);
+    await waitForTestId(B.app, "online-call-ringing", 30_000);
+    await waitForText(A.app, "online-chat-waiting", "Waiting for your friend…");
+    await waitForText(A.app, "online-call-calling", "Calling your friend…");
+    await A.app.saveScreenshot(join(shots, "2-invited-waiting.png"));
+    await B.app.saveScreenshot(join(shots, "3-friend-invited.png"));
+    await clickTestId(B.app, "online-chat-accept");
+    await clickTestId(B.app, "online-call-accept");
+    await Promise.all(
+      [A.app, B.app].flatMap((app) => [
+        waitForTestId(app, "online-call-on", 30_000),
+        waitForTestId(app, "online-chat-input", 30_000),
+      ]),
+    );
+    await sayInChat(A.app, "can you hear me?");
+    await waitForChat(B.app, ["Friend: can you hear me?"]);
+    await sayInChat(B.app, "yes, loud and clear");
+    await waitForChat(A.app, ["You: can you hear me?", "Friend: yes, loud and clear"]);
+    await A.app.saveScreenshot(join(shots, "4-chat-and-call.png"));
+    // Mute keeps the row as it was (checked in the browser tests); here, its picture.
+    await clickTestId(A.app, "online-call-mute");
+    await waitForText(A.app, "online-call-mute", "Unmute");
+    await A.app.saveScreenshot(join(shots, "5-muted.png"));
+    console.warn(`[real-app] chat and talk screenshots: ${shots}`);
+    // B ends the chat: both told; the call goes on.
+    await clickTestId(B.app, "online-chat-end");
+    await waitForText(A.app, "online-chat-notice", "Chat ended.", 30_000);
+    for (const app of [A.app, B.app]) expect(await exists(app, "online-call-on")).toBe(true);
+    // Chat again, then hang up: the chat goes on.
+    await openChat(A.app, B.app);
+    await clickTestId(A.app, "online-call-hang-up");
+    for (const app of [A.app, B.app]) {
+      await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
+      expect(await exists(app, "online-chat-input")).toBe(true);
+    }
+    await new Promise((done) => setTimeout(done, 1_100));
+    await sayInChat(B.app, "still here after the call");
+    await waitForChat(A.app, [
+      "You: can you hear me?",
+      "Friend: yes, loud and clear",
+      "Friend: still here after the call",
+    ]);
   }, 300_000);
 });

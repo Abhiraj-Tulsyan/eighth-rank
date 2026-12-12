@@ -92,17 +92,25 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
 - **Relay** (`workers/online-relay`): the `voice-*` messages, Cloudflare's API with the App ID and
   Secret as Worker secrets, the monthly ledger with leases and an alarm in the Budget object
   ([online-relay-protocol.md](online-relay-protocol.md) §11).
-- **Window**: the call bar in the online game: Talk, "Your friend wants to talk." with Accept and
-  Decline, who is speaking, Mute, Hang up, and each message in plain words.
+- **Window**: the **Talk** section of the online game, directly below the chat (owner,
+  2026-12-12: "it should come below where chat is"), above the game's buttons: **Invite to
+  talk**, "Your friend wants to talk." with Accept and Decline, then one row with who is speaking,
+  **Mute** and **Hang up** that keeps its layout muted or not (Mute is as wide as "Unmute", the
+  muted mark beside a name keeps its room), and each message in plain words. Chat asks first in
+  the same way (Invite to chat, Accept, Decline, End chat; docs/online-play.md §7); the two are
+  independent, and both may be open at once.
 
 ### 0.3 Decided while building (these replace the sections below where they differ)
 
 1. **Message types `0x80–0x84`** (from the reserved `0x80–0xFF`), not `0x40–0x47`: the design
    keeps `0x40–0x5F` for a lobby. They are `Message::Call`, never a game message, so the window's
    game log never sees them.
-2. **Capability in `hello`**: an app that takes calls says its version with the build metadata
-   `+calls` (`0.7.0+calls`). Apps of 0.6.0 read the friend's version and ignore it, and they refuse
-   unknown message types, so no call message is ever sent to an app whose hello lacks the mark.
+2. **Capability in `hello`**: an app says its version with the build metadata `+calls.chat`
+   (`0.7.0+calls.chat`): `calls` means it takes calls (`0x80–0x84`), `chat` that its chat asks
+   first (chat invitations `0x61–0x64`). Each is checked on its own; a version too long for
+   both marks within hello's 32 bytes carries neither. Apps of 0.6.0 read the friend's version
+   and ignore it, and they refuse unknown message types, so no call or chat invitation is ever
+   sent to an app whose hello lacks the mark.
    The relay says `"voice": true` in `ticket` and `resumed`; no `voice-*` goes to a relay that did
    not. Talk shows only when both apps and the relay can; with an old friend's app the bar says
    "Your friend's app is too old for calls."
