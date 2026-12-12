@@ -11,10 +11,10 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-const SCRIPT = fileURLToPath(new URL("../../../scripts/relay-stats.mjs", import.meta.url));
+/** Tests run from the repository's root (`pnpm relay:test`, `pnpm test`). */
+const SCRIPT = join(process.cwd(), "scripts", "relay-stats.mjs");
 const KEY = "made-up-stats-key-0123456789abcdef0123456789abcdef0123456789abcd";
 
 const DAYS = [

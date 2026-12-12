@@ -12,14 +12,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 // @ts-expect-error: a plain JavaScript module without types
 import { variables, workerQuery } from "../../../scripts/relay-usage-live.mjs";
 import { USAGE_QUERY, usageVariables } from "../src/usage";
 import { ACCOUNT_ID, ANALYTICS_TOKEN } from "./fake-graphql";
 
-const SCRIPT = fileURLToPath(new URL("../../../scripts/relay-usage-live.mjs", import.meta.url));
+/** Tests run from the repository's root (`pnpm relay:test`, `pnpm test`). */
+const SCRIPT = join(process.cwd(), "scripts", "relay-usage-live.mjs");
 
 let server: Server;
 let url = "";

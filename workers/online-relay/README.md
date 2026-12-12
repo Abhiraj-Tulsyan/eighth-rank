@@ -109,7 +109,7 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   pnpm relay:usage-live   # the same question once, read-only, from those files: totals only, never the token
   ```
 - **Deploys and running games.** Durable Objects take new code with the default
-  *deferred* update: an object that hibernates (a room between moves) picks it
+  _deferred_ update: an object that hibernates (a room between moves) picks it
   up at its next event and its WebSockets stay open; one still busy after 5
   minutes is updated then, which closes its sockets. Keep that default (no
   `immediate` code-update strategy, no `--durable-objects-code-update-mode`):
