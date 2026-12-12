@@ -21,9 +21,9 @@ import {
   type AppInfo_Serialize,
   commands,
   type MockCommandHandlers,
-  mockCommands,
   type PersonalPuzzle_Serialize,
 } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { MaterialEngineTransport } from "@/test/e2e/materialEngine";
 import {
   forkPuzzle,
@@ -92,7 +92,7 @@ function backend(puzzles: PersonalPuzzle_Serialize[] = [], overrides: Partial<Mo
   const stored = new Map<string, string>();
   const mine = new Map(puzzles.map((p) => [p.id, p]));
   const games = new Map<string, string>();
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
     settingsSet: ({ key, valueJson }) => {

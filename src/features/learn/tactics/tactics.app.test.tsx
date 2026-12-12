@@ -18,7 +18,8 @@ import { setTransportFactory } from "@/engine/engineStore";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import type { SquareSvg } from "@/features/board/Board";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
-import { type AppInfo_Serialize, type MockCommandHandlers, mockCommands, type Puzzle } from "@/lib/bindings";
+import type { AppInfo_Serialize, MockCommandHandlers, Puzzle } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { BACK_RANK_ROUND, MATE_IN_1_ROUND, roundFrom, TACTICS_TEST_PUZZLES } from "@/test/e2e/tacticsPuzzles";
 import { renderApp } from "@/test/render";
 
@@ -65,7 +66,7 @@ const HEALTHY: AppInfo_Serialize = {
 
 /** A backend with the test rounds; settings are kept (as the database keeps them). */
 function backend(stored = new Map<string, string>(), overrides: Partial<MockCommandHandlers> = {}) {
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
     settingsSet: ({ key, valueJson }) => {

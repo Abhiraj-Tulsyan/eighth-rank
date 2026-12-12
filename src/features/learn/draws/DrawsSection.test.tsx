@@ -16,7 +16,7 @@ import type { SquareName } from "@/features/game/game";
 import { resetLearnStore } from "@/features/learn/learnStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
-import { mockCommands } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useDrawsStore } from "./drawsStore";
 
@@ -29,7 +29,7 @@ const verdict = () => screen.getByTestId("draws-verdict");
 /** The backend, with the settings kept as the database would keep them. */
 function backend(stored: Record<string, string> = {}) {
   const saved: { key: string; valueJson: string }[] = [];
-  mockCommands({
+  mockAppCommands({
     appInfo: () => ({
       version: "0.1.0",
       dataDir: "/data/org.eighthrank.chess",

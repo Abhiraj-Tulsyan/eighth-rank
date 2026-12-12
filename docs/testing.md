@@ -174,6 +174,12 @@ left to each test file:
     replace a module's dependencies with `vi.mock`.
   - `src/test/isolation.test.tsx` guards all of this: its first test leaves a
     mess everywhere, its second fails if anything is left.
+  - A test that starts the whole app mocks the backend with
+    `mockAppCommands` (`src/test/appCommands.ts`): the commands the app sends
+    by itself at start (`online_saved`, `error_reports_pending`,
+    `update_check`) are answered as a fresh real app answers them, under the
+    test's own handlers, so the output has no "No mock handler registered"
+    lines from them.
 - **Browser tests (Playwright):** each test gets a new browser context (fresh
   page, storage and mocked backend). There is no `beforeAll`, no
   `describe.serial` and no shared page. The test server is never reused
