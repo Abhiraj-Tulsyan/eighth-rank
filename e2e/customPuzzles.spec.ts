@@ -217,12 +217,19 @@ test.describe("create your own puzzle", () => {
 
     // Delete, after a confirmation.
     await puzzleMenu(page, "Delete", 0);
-    await expect(page.getByText("Delete this puzzle for good?")).toBeVisible();
-    await page.getByRole("menuitem", { name: "Keep it" }).click();
+    await expect(page.getByText("Are you sure?")).toBeVisible();
+    // Keep and Delete side by side, Keep on the left.
+    const keep = page.getByTestId("delete-confirm").getByRole("button", { name: "Keep" });
+    const sure = page.getByTestId("delete-confirm").getByRole("button", { name: "Delete" });
+    const [k, d] = await Promise.all([keep.boundingBox(), sure.boundingBox()]);
+    if (!k || !d) throw new Error("no layout");
+    expect(Math.abs(k.y - d.y)).toBeLessThanOrEqual(2);
+    expect(k.x + k.width).toBeLessThanOrEqual(d.x);
+    await keep.click();
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(rows(page)).toHaveCount(1);
     await puzzleMenu(page, "Delete", 0);
-    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page.getByTestId("delete-confirm").getByRole("button", { name: "Delete" }).click();
     await expect(rows(page)).toHaveCount(0);
     await expect(page.getByTestId("custom-puzzles-empty")).toBeVisible();
   });
@@ -281,8 +288,8 @@ test.describe("create your own puzzle", () => {
     await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (2)");
     // Delete asks first, in the menu; then only that puzzle goes.
     await puzzleMenu(page, "Delete", 0);
-    await expect(page.getByRole("menu").getByText("Delete this puzzle for good?")).toBeVisible();
-    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await expect(page.getByRole("menu").getByText("Are you sure?")).toBeVisible();
+    await page.getByTestId("delete-confirm").getByRole("button", { name: "Delete" }).click();
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("Mate on f7");
     await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (1)");

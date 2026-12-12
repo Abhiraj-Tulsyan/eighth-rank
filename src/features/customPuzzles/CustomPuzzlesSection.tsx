@@ -330,9 +330,20 @@ function SolveView({
  * Delete, which asks first, in the menu itself.
  */
 function PuzzleMenu({ puzzle }: { puzzle: CustomPuzzle }) {
+  const [opened, setOpened] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const close = () => {
+    setOpened(false);
+    setConfirming(false);
+  };
   return (
-    <Menu position="bottom-end" shadow="md" withArrow onClose={() => setConfirming(false)}>
+    <Menu
+      position="bottom-end"
+      shadow="md"
+      withArrow
+      opened={opened}
+      onChange={(open) => (open ? setOpened(true) : close())}
+    >
       <Menu.Target>
         <ActionIcon variant="subtle" color="gray" aria-label="Puzzle menu" className={own.menuButton}>
           <IconDots size={18} />
@@ -340,18 +351,28 @@ function PuzzleMenu({ puzzle }: { puzzle: CustomPuzzle }) {
       </Menu.Target>
       <Menu.Dropdown>
         {confirming ? (
-          <>
-            <Menu.Label>Delete this puzzle for good?</Menu.Label>
-            {/* Keep it where Delete was: a double click never deletes. */}
-            <Menu.Item>Keep it</Menu.Item>
-            <Menu.Item
-              color="red"
-              leftSection={<IconTrash size={14} />}
-              onClick={() => void store().remove(puzzle.id)}
-            >
-              Delete
-            </Menu.Item>
-          </>
+          <Stack gap={8} p={8} data-testid="delete-confirm">
+            <Text size="sm" fw={600}>
+              Are you sure?
+            </Text>
+            {/* Keep on the left, under where Delete was clicked: a double click never deletes. */}
+            <Group gap="xs" wrap="nowrap">
+              <Button size="xs" variant="default" onClick={close}>
+                Keep
+              </Button>
+              <Button
+                size="xs"
+                color="red"
+                leftSection={<IconTrash size={14} />}
+                onClick={() => {
+                  close();
+                  void store().remove(puzzle.id);
+                }}
+              >
+                Delete
+              </Button>
+            </Group>
+          </Stack>
         ) : (
           <MenuItems puzzle={puzzle} onDelete={() => setConfirming(true)} />
         )}

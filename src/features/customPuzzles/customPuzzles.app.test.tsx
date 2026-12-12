@@ -143,6 +143,9 @@ async function openMadeByYou() {
 
 /** An item of the open "⋯" menu (Mantine's menus never finish opening in jsdom: they count as hidden). */
 const menuItem = (name: string) => screen.findByRole("menuitem", { name, hidden: true });
+/** A button of the delete confirmation ("Are you sure?": Keep, Delete side by side). */
+const confirmButton = (name: string) =>
+  within(screen.getByTestId("delete-confirm")).findByRole("button", { name, hidden: true });
 
 describe("creating a puzzle", () => {
   it("from an empty board to a saved puzzle: the position fixed, the solution played with the engine's help, a name", async () => {
@@ -413,12 +416,12 @@ describe("the puzzles you made", () => {
 
     await userEvent.click(older().getByRole("button", { name: "Puzzle menu" }));
     await userEvent.click(await menuItem("Delete"));
-    expect(await screen.findByText("Delete this puzzle for good?")).toBeInTheDocument();
-    await userEvent.click(await menuItem("Keep it"));
+    expect(await screen.findByText("Are you sure?")).toBeInTheDocument();
+    await userEvent.click(await confirmButton("Keep"));
     expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(2);
     await userEvent.click(older().getByRole("button", { name: "Puzzle menu" }));
     await userEvent.click(await menuItem("Delete"));
-    await userEvent.click(await menuItem("Delete"));
+    await userEvent.click(await confirmButton("Delete"));
     await waitFor(() => expect(screen.getAllByTestId("custom-puzzle-row")).toHaveLength(1));
     expect(screen.getByTestId("custom-puzzle-row")).toHaveTextContent("Back rank");
     expect(screen.getByTestId("custom-puzzles-title")).toHaveTextContent("Your puzzles (1)");
@@ -554,15 +557,15 @@ describe("the puzzles you made", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
     await userEvent.click(await menuItem("Delete"));
-    expect(await screen.findByText("Delete this puzzle for good?")).toBeInTheDocument();
-    await userEvent.click(await menuItem("Keep it"));
+    expect(await screen.findByText("Are you sure?")).toBeInTheDocument();
+    await userEvent.click(await confirmButton("Keep"));
     expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete")).toHaveLength(0);
     expect(screen.getByTestId("custom-puzzle-name")).toHaveTextContent("Scholar's mate");
     await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
     // Opened again, the menu asks nothing until Delete is chosen.
-    expect(screen.queryByText("Delete this puzzle for good?")).toBeNull();
+    expect(screen.queryByText("Are you sure?")).toBeNull();
     await userEvent.click(await menuItem("Delete"));
-    await userEvent.click(await menuItem("Delete"));
+    await userEvent.click(await confirmButton("Delete"));
     // Gone: back to the list, now empty.
     expect(await screen.findByTestId("custom-puzzles-empty")).toBeInTheDocument();
     expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete").map((c) => c.args)).toEqual([
