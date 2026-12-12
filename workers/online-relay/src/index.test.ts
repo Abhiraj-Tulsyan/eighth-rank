@@ -5,7 +5,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { App, create, HttpRefusal, join, newRoom, startGame } from "../test/client";
 import { counted, IP, setUp, tearDown } from "../test/fakes";
 import { SALT } from "../test/runtime";
@@ -233,6 +233,15 @@ describe("GET /v1/stats", () => {
     const unknown = await relay.http("/nothing-here");
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual(await unknown.json());
+  });
+
+  test("a token longer than 256 characters is refused (404) before it is hashed", async () => {
+    const relay = setUp({ env: { STATS_TOKEN: TOKEN } });
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const long = "x".repeat(1024 * 1024);
+    const response = await read(relay, "?from=2026-12-11&to=2026-12-11", bearer(long));
+    expect(response.status).toBe(404);
+    expect(encode.mock.calls.filter(([text]) => (text?.length ?? 0) > 256)).toEqual([]);
   });
 
   test("when STATS_TOKEN is not set, even a guess is 404", async () => {

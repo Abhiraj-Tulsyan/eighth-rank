@@ -729,6 +729,18 @@ describe("health numbers: each counter moves on its event", () => {
     });
   });
 
+  test("a stranger's huge text on /resume (8 MiB) is refused 4400 without being encoded", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    const stranger = new App(await relay.open(`/v2/resume/${g.room}`));
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    stranger.send(`{"type":"resume","ticket":"${"A".repeat(8 * 1024 * 1024)}"}`);
+    await stranger.refused("bad-first");
+    expect(encode.mock.calls.filter(([text]) => (text?.length ?? 0) > 4096)).toEqual([]);
+    // The game goes on.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+  });
+
   test("resumes: ok, expired, not valid, another session, replaced", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());

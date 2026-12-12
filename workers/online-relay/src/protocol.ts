@@ -144,8 +144,13 @@ export const OPEN = 1;
 /**
  * A control message from the app: a JSON object with a string `type`, or null.
  * At most 256 bytes; a voice message (`VOICE_TYPES`) at most 4,096.
+ *
+ * The runtime takes text messages of up to 32 MiB, so the length is checked
+ * before anything is encoded or parsed: UTF-8 never has fewer bytes than the
+ * text has UTF-16 units, so a text longer than 4,096 units is over the limit.
  */
 export function readControl(message: string): ({ type: string } & Record<string, unknown>) | null {
+  if (message.length > VOICE_CONTROL_MAX) return null;
   const size = new TextEncoder().encode(message).byteLength;
   if (size > VOICE_CONTROL_MAX) return null;
   let value: unknown;

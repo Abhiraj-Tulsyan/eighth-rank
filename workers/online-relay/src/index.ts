@@ -41,6 +41,8 @@ export { Budget, Room };
 
 /** The longest range /v1/stats answers in one request (the rows kept). */
 const STATS_MAX_DAYS = 90;
+/** The longest bearer token /v1/stats reads (ours: 64 hex characters). */
+export const STATS_TOKEN_MAX = 256;
 
 const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
@@ -75,7 +77,8 @@ async function stats(request: Request, env: Env, url: URL): Promise<Response> {
   if (!(await env.RATE_LIMITER.limit({ key: await limitKey(env, request, "stats") })).success)
     return notFound();
   const token = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
-  if (!(await sameSecret(token, env.STATS_TOKEN))) return notFound();
+  // A token longer than any we make is refused before it is hashed.
+  if (token.length > STATS_TOKEN_MAX || !(await sameSecret(token, env.STATS_TOKEN))) return notFound();
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? "";
   const span = (Date.parse(to) - Date.parse(from)) / 86_400_000;
