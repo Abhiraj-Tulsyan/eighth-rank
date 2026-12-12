@@ -347,6 +347,18 @@ left'   = left − charged + increment
     was stamped before it.
   - The waiting app sends a `flag-claim` when its estimate of relay time passes the
     deadline, and again each second if the claim arrived early.
+  - A flag is final only once Rust's **horizon** is past the deadline: every frame
+    of the friend's stamped up to the horizon is held. Rust takes it from the
+    friend's frames and syncs, and from the relay's time on a connection that has
+    stayed open since our last move's receipt came on it, **but only once the
+    friend's frames from before that connection was seated are all held** and
+    nothing is known to be missing (0.7.1, G2). Without that, a reconnect could
+    pass a frame the friend sent while we were away (the relay keeps no copy, the
+    friend resends it when it hears we are back): you offer a draw and drop, your
+    friend accepts, you come back and your waiting move goes out, and your app
+    must not see your friend lose on time before the late acceptance arrives
+    (`Session::horizon`). A rematch begun on a connection open since before it
+    needs no such wait (`Session::begun_after`).
   - When the opponent cannot checkmate by any legal sequence of moves, the game is
     drawn, as in the local game (FIDE 6.9, `outcomeOf`).
 - **Same answer on both sides.** Both apps hold the same stamps and the same reported

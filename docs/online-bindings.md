@@ -338,7 +338,9 @@ promised yet.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,
-  "decisions from absence").
+  "decisions from absence"), the last only once every frame of the friend's
+  stamped before that connection was seated is held and none is known to be
+  missing (online-play.md §6).
 
 ### Why online play ended (`OnlineEnd`)
 

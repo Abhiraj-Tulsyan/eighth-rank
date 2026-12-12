@@ -283,6 +283,10 @@ pub struct Session {
     conn: u64,
     /// The latest relay time seen on the current connection.
     relay_time: Option<u64>,
+    /// The relay time at which the relay seated the current connection
+    /// (`created`, `joined` or `resumed`): from then on it forwards the
+    /// friend's frames to it, in order (the horizon, G2).
+    seated_at: Option<u64>,
     attempt: u32,
     reconnect_at: Option<u64>,
     /// When the relay last closed us with 4400 (resumed once; a second
@@ -412,6 +416,7 @@ impl Session {
             link: Link::Down,
             conn: 0,
             relay_time: None,
+            seated_at: None,
             attempt: 0,
             reconnect_at: None,
             protocol_closed_at: None,
@@ -1020,6 +1025,7 @@ impl Session {
         };
         self.conn += 1;
         self.relay_time = None;
+        self.seated_at = None;
         // Receipts come on the connection a frame went out on.
         self.probes.clear();
         self.link = Link::Open {
@@ -1057,12 +1063,13 @@ impl Session {
         }
     }
 
-    fn seated(&mut self, now: u64, resumed: bool) {
+    fn seated(&mut self, now: u64, resumed: bool, relay_now: u64) {
         if let Link::Open { endpoint, .. } = self.link {
             self.link = Link::Open {
                 endpoint,
                 seated: true,
             };
+            self.seated_at = Some(relay_now);
         }
         self.attempt = 0;
         self.ever_seated = true;
@@ -1345,7 +1352,7 @@ impl Session {
                 }
                 self.code_ticket = Some(ticket);
                 self.code_expires = expires;
-                self.seated(now, false);
+                self.seated(now, false, t);
                 self.emit_waiting();
             }
             ControlIn::Joined {
@@ -1360,7 +1367,7 @@ impl Session {
                 }
                 self.code_ticket = Some(ticket);
                 self.join_attempt = attempt.unwrap_or(1);
-                self.seated(now, false);
+                self.seated(now, false, t);
                 if let Some(msg) = self.my_pake.clone() {
                     let f = frame::handshake(self.me, self.join_attempt, &Handshake::Pake(msg));
                     self.queue(Out::Bytes(f));
@@ -1431,7 +1438,7 @@ impl Session {
             } => {
                 self.saw_relay_time(t);
                 self.relay_voice = voice;
-                self.seated(now, true);
+                self.seated(now, true, t);
                 if state == RoomState::Waiting {
                     if self.me == Role::Creator && self.seat_ticket.is_none() {
                         // Confirmed already: the game may have started before
@@ -2816,17 +2823,29 @@ impl Session {
         }
     }
 
-    /// Every friend's frame stamped after our latest move and at or before
-    /// this relay time is held (docs/online-bindings.md, "Flags and the horizon").
+    /// Every friend's frame stamped at or before this relay time is held
+    /// (docs/online-bindings.md, "Flags and the horizon").
     pub fn horizon(&self, game: u32) -> Option<u64> {
         let log = self.logs.get(&game)?;
         let from_friend = log.peer_horizon();
-        // Our latest move's receipt came on this very connection, which has
-        // stayed open since: the relay forwarded us everything after it.
+        // The relay forwards the friend's frames to this connection, in order,
+        // from the moment it seated it. Our latest move's receipt came on this
+        // very connection, which has stayed open since: everything the friend
+        // sent up to the latest relay time seen here is held, except frames
+        // stamped before the seating, while we were away (the relay kept no
+        // copy; the friend sends them again when it hears we are back). So
+        // this counts only once those are held too, and while nothing is
+        // known to be missing (G2: else a flag could fall here before the
+        // friend's late acceptance of a draw arrives).
+        let caught_up = !log.missing_from_peer()
+            && self.seated_at.is_some_and(|seated| {
+                from_friend.is_some_and(|h| h >= seated) || self.begun_after(game, seated)
+            });
         let on_this_line = log
             .last_own_move()
             .filter(|m| {
-                m.receipt_conn == Some(self.conn)
+                caught_up
+                    && m.receipt_conn == Some(self.conn)
                     && self.is_seated()
                     && m.certain()
                     && m.stamp() == m.receipt_stamp
@@ -2836,6 +2855,34 @@ impl Session {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// Whether the friend can have stamped no frame of `game` at or before
+    /// relay time `t` (then none was sent while we were away from a
+    /// connection seated at `t`). A rematch's frames come only after the
+    /// friend's app had one of our rematch frames of the game before (the
+    /// offer it accepted, or our accept): so when all of those are certainly
+    /// stamped after `t`. (Game 1 needs no such rule: the friend's hello opens
+    /// it, so its frames held always reach past the first seating.)
+    fn begun_after(&self, game: u32, t: u64) -> bool {
+        if game <= 1 {
+            return false;
+        }
+        let Some(before) = self.logs.get(&(game - 1)) else {
+            return false;
+        };
+        let mut ours = before
+            .own
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.message,
+                    Message::Game(OnlineMessage::RematchOffer | OnlineMessage::RematchAccept)
+                )
+            })
+            .peekable();
+        ours.peek().is_some()
+            && ours.all(|e| e.certain() && e.stamp().is_some_and(|stamp| stamp > t))
     }
 
     fn check_claims(&mut self, now: u64, game: u32) {

@@ -272,6 +272,133 @@ fn after_a_sleep_a_flag_waits_for_proof_that_nothing_was_missed() {
     );
 }
 
+/// G2 (research-online-robustness.md): A offers a draw on its turn and its
+/// network drops; B accepts while A is away (the relay delivers nothing to an
+/// absent seat and keeps no copy); A comes back and the move it made offline
+/// goes out first, stamped after B's acceptance, its receipt on the new
+/// connection. A's horizon must stay below the acceptance until A holds it:
+/// otherwise A's window could see B lose on time (the draw arriving later),
+/// while B's window shows a draw.
+#[test]
+fn a_reconnect_does_not_pass_the_friends_frames_sent_while_we_were_away() {
+    // B's link is slow (1 s each way), A's fast: A's move's receipt comes
+    // long before B's resend of the acceptance.
+    let mut net = Net::started_on(62, (30, 30), [Some((30, 30)), Some((1_000, 1_000))]);
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(3_000);
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(3_000);
+    let offer = net
+        .send_now(0, OnlineMessage::DrawOffer { ply: 2 })
+        .unwrap();
+    net.run_for(3_000);
+    assert!(
+        net.window_view(1, 1)
+            .iter()
+            .any(|e| matches!(e.message, OnlineMessage::DrawOffer { .. })),
+        "B sees the offer"
+    );
+    // A's network drops: the relay notices at once, A's app soon after, and
+    // A cannot get back for 3 s.
+    net.cut_now(0, 50, 100);
+    net.run_for(150);
+    assert_eq!(
+        net.apps[0].session.as_ref().unwrap().connection_label(),
+        "reconnecting"
+    );
+    net.sleep_now(0, 3_000);
+    net.run_for(50);
+    let accept = net
+        .send_now(
+            1,
+            OnlineMessage::DrawAccept {
+                offer_seq: offer.seq,
+            },
+        )
+        .unwrap();
+    // Meanwhile A plays on, offline: its move waits for the connection.
+    net.send_now(0, mv(2)).unwrap();
+    net.run_for(2_500);
+    let accepted_at = net.apps[1]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .own(accept.seq)
+        .and_then(|e| e.receipt_stamp)
+        .expect("the relay stamped B's acceptance while A was away");
+    let mut a_move_back = false;
+    let mut passed = None;
+    for _ in 0..400 {
+        net.run_for(25);
+        let s = net.apps[0].session.as_ref().unwrap();
+        let log = s.log(1).unwrap();
+        let held = log.recv_upto() >= accept.seq;
+        if held {
+            break;
+        }
+        let mine = log.last_own_move().unwrap();
+        if mine.receipt_stamp.is_some_and(|t| t > accepted_at) {
+            a_move_back = true;
+        }
+        if s.horizon(1).is_some_and(|h| h >= accepted_at) {
+            passed = Some(s.horizon(1));
+        }
+    }
+    assert!(
+        a_move_back,
+        "A's move went out after B's acceptance was stamped"
+    );
+    assert_eq!(
+        passed, None,
+        "A's horizon passed B's acceptance ({accepted_at}) before A held it"
+    );
+    net.run_for(20_000);
+    agree(&net, 1);
+    // Once held, the horizon moves on (B's later frames and syncs).
+    let h = net.apps[0].session.as_ref().unwrap().horizon(1);
+    assert!(h.is_some_and(|h| h >= accepted_at), "{h:?}");
+}
+
+/// The other side of G2: on a connection open since before a rematch
+/// began, the friend can have sent nothing in the new game while we were
+/// away (we never were). So if the friend's app is gone without a word in
+/// the new game, its flag still falls here: the horizon follows the relay's
+/// time (`Session::begun_after`).
+#[test]
+fn after_a_rematch_the_friends_silence_still_counts_on_a_line_open_since_before_it() {
+    let mut net = Net::started(63, (30, 30));
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.run_for(2_000);
+    net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.run_for(2_000);
+    // The creator's app is gone for good as the joiner accepts: it never
+    // hears of game 2, and sends nothing in it.
+    net.cut_now(0, 10, 10_000_000);
+    net.sleep_now(0, 10_000_000);
+    net.run_for(20);
+    net.send_now(1, OnlineMessage::RematchAccept).unwrap();
+    net.run_for(2_000);
+    assert_eq!(net.apps[0].session.as_ref().unwrap().current_game(), 1);
+    assert_eq!(net.apps[1].session.as_ref().unwrap().current_game(), 2);
+    // Game 2: the joiner is White.
+    net.send_now(1, mv(0)).unwrap();
+    net.run_for(2_000);
+    let s = net.apps[1].session.as_ref().unwrap();
+    let log = s.log(2).unwrap();
+    assert!(log.peer.is_empty(), "nothing from the creator in game 2");
+    assert_eq!(log.peer_horizon(), None);
+    let moved = log.last_own_move().unwrap().receipt_stamp.unwrap();
+    // White's move started Black's clock: 5 min + 0.5 s.
+    let deadline = moved + 300_000 + 500;
+    net.run_for(301_000);
+    net.send_now(1, OnlineMessage::FlagClaim).unwrap();
+    net.run_for(2_000);
+    let h = net.apps[1].session.as_ref().unwrap().horizon(2);
+    assert!(h.is_some_and(|h| h > deadline), "{h:?} vs {deadline}");
+}
+
 #[test]
 fn a_long_absence_never_sends_a_resend_storm() {
     // B is away; A sends until 16 messages wait; then B comes back: the

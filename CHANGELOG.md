@@ -135,6 +135,12 @@ All notable changes are listed here. The format follows
   shows "The game is over. Waiting for your friend's app to confirm the result." meanwhile, and
   nothing is saved as finished before. If your friend's app is gone before it confirms, the
   game is kept unfinished instead of with a guessed result.
+- **Online games: a draw accepted while you were offline is never lost to a flag.** If you
+  offered a draw, lost your connection, and your friend accepted while you were away, the move
+  you had made meanwhile went out when you came back, and your app could decide your friend had
+  run out of time before their acceptance reached it: you saw a win on time, your friend a draw.
+  Your app now waits for everything your friend sent while you were away before it decides a
+  flag.
 - **Online games: both pressing Rematch at the same moment starts the rematch.** The two offers
   crossed, both screens showed the rematch as agreed, and the next game never started (since
   0.6.0). Your app now answers the crossing offer for you, and the rematch begins.
