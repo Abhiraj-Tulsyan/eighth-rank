@@ -6,7 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   attemptOf,
   CLOSE_CODES,
@@ -107,6 +107,29 @@ describe("voice messages (§11): the five voice types may be up to 4,096 bytes",
     expect(readControl(sized("voice-ready", 257))).toBeNull();
     expect(readControl(sized("start", 257))).toBeNull();
     expect(readControl(sized("voice-check", 257))?.type).toBe("voice-check");
+  });
+});
+
+describe("a huge text (the runtime takes up to 32 MiB): refused by its length, before it is encoded or parsed", () => {
+  test("8 MiB of text is refused without encoding or parsing it", () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const huge = `{"type":"voice-open","sdp":"${"a".repeat(8 * 1024 * 1024)}"}`;
+      expect(readControl(huge)).toBeNull();
+      expect(encode).not.toHaveBeenCalled();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
+  test("4,097 characters are over the limit whatever they are; 4,096 one-byte characters are read", () => {
+    const sized = (n: number) => `{"type":"voice-open","sdp":"${"a".repeat(n - 30)}"}`;
+    expect(sized(4096)).toHaveLength(4096);
+    expect(readControl(sized(4096))?.type).toBe("voice-open");
+    expect(readControl(sized(4097))).toBeNull();
   });
 });
 

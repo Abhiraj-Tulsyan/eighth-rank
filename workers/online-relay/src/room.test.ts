@@ -24,11 +24,12 @@ import {
   sealed,
   speak,
   startGame,
+  within,
 } from "../test/client";
 import { counted, IP, type ModelRelay, setUp, T0, tearDown } from "../test/fakes";
 import { SECRET } from "../test/runtime";
 import { MINUTE } from "./protocol";
-import { type Facts, Room } from "./room";
+import { BUDGET_TIMEOUT_MS, type Facts, Room } from "./room";
 
 afterEach(tearDown);
 
@@ -222,9 +223,40 @@ describe("the budget's accounting (design §14)", () => {
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start"]);
     await relay.setTime(g.started + 30 * MINUTE);
     await move(g.creator, g.joiner, "creator", 1, 3);
+    // After the frame (forwarded first), on the room's side lane: the report includes it.
+    await relay.settle();
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start", "/report"]);
     expect(relay.runtime.budgetCalls[2]?.body).toMatchObject({ messages: 3, end: false });
-    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 2 });
+    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 3 });
+  });
+
+  test("a Budget that does not answer never delays a move; after 3 s the room gives up on it, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE); // the room's report is due at the next message
+    let answer: () => void = () => undefined;
+    relay.runtime.budgetWaits = (path) =>
+      path === "/report"
+        ? new Promise<void>((resolve) => {
+            answer = resolve;
+          })
+        : null;
+    try {
+      const arrival = Date.now();
+      const frame = sealed("creator", 1, 1);
+      g.creator.send(frame);
+      const receipt = await within(1_500, g.creator.json("receipt"), "the receipt, while the Budget is slow");
+      expect(receipt.stamp).toBe(arrival);
+      expect(readStamped(await within(1_500, g.joiner.binary(), "the forwarded frame")).frame).toEqual(frame);
+      // The room's report waits on the side; after 3 s (real time) the room gives up on it.
+      await new Promise((resolve) => setTimeout(resolve, BUDGET_TIMEOUT_MS + 300));
+      expect(await counted(relay)).toMatchObject({ "errors.budgetTimeout": 1 });
+      expect(await counted(relay)).not.toHaveProperty("errors.budget");
+      // The game goes on, with the next frame at once.
+      await move(g.joiner, g.creator, "joiner", 1, 1);
+    } finally {
+      answer();
+    }
   });
 
   test("a refused connection is counted on a socket that stays", async () => {
@@ -729,6 +761,18 @@ describe("health numbers: each counter moves on its event", () => {
     });
   });
 
+  test("a stranger's huge text on /resume (8 MiB) is refused 4400 without being encoded", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    const stranger = new App(await relay.open(`/v2/resume/${g.room}`));
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    stranger.send(`{"type":"resume","ticket":"${"A".repeat(8 * 1024 * 1024)}"}`);
+    await stranger.refused("bad-first");
+    expect(encode.mock.calls.filter(([text]) => (text?.length ?? 0) > 4096)).toEqual([]);
+    // The game goes on.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+  });
+
   test("resumes: ok, expired, not valid, another session, replaced", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
@@ -790,7 +834,7 @@ describe("health numbers: each counter moves on its event", () => {
     await g.creator.refused("relay-error");
     expect((await g.joiner.json("peer")).state).toBe("away");
     relay.runtime.env.RELAY_SECRET = SECRET;
-    expect(await counted(relay)).toMatchObject({ "errors.exception": 1, "closes.4500": 1 });
+    expect(await counted(relay)).toMatchObject({ "errors.exception.message": 1, "closes.4500": 1 });
   });
 });
 
@@ -909,7 +953,7 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
       headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", "CF-Connecting-IP": IP },
     });
     expect(response.status).toBe(101);
-    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception": 1, "closes.4500": 1 });
+    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception.connect": 1, "closes.4500": 1 });
   });
 
   test("in a close: nothing more happens, and the room goes on", async () => {
@@ -920,6 +964,29 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
     await relay.settle();
     expect(closed).toHaveBeenCalled();
     await move(g.creator, null, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.close": 1 });
+  });
+
+  test("on the side lane: a voice request that fails unexpectedly ends with a definite answer, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    vi.spyOn(room, "voiceCheck").mockRejectedValueOnce(new Error("boom"));
+    g.creator.sendJson({ type: "voice-check", call: "call0001xxxxxxxxxxxxxx" });
+    expect(await g.creator.json("voice-unavailable")).toMatchObject({ reason: "service" });
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.voice": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
+  });
+
+  test("on the side lane: a report that fails unexpectedly is counted, and the game goes on", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE);
+    vi.spyOn(room, "report").mockRejectedValueOnce(new Error("boom"));
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    await move(g.joiner, g.creator, "joiner", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.budget": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
   });
 
   test("even when closing after the error fails too", async () => {

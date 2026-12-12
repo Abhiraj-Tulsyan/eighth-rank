@@ -117,6 +117,10 @@ export interface BudgetState {
     calls: number;
     leases: number;
     limitBytes: number | null;
+    /** Cloudflare's last measure of the voice egress, and what a check takes as used now (src/usage.ts). */
+    measuredBytes: number | null;
+    measuredAt: number | null;
+    measuredNow: number;
   };
 }
 
@@ -327,6 +331,38 @@ export async function startGame(relay: Relay, room: string, countries: [string?,
     tickets: { creator: creatorTicket.ticket as string, joiner: joinerTicket.ticket as string },
     started: creatorTicket.started as number,
   };
+}
+
+/** `promise`, or an error if it does not settle within `ms` (real time). */
+export async function within<T>(ms: number, promise: Promise<T>, what = "an answer"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not come within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * What one seat sees when both seats sent a sealed frame at once: its own
+ * receipt and the other seat's frame, in whichever order they came.
+ */
+export async function receiptAndFrame(app: App) {
+  let receipt: Json | null = null;
+  let forwarded: ReturnType<typeof readStamped> | null = null;
+  while (!receipt || !forwarded) {
+    const event = await app.event();
+    if (event.kind === "binary" && !forwarded) forwarded = readStamped(event.bytes);
+    else if (event.kind === "text" && !receipt) {
+      const value = JSON.parse(event.text) as Json;
+      if (value.type !== "receipt") throw new Error(`expected a receipt, got ${event.text}`);
+      receipt = value;
+    } else throw new Error(`unexpected ${describe(event)}`);
+  }
+  return { receipt, forwarded };
 }
 
 /** Sends a sealed frame and reads its receipt, and (if the other seat is there) the forwarded frame. */

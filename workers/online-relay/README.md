@@ -72,8 +72,10 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   `not-configured`).
 - `deploy` makes the Custom Domain `relay.8thrank.app` (its DNS record and
   certificate) and leaves `workers.dev` and preview URLs off (`wrangler.toml`).
-- Keep `STATS_TOKEN` in the password manager; read the numbers with
-  `curl -H "Authorization: Bearer <token>" "https://relay.8thrank.app/v1/stats?from=YYYY-MM-DD&to=YYYY-MM-DD"`.
+- Keep `STATS_TOKEN` (the relay's stats key: maintainer only) in the password
+  manager and in a file only you can read, `~/.secrets/eighth-rank/online-relay-stats-token`;
+  read the numbers with `pnpm relay:stats` (`scripts/relay-stats.mjs`; `--help`).
+  Without the key the relay answers "not found" (404), as for any unknown address.
 - Firewall (design §5.5, by hand in the dashboard, zone `8thrank.app` → Security):
   a custom rule that blocks requests to `relay.8thrank.app` that are not `GET`
   or whose path does not start with `/v` (keep `/v1/stats` reachable), and one
@@ -95,6 +97,27 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   put any of them in `wrangler.toml`'s `[vars]`: a variable of the same name
   replaces the secret at the next deploy. The month's numbers are in
   `GET /v1/stats` (`voice.*`).
+- **Cloudflare's own measure of the voice egress** (optional; protocol §11.5,
+  `src/usage.ts`): with both secrets set, the Budget asks Cloudflare's GraphQL
+  Analytics API every 5 minutes and a new call fits only if Cloudflare's figure
+  (plus what it cannot show yet) leaves room too. Without them the relay's own
+  meter decides alone. The token needs only Account Analytics: Read:
+
+  ```sh
+  npx wrangler@4.172.1 secret put CF_ACCOUNT_ID       < ~/.secrets/eighth-rank/cf-account-id
+  npx wrangler@4.172.1 secret put CF_ANALYTICS_TOKEN  < ~/.secrets/eighth-rank/cf-analytics-token
+  pnpm relay:usage-live   # the same question once, read-only, from those files: totals only, never the token
+  ```
+- **Deploys and running games.** Durable Objects take new code with the default
+  _deferred_ update: an object that hibernates (a room between moves) picks it
+  up at its next event and its WebSockets stay open; one still busy after 5
+  minutes is updated then, which closes its sockets. Keep that default (no
+  `immediate` code-update strategy, no `--durable-objects-code-update-mode`):
+  apps treat any close code they do not know (Cloudflare documents none for
+  this) as a lost connection and resume with their tickets. Old and new code
+  run side by side for a while (Cloudflare rolls code out gradually), so what
+  the Worker, the rooms and the Budget send each other must stay readable by
+  both versions across one deploy.
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.

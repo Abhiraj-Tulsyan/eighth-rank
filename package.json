@@ -29,6 +29,8 @@
     "user-report:live": "node scripts/user-report-live-test.mjs",
     "check:relay": "tsc -p workers/error-reports && tsc -p workers/error-reports/tsconfig.test.json && tsc -p workers/online-relay && tsc -p workers/online-relay/tsconfig.test.json",
     "relay:test": "vitest run --config workers/online-relay/vitest.config.ts --coverage",
+    "relay:stats": "node scripts/relay-stats.mjs",
+    "relay:usage-live": "node scripts/relay-usage-live.mjs",
     "format": "biome check --write . && cargo fmt --manifest-path src-tauri/Cargo.toml --all",
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "migrations:lock": "node scripts/migrations-lock.mjs",

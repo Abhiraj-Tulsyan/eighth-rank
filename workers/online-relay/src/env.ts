@@ -109,6 +109,13 @@ export interface Env {
   VOICE_PERIOD_START_DAY?: string;
   /** Optional, tests and local fakes only: the Realtime API's base (https://rtc.live.cloudflare.com/v1). */
   REALTIME_API_BASE?: string;
+  // Cloudflare's measured voice egress (src/usage.ts): Worker secrets, both optional; without them the meter alone decides.
+  /** Secret, optional: the Cloudflare account's id (32 hex characters). */
+  CF_ACCOUNT_ID?: string;
+  /** Secret, optional: an API token with Account Analytics: Read only. */
+  CF_ANALYTICS_TOKEN?: string;
+  /** Optional, tests and local fakes only: the GraphQL API's address (https://api.cloudflare.com/client/v4/graphql). */
+  CF_GRAPHQL_URL?: string;
 }
 
 /** The Workers runtime's globals the relay uses (not in TypeScript's WebWorker library). */

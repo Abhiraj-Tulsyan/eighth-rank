@@ -10,11 +10,17 @@
  * after Cloudflare restarts the object. Every rule with a time limit is checked
  * when an event arrives.
  *
- * Events are handled one at a time, in the order they arrive (`queue`), so a
- * call to the budget cannot interleave with another message of the same room.
+ * Events are handled one at a time, in the order they arrive (`queue`).
+ * Nothing an event does there waits on the network once a game runs: a frame
+ * is stamped with the time it arrived and forwarded at once. What waits on the
+ * Budget object or on Cloudflare's Realtime API (the 30-minute report, a call's
+ * lease, every voice request, a call that ends when a seat leaves, a seat's
+ * part of a call after a resume) runs on a second lane (`side`), also one at a
+ * time and in order, so a slow answer never delays a move (a delay would be
+ * charged to the mover's clock). Every such call gives up after 3 seconds.
  * While the room is awake, `known` holds the same facts as the attachments
- * (every change is written through at once), so that every part of an event
- * works on one copy.
+ * (every change is written through at once), so that both lanes work on one
+ * copy.
  *
  * Voice calls (docs/online-relay-protocol.md §11): a seat's part of a call (its
  * SFU session and tracks) is in its attachment too; the room asks Cloudflare's
@@ -75,7 +81,7 @@ import {
   trySend,
   VERSION,
 } from "./protocol";
-import { closeTracks, newSession, publish, renegotiate, subscribe } from "./realtime";
+import { closeTracks, newSession, publish, RealtimeError, renegotiate, subscribe } from "./realtime";
 import { readFloor, readReceipt, readTicket, signReceipt, signTicket, type Ticket } from "./signing";
 import {
   add,
@@ -214,6 +220,24 @@ type Control = ({ type: string } & Record<string, unknown>) | null;
 /** A socket's protocol: 1 for attachments written before protocol 2. */
 const versionOf = (f: Facts) => f.p ?? OLD_VERSION;
 
+/** How long the room waits for the Budget object before it goes on without its answer. */
+export const BUDGET_TIMEOUT_MS = 3_000;
+
+/** The Budget object did not answer in time. */
+class BudgetTimeout extends Error {}
+
+/** What the Budget object answers (src/budget.ts). */
+interface BudgetAnswer {
+  ok: boolean;
+  reason?: string;
+  opensAt?: number;
+  leaseEnd?: number;
+  /** `voice/seat`: the seat's part of the room's call. */
+  call?: string;
+  session?: string;
+  mids?: string[];
+}
+
 function readFacts(ws: RelaySocket): Facts | null {
   const value = ws.deserializeAttachment() as Partial<Facts> | null;
   return value && value.v === 1 && typeof value.room === "string" ? (value as Facts) : null;
@@ -242,6 +266,12 @@ export class Room {
   private tallies: Stats = {};
   /** The protocol of the connection being answered now (requests are handled one at a time). */
   private answering: number = VERSION;
+  /** The side lane: work that waits on the Budget object or Cloudflare's API, one at a time, in order. */
+  private side: Promise<void> = Promise.resolve();
+  /** The side work the event being handled started (its handler ends after it). */
+  private started: Promise<void>[] = [];
+  /** A call's lease renewal is on its way (one at a time). */
+  private renewing = false;
 
   constructor(
     private readonly ctx: RoomState,
@@ -258,7 +288,7 @@ export class Room {
     return this.run(
       async () => this.carryOut(await this.connect(request)),
       () => {
-        this.count("errors.exception");
+        this.count("errors.exception.connect");
         this.count(closeKey(CLOSE_CODES["relay-error"]));
         return this.carryOut(refusal("relay-error", {}, subprotocolOf(this.answering)));
       },
@@ -266,13 +296,15 @@ export class Room {
   }
 
   webSocketMessage(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+    // The runtime's clock is the time of the last I/O: here, the message's arrival.
+    const arrived = Date.now();
     return this.run(
       async () => {
-        await this.receive(ws, data);
+        await this.receive(ws, data, arrived);
         this.flush();
       },
       async () => {
-        this.count("errors.exception");
+        this.count("errors.exception.message");
         const s = this.socket(ws);
         if (s) await this.close([{ s, code: "relay-error" }]);
         else sayError(ws, "relay-error");
@@ -287,7 +319,7 @@ export class Room {
         await this.closed(ws, code);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
   }
 
@@ -297,21 +329,65 @@ export class Room {
         await this.closed(ws, 1006);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
   }
 
-  /** Runs `task` after the events before it; on an unexpected error, `failed` instead. */
+  /** A close the room failed to handle: nothing more can be done for it but count it. */
+  private failedClose(): void {
+    this.count("errors.exception.close");
+    this.flush();
+  }
+
+  /**
+   * Runs `task` after the events before it; on an unexpected error, `failed`
+   * instead. The next event waits only for `task`; the handler itself ends
+   * when the side work `task` started has ended too.
+   */
   private run<T>(task: () => Promise<T>, failed: () => T | Promise<T>): Promise<T> {
-    const result = this.queue.then(task).catch(async () => {
+    const side: Promise<void>[] = [];
+    const result = this.queue
+      .then(() => {
+        this.started = side;
+        return task();
+      })
+      .catch(async () => {
+        try {
+          return await failed();
+        } catch {
+          return undefined as T; // nothing more can be done for this event
+        }
+      });
+    this.queue = result.catch(() => undefined);
+    return result.then(async (value) => {
+      await Promise.all(side);
+      return value;
+    });
+  }
+
+  /**
+   * Runs `task` on the side lane, after the side work before it, without
+   * holding up the room's events. Never throws: an unexpected error is counted
+   * by what the task was (`voice`: a voice request or a call's end; `budget`: a
+   * report or a renewal). At its end, the seats' parts of a call and the counts
+   * go into attachments (the object may hibernate next).
+   */
+  private later(kind: "voice" | "budget", task: () => Promise<void>): void {
+    const done = this.side.then(async () => {
       try {
-        return await failed();
+        await task();
       } catch {
-        return undefined as T; // nothing more can be done for this event
+        this.count(kind === "voice" ? "errors.exception.voice" : "errors.exception.budget");
+      }
+      try {
+        for (const m of this.members()) if (m.f.voice) this.save(m);
+        this.flush();
+      } catch {
+        // Nothing more can be done for this task.
       }
     });
-    this.queue = result.catch(() => undefined);
-    return result;
+    this.side = done;
+    this.started.push(done);
   }
 
   // ------------------------------------------------------------ reading and writing the room
@@ -340,9 +416,9 @@ export class Room {
     return view;
   }
 
-  /** A time for a stamp or a session: now, but always above the last one this room gave. */
-  private tick(): number {
-    this.last = Math.max(Date.now(), this.last + 1);
+  /** A time for a stamp or a session: `at` (now), but always above the last one this room gave. */
+  private tick(at = Date.now()): number {
+    this.last = Math.max(at, this.last + 1);
     return this.last;
   }
 
@@ -552,17 +628,18 @@ export class Room {
     // or the app's 4000 while it reconnects) keeps it: the media does not go
     // through the relay, and the seat's part waits in the Budget's ledger for
     // its resume (or the lease's alarm, if it never comes back).
+    // (On the side lane: a voice request of the seat still on its way there
+    // finishes first, so the call it set up is ended too.)
+    const all = leaving.map(([x]) => x);
     for (const [s, how] of leaving) {
-      const call = s.f.voice?.call;
-      if (call && (how.byRelay || how.code === CLOSE_DONE))
-        await this.endCall(
-          call,
-          "left",
-          leaving.map(([x]) => x),
-        );
+      if (!how.byRelay && how.code !== CLOSE_DONE) continue;
+      this.later("voice", async () => {
+        const call = s.f.voice?.call;
+        if (call) await this.endCall(call, "left", all);
+      });
     }
-    // Their requests and counts go to a socket that stays, or to the budget now.
-    const keeper = this.keeper(leaving.map(([s]) => s));
+    // Their requests and counts go to a socket that stays, or to the budget (after the call's end).
+    const keeper = this.keeper(all);
     if (keeper && !ended) {
       for (const [s] of leaving) this.absorb(keeper, s.f);
       this.save(keeper);
@@ -574,7 +651,12 @@ export class Room {
       used.messages += s.f.messages;
       merge(used.stats, s.f.stats);
     }
-    if (used.connections + used.messages > 0 || ended) await this.report({ ...used, end: !!ended });
+    const end = !!ended;
+    this.later("budget", async () => {
+      merge(used.stats, this.takeTallies()); // what the side work before counted (a call ended above)
+      const counts = used.connections + used.messages > 0 || Object.keys(used.stats).length > 0;
+      if (counts || end) await this.report({ ...used, end });
+    });
   }
 
   /**
@@ -593,23 +675,51 @@ export class Room {
 
   // ------------------------------------------------------------ the budget
 
+  /**
+   * A call to the Budget object; it gives up after `BUDGET_TIMEOUT_MS`. A
+   * failure is counted (`errors.budget`, or `errors.budgetTimeout`) and thrown
+   * on: every caller has its own way to go on without the answer.
+   */
   private async budget(path: string, body: object) {
     const stub = this.env.BUDGET.get(this.env.BUDGET.idFromName("budget"));
-    const response = await stub.fetch(`https://budget/${path}`, {
-      method: "POST",
-      body: JSON.stringify(body),
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new BudgetTimeout());
+      }, BUDGET_TIMEOUT_MS);
     });
-    if (!response.ok) throw new Error(`the budget answered ${response.status}`);
-    return (await response.json()) as {
-      ok: boolean;
-      reason?: string;
-      opensAt?: number;
-      leaseEnd?: number;
-      /** `voice/seat`: the seat's part of the room's call. */
-      call?: string;
-      session?: string;
-      mids?: string[];
-    };
+    const answer = (async () => {
+      const response = await stub.fetch(`https://budget/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      });
+      if (!response.ok) throw new Error(`the budget answered ${response.status}`);
+      return (await response.json()) as BudgetAnswer;
+    })();
+    answer.catch(() => undefined); // an answer that comes after the time is up is dropped
+    try {
+      return await Promise.race([answer, late]);
+    } catch (error) {
+      this.count(error instanceof BudgetTimeout ? "errors.budgetTimeout" : "errors.budget");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A Realtime API call; a failure is counted by kind (`errors.realtime`, `errors.realtimeTimeout`) and thrown on. */
+  private async rt<T>(call: Promise<T>): Promise<T> {
+    try {
+      return await call;
+    } catch (error) {
+      this.count(
+        error instanceof RealtimeError && error.timedOut ? "errors.realtimeTimeout" : "errors.realtime",
+      );
+      throw error;
+    }
   }
 
   /** Best effort: a lost report only makes the day's numbers a little low. */
@@ -617,7 +727,7 @@ export class Room {
     try {
       await this.budget("report", used);
     } catch {
-      // The budget is unreachable; the game itself goes on.
+      // The budget is unreachable (counted); the game itself goes on.
     }
   }
 
@@ -701,11 +811,10 @@ export class Room {
   private async create(room: string, country: string): Promise<Response> {
     const view = this.view();
     if (view.creator || view.joiner) return this.refuse("in-use");
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     try {
       verdict = await this.budget("check", {});
     } catch {
-      this.count("errors.budget");
       return this.refuse("relay-error");
     }
     if (!verdict.ok) return this.refuse("full", { reason: verdict.reason, opensAt: verdict.opensAt });
@@ -774,7 +883,7 @@ export class Room {
 
   // ------------------------------------------------------------ messages
 
-  private async receive(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+  private async receive(ws: RelaySocket, data: string | ArrayBuffer, arrived: number): Promise<void> {
     const s = this.socket(ws);
     if (!s || s.f.gone) return;
     const now = Date.now();
@@ -807,19 +916,6 @@ export class Room {
     const me = this.socket(ws);
     if (!me || me.f.gone) return;
 
-    if (me.f.kind === "seat" && now - me.f.reported >= REPORT_EVERY_MS) {
-      const view = this.view();
-      for (const seat of [view.creator, view.joiner]) {
-        if (seat) {
-          seat.f.reported = now;
-          this.save(seat);
-        }
-      }
-      await this.report({ ...this.takeCounts(), end: false });
-    }
-    if (me.f.kind === "seat") await this.renewCall(now);
-    if (me.f.gone) return;
-
     const control = typeof data === "string" ? readControl(data) : null;
     switch (me.f.kind) {
       case "pending":
@@ -831,7 +927,38 @@ export class Room {
           ? this.creatorJoining(me, bytes, control)
           : this.joinerJoining(me, bytes, control);
       case "seat":
-        return this.sealed(me, bytes, control);
+        // The frame first (stamped with its arrival, forwarded); then the bookkeeping, on the side.
+        await this.sealed(me, bytes, control, arrived);
+        this.bookkeeping(me, now);
+    }
+  }
+
+  /**
+   * After a seat's message: the room's report to the Budget every 30 minutes,
+   * and the call's lease renewal when it is due, both on the side lane.
+   */
+  private bookkeeping(me: Socket, now: number): void {
+    if (now - me.f.reported >= REPORT_EVERY_MS) {
+      const view = this.view();
+      for (const seat of [view.creator, view.joiner]) {
+        if (seat) {
+          seat.f.reported = now;
+          this.save(seat);
+        }
+      }
+      const used = this.takeCounts();
+      this.later("budget", () => this.report({ ...used, end: false }));
+    }
+    const due = this.members().some((m) => m.f.kind === "seat" && m.f.voice && m.f.voice.renewAt <= now);
+    if (due && !this.renewing) {
+      this.renewing = true;
+      this.later("budget", async () => {
+        try {
+          await this.renewCall(Date.now());
+        } finally {
+          this.renewing = false;
+        }
+      });
     }
   }
 
@@ -925,7 +1052,7 @@ export class Room {
     // Games per country: each country of the two seats once ("games with a player from XX").
     const countries: Countries = {};
     for (const s of [creator, joiner]) if (s) countries[s.f.country] = 1;
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     const used = this.takeCounts();
     try {
       verdict = await this.budget("start", { ...used, countries });
@@ -935,7 +1062,6 @@ export class Room {
       creator.f.connections += used.connections;
       creator.f.messages += used.messages;
       this.save(creator);
-      this.count("errors.budget");
       return this.close([
         { s: joiner, code: "relay-error" },
         { s: creator, code: "relay-error" },
@@ -982,7 +1108,7 @@ export class Room {
     });
   }
 
-  private async sealed(s: Socket, bytes: Bytes | null, control: Control): Promise<void> {
+  private async sealed(s: Socket, bytes: Bytes | null, control: Control, arrived: number): Promise<void> {
     if (control && isVoiceType(control.type)) return this.voice(s, control);
     const role = s.f.role;
     const frame = bytes && role ? readSealed(bytes, role, versionOf(s.f)) : null;
@@ -993,7 +1119,8 @@ export class Room {
       : null;
     if (frame.receipt) this.count(kept === null ? "frames.restamped" : "frames.resent");
     if (frame.seq === 0) this.count("frames.syncs");
-    const stamp = kept ?? this.tick();
+    // A new frame's stamp is the time it reached the relay, whatever it waited for in the room.
+    const stamp = kept ?? this.tick(arrived);
     const view = this.view();
     const other = seatOf(view, otherRole(role));
     const sameGame = other?.f.kind === "seat" && other.f.started === s.f.started ? other : undefined;
@@ -1153,14 +1280,21 @@ export class Room {
     s.f.resumes = (game?.f.resumes ?? 0) + 1;
     s.f.reported = Date.now();
     if (old) this.replace(s, old);
-    // The seat's part of a call goes on with this connection (§11.3, 6).
-    if (old?.f.voice) {
-      s.f.voice = old.f.voice;
-      old.f.voice = null;
-      this.save(old);
-    }
     this.save(s);
-    if (!s.f.voice) await this.rebuildVoice(s);
+    // The seat's part of a call goes on with this connection (§11.3, 6), or
+    // comes from the Budget's ledger. On the side lane, after the voice
+    // requests of the old connection still on their way there.
+    this.later("voice", async () => {
+      if (s.f.voice) return;
+      if (old?.f.voice) {
+        s.f.voice = old.f.voice;
+        old.f.voice = null;
+        this.save(old);
+        this.save(s);
+        return;
+      }
+      if (!s.f.gone) await this.rebuildVoice(s);
+    });
     this.count("resumes.ok");
     const other = seatOf(this.view(), otherRole(role));
     const here = other?.f.kind === "seat" && other.f.started === started ? other : undefined;
@@ -1188,11 +1322,10 @@ export class Room {
   private async rebuildVoice(s: Socket): Promise<void> {
     if (!readVoiceSettings(this.env) || !s.f.role) return;
     const seat = s.f.role === "creator" ? 0 : 1;
-    let part: Awaited<ReturnType<Room["budget"]>>;
+    let part: BudgetAnswer;
     try {
       part = await this.budget("voice/seat", { room: s.f.room, seat });
     } catch {
-      this.count("errors.budget");
       return;
     }
     const mids = part.mids ?? [];
@@ -1247,37 +1380,62 @@ export class Room {
 
   // ------------------------------------------------------------ voice calls (§11)
 
-  /** The seats of `s`'s game (open or about to leave), `s` among them. */
+  /**
+   * The seats of `s`'s game (open or about to leave), `s` among them even if it
+   * has left since: a voice request is carried out as of when it arrived (the
+   * room's side lane may reach it after the seat's leaving was handled; the
+   * leaving's own end of the call comes after it).
+   */
   private gameSeats(s: Socket): Socket[] {
-    return this.members().filter((m) => m.f.kind === "seat" && m.f.started === s.f.started);
+    const seats = this.members().filter((m) => m.f.kind === "seat" && m.f.started === s.f.started);
+    return seats.some((m) => m.ws === s.ws) ? seats : [...seats, s];
   }
 
-  /** A voice message from a seat (the only sockets allowed to send one). */
+  /**
+   * A voice message from a seat (the only sockets allowed to send one): read
+   * here, carried out on the side lane (it waits on the Budget and on
+   * Cloudflare), in the order the seats sent them.
+   */
   private async voice(s: Socket, control: { type: string } & Record<string, unknown>): Promise<void> {
     const call = typeof control.call === "string" && CALL_PATTERN.test(control.call) ? control.call : null;
     const sdp = sdpOf(control.sdp);
+    let request: (() => Promise<void>) | null = null;
     switch (control.type) {
       case "voice-check":
-        if (call) return this.voiceCheck(s, call);
+        if (call) request = () => this.voiceCheck(s, call);
         break;
       case "voice-open": {
         const mid = sdp ? audioMid(sdp) : null;
-        if (call && sdp && mid) return this.voiceOpen(s, call, sdp, mid);
+        if (call && sdp && mid) request = () => this.voiceOpen(s, call, sdp, mid);
         break;
       }
       case "voice-answer":
-        if (call && sdp) return this.voiceAnswer(s, call, sdp);
+        if (call && sdp) request = () => this.voiceAnswer(s, call, sdp);
         break;
       case "voice-replace": {
         const mid = sdp ? audioMid(sdp) : null;
-        if (call && sdp && mid) return this.voiceReplace(s, call, sdp, mid);
+        if (call && sdp && mid) request = () => this.voiceReplace(s, call, sdp, mid);
         break;
       }
       default:
         // voice-close
-        if (call) return this.voiceClose(s, call);
+        if (call) request = () => this.voiceClose(s, call);
     }
-    return this.protocolError(s, null, null);
+    if (!call || !request) return this.protocolError(s, null, null);
+    const carryOut = request;
+    // A request sent before the seat left is carried out all the same, as if
+    // the events were handled one after the other: a call it sets up is then
+    // ended by the leaving (queued after it).
+    this.later("voice", async () => {
+      try {
+        await carryOut();
+      } catch (error) {
+        // Unexpected: the call ends (or is refused) for a definite answer, then it is counted.
+        if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) await this.endCall(call, "error", [s]);
+        else this.unavailable(s, call, "service");
+        throw error;
+      }
+    });
   }
 
   private unavailable(s: Socket, call: string, reason: "month" | "off" | "service" | "busy"): void {
@@ -1288,11 +1446,10 @@ export class Room {
   private async voiceCheck(s: Socket, call: string): Promise<void> {
     this.count("voice.checks");
     if (!readVoiceSettings(this.env)) return this.unavailable(s, call, "off");
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     try {
       verdict = await this.budget("voice/check", {});
     } catch {
-      this.count("errors.budget");
       return this.unavailable(s, call, "service");
     }
     if (!verdict.ok) return this.unavailable(s, call, verdict.reason === "month" ? "month" : "off");
@@ -1310,13 +1467,12 @@ export class Room {
     if (s.f.voice?.call === call) return this.unavailable(s, call, "busy");
     // One call per room: a new call replaces one still on.
     const other = this.gameSeats(s).find((m) => m.f.voice && m.f.voice.call !== call)?.f.voice?.call;
-    if (other) await this.endCall(other, "replaced");
+    if (other) await this.endCall(other, "replaced", [s]);
     const room = s.f.room;
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     try {
       verdict = await this.budget("voice/start", { room, call });
     } catch {
-      this.count("errors.budget");
       return this.unavailable(s, call, "service");
     }
     if (!verdict.ok || typeof verdict.leaseEnd !== "number") {
@@ -1327,11 +1483,11 @@ export class Room {
     let session: string;
     let answer: string;
     try {
-      session = await newSession(settings.realtime);
-      answer = await publish(settings.realtime, session, sdp, mid, track);
+      session = await this.rt(newSession(settings.realtime));
+      answer = await this.rt(publish(settings.realtime, session, sdp, mid, track));
     } catch {
       this.unavailable(s, call, "service");
-      if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "error");
+      if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "error", [s]);
       return this.budgetQuietly("voice/end", { room, call });
     }
     s.f.voice = {
@@ -1382,16 +1538,18 @@ export class Room {
       return true;
     }
     if (mine.sub !== null) {
-      await closeTracks(settings.realtime, mine.session, [mine.sub]).catch(() => undefined);
+      await this.rt(closeTracks(settings.realtime, mine.session, [mine.sub])).catch(() => undefined);
       mine.sub = null;
       mine.listening = false;
     }
     let offer: string;
     let mid: string;
     try {
-      ({ offer, mid } = await subscribe(settings.realtime, mine.session, theirs.session, theirs.track));
+      ({ offer, mid } = await this.rt(
+        subscribe(settings.realtime, mine.session, theirs.session, theirs.track),
+      ));
     } catch {
-      await this.endCall(call, "error");
+      await this.endCall(call, "error", [a, b]);
       return false;
     }
     mine.sub = mid;
@@ -1429,12 +1587,12 @@ export class Room {
     }
     this.count("voice.replaced");
     // What Cloudflare sends to the old session (the friend's voice) stops now.
-    await closeTracks(settings.realtime, mine.session, mine.sub ? [mine.mid, mine.sub] : [mine.mid]).catch(
-      () => undefined,
-    );
+    await this.rt(
+      closeTracks(settings.realtime, mine.session, mine.sub ? [mine.mid, mine.sub] : [mine.mid]),
+    ).catch(() => undefined);
     const fpart = friend?.f.voice;
     if (friend && fpart?.sub && fpart.listening) {
-      await closeTracks(settings.realtime, fpart.session, [fpart.sub]).catch(() => undefined);
+      await this.rt(closeTracks(settings.realtime, fpart.session, [fpart.sub])).catch(() => undefined);
       fpart.sub = null;
       fpart.listening = false;
       this.save(friend);
@@ -1446,11 +1604,11 @@ export class Room {
     let session: string;
     let answer: string;
     try {
-      session = await newSession(settings.realtime);
-      answer = await publish(settings.realtime, session, sdp, mid, mine.track);
+      session = await this.rt(newSession(settings.realtime));
+      answer = await this.rt(publish(settings.realtime, session, sdp, mid, mine.track));
     } catch {
       this.unavailable(s, call, "service");
-      return this.endCall(call, "error");
+      return this.endCall(call, "error", [s]);
     }
     s.f.voice = { ...mine, session, mid, sub: null, listening: false, resub: false };
     this.save(s);
@@ -1465,11 +1623,11 @@ export class Room {
     // Late (the call ended meanwhile) or said twice: dropped quietly.
     if (!mine || mine.call !== call || mine.sub === null || mine.listening) return;
     const settings = readVoiceSettings(this.env);
-    if (!settings) return this.endCall(call, "error");
+    if (!settings) return this.endCall(call, "error", [s]);
     try {
-      await renegotiate(settings.realtime, mine.session, sdp);
+      await this.rt(renegotiate(settings.realtime, mine.session, sdp));
     } catch {
-      return this.endCall(call, "error");
+      return this.endCall(call, "error", [s]);
     }
     mine.listening = true;
     this.save(s);
@@ -1486,7 +1644,7 @@ export class Room {
   }
 
   private async voiceClose(s: Socket, call: string): Promise<void> {
-    if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "hangup");
+    if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "hangup", [s]);
     // Nothing of that call here (it ended already): the sender's app settles all the same.
     this.send(s, "voice-closed", { call, why: "hangup" });
   }
@@ -1511,7 +1669,7 @@ export class Room {
       this.save(h);
       if (!settings) continue; // the secret is gone: Cloudflare's own rule ends idle tracks in 30 s
       const mids = part.sub ? [part.mid, part.sub] : [part.mid];
-      await closeTracks(settings.realtime, part.session, mids).catch(() => undefined);
+      await this.rt(closeTracks(settings.realtime, part.session, mids)).catch(() => undefined);
       closed.push(part.session);
     }
     // The Budget closes what a seat away still has (its part is only in the ledger).
@@ -1531,11 +1689,10 @@ export class Room {
     const first = parts[0];
     if (!first || Math.min(...parts.map((p) => p.part.renewAt)) > now) return;
     const call = first.part.call;
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     try {
       verdict = await this.budget("voice/renew", { room: first.m.f.room, call });
     } catch {
-      this.count("errors.budget");
       for (const { m, part } of parts) {
         part.renewAt = now + RENEW_RETRY_MS;
         this.save(m);
@@ -1556,7 +1713,7 @@ export class Room {
     try {
       await this.budget(path, body);
     } catch {
-      this.count("errors.budget");
+      // Counted by `budget`.
     }
   }
 }

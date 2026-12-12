@@ -155,11 +155,11 @@ describe("errors", () => {
   test("no answer at all (the network failed, or the time ran out)", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError(`fetch failed for ${APP_SECRET}`)));
     const e = await failure(newSession(RT));
-    expect(e).toMatchObject({ status: 0, code: null });
+    expect(e).toMatchObject({ status: 0, code: null, timedOut: false });
     expect(e.message).toBe("POST sessions/new: no answer");
   });
 
-  test("an answer that does not come within 5 s: given up (and no timer is left behind)", async () => {
+  test("an answer that does not come within 3 s: given up, marked as a timeout (and no timer is left behind)", async () => {
     vi.useFakeTimers();
     try {
       let aborted = false;
@@ -178,7 +178,10 @@ describe("errors", () => {
       expect(aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(aborted).toBe(true);
-      expect(await pending).toMatchObject({ status: 0 });
+      const e = await pending;
+      expect(TIMEOUT_MS).toBe(3_000);
+      expect(e).toMatchObject({ status: 0, timedOut: true });
+      expect(e.message).toBe("POST sessions/new: no answer in 3 s");
       // A call that answered clears its timer at once.
       vi.stubGlobal("fetch", (input: Request | string, init?: RequestInit) =>
         api.handle(new Request(input, init)),

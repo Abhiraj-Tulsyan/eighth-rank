@@ -51,12 +51,19 @@ const sdp = (kind: string, session: string, mid: string) =>
 /**
  * How a request fails: an answer (`status`, a JSON `body`, or `raw` text that
  * is not JSON), no answer until the relay gives up (`hang`), or the connection
- * failing (`throw`).
+ * failing (`throw`). `wait`: a slow answer, given as usual once the test lets
+ * it go (or not at all if the relay gave up first).
  */
-export type Failure = { status: number; body?: unknown; raw?: string } | { hang: true } | { throw: true };
+export type Failure =
+  | { status: number; body?: unknown; raw?: string }
+  | { hang: true }
+  | { throw: true }
+  | { wait: Promise<void> };
 
-/** How long a hung request waits at most if the relay never gives up (longer than its 5 s). */
+/** How long a hung request waits at most if the relay never gives up (longer than its 3 s). */
 const HANG_MS = 6_000;
+/** The longest a held request waits for the test to let it go. */
+const HOLD_MAX_MS = 20_000;
 
 export class FakeRealtime {
   readonly requests: ApiRequest[] = [];
@@ -80,6 +87,23 @@ export class FakeRealtime {
   /** The next request whose "METHOD path" matches fails this way instead. */
   failWith(match: RegExp, failure: Failure): void {
     this.failures.push({ match, failure });
+  }
+
+  /** Requests held now (see `hold`). */
+  holding = 0;
+
+  /**
+   * The next request whose "METHOD path" matches is slow: it is answered as
+   * usual only when the test calls the returned function (unless the relay
+   * gave up on it first).
+   */
+  hold(match: RegExp): () => void {
+    let release: () => void = () => undefined;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.failures.push({ match, failure: { wait } });
+    return release;
   }
 
   /** The requests whose "METHOD path" matches. */
@@ -132,17 +156,38 @@ export class FakeRealtime {
     const at = this.failures.findIndex((f) => f.match.test(`${request.method} ${path}`));
     const failure = at >= 0 ? this.failures.splice(at, 1)[0]?.failure : undefined;
     if (failure && "hang" in failure) {
-      // No answer: until the relay gives up (its abort), or for longer than it waits.
-      await new Promise<void>((done) => {
-        const timer = setTimeout(done, HANG_MS);
+      // No answer: until the relay gives up (its abort, which fails the fetch
+      // as a real one would), or for longer than it waits.
+      const aborted = await new Promise<boolean>((done) => {
+        const timer = setTimeout(() => done(false), HANG_MS);
         request.signal.addEventListener("abort", () => {
           clearTimeout(timer);
-          done();
+          done(true);
         });
       });
+      if (aborted) throw new DOMException("The operation was aborted.", "AbortError");
       return json(504, { errorCode: "retryable_transient_error" });
     }
     if (failure && "throw" in failure) throw new TypeError("fetch failed: the connection was reset");
+    if (failure && "wait" in failure) {
+      this.holding += 1;
+      const gaveUp = await new Promise<boolean>((done) => {
+        const timer = setTimeout(() => done(true), HOLD_MAX_MS);
+        failure.wait.then(() => {
+          clearTimeout(timer);
+          done(false);
+        });
+        request.signal.addEventListener("abort", () => {
+          clearTimeout(timer);
+          done(true);
+        });
+      });
+      this.holding -= 1;
+      if (gaveUp && request.signal.aborted)
+        throw new DOMException("The operation was aborted.", "AbortError");
+      if (gaveUp) return json(504, { errorCode: "retryable_transient_error" });
+      return this.answer(request.method, path, body as Record<string, unknown> | null);
+    }
     if (failure) {
       return failure.raw !== undefined
         ? new Response(failure.raw, { status: failure.status, headers: { "Content-Type": "text/html" } })

@@ -190,8 +190,13 @@ then receipt (a resend, §3.2); **the relay forwards** receipt then frame.
 An app tells the two binary kinds it receives apart by size: 320 bytes is stamped
 and sealed, 5–64 bytes is a handshake frame.
 
-**Stamps:** `T = max(Date.now(), last + 1)`, where `last` is the highest stamp or
-session time this room has given or been shown in a valid ticket or stamp floor.
+**Stamps:** `T = max(arrival, last + 1)`, where `arrival` is the relay's time when
+the frame reached the room (`Date.now()` as its message event starts), and `last`
+is the highest stamp or session time this room has given or been shown in a valid
+ticket or stamp floor. A frame is stamped with its arrival and forwarded at once:
+nothing the room is waiting for (the Budget object, Cloudflare's Realtime API)
+delays it, because those calls wait on a lane of their own (§10, item 27); a delay
+would otherwise be charged to the mover's clock.
 Stamps are strictly increasing within one life of the room's object, also across
 hibernation (`last` is kept in the sockets' attachments). After a restart (or
 when both seats were gone, so nothing was left to rebuild from), every new stamp
@@ -464,7 +469,11 @@ without a close is `rate` (§2).
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
 
 Codes the runtime may give: 1001 (going away: the relay was updated or restarted;
-resume), 1006 (connection lost; resume).
+resume), 1006 (connection lost; resume). **Any close code the app does not know
+means "resume"** (with its ticket, after its backoff). Cloudflare documents no
+close code for a deploy that has to close a room's sockets (a room still busy
+when the deferred update's 5 minutes run out) or for a restart of its servers:
+the app must not count on 1001.
 
 ## 8. Pings
 
@@ -569,9 +578,16 @@ resume), 1006 (connection lost; resume).
     only after its own person pressed Talk or Accept).
 22. One call per room; a `voice-open` of another call ends the one still on
     (`replaced`). A seat's second `voice-open` of the same call: `busy`.
-23. **A relay connection that drops ends the call** (milestone 1): any seat that
-    leaves, is replaced (4001) or is closed ends its call (`left`/`replaced`). The
-    app ends it on its side too. Surviving relay blips is for later.
+23. **A relay connection that drops keeps the call** (since voice reconnect;
+    milestone 1 ended it): the media does not pass the relay, so a seat whose
+    connection is only **lost** (1006, or the app's 4000 while it reconnects)
+    keeps its part of the call, which waits in the Budget's ledger; the friend
+    hears `peer away` only. Back with its ticket, the seat gets its part again
+    (from the old connection if it is still open, 4001, else from the ledger:
+    `voice.rebuilt`). A seat that **leaves** (its app closes with 1000) or that
+    the relay closes ends its call (`left`); a seat that never comes back ends it
+    when its friend's app gives up, or when the lease runs out (the Budget's
+    alarm). §11.3 step 6.
 24. Late voice messages (`voice-answer` of a call that ended, or said twice) are
     dropped quietly; `voice-close` of a call the room no longer has is answered
     `voice-closed hangup` to its sender only. Malformed ones close 4400 `bad-json`.
@@ -580,9 +596,19 @@ resume), 1006 (connection lost; resume).
     call, leases of 10 minutes renewed at messages, an alarm for leases nobody
     renews. Every voice setting is a Worker secret; missing or not valid turns
     voice off, never unlimited.
-26. Every Realtime API call gives up after 5 s (the room handles one event at a
-    time, so a slow call delays the game's frames by as much); its timer is
-    cleared as soon as the answer is read, so the room can hibernate.
+26. Every Realtime API call gives up after 3 s; its timer is cleared as soon as
+    the answer is read, so the room can hibernate.
+27. **Frames never wait** (2026-12-13, after the edge-case review): the room
+    handles its events one at a time, in order, but nothing there waits on the
+    network once a game runs. Calls to the Budget object and to Cloudflare's
+    Realtime API (the 30-minute report, a call's lease renewal, every voice
+    request, a call ended by a seat's leaving, a seat's part of a call after a
+    resume) run on a second lane, one at a time and in the order they were
+    asked for; a frame is stamped with its arrival and forwarded at once, and
+    the report and the renewal come after it. A voice request is carried out as
+    of when it arrived, even if its seat has left since (the leaving's end of the
+    call comes after it). Every call to the Budget object gives up after 3 s
+    (`errors.budgetTimeout`); `create` and `start` then refuse 4500 as before.
 
 ## 11. Voice (calls)
 
@@ -645,11 +671,13 @@ offer whose audio section has no `a=mid:`) closes **4400** `bad-json`.
 
 ### 11.3 What the room does, in order
 
-The room handles one event at a time (§9), so the calls to Cloudflare for one
-session never overlap (Cloudflare: "Serialize mutations that target the same SFU
-session"). Base `https://rtc.live.cloudflare.com/v1/apps/<REALTIME_APP_ID>/`,
+The room carries out voice requests one at a time, in order, on its side lane
+(§10, item 27), so the calls to Cloudflare for one session never overlap
+(Cloudflare: "Serialize mutations that target the same SFU session"), and they
+never delay a game's frames. Base `https://rtc.live.cloudflare.com/v1/apps/<REALTIME_APP_ID>/`,
 header `Authorization: Bearer <REALTIME_APP_SECRET>`; a non-2xx answer or an
-`errorCode` (top level or on a track) is a failure; each call gives up after 5 s.
+`errorCode` (top level or on a track) is a failure (`errors.realtime`); each call
+gives up after 3 s (`errors.realtimeTimeout`).
 
 1. **`voice-check`**: settings not valid → `voice-unavailable off`. Budget
    `POST /voice/check`: `month` → `voice-unavailable month`; unreachable →
@@ -714,10 +742,11 @@ header `Authorization: Bearer <REALTIME_APP_SECRET>`; a non-2xx answer or an
    A seat that never comes back: the friend's app ends the call (its friend away
    a minute), or the lease runs out (the Budget's alarm).
 7. **Renewal**: at a message from either seat, when the call's lease has under 5
-   minutes left: Budget `POST /voice/renew`. `max-length` or `expired` → the call
-   ends with it; unreachable → tried again 30 s later; the call goes on. (The
-   message itself is then handled as usual: a `voice-closed` can come before the
-   message's own `receipt`.)
+   minutes left: Budget `POST /voice/renew`, on the room's side lane after the
+   message itself (its frame is stamped and forwarded first, so its `receipt`
+   comes before any `voice-closed`). `max-length` or `expired` → the call ends
+   with it; unreachable (or no answer in 3 s) → tried again 30 s later; the call
+   goes on.
 
 ### 11.4 Settings (all Worker secrets, never in wrangler.toml)
 
@@ -733,6 +762,8 @@ deploy, so every voice setting is a secret (`wrangler secret put`, piped, as
 | `VOICE_ESTIMATE_KBITS` | no | whole number 48–200 | 80 | voice off |
 | `VOICE_PERIOD_START_DAY` | no | whole number 1–28 | 1 | voice off |
 | `REALTIME_API_BASE` | no (tests and local fakes only) | `https://…`, or `http://127.0.0.1…`/`http://localhost…`, no trailing `/` | Cloudflare's | voice off |
+| `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` | no (both or neither) | the account's id, `^[0-9a-f]{32}$`; an API token with Account Analytics: Read only, `^[A-Za-z0-9_-]{20,256}$` | the meter alone decides | the meter alone decides (`errors.badSetting`) |
+| `CF_GRAPHQL_URL` | no (tests and local fakes only) | as `REALTIME_API_BASE` | Cloudflare's | the meter alone decides |
 
 ### 11.5 The monthly voice budget (the Budget object)
 
@@ -749,18 +780,49 @@ refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
   from the call's start. At the end the period keeps the call's real time × 2 ×
   the rate instead of its reservation.
 - **Check** (before ringing, and at the first `voice-open`): allowed only if
-  reserved + used + one lease ≤ `VOICE_MONTHLY_LIMIT_GB` × 10⁹ bytes.
+  max(meter, measured) + one lease ≤ `VOICE_MONTHLY_LIMIT_GB` × 10⁹ bytes, where
+  the meter is reserved + used, and measured (0 without a fresh measure) is
+  Cloudflare's own figure plus what it cannot show yet (below).
+- **Cloudflare's measure** (when `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` are
+  set; `src/usage.ts`): every 5 minutes the Budget's alarm asks Cloudflare's
+  GraphQL Analytics API (`https://api.cloudflare.com/client/v4/graphql`) for
+  `sum { egressBytes }` of `callsUsageAdaptiveGroups` (SFU) +
+  `callsTurnUsageAdaptiveGroups` (TURN) in two windows, since the 1st of the
+  month (UTC) and over the last 30 days, and keeps the larger with its time
+  (`voice.usage.measured`). A check then takes that figure + every open lease's
+  reservation + the calls that ended from 15 minutes before the measure on
+  (Cloudflare may not show them yet; the Budget keeps ended calls' bytes and
+  times for 30 minutes, nothing else). A measure older than 15 minutes is not
+  used. GraphQL errors, an HTTP error, an answer of another shape
+  (`errors.analytics`) or none in 10 s (`errors.analyticsTimeout`) leave the
+  last measure in place (until it is 15 minutes old) and the meter decides
+  after that. The question holds the account id and times only; the answer is
+  four totals; the token is never in a row, a number or an error.
+  `pnpm relay:usage-live` asks the same question once (read-only) with the
+  maintainer's own files, to check it against the real account.
 - **Period**: the calendar month in UTC (`YYYY-MM`); with
   `VOICE_PERIOD_START_DAY` d, days before the d-th belong to the previous month's
   period. A call's bytes stay in the period it started in.
-- **Alarm**: set to the earliest lease's end. Each lease past its end (its room
-  vanished, or neither seat sent anything until the lease ran out) is ended: its tracks closed at
+- **Alarm**: set to the earliest lease's end, or Cloudflare's next measure when
+  that comes first (every 5 minutes once a voice request has come, when the
+  measure's settings are there). Each lease past its end (its room
+  vanished, or neither seat sent anything until the lease ran out) is ended and
+  its bytes counted, all leases at once; then their tracks are closed at
   Cloudflare (best effort; closing twice is harmless; without the secret nothing
-  can be closed and Cloudflare's own rule ends tracks that get no media for 30 s)
-  and its bytes counted. Alarms run at least once: a second run finds nothing.
+  can be closed and Cloudflare's own rule ends tracks that get no media for 30 s).
+  Alarms run at least once: a second run finds nothing.
+- **No lost updates**: Durable Objects let another request in while one waits on
+  the network, so every Budget request reads, changes and writes its rows with no
+  wait in between, and calls Cloudflare only after (`/voice/end` closes a seat
+  away's tracks after the lease has ended; failures are counted in the day's row,
+  read again then). A renewal that arrives while the alarm waits on Cloudflare
+  finds the lease ended (`expired`), never half-renewed; a lease ends once.
 - **Storage**: `voice_period(period, reserved, ended, calls)` and, while a call
   lasts, `voice_lease(room, call, period, started, lease_end, reserved, rate,
-  sessions)`. Nothing of a call stays after it ended but the period's totals.
+  sessions)`; `voice_usage(polled_at, measured_at, bytes)` (Cloudflare's last
+  measure) and `voice_recent(ended_at, bytes)` (calls ended in the last 30
+  minutes). Nothing of a call stays after it ended but the period's totals and,
+  for 30 minutes, its bytes and end time.
 - Stats ([online-relay-stats.md](online-relay-stats.md)): `voice.checks`,
   `voice.calls`, `voice.refused.*`, `voice.ended.*`, `voice.listenerMinutes`.
 

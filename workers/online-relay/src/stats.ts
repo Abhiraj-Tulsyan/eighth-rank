@@ -114,10 +114,30 @@ export const STAT_KEYS = [
   "voice.replaced",
   "voice.rebuilt",
   "voice.listenerMinutes",
+  // Cloudflare's measure of the voice egress (src/usage.ts): answers read, and checks it decided
+  // (it was above the meter).
+  "voice.usage.measured",
+  "voice.usage.higher",
   // Internal errors (4500), by kind only.
+  // An unexpected error, by where it happened: the Worker, a room's new connection, message or
+  // close, or its side lane (a voice request, a report or renewal). `errors.exception` is the
+  // single counter used before 2026-12-13 (kept so older days still read).
   "errors.exception",
+  "errors.exception.worker",
+  "errors.exception.connect",
+  "errors.exception.message",
+  "errors.exception.close",
+  "errors.exception.voice",
+  "errors.exception.budget",
   "errors.budget",
   "errors.notConfigured",
+  // Calls that gave up after 3 s (the Budget object, Cloudflare's Realtime API), and the API's other failures.
+  "errors.budgetTimeout",
+  "errors.realtime",
+  "errors.realtimeTimeout",
+  // Cloudflare's GraphQL Analytics API: an answer refused or not understood, or none in 10 s.
+  "errors.analytics",
+  "errors.analyticsTimeout",
   // PROTOCOL_1_UNTIL is set but is not a time (it counts as passed).
   "errors.badSetting",
 ] as const;

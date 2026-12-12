@@ -9,6 +9,7 @@ import { expect } from "vitest";
 import { MINUTE } from "../src/protocol";
 import {
   App,
+  callTag,
   create,
   floor,
   HttpRefusal,
@@ -16,14 +17,17 @@ import {
   join,
   move,
   newRoom,
+  offerSdp,
   type Relay,
   readStamped,
+  receiptAndFrame,
   resend,
   resume,
   SUBPROTOCOL,
   sealed,
   startGame,
   upToStart,
+  within,
 } from "./client";
 import { voiceScenarios } from "./voice-scenarios";
 
@@ -616,6 +620,76 @@ export const scenarios: Scenario[] = [
       await relay.advance(1000);
       await create(relay, room);
       await (await resume(relay, room, old.tickets.creator)).refused("in-use");
+    },
+  },
+  {
+    name: "both seats send in the same instant: distinct rising stamps, and both sides see the same order",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      await relay.advance(1000);
+      let last = g.started;
+      for (let seq = 1; seq <= 5; seq++) {
+        // Neither waits for the other (nor for the relay): the same instant on a frozen clock.
+        const a = sealed("creator", 1, seq);
+        const b = sealed("joiner", 1, seq);
+        g.creator.send(a);
+        g.joiner.send(b);
+        const creator = await receiptAndFrame(g.creator);
+        const joiner = await receiptAndFrame(g.joiner);
+        expect(creator.forwarded.frame).toEqual(b);
+        expect(joiner.forwarded.frame).toEqual(a);
+        // Each frame has one stamp: the sender's receipt and the copy forwarded carry the same.
+        const stampA = creator.receipt.stamp as number;
+        const stampB = joiner.receipt.stamp as number;
+        expect(joiner.forwarded.stamp).toBe(stampA);
+        expect(creator.forwarded.stamp).toBe(stampB);
+        // Distinct, and above every stamp before (the clock stood still: the relay counts up by 1).
+        expect(stampA).not.toBe(stampB);
+        expect(Math.min(stampA, stampB)).toBeGreaterThan(last);
+        expect(Math.abs(stampA - stampB)).toBe(1);
+        last = Math.max(stampA, stampB);
+        // The same order on both sides: by stamp (a tie would go to the creator; there is none).
+        const order = (frames: { stamp: number; who: string }[]) =>
+          frames.sort((x, y) => x.stamp - y.stamp).map((f) => f.who);
+        const creatorSide = order([
+          { stamp: stampA, who: "creator" },
+          { stamp: creator.forwarded.stamp, who: "joiner" },
+        ]);
+        const joinerSide = order([
+          { stamp: joiner.forwarded.stamp, who: "creator" },
+          { stamp: stampB, who: "joiner" },
+        ]);
+        expect(creatorSide).toEqual(joinerSide);
+      }
+    },
+  },
+  {
+    name: "a slow Cloudflare API never delays a move: the frame is stamped when it arrives and forwarded at once",
+    timeout: 30_000,
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      // The creator starts a call; Cloudflare takes its time to make the session.
+      const release = relay.realtime.hold(/sessions\/new/);
+      g.creator.sendJson({ type: "voice-open", call: callTag(300), sdp: offerSdp("0") });
+      await expect.poll(() => relay.realtime.holding, { timeout: 10_000 }).toBe(1);
+      // Meanwhile the joiner moves (the relay's clock, frozen: a minute after the start):
+      // stamped with the time it arrived, forwarded at once.
+      const arrival = g.started + 60_000;
+      await relay.setTime(arrival);
+      const frame = sealed("joiner", 1, 1);
+      g.joiner.send(frame);
+      const receipt = await within(1_500, g.joiner.json("receipt"), "the receipt, while Cloudflare is slow");
+      expect(receipt.stamp).toBe(arrival);
+      const forwarded = readStamped(await within(1_500, g.creator.binary(), "the forwarded frame"));
+      expect(forwarded).toMatchObject({ stamp: arrival, frame });
+      expect(relay.realtime.holding).toBe(1); // Cloudflare still has not answered
+      // Then Cloudflare answers, and the call goes on.
+      await relay.advance(2_000);
+      release();
+      expect(await g.creator.json("voice-answer")).toMatchObject({ call: callTag(300) });
+      // The next move is stamped at its own arrival, above the first.
+      const next = await move(g.creator, g.joiner, "creator", 1, 1);
+      expect(next.stamp).toBe(arrival + 2_000);
     },
   },
   ...voiceScenarios,

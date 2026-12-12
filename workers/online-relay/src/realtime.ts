@@ -21,12 +21,13 @@
  * body with an `errorCode` (at the top or on a track), is an error. The app id
  * and secret never appear in an error's text: an error says which call failed,
  * the HTTP status and Cloudflare's error code, nothing else. Every call gives
- * up after `TIMEOUT_MS` (the room waits for it: its events are handled one at a time).
+ * up after `TIMEOUT_MS` (the room makes these calls on its side lane, so a slow
+ * answer delays only other voice requests, never a game's frames).
  */
 
 import type { Realtime } from "./voice";
 
-export const TIMEOUT_MS = 5_000;
+export const TIMEOUT_MS = 3_000;
 
 export class RealtimeError extends Error {
   constructor(
@@ -36,8 +37,15 @@ export class RealtimeError extends Error {
     readonly status: number,
     /** Cloudflare's error code, if it gave one (letters and `_` only). */
     readonly code: string | null,
+    /** No answer came within `TIMEOUT_MS`. */
+    readonly timedOut = false,
   ) {
-    super(`${call}: ${status === 0 ? "no answer" : `HTTP ${status}`}${code ? ` ${code}` : ""}`);
+    const said = timedOut
+      ? `no answer in ${TIMEOUT_MS / 1000} s`
+      : status === 0
+        ? "no answer"
+        : `HTTP ${status}`;
+    super(`${call}: ${said}${code ? ` ${code}` : ""}`);
   }
 }
 
@@ -67,7 +75,7 @@ async function call(rt: Realtime, method: "POST" | "PUT", path: string, label: s
         signal: abort.signal,
       });
     } catch {
-      throw new RealtimeError(name, 0, null);
+      throw new RealtimeError(name, 0, null, abort.signal.aborted);
     }
     try {
       json = await response.json();
