@@ -6,7 +6,10 @@
  *
  * The friend is played by the test through hooks
  * (`window.__eighthRankE2e.online`): join the code, move, offer, answer,
- * resign, chat, go away, leave. Chat asks first, as Rust's chat machine
+ * resign, chat, go away, leave. Every move carries the board after it
+ * (protocol 2): the friend's are worked out here as its window would, unless
+ * a test makes the friend's app claim a wrong one (`friendWrongBoard`); the
+ * friend's syncs can state its position too (`friendSyncs`). Chat asks first, as Rust's chat machine
  * does: the friend invites, answers an invitation, ends chat; a chat message
  * of the friend's that comes while chat is not open loses its words (Rust
  * drops them), and one from the window is refused unless chat is open. A chat
@@ -21,6 +24,7 @@
  */
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
+import { currentFen, INITIAL_FEN, newGame, playUci } from "@/features/game/game";
 import type {
   CallAction,
   CallAvailability,
@@ -40,6 +44,7 @@ import type {
   RoomSetup,
   SavedOnline,
 } from "@/features/online/backend";
+import { boardOfFen } from "@/features/online/board";
 import { CHAT_GAP_MS, chatFits } from "@/features/online/chat";
 import { makeCode } from "@/features/online/code";
 import type { Seat } from "@/features/online/log";
@@ -69,6 +74,12 @@ export interface OnlineHooks {
   wrongCodeTried(): void;
   /** Creator: the joiner left before the game started; the same code works again. */
   friendLeftBeforeStart(): void;
+  /** The friend's next move claims a wrong board (a changed or broken app). */
+  friendWrongBoard(): void;
+  /** The friend's sync states its position: after `plies` moves, this board (default: the right one). */
+  friendSyncs(plies: number, board?: string): void;
+  /** The friend's window found the boards differ and says so. */
+  friendFindsMismatch(on: "move" | "sync"): void;
   /** The friend's app sends a message, stamped now (or at `stamp`: a resend with its receipt). */
   friendSends(message: OnlineMessage, stamp?: number): void;
   friendMove(uci: string, thinkMs?: number, stamp?: number): void;
@@ -145,6 +156,25 @@ export interface OnlineHooks {
 }
 
 const SETUP_5_3: RoomSetup = { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" };
+const BOARD_E4 = boardOfFen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
+const BOARD_E4_E5 = boardOfFen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+
+/** The game a room's moves make, in ply order (what the friend's window plays). */
+function gameOf(r: Room) {
+  const moves = r.entries
+    .map((e) => e.message)
+    .filter((m): m is Extract<OnlineMessage, { type: "move" }> => m.type === "move")
+    .sort((a, b) => a.ply - b.ply);
+  let game = newGame();
+  for (const m of moves) game = playUci(game, m.uci) ?? game;
+  return game;
+}
+
+/** The board after `uci` is played on the room's game, as the friend's window works it out. */
+function boardAfterMove(r: Room, uci: string): string {
+  const next = playUci(gameOf(r), uci);
+  return next ? boardOfFen(currentFen(next)) : "0000000000000000";
+}
 
 const OFFERED: AvailableUpdate = {
   currentVersion: "0.1.0",
@@ -197,6 +227,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   let reconnects = 0;
   let resends = 0;
   let lastChat: number | null = null;
+  let wrongBoardNext = false;
+  let friendBoard: { plies: number; board: string } | null = null;
   const connectionLog: string[] = [];
   const sent: OnlineMessage[] = [];
   // The call, as Rust's call machine would hold it.
@@ -278,7 +310,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     }));
     // The friend's messages arrive at once here, so everything up to now is known.
     const horizon = heldHorizon === undefined ? relayNow() : heldHorizon;
-    emit({ type: "log", game: r.game, entries, settled: unstamped.length === 0, horizon });
+    emit({ type: "log", game: r.game, entries, settled: unstamped.length === 0, horizon, friendBoard });
   };
   /** Like the relay's next message: the horizon moves past what was just stamped. */
   const emitLogSoon = () => {
@@ -304,6 +336,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   const chatNotice = (phase: ChatView["phase"], notice: ChatNotice | null) => setChat({ phase, notice });
 
   const startGame = (r: Room) => {
+    friendBoard = null;
     if (!room) {
       call = idleCall(callAvailability);
       chatView = idleChat(chatAvailability);
@@ -390,14 +423,14 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
           seq: 1,
           stamp: start + 1_000,
           delivered: true,
-          message: { type: "move", ply: 0, uci: "e2e4", thinkMs: 2_000 },
+          message: { type: "move", ply: 0, uci: "e2e4", thinkMs: 2_000, board: BOARD_E4 },
         },
         {
           sender: "joiner",
           seq: 1,
           stamp: start + 4_000,
           delivered: true,
-          message: { type: "move", ply: 1, uci: "e7e5", thinkMs: 2_800 },
+          message: { type: "move", ply: 1, uci: "e7e5", thinkMs: 2_800, board: BOARD_E4_E5 },
         },
       ],
       seq: { creator: 1, joiner: 1 },
@@ -520,6 +553,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       if (!r) throw { kind: "online", message: "online: no game is running" };
       if (message.type === "move" && !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(message.uci)) {
         throw { kind: "online", message: "online: a move must be UCI" };
+      }
+      // As Rust (message.rs): protocol 2's moves carry their board, 16 hex digits.
+      if (message.type === "move" && !/^[0-9a-f]{16}$/.test(message.board)) {
+        throw { kind: "online", message: "malformed message: not a board fingerprint" };
       }
       if (message.type === "chat") {
         // As Rust (session.rs): nothing goes before both agreed to chat.
@@ -735,7 +772,26 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       const r = room;
       if (!r) throw new Error("no online game in the mock");
       const plies = r.entries.filter((e) => e.message.type === "move").length;
-      friendSends({ type: "move", ply: plies, uci, thinkMs }, at);
+      const board = wrongBoardNext ? "0000000000000000" : boardAfterMove(r, uci);
+      wrongBoardNext = false;
+      friendSends({ type: "move", ply: plies, uci, thinkMs, board }, at);
+    },
+    friendWrongBoard() {
+      wrongBoardNext = true;
+    },
+    friendSyncs(plies, board) {
+      const r = room;
+      if (!r) throw new Error("no online game in the mock");
+      friendBoard = {
+        plies,
+        board: board ?? boardOfFen(gameOf(r).moves[plies - 1]?.fenAfter ?? INITIAL_FEN),
+      };
+      emitLog();
+    },
+    friendFindsMismatch(on) {
+      const r = room;
+      const plies = r ? gameOf(r).moves.length : 0;
+      friendSends({ type: "boardMismatch", ply: plies, on });
     },
     friendOffersDraw() {
       const plies = room?.entries.filter((e) => e.message.type === "move").length ?? 0;

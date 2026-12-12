@@ -46,6 +46,7 @@ import {
   type SavedOnline,
   type WaitingReason,
 } from "./backend";
+import { boardOfFen, moveMismatch, syncMismatch } from "./board";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
@@ -205,6 +206,8 @@ export interface Session {
   friendFrames: number;
   /** The room's chat. */
   chat: ChatState;
+  /** The friend's position in its latest sync of this game (the board check, `board.ts`). */
+  friendBoard: { plies: number; board: string } | null;
 }
 
 interface OnlineStore {
@@ -440,6 +443,7 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     flagCancelled: false,
     friendFrames: 0,
     chat: newChat(),
+    friendBoard: null,
   };
   return markTurn(session);
 }
@@ -662,8 +666,27 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       ply: state.game.moves.length,
       uci: played.uci,
       thinkMs: Math.max(0, Math.round(monotonic() - session.turnSinceMono)),
+      // The board after it, as this window has it: the friend's window compares (board.ts).
+      board: boardOfFen(played.fenAfter),
     });
     return true;
+  };
+
+  /**
+   * The board check (protocol 2, `board.ts`): the log's moves, and the
+   * friend's latest sync, against this window's own board. The first
+   * difference stops the game on both sides: this app says so to the friend
+   * (once), and its window shows it at once. Never mended silently.
+   */
+  const checkBoards = () => {
+    const s = get().session;
+    if (!s || s.ended) return;
+    const said = (b: EventBody) => b.type === "boardMismatch";
+    if (s.log.some((e) => said(e.body)) || s.unstamped.some(said) || s.local.some((p) => said(p.body)))
+      return;
+    const game = stampedState(s).game;
+    const found = moveMismatch(game, s.log) ?? syncMismatch(game, s.friendBoard);
+    if (found) send({ type: "boardMismatch", ply: found.ply, on: found.on });
   };
 
   return {
@@ -903,7 +926,13 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         }
         case "log":
           if (session && event.game === session.game) {
-            set({ session: withLog(session, event.entries, event.settled, event.horizon) });
+            set({
+              session: {
+                ...withLog(session, event.entries, event.settled, event.horizon),
+                friendBoard: event.friendBoard,
+              },
+            });
+            checkBoards();
           } else if (session && event.game < session.game) {
             // The last game's late messages (a chat sent as the rematch began): chat only.
             set({

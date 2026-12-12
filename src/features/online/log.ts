@@ -83,7 +83,13 @@ export const otherSeat = (seat: Seat): Seat => (seat === "creator" ? "joiner" : 
  */
 export type EventBody =
   /** A move: the ply it is for (0 = White's first), UCI, and the mover's own think time (ms). */
-  | { type: "move"; ply: number; uci: string; thinkMs: number }
+  /**
+   * `board`: the fingerprint of the position after the move (protocol 2,
+   * `board.ts`). Rust always gives it; tests of other things may leave it out.
+   */
+  | { type: "move"; ply: number; uci: string; thinkMs: number; board?: string }
+  /** The sender's window found the two boards differ: the game stops (`board.ts`). */
+  | { type: "boardMismatch"; ply: number; on: "move" | "sync" }
   /** A draw offer, made when `ply` half-moves had been played. */
   | { type: "drawOffer"; ply: number }
   /** An answer names the offer: the sequence number of the friend's `drawOffer`. */
@@ -147,7 +153,12 @@ export type GameEnd =
   /** Called off before both had moved; not kept. */
   | { kind: "aborted"; by: Seat }
   /** A move that is not legal from `by`'s app stopped the game; it is kept unfinished. */
-  | { kind: "illegal"; by: Seat; ply: number; uci: string };
+  | { kind: "illegal"; by: Seat; ply: number; uci: string }
+  /**
+   * The two apps' boards differ (`by`'s window found it after `ply` moves, on
+   * a move's fingerprint or a sync's): the game stopped, kept unfinished.
+   */
+  | { kind: "mismatch"; by: Seat; ply: number; on: "move" | "sync" };
 
 /**
  * What an end decided from absence still needs: Rust's confirmation that the
@@ -172,6 +183,8 @@ export interface Rematch {
   declinedBy: Seat | null;
   /** This seat left the room after the game: no rematch any more. */
   left: Seat | null;
+  /** This seat's window found the boards differ after the game: no rematch any more. */
+  mismatch: Seat | null;
 }
 
 export interface OnlineGameState {
@@ -301,7 +314,7 @@ export function initialState(setup: GameSetup, startFen?: string): OnlineGameSta
     proof: null,
     drawOffer: null,
     drawBlocked: { creator: false, joiner: false },
-    rematch: { offer: null, agreed: false, declinedBy: null, left: null },
+    rematch: { offer: null, agreed: false, declinedBy: null, left: null, mismatch: null },
     events: 0,
     lastStamp: null,
   };
@@ -424,6 +437,15 @@ function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGam
         resign(state.game, colorOf(setup, e.sender)),
         stopOnlineClock(state.clock, toMove, e.stamp),
       );
+    case "boardMismatch":
+      // The two apps play different games: it stops where it was found, no result.
+      return {
+        ...state,
+        end: { kind: "mismatch", by: e.sender, ply: body.ply, on: body.on },
+        proof: null,
+        drawOffer: null,
+        clock: stopOnlineClock(state.clock, toMove, e.stamp),
+      };
     case "abort":
       if (!canAbort(state)) return state;
       // A move of either side stamped before it would make it too late: it waits for both to be confirmed.
@@ -462,9 +484,14 @@ function inGame(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGam
 function afterGame(state: OnlineGameState, e: LogEvent): OnlineGameState {
   const r = state.rematch;
   const body = e.body;
-  // After an app sent a move that is not legal, or once a player has left, there is no rematch.
-  if (state.end?.kind === "illegal" || r.left !== null || r.agreed) return state;
+  // After an app sent a move that is not legal, or the boards differed, or once a player has
+  // left, there is no rematch.
+  const stopped = state.end?.kind === "illegal" || state.end?.kind === "mismatch";
+  if (stopped || r.left !== null || r.mismatch !== null || r.agreed) return state;
   switch (body.type) {
+    case "boardMismatch":
+      // Found after the game ended: its result stands, but the two apps no longer agree.
+      return { ...state, rematch: { ...r, offer: null, mismatch: e.sender } };
     case "rematchOffer":
       if (r.offer && r.offer.by !== e.sender)
         return { ...state, rematch: { ...r, offer: null, agreed: true } };

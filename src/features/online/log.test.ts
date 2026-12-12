@@ -551,7 +551,7 @@ describe("after the game: rematch and leave (§9)", () => {
     log.add(B, 1_600, { type: "leave" });
     const s = replay(SETUP, log.events);
     expect(s.end).toBeNull();
-    expect(s.rematch).toEqual({ offer: null, agreed: false, declinedBy: null, left: null });
+    expect(s.rematch).toEqual({ offer: null, agreed: false, declinedBy: null, left: null, mismatch: null });
   });
 
   it("offers a rematch after an aborted game too", () => {

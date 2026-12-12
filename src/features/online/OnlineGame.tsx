@@ -40,7 +40,15 @@ import { copyText } from "@/lib/clipboard";
 import { online } from "./backend";
 import { useTick } from "./CreateGame";
 import { canAbort, type OnlineGameState } from "./log";
-import { connectionLine, endMessage, SENDING_AFTER_MS, SLOW_SEND_MS, sendingLine } from "./messages";
+import {
+  connectionLine,
+  endMessage,
+  MISMATCH_TITLE,
+  mismatchReason,
+  SENDING_AFTER_MS,
+  SLOW_SEND_MS,
+  sendingLine,
+} from "./messages";
 import classes from "./Online.module.css";
 import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
@@ -66,6 +74,13 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
     return {
       title: "Game aborted",
       reason: end.by === session.role ? "You aborted the game" : "Your friend aborted the game",
+      tone: "neutral",
+    };
+  }
+  if (end.kind === "mismatch") {
+    return {
+      title: MISMATCH_TITLE,
+      reason: mismatchReason(end, session.role),
       tone: "neutral",
     };
   }

@@ -8,7 +8,7 @@
  *   horizon past the deadline, which makes it final).
  * - **Saving** (§12): the game goes into Games like a game against a friend on
  *   this computer: a "two_player" row whose setup says
- *   `{"opponent":"online","timeControl":…,"color":"white","protocol":1}`, White
+ *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
  *   and Black stored as "You" and "Friend", the PGN with TimeControl and the
  *   clocks. No database change. Aborted games are not kept; a game decided by
  *   a flag or an abort is saved finished only once that is final.
@@ -27,7 +27,7 @@ import { deadline } from "./onlineClock";
 import { isFinal, type Session, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The protocol version online games are played with (online-play.md §7). */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /** How the players are named in Games: you and your friend. */
 export const ONLINE_PLAYERS = { you: "You", friend: "Friend" } as const;
@@ -43,20 +43,23 @@ export function onlineGameInput(session: Session): GameInput | null {
   // Until a flag is final the game is saved as still going.
   const game = finished ? state.game : { ...state.game, flagged: undefined };
   const outcome = finished ? outcomeOf(game) : null;
-  const stopped = end?.kind === "illegal" || (session.ended !== null && !finished);
+  const stopped =
+    end?.kind === "illegal" || end?.kind === "mismatch" || (session.ended !== null && !finished);
   const players =
     session.you === "white"
       ? { white: ONLINE_PLAYERS.you, black: ONLINE_PLAYERS.friend }
       : { white: ONLINE_PLAYERS.friend, black: ONLINE_PLAYERS.you };
   const termination = outcome
     ? describeOutcome(outcome)
-    : end?.kind === "illegal"
-      ? end.by === session.role
-        ? "This app sent a move that is not legal"
-        : "Your friend's app sent a move that is not legal"
-      : session.ended && !finished
-        ? endMessage(session.ended, true)
-        : null;
+    : end?.kind === "mismatch"
+      ? "Stopped: the two apps' boards did not match"
+      : end?.kind === "illegal"
+        ? end.by === session.role
+          ? "This app sent a move that is not legal"
+          : "Your friend's app sent a move that is not legal"
+        : session.ended && !finished
+          ? endMessage(session.ended, true)
+          : null;
   return {
     id: session.savedId,
     status: outcome ? "finished" : "in_progress",

@@ -315,6 +315,13 @@ export type AvailableUpdate_Serialize = {
 	critical: boolean,
 };
 
+/**  A position as a `sync` states it: the moves played and the board's fingerprint. */
+export type BoardAt = {
+	plies: number,
+	/**  16 hex digits (`message::BOARD_LEN` bytes). */
+	board: string,
+};
+
 /**  What the person pressed (the window's `online_call` command). */
 export type CallAction = "talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | 
 /**  Close the last notice. */
@@ -757,6 +764,12 @@ export type ListenEvent =
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
 
+/**
+ *  Where a board mismatch was found: the friend's move (its fingerprint), or
+ *  the friend's `sync` (the fingerprint of its current position).
+ */
+export type MismatchOn = "move" | "sync";
+
 /**  A puzzle as the review makes it, to be saved. */
 export type NewPersonalPuzzle = NewPersonalPuzzle_Serialize | NewPersonalPuzzle_Deserialize;
 
@@ -835,7 +848,9 @@ export type NewPersonalPuzzle_Serialize = {
 /**  Why online play in this room is over. */
 export type OnlineEnd = { kind: "left" } | { kind: "friendLeft" } | { kind: "codeExpired" } | { kind: "wrongCode" } | { kind: "notFound" } | { kind: "busy" } | { kind: "alreadyStarted" } | { kind: "creatorAway" } | { kind: "connectionLost" } | 
 /**  The relay could not be reached (three tries) before the game began. */
-{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
+{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | 
+/**  The code's room was made by an app of an older protocol: the friend must update. */
+{ kind: "friendUpdateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
@@ -846,7 +861,12 @@ export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt
  *  Relay ms when the room's first game started (the same on both
  *  apps; keys the Games row).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null } | { type: "connection"; state: ConnectionState; retryAt?: number | null; 
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
+/**
+ *  The friend's position in its latest `sync` of this game (protocol
+ *  2): the window compares it with its own board after as many moves.
+ */
+friendBoard?: BoardAt | null } | { type: "connection"; state: ConnectionState; retryAt?: number | null; 
 /**
  *  The median round trip to the relay (send to receipt) over the
  *  last 32 frames, for "Connected · 120 ms".
@@ -885,7 +905,12 @@ export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: 
  *  Relay ms when the room's first game started (the same on both
  *  apps; keys the Games row).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null } | { type: "connection"; state: ConnectionState; retryAt: number | null; 
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
+/**
+ *  The friend's position in its latest `sync` of this game (protocol
+ *  2): the window compares it with its own board after as many moves.
+ */
+friendBoard: BoardAt | null } | { type: "connection"; state: ConnectionState; retryAt: number | null; 
 /**
  *  The median round trip to the relay (send to receipt) over the
  *  last 32 frames, for "Connected · 120 ms".
@@ -970,8 +995,11 @@ export type OnlineLogEntry_Serialize = {
  *  sequence number of the offer's frame.
  */
 export type OnlineMessage = 
-/**  A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time. */
-{ type: "move"; ply: number; uci: string; thinkMs: number } | 
+/**
+ *  A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time and
+ *  the fingerprint of the board after it (16 hex digits; see [`BOARD_LEN`]).
+ */
+{ type: "move"; ply: number; uci: string; thinkMs: number; board: string } | 
 /**  A draw offer, made when `ply` half-moves had been played. */
 { type: "drawOffer"; ply: number } | { type: "drawDecline"; offerSeq: number } | { type: "drawAccept"; offerSeq: number } | { type: "resign" } | { type: "abort" } | 
 /**  The sender's opponent's flag has fallen (§6). */
@@ -983,7 +1011,13 @@ export type OnlineMessage =
  *  the game. A chat restored from the session file has an empty text:
  *  the file keeps its place in the log, never its words.
  */
-{ type: "chat"; text: string };
+{ type: "chat"; text: string } | 
+/**
+ *  The sender's window found that the two boards differ (a move's or a
+ *  sync's fingerprint is not its own board's): the game stops on both
+ *  sides, unfinished. `ply`: the moves played when it was found.
+ */
+{ type: "boardMismatch"; ply: number; on: MismatchOn };
 
 /**  What the creator chose on the Create screen. */
 export type OnlineSetup = {

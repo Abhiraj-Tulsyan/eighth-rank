@@ -601,7 +601,10 @@ describe("the game", () => {
   it("ignores logs of other games, and a second start of the same game", async () => {
     await createdGame();
     const before = session();
-    store().handle({ type: "log", game: 7, entries: [], settled: true, horizon: 1 }, store().flow);
+    store().handle(
+      { type: "log", game: 7, entries: [], settled: true, horizon: 1, friendBoard: null },
+      store().flow,
+    );
     store().handle(
       {
         type: "started",
@@ -957,6 +960,7 @@ describe("chat (owner, 2026-12-12)", () => {
         ],
         settled: true,
         horizon: null,
+        friendBoard: null,
       },
       store().flow,
     );
@@ -975,6 +979,7 @@ describe("chat (owner, 2026-12-12)", () => {
         ],
         settled: true,
         horizon: null,
+        friendBoard: null,
       },
       store().flow,
     );

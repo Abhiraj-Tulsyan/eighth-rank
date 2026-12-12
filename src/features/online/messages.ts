@@ -133,6 +133,8 @@ export function endMessage(end: OnlineEnd, inGame: boolean): string {
       return `Online play is full for today. It opens again at 00:00 UTC (${timeUntil(end.opensAt, end.now)}).`;
     case "updateNeeded":
       return "Update to play online: both of you need the newest version of 8th Rank.";
+    case "friendUpdateNeeded":
+      return "This code was made by an older 8th Rank. Ask your friend to update, then make a new code.";
     case "rateLimited":
       return "Too many attempts from your network. Try again in a minute.";
     case "relayError":
@@ -211,3 +213,15 @@ export const CHAT_NOTICES: Record<ChatNotice, string> = {
 
 /** Said in the chat when the friend's app is older (0.6.0): it cannot be asked. */
 export const FRIEND_OLD_CHAT = "Your friend's app is older, so chat is open without asking.";
+
+/** What both apps show when the boards differ (protocol 2; `board.ts`). */
+export const MISMATCH_TITLE = "Your boards don't match: the game stops.";
+
+/** The line under it: where it was found, and by whose app. */
+export function mismatchReason(end: { by: string; ply: number; on: "move" | "sync" }, role: string): string {
+  const moves = `${end.ply} ${end.ply === 1 ? "move" : "moves"}`;
+  const where =
+    end.on === "move" ? `after ${moves}` : `when the two apps compared the whole board after ${moves}`;
+  const who = end.by === role ? "This app" : "Your friend's app";
+  return `${who} found a different position ${where}. The game is kept unfinished, with no winner.`;
+}
