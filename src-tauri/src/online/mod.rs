@@ -14,11 +14,16 @@
 //! - [`session`]: the protocol as a state machine without input or output.
 //! - [`saved`]: the session file, written atomically before frames are sent.
 //! - [`gate`]: the version gate.
+//! - [`call`]: voice calls: consent and signalling, as a state machine
+//!   without input or output (docs/voice-channel-plan.md).
+//! - [`media`]: a call's voice channel (the `talk` crate) behind a trait.
 //!
 //! All networking and cryptography is here, in Rust; the window only gets
 //! events (the same "one way in" rule as the updater). The rules of chess
 //! stay in the window: Rust carries moves without reading them.
 
+pub mod call;
+pub mod chat;
 pub mod code;
 pub mod diary;
 pub mod events;
@@ -26,6 +31,7 @@ pub mod frame;
 pub mod gate;
 pub mod keys;
 pub mod log;
+pub mod media;
 pub mod message;
 pub mod pake;
 pub mod relay;

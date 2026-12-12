@@ -6,7 +6,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { FakeSql } from "../test/runtime";
+import { APP_SECRET, FakeRealtime, VOICE_ENV } from "../test/fake-realtime";
+import { FakeStorage } from "../test/runtime";
 import {
   Budget,
   type Day,
@@ -19,6 +20,7 @@ import {
   utcDay,
 } from "./budget";
 import type { Env } from "./env";
+import { LEASE_MS } from "./voice";
 
 const T0 = Date.UTC(2026, 11, 11, 12);
 const DAY_MS = 86_400_000;
@@ -46,9 +48,10 @@ function day(change: Partial<Day> = {}): Day {
 }
 
 function setUpBudget(vars: Partial<Env> = VARS) {
-  const sql = new FakeSql();
+  const storage = new FakeStorage();
+  const sql = storage.sql;
   const env = vars as Env;
-  let budget = new Budget({ storage: { sql } }, env);
+  let budget = new Budget({ storage }, env);
   const call = async (path: string, body?: unknown, method = "POST") => {
     const response = await budget.fetch(
       new Request(`https://budget${path}`, {
@@ -60,9 +63,16 @@ function setUpBudget(vars: Partial<Env> = VARS) {
   };
   const rows = () => sql.db.prepare("SELECT * FROM days ORDER BY day").all() as Record<string, unknown>[];
   const restart = () => {
-    budget = new Budget({ storage: { sql } }, env);
+    budget = new Budget({ storage }, env);
   };
-  return { sql, call, rows, restart };
+  /** Runs the alarm if it is due (as the runtime would at its time), or anyway with `force`. */
+  const alarm = async (force = false) => {
+    if (!force && (storage.alarm === null || storage.alarm > Date.now())) return false;
+    storage.alarm = null;
+    await budget.alarm();
+    return true;
+  };
+  return { sql, call, rows, restart, storage, alarm };
 }
 
 beforeEach(() => {
@@ -339,5 +349,283 @@ describe("the Budget object", () => {
     await call("/report", { connections: 1_000_001, messages: -5 });
     await call("/report", { connections: 2.5, messages: 7 });
     expect((await call("/state", undefined, "GET")).body).toMatchObject({ connections: 0, messages: 7 });
+  });
+});
+
+describe("the monthly voice budget (protocol §11)", () => {
+  const ROOM = "7KQ2M";
+  const CALL = "call0001xxxxxxxxxxxxxx";
+  const OTHER = "call0002xxxxxxxxxxxxxx";
+  const LEASE = 12_000_000; // 10 minutes × 2 listeners × 10,000 bytes a second (80 kbit/s)
+  const MIN = 60_000;
+  let api: FakeRealtime;
+
+  beforeEach(() => {
+    api = new FakeRealtime();
+    vi.stubGlobal("fetch", (input: Request | string, init?: RequestInit) =>
+      api.handle(new Request(input, init)),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const voiceBudget = (change: Partial<Env> = {}) => setUpBudget({ ...VARS, ...VOICE_ENV, ...change });
+  const voice = async (b: ReturnType<typeof setUpBudget>) =>
+    (await b.call("/state", undefined, "GET")).body.voice;
+
+  test("a call: check, start (the lease), sessions, renew, end; the period keeps what it used", async () => {
+    const b = voiceBudget();
+    expect((await b.call("/voice/check")).body).toEqual({ ok: true });
+    expect((await b.call("/voice/start", { room: ROOM, call: CALL })).body).toEqual({
+      ok: true,
+      leaseEnd: T0 + LEASE_MS,
+    });
+    // The second seat's start finds the lease: nothing more is reserved.
+    expect((await b.call("/voice/start", { room: ROOM, call: CALL })).body).toEqual({
+      ok: true,
+      leaseEnd: T0 + LEASE_MS,
+    });
+    expect(await voice(b)).toEqual({
+      period: "2026-12",
+      reserved: LEASE,
+      ended: 0,
+      calls: 1,
+      leases: 1,
+      limitBytes: 2e9,
+    });
+    expect(b.storage.alarm).toBe(T0 + LEASE_MS);
+    const tracks = { room: ROOM, call: CALL, seat: 0, session: "s-a", mids: ["0", "r1"] };
+    expect((await b.call("/voice/sessions", tracks)).body).toEqual({ ok: true });
+    vi.setSystemTime(T0 + 6 * MIN);
+    expect((await b.call("/voice/renew", { room: ROOM, call: CALL })).body).toEqual({
+      ok: true,
+      leaseEnd: T0 + 16 * MIN,
+    });
+    // The extra 6 minutes are reserved too, and the alarm moves with the lease.
+    expect((await voice(b)).reserved).toBe(LEASE + 6 * MIN * 0.001 * 2 * 10_000);
+    expect(b.storage.alarm).toBe(T0 + 16 * MIN);
+    vi.setSystemTime(T0 + 7 * MIN);
+    expect((await b.call("/voice/end", { room: ROOM, call: CALL })).body).toEqual({ ok: true });
+    // 7 minutes, 2 listeners, 10,000 bytes a second.
+    expect(await voice(b)).toMatchObject({ reserved: 0, ended: 7 * 60 * 2 * 10_000, calls: 1, leases: 0 });
+    expect(b.storage.alarm).toBeNull();
+    const state = (await b.call("/state", undefined, "GET")).body;
+    expect(state.stats).toMatchObject({ "voice.calls": 1, "voice.listenerMinutes": 14 });
+    // Every voice request is a request to this object.
+    expect(state.calls).toBe(6);
+    // Nothing of the call is kept once it ended: no lease, no session id anywhere in storage.
+    expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
+    const everything = JSON.stringify([
+      b.sql.db.prepare("SELECT * FROM voice_period").all(),
+      b.sql.db.prepare("SELECT * FROM days").all(),
+    ]);
+    expect(everything).not.toContain("s-a");
+    expect(everything).not.toContain(CALL);
+    expect(everything).not.toContain(ROOM);
+    // Ending again is harmless.
+    expect((await b.call("/voice/end", { room: ROOM, call: CALL })).body).toEqual({ ok: true });
+    expect((await voice(b)).ended).toBe(7 * 60 * 2 * 10_000);
+  });
+
+  test("the limit: a call that would pass it is refused (month); a call in progress still renews", async () => {
+    // The tests' usual 2 GB is 166 leases of 12 MB: set the limit to 3 leases' worth instead.
+    const b = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.036" });
+    for (const call of ["call0001xxxxxxxxxxxxxx", "call0002xxxxxxxxxxxxxx", "call0003xxxxxxxxxxxxxx"]) {
+      expect((await b.call("/voice/start", { room: ROOM, call })).body.ok).toBe(true);
+    }
+    expect((await b.call("/voice/check")).body).toEqual({ ok: false, reason: "month" });
+    expect((await b.call("/voice/start", { room: ROOM, call: "call0004xxxxxxxxxxxxxx" })).body).toEqual({
+      ok: false,
+      reason: "month",
+    });
+    // One ends before any time passed: its whole lease comes back, and a new call fits again.
+    await b.call("/voice/end", { room: ROOM, call: "call0002xxxxxxxxxxxxxx" });
+    expect((await b.call("/voice/check")).body).toEqual({ ok: true });
+    expect((await b.call("/voice/start", { room: ROOM, call: "call0004xxxxxxxxxxxxxx" })).body.ok).toBe(true);
+    // Past the limit, a call in progress still renews (calls in progress finish); new ones wait.
+    vi.setSystemTime(T0 + 6 * MIN);
+    expect((await b.call("/voice/renew", { room: ROOM, call: "call0001xxxxxxxxxxxxxx" })).body.ok).toBe(true);
+    expect((await voice(b)).reserved).toBeGreaterThan(36_000_000);
+    expect((await b.call("/voice/check")).body).toEqual({ ok: false, reason: "month" });
+  });
+
+  test("exactly at the limit a call still fits; one byte less and it does not", async () => {
+    const b = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.012" });
+    expect((await b.call("/voice/check")).body).toEqual({ ok: true });
+    const c = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.011" });
+    expect((await c.call("/voice/check")).body).toEqual({ ok: false, reason: "month" });
+  });
+
+  test("voice off (a setting missing or not valid): check and start say off; a call in progress finishes", async () => {
+    const b = voiceBudget();
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    const off = setUpBudget({ ...VARS, ...VOICE_ENV, VOICE_MONTHLY_LIMIT_GB: "5GB" });
+    expect((await off.call("/voice/check")).body).toEqual({ ok: false, reason: "off" });
+    expect((await off.call("/voice/start", { room: ROOM, call: OTHER })).body).toEqual({
+      ok: false,
+      reason: "off",
+    });
+    expect((await voice(off)).limitBytes).toBeNull();
+    // The same storage once the secrets are gone: the call in progress still renews and ends.
+    const gone = new Budget({ storage: b.storage }, { ...VARS } as Env);
+    const ask = async (path: string, body: unknown) =>
+      (
+        await gone.fetch(new Request(`https://budget${path}`, { method: "POST", body: JSON.stringify(body) }))
+      ).json();
+    vi.setSystemTime(T0 + 6 * MIN);
+    expect(await ask("/voice/check", {})).toEqual({ ok: false, reason: "off" });
+    expect(await ask("/voice/renew", { room: ROOM, call: CALL })).toEqual({
+      ok: true,
+      leaseEnd: T0 + 16 * MIN,
+    });
+    expect(await ask("/voice/end", { room: ROOM, call: CALL })).toEqual({ ok: true });
+    expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
+  });
+
+  test("renewing past the longest call: max-length; a lease that is gone: expired", async () => {
+    const b = voiceBudget({ VOICE_MAX_CALL_MINUTES: "30" });
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    for (let m = 5; m < 30; m += 5) {
+      vi.setSystemTime(T0 + m * MIN);
+      expect((await b.call("/voice/renew", { room: ROOM, call: CALL })).body.ok).toBe(true);
+    }
+    vi.setSystemTime(T0 + 30 * MIN);
+    expect((await b.call("/voice/renew", { room: ROOM, call: CALL })).body).toEqual({
+      ok: false,
+      reason: "max-length",
+    });
+    expect((await b.call("/voice/renew", { room: ROOM, call: OTHER })).body).toEqual({
+      ok: false,
+      reason: "expired",
+    });
+    expect(
+      (await b.call("/voice/sessions", { room: ROOM, call: OTHER, seat: 1, session: "x", mids: ["0"] })).body,
+    ).toEqual({ ok: false, reason: "expired" });
+  });
+
+  test("the alarm ends a lease nobody renewed and closes its tracks at Cloudflare, once", async () => {
+    const b = voiceBudget();
+    // Two sessions with tracks at the (fake) SFU, as the room made them.
+    const make = async () => {
+      const response = await fetch(
+        "https://realtime.test/v1/apps/test-app-id-0123456789abcdef0123/sessions/new",
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${APP_SECRET}` },
+        },
+      );
+      return ((await response.json()) as { sessionId: string }).sessionId;
+    };
+    const s0 = await make();
+    const s1 = await make();
+    api.sessions.get(s0)?.push({ mid: "0", location: "local", trackName: "s0", closed: false });
+    api.sessions.get(s1)?.push({ mid: "a1", location: "local", trackName: "s1", closed: false });
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 0, session: s0, mids: ["0"] });
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 1, session: s1, mids: ["a1"] });
+    vi.setSystemTime(T0 + LEASE_MS - 1);
+    expect(await b.alarm()).toBe(false); // not yet
+    vi.setSystemTime(T0 + LEASE_MS);
+    api.requests.length = 0;
+    expect(await b.alarm()).toBe(true);
+    expect(api.lines()).toEqual([`PUT sessions/${s0}/tracks/close`, `PUT sessions/${s1}/tracks/close`]);
+    expect(api.requests.map((r) => r.body)).toEqual([
+      { tracks: [{ mid: "0" }], force: true },
+      { tracks: [{ mid: "a1" }], force: true },
+    ]);
+    expect(api.openTracks()).toEqual([]);
+    expect(await voice(b)).toMatchObject({ reserved: 0, ended: LEASE, leases: 0 });
+    expect((await b.call("/state", undefined, "GET")).body.stats).toMatchObject({
+      "voice.ended.expired": 1,
+      "voice.listenerMinutes": 20,
+    });
+    // Alarms run at least once: a second run finds nothing and closes nothing.
+    expect(await b.alarm(true)).toBe(true);
+    expect(api.requests).toHaveLength(2);
+    expect(b.storage.alarm).toBeNull();
+    expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
+  });
+
+  test("the alarm with the API failing, or the secret gone: the lease ends all the same", async () => {
+    const b = voiceBudget();
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 0, session: "s-x", mids: ["0"] });
+    vi.setSystemTime(T0 + LEASE_MS);
+    api.fail(/tracks\/close/, 500);
+    expect(await b.alarm()).toBe(true);
+    expect(api.lines()).toEqual(["PUT sessions/s-x/tracks/close"]);
+    expect(await voice(b)).toMatchObject({ leases: 0 });
+    // Without the secret nothing can be closed (Cloudflare's own 30 s rule ends idle tracks): nothing is fetched.
+    await b.call("/voice/start", { room: ROOM, call: OTHER });
+    await b.call("/voice/sessions", { room: ROOM, call: OTHER, seat: 1, session: "s-y", mids: ["a1"] });
+    vi.setSystemTime(T0 + 2 * LEASE_MS);
+    api.requests.length = 0;
+    await new Budget({ storage: b.storage }, { ...VARS } as Env).alarm();
+    expect(api.requests).toEqual([]);
+    expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
+  });
+
+  test("the alarm with the game settings missing still ends the lease (its numbers then go nowhere)", async () => {
+    const b = voiceBudget();
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    vi.setSystemTime(T0 + LEASE_MS);
+    const broken = new Budget({ storage: b.storage }, { ...VOICE_ENV } as Env);
+    await broken.alarm();
+    expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
+  });
+
+  test("periods: the calendar month in UTC, or from VOICE_PERIOD_START_DAY", async () => {
+    const b = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.012" }); // one lease a period
+    vi.setSystemTime(Date.UTC(2026, 11, 31, 23, 59, 59, 999));
+    expect((await b.call("/voice/start", { room: ROOM, call: CALL })).body.ok).toBe(true);
+    expect((await b.call("/voice/check")).body.ok).toBe(false);
+    vi.setSystemTime(Date.UTC(2027, 0, 1));
+    expect((await b.call("/voice/check")).body.ok).toBe(true);
+    expect(await voice(b)).toMatchObject({ period: "2027-01", reserved: 0, calls: 0 });
+    // A call that started in December ends in January: its bytes go to December.
+    await b.call("/voice/end", { room: ROOM, call: CALL });
+    expect(await voice(b)).toMatchObject({ period: "2027-01", ended: 0 });
+    const dec = b.sql.db.prepare("SELECT * FROM voice_period WHERE period = '2026-12'").get() as Record<
+      string,
+      number
+    >;
+    expect(dec).toMatchObject({ reserved: 0, ended: 2 * 10_000 * 0 + Math.round(0.001 * 2 * 10_000) });
+
+    const s = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.012", VOICE_PERIOD_START_DAY: "15" });
+    vi.setSystemTime(Date.UTC(2027, 0, 14, 23, 59));
+    expect((await s.call("/voice/start", { room: ROOM, call: CALL })).body.ok).toBe(true);
+    expect(await voice(s)).toMatchObject({ period: "2026-12" });
+    vi.setSystemTime(Date.UTC(2027, 0, 15));
+    expect((await s.call("/voice/check")).body.ok).toBe(true);
+    expect(await voice(s)).toMatchObject({ period: "2027-01", reserved: 0 });
+  });
+
+  test("bodies that are not valid: 400, and nothing stored", async () => {
+    const b = voiceBudget();
+    for (const body of [
+      {},
+      { room: "lower", call: CALL },
+      { room: ROOM, call: "short" },
+      { room: ROOM, call: 5 },
+      "not json",
+    ]) {
+      expect((await b.call("/voice/start", body)).status).toBe(400);
+    }
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    for (const extra of [
+      { seat: 2, session: "s", mids: ["0"] },
+      { seat: 0, session: "a b", mids: ["0"] },
+      { seat: 0, session: "s", mids: [] },
+      { seat: 0, session: "s", mids: ["0", "1", "2", "3", "4"] },
+      { seat: 0, session: "s", mids: ["bad mid"] },
+      { seat: 0, session: "s", mids: "0" },
+    ]) {
+      expect((await b.call("/voice/sessions", { room: ROOM, call: CALL, ...extra })).status).toBe(400);
+    }
+    expect((await b.call("/voice/other", {})).status).toBe(404);
+    expect((await b.call("/voice/check", undefined, "GET")).status).toBe(404);
+    const row = b.sql.db.prepare("SELECT sessions FROM voice_lease").get() as { sessions: string };
+    expect(row.sessions).toBe("{}");
   });
 });

@@ -754,9 +754,95 @@ describe("chat (owner, 2026-12-12)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000_000);
   });
+  /** A game with chat open (we invited, the friend accepted). */
+  const chatting = async () => {
+    await createdGame();
+    await store().pressChat("invite");
+    hooks.friendAnswersChat(true);
+    await settle();
+    expect(store().chatConsent?.phase).toBe("open");
+  };
+
+  it("asks first: nothing goes before the friend accepts; Rust's words for each step reach the window", async () => {
+    await createdGame();
+    expect(store().chatConsent).toEqual({ available: "yes", phase: "idle", notice: null });
+    expect(store().sendChat("too early")).toBe(false);
+    await store().pressChat("invite");
+    await settle();
+    expect(store().chatConsent?.phase).toBe("inviting");
+    expect(store().sendChat("still early")).toBe(false);
+    hooks.friendAnswersChat(false);
+    await settle();
+    expect(store().chatConsent).toMatchObject({ phase: "idle", notice: "declined" });
+    await store().pressChat("dismiss");
+    await settle();
+    expect(store().chatConsent?.notice).toBeNull();
+    // The friend invites; we accept: open, and the panel unfolds for it.
+    store().setChatExpanded(false);
+    hooks.friendInvitesChat();
+    await settle();
+    expect(store().chatConsent?.phase).toBe("invited");
+    await store().pressChat("accept");
+    await settle();
+    expect(store().chatConsent?.phase).toBe("open");
+    expect(session().chat.expanded).toBe(true);
+    expect(store().sendChat("now")).toBe(true);
+    await settle();
+    // The friend ends it: closed again, with a word.
+    hooks.friendEndsChat();
+    await settle();
+    expect(store().chatConsent).toMatchObject({ phase: "idle", notice: "ended" });
+    later(1_000);
+    expect(store().sendChat("after")).toBe(false);
+    expect(hooks.chatPresses()).toEqual(["invite", "dismiss", "accept"]);
+    expect(hooks.sent()).toEqual([{ type: "chat", text: "now" }]);
+  });
+
+  it("a press Rust refuses says why, and the next one clears it", async () => {
+    await createdGame();
+    await store().pressChat("accept");
+    expect(store().chatPressError).toBe("There is no invitation to answer.");
+    expect(store().chatBusy).toBe(false);
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBeNull();
+  });
+
+  it("with an older friend's app chat is open without asking", async () => {
+    await createdGame();
+    hooks.chatAvailable("friendOld");
+    await settle();
+    expect(store().chatConsent).toEqual({ available: "friendOld", phase: "open", notice: null });
+    expect(store().sendChat("hello, old friend")).toBe(true);
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBe("Your friend's app is older, so chat is open without asking.");
+  });
+
+  it("a friend's message that came while chat was not open has no words, and is never shown", async () => {
+    await createdGame();
+    hooks.friendChats("before anyone agreed");
+    await settle();
+    expect(chatShown(session().chat)).toEqual([]);
+    expect(session().chat.unread).toBe(0);
+    await store().pressChat("invite");
+    hooks.friendAnswersChat(true);
+    hooks.friendChats("after");
+    await settle();
+    expect(shown()).toEqual(["Friend: after"]);
+  });
+
+  it("a new room starts with nothing of the last one's chat", async () => {
+    await chatting();
+    store().resign();
+    await settle();
+    await store().leave(); // after the game: the room is left
+    await settle();
+    expect(store().session).toBeNull();
+    await createdGame();
+    expect(store().chatConsent).toEqual({ available: "yes", phase: "idle", notice: null });
+  });
 
   it("shows yours at once, then as the log has it; the friend's as it comes; the game is untouched", async () => {
-    await createdGame();
+    await chatting();
     expect(store().sendChat("  Hello, Black!  ")).toBe(true);
     expect(chatShown(session().chat)).toMatchObject([
       { mine: true, text: "Hello, Black!", state: "sending" },
@@ -776,7 +862,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("goes at most once a second: too soon is refused with a word, and the words stay to send", async () => {
-    await createdGame();
+    await chatting();
     expect(store().sendChat("one")).toBe(true);
     await settle();
     later(999);
@@ -794,50 +880,25 @@ describe("chat (owner, 2026-12-12)", () => {
     expect(shown()).toEqual(["You: one", "You: two", "You: three"]);
   });
 
-  it("sends nothing blank, and nothing while muted or after online play ended", async () => {
-    await createdGame();
+  it("sends nothing blank, and nothing after online play ended", async () => {
+    await chatting();
     expect(store().sendChat("   ")).toBe(false);
-    store().setChatMuted(true);
-    expect(store().sendChat("hi")).toBe(false);
-    store().setChatMuted(false);
     hooks.end({ kind: "friendLeft" });
     await settle();
     expect(store().sendChat("hi")).toBe(false);
     expect(hooks.sent()).toEqual([]);
   });
 
-  it("muted: the friend's messages are not shown, then or later, and no count grows; the friend is not told", async () => {
-    await createdGame();
-    hooks.friendChats("before");
-    await settle();
-    store().setChatOpen(false);
-    store().setChatMuted(true);
-    expect(session().chat.unread).toBe(0);
-    hooks.friendChats("while muted");
-    hooks.friendChats("and again");
-    await settle();
-    expect(session().chat.unread).toBe(0);
-    expect(session().chat.hidden).toEqual(["1:friend:2", "1:friend:3"]);
-    store().setChatMuted(false);
-    store().setChatOpen(true);
-    hooks.friendChats("after");
-    await settle();
-    expect(shown()).toEqual(["Friend: before", "Friend: after"]);
-    // Muting is this app's own: nothing was sent about it.
-    expect(hooks.sent()).toEqual([]);
-    expect(hooks.calls().send).toBeUndefined();
-  });
-
   it("counts what comes while the chat is folded away or the game is not shown, until it is in view", async () => {
-    await createdGame();
+    await chatting();
     store().tryMove("e2", "e4");
     await settle();
-    store().setChatOpen(false);
+    store().setChatExpanded(false);
     hooks.friendChats("one");
     hooks.friendChats("two");
     await settle();
     expect(session().chat.unread).toBe(2);
-    store().setChatOpen(true);
+    store().setChatExpanded(true);
     expect(session().chat.unread).toBe(0);
     await store().leave(); // mid-game: only the view closes
     expect(session().hidden).toBe(true);
@@ -847,7 +908,7 @@ describe("chat (owner, 2026-12-12)", () => {
     await store().returnToGame();
     expect(session().chat.unread).toBe(0);
     // Your own messages are never unread.
-    store().setChatOpen(false);
+    store().setChatExpanded(false);
     later(1_000);
     store().sendChat("yes");
     await settle();
@@ -855,7 +916,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("a message that could not be sent says why, and its words come back to the box", async () => {
-    await createdGame();
+    await chatting();
     setOnlineBackend({
       ...backend,
       send: () => Promise.reject({ kind: "online", message: "No online game is running." }),
@@ -870,7 +931,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("keeps the conversation through a rematch, and a late message of the last game too", async () => {
-    await createdGame();
+    await chatting();
     store().sendChat("good luck");
     await settle();
     store().resign();

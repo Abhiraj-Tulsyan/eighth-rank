@@ -37,11 +37,42 @@
  *   GET  /days?from=YYYY-MM-DD&to=…      the rows of those days
  * `used…` is {connections, messages, stats}. Answers to the POSTs:
  * {"ok":true} or {"ok":false,"reason":"cap"|"requests","opensAt":ms}.
+ *
+ * **The monthly voice budget** (docs/online-relay-protocol.md §11). Cloudflare
+ * documents no stop past Realtime's free 1,000 GB a month, so the relay keeps
+ * its own estimate of the voice egress and refuses new calls before
+ * VOICE_MONTHLY_LIMIT_GB. A call takes a *lease*: 10 minutes for both
+ * listeners at the estimated rate (VOICE_ESTIMATE_KBITS, 80 kbit/s: 12 MB);
+ * its room renews it while the call goes on (always granted, up to
+ * VOICE_MAX_CALL_MINUTES), and at the end the period keeps what the call really
+ * used (its time × 2 listeners × the rate) instead of what it reserved. A lease
+ * nobody renews (the room vanished, a modified app) is ended by this object's
+ * alarm, which also closes the call's tracks at Cloudflare. The used part of a
+ * period is `reserved` (the leases still open) + `ended` (calls that ended).
+ *   POST /voice/check                    could a call start now? (nothing reserved)
+ *   POST /voice/start {room, call}       take the call's lease (once: the second seat finds it)
+ *   POST /voice/sessions {room, call, seat, session, mids}   what the alarm must close
+ *   POST /voice/renew {room, call}       extend the lease 10 minutes from now
+ *   POST /voice/end {room, call}         the call ended: keep what it used, forget the rest
+ * Answers: {"ok":true} (with `leaseEnd` for start and renew) or
+ * {"ok":false,"reason":"off"|"month"|"expired"|"max-length"}. Rows keep no
+ * address and nothing of a call once it has ended: only the period's totals.
  */
 
 import type { BudgetState, Env, SqlStorage } from "./env";
-import { nextUtcMidnight } from "./protocol";
+import { nextUtcMidnight, ROOM_PATTERN } from "./protocol";
+import { closeTracks } from "./realtime";
 import { type Countries, merge, mergeCountries, readCountries, readStats, type Stats } from "./stats";
+import {
+  CALL_PATTERN,
+  DEFAULT_MAX_CALL_MINUTES,
+  LEASE_MS,
+  leaseBytes,
+  periodOf,
+  readVoiceSettings,
+  usedBytes,
+  type VoiceSettings,
+} from "./voice";
 
 /** New games stop when the projected use reaches this share of the day's allowance. */
 export const STOP_AT = 0.7;
@@ -118,6 +149,21 @@ export function decide(day: Day, limits: Limits, now: number): Verdict {
 
 export const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
+/** The voice requests a room may make (see the top of this file). */
+const VOICE_PATHS = ["/voice/check", "/voice/start", "/voice/sessions", "/voice/renew", "/voice/end"];
+
+const EMPTY_DAY: Day = {
+  games: 0,
+  ended: 0,
+  connections: 0,
+  messages: 0,
+  calls: 0,
+  cap: 0,
+  allowance: 0,
+  stats: {},
+  countries: {},
+};
+
 /** A count from a room's report: a whole number from 0 to a million, or 0. */
 function count(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : 0;
@@ -161,14 +207,112 @@ function rowToDay(row: Record<string, unknown>): Day {
   };
 }
 
+/** A voice period's totals (bytes). */
+export interface VoicePeriod {
+  period: string;
+  reserved: number;
+  ended: number;
+  calls: number;
+}
+
+/** What the alarm must close of one seat's call: its SFU session and the mids of its tracks. */
+interface SeatTracks {
+  session: string;
+  mids: string[];
+}
+
+interface Lease {
+  room: string;
+  call: string;
+  period: string;
+  started: number;
+  leaseEnd: number;
+  reserved: number;
+  /** Bytes a second per listener, as estimated when the call started. */
+  rate: number;
+  sessions: Record<string, SeatTracks>;
+}
+
+type VoiceVerdict =
+  | { ok: true; leaseEnd?: number }
+  | { ok: false; reason: "off" | "month" | "expired" | "max-length" };
+
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const MID = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** A `{room, call}` body, or null. */
+function readCall(body: unknown): { room: string; call: string } | null {
+  const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const room = typeof b.room === "string" && ROOM_PATTERN.test(b.room) ? b.room : null;
+  const call = typeof b.call === "string" && CALL_PATTERN.test(b.call) ? b.call : null;
+  return room && call ? { room, call } : null;
+}
+
+/** A `/voice/sessions` body's seat and tracks, or null. */
+function readTracks(body: unknown): { seat: "0" | "1"; tracks: SeatTracks } | null {
+  const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const seat = b.seat === 0 || b.seat === 1 ? (String(b.seat) as "0" | "1") : null;
+  const session = typeof b.session === "string" && SESSION_ID.test(b.session) ? b.session : null;
+  const mids =
+    Array.isArray(b.mids) &&
+    b.mids.length >= 1 &&
+    b.mids.length <= 4 &&
+    b.mids.every((m) => typeof m === "string" && MID.test(m))
+      ? (b.mids as string[])
+      : null;
+  return seat && session && mids ? { seat, tracks: { session, mids } } : null;
+}
+
+function rowToLease(row: Record<string, unknown>): Lease {
+  let sessions: Record<string, SeatTracks> = {};
+  try {
+    sessions = JSON.parse(String(row.sessions)) as Record<string, SeatTracks>;
+  } catch {
+    // Written only by this object: always JSON.
+  }
+  return {
+    room: String(row.room),
+    call: String(row.call),
+    period: String(row.period),
+    started: Number(row.started),
+    leaseEnd: Number(row.lease_end),
+    reserved: Number(row.reserved),
+    rate: Number(row.rate),
+    sessions,
+  };
+}
+
 export class Budget {
   private readonly sql: SqlStorage;
+  private readonly storage: BudgetState["storage"];
 
   constructor(
     ctx: BudgetState,
     private readonly env: Env,
   ) {
+    this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS voice_period (
+        period TEXT PRIMARY KEY,
+        reserved INTEGER NOT NULL,
+        ended INTEGER NOT NULL,
+        calls INTEGER NOT NULL
+      )`,
+    );
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS voice_lease (
+        room TEXT NOT NULL,
+        call TEXT NOT NULL,
+        period TEXT NOT NULL,
+        started INTEGER NOT NULL,
+        lease_end INTEGER NOT NULL,
+        reserved INTEGER NOT NULL,
+        rate INTEGER NOT NULL,
+        sessions TEXT NOT NULL,
+        PRIMARY KEY (room, call)
+      )`,
+    );
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS days (
         day TEXT PRIMARY KEY,
@@ -254,6 +398,7 @@ export class Budget {
         ...day,
         measured: measured(day, limits),
         verdict: decide(day, limits, now),
+        voice: this.voiceState(now),
       });
     }
     if (request.method === "GET" && url.pathname === "/days") {
@@ -263,7 +408,11 @@ export class Budget {
         return answer(400, { error: "from and to: YYYY-MM-DD" });
       return answer(200, { days: this.days(from, to, limits) });
     }
-    if (request.method !== "POST" || !["/check", "/start", "/report"].includes(url.pathname)) {
+    const voicePath = VOICE_PATHS.includes(url.pathname);
+    if (
+      request.method !== "POST" ||
+      (!["/check", "/start", "/report"].includes(url.pathname) && !voicePath)
+    ) {
       return answer(404, { error: "not found" });
     }
     let body: unknown = {};
@@ -271,6 +420,13 @@ export class Budget {
       body = await request.json();
     } catch {
       // No body (check) or not JSON: nothing to add.
+    }
+    if (voicePath) {
+      const day = this.today(now, limits);
+      day.calls += 1;
+      const result = await this.voice(url.pathname, body, now, day);
+      this.save(now, day);
+      return result === null ? answer(400, { error: "bad request" }) : answer(200, result);
     }
     const used = readBody(body);
     const day = this.today(now, limits);
@@ -300,5 +456,190 @@ export class Budget {
     }
     this.save(now, day);
     return answer(200, verdict);
+  }
+
+  // ------------------------------------------------------------ the monthly voice budget
+
+  private voicePeriod(period: string): VoicePeriod {
+    const [row] = this.sql.exec("SELECT * FROM voice_period WHERE period = ?", period).toArray();
+    return row
+      ? { period, reserved: Number(row.reserved), ended: Number(row.ended), calls: Number(row.calls) }
+      : { period, reserved: 0, ended: 0, calls: 0 };
+  }
+
+  private saveVoicePeriod(p: VoicePeriod): void {
+    this.sql.exec(
+      `INSERT INTO voice_period (period, reserved, ended, calls) VALUES (?, ?, ?, ?)
+       ON CONFLICT(period) DO UPDATE SET reserved = excluded.reserved, ended = excluded.ended,
+         calls = excluded.calls`,
+      p.period,
+      p.reserved,
+      p.ended,
+      p.calls,
+    );
+  }
+
+  private lease(room: string, call: string): Lease | null {
+    const [row] = this.sql
+      .exec("SELECT * FROM voice_lease WHERE room = ? AND call = ?", room, call)
+      .toArray();
+    return row ? rowToLease(row) : null;
+  }
+
+  private saveLease(l: Lease): void {
+    this.sql.exec(
+      `INSERT INTO voice_lease (room, call, period, started, lease_end, reserved, rate, sessions)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room, call) DO UPDATE SET lease_end = excluded.lease_end,
+         reserved = excluded.reserved, sessions = excluded.sessions`,
+      l.room,
+      l.call,
+      l.period,
+      l.started,
+      l.leaseEnd,
+      l.reserved,
+      l.rate,
+      JSON.stringify(l.sessions),
+    );
+  }
+
+  /** Whether one more call fits in this period: the used part and a first lease stay within the limit. */
+  private fits(settings: VoiceSettings, now: number): boolean {
+    const p = this.voicePeriod(periodOf(now, settings.startDay));
+    return p.reserved + p.ended + leaseBytes(settings.rate) <= settings.limitBytes;
+  }
+
+  /**
+   * Sets the alarm to the earliest lease's end (or none). Tests in workerd,
+   * whose clock is frozen in the past, replace this (test/workerd/entry.ts).
+   */
+  protected async schedule(at: number | null): Promise<void> {
+    if (at === null) await this.storage.deleteAlarm();
+    else await this.storage.setAlarm(at);
+  }
+
+  private async reschedule(): Promise<void> {
+    const [row] = this.sql.exec("SELECT MIN(lease_end) AS next FROM voice_lease").toArray();
+    const next = row?.next;
+    await this.schedule(typeof next === "number" ? next : null);
+  }
+
+  /** Ends a lease: the period keeps what the call used, not what it reserved; nothing of the call stays. */
+  private endLease(l: Lease, now: number, day: Day): void {
+    const p = this.voicePeriod(l.period);
+    p.reserved = Math.max(0, p.reserved - l.reserved);
+    p.ended += usedBytes(now - l.started, l.rate);
+    this.saveVoicePeriod(p);
+    this.sql.exec("DELETE FROM voice_lease WHERE room = ? AND call = ?", l.room, l.call);
+    const minutes = Math.round((Math.max(0, now - l.started) / 60_000) * 2);
+    if (minutes > 0) merge(day.stats, { "voice.listenerMinutes": minutes });
+  }
+
+  /** A voice request (the paths at the top); null for a body that is not valid. */
+  private async voice(path: string, body: unknown, now: number, day: Day): Promise<VoiceVerdict | null> {
+    const settings = readVoiceSettings(this.env);
+    if (path === "/voice/check") {
+      if (!settings) return { ok: false, reason: "off" };
+      return this.fits(settings, now) ? { ok: true } : { ok: false, reason: "month" };
+    }
+    const id = readCall(body);
+    if (!id) return null;
+    const lease = this.lease(id.room, id.call);
+    switch (path) {
+      case "/voice/start": {
+        if (lease) return { ok: true, leaseEnd: lease.leaseEnd };
+        if (!settings) return { ok: false, reason: "off" };
+        if (!this.fits(settings, now)) return { ok: false, reason: "month" };
+        const reserved = leaseBytes(settings.rate);
+        const period = periodOf(now, settings.startDay);
+        const p = this.voicePeriod(period);
+        p.reserved += reserved;
+        p.calls += 1;
+        this.saveVoicePeriod(p);
+        const created: Lease = {
+          ...id,
+          period,
+          started: now,
+          leaseEnd: now + LEASE_MS,
+          reserved,
+          rate: settings.rate,
+          sessions: {},
+        };
+        this.saveLease(created);
+        merge(day.stats, { "voice.calls": 1 });
+        await this.reschedule();
+        return { ok: true, leaseEnd: created.leaseEnd };
+      }
+      case "/voice/sessions": {
+        const tracks = readTracks(body);
+        if (!tracks) return null;
+        if (!lease) return { ok: false, reason: "expired" };
+        lease.sessions[tracks.seat] = tracks.tracks;
+        this.saveLease(lease);
+        return { ok: true };
+      }
+      case "/voice/renew": {
+        if (!lease) return { ok: false, reason: "expired" };
+        const maxMs = settings?.maxCallMs ?? DEFAULT_MAX_CALL_MINUTES * 60_000;
+        if (now - lease.started >= maxMs) return { ok: false, reason: "max-length" };
+        const leaseEnd = Math.max(lease.leaseEnd, now + LEASE_MS);
+        const extra = usedBytes(leaseEnd - lease.leaseEnd, lease.rate);
+        lease.leaseEnd = leaseEnd;
+        lease.reserved += extra;
+        this.saveLease(lease);
+        const p = this.voicePeriod(lease.period);
+        p.reserved += extra;
+        this.saveVoicePeriod(p);
+        await this.reschedule();
+        return { ok: true, leaseEnd };
+      }
+      default: {
+        // /voice/end
+        if (lease) {
+          this.endLease(lease, now, day);
+          await this.reschedule();
+        }
+        return { ok: true };
+      }
+    }
+  }
+
+  /**
+   * The alarm: every lease past its end belongs to a call nobody renewed. Its
+   * tracks are closed at Cloudflare (best effort: closing twice is harmless)
+   * and the lease ends. Run again (at-least-once delivery), it finds nothing.
+   */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const settings = readVoiceSettings(this.env);
+    const expired = this.sql
+      .exec("SELECT * FROM voice_lease WHERE lease_end <= ?", now)
+      .toArray()
+      .map(rowToLease);
+    const limits = readLimits(this.env);
+    const day = limits ? this.today(now, limits) : null;
+    for (const lease of expired) {
+      for (const tracks of Object.values(lease.sessions)) {
+        if (!settings) break; // the secret is gone: Cloudflare's own 30 s rule ends idle tracks
+        try {
+          await closeTracks(settings.realtime, tracks.session, tracks.mids);
+        } catch {
+          // Already closed, or Cloudflare unreachable: the lease ends all the same.
+        }
+      }
+      const scratch: Day = day ?? { ...EMPTY_DAY, stats: {}, countries: {} };
+      this.endLease(lease, now, scratch);
+      merge(scratch.stats, { "voice.ended.expired": 1 });
+    }
+    if (day && limits && expired.length > 0) this.save(now, day);
+    await this.reschedule();
+  }
+
+  /** The voice numbers for GET /state (tests and checks): this period's totals and the open leases. */
+  private voiceState(now: number) {
+    const settings = readVoiceSettings(this.env);
+    const p = this.voicePeriod(periodOf(now, settings?.startDay ?? 1));
+    const [count] = this.sql.exec("SELECT COUNT(*) AS n FROM voice_lease").toArray();
+    return { ...p, leases: Number(count?.n ?? 0), limitBytes: settings?.limitBytes ?? null };
   }
 }

@@ -1,0 +1,583 @@
+//! Whole calls on this computer: two real channels (threads, UDP sockets,
+//! str0m, SFrame, Opus) through the stand-in SFU, with test audio (a tone in,
+//! a recording out). No Cloudflare, no sound device.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::audio::{Recording, Source};
+use crate::codec::tests::tone_share;
+use crate::testing::{StandInSfu, Switchboard};
+use crate::{
+    Channel, ChannelConfig, ChannelError, ChannelKeys, ChannelState, Event, JoinOptions, LOCALHOST,
+    SignalIn, SignalOut, TestAudio, Who,
+};
+
+const A_HZ: f32 = 440.0;
+const B_HZ: f32 = 660.0;
+
+fn keys(member: u8) -> ChannelKeys {
+    // Creator's frames under one key, joiner's under another.
+    let k = |from: u8| [from + 1; 32];
+    ChannelKeys {
+        send: k(member),
+        receive: k(1 - member),
+    }
+}
+
+fn config(member: u8, keys: ChannelKeys) -> ChannelConfig {
+    ChannelConfig {
+        me: member,
+        keys,
+        input: None,
+        output: None,
+    }
+}
+
+fn local() -> JoinOptions {
+    JoinOptions {
+        bind: Some(LOCALHOST),
+        ..JoinOptions::default()
+    }
+}
+
+type Log = Arc<Mutex<Vec<Event>>>;
+
+struct Side {
+    channel: Channel,
+    events: Log,
+    heard: Recording,
+    source: Arc<Mutex<Source>>,
+}
+
+impl Side {
+    fn saw(&self, f: impl Fn(&Event) -> bool) -> bool {
+        self.events.lock().unwrap().iter().any(f)
+    }
+}
+
+fn join(
+    board: &Arc<Switchboard>,
+    member: u8,
+    audio: TestAudio,
+    keys: ChannelKeys,
+    options: JoinOptions,
+) -> Side {
+    let events = Log::default();
+    let log = events.clone();
+    let heard = audio.recording();
+    let source = audio.source();
+    let channel = Channel::join_with_options(
+        config(member, keys),
+        Box::new(audio),
+        options,
+        board.signals_of(member),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(member, channel.handle());
+    Side {
+        channel,
+        events,
+        heard,
+        source,
+    }
+}
+
+fn wait(what: &str, limit: Duration, ok: impl Fn() -> bool) {
+    let until = Instant::now() + limit;
+    while !ok() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Every dotted IPv4 address in a text, but 0.0.0.0 (the "no address" of SDP).
+fn addresses(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|w| w.parse::<std::net::Ipv4Addr>().is_ok() && *w != "0.0.0.0")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What a member sent the server: no `a=candidate` line of any type, no
+/// end-of-candidates, and no address at all (LAN, loopback or other).
+fn assert_private(text: &str) {
+    assert!(crate::sdp::candidate_lines(text).is_empty(), "{text}");
+    assert!(!text.contains("a=end-of-candidates"), "{text}");
+    for typ in ["typ host", "typ srflx", "typ prflx", "typ relay"] {
+        assert!(!text.contains(typ), "{text}");
+    }
+    assert!(
+        addresses(text).is_empty(),
+        "addresses {:?} in {text}",
+        addresses(text)
+    );
+}
+
+#[test]
+fn the_address_finder_finds_addresses() {
+    assert_eq!(
+        addresses("c=IN IP4 0.0.0.0\r\no=- 1 2 IN IP4 192.168.1.9"),
+        ["192.168.1.9"]
+    );
+    assert_eq!(
+        addresses("a=candidate:1 1 udp 2 127.0.0.1 9 typ host"),
+        ["127.0.0.1"]
+    );
+    assert!(addresses("a=rtpmap:111 opus/48000/2 a=fmtp:111 minptime=10").is_empty());
+}
+
+/// A call between two members, each saying its tone.
+fn call() -> (Arc<StandInSfu>, Arc<Switchboard>, Side, Side) {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), local());
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+    (sfu, board, a, b)
+}
+
+/// The last half second each side played holds the other's tone.
+fn hears(side: &Side, hz: f32) -> bool {
+    let last = side.heard.last(24_000);
+    last.len() == 24_000 && tone_share(&last, hz) > 0.8
+}
+
+#[test]
+fn each_side_hears_the_other_through_the_sfu_encrypted() {
+    let (sfu, board, a, b) = call();
+    wait("both tones", Duration::from_secs(10), || {
+        hears(&a, B_HZ) && hears(&b, A_HZ)
+    });
+    for side in [&a, &b] {
+        assert!(side.saw(|e| *e == Event::State(ChannelState::Connected)));
+        assert!(side.saw(|e| *e == Event::Hearing { ok: true }));
+        assert!(side.saw(|e| matches!(
+            e,
+            Event::Level {
+                who: Who::Me,
+                speaking: true,
+                ..
+            }
+        )));
+        assert!(side.saw(|e| matches!(
+            e,
+            Event::Level {
+                who: Who::Friend,
+                speaking: true,
+                ..
+            }
+        )));
+        let s = side.channel.stats();
+        assert_eq!(s.decrypt_failures, 0);
+        assert!(s.packets_sent > 20 && s.packets_received > 20, "{s:?}");
+        assert!(s.frames_played > 20 && s.bytes_received > 0 && s.bytes_sent > 0);
+    }
+    assert!(sfu.forwarded() > 40);
+    assert!(board.errors().is_empty(), "{:?}", board.errors());
+    // Privacy: no SDP we sent has a candidate line or an address of ours.
+    let sent = board.sent();
+    assert_eq!(sent.len(), 4, "a publish and an answer from each");
+    for (_, s) in sent {
+        let text = match s {
+            SignalOut::Publish { offer } => offer,
+            SignalOut::Answer { sdp } => sdp,
+        };
+        assert_private(&text);
+    }
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// Muted, only DTX updates go out (the track stays); unmuted, the friend
+/// hears the tone again at once.
+#[test]
+fn mute_keeps_the_track_with_small_packets_and_unmute_is_heard_at_once() {
+    let (sfu, _board, a, b) = call();
+    wait("A heard", Duration::from_secs(10), || hears(&b, A_HZ));
+    // B mutes too, so whatever the SFU forwards now is A's (muted) track.
+    b.channel.set_muted(true);
+    a.channel.set_muted(true);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = a.channel.stats();
+    let (forwarded, received) = (sfu.forwarded(), b.channel.stats().packets_received);
+    std::thread::sleep(Duration::from_millis(1500));
+    let muted = a.channel.stats();
+    // The SFU still forwards A's track, and B still receives it: the track stays.
+    assert!(
+        sfu.forwarded() > forwarded,
+        "the SFU forwarded nothing while muted"
+    );
+    assert!(b.channel.stats().packets_received > received);
+    let packets = muted.packets_sent - before.packets_sent;
+    let bytes = muted.bytes_sent - before.bytes_sent;
+    assert!((1..=10).contains(&packets), "{packets} packets in 1.5 s");
+    assert!(
+        bytes / packets < 40,
+        "small packets: {bytes} bytes in {packets}"
+    );
+    // What B plays is (almost) silence, and its meter says nobody speaks.
+    let last = b.heard.last(9_600);
+    let rms = (last.iter().map(|v| v * v).sum::<f32>() / last.len() as f32).sqrt();
+    assert!(rms < 0.01, "{rms}");
+    assert!(a.saw(|e| matches!(e, Event::Level { who: Who::Me, level, .. } if *level == 0.0)));
+    let unmuted = Instant::now();
+    a.channel.handle().set_muted(false);
+    wait("A heard again", Duration::from_secs(3), || hears(&b, A_HZ));
+    assert!(unmuted.elapsed() < Duration::from_millis(1500));
+    // B never stopped hearing A: the track stayed.
+    assert!(!b.saw(|e| *e == Event::Hearing { ok: false }));
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// After leave nothing more goes out; the friend notices the silence.
+#[test]
+fn leave_stops_every_packet_and_the_friend_hears_it_stop() {
+    let (sfu, _board, a, b) = call();
+    wait("both tones", Duration::from_secs(10), || {
+        hears(&a, B_HZ) && hears(&b, A_HZ)
+    });
+    let events = a.events.clone();
+    a.channel.leave();
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .contains(&Event::State(ChannelState::Closed))
+    );
+    let after_leave = b.channel.stats().packets_received;
+    wait("B notices", Duration::from_secs(6), || {
+        b.saw(|e| *e == Event::Hearing { ok: false })
+    });
+    // At most what was already on its way.
+    assert!(b.channel.stats().packets_received <= after_leave + 3);
+    let forwarded = sfu.forwarded();
+    std::thread::sleep(Duration::from_millis(300));
+    // Only B's frames are still forwarded (to nobody listening but A's dead session).
+    assert!(sfu.forwarded() - forwarded <= 20);
+    b.channel.leave();
+}
+
+/// The wrong key: every frame is refused and counted, nothing is played.
+#[test]
+fn a_wrong_key_is_counted_and_never_played() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), local());
+    let wrong = ChannelKeys {
+        send: keys(1).send,
+        receive: [99; 32],
+    };
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), wrong, local());
+    wait("refused frames", Duration::from_secs(10), || {
+        b.channel.stats().decrypt_failures > 20
+    });
+    let s = b.channel.stats();
+    assert_eq!(s.frames_played, 0, "{s:?}");
+    assert!(b.heard.is_empty());
+    assert!(!b.saw(|e| *e == Event::Hearing { ok: true }));
+    // A, with the right key, hears B.
+    wait("B heard", Duration::from_secs(5), || hears(&a, B_HZ));
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// UDP blocked (nothing comes back): CannotConnect after the timeout.
+#[test]
+fn a_network_where_nothing_comes_back_cannot_connect() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    sfu.set_blackhole(true);
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        connect_timeout: Duration::from_millis(800),
+        ..local()
+    };
+    let a = join(&board, 0, TestAudio::silence(), keys(0), options);
+    wait("CannotConnect", Duration::from_secs(5), || {
+        a.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+    });
+    assert!(!a.saw(|e| *e == Event::State(ChannelState::Connected)));
+    // Said once.
+    std::thread::sleep(Duration::from_millis(100));
+    let n = a
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, Event::Error(_)))
+        .count();
+    assert_eq!(n, 1);
+    drop(a.channel); // dropping leaves too
+}
+
+/// The friend's offer may come before the answer to our own: it waits.
+/// Signals that make no sense are refused, and the call goes on.
+#[test]
+fn an_early_offer_waits_and_bad_signals_are_refused() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let events = Log::default();
+    let log = events.clone();
+    let audio = TestAudio::silence();
+    let heard = audio.recording();
+    let a = Channel::join_with_options(
+        config(0, keys(0)),
+        Box::new(audio),
+        local(),
+        Box::new(move |s| tx.lock().unwrap().send(s).unwrap()),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    let Ok(SignalOut::Publish { offer }) = rx.recv_timeout(Duration::from_secs(5)) else {
+        panic!("no publish");
+    };
+    // B publishes through the switchboard (it is never subscribed there).
+    let board = Switchboard::new(sfu.clone());
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+    wait("B's session", Duration::from_secs(5), || {
+        board.session(1).is_some()
+    });
+    let mine = sfu.new_session().unwrap();
+    let answer = sfu.publish(&mine, &offer, "s0").unwrap();
+    let theirs = board.session(1).unwrap();
+    let (offer_b, _mid) = sfu.subscribe(&mine, &theirs, "s1").unwrap();
+    let bad = |n: usize| {
+        let events = events.clone();
+        move || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, Event::Error(ChannelError::BadSignal(_))))
+                .count()
+                >= n
+        }
+    };
+    // An answer that is not SDP: refused, and the real one still works.
+    a.signal(SignalIn::Answer {
+        sdp: "not sdp".into(),
+    });
+    wait("the first refusal", Duration::from_secs(5), bad(1));
+    // The friend's offer first, then our answer.
+    a.signal(SignalIn::Offer { sdp: offer_b });
+    a.signal(SignalIn::Answer {
+        sdp: answer.clone(),
+    });
+    let Ok(SignalOut::Answer { sdp }) = rx.recv_timeout(Duration::from_secs(5)) else {
+        panic!("no answer to the early offer");
+    };
+    sfu.renegotiate(&mine, &sdp).unwrap();
+    // Afterwards: an offer that is not SDP, and an answer nothing asked for.
+    a.signal(SignalIn::Offer {
+        sdp: "v=0 nonsense".into(),
+    });
+    a.signal(SignalIn::Answer { sdp: answer });
+    wait("three refusals", Duration::from_secs(5), bad(3));
+    let side = Side {
+        channel: a,
+        events: Log::default(),
+        heard,
+        source: Arc::new(Mutex::new(Source::Silence)),
+    };
+    wait("B heard by A", Duration::from_secs(10), || {
+        hears(&side, B_HZ)
+    });
+    side.channel.leave();
+    b.channel.leave();
+}
+
+#[test]
+fn a_missing_microphone_or_speaker_fails_the_join_and_an_unplugged_device_is_told() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let err = Channel::join_with_options(
+        config(0, keys(0)),
+        Box::new(TestAudio::failing(ChannelError::NoMicrophone)),
+        local(),
+        board.signals_of(0),
+        Box::new(|_| {}),
+    )
+    .err();
+    assert_eq!(err, Some(ChannelError::NoMicrophone));
+    // No speaker (or one the system refuses: the same error, see devices.rs).
+    let err = Channel::join_with_options(
+        config(0, keys(0)),
+        Box::new(TestAudio::failing(ChannelError::NoSpeaker)),
+        local(),
+        board.signals_of(0),
+        Box::new(|_| {}),
+    )
+    .err();
+    assert_eq!(err, Some(ChannelError::NoSpeaker));
+    // Unplugged in the middle of a call: told once as DeviceLost; nothing
+    // panics, the channel still leaves cleanly.
+    let audio = TestAudio::tone(A_HZ, 0.5);
+    let breaker = audio.breaker();
+    let a = join(&board, 0, audio, keys(0), local());
+    let b = join(&board, 1, TestAudio::tone(B_HZ, 0.5), keys(1), local());
+    wait("the call", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    *breaker.lock().unwrap() = Some(ChannelError::DeviceLost);
+    wait("DeviceLost", Duration::from_secs(5), || {
+        a.saw(|e| *e == Event::Error(ChannelError::DeviceLost))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let lost = a
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| **e == Event::Error(ChannelError::DeviceLost))
+        .count();
+    assert_eq!(lost, 1);
+    *a.source.lock().unwrap() = Source::Silence;
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// The default address: this computer's on the route to the internet (no
+/// packet sent to find it), with the SFU on the same address.
+#[test]
+fn the_default_address_connects_where_there_is_a_network() {
+    let Some(ip) = crate::net::lan_ipv4() else {
+        return; // no network at all
+    };
+    let sfu = Arc::new(StandInSfu::start(ip.into()).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions::default();
+    assert_eq!(options.bind, None);
+    let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), options);
+    // `join_with`: the default options.
+    let audio = TestAudio::tone(B_HZ, 0.5);
+    let heard = audio.recording();
+    let channel = Channel::join_with(
+        config(1, keys(1)),
+        Box::new(audio),
+        board.signals_of(1),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    board.attach(1, channel.handle());
+    let b = Side {
+        channel,
+        events: Log::default(),
+        heard,
+        source: Arc::new(Mutex::new(Source::Silence)),
+    };
+    wait("both tones", Duration::from_secs(10), || {
+        hears(&a, B_HZ) && hears(&b, A_HZ)
+    });
+    for (_, s) in board.sent() {
+        let text = match s {
+            SignalOut::Publish { offer } => offer,
+            SignalOut::Answer { sdp } => sdp,
+        };
+        assert!(
+            !text.contains(&ip.to_string()),
+            "our address left the app: {text}"
+        );
+        assert_private(&text);
+    }
+    a.channel.leave();
+    b.channel.leave();
+}
+
+/// A call with the computer's own microphone and speaker on one side (the
+/// private, silent sound server of `pnpm virtual-audio`; skipped without it).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_through_the_real_microphone_and_speaker() {
+    use crate::devices::virtual_audio::{loudest, virtual_audio};
+    let Some(v) = virtual_audio() else {
+        return;
+    };
+    let Some(ip) = crate::net::lan_ipv4() else {
+        return;
+    };
+    let sfu = Arc::new(StandInSfu::start(ip.into()).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let events = Log::default();
+    let log = events.clone();
+    let a = Channel::join(
+        config(0, keys(0)),
+        board.signals_of(0),
+        Box::new(move |e| log.lock().unwrap().push(e)),
+    )
+    .unwrap();
+    board.attach(0, a.handle());
+    let b = join(
+        &board,
+        1,
+        TestAudio::tone(B_HZ, 0.5),
+        keys(1),
+        JoinOptions::default(),
+    );
+    let mut playing = None;
+    let speaker = v.record(|| {
+        wait("connected", Duration::from_secs(10), || {
+            events
+                .lock()
+                .unwrap()
+                .contains(&Event::State(ChannelState::Connected))
+        });
+        playing = Some(v.say(A_HZ, 3.0));
+        std::thread::sleep(Duration::from_secs(3));
+    });
+    if let Some(p) = playing {
+        let _ = p.wait_with_output();
+    }
+    assert!(
+        tone_share(loudest(&speaker), B_HZ) > 0.8,
+        "A's speaker played B"
+    );
+    assert!(
+        tone_share(loudest(&b.heard.samples()), A_HZ) > 0.8,
+        "B heard A's microphone"
+    );
+    a.leave();
+    b.channel.leave();
+}
+
+/// A connection that was up and is lost (the network went away): told once
+/// str0m gives up on ICE (about 22 s with its default retransmissions) and
+/// the limit has passed.
+#[test]
+fn a_lost_connection_is_told() {
+    let sfu = Arc::new(StandInSfu::start(LOCALHOST).unwrap());
+    let board = Switchboard::new(sfu.clone());
+    let options = JoinOptions {
+        lost_after: Duration::from_millis(500),
+        ..local()
+    };
+    let a = join(&board, 0, TestAudio::tone(A_HZ, 0.5), keys(0), options);
+    wait("connected", Duration::from_secs(10), || {
+        a.saw(|e| *e == Event::State(ChannelState::Connected))
+    });
+    sfu.set_blackhole(true);
+    wait("CannotConnect", Duration::from_secs(40), || {
+        a.saw(|e| *e == Event::Error(ChannelError::CannotConnect))
+    });
+    a.channel.leave();
+}
+
+/// An address that is not this computer's: the socket cannot open.
+#[test]
+fn a_socket_that_cannot_open() {
+    let options = JoinOptions {
+        // TEST-NET-1 (RFC 5737): never an address of this computer.
+        bind: Some("192.0.2.1".parse().unwrap()),
+        ..JoinOptions::default()
+    };
+    let err = Channel::join_with_options(
+        config(0, keys(0)),
+        Box::new(TestAudio::silence()),
+        options,
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+    )
+    .err();
+    assert!(matches!(err, Some(ChannelError::Internal(_))), "{err:?}");
+}

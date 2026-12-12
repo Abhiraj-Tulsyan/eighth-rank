@@ -15,6 +15,7 @@ import {
   fromBase64url,
   handshakeAttempt,
   hasHeader,
+  isVoiceType,
   nextUtcMidnight,
   ROOM_PATTERN,
   readControl,
@@ -22,6 +23,8 @@ import {
   readU64,
   toBase64url,
   u64,
+  VOICE_CONTROL_MAX,
+  VOICE_TYPES,
 } from "./protocol";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
@@ -63,6 +66,37 @@ describe("control messages: JSON objects with a string type, at most 256 bytes",
     expect(euros.length).toBeLessThan(CONTROL_MAX);
     expect(Buffer.byteLength(euros, "utf8")).toBeGreaterThan(CONTROL_MAX);
     expect(readControl(euros)).toBeNull();
+  });
+});
+
+describe("voice messages (§11): the four voice types may be up to 4,096 bytes", () => {
+  const sized = (type: string, n: number, char = "a") => {
+    const base = `{"type":"${type}","sdp":""}`;
+    return `${base.slice(0, -2)}${char.repeat(n - base.length)}"}`;
+  };
+
+  test("the types", () => {
+    expect(VOICE_TYPES).toEqual(["voice-check", "voice-open", "voice-answer", "voice-close"]);
+    expect(VOICE_CONTROL_MAX).toBe(4096);
+    for (const type of VOICE_TYPES) expect(isVoiceType(type)).toBe(true);
+    for (const type of ["voice-ready", "voice-offer", "voice", "start", ""])
+      expect(isVoiceType(type)).toBe(false);
+  });
+
+  test.each(VOICE_TYPES)("%s: 4,096 bytes are read, 4,097 are not (UTF-8 bytes)", (type) => {
+    expect(Buffer.byteLength(sized(type, 4096), "utf8")).toBe(4096);
+    expect(readControl(sized(type, 4096))?.type).toBe(type);
+    expect(readControl(sized(type, 4097))).toBeNull();
+    // Two-byte characters: under 4,096 characters, over 4,096 bytes.
+    const wide = `{"type":"${type}","sdp":"${"é".repeat(2100)}"}`;
+    expect(wide.length).toBeLessThan(VOICE_CONTROL_MAX);
+    expect(readControl(wide)).toBeNull();
+  });
+
+  test("any other type over 256 bytes is still refused, even one that starts with voice-", () => {
+    expect(readControl(sized("voice-ready", 257))).toBeNull();
+    expect(readControl(sized("start", 257))).toBeNull();
+    expect(readControl(sized("voice-check", 257))?.type).toBe("voice-check");
   });
 });
 

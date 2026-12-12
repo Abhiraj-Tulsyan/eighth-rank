@@ -16,6 +16,7 @@ import { expect } from "vitest";
 import WebSocket from "ws";
 import type { BudgetState, ClientEvent, Link, Relay } from "../client";
 import { HttpRefusal, SUBPROTOCOL } from "../client";
+import { FakeRealtime, VOICE_ENV } from "../fake-realtime";
 
 /** The relay's folder (tests run from the repository's root, as `pnpm relay:test` does). */
 const ROOT = join(process.cwd(), "workers", "online-relay");
@@ -133,12 +134,15 @@ export async function startWorkerd(
 ): Promise<WorkerdRelay> {
   const settings = wranglerSettings();
   const logs: unknown[] = [];
+  // Every outbound request of the relay comes here (Cloudflare's Realtime API, faked): no network.
+  const realtime = new FakeRealtime();
   const config = convertV4MiniflareOptions({
     port: 0,
     modules: await modules(),
     modulesRoot: ROOT,
     compatibilityDate: settings.compatibilityDate,
-    bindings: { ...settings.vars, RELAY_SECRET: SECRET, RATE_SALT: SALT, ...options.bindings },
+    bindings: { ...settings.vars, RELAY_SECRET: SECRET, RATE_SALT: SALT, ...VOICE_ENV, ...options.bindings },
+    outboundService: (request: Request) => realtime.handle(request),
     durableObjects: {
       ROOM: { className: "Room", useSQLite: true },
       BUDGET: { className: "Budget", useSQLite: true },
@@ -220,6 +224,20 @@ export async function startWorkerd(
       });
       expect(response.status).toBe(200);
       await response.arrayBuffer();
+    },
+    realtime,
+    async voicePeriod(row) {
+      const response = await mf.dispatchFetch(new URL("/__test/voice-period", base).href, {
+        method: "POST",
+        body: JSON.stringify(row),
+      });
+      expect(response.status).toBe(200);
+      await response.arrayBuffer();
+    },
+    budgetRows: async () => (await get("/__test/rows")) as Record<string, Record<string, unknown>[]>,
+    async alarm({ force = false } = {}) {
+      const fired = (await get(`/__test/alarm${force ? "?force=1" : ""}`)) as { fired: boolean };
+      return fired.fired;
     },
     async stop() {
       for (const ws of open) ws.terminate();

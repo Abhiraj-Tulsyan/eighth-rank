@@ -21,6 +21,14 @@ enabled = false
 #   RELAY_SECRET_OLD  optional: the previous RELAY_SECRET while it is changed
 #   RATE_SALT         mixed into the hash of the address for the per-address limit
 #   STATS_TOKEN       the bearer token for GET /v1/stats (docs/online-relay-stats.md)
+# Voice calls (docs/online-relay-protocol.md §11): all secrets as well, so a
+# deploy never replaces them; missing or not valid means voice is off.
+#   REALTIME_APP_ID         the Cloudflare Realtime SFU app's id
+#   REALTIME_APP_SECRET     the SFU app's secret (the API's bearer token)
+#   VOICE_MONTHLY_LIMIT_GB  the most voice egress a month, as estimated (GB; set only on Cloudflare)
+#   VOICE_MAX_CALL_MINUTES  optional: the longest call (5-240; 120)
+#   VOICE_ESTIMATE_KBITS    optional: the estimate per listener (48-200; 80)
+#   VOICE_PERIOD_START_DAY  optional: the day a voice month starts (1-28; 1)
 [vars]
 # Games that may start in one UTC day (owner, 2026-12-11).
 DAILY_GAME_CAP = "5000"

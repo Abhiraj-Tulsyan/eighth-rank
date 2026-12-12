@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * The real-app tests of online play (e2e-app/online.test.ts): builds the
+ * The real-app tests of online play (e2e-app/online.test.ts, and the voice
+ * calls of e2e-app/onlineVoice.test.ts: run them inside the private PipeWire,
+ * `pnpm virtual-audio pnpm e2e:online`, for the sound checks): builds the
  * online-test app (scripts/online/build.mjs), then runs those tests headless
  * through scripts/e2e-app.mjs, on the online tests' own driver ports
  * (4460–4463), never the main tests' 4444/4445.
@@ -33,7 +35,7 @@ if (!args.includes("--no-build")) {
 const rest = args.filter((a) => a !== "--no-build");
 const result = spawnSync(
   process.execPath,
-  ["scripts/e2e-app.mjs", "--no-build", "e2e-app/online.test.ts", ...rest],
+  ["scripts/e2e-app.mjs", "--no-build", "e2e-app/online.test.ts", "e2e-app/onlineVoice.test.ts", ...rest],
   {
     stdio: "inherit",
     env: { ...process.env, E2E_APP_ONLINE: "1" },

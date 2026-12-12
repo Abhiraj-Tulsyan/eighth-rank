@@ -6,8 +6,12 @@
  *
  * The friend is played by the test through hooks
  * (`window.__eighthRankE2e.online`): join the code, move, offer, answer,
- * resign, chat, go away, leave. A chat message from the window is checked as
- * Rust checks it (one line, 100 characters, 200 bytes, one a second). The network is played through hooks too: drop the
+ * resign, chat, go away, leave. Chat asks first, as Rust's chat machine
+ * does: the friend invites, answers an invitation, ends chat; a chat message
+ * of the friend's that comes while chat is not open loses its words (Rust
+ * drops them), and one from the window is refused unless chat is open. A chat
+ * message from the window is checked as Rust checks it (one line, 100
+ * characters, 200 bytes, one a second). The network is played through hooks too: drop the
  * connection and reconnect, slow it down, hold the horizon (a flag then waits
  * for confirmation), deliver a resent move with its old stamp.
  *
@@ -18,6 +22,14 @@
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
 import type {
+  CallAction,
+  CallAvailability,
+  CallNotice,
+  CallView,
+  ChatAction,
+  ChatAvailability,
+  ChatNotice,
+  ChatView,
   ConnectionState,
   OnlineBackend,
   OnlineEnd,
@@ -63,8 +75,23 @@ export interface OnlineHooks {
   friendOffersDraw(): void;
   friendAnswersDraw(accept: boolean): void;
   friendResigns(): void;
-  /** The friend's app sends a chat message. */
+  /** The friend's app sends a chat message (shown only if chat is open: otherwise Rust drops its words). */
   friendChats(text: string): void;
+  /** Chat asks first (src-tauri/src/online/chat.rs), as Rust's chat machine answers. */
+  /** Whether chat can ask ("yes", default), or is open without asking ("friendOld"). */
+  chatAvailable(available: ChatAvailability): void;
+  /** The friend presses Invite to chat: "Your friend wants to chat." (or, while we invite, both agreed). */
+  friendInvitesChat(): void;
+  /** The friend answers our invitation. */
+  friendAnswersChat(accept: boolean): void;
+  /** The friend ends the open chat, or takes back its invitation. */
+  friendEndsChat(): void;
+  /** Our invitation got no answer in 30 s, or the friend's ran out here. */
+  chatTimesOut(): void;
+  /** Chat is open at once (both agreed), for tests about something else. */
+  chatOpens(): void;
+  /** Every press on the chat's header, in order. */
+  chatPresses(): ChatAction[];
   friendAborts(): void;
   friendOffersRematch(): void;
   friendAnswersRematch(accept: boolean): void;
@@ -89,6 +116,28 @@ export interface OnlineHooks {
   releaseHorizon(): void;
   /** Online play in the room ends (the relay's problem, another copy took the seat…). */
   end(reason: OnlineEnd): void;
+  /** Calls (docs/voice-channel-plan.md), as Rust's call machine answers them. */
+  /** Whether Talk can be offered (default "yes" once a game starts). */
+  callAvailable(available: CallAvailability): void;
+  /** The friend presses Talk: "Your friend wants to talk." */
+  friendCalls(): void;
+  /** The friend answers our call. */
+  friendAnswersCall(accept: boolean): void;
+  friendHangsUp(): void;
+  friendMutes(muted: boolean): void;
+  /** The next Talk is refused by the server with this (not available this month, right now…). */
+  refuseNextCall(notice: CallNotice): void;
+  /** The call ends here with this notice (no microphone, network, voice lost…). */
+  callFails(notice: CallNotice): void;
+  /** A speaking level of one side (0–100). */
+  callLevel(me: boolean, level: number, speaking: boolean): void;
+  /** The voice connection stays at "Connecting voice…" until released. */
+  holdVoice(): void;
+  releaseVoice(): void;
+  /** The friend's audio stops or starts arriving. */
+  friendHeard(ok: boolean): void;
+  /** Every press on the call bar, in order. */
+  callPresses(): CallAction[];
   /** What this app sent, in order. */
   sent(): OnlineMessage[];
   /** How often each command was called. */
@@ -150,6 +199,29 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   let lastChat: number | null = null;
   const connectionLog: string[] = [];
   const sent: OnlineMessage[] = [];
+  // The call, as Rust's call machine would hold it.
+  const idleCall = (available: CallAvailability): CallView => ({
+    available,
+    phase: "idle",
+    muted: false,
+    friendMuted: false,
+    hearing: false,
+    notice: null,
+  });
+  let call: CallView = idleCall("no");
+  let callAvailability: CallAvailability = "yes";
+  let refusal: CallNotice | null = null;
+  let voiceHeld = false;
+  const presses: CallAction[] = [];
+  // Chat's consent, as Rust's chat machine would hold it.
+  let chatAvailability: ChatAvailability = "yes";
+  const idleChat = (available: ChatAvailability): ChatView => ({
+    available,
+    phase: available === "friendOld" ? "open" : "idle",
+    notice: null,
+  });
+  let chatView: ChatView = idleChat("no");
+  const chatPresses: ChatAction[] = [];
   const calls: Record<string, number> = {};
   const count = (name: string) => {
     calls[name] = (calls[name] ?? 0) + 1;
@@ -214,7 +286,28 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     setTimeout(emitLog, 5);
   };
 
+  const setCall = (next: Partial<CallView>) => {
+    call = { ...call, ...next };
+    emit({ type: "call", call: { ...call } });
+  };
+  /** Both agreed: the voice connects (unless held). */
+  const goLive = () => {
+    setCall({ phase: "connecting", notice: null, muted: false, friendMuted: false, hearing: false });
+    if (!voiceHeld) setCall({ phase: "inCall", hearing: true });
+  };
+  const live = () => call.phase === "connecting" || call.phase === "inCall";
+  const callError = (message: string) => ({ kind: "online", message });
+  const setChat = (next: Partial<ChatView>) => {
+    chatView = { ...chatView, ...next };
+    emit({ type: "chat", chat: { ...chatView } });
+  };
+  const chatNotice = (phase: ChatView["phase"], notice: ChatNotice | null) => setChat({ phase, notice });
+
   const startGame = (r: Room) => {
+    if (!room) {
+      call = idleCall(callAvailability);
+      chatView = idleChat(chatAvailability);
+    }
     room = r;
     saved = r;
     emit({
@@ -226,6 +319,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       startedAt: r.startedAt,
     });
     emitLog();
+    emit({ type: "call", call: { ...call } });
+    emit({ type: "chat", chat: { ...chatView } });
   };
 
   const friendSends = (message: OnlineMessage, at?: number) => {
@@ -272,6 +367,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
 
   const endRoom = (reason: OnlineEnd) => {
+    call = idleCall("no");
+    emit({ type: "call", call: { ...call } });
+    chatView = idleChat("no");
+    emit({ type: "chat", chat: { ...chatView } });
     emit({ type: "ended", reason });
     if (reason.kind !== "relayError") saved = null;
     room = null;
@@ -423,6 +522,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
         throw { kind: "online", message: "online: a move must be UCI" };
       }
       if (message.type === "chat") {
+        // As Rust (session.rs): nothing goes before both agreed to chat.
+        if (chatView.phase !== "open") {
+          throw { kind: "online", message: "Chat is not open. Invite your friend to chat first." };
+        }
         // As Rust (message.rs `chat_ok`, session.rs): one line of text within both limits, one a second.
         if (message.text.trim() === "" || !chatFits(message.text) || /\p{Cc}/u.test(message.text)) {
           throw { kind: "online", message: "malformed message: a chat message out of bounds" };
@@ -455,9 +558,79 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       return { game: r.game, seq };
     },
 
+    async call(action) {
+      count("call");
+      presses.push(action);
+      if (!room) throw callError("No online game is running.");
+      switch (action) {
+        case "talk":
+          if (call.phase === "ringing") return goLive();
+          if (call.phase !== "idle") throw callError("A call is already on.");
+          if (call.available === "friendTooOld") throw callError("Your friend's app is too old for calls.");
+          if (call.available !== "yes") throw callError("Voice is not available right now.");
+          setCall({ phase: "checking", notice: null });
+          if (refusal) {
+            const notice = refusal;
+            refusal = null;
+            setCall({ phase: "idle", notice });
+          } else setCall({ phase: "calling" });
+          return;
+        case "accept":
+          if (call.phase !== "ringing") throw callError("There is no call to answer.");
+          return goLive();
+        case "decline":
+          if (call.phase !== "ringing") throw callError("There is no call to answer.");
+          return setCall({ phase: "idle" });
+        case "hangUp":
+          if (call.phase === "ringing") return setCall({ phase: "idle" });
+          if (call.phase === "checking" || call.phase === "calling") return setCall({ phase: "idle" });
+          if (live()) return setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+          throw callError("There is no call to hang up.");
+        case "mute":
+        case "unmute":
+          if (!live()) throw callError("There is no call to mute.");
+          return setCall({ muted: action === "mute" });
+        case "dismiss":
+          return setCall({ notice: null });
+      }
+    },
+
+    async chat(action) {
+      count("chat");
+      chatPresses.push(action);
+      if (!room) throw callError("No online game is running.");
+      if (action === "dismiss") return setChat({ notice: null });
+      if (chatView.available === "friendOld")
+        throw callError("Your friend's app is older, so chat is open without asking.");
+      if (chatView.available !== "yes") throw callError("Chat is not available now.");
+      const phase = chatView.phase;
+      switch (action) {
+        case "invite":
+          if (phase === "invited") return chatNotice("open", null);
+          if (phase === "open") throw callError("Chat is already open.");
+          if (phase === "inviting") throw callError("Your invitation is waiting for your friend's answer.");
+          return chatNotice("inviting", null);
+        case "accept":
+          if (phase !== "invited") throw callError("There is no invitation to answer.");
+          return chatNotice("open", null);
+        case "decline":
+          if (phase !== "invited") throw callError("There is no invitation to answer.");
+          return setChat({ phase: "idle" });
+        case "cancel":
+          if (phase !== "inviting") throw callError("There is no invitation to take back.");
+          return setChat({ phase: "idle" });
+        case "end":
+          if (phase === "inviting" || phase === "invited") return setChat({ phase: "idle" });
+          if (phase !== "open") throw callError("Chat is not open.");
+          return chatNotice("idle", "ended");
+      }
+    },
+
     async leave() {
       count("leave");
       saved = null;
+      call = idleCall("no");
+      chatView = idleChat("no");
       if (room || waitingCode || onEvent) {
         emit({ type: "ended", reason: { kind: "left" } });
       }
@@ -577,7 +750,38 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       );
     },
     friendResigns: () => friendSends({ type: "resign" }),
-    friendChats: (text) => friendSends({ type: "chat", text }),
+    // A line that comes while chat is not open keeps its place in the log, without its words.
+    friendChats: (text) => friendSends({ type: "chat", text: chatView.phase === "open" ? text : "" }),
+    chatAvailable(available) {
+      chatAvailability = available;
+      if (room) {
+        chatView = idleChat(available);
+        emit({ type: "chat", chat: { ...chatView } });
+      }
+    },
+    friendInvitesChat() {
+      if (chatView.available !== "yes") return;
+      // Both invited: the invitations cross and both agreed.
+      if (chatView.phase === "inviting") chatNotice("open", null);
+      else if (chatView.phase !== "open") chatNotice("invited", null);
+    },
+    friendAnswersChat(accept) {
+      if (chatView.phase !== "inviting") return;
+      if (accept) chatNotice("open", null);
+      else chatNotice("idle", "declined");
+    },
+    friendEndsChat() {
+      if (chatView.phase === "invited") chatNotice("idle", "missed");
+      else if (chatView.phase === "open" && chatView.available === "yes") chatNotice("idle", "ended");
+    },
+    chatTimesOut() {
+      if (chatView.phase === "inviting") chatNotice("idle", "noAnswer");
+      else if (chatView.phase === "invited") chatNotice("idle", "missed");
+    },
+    chatOpens() {
+      if (chatView.available === "yes") chatNotice("open", null);
+    },
+    chatPresses: () => [...chatPresses],
     friendAborts: () => friendSends({ type: "abort" }),
     friendOffersRematch: () => friendSends({ type: "rematchOffer" }),
     friendAnswersRematch: (accept) =>
@@ -632,6 +836,45 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       emitLog();
     },
     end: (reason) => endRoom(reason),
+    callAvailable(available) {
+      callAvailability = available;
+      if (room) setCall({ available });
+    },
+    friendCalls() {
+      if (call.phase === "idle") setCall({ phase: "ringing", notice: null });
+    },
+    friendAnswersCall(accept) {
+      if (call.phase !== "calling") return;
+      if (accept) goLive();
+      else setCall({ phase: "idle", notice: "declined" });
+    },
+    friendHangsUp() {
+      if (call.phase === "ringing") setCall({ phase: "idle", notice: "missed" });
+      else if (live()) setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+    },
+    friendMutes(muted) {
+      if (live()) setCall({ friendMuted: muted });
+    },
+    refuseNextCall(notice) {
+      refusal = notice;
+    },
+    callFails(notice) {
+      setCall({ phase: "idle", notice, muted: false, friendMuted: false, hearing: false });
+    },
+    callLevel(me, level, speaking) {
+      emit({ type: "callLevel", me, level, speaking });
+    },
+    holdVoice() {
+      voiceHeld = true;
+    },
+    releaseVoice() {
+      voiceHeld = false;
+      if (call.phase === "connecting") setCall({ phase: "inCall", hearing: true });
+    },
+    friendHeard(ok) {
+      if (live()) setCall({ hearing: ok });
+    },
+    callPresses: () => [...presses],
     sent: () => [...sent],
     calls: () => ({ ...calls }),
   };

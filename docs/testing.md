@@ -368,10 +368,18 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   no error report was filed, and the diary holds no move, code, key or ticket.
   `simulated_rooms_*` plays 10,002 games (3,334 rooms of three games) on fixed seeds in ten
   tests side by side: about 23 s on 24 threads, 40 s on 4, 140 s on one. The players chat in
-  them too (about 4 messages a game: ASCII, Hindi, emoji, markup, the longest allowed); each
-  app's window records the friend's chat as shown, and after the room every message sent must
-  have been shown to the friend once with its words, in order, and no diary or session file may
-  hold any of them. Every seed that ever failed is replayed from `sim_regressions.txt` (without
+  them too, and chat asks first: they invite, accept, decline, take back and end chat at any
+  time (both at once too, so invitations cross), and try lines in every state (refused unless
+  open; about 3 lines and 3 refusals a game: ASCII, Hindi, emoji, markup, the longest allowed).
+  One chatting room in ten has an older app on the joiner's side (no marks in its hello): chat
+  is open there without asking, and no invitation may ever be in either log. Each app's window
+  records the friend's chat as shown: each line once with its words, in order, sent while the
+  friend's chat was open, and shown while this window had been told chat is open. After the
+  room the two apps agree on chat (open in the same chat, or closed on both); every line sent
+  in the chat the friend is still in was shown to the friend; and no diary or session file
+  holds any words. The run must have opened chats, shown and dropped lines, refused lines and
+  crossed invitations. Scripted flows (`session_tests.rs`, "Chat asks first") and 150 rough
+  seeds of random presses (`random_chat_on_a_rough_network…`) cover the rest. Every seed that ever failed is replayed from `sim_regressions.txt` (without
   chat, so it keeps its story); a seed replays exactly
   (`SIM_SEED=<n> [SIM_CHAT=1] cargo test --lib online::session::tests::replay_one_seed -- --ignored --nocapture`).
   A soak on fresh seeds runs by hand, e.g. 102,000 games in about 3 minutes:
@@ -427,9 +435,10 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   in a 10+5 game, where both pages record when they draw each second of the clocks (to the
   millisecond) and the two apps must draw your friend's clock within 0.5 s of each other,
   your own clock as the relay will charge it (H16), and the connection line must follow
-  the link (`ONLINE_CLOCK_REPORT=<file>` keeps everything drawn and measured as JSON); A and
-  B chatting during the game through a cut line and with Mute on B (each message once, in
-  order, plain text, the game untouched; WebKitGTK's WebDriver drops emoji and other
+  the link (`ONLINE_CLOCK_REPORT=<file>` keeps everything drawn and measured as JSON); chat
+  asking first (an invitation declined, one accepted, chat ended by either side and opened
+  again); A and B chatting during the game through a cut line, then B ending it (each message
+  once, in order, plain text, the game untouched; WebKitGTK's WebDriver drops emoji and other
   characters outside the Basic Multilingual Plane from what it types, so `typeInto` puts
   those in through the page's own text insertion, as an emoji picker does); a wrong code and
   a code nobody uses. After every flow both apps must
@@ -479,6 +488,58 @@ Ctrl-C in the first terminal stops everything it started (by process id) and rem
 `--app-b <binary>` open other builds, for example an older version as B. The relay keeps its
 real limit of 30 new connections a minute per address; after many `drop`s in a row it answers
 "Too many attempts"; `--connections-per-minute 300` raises it for a session.
+
+## Voice calls
+
+Voice calls in online games ([voice-channel-plan.md](voice-channel-plan.md)) are tested at every
+layer. No test plays through the computer's speakers or listens to its microphone: Rust and the
+real-app tests use test audio (a tone in, a recording out) or the private PipeWire of
+`pnpm virtual-audio`; none needs Cloudflare except `pnpm voice:live`, which is opt-in.
+
+- **The call's consent machine** (`src-tauri/src/online/call_tests.rs`): every press in every
+  state, the friend's messages, the relay's answers, the voice channel's events and time (the
+  30 s ring, the 25 s wait for the voice connection); stale, replayed and foreign messages; both
+  pressing Talk at once; and a property test (proptest, any sequence of inputs) that nothing joins
+  a call without the person's own Talk or Accept and that the channel is open exactly while the
+  call is.
+- **Codecs** (`message.rs`, `relay.rs`, `keys.rs`, `events.rs`): golden bytes for every call
+  and chat-invitation message, the `calls` and `chat` marks in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
+  the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
+- **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
+  (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
+  relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
+  connection while ringing and during a call, closing the window, and a call that goes on through
+  the end of a game and a rematch.
+- **Two simulated apps through a rough network** (`src-tauri/src/online/call_sim_tests.rs`, on
+  `sim.rs`): random presses by both people on a seeded network that delays, cuts, duplicates and
+  reorders frames, restarts the relay and crashes the apps; afterwards the two sides are never in
+  different calls and calls never broke the game. 120 seeds in every run; more with
+  `SIM_CALL_SEEDS=20000 pnpm test:rust -- call_sim` (the failing seed is printed with the trace).
+- **The relay** (`workers/online-relay`, `pnpm relay:test`): the `voice-*` signalling, consent at
+  the relay, the monthly ledger (made-up limits: under, at, over, missing, invalid), leases and
+  the alarm, month rollover, Cloudflare's errors and timeouts with no retries, tracks closed on
+  every way a call ends, sizes and rates, and a scan that no secret or address leaks anywhere, on
+  the Node model and in workerd, with a fake Cloudflare API.
+- **The `talk` crate** (`cargo test -p talk`; under `pnpm virtual-audio` its device tests run
+  too): SFrame (RFC 9605 vectors, wrong keys and tampering never played), Opus, the jitter
+  buffer, levels, resampling, the str0m SDP fix, and whole calls between two channels through a
+  stand-in SFU on localhost (`talk::testing`) and through a seeded lossy network.
+- **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `e2e/onlineCall.spec.ts` in
+  Chromium and WebKit): Talk, "Your friend wants to talk." with Accept and Decline (also with the
+  keyboard), who is speaking, Mute, Hang up, and every message.
+- **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
+  relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
+  computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
+  microphone and the test speaker is recorded: muting one side at a time proves each direction,
+  and the speaker is silent after Hang up.
+- **Through Cloudflare** (opt-in, never in CI): `pnpm voice:live --voice-keys <prefix>` starts the
+  local relay with the Realtime app's keys (read from `<prefix>-app-id` and `<prefix>-app-secret`,
+  never printed) and runs two runners that call each other on test audio (440 and 660 Hz), each
+  hearing the other with no frame failing to decrypt. About ten seconds of two streams.
+
+To try a call by hand on this computer: `pnpm online:local --voice-keys <prefix>` (two windows,
+the local relay with the keys in its `.dev.vars`, deleted when it stops). Use headphones: there is
+no echo cancelling yet.
 
 ## Update test
 

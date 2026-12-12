@@ -42,6 +42,23 @@ describe("wrangler.toml", () => {
     }
   });
 
+  // A `[vars]` entry named like a secret would replace the secret at the next deploy (and delete it).
+  test("the voice settings are secrets: named in a comment, none of them a variable", () => {
+    for (const secret of [
+      "REALTIME_APP_ID",
+      "REALTIME_APP_SECRET",
+      "VOICE_MONTHLY_LIMIT_GB",
+      "VOICE_MAX_CALL_MINUTES",
+      "VOICE_ESTIMATE_KBITS",
+      "VOICE_PERIOD_START_DAY",
+    ]) {
+      expect(toml).toContain(secret);
+      expect(settings).not.toMatch(new RegExp(`\\b${secret}\\b`));
+      expect(Object.keys(vars)).not.toContain(secret);
+    }
+    expect(settings).not.toMatch(/REALTIME_API_BASE/);
+  });
+
   test("two SQLite-backed Durable Object classes, bound as ROOM and BUDGET, and exported by the Worker", () => {
     expect(settings).toMatch(/name = "ROOM"\s*\nclass_name = "Room"/);
     expect(settings).toMatch(/name = "BUDGET"\s*\nclass_name = "Budget"/);

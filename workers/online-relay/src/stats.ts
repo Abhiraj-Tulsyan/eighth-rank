@@ -93,6 +93,20 @@ export const STAT_KEYS = [
   // Budget: new games refused because the day was full.
   "budget.refusedCap",
   "budget.refusedRequests",
+  // Voice calls (docs/online-relay-protocol.md, "Voice"): checks, calls, refusals by reason, ends by why,
+  // and listener-minutes (each minute of a call counts once per listener: twice for a 1-to-1 call).
+  "voice.checks",
+  "voice.calls",
+  "voice.refused.month",
+  "voice.refused.off",
+  "voice.refused.service",
+  "voice.ended.hangup",
+  "voice.ended.left",
+  "voice.ended.maxLength",
+  "voice.ended.expired",
+  "voice.ended.error",
+  "voice.ended.replaced",
+  "voice.listenerMinutes",
   // Internal errors (4500), by kind only.
   "errors.exception",
   "errors.budget",

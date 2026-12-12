@@ -38,6 +38,23 @@ All notable changes are listed here. The format follows
   issue's limits (3 a day from one computer, 50 from everyone, both kinds together). Report an
   issue and Request a feature each keep their own words until sent. The report service takes the
   new kind and still takes reports from 0.6.0 unchanged.
+- **Talk to your friend during an online game (voice calls, first version).** Press **Talk**: your
+  friend sees "Your friend wants to talk." with **Accept** and **Decline**, and nothing starts
+  until they accept. In a call you see who is speaking, and either of you can **Mute** or **Hang
+  up** at any time; the call goes on through a rematch and ends when someone leaves. Your voice
+  is encrypted end to end with a key made fresh for each call from your game's secret: the
+  Cloudflare service that carries the sound cannot hear it, and neither can our relay. Use
+  headphones for now: there is no echo cancelling yet. When voice cannot be used the app says
+  why in plain words ("Voice is not available this month.", "Voice is not available right
+  now.", "Your friend's app is too old for calls.", "Voice could not connect from this
+  network."). Calls need the newest app on both sides; networks that block UDP cannot carry
+  voice yet. **Talk** has its own section right below the chat, and Mute and Hang up keep their
+  place when you mute.
+- **Chat asks first, as Talk does.** Press **Invite to chat**: your friend sees "Your friend wants
+  to chat." with **Accept** and **Decline**, and nothing either of you writes is shown until they
+  accept. Either of you can **End chat** for both at any time, and invite again later. Chat and a
+  call can be open at the same time; ending one never ends the other. With a friend whose app is
+  older (0.6.0), chat stays open without asking, as before, and the chat says so.
 
 ### Changed
 
@@ -52,6 +69,8 @@ All notable changes are listed here. The format follows
   first press marks the piece to move, **Show where** draws its move as an arrow, with the hint
   in words under the feedback, and it starts again on every move you have to find. A puzzle
   solved with a hint still counts as solved, but not at the first try.
+- **End chat replaces Mute** in online chat: instead of hiding your friend's messages without
+  telling them, you end the chat for both of you.
 
 ### Fixed
 

@@ -42,6 +42,7 @@ import { useTick } from "./CreateGame";
 import { canAbort, type OnlineGameState } from "./log";
 import { connectionLine, endMessage, SENDING_AFTER_MS, SLOW_SEND_MS, sendingLine } from "./messages";
 import classes from "./Online.module.css";
+import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
 import { Beta } from "./OnlineDialog";
 import {
@@ -246,7 +247,7 @@ function ConnectionLine({ session, lastPly }: { session: Session; lastPly: numbe
 
 /**
  * An online game: the board with both clocks, the move list, a line about the
- * connection, the chat, and what can be done (offer a draw, resign or abort,
+ * connection, the chat, Talk, and what can be done (offer a draw, resign or abort,
  * answer the friend, rematch, leave). Everything shown comes from the log
  * (`log.ts`); the chat is beside the game, never part of it.
  */
@@ -523,6 +524,9 @@ export function OnlineGame() {
           <MoveList game={game} shownPly={shown.ply - 1} onSelect={(i) => view.showPly(i + 1)} />
 
           <OnlineChat session={session} />
+
+          {/* Talk goes under the chat (owner, 2026-12-12), above the game's buttons. */}
+          <OnlineCall ended={session.ended !== null} />
 
           <Group gap="xs" p="sm" justify="space-between" className={playClasses.actions}>
             <Group gap="xs" wrap="nowrap">

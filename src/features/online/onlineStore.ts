@@ -11,8 +11,10 @@
  *
  * Chat (`chat.ts`) comes in the same log and is kept apart from the game:
  * the room's conversation lives here, in memory only, across rematches, and
- * is gone when the room is left. Muted, the friend's messages are not shown
- * (not even after unmuting) and no unread count grows; the friend is not told.
+ * is gone when the room is left. Chat asks first: Rust's chat machine says
+ * whether it is open (`chat` events, `chatConsent` here), and only then can a
+ * message be sent; the friend's messages that come while it is not open never
+ * reach the window (Rust drops their words).
  */
 import { opposite } from "chessops/util";
 import { create } from "zustand";
@@ -29,6 +31,8 @@ import type { MoveAttempt } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
 import {
+  type ChatAction,
+  type ChatView,
   type ConnectionState,
   errorOf,
   type OnlineEnd,
@@ -42,6 +46,7 @@ import {
   type SavedOnline,
   type WaitingReason,
 } from "./backend";
+import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
 import {
@@ -116,13 +121,10 @@ export interface ChatLine {
 export interface ChatState {
   /** Shown, oldest first: the room's games in turn, each in the log's order. */
   lines: ChatLine[];
-  /** The friend's messages that came while muted: never shown. */
-  hidden: string[];
   /** Sent, not in the log yet. */
   pending: { key: number; game: number; text: string; seq: number | null }[];
-  muted: boolean;
-  /** The panel is open (not folded away). */
-  open: boolean;
+  /** The panel is unfolded (not folded away). */
+  expanded: boolean;
   /** The friend's messages that came while the panel was not in view. */
   unread: number;
   /** Why the last message did not go (and its words, to put back in the box). */
@@ -134,10 +136,8 @@ export interface ChatState {
 
 export const newChat = (): ChatState => ({
   lines: [],
-  hidden: [],
   pending: [],
-  muted: false,
-  open: true,
+  expanded: true,
   unread: 0,
   error: null,
   unsent: null,
@@ -227,6 +227,12 @@ interface OnlineStore {
   lastCreate: OnlineSetup | null;
   /** Bumped whenever a create, join or return starts or is given up: older events are not ours. */
   flow: number;
+  /** Chat's consent, as Rust's chat machine last said (null before it said anything in this room). */
+  chatConsent: ChatView | null;
+  /** A press on the chat's header is on its way to Rust. */
+  chatBusy: boolean;
+  /** A press Rust refused, in its words. */
+  chatPressError: string | null;
 
   openDialog(): void;
   closeDialog(): void;
@@ -268,10 +274,12 @@ interface OnlineStore {
   cancelLeave(): void;
   leave(): Promise<void>;
   dismissFlagCancelled(): void;
-  /** Sends a chat message (trimmed); false when nothing went (empty, muted, or within a second of the last). */
+  /** Sends a chat message (trimmed); false when nothing went (empty, chat not open, or within a second of the last). */
   sendChat(text: string): boolean;
-  setChatMuted(muted: boolean): void;
-  setChatOpen(open: boolean): void;
+  /** A press on the chat's header: Invite to chat, Accept, Decline, Cancel, End chat, or closing the notice. */
+  pressChat(action: ChatAction): Promise<void>;
+  /** Folds the chat away or unfolds it. */
+  setChatExpanded(expanded: boolean): void;
   /** The words of a message that did not go are back in the box. */
   takeUnsentChat(): void;
   /** Rust held the window's closing during an online game: ask first. */
@@ -436,15 +444,19 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
   return markTurn(session);
 }
 
-/** Whether the chat panel is in view: open, and the game shown. */
-const chatInView = (session: Session) => session.chat.open && !session.hidden;
+/** Whether the chat panel is in view: unfolded, and the game shown. */
+const chatInView = (session: Session) => session.chat.expanded && !session.hidden;
+
+/** Whether chat is open (both agreed, or the friend's app is older): messages can be sent. */
+export const chatIsOpen = (consent: ChatView | null): boolean => consent?.phase === "open";
 
 /**
  * The chat of game `game` from its log: your messages and the friend's, in
  * the log's order, then what you sent that is not in the log yet. A message
- * of the friend's seen for the first time is hidden when muted, and counted
- * as unread when the panel is not in view. A chat restored from the session
- * file has no words: it is not shown.
+ * of the friend's seen for the first time is counted as unread when the
+ * panel is not in view. A message with no words is not shown: one restored
+ * from the session file, or one of the friend's that came while chat was not
+ * open (Rust dropped its words).
  */
 export function chatWithLog(
   chat: ChatState,
@@ -453,7 +465,6 @@ export function chatWithLog(
   inView: boolean,
 ): ChatState {
   const known = new Set(chat.lines.map((l) => l.id));
-  const hidden = [...chat.hidden];
   let unread = chat.unread;
   const lines: ChatLine[] = [];
   const mineSeqs = new Set<number>();
@@ -462,14 +473,7 @@ export function chatWithLog(
     if (e.mine) mineSeqs.add(e.seq);
     if (e.message.text === "") continue;
     const id = `${game}:${e.mine ? "you" : "friend"}:${e.seq}`;
-    if (!e.mine && !known.has(id)) {
-      if (hidden.includes(id)) continue;
-      if (chat.muted) {
-        hidden.push(id);
-        continue;
-      }
-      if (!inView) unread += 1;
-    }
+    if (!e.mine && !known.has(id) && !inView) unread += 1;
     lines.push({
       id,
       game,
@@ -488,7 +492,6 @@ export function chatWithLog(
   return {
     ...chat,
     lines: all.slice(-CHAT_KEEP),
-    hidden: hidden.slice(-CHAT_KEEP),
     unread,
     pending: chat.pending.filter((p) => !(p.game === game && p.seq !== null && mineSeqs.has(p.seq))),
   };
@@ -677,6 +680,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     confirmClose: false,
     lastCreate: null,
     flow: 0,
+    chatConsent: null,
+    chatBusy: false,
+    chatPressError: null,
 
     openDialog() {
       set({ dialogOpen: true, create: { step: "form" }, join: { step: "form", error: null }, error: null });
@@ -799,7 +805,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     async returnToGame() {
       const { session, saved } = get();
       if (session?.hidden) {
-        const unread = session.chat.open ? 0 : session.chat.unread;
+        const unread = session.chat.expanded ? 0 : session.chat.unread;
         set({ session: { ...session, hidden: false, chat: { ...session.chat, unread } } });
         return;
       }
@@ -861,6 +867,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           return;
         case "started": {
           if (session?.game === event.game && session.role === event.role) return;
+          // A new room: the last room's call and chat are not shown (a rematch keeps both).
+          if (!session) {
+            useCallStore.getState().reset();
+            set({ chatConsent: null, chatBusy: false, chatPressError: null });
+          }
           // The room's start (the same on both apps) names its Games row, so a game returned to
           // after a restart keeps it.
           const next = {
@@ -923,6 +934,21 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         case "clock":
           if (session)
             set({ session: { ...session, offset: event.offsetMs, rtt: event.rttMs, up: event.upMs } });
+          return;
+        case "call":
+          useCallStore.getState().take(event.call);
+          return;
+        case "chat": {
+          const opened = chatIsOpen(event.chat) && !chatIsOpen(get().chatConsent);
+          set({ chatConsent: event.chat, chatPressError: null });
+          // Chat has just opened (both agreed): unfold it, so the box is there to type in.
+          if (opened && session && !session.chat.expanded) {
+            set({ session: { ...session, chat: { ...session.chat, expanded: true, unread: 0 } } });
+          }
+          return;
+        }
+        case "callLevel":
+          useCallStore.getState().level(event.me, event.level, event.speaking);
           return;
         case "ended":
           if (session) {
@@ -1079,7 +1105,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     sendChat(typed) {
       const s = get().session;
-      if (!s || s.ended || s.chat.muted) return false;
+      if (!s || s.ended || !chatIsOpen(get().chatConsent)) return false;
       const text = chatToSend(typed);
       if (text === null) return false;
       const last = s.chat.lastSentAt;
@@ -1136,17 +1162,19 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       return true;
     },
 
-    setChatMuted(muted) {
-      const s = get().session;
-      if (s)
-        set({
-          session: { ...s, chat: { ...s.chat, muted, unread: muted ? 0 : s.chat.unread, error: null } },
-        });
+    async pressChat(action) {
+      set({ chatBusy: true, chatPressError: null });
+      try {
+        await online().chat(action);
+        set({ chatBusy: false });
+      } catch (err) {
+        set({ chatBusy: false, chatPressError: message(err) });
+      }
     },
 
-    setChatOpen(open) {
+    setChatExpanded(expanded) {
       const s = get().session;
-      if (s) set({ session: { ...s, chat: { ...s.chat, open, unread: open ? 0 : s.chat.unread } } });
+      if (s) set({ session: { ...s, chat: { ...s.chat, expanded, unread: expanded ? 0 : s.chat.unread } } });
     },
 
     takeUnsentChat() {

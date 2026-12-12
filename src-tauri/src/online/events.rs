@@ -161,6 +161,23 @@ pub enum OnlineEvent {
     Ended {
         reason: OnlineEnd,
     },
+    /// Chat's consent: whether chat can ask, where it is (idle, inviting,
+    /// invited, open) and the last notice (chat.rs). Sent when any of it changes.
+    Chat {
+        chat: super::chat::ChatView,
+    },
+    /// The voice call: whether Talk can be offered, where the call is, mute
+    /// states and the last notice (call.rs). Sent when any of it changes.
+    Call {
+        call: super::call::CallView,
+    },
+    /// About 10 a second for each side during a call: a level 0–100 for the
+    /// meter, and whether that side is speaking.
+    CallLevel {
+        me: bool,
+        level: u8,
+        speaking: bool,
+    },
 }
 
 #[cfg(test)]
@@ -285,6 +302,47 @@ mod tests {
                     reason: OnlineEnd::AlreadyStarted,
                 },
                 json!({"type":"ended","reason":{"kind":"alreadyStarted"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::Yes,
+                        phase: crate::online::chat::ChatPhase::Invited,
+                        notice: Some(crate::online::chat::ChatNotice::NoAnswer),
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"yes","phase":"invited","notice":"noAnswer"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::FriendOld,
+                        phase: crate::online::chat::ChatPhase::Open,
+                        notice: None,
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"friendOld","phase":"open","notice":null}}),
+            ),
+            (
+                OnlineEvent::Call {
+                    call: crate::online::call::CallView {
+                        available: crate::online::call::CallAvailability::Yes,
+                        phase: crate::online::call::CallPhase::InCall,
+                        muted: true,
+                        friend_muted: false,
+                        hearing: true,
+                        notice: Some(crate::online::call::CallNotice::NotThisMonth),
+                    },
+                },
+                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notice":"notThisMonth"}}),
+            ),
+            (
+                OnlineEvent::CallLevel {
+                    me: false,
+                    level: 42,
+                    speaking: true,
+                },
+                json!({"type":"callLevel","me":false,"level":42,"speaking":true}),
             ),
             (
                 OnlineEvent::Ended {

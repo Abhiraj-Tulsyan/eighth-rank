@@ -2,7 +2,7 @@
  * What online play says, in plain words (docs/online-play.md §10, §11;
  * docs/online-bindings.md). Pure functions: the time is passed in.
  */
-import type { OnlineEnd, OnlineGate } from "./backend";
+import type { CallNotice, ChatNotice, OnlineEnd, OnlineGate } from "./backend";
 import type { CodeReading } from "./code";
 
 /** "in 3 h 12 min", "in 12 min", "in less than a minute": until `at`, rounded up to the minute. */
@@ -177,3 +177,37 @@ export function codeHint(reading: CodeReading): string | null {
       return null;
   }
 }
+
+/**
+ * What a call says, in plain words (docs/voice-channel-plan.md §4.5; the
+ * owner's own words for the first four).
+ */
+export const CALL_NOTICES: Record<CallNotice, string> = {
+  notThisMonth: "Voice is not available this month.",
+  notNow: "Voice is not available right now.",
+  network: "Voice could not connect from this network.",
+  declined: "Your friend declined.",
+  noAnswer: "No answer.",
+  missed: "You missed a call from your friend.",
+  ended: "Call ended.",
+  dropped: "Call ended: your connection to the server dropped.",
+  tooLong: "Call ended: it reached the longest a call can last.",
+  lost: "Voice was lost. Call again?",
+  friendFailed: "Your friend's voice could not connect.",
+  noMicrophone: "No microphone found.",
+  noSpeaker: "No speaker found.",
+};
+
+/** Said instead of Talk when the friend's app cannot take calls. */
+export const FRIEND_TOO_OLD = "Your friend's app is too old for calls.";
+
+/** What chat's consent says, in plain words (chat asks first; owner, 2026-12-12). */
+export const CHAT_NOTICES: Record<ChatNotice, string> = {
+  declined: "Your friend declined.",
+  noAnswer: "No answer.",
+  missed: "You missed an invitation to chat.",
+  ended: "Chat ended.",
+};
+
+/** Said in the chat when the friend's app is older (0.6.0): it cannot be asked. */
+export const FRIEND_OLD_CHAT = "Your friend's app is older, so chat is open without asking.";

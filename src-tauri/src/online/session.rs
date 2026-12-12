@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sha2::{Digest, Sha256};
 
+use super::call::{CallLink, VoiceIn};
+use super::chat::{Chat, ChatAction, ChatInput, ChatLink, ChatView};
 use super::code::{GameCode, Room};
 use super::diary::{Diary, DiaryEvent, EndLabel, Kind, Latency, Problem, ResendWhy};
 use super::events::{
@@ -34,7 +36,9 @@ use super::events::{
 use super::frame::{self, FLAG_ASK, FLAG_GAP, Handshake, Header, Incoming, Plaintext, RECEIPT_LEN};
 use super::keys::{self, RoomKeys};
 use super::log::{Arrival, GameLog, OwnEntry, PeerEntry};
-use super::message::{Color, GameSetup, Hello, MAX_SYNC_STAMPS, Message, OnlineMessage, Sync};
+use super::message::{
+    CallMessage, Color, GameSetup, Hello, MAX_SYNC_STAMPS, Message, OnlineMessage, Sync,
+};
 use super::pake::{DefaultPake, Pake};
 use super::relay::{self, Closed, ControlIn, ControlOut, Endpoint, Pacer, PeerState, RoomState};
 use super::relay_clock::{RelayClock, RoundTrip};
@@ -46,6 +50,8 @@ pub const MAX_PENDING: usize = 16;
 /// A chat message is refused while this many of our frames wait, so chat can
 /// never take the room a move, an offer or a resignation needs.
 pub const MAX_PENDING_CHAT: usize = 8;
+/// A call message is refused while this many of our frames wait (moves keep room).
+pub const MAX_PENDING_CALL: usize = 12;
 /// At most one chat message a second from each player (owner, 2026-12-12).
 pub const CHAT_GAP: u64 = 1_000;
 /// A frame not acknowledged goes out again after 10 s, then 20 s, then
@@ -128,6 +134,14 @@ pub enum Action {
     Wake(Option<u64>),
     /// The session is over: stop.
     Finished,
+    /// A friend's call message was delivered (with the relay's stamp), for
+    /// the call machine (`call.rs`).
+    Call {
+        stamp: u64,
+        message: CallMessage,
+    },
+    /// The relay's `voice-*` message, for the call machine.
+    Voice(VoiceIn),
 }
 
 /// Where we are.
@@ -339,6 +353,13 @@ pub struct Session {
     pending_checks: BTreeMap<(u32, u64), (u64, [u8; 8], u16)>,
     /// When our last chat message was accepted (local ms): one a second.
     last_chat: Option<u64>,
+    /// The relay said it understands `voice-*` (in its last `ticket` or `resumed`).
+    relay_voice: bool,
+    /// Chat's consent (chat.rs), and the view the window was last told.
+    chat: Chat,
+    chat_shown: Option<ChatView>,
+    /// The friend's chat lines dropped since this session started (not open here).
+    chat_dropped: u32,
 }
 
 impl std::fmt::Debug for Session {
@@ -434,6 +455,16 @@ impl Session {
             ever_seated: false,
             pending_checks: BTreeMap::new(),
             last_chat: None,
+            relay_voice: false,
+            chat: {
+                // Chat ids need only be new (no key comes from them): from the
+                // seed and the start time, so an app restarted from its file
+                // never makes an id it made before.
+                let mut ids = Jitter::new(seed ^ now.rotate_left(29) ^ 0xC4A7_1D5E);
+                Chat::new(move || std::array::from_fn(|_| ids.between(0, 256) as u8))
+            },
+            chat_shown: None,
+            chat_dropped: 0,
         }
     }
 
@@ -494,6 +525,9 @@ impl Session {
         for l in &saved.logs {
             let log = GameLog::restore(l, saved.role).map_err(|e| e.0.to_owned())?;
             s.logs.insert(l.game, log);
+        }
+        if let Some(chat) = saved.chat {
+            s.chat.restored(chat);
         }
         s.logs
             .entry(s.game)
@@ -662,6 +696,12 @@ impl Session {
         if message == OnlineMessage::Leave {
             return Err("Leave the game with online_leave.".into());
         }
+        if message.is_chat() {
+            self.chat_refresh(now);
+            if !self.chat.lines_open() {
+                return Err("Chat is not open. Invite your friend to chat first.".into());
+            }
+        }
         let log = self.logs.get(&self.game).ok_or("no game")?;
         if message == OnlineMessage::RematchAccept && !log.peer_offered_rematch() {
             return Err("Your friend has not offered a rematch.".into());
@@ -711,6 +751,162 @@ impl Session {
         }
         self.emit_log(game);
         Ok((SentMessage { game, seq }, self.finish(now)))
+    }
+
+    // ---------------------------------------------------------------------
+    // Calls (call.rs; docs/voice-channel-plan.md)
+    // ---------------------------------------------------------------------
+
+    /// What the call machine needs to know about the room now.
+    pub fn call_link(&self, now: u64) -> CallLink {
+        let friend_calls = self.logs.get(&1).and_then(|l| {
+            l.peer.iter().find_map(|e| match &e.message {
+                Message::Hello(h) => Some(super::message::supports_calls(&h.app_version)),
+                _ => None,
+            })
+        });
+        CallLink {
+            playing: self.phase == Phase::Playing,
+            seated: self.is_seated() && self.seat_ticket.is_some(),
+            relay_voice: self.relay_voice,
+            friend_calls,
+            relay_now: self
+                .relay_clock
+                .offset()
+                .map(|offset| (now as i64 + offset).max(0) as u64),
+        }
+    }
+
+    /// Sends a call message to the friend (sequenced and resent like chat;
+    /// not part of the game).
+    pub fn send_call(&mut self, now: u64, message: CallMessage) -> Result<Vec<Action>, String> {
+        if self.phase != Phase::Playing {
+            return Err("No online game is running.".into());
+        }
+        let log = self.logs.get(&self.game).ok_or("no game")?;
+        if log.unacked_count() >= MAX_PENDING_CALL {
+            return Err(
+                "Your last messages have not reached your friend's app yet. Try again when it is back."
+                    .into(),
+            );
+        }
+        self.push_logged(now, Message::Call(message))?;
+        Ok(self.finish(now))
+    }
+
+    // ---------------------------------------------------------------------
+    // Chat's consent (chat.rs)
+    // ---------------------------------------------------------------------
+
+    /// What chat needs to know about the room now. Chat asks first only when
+    /// both hellos say so: a friend's app without the mark (0.6.0) cannot
+    /// take an invitation, and one whose own version is too long to carry the
+    /// mark looks like such an app to its friend, so it must behave as one.
+    pub fn chat_link(&self, now: u64) -> ChatLink {
+        use super::message::{asks_before_chat, hello_version};
+        let we_ask = asks_before_chat(&hello_version(&self.app_version));
+        let friend_asks = self.logs.get(&1).and_then(|l| {
+            l.peer.iter().find_map(|e| match &e.message {
+                Message::Hello(h) => Some(we_ask && asks_before_chat(&h.app_version)),
+                _ => None,
+            })
+        });
+        ChatLink {
+            playing: self.phase == Phase::Playing,
+            friend_asks,
+            relay_now: self
+                .relay_clock
+                .offset()
+                .map(|offset| (now as i64 + offset).max(0) as u64),
+        }
+    }
+
+    /// Chat's consent machine, for tests.
+    pub fn chat(&self) -> &Chat {
+        &self.chat
+    }
+
+    /// How many of the friend's chat lines were dropped (chat not open here) since this session started.
+    pub fn chat_dropped(&self) -> u32 {
+        self.chat_dropped
+    }
+
+    /// A press on the chat's header (Invite to chat, Accept, Decline, Cancel,
+    /// End chat, close the notice). A press that does not fit, or that would
+    /// send while too many of our messages wait, changes nothing.
+    pub fn chat_press(&mut self, now: u64, action: ChatAction) -> Result<Vec<Action>, String> {
+        if self.phase != Phase::Playing {
+            return Err("No online game is running.".into());
+        }
+        if self.chat.press_sends(action) && !self.chat_room() {
+            return Err(
+                "Your last messages have not reached your friend's app yet. Try again when it is back."
+                    .into(),
+            );
+        }
+        self.chat_feed(now, ChatInput::Press(action))?;
+        Ok(self.finish(now))
+    }
+
+    /// Whether one more chat signal fits among our waiting frames.
+    fn chat_room(&self) -> bool {
+        self.logs
+            .get(&self.game)
+            .is_some_and(|l| l.unacked_count() < MAX_PENDING_CALL)
+    }
+
+    /// Gives chat the room's state, then `input`; sends what it says and
+    /// tells the window when its view changed.
+    fn chat_feed(&mut self, now: u64, input: ChatInput) -> Result<(), String> {
+        let before = self.chat.state();
+        let link = self.chat_link(now);
+        self.chat.handle(now, ChatInput::Link(link))?;
+        let result = self.chat.handle(now, input);
+        for signal in result.as_ref().cloned().unwrap_or_default() {
+            let sent = self.phase == Phase::Playing
+                && self.chat_room()
+                && self.push_logged(now, Message::ChatSignal(signal)).is_ok();
+            if !sent {
+                self.chat.handle(now, ChatInput::SendFailed)?;
+            }
+        }
+        if self.chat.state() != before {
+            self.dirty = true;
+        }
+        self.chat_emit();
+        result.map(|_| ())
+    }
+
+    /// Chat with the room as it is now (the game started or ended, the
+    /// friend's hello came).
+    fn chat_refresh(&mut self, now: u64) {
+        let _ = self.chat_feed(now, ChatInput::Tick);
+    }
+
+    fn chat_emit(&mut self) {
+        let view = self.chat.view();
+        if self.chat_shown != Some(view) {
+            self.chat_shown = Some(view);
+            self.emit(OnlineEvent::Chat { chat: view });
+        }
+    }
+
+    /// Sends a `voice-*` message to the relay, if seated (one dropped while
+    /// the connection is down is not resent: the call machine times out).
+    pub fn send_voice(&mut self, now: u64, control: ControlOut) -> Vec<Action> {
+        if self.is_seated() && self.seat_ticket.is_some() && self.relay_voice {
+            self.queue(Out::Text(control.to_json()));
+        }
+        self.finish(now)
+    }
+
+    /// The SFrame base keys of call `call`: (ours, the friend's).
+    pub fn voice_keys(&self, call: &[u8; 16]) -> Option<([u8; 32], [u8; 32])> {
+        let keys = self.keys.as_ref()?;
+        Some((
+            keys.voice_key(call, self.me),
+            keys.voice_key(call, self.me.other()),
+        ))
     }
 
     /// Leaves the room, whatever its state.
@@ -1141,9 +1337,11 @@ impl Session {
                 ticket,
                 started,
                 now: t,
+                voice,
                 ..
             } => {
                 self.saw_relay_time(t);
+                self.relay_voice = voice;
                 self.seat_ticket = Some(ticket);
                 self.started_at = Some(started);
                 // The game started: the code is spent (and never saved).
@@ -1174,9 +1372,11 @@ impl Session {
                 state,
                 peer,
                 now: t,
+                voice,
                 ..
             } => {
                 self.saw_relay_time(t);
+                self.relay_voice = voice;
                 self.seated(now, true);
                 if state == RoomState::Waiting {
                     if self.me == Role::Creator && self.seat_ticket.is_none() {
@@ -1244,6 +1444,19 @@ impl Session {
                     self.on_closed(now, Some(close), false);
                 }
             }
+            ControlIn::VoiceReady { .. }
+            | ControlIn::VoiceAnswer { .. }
+            | ControlIn::VoiceOffer { .. }
+            | ControlIn::VoicePeer { .. }
+            | ControlIn::VoiceUnavailable { .. }
+            | ControlIn::VoiceClosed { .. } => {
+                // Only for a seat in a game; the call machine checks the call.
+                if self.seat_ticket.is_some()
+                    && let Some(v) = super::call::voice_in(&control)
+                {
+                    self.out.push(Action::Voice(v));
+                }
+            }
         }
     }
 
@@ -1263,7 +1476,7 @@ impl Session {
         let hello = Message::Hello(Hello {
             protocol: PROTOCOL_VERSION,
             rules: super::message::RULES_VERSION,
-            app_version: self.app_version.clone(),
+            app_version: super::message::hello_version(&self.app_version),
             setup: if self.me == Role::Creator {
                 self.setup
             } else {
@@ -1913,6 +2126,28 @@ impl Session {
                 self.end(now, OnlineEnd::FriendLeft);
             }
             Message::Game(OnlineMessage::RematchAccept) => self.check_rematch(now),
+            Message::Call(message) => {
+                let stamp = self.logs[&game].peer[seq as usize - 1].stamp;
+                self.out.push(Action::Call { stamp, message });
+            }
+            Message::ChatSignal(signal) => {
+                let stamp = self.logs[&game].peer[seq as usize - 1].stamp;
+                let _ = self.chat_feed(now, ChatInput::Peer { stamp, signal });
+            }
+            // A chat line counts only while chat is open: one that comes
+            // otherwise keeps its place in the log (as the friend's does) and
+            // loses its words here, so the window never shows it.
+            Message::Game(OnlineMessage::Chat { text }) if !text.is_empty() => {
+                self.chat_refresh(now);
+                if !self.chat.lines_open() {
+                    self.logs.get_mut(&game).expect("delivered").peer[seq as usize - 1].message =
+                        Message::Game(OnlineMessage::Chat {
+                            text: String::new(),
+                        });
+                    self.note(now, DiaryEvent::ChatDropped { game, seq });
+                    self.chat_dropped += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -1957,6 +2192,9 @@ impl Session {
     // ---------------------------------------------------------------------
 
     fn on_tick(&mut self, now: u64) {
+        if self.chat.next_wake().is_some_and(|t| t <= now) {
+            self.chat_refresh(now);
+        }
         if self.confirmed_until.is_some_and(|t| t <= now) {
             self.confirmed = None;
             self.confirmed_until = None;
@@ -2266,12 +2504,18 @@ impl Session {
                 })
                 .collect(),
             diary: self.diary.clone(),
+            chat: match self.chat.state() {
+                super::chat::ChatState::Idle => None,
+                state => Some(state),
+            },
         })
     }
 
     /// Moves queued items onto the wire as the pacers allow (saving first
     /// whenever anything changed), and says when to wake up.
     fn finish(&mut self, now: u64) -> Vec<Action> {
+        // The game may have started or ended: chat follows (and says so).
+        self.chat_refresh(now);
         if self.phase != Phase::Ended && self.is_seated() {
             self.flush(now);
         }
@@ -2410,6 +2654,9 @@ impl Session {
     fn next_wake(&mut self, now: u64) -> Option<u64> {
         let mut at: Vec<u64> = Vec::new();
         at.extend(self.reconnect_at);
+        if self.phase == Phase::Playing {
+            at.extend(self.chat.next_wake());
+        }
         at.extend(self.leave_by);
         at.extend(self.confirmed_until);
         at.extend(self.save_blocked_until);
@@ -2579,6 +2826,9 @@ impl Session {
         } else {
             self.out.push(Action::DeleteSaved);
         }
+        // Chat closes with the room (a session kept to return to keeps its
+        // chat in the file saved above).
+        self.chat_refresh(now);
         self.out.push(Action::Emit(OnlineEvent::Ended { reason }));
         self.out.push(Action::Finished);
     }

@@ -13,9 +13,13 @@ const rustFiles = (dir) =>
     e.isDirectory() ? rustFiles(join(dir, e.name)) : e.name.endsWith(".rs") ? [join(dir, e.name)] : [],
   );
 
-const problems = rustFiles(join(root, "src-tauri", "src")).flatMap((file) =>
-  unmarkedPathLiterals(readFileSync(file, "utf8")).map((p) => `${relative(root, file)}:${p.line}: ${p.text}`),
-);
+const problems = [join(root, "src-tauri", "src"), join(root, "src-tauri", "crates")]
+  .flatMap(rustFiles)
+  .flatMap((file) =>
+    unmarkedPathLiterals(readFileSync(file, "utf8")).map(
+      (p) => `${relative(root, file)}:${p.line}: ${p.text}`,
+    ),
+  );
 if (problems.length > 0) {
   console.error(
     "✖ Unix-style paths in Rust code without a reason. On Windows a joined path is written with \\, so a\n" +

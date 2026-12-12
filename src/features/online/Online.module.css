@@ -97,7 +97,8 @@
 
 /*
  * The chat under the move list: a header that folds it (with a count of what came
- * meanwhile) and Mute; the messages, a few lines high, scrolling; the box and Send.
+ * meanwhile) and its one button (Invite to chat, or End chat); the invitation and
+ * its answer; the messages, a few lines high, scrolling; the box and Send.
  */
 /* On a short window the messages give up height first (down to two lines), then the move list. */
 .chat {
@@ -199,4 +200,123 @@
 .chatCounter[data-low] {
   color: light-dark(var(--mantine-color-orange-8), var(--mantine-color-orange-4));
   font-weight: 600;
+}
+
+/* Talk (OnlineCall.tsx), its own section below the chat: Invite to talk, the
+ * friend's request, the in-call row. */
+.talk {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 4px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+/* A section's title where the chat has its fold button (same height, same type). */
+.sectionTitle {
+  padding: 2px 4px 2px 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+/* One line under a section's header: words on the left, a button on the right. */
+.sectionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  padding: 0 var(--mantine-spacing-sm) 4px;
+}
+
+/* A friend's request inside a section: no gap above it, inset like the rows. */
+.sectionQuestion {
+  margin: 0 var(--mantine-spacing-sm) 4px;
+}
+
+.sectionNotice {
+  margin: 0 var(--mantine-spacing-sm) 4px;
+}
+
+/* In a call: who speaks on the left, Mute and Hang up on the right, never wrapping. */
+.callRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  padding: 0 var(--mantine-spacing-sm);
+}
+
+/* Cut off rather than wrap on a narrow panel; the padding keeps a speaker's ring (up to 4px) in view. */
+.callWho {
+  min-width: 0;
+  overflow: hidden;
+  padding: 4px;
+  margin: -4px;
+}
+
+.callButtons {
+  flex-shrink: 0;
+}
+
+/* As wide as its longest label (Unmute), so pressing it never moves Hang up. */
+.muteButton {
+  width: 6.4em;
+  padding-inline: 0;
+}
+
+.muteButton :global(.mantine-Button-inner) {
+  justify-content: center;
+}
+
+/* The muted mark beside a name keeps its room when hidden. */
+.mutedMark {
+  flex-shrink: 0;
+  visibility: hidden;
+  color: var(--mantine-color-orange-7);
+}
+
+.mutedMark[data-on] {
+  visibility: visible;
+}
+
+.callNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 2px var(--mantine-spacing-xs);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+}
+
+.speaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--mantine-font-size-xs);
+}
+
+/* Lit while that side speaks; its ring grows with the level. */
+.speakingDot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--mantine-color-gray-5);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 4px) var(--mantine-color-teal-3);
+  transition:
+    box-shadow 80ms linear,
+    background 80ms linear;
+}
+
+.speakingDot[data-state="speaking"] {
+  background: var(--mantine-color-teal-6);
+}
+
+.speakingDot[data-state="muted"] {
+  background: var(--mantine-color-orange-6);
+  box-shadow: none;
 }

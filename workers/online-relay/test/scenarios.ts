@@ -23,32 +23,18 @@ import {
   SUBPROTOCOL,
   sealed,
   startGame,
+  upToStart,
 } from "./client";
+import { voiceScenarios } from "./voice-scenarios";
 
 export interface Scenario {
   name: string;
+  /** For a scenario that waits in real time (ms; the test's default otherwise). */
+  timeout?: number;
   run(relay: Relay): Promise<void>;
 }
 
 const HOUR = 60 * MINUTE;
-
-/** A join up to the creator's `start`: the handshake done, `start` not sent yet. */
-async function upToStart(relay: Relay) {
-  const room = newRoom();
-  const c = await create(relay, room);
-  const j = await join(relay, room);
-  await c.app.json("peer");
-  for (const [from, to, frame] of [
-    [c.app, j.app, handshake("creator", 33)],
-    [j.app, c.app, handshake("joiner", 33)],
-    [j.app, c.app, handshake("joiner", 32)],
-    [c.app, j.app, handshake("creator", 32)],
-  ] as const) {
-    from.send(frame);
-    await to.binary();
-  }
-  return { room, c, j };
-}
 
 export const scenarios: Scenario[] = [
   {
@@ -632,4 +618,5 @@ export const scenarios: Scenario[] = [
       await (await resume(relay, room, old.tickets.creator)).refused("in-use");
     },
   },
+  ...voiceScenarios,
 ];

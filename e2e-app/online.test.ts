@@ -16,6 +16,7 @@ import {
   type ClockEstimate,
   type ClockPair,
   chatLines,
+  clickStill,
   clickTestId,
   clockChanges,
   clockEstimate,
@@ -25,6 +26,7 @@ import {
   expectSameGame,
   findGame,
   type Online,
+  openChat,
   openOnline,
   pairClockTicks,
   playLine,
@@ -400,11 +402,47 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     );
   }, 420_000);
 
+  it("chat asks first: an invitation declined, one accepted, then ended for both by either side", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    await startGame(online);
+    // Nothing to type in before both agreed.
+    await waitForTestId(A.app, "online-chat-invite", 30_000);
+    expect(await exists(A.app, "online-chat-input")).toBe(false);
+    // Declined: A is told, nothing opens.
+    await clickTestId(A.app, "online-chat-invite");
+    await waitForText(B.app, "online-chat-invited", "Your friend wants to chat.", 30_000);
+    await clickTestId(B.app, "online-chat-decline");
+    await waitForText(A.app, "online-chat-notice", "Your friend declined.", 30_000);
+    expect(await exists(B.app, "online-chat-input")).toBe(false);
+    await clickTestId(A.app, "online-chat-dismiss");
+    // B invites, A accepts: chat goes both ways.
+    await openChat(B.app, A.app);
+    await sayInChat(B.app, "thanks for accepting");
+    await waitForChat(A.app, ["Friend: thanks for accepting"]);
+    await sayInChat(A.app, "hello B");
+    await waitForChat(B.app, ["You: thanks for accepting", "Friend: hello B"]);
+    // A ends it: both closed, both told; the box is gone on both.
+    await clickTestId(A.app, "online-chat-end");
+    for (const app of [A.app, B.app]) {
+      await waitForText(app, "online-chat-notice", "Chat ended.", 30_000);
+      await app.waitUntil(async () => !(await exists(app, "online-chat-input")), {
+        timeout: 10_000,
+        timeoutMsg: "the chat box stayed after the chat ended",
+      });
+    }
+    // Either can invite again.
+    await openChat(A.app, B.app);
+    await sayInChat(A.app, "again");
+    await waitForChat(B.app, ["You: thanks for accepting", "Friend: hello B", "Friend: again"]);
+  }, 180_000);
+
   it("A and B chat during the game, through a dropped connection: each message once, in order, the game untouched", async () => {
     online = await startOnline();
     const { A, B } = online;
     await startGame(online);
     await playLine(online, RUY_LOPEZ.slice(0, 2));
+    await openChat(A.app, B.app);
     const hello = "Hello from A, नमस्ते 👋";
     const markup = "<b>Hi A</b> https://example.org";
     await sayInChat(A.app, hello);
@@ -428,22 +466,13 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     expect(A.proxy.status().counters.cuts).toBe(1);
     // The game goes on as if nothing had been said.
     await playLine(online, RUY_LOPEZ.slice(2, 6));
-    // Muted on B: A's next message is not shown there, and A is not told.
-    await clickTestId(B.app, "online-chat-mute");
-    await new Promise((done) => setTimeout(done, 1_100));
-    await sayInChat(A.app, "B does not see this");
-    await waitForChat(A.app, [
-      `You: ${hello}`,
-      `Friend: ${markup}`,
-      `You: ${down}`,
-      "You: B does not see this",
-    ]);
-    await waitForTestId(B.app, "online-chat-muted");
-    await clickTestId(B.app, "online-chat-mute");
-    await waitForChat(B.app, [`Friend: ${hello}`, `You: ${markup}`, `Friend: ${down}`]);
+    // B ends the chat: A can no longer send, and both say so; the game goes on.
+    await clickTestId(B.app, "online-chat-end");
+    await waitForText(A.app, "online-chat-notice", "Chat ended.", 30_000);
+    expect(await exists(A.app, "online-chat-input")).toBe(false);
     expect(await expectSameGame(online)).toEqual(RUY_LOPEZ_SAN.slice(0, 6));
-    // Each message once, on both apps.
-    expect(await chatLines(A.app)).toHaveLength(4);
+    // Each message once, on both apps (kept in view after the end).
+    expect(await chatLines(A.app)).toHaveLength(3);
     expect(await chatLines(B.app)).toHaveLength(3);
   }, 180_000);
 
@@ -473,7 +502,12 @@ async function findGameExpectingEnd(seat: Online["B"], code: string): Promise<vo
     await clickButtonIn(app, "Enter another code", "Try again");
   } else {
     await openOnline(app);
-    await (await app.$('//*[@aria-label="Create or join"]//label[normalize-space(.)="Join a game"]')).click();
+    // Once it stops moving: a click while the dialog still opens can miss (it did, 2026-12-12).
+    await clickStill(
+      app,
+      '//*[@aria-label="Create or join"]//label[normalize-space(.)="Join a game"]',
+      "Join a game",
+    );
   }
   const input = await app.$('[data-testid="online-code-input"]');
   await input.waitForDisplayed({ timeout: 10_000 });

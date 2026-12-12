@@ -1040,6 +1040,7 @@ fn online_env<R: tauri::Runtime>(
                 let _ = handle.emit(reports::PENDING_EVENT, report.error.fingerprint.clone());
             }
         }),
+        media: Arc::new(crate::online::media::TalkMedia),
     }
 }
 
@@ -1097,6 +1098,26 @@ pub async fn online_join<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn online_accept(state: State<'_, AppState>) -> Result<(), CommandError> {
     state.online.accept().await.map_err(online_error)
+}
+
+/// A press on the online game's call bar: Talk, Accept, Decline, Hang up,
+/// Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+#[tauri::command]
+pub async fn online_call(
+    state: State<'_, AppState>,
+    action: crate::online::call::CallAction,
+) -> Result<(), CommandError> {
+    state.online.call(action).await.map_err(online_error)
+}
+
+/// A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+/// End chat, or closing the last notice (chat asks first; online/chat.rs).
+#[tauri::command]
+pub async fn online_chat(
+    state: State<'_, AppState>,
+    action: crate::online::chat::ChatAction,
+) -> Result<(), CommandError> {
+    state.online.chat(action).await.map_err(online_error)
 }
 
 /// Sends one message of the current game.
@@ -2476,6 +2497,11 @@ mod ipc_tests {
             invoke(&app, "online_accept", json!({})).unwrap_err()["kind"],
             "online"
         );
+        // No call without a game; an action that does not exist is refused by its shape.
+        let call = invoke(&app, "online_call", json!({ "action": "talk" })).unwrap_err();
+        assert_eq!(call["kind"], "online");
+        assert_eq!(call["message"], "No online game is running.");
+        assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
         assert_eq!(
             invoke(&app, "online_saved", json!({})).unwrap(),
             json!(null)

@@ -15,9 +15,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use super::call::{Call, CallAction, CallInput, CallLink, CallOutput};
+use super::chat::ChatAction;
 use super::code::GameCode;
 use super::diary::Problem;
 use super::events::{OnlineEvent, OnlineSetup, SavedOnline, SentMessage};
+use super::media::{CallMedia, MediaCall, MediaConfig, MediaOut};
 use super::message::{Color, GameSetup, OnlineMessage};
 use super::relay;
 use super::saved::{self, SavedSession, SessionLock};
@@ -35,6 +38,8 @@ pub struct Env {
     pub events: Arc<dyn Fn(OnlineEvent) + Send + Sync>,
     /// A failure worth an error report, with the diary's newest lines.
     pub report: Arc<dyn Fn(Problem, Vec<String>) + Send + Sync>,
+    /// Opens a call's voice channel (the `talk` crate; a fake in tests).
+    pub media: Arc<dyn CallMedia>,
 }
 
 /// How a session begins.
@@ -52,6 +57,8 @@ enum Command {
     Leave(oneshot::Sender<()>),
     Diagnostics(oneshot::Sender<String>),
     TestLog(oneshot::Sender<serde_json::Value>),
+    Call(CallAction, oneshot::Sender<Result<(), String>>),
+    Chat(ChatAction, oneshot::Sender<Result<(), String>>),
 }
 
 /// This computer's time in ms, monotonic but anchored to the wall clock at
@@ -241,6 +248,16 @@ impl Online {
     pub async fn test_log(&self) -> Result<serde_json::Value, String> {
         self.ask(Command::TestLog).await
     }
+
+    /// A press on the call bar (Talk, Accept, Decline, Hang up, Mute…).
+    pub async fn call(&self, action: CallAction) -> Result<(), String> {
+        self.ask(|r| Command::Call(action, r)).await?
+    }
+
+    /// A press on the chat's header (Invite to chat, Accept, Decline, Cancel, End chat…).
+    pub async fn chat(&self, action: ChatAction) -> Result<(), String> {
+        self.ask(|r| Command::Chat(action, r)).await?
+    }
 }
 
 /// What `online_saved` shows: the saved session, if one can be returned to.
@@ -378,11 +395,29 @@ struct Task {
     link: Option<Link>,
     wake: Option<u64>,
     clock: Clock,
+    /// The room's voice calls (call.rs) and the open voice channel, with
+    /// the number of its join (events of an older channel are dropped).
+    call: Call,
+    media: Option<(u64, Box<dyn MediaCall>)>,
+    joins: u64,
+    media_tx: mpsc::UnboundedSender<(u64, MediaOut)>,
+    /// What the call machine has still to take, in order.
+    call_inputs: std::collections::VecDeque<CallInput>,
+    driving: bool,
+    finished: bool,
 }
 
 impl Task {
-    /// Carries out actions in order; true when the session is over.
+    /// Carries out actions in order, then lets the call machine take what
+    /// they brought; true when the session is over.
     fn execute(&mut self, actions: Vec<Action>) -> bool {
+        let finished = self.execute_actions(actions);
+        self.finished |= finished;
+        self.drive_call();
+        self.finished
+    }
+
+    fn execute_actions(&mut self, actions: Vec<Action>) -> bool {
         let mut finished = false;
         let mut save_failed = false;
         for action in actions {
@@ -432,14 +467,137 @@ impl Task {
                 }
                 Action::Wake(at) => self.wake = at,
                 Action::Finished => finished = true,
+                Action::Call { stamp, message } => self
+                    .call_inputs
+                    .push_back(CallInput::Peer { stamp, message }),
+                Action::Voice(v) => self.call_inputs.push_back(CallInput::Relay(v)),
             }
         }
         if save_failed && !finished {
             let now = self.clock.now();
             let more = self.session.handle(now, Input::SaveFailed);
-            return self.execute(more);
+            return self.execute_actions(more);
         }
         finished
+    }
+
+    /// Feeds the call machine what waits for it (the room's state first),
+    /// and carries out what it says; once, however deep the calls nest.
+    fn drive_call(&mut self) {
+        if self.driving {
+            return;
+        }
+        self.driving = true;
+        let now = self.clock.now();
+        let link = if self.finished {
+            CallLink::default()
+        } else {
+            self.session.call_link(now)
+        };
+        self.call_inputs.push_front(CallInput::Link(link));
+        if self.finished {
+            self.call_inputs.push_back(CallInput::Closed);
+        }
+        while let Some(input) = self.call_inputs.pop_front() {
+            let now = self.clock.now();
+            let outputs = self.call.handle(now, input).unwrap_or_default();
+            self.call_outputs(now, outputs);
+        }
+        self.driving = false;
+    }
+
+    /// A press on the call bar.
+    fn press(&mut self, action: CallAction) -> Result<(), String> {
+        let now = self.clock.now();
+        let outputs = self.call.handle(now, CallInput::Press(action))?;
+        self.call_outputs(now, outputs);
+        self.drive_call();
+        Ok(())
+    }
+
+    /// What a voice channel said.
+    fn on_media(&mut self, join: u64, out: MediaOut) {
+        if self.media.as_ref().map(|(j, _)| *j) != Some(join) {
+            return; // an older channel's last words
+        }
+        match out {
+            MediaOut::Level {
+                me,
+                level,
+                speaking,
+            } => (self.env.events)(OnlineEvent::CallLevel {
+                me,
+                level,
+                speaking,
+            }),
+            MediaOut::Event(e) => {
+                self.call_inputs.push_back(CallInput::Media(e));
+                self.drive_call();
+            }
+        }
+    }
+
+    fn call_outputs(&mut self, now: u64, outputs: Vec<CallOutput>) {
+        for output in outputs {
+            match output {
+                CallOutput::SendPeer(message) => match self.session.send_call(now, message) {
+                    Ok(actions) => {
+                        let finished = self.execute_actions(actions);
+                        self.finished |= finished;
+                    }
+                    Err(_) => self.call_inputs.push_back(CallInput::SendFailed),
+                },
+                CallOutput::SendRelay(control) => {
+                    let actions = self.session.send_voice(now, control);
+                    let finished = self.execute_actions(actions);
+                    self.finished |= finished;
+                }
+                CallOutput::Join { call } => {
+                    if let Some((_, old)) = self.media.take() {
+                        old.leave();
+                    }
+                    let Some((send, receive)) = self.session.voice_keys(&call) else {
+                        self.call_inputs.push_back(CallInput::Media(
+                            super::call::MediaEvent::Failed(super::call::MediaProblem::Other),
+                        ));
+                        continue;
+                    };
+                    self.joins += 1;
+                    let join = self.joins;
+                    let tx = self.media_tx.clone();
+                    let config = MediaConfig {
+                        me: self.session.role().rank(),
+                        send,
+                        receive,
+                    };
+                    let sink = Arc::new(move |out| {
+                        let _ = tx.send((join, out));
+                    });
+                    match self.env.media.join(config, sink) {
+                        Ok(channel) => self.media = Some((join, channel)),
+                        Err(problem) => self
+                            .call_inputs
+                            .push_back(CallInput::Media(super::call::MediaEvent::Failed(problem))),
+                    }
+                }
+                CallOutput::Signal(signal) => {
+                    if let Some((_, m)) = &self.media {
+                        m.signal(signal);
+                    }
+                }
+                CallOutput::Mute(muted) => {
+                    if let Some((_, m)) = &self.media {
+                        m.set_muted(muted);
+                    }
+                }
+                CallOutput::Leave => {
+                    if let Some((_, m)) = self.media.take() {
+                        m.leave();
+                    }
+                }
+                CallOutput::View(call) => (self.env.events)(OnlineEvent::Call { call }),
+            }
+        }
     }
 }
 
@@ -452,6 +610,7 @@ async fn run(
     _lock: SessionLock,
     leave_now: bool,
 ) {
+    let (media_tx, mut media_rx) = mpsc::unbounded_channel();
     let mut task = Task {
         context: std::sync::Arc::default(),
         session,
@@ -459,6 +618,13 @@ async fn run(
         link: None,
         wake: None,
         clock,
+        call: Call::default(),
+        media: None,
+        joins: 0,
+        media_tx,
+        call_inputs: std::collections::VecDeque::new(),
+        driving: false,
+        finished: false,
     };
     if task.execute(first) {
         return;
@@ -471,6 +637,7 @@ async fn run(
     }
     loop {
         let sleep = task.wake.map(|at| task.clock.until(at));
+        let call_sleep = task.call.next_wake().map(|at| task.clock.until(at));
         let actions = tokio::select! {
             command = commands.recv() => {
                 let now = task.clock.now();
@@ -509,7 +676,29 @@ async fn run(
                         let _ = reply.send(test_log(&task.session));
                         Vec::new()
                     }
+                    Some(Command::Call(action, reply)) => {
+                        let _ = reply.send(task.press(action));
+                        Vec::new()
+                    }
+                    Some(Command::Chat(action, reply)) => match task.session.chat_press(now, action) {
+                        Ok(actions) => {
+                            let _ = reply.send(Ok(()));
+                            actions
+                        }
+                        Err(err) => {
+                            let _ = reply.send(Err(err));
+                            Vec::new()
+                        }
+                    },
                 }
+            }
+            Some((join, out)) = media_rx.recv() => {
+                task.on_media(join, out);
+                Vec::new()
+            }
+            _ = tokio::time::sleep(call_sleep.unwrap_or(Duration::ZERO)), if call_sleep.is_some() => {
+                task.call_inputs.push_back(CallInput::Tick);
+                Vec::new()
             }
             incoming = next(&mut task.link) => {
                 let now = task.clock.now();
@@ -535,6 +724,10 @@ async fn run(
             break;
         }
         task.context = std::sync::Arc::new(task.session.diary().tail(30));
+    }
+    // The app is closing or the session ended: no call outlives its room.
+    if let Some((_, m)) = task.media.take() {
+        m.leave();
     }
     if let Some(l) = task.link.take() {
         let _ = l.tx.send(Outgoing::Close { for_good: false });
