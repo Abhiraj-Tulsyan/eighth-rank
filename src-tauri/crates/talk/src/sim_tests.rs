@@ -74,6 +74,8 @@ struct Scenario {
     /// The network is clean (a fixed delay) until then (ms), so the call
     /// connects first; then the faults start.
     faults_from_ms: u64,
+    /// And clean again from then on (ms; `u64::MAX`: never).
+    faults_until_ms: u64,
     length_ms: u64,
 }
 
@@ -110,6 +112,15 @@ struct Sim {
     replacements: u32,
     /// When (ms) to call `replace` on a member, as the app's call machine would.
     replace_at: Vec<(u64, usize)>,
+    /// When (ms) a member's network goes away for good (Wi-Fi to a phone's
+    /// hotspot): its address is dead both ways; its replacement gets a new one.
+    switch_at: Vec<(u64, usize)>,
+    dead: Vec<SocketAddr>,
+    networks: u8,
+    /// A member's microphone gives nothing in [from, to) ms and then goes on
+    /// with its next frame: its frames fall behind (a microphone that took
+    /// its time to open, a computer that stalled).
+    mic_pause: Option<(usize, u64, u64)>,
     /// Every event each member told.
     events: [Vec<crate::Event>; 2],
     /// What each side played, in order: the samples of each 20 ms.
@@ -152,6 +163,10 @@ impl Sim {
             subs: [None, None],
             replacements: 0,
             replace_at: Vec::new(),
+            switch_at: Vec::new(),
+            dead: Vec::new(),
+            networks: 0,
+            mic_pause: None,
             events: [Vec::new(), Vec::new()],
             heard: [Vec::new(), Vec::new()],
             signals_sent: Vec::new(),
@@ -170,7 +185,12 @@ impl Sim {
         } else {
             self.scenario.down[m]
         };
-        let faulty = self.ms() >= self.scenario.faults_from_ms;
+        if self.dead.contains(&from) || self.dead.contains(&to) {
+            // A network that is gone (`switch_at`).
+            return;
+        }
+        let faulty =
+            (self.scenario.faults_from_ms..self.scenario.faults_until_ms).contains(&self.ms());
         let mut copies = 1;
         if faulty {
             if l.blackhole
@@ -342,12 +362,31 @@ impl Sim {
                 self.pump();
             }
             if mic_at <= now {
-                self.cores[0].mic(now, &Sim::tone(A_HZ, self.mic_frame));
-                self.cores[1].mic(now, &Sim::tone(B_HZ, self.mic_frame));
+                let ms = self.ms();
+                let paused = |m: usize| {
+                    self.mic_pause
+                        .is_some_and(|(who, a, b)| who == m && (a..b).contains(&ms))
+                };
+                if !paused(0) {
+                    self.cores[0].mic(now, &Sim::tone(A_HZ, self.mic_frame));
+                }
+                if !paused(1) {
+                    self.cores[1].mic(now, &Sim::tone(B_HZ, self.mic_frame));
+                }
                 self.mic_frame += 1;
                 mic_at += Duration::from_millis(20);
             }
             let ms = self.ms();
+            let gone: Vec<usize> = self
+                .switch_at
+                .iter()
+                .filter(|(at, _)| *at <= ms)
+                .map(|(_, m)| *m)
+                .collect();
+            self.switch_at.retain(|(at, _)| *at > ms);
+            for m in gone {
+                self.dead.push(self.addrs[m]);
+            }
             let due: Vec<usize> = self
                 .replace_at
                 .iter()
@@ -356,9 +395,18 @@ impl Sim {
                 .collect();
             self.replace_at.retain(|(at, _)| *at > ms);
             for m in due {
-                // A new socket: the same address, another port.
+                // A new socket: the same address, another port; or, after
+                // the network went away, an address on the new one.
                 let mut local = self.addrs[m];
-                local.set_port(local.port() + 1);
+                if self.dead.contains(&local) {
+                    self.networks += 1;
+                    local = SocketAddr::new(
+                        std::net::Ipv4Addr::new(10, 1, self.networks, m as u8 + 1).into(),
+                        5000,
+                    );
+                } else {
+                    local.set_port(local.port() + 1);
+                }
                 self.addrs[m] = local;
                 self.cores[m].replace(now, local).unwrap();
             }
@@ -485,6 +533,49 @@ impl Sim {
         }
     }
 
+    /// What member `m` hears of the friend, 20 ms at a time: when (ms into
+    /// the call), whether it is the friend's own frame (else concealed or
+    /// rebuilt), how loud, and how long after the friend said it.
+    fn listen(&self, m: usize) -> Vec<Heard> {
+        let played = &self.cores[m].trace.played;
+        let sent: HashMap<u64, (Instant, &Vec<u8>)> = self.cores[1 - m]
+            .trace
+            .sent
+            .iter()
+            .map(|(i, t, o)| (*i, (*t, o)))
+            .collect();
+        let mut by_bytes: HashMap<&Vec<u8>, Vec<u64>> = HashMap::new();
+        for (i, (_, o)) in &sent {
+            by_bytes.entry(o).or_default().push(*i);
+        }
+        let anchor = played.iter().find_map(|(_, p, _)| match p {
+            Played::Packet { ts, opus } => match by_bytes.get(opus).map(Vec::as_slice) {
+                Some([i]) => Some((*ts, *i)),
+                _ => None,
+            },
+            _ => None,
+        });
+        played
+            .iter()
+            .zip(&self.heard[m])
+            .map(|((at, p, _), pcm)| {
+                let rms = (pcm.iter().map(|v| v * v).sum::<f32>() / FRAME as f32).sqrt();
+                let delay_ms = match (p, anchor) {
+                    (Played::Packet { ts, .. }, Some((ts0, i0))) if *ts >= ts0 => sent
+                        .get(&(i0 + (ts - ts0) / FRAME as u64))
+                        .map(|(t, _)| (*at - *t).as_millis() as u64),
+                    _ => None,
+                };
+                Heard {
+                    at_ms: (*at - self.t0).as_millis() as u64,
+                    decoded: matches!(p, Played::Packet { .. }),
+                    rms,
+                    delay_ms,
+                }
+            })
+            .collect()
+    }
+
     fn check(&self) -> [Report; 2] {
         for sdp in &self.signals_sent {
             assert!(
@@ -500,6 +591,60 @@ impl Sim {
         }
         [self.check_hearing(0), self.check_hearing(1)]
     }
+}
+
+/// 20 ms of what a member heard of the friend ([`Sim::listen`]).
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    at_ms: u64,
+    decoded: bool,
+    rms: f32,
+    delay_ms: Option<u64>,
+}
+
+fn within(h: &[Heard], from: u64, to: u64) -> Vec<Heard> {
+    h.iter()
+        .filter(|x| (from..to).contains(&x.at_ms))
+        .copied()
+        .collect()
+}
+
+/// The quietest half second heard in [from, to) ms (RMS; the friend's tone
+/// is 0.35, concealment fades it).
+fn quietest(h: &[Heard], from: u64, to: u64) -> f32 {
+    within(h, from, to)
+        .chunks_exact(25)
+        .map(|c| (c.iter().map(|x| x.rms * x.rms).sum::<f32>() / 25.0).sqrt())
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// The longest time (ms) in [from, to) with none of the friend's own frames.
+fn longest_gap(h: &[Heard], from: u64, to: u64) -> u64 {
+    let (mut run, mut longest) = (0u64, 0u64);
+    for x in within(h, from, to) {
+        run = if x.decoded { 0 } else { run + 20 };
+        longest = longest.max(run);
+    }
+    longest
+}
+
+/// How long (ms) after `t` ms the friend's own frames play again.
+fn back_after(h: &[Heard], t: u64) -> Option<u64> {
+    h.iter()
+        .find(|x| x.at_ms >= t && x.decoded)
+        .map(|x| x.at_ms - t)
+}
+
+/// How long after the friend said it what was heard in [from, to) ms
+/// played (ms; the median of the friend's own frames).
+fn delay(h: &[Heard], from: u64, to: u64) -> u64 {
+    let mut d: Vec<u64> = within(h, from, to)
+        .iter()
+        .filter_map(|x| x.delay_ms)
+        .collect();
+    assert!(!d.is_empty(), "nothing of the friend's in {from}..{to} ms");
+    d.sort_unstable();
+    d[d.len() / 2]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -549,6 +694,7 @@ fn a_clean_network_plays_every_frame_in_order() {
         up: [clean(15); 2],
         down: [clean(15); 2],
         faults_from_ms: 0,
+        faults_until_ms: u64::MAX,
         length_ms: 4_000,
     };
     for r in run_seeds(s, 1, 4) {
@@ -574,6 +720,7 @@ fn loss_jitter_reordering_and_duplicates_are_concealed_in_order() {
         up: [rough; 2],
         down: [rough; 2],
         faults_from_ms: 1_500,
+        faults_until_ms: u64::MAX,
         length_ms: 6_000,
     };
     let reports = run_seeds(s, 100, 16);
@@ -597,6 +744,7 @@ fn burst_loss_is_concealed_and_the_call_goes_on() {
         up: [bursty; 2],
         down: [bursty; 2],
         faults_from_ms: 1_500,
+        faults_until_ms: u64::MAX,
         length_ms: 6_000,
     };
     let reports = run_seeds(s, 200, 16);
@@ -620,6 +768,7 @@ fn a_one_way_blackhole_is_concealed_and_the_audio_comes_back() {
         up: [dark, clean(20)],
         down: [clean(20); 2],
         faults_from_ms: 1_500,
+        faults_until_ms: u64::MAX,
         length_ms: 6_000,
     };
     for seed in seeds(300, 8) {
@@ -673,6 +822,7 @@ fn a_long_outage_is_lost_then_replaced_and_the_audio_comes_back() {
         up: [dark, clean(20)],
         down: [dark, clean(20)],
         faults_from_ms: 1_500,
+        faults_until_ms: u64::MAX,
         length_ms: 16_000,
     };
     for seed in seeds(400, 6) {
@@ -737,6 +887,7 @@ fn frames_the_sfu_sends_twice_are_played_once() {
         up: [clean(15); 2],
         down: [clean(15); 2],
         faults_from_ms: 0,
+        faults_until_ms: u64::MAX,
         length_ms: 4_000,
     };
     for seed in seeds(400, 2) {
@@ -761,4 +912,232 @@ fn the_random_source_is_the_same_for_the_same_seed() {
     assert!(!Rng(1).chance(0.0));
     assert_eq!(Rng(1).upto(0), 0);
     assert!(Rng(3).upto(5) <= 5);
+}
+
+// What a person would notice on a network that is bad in one way (after a
+// clean start, so the call connects first): the friend is still heard
+// (every half second at least so loud: the tone is 0.35, concealment fades
+// it), the longest stretch with none of the friend's own sound, how soon
+// the friend is back after a fault, and a delay that does not keep growing
+// (compared with the clean start's). Seeded: `TALK_SIM_SEEDS` runs more.
+
+/// One clean direction of `delay_ms`.
+fn plain(delay_ms: u64) -> Link {
+    Link {
+        delay_ms,
+        ..Link::default()
+    }
+}
+
+fn scenario(name: &'static str, link: Link, faults: (u64, u64), length_ms: u64) -> Scenario {
+    Scenario {
+        name,
+        up: [link; 2],
+        down: [link; 2],
+        faults_from_ms: faults.0,
+        faults_until_ms: faults.1,
+        length_ms,
+    }
+}
+
+/// 5% and 20% of the packets lost at random, both ways: the friend is heard
+/// all along, no stretch of silence longer than a moment, the delay as at
+/// the start.
+#[test]
+fn random_loss_of_5_and_20_percent_keeps_the_friend_heard() {
+    for (loss, bar, gap_ms) in [(0.05, 0.3, 60), (0.20, 0.2, 200)] {
+        let link = Link { loss, ..plain(30) };
+        for seed in seeds(500, 4) {
+            let mut sim = Sim::new(
+                seed,
+                scenario("random loss", link, (1_500, u64::MAX), 10_000),
+            );
+            sim.run();
+            sim.check();
+            for m in 0..2 {
+                let h = sim.listen(m);
+                let ctx = format!("{loss} lost, seed {seed}, member {m}");
+                let level = quietest(&h, 1_500, 10_000);
+                assert!(level >= bar, "{ctx}: a half second at {level:.3}");
+                let gap = longest_gap(&h, 1_500, 10_000);
+                assert!(
+                    gap <= gap_ms,
+                    "{ctx}: {gap} ms with nothing of the friend's"
+                );
+                let (start, end) = (delay(&h, 500, 1_500), delay(&h, 8_000, 10_000));
+                assert!(
+                    end <= start + 20,
+                    "{ctx}: the delay went from {start} to {end} ms"
+                );
+            }
+        }
+    }
+}
+
+/// A's uplink drops everything for 300 ms: B hears the gap, then A again at
+/// once (as soon as A's next frame can arrive), at the delay of before; A
+/// hears B all along.
+#[test]
+fn a_300_ms_burst_of_loss_and_the_friend_is_back_at_once() {
+    for seed in seeds(600, 4) {
+        let dark = Link {
+            blackhole: Some((4_000, 4_300)),
+            ..plain(30)
+        };
+        let mut sim = Sim::new(
+            seed,
+            Scenario {
+                up: [dark, plain(30)],
+                down: [plain(30); 2],
+                ..scenario("300 ms burst", plain(30), (1_500, u64::MAX), 8_000)
+            },
+        );
+        sim.run();
+        sim.check();
+        let (a, b) = (sim.listen(0), sim.listen(1));
+        let ctx = format!("seed {seed}");
+        let usual = delay(&b, 500, 1_500);
+        let back = back_after(&b, 4_300).unwrap_or_else(|| panic!("{ctx}: B never heard A again"));
+        assert!(
+            back <= usual + 40,
+            "{ctx}: A was back {back} ms after the burst (delay {usual})"
+        );
+        let gap = longest_gap(&b, 1_500, 8_000);
+        assert!(gap <= 300 + 40, "{ctx}: B heard nothing of A for {gap} ms");
+        assert!(
+            delay(&b, 5_000, 8_000) <= usual + 20,
+            "{ctx}: B's delay grew"
+        );
+        assert!(quietest(&b, 5_000, 8_000) >= 0.3, "{ctx}");
+        assert_eq!(
+            longest_gap(&a, 1_500, 8_000),
+            0,
+            "{ctx}: A heard B all along"
+        );
+    }
+}
+
+/// Packets out of order (up to 30 ms apart, more than a frame) and one in
+/// five twice, nothing lost: every frame is played, once, in order.
+#[test]
+fn reordered_and_duplicated_packets_are_all_played_once_in_order() {
+    let shuffled = Link {
+        jitter_ms: 30,
+        duplicate: 0.2,
+        ..plain(20)
+    };
+    for seed in seeds(800, 4) {
+        let mut sim = Sim::new(
+            seed,
+            scenario("reordered and twice", shuffled, (1_500, u64::MAX), 8_000),
+        );
+        sim.run();
+        let reports = sim.check();
+        for (m, r) in reports.iter().enumerate() {
+            let h = sim.listen(m);
+            let ctx = format!("seed {seed}, member {m}: {r:?}");
+            assert_eq!(
+                longest_gap(&h, 1_500, 8_000),
+                0,
+                "{ctx}: a frame was missed"
+            );
+            assert!(quietest(&h, 1_500, 8_000) >= 0.3, "{ctx}");
+            assert!(
+                delay(&h, 6_000, 8_000) <= delay(&h, 500, 1_500) + 60,
+                "{ctx}"
+            );
+        }
+    }
+}
+
+/// A's network goes away mid-call (Wi-Fi to a phone's hotspot): its old
+/// address is dead both ways. A says Reconnecting once the server has been
+/// quiet for 5 s; the call machine's replacement 2 s later, from A's new
+/// address, brings both back within a second and a half, at the usual delay,
+/// every frame opening, and no address in what was sent. (Both hear nothing
+/// for those 7 s or so.)
+#[test]
+fn a_network_switch_mid_call_and_both_are_heard_again_on_the_new_address() {
+    for seed in seeds(900, 4) {
+        let mut sim = Sim::new(
+            seed,
+            scenario("network switch", plain(30), (0, u64::MAX), 16_000),
+        );
+        sim.switch_at = vec![(4_000, 0)];
+        sim.replace_at = vec![(11_000, 0)];
+        sim.run();
+        // (A replacement stops the playing until the friend's new track comes, so
+        // `check`'s "a frame every 20 ms" does not hold across it.)
+        for m in 0..2 {
+            let st = sim.cores[m].stats();
+            assert_eq!(
+                (st.decrypt_failures, st.replayed),
+                (0, 0),
+                "seed {seed}: {st:?}"
+            );
+        }
+        for sdp in &sim.signals_sent {
+            assert!(
+                !sdp.contains("a=candidate") && !sdp.contains("10."),
+                "seed {seed}: {sdp}"
+            );
+        }
+        let ctx = format!("seed {seed}");
+        let lost = sim.events[0]
+            .iter()
+            .position(|e| *e == crate::Event::State(ChannelState::Reconnecting))
+            .unwrap_or_else(|| panic!("{ctx}: A never said it lost the call"));
+        assert!(
+            sim.events[0][lost..].contains(&crate::Event::State(ChannelState::Connected)),
+            "{ctx}: A never came back"
+        );
+        assert_eq!(sim.replacements, 1, "{ctx}");
+        assert!(
+            sim.addrs[0].ip() != addr("10.0.0.1:5000").ip(),
+            "{ctx}: a new address"
+        );
+        for m in 0..2 {
+            let h = sim.listen(m);
+            let ctx = format!("{ctx}, member {m}");
+            let back = back_after(&h, 11_000).unwrap_or_else(|| panic!("{ctx}: never heard again"));
+            assert!(
+                back <= 1_500,
+                "{ctx}: heard again {back} ms after the replacement"
+            );
+            assert!(quietest(&h, 13_000, 16_000) >= 0.3, "{ctx}");
+            assert!(
+                delay(&h, 13_000, 16_000) <= delay(&h, 500, 1_500) + 40,
+                "{ctx}"
+            );
+        }
+    }
+}
+
+/// A's microphone gives nothing for 400 ms and goes on with its next frame
+/// (a microphone that took its time to open): A's frames now run 400 ms
+/// behind B's playing for good. B hears A again within half a second, and
+/// then at the usual delay.
+#[test]
+fn a_friend_whose_sound_falls_behind_is_heard_again_soon() {
+    for seed in seeds(1_000, 4) {
+        let mut sim = Sim::new(
+            seed,
+            scenario("falls behind", plain(30), (0, u64::MAX), 10_000),
+        );
+        sim.mic_pause = Some((0, 4_000, 4_400));
+        sim.run();
+        sim.check();
+        let b = sim.listen(1);
+        let ctx = format!("seed {seed}");
+        let back = back_after(&b, 4_400).unwrap_or_else(|| panic!("{ctx}: B never heard A again"));
+        assert!(
+            back <= 500,
+            "{ctx}: A was back {back} ms after its microphone"
+        );
+        assert!(quietest(&b, 5_500, 10_000) >= 0.3, "{ctx}");
+        assert!(
+            delay(&b, 8_000, 10_000) <= delay(&b, 500, 1_500) + 40,
+            "{ctx}"
+        );
+    }
 }
