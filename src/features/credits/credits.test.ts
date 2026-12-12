@@ -77,6 +77,10 @@ describe("the credits", () => {
     expect(credit("sframe").licence).toBe(LICENCES.mitOrApache2);
     expect(crateLicence("cpal")).toBe("Apache-2.0");
     expect(credit("cpal").licence).toBe(LICENCES.apache2);
+    expect(crateLicence("sonora")).toBe("BSD-3-Clause");
+    expect(credit("sonora").licence).toBe(LICENCES.bsd3);
+    expect(crateLicence("pulseaudio")).toBe("MIT");
+    expect(credit("pulseaudio (pulseaudio-rs)").licence).toBe(LICENCES.mit);
     // A service the calls pass through: nothing of it is shipped, so no licence text to link.
     expect(credit("Cloudflare Realtime").licence.url).toBeUndefined();
 
@@ -132,7 +136,18 @@ describe("the list of all libraries (scripts/credits-libraries.mjs)", () => {
       expect(js.get(name)?.version, name).toBe(version);
     expect(js.get("chessops")?.licence).toBe("GPL-3.0-or-later");
     const rust = new Set(libraries.rust.map(([name]) => name));
-    for (const name of ["tauri", "rusqlite", "ort", "espeak-ng", "str0m", "sframe", "opus", "cpal"])
+    for (const name of [
+      "tauri",
+      "rusqlite",
+      "ort",
+      "espeak-ng",
+      "str0m",
+      "sframe",
+      "opus",
+      "cpal",
+      "sonora",
+      "pulseaudio",
+    ])
       expect(rust.has(name), name).toBe(true);
   });
 });

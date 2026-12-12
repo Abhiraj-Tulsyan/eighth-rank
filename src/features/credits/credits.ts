@@ -190,6 +190,26 @@ export const CREDIT_GROUPS: CreditGroup[] = [
         licence: LICENCES.apache2,
       },
       {
+        name: "sonora",
+        usedFor:
+          "Echo cancelling and noise suppression on your microphone in a call (a pure-Rust port of WebRTC's audio processing, AEC3)",
+        source: {
+          label: "github.com/dignifiedquire/sonora",
+          url: "https://github.com/dignifiedquire/sonora",
+        },
+        licence: LICENCES.bsd3,
+      },
+      {
+        name: "pulseaudio (pulseaudio-rs)",
+        usedFor:
+          "On Linux, the microphones and speakers by the names your desktop shows (through PulseAudio or PipeWire)",
+        source: {
+          label: "github.com/colinmarc/pulseaudio-rs",
+          url: "https://github.com/colinmarc/pulseaudio-rs",
+        },
+        licence: LICENCES.mit,
+      },
+      {
         name: "Cloudflare Realtime",
         usedFor:
           "The service that passes the call's sound between the two apps; it cannot hear it, as the voice is encrypted end to end",

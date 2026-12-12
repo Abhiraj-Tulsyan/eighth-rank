@@ -28,7 +28,7 @@ const SUPPORT_URL: &str = "https://buymeacoffee.com/abhiraj_tulsyan";
 /// the same list as CREDIT_PAGES in src/lib/links.ts (a test there compares
 /// them). Not in the opener's scope: the window opens them through
 /// `open_link` only.
-pub const CREDIT_PAGES: [&str; 31] = [
+pub const CREDIT_PAGES: [&str; 33] = [
     "https://creativecommons.org/licenses/by-sa/4.0/",
     "https://creativecommons.org/publicdomain/zero/1.0/",
     "https://database.lichess.org/#puzzles",
@@ -37,6 +37,8 @@ pub const CREDIT_PAGES: [&str; 31] = [
     "https://github.com/RustAudio/cpal",
     "https://github.com/TobTheRock/sframe-rs",
     "https://github.com/algesten/str0m",
+    "https://github.com/colinmarc/pulseaudio-rs",
+    "https://github.com/dignifiedquire/sonora",
     "https://github.com/eugenehp/espeak-ng-rs",
     "https://github.com/lichess-org/chess-openings",
     "https://github.com/lichess-org/chessground",

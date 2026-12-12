@@ -66,6 +66,8 @@ export const CREDIT_PAGES: readonly string[] = [
   "https://github.com/RustAudio/cpal",
   "https://github.com/TobTheRock/sframe-rs",
   "https://github.com/algesten/str0m",
+  "https://github.com/colinmarc/pulseaudio-rs",
+  "https://github.com/dignifiedquire/sonora",
   "https://github.com/eugenehp/espeak-ng-rs",
   "https://github.com/lichess-org/chess-openings",
   "https://github.com/lichess-org/chessground",
