@@ -731,10 +731,11 @@ gives up after 3 s (`errors.realtimeTimeout`).
    A seat that never comes back: the friend's app ends the call (its friend away
    a minute), or the lease runs out (the Budget's alarm).
 7. **Renewal**: at a message from either seat, when the call's lease has under 5
-   minutes left: Budget `POST /voice/renew`. `max-length` or `expired` → the call
-   ends with it; unreachable → tried again 30 s later; the call goes on. (The
-   message itself is then handled as usual: a `voice-closed` can come before the
-   message's own `receipt`.)
+   minutes left: Budget `POST /voice/renew`, on the room's side lane after the
+   message itself (its frame is stamped and forwarded first, so its `receipt`
+   comes before any `voice-closed`). `max-length` or `expired` → the call ends
+   with it; unreachable (or no answer in 3 s) → tried again 30 s later; the call
+   goes on.
 
 ### 11.4 Settings (all Worker secrets, never in wrangler.toml)
 
@@ -771,10 +772,17 @@ refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
   `VOICE_PERIOD_START_DAY` d, days before the d-th belong to the previous month's
   period. A call's bytes stay in the period it started in.
 - **Alarm**: set to the earliest lease's end. Each lease past its end (its room
-  vanished, or neither seat sent anything until the lease ran out) is ended: its tracks closed at
+  vanished, or neither seat sent anything until the lease ran out) is ended and
+  its bytes counted, all leases at once; then their tracks are closed at
   Cloudflare (best effort; closing twice is harmless; without the secret nothing
-  can be closed and Cloudflare's own rule ends tracks that get no media for 30 s)
-  and its bytes counted. Alarms run at least once: a second run finds nothing.
+  can be closed and Cloudflare's own rule ends tracks that get no media for 30 s).
+  Alarms run at least once: a second run finds nothing.
+- **No lost updates**: Durable Objects let another request in while one waits on
+  the network, so every Budget request reads, changes and writes its rows with no
+  wait in between, and calls Cloudflare only after (`/voice/end` closes a seat
+  away's tracks after the lease has ended; failures are counted in the day's row,
+  read again then). A renewal that arrives while the alarm waits on Cloudflare
+  finds the lease ended (`expired`), never half-renewed; a lease ends once.
 - **Storage**: `voice_period(period, reserved, ended, calls)` and, while a call
   lasts, `voice_lease(room, call, period, started, lease_end, reserved, rate,
   sessions)`. Nothing of a call stays after it ended but the period's totals.

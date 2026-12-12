@@ -622,6 +622,147 @@ describe("the monthly voice budget (protocol §11)", () => {
     expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
   });
 
+  describe("no lost updates: requests that come in while another waits on Cloudflare", () => {
+    const rooms = Array.from({ length: 8 }, (_, i) => `R${"ABCDEFGH"[i]}${"23456789"[i]}KQ`);
+    const callOf = (i: number) => `call${String(i).padStart(4, "0")}xxxxxxxxxxxxxx`;
+    /** The period's reserved bytes are exactly the open leases' (nothing left over, nothing twice). */
+    const exact = (b: ReturnType<typeof setUpBudget>) => {
+      const open = b.sql.db.prepare("SELECT COALESCE(SUM(reserved), 0) AS n FROM voice_lease").get() as {
+        n: number;
+      };
+      const period = b.sql.db.prepare("SELECT * FROM voice_period").get() as { reserved: number };
+      expect(period.reserved).toBe(open.n);
+    };
+
+    test("ends whose seats' tracks close slowly, with starts, reports, renewals and ends again meanwhile: an exact day and ledger", async () => {
+      const b = voiceBudget();
+      for (const [i, room] of rooms.entries()) {
+        await b.call("/voice/start", { room, call: callOf(i) });
+        await b.call("/voice/sessions", {
+          room,
+          call: callOf(i),
+          seat: 1,
+          session: `away-${i}`,
+          mids: ["a1"],
+        });
+      }
+      vi.setSystemTime(T0 + 3 * MIN);
+      // Half the calls end with a seat away: the Budget closes its tracks, and Cloudflare is slow.
+      const releases = rooms.slice(0, 4).map(() => api.hold(/tracks\/close/));
+      const ends = rooms
+        .slice(0, 4)
+        .map((room, i) => b.call("/voice/end", { room, call: callOf(i), closed: [] }));
+      await vi.waitFor(() => expect(api.holding).toBe(4));
+      // Meanwhile: games start and report, the other calls renew, and the same calls end again.
+      const meanwhile = await Promise.all([
+        ...rooms.map(() => b.call("/start", { connections: 2, messages: 10 })),
+        ...rooms.map(() => b.call("/report", { connections: 1, messages: 5, end: true })),
+        ...rooms.slice(4).map((room, i) => b.call("/voice/renew", { room, call: callOf(i + 4) })),
+        ...rooms.slice(0, 4).map((room, i) => b.call("/voice/end", { room, call: callOf(i), closed: [] })),
+      ]);
+      expect(meanwhile.every((r) => r.status === 200 && r.body.ok)).toBe(true);
+      for (const release of releases) release();
+      await Promise.all(ends);
+      const state = (await b.call("/state", undefined, "GET")).body;
+      // Every request counted once: 8 voice starts and 8 sessions, 4 + 4 ends, 8 starts, 8 reports, 4 renewals.
+      expect(state).toMatchObject({
+        games: 8,
+        ended: 8,
+        connections: 24,
+        messages: 120,
+        calls: 16 + 8 + 8 + 8 + 4,
+      });
+      // Four calls ended once each (3 minutes × 2 listeners × 10,000 bytes a second), four still on.
+      const used = 3 * 60 * 2 * 10_000;
+      expect(await voice(b)).toMatchObject({ ended: 4 * used, calls: 8, leases: 4 });
+      exact(b);
+      expect(state.stats).toMatchObject({
+        "games.started": 8,
+        "voice.calls": 8,
+        "voice.listenerMinutes": 4 * 6,
+      });
+      // Each away seat's tracks closed once (the second end found the lease ended).
+      expect(api.count(/tracks\/close/)).toBe(4);
+    });
+
+    test("the alarm and a renewal at the same time: a lease the alarm ended stays ended, never half-renewed", async () => {
+      const b = voiceBudget();
+      await b.call("/voice/start", { room: rooms[0], call: callOf(0) });
+      await b.call("/voice/sessions", {
+        room: rooms[0],
+        call: callOf(0),
+        seat: 0,
+        session: "s-0",
+        mids: ["0"],
+      });
+      vi.setSystemTime(T0 + LEASE_MS);
+      const release = api.hold(/tracks\/close/);
+      const running = b.alarm();
+      await vi.waitFor(() => expect(api.holding).toBe(1));
+      // The room's renewal arrives while the alarm waits on Cloudflare: the lease has ended.
+      expect((await b.call("/voice/renew", { room: rooms[0], call: callOf(0) })).body).toEqual({
+        ok: false,
+        reason: "expired",
+      });
+      release();
+      expect(await running).toBe(true);
+      expect(await voice(b)).toMatchObject({ reserved: 0, ended: LEASE, leases: 0 });
+      exact(b);
+    });
+
+    test("the alarm and a room's end at the same time: the lease ends once", async () => {
+      const b = voiceBudget();
+      await b.call("/voice/start", { room: rooms[0], call: callOf(0) });
+      await b.call("/voice/sessions", {
+        room: rooms[0],
+        call: callOf(0),
+        seat: 0,
+        session: "s-0",
+        mids: ["0"],
+      });
+      vi.setSystemTime(T0 + LEASE_MS);
+      const release = api.hold(/tracks\/close/);
+      const running = b.alarm();
+      await vi.waitFor(() => expect(api.holding).toBe(1));
+      expect((await b.call("/voice/end", { room: rooms[0], call: callOf(0), closed: ["s-0"] })).body).toEqual(
+        {
+          ok: true,
+        },
+      );
+      release();
+      await running;
+      expect(await voice(b)).toMatchObject({ reserved: 0, ended: LEASE, leases: 0 });
+      exact(b);
+      const stats = (await b.call("/state", undefined, "GET")).body.stats;
+      expect(stats).toMatchObject({ "voice.ended.expired": 1, "voice.listenerMinutes": 20 });
+    });
+
+    test("tracks Cloudflare fails to close are counted in the day's row by kind", async () => {
+      const b = voiceBudget();
+      await b.call("/voice/start", { room: rooms[0], call: callOf(0) });
+      await b.call("/voice/sessions", {
+        room: rooms[0],
+        call: callOf(0),
+        seat: 0,
+        session: "s-0",
+        mids: ["0"],
+      });
+      await b.call("/voice/sessions", {
+        room: rooms[0],
+        call: callOf(0),
+        seat: 1,
+        session: "s-1",
+        mids: ["a1"],
+      });
+      api.fail(/tracks\/close/, 500);
+      api.failWith(/tracks\/close/, { throw: true });
+      await b.call("/voice/end", { room: rooms[0], call: callOf(0), closed: [] });
+      const stats = (await b.call("/state", undefined, "GET")).body.stats;
+      expect(stats).toMatchObject({ "errors.realtime": 2 });
+      expect(await voice(b)).toMatchObject({ leases: 0 });
+    });
+  });
+
   test("periods: the calendar month in UTC, or from VOICE_PERIOD_START_DAY", async () => {
     const b = voiceBudget({ VOICE_MONTHLY_LIMIT_GB: "0.012" }); // one lease a period
     vi.setSystemTime(Date.UTC(2026, 11, 31, 23, 59, 59, 999));

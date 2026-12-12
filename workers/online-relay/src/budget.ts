@@ -60,11 +60,19 @@
  * Answers: {"ok":true} (with `leaseEnd` for start and renew) or
  * {"ok":false,"reason":"off"|"month"|"expired"|"max-length"}. Rows keep no
  * address and nothing of a call once it has ended: only the period's totals.
+ *
+ * **No lost updates.** Durable Objects let another request in while one waits
+ * on the network (Cloudflare: "Input gates only protect during storage
+ * operations"). So every request reads, changes and writes its rows with no
+ * wait in between, and only then calls Cloudflare (closing the tracks of a call
+ * that ended); what that call fails at is counted afterwards with a fresh read
+ * of the day's row. The alarm ends every lease past its end before it closes
+ * any track: a renewal that comes later finds the lease ended, never undone.
  */
 
 import type { BudgetState, Env, SqlStorage } from "./env";
 import { nextUtcMidnight, ROOM_PATTERN } from "./protocol";
-import { closeTracks } from "./realtime";
+import { closeTracks, RealtimeError } from "./realtime";
 import { type Countries, merge, mergeCountries, readCountries, readStats, type Stats } from "./stats";
 import {
   CALL_PATTERN,
@@ -241,6 +249,15 @@ interface Lease {
   /** Bytes a second per listener, as estimated when the call started. */
   rate: number;
   sessions: Record<string, SeatTracks>;
+}
+
+/** What a voice request did (see `voice`). */
+interface VoiceOutcome {
+  verdict: VoiceVerdict | null;
+  /** The leases changed: the alarm moves. */
+  leases: boolean;
+  /** Tracks to close at Cloudflare once the rows are written. */
+  closing: SeatTracks[];
 }
 
 type VoiceVerdict =
@@ -432,11 +449,14 @@ export class Budget {
       // No body (check) or not JSON: nothing to add.
     }
     if (voicePath) {
+      // Read, changed and written with no wait in between; Cloudflare after.
       const day = this.today(now, limits);
       day.calls += 1;
-      const result = await this.voice(url.pathname, body, now, day);
+      const { verdict, leases, closing } = this.voice(url.pathname, body, now, day);
       this.save(now, day);
-      return result === null ? answer(400, { error: "bad request" }) : answer(200, result);
+      if (leases) await this.reschedule();
+      await this.closeAll(closing);
+      return verdict === null ? answer(400, { error: "bad request" }) : answer(200, verdict);
     }
     const used = readBody(body);
     const day = this.today(now, limits);
@@ -545,18 +565,27 @@ export class Budget {
     if (minutes > 0) merge(day.stats, { "voice.listenerMinutes": minutes });
   }
 
-  /** A voice request (the paths at the top); null for a body that is not valid. */
-  private async voice(path: string, body: unknown, now: number, day: Day): Promise<VoiceVerdict | null> {
+  /**
+   * A voice request (the paths at the top): its answer (null for a body that is
+   * not valid), whether the leases changed (the alarm moves), and the tracks
+   * Cloudflare must close once the rows are written. Never waits.
+   */
+  private voice(path: string, body: unknown, now: number, day: Day): VoiceOutcome {
+    const answer = (verdict: VoiceVerdict | null, leases = false, closing: SeatTracks[] = []) => ({
+      verdict,
+      leases,
+      closing,
+    });
     const settings = readVoiceSettings(this.env);
     if (path === "/voice/check") {
-      if (!settings) return { ok: false, reason: "off" };
-      return this.fits(settings, now) ? { ok: true } : { ok: false, reason: "month" };
+      if (!settings) return answer({ ok: false, reason: "off" });
+      return answer(this.fits(settings, now) ? { ok: true } : { ok: false, reason: "month" });
     }
     if (path === "/voice/seat") {
       const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
       const room = typeof b.room === "string" && ROOM_PATTERN.test(b.room) ? b.room : null;
       const seat = b.seat === 0 || b.seat === 1 ? String(b.seat) : null;
-      if (!room || !seat) return null;
+      if (!room || !seat) return answer(null);
       const leases = this.sql
         .exec("SELECT * FROM voice_lease WHERE room = ? AND lease_end > ?", room, now)
         .toArray()
@@ -564,18 +593,24 @@ export class Budget {
       for (const l of leases) {
         const part = l.sessions[seat];
         if (part)
-          return { ok: true, call: l.call, session: part.session, mids: part.mids, leaseEnd: l.leaseEnd };
+          return answer({
+            ok: true,
+            call: l.call,
+            session: part.session,
+            mids: part.mids,
+            leaseEnd: l.leaseEnd,
+          });
       }
-      return { ok: false, reason: "none" };
+      return answer({ ok: false, reason: "none" });
     }
     const id = readCall(body);
-    if (!id) return null;
+    if (!id) return answer(null);
     const lease = this.lease(id.room, id.call);
     switch (path) {
       case "/voice/start": {
-        if (lease) return { ok: true, leaseEnd: lease.leaseEnd };
-        if (!settings) return { ok: false, reason: "off" };
-        if (!this.fits(settings, now)) return { ok: false, reason: "month" };
+        if (lease) return answer({ ok: true, leaseEnd: lease.leaseEnd });
+        if (!settings) return answer({ ok: false, reason: "off" });
+        if (!this.fits(settings, now)) return answer({ ok: false, reason: "month" });
         const reserved = leaseBytes(settings.rate);
         const period = periodOf(now, settings.startDay);
         const p = this.voicePeriod(period);
@@ -593,21 +628,20 @@ export class Budget {
         };
         this.saveLease(created);
         merge(day.stats, { "voice.calls": 1 });
-        await this.reschedule();
-        return { ok: true, leaseEnd: created.leaseEnd };
+        return answer({ ok: true, leaseEnd: created.leaseEnd }, true);
       }
       case "/voice/sessions": {
         const tracks = readTracks(body);
-        if (!tracks) return null;
-        if (!lease) return { ok: false, reason: "expired" };
+        if (!tracks) return answer(null);
+        if (!lease) return answer({ ok: false, reason: "expired" });
         lease.sessions[tracks.seat] = tracks.tracks;
         this.saveLease(lease);
-        return { ok: true };
+        return answer({ ok: true });
       }
       case "/voice/renew": {
-        if (!lease) return { ok: false, reason: "expired" };
+        if (!lease) return answer({ ok: false, reason: "expired" });
         const maxMs = settings?.maxCallMs ?? DEFAULT_MAX_CALL_MINUTES * 60_000;
-        if (now - lease.started >= maxMs) return { ok: false, reason: "max-length" };
+        if (now - lease.started >= maxMs) return answer({ ok: false, reason: "max-length" });
         const leaseEnd = Math.max(lease.leaseEnd, now + LEASE_MS);
         const extra = usedBytes(leaseEnd - lease.leaseEnd, lease.rate);
         lease.leaseEnd = leaseEnd;
@@ -616,28 +650,47 @@ export class Budget {
         const p = this.voicePeriod(lease.period);
         p.reserved += extra;
         this.saveVoicePeriod(p);
-        await this.reschedule();
-        return { ok: true, leaseEnd };
+        return answer({ ok: true, leaseEnd }, true);
       }
       default: {
         // /voice/end: the room closed the tracks of the seats it holds; a
-        // seat away (its connection lost, its part only here) is closed now,
-        // so nothing of the call is left sending.
-        if (lease) {
-          const b = body as Record<string, unknown>;
-          const closed = Array.isArray(b.closed) ? b.closed.filter((x) => typeof x === "string") : [];
-          if (settings) {
-            for (const part of Object.values(lease.sessions)) {
-              if (closed.includes(part.session)) continue;
-              await closeTracks(settings.realtime, part.session, part.mids).catch(() => undefined);
-            }
-          }
-          this.endLease(lease, now, day);
-          await this.reschedule();
-        }
-        return { ok: true };
+        // seat away (its connection lost, its part only here) is closed
+        // after the lease has ended, so nothing of the call is left sending.
+        if (!lease) return answer({ ok: true });
+        const b = body as Record<string, unknown>;
+        const closed = Array.isArray(b.closed) ? b.closed.filter((x) => typeof x === "string") : [];
+        const away = Object.values(lease.sessions).filter((part) => !closed.includes(part.session));
+        this.endLease(lease, now, day);
+        return answer({ ok: true }, true, away);
       }
     }
+  }
+
+  /**
+   * Closes these tracks at Cloudflare (best effort: closing twice is
+   * harmless), after the rows were written. Failures are counted in the day's
+   * row, read again now (other requests may have changed it meanwhile).
+   */
+  private async closeAll(closing: SeatTracks[]): Promise<void> {
+    const settings = readVoiceSettings(this.env);
+    // Without the secret nothing can be closed: Cloudflare's own 30 s rule ends idle tracks.
+    if (!settings || closing.length === 0) return;
+    const failed: Stats = {};
+    for (const tracks of closing) {
+      try {
+        await closeTracks(settings.realtime, tracks.session, tracks.mids);
+      } catch (error) {
+        const key =
+          error instanceof RealtimeError && error.timedOut ? "errors.realtimeTimeout" : "errors.realtime";
+        merge(failed, { [key]: 1 });
+      }
+    }
+    const limits = readLimits(this.env);
+    if (!limits || Object.keys(failed).length === 0) return;
+    const now = Date.now();
+    const day = this.today(now, limits);
+    merge(day.stats, failed);
+    this.save(now, day);
   }
 
   /**
@@ -647,28 +700,24 @@ export class Budget {
    */
   async alarm(): Promise<void> {
     const now = Date.now();
-    const settings = readVoiceSettings(this.env);
+    // Every lease past its end is ended now, before anything waits on the network.
     const expired = this.sql
       .exec("SELECT * FROM voice_lease WHERE lease_end <= ?", now)
       .toArray()
       .map(rowToLease);
     const limits = readLimits(this.env);
     const day = limits ? this.today(now, limits) : null;
+    const closing: SeatTracks[] = [];
     for (const lease of expired) {
-      for (const tracks of Object.values(lease.sessions)) {
-        if (!settings) break; // the secret is gone: Cloudflare's own 30 s rule ends idle tracks
-        try {
-          await closeTracks(settings.realtime, tracks.session, tracks.mids);
-        } catch {
-          // Already closed, or Cloudflare unreachable: the lease ends all the same.
-        }
-      }
+      closing.push(...Object.values(lease.sessions));
       const scratch: Day = day ?? { ...EMPTY_DAY, stats: {}, countries: {} };
       this.endLease(lease, now, scratch);
       merge(scratch.stats, { "voice.ended.expired": 1 });
     }
     if (day && limits && expired.length > 0) this.save(now, day);
     await this.reschedule();
+    // Then their tracks at Cloudflare (already closed, or Cloudflare unreachable: the leases ended all the same).
+    await this.closeAll(closing);
   }
 
   /** The voice numbers for GET /state (tests and checks): this period's totals and the open leases. */
