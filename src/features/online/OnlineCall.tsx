@@ -1,6 +1,7 @@
 import { ActionIcon, Button, Group, Text, Tooltip } from "@mantine/core";
 import { IconMicrophone, IconMicrophoneOff, IconPhone, IconPhoneOff, IconX } from "@tabler/icons-react";
 import type { CSSProperties } from "react";
+import { CallDeviceNotice, CallDevices } from "./CallDevices";
 import type { Level } from "./callStore";
 import { useCallStore } from "./callStore";
 import { CALL_NOTICES, FRIEND_TOO_OLD } from "./messages";
@@ -47,7 +48,7 @@ export function OnlineCall({ ended }: { ended: boolean }) {
   if (!view) return null;
   const phase = view.phase;
   const notice = view.notice ? CALL_NOTICES[view.notice] : null;
-  const live = phase === "connecting" || phase === "inCall";
+  const live = phase === "connecting" || phase === "inCall" || phase === "reconnecting";
 
   const noticeLine = notice && (
     <div className={classes.callNotice} data-testid="online-call-notice" role="status">
@@ -64,10 +65,15 @@ export function OnlineCall({ ended }: { ended: boolean }) {
       </ActionIcon>
     </div>
   );
-  const errorLine = error && (
-    <Text size="xs" c="orange" role="alert" data-testid="online-call-error">
-      {error}
-    </Text>
+  const errorLine = (
+    <>
+      {error && (
+        <Text size="xs" c="orange" role="alert" data-testid="online-call-error">
+          {error}
+        </Text>
+      )}
+      <CallDeviceNotice />
+    </>
   );
 
   if (phase === "ringing") {
@@ -116,6 +122,10 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             <Text size="xs" c="dimmed" data-testid="online-call-connecting">
               Connecting voice…
             </Text>
+          ) : phase === "reconnecting" ? (
+            <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-call-reconnecting">
+              Reconnecting voice…
+            </Text>
           ) : (
             <Group gap="sm" wrap="nowrap" data-testid="online-call-on">
               <Speaker who="You" level={me} muted={view.muted} />
@@ -123,6 +133,7 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             </Group>
           )}
           <Group gap={6} wrap="nowrap">
+            <CallDevices />
             <Button
               size="compact-sm"
               variant={view.muted ? "filled" : "default"}
@@ -145,9 +156,9 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             </Button>
           </Group>
         </div>
-        {phase === "inCall" && !view.hearing && !view.friendMuted && (
+        {phase === "inCall" && view.notArriving && (
           <Text size="xs" c="dimmed" data-testid="online-call-not-hearing">
-            Your friend's voice is not arriving yet.
+            Your friend's voice is not arriving.
           </Text>
         )}
         {errorLine}
@@ -198,10 +209,15 @@ export function OnlineCall({ ended }: { ended: boolean }) {
         {FRIEND_TOO_OLD}
       </Text>
     ) : null;
-  if (!talk && !tooOld && !noticeLine && !errorLine) return null;
+  if (!talk && !tooOld && !noticeLine && !error) return null;
   return (
     <div className={classes.call} data-testid="online-call" data-phase={phase}>
-      {(talk || tooOld) && <div className={classes.callBar}>{talk ?? tooOld}</div>}
+      {(talk || tooOld) && (
+        <div className={classes.callBar}>
+          {talk ?? tooOld}
+          {talk && <CallDevices />}
+        </div>
+      )}
       {noticeLine}
       {errorLine}
     </div>

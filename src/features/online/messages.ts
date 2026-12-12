@@ -185,7 +185,8 @@ export function codeHint(reading: CodeReading): string | null {
 export const CALL_NOTICES: Record<CallNotice, string> = {
   notThisMonth: "Voice is not available this month.",
   notNow: "Voice is not available right now.",
-  network: "Voice could not connect from this network.",
+  network:
+    "Voice could not connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes on.",
   declined: "Your friend declined.",
   noAnswer: "No answer.",
   missed: "You missed a call from your friend.",
@@ -193,7 +194,7 @@ export const CALL_NOTICES: Record<CallNotice, string> = {
   dropped: "Call ended: your connection to the server dropped.",
   tooLong: "Call ended: it reached the longest a call can last.",
   lost: "Voice was lost. Call again?",
-  friendFailed: "Your friend's voice could not connect.",
+  friendFailed: "Your friend's network blocked the call. The game goes on.",
   noMicrophone: "No microphone found.",
   noSpeaker: "No speaker found.",
 };

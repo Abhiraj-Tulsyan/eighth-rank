@@ -186,6 +186,17 @@ export const commands = {
 	 */
 	onlineCall: (action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { action }, options),
 	/**
+	 * A microphone or speaker was chosen (the window saved it already): a call
+	 * on switches to it at once, without dropping (None: the system's default).
+	 */
+	onlineCallDevice: (kind: DeviceKind, device: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call_device", { kind, device }, options),
+	/**
+	 * The computer's microphones and speakers for the call's device choice:
+	 * the system's default of each and every one (on Linux by the names the
+	 * desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
+	 */
+	callDevices: (options?: InvokeOptions) => __TAURI_INVOKE<CallDevices_Serialize>("call_devices", undefined, options),
+	/**
 	 * Leaves the room (cancel, decline or leave); with no session running but
 	 * one saved, comes back to it only to tell the friend, then forgets it.
 	 */
@@ -253,6 +264,12 @@ export type AppInfo_Serialize = {
 	version: string,
 	dataDir: string,
 	database: DatabaseStatus_Serialize,
+};
+
+/**  A microphone or speaker the window can offer: its id (what is saved) and its name. */
+export type AudioDevice = {
+	id: string,
+	name: string,
 };
 
 export type AudioDevices = AudioDevices_Serialize | AudioDevices_Deserialize;
@@ -325,6 +342,34 @@ export type CallAvailability =
 "no";
 
 /**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices = CallDevices_Serialize | CallDevices_Deserialize;
+
+/**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices_Deserialize = {
+	microphones: AudioDevice[],
+	speakers: AudioDevice[],
+	defaultMicrophone?: AudioDevice | null,
+	defaultSpeaker?: AudioDevice | null,
+};
+
+/**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices_Serialize = {
+	microphones: AudioDevice[],
+	speakers: AudioDevice[],
+	defaultMicrophone: AudioDevice | null,
+	defaultSpeaker: AudioDevice | null,
+};
+
+/**
  *  The last thing worth telling the person about a call (shown until the
  *  next call or dismissed).
  */
@@ -333,7 +378,7 @@ export type CallNotice =
 "notThisMonth" | 
 /**  "Voice is not available right now." */
 "notNow" | 
-/**  "Voice could not connect from this network." */
+/**  "Voice could not connect: this network may block calls (…). The game goes on." */
 "network" | 
 /**  "Your friend declined." */
 "declined" | 
@@ -349,7 +394,7 @@ export type CallNotice =
 "tooLong" | 
 /**  "Voice was lost. Call again?" */
 "lost" | 
-/**  "Your friend's voice could not connect." */
+/**  "Your friend's network blocked the call. The game goes on." */
 "friendFailed" | 
 /**  "No microphone found." */
 "noMicrophone" | 
@@ -365,7 +410,9 @@ export type CallPhase = "idle" |
 /**  The friend wants to talk: Accept or Decline. */
 "ringing" | 
 /**  Both agreed; the voice connection is being made. */
-"connecting" | "inCall";
+"connecting" | "inCall" | 
+/**  The voice connection was lost: a new one is being made (no new Accept). */
+"reconnecting";
 
 /**  Everything the window shows about the call. */
 export type CallView = CallView_Serialize | CallView_Deserialize;
@@ -378,6 +425,11 @@ export type CallView_Deserialize = {
 	friendMuted: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
+	/**
+	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
+	 */
+	notArriving: boolean,
 	notice?: CallNotice | null,
 };
 
@@ -389,6 +441,11 @@ export type CallView_Serialize = {
 	friendMuted: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
+	/**
+	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
+	 */
+	notArriving: boolean,
 	notice: CallNotice | null,
 };
 
@@ -426,6 +483,22 @@ export type DatabaseStatus_Serialize = {
 	/**  The verified backup taken before migrating, if any. */
 	backupPath: string | null,
 	error: CommandError | null,
+};
+
+/**  Why the system's default device is used instead of the chosen one. */
+export type DeviceFallback = 
+/**  "Your saved microphone is not connected: using the default one." */
+"missing" | 
+/**  "Your microphone stopped working: using the default one." */
+"lost";
+
+/**  A microphone or a speaker. */
+export type DeviceKind = "microphone" | "speaker";
+
+/**  Said to the window: the call goes on with the default device. */
+export type DeviceNotice = {
+	kind: DeviceKind,
+	why: DeviceFallback,
 };
 
 /**  Something an engine did, streamed to the frontend in order. */
@@ -809,7 +882,13 @@ lost: boolean; since: number } |
  *  About 10 a second for each side during a call: a level 0–100 for the
  *  meter, and whether that side is speaking.
  */
-{ type: "callLevel"; me: boolean; level: number; speaking: boolean };
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean } | 
+/**
+ *  During a call, the system's default microphone or speaker took the
+ *  chosen one's place (not there when the call started, or stopped
+ *  working): the call goes on.
+ */
+{ type: "callDevice"; notice: DeviceNotice };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
@@ -843,7 +922,13 @@ lost: boolean; since: number } |
  *  About 10 a second for each side during a call: a level 0–100 for the
  *  meter, and whether that side is speaking.
  */
-{ type: "callLevel"; me: boolean; level: number; speaking: boolean };
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean } | 
+/**
+ *  During a call, the system's default microphone or speaker took the
+ *  chosen one's place (not there when the call started, or stopped
+ *  working): the call goes on.
+ */
+{ type: "callDevice"; notice: DeviceNotice };
 
 /**  What the gate says. */
 export type OnlineGate = OnlineGate_Serialize | OnlineGate_Deserialize;
@@ -1465,6 +1550,8 @@ export type MockCommandHandlers = {
     onlineAccept: () => null | Promise<null>,
     onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
     onlineCall: (args: { action: CallAction }) => null | Promise<null>,
+    onlineCallDevice: (args: { kind: DeviceKind; device: string | null }) => null | Promise<null>,
+    callDevices: () => CallDevices_Serialize | Promise<CallDevices_Serialize>,
     onlineLeave: () => null | Promise<null>,
     onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
     onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
@@ -1608,6 +1695,8 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);
             case "online_send": calls.push({ command: "onlineSend", args }); return mockCommandHandler(mockHandlers.onlineSend, "online_send", args);
             case "online_call": calls.push({ command: "onlineCall", args }); return mockCommandHandler(mockHandlers.onlineCall, "online_call", args);
+            case "online_call_device": calls.push({ command: "onlineCallDevice", args }); return mockCommandHandler(mockHandlers.onlineCallDevice, "online_call_device", args);
+            case "call_devices": calls.push({ command: "callDevices", args }); return mockCommandHandler(mockHandlers.callDevices, "call_devices", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
             case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
             case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);

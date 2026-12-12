@@ -11,14 +11,18 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  type AudioDevice,
   type CallAction,
   type CallAvailability,
+  type CallDevices_Serialize,
   type CallNotice,
   type CallPhase,
   type CallView_Serialize,
   type ColorChoice,
   type ConnectionState,
   commands,
+  type DeviceKind,
+  type DeviceNotice,
   type GameSetup,
   type OnlineEnd,
   type OnlineEvent_Serialize,
@@ -37,12 +41,15 @@ import { onTestReset } from "@/lib/resettable";
 export const ONLINE_COMMANDS_READY = true;
 
 export type {
+  AudioDevice,
   CallAction,
   CallAvailability,
   CallNotice,
   CallPhase,
   ColorChoice,
   ConnectionState,
+  DeviceKind,
+  DeviceNotice,
   OnlineEnd,
   OnlineMessage,
   OnlineSetup,
@@ -55,6 +62,8 @@ export type {
 export type RoomSetup = GameSetup;
 /** The voice call as Rust sees it (docs/voice-channel-plan.md). */
 export type CallView = CallView_Serialize;
+/** The computer's microphones and speakers (the default of each, then all of them). */
+export type CallDevices = CallDevices_Serialize;
 /** The version gate (online-play.md §11). */
 export type OnlineGate = OnlineGate_Serialize;
 export type OnlineLogEntry = OnlineLogEntry_Serialize;
@@ -74,6 +83,10 @@ export interface OnlineBackend {
   send(message: OnlineMessage): Promise<SentMessage>;
   /** A press on the call bar (Talk, Accept, Decline, Hang up, Mute, Unmute, Dismiss). */
   call(action: CallAction): Promise<void>;
+  /** The computer's microphones and speakers, for the call's device choice. */
+  callDevices(): Promise<CallDevices>;
+  /** A device was chosen (and saved): a call on switches to it at once (null: the default). */
+  callDevice(kind: DeviceKind, device: string | null): Promise<void>;
   leave(): Promise<void>;
   saved(): Promise<SavedOnline | null>;
   resume(onEvent: (event: OnlineEvent) => void): Promise<void>;
@@ -103,6 +116,8 @@ export const nativeOnline: OnlineBackend = {
   accept: async () => void (await commands.onlineAccept()),
   send: (message) => commands.onlineSend(message),
   call: async (action) => void (await commands.onlineCall(action)),
+  callDevices: () => commands.callDevices(),
+  callDevice: async (kind, device) => void (await commands.onlineCallDevice(kind, device)),
   leave: async () => void (await commands.onlineLeave()),
   saved: () => commands.onlineSaved(),
   resume: async (onEvent) => void (await commands.onlineResume(channel(onEvent))),
