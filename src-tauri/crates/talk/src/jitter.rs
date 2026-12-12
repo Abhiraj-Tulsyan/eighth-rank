@@ -435,11 +435,9 @@ mod tests {
         assert_eq!(j.target(), TARGET_FRAMES + 3);
         // In time from now on (frame 4 is next), each frame just before its
         // moment: never late, never deep (so only the calm brings it down).
-        let mut i = 4;
         let mut targets = Vec::new();
-        for _ in 0..5 * CALM_POPS {
+        for i in 4..4 + 5 * u64::from(CALM_POPS) {
             j.push(ts(i), p(i));
-            i += 1;
             j.pop();
             targets.push(j.target());
         }
