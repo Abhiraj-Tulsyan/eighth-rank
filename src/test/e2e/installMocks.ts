@@ -17,7 +17,15 @@
  *                   a backup" then installs), bad-signature
  *                   (the install stops: the download does not match),
  *                   critical (0.3.1 marked critical, its notes starting with
- *                   "### Critical"; installs itself)
+ *                   "### Critical"; installs itself), required (0.3.1 marked
+ *                   required, its notes starting with "### Required"; confirmed
+ *                   genuine, then it blocks the app; installs itself),
+ *                   required-manual (the same for a .deb install: confirmed by
+ *                   its signed version, the download page offered),
+ *                   required-unconfirmed (required, but its download does not
+ *                   match its signature: not confirmed, nothing blocks),
+ *                   required-backup-fails (required; the install stops: no
+ *                   backup, until "Install without a backup")
  *   ?updateCheck=held  the start-up check waits for `releaseUpdateCheck()`
  *   ?mypuzzles=sample  your puzzles start with three: the knight fork (due
  *                   today, solved twice before), a mate in one (due in 3 days)
@@ -110,9 +118,11 @@ declare global {
       soundUrls: Record<string, string>;
       /** Every web address the app asked the browser to open, in order. */
       openedUrls(): string[];
-      /** How often the app checked for updates, and asked to restart. */
+      /** How often the app checked for updates, and asked to restart, to confirm a required update, and to quit. */
       updateChecks(): number;
       restarts(): number;
+      prepares(): number;
+      quits(): number;
       /** Lets the checks held by `?updateCheck=held` answer. */
       releaseUpdateCheck(): void;
       /** Holds the next install after 40% of the download, until `releaseInstall`. */
@@ -587,6 +597,9 @@ const updateMode = new URLSearchParams(window.location.search).get("update") ?? 
 const openedUrls: string[] = [];
 let updateChecks = 0;
 let restarts = 0;
+let prepares = 0;
+let quits = 0;
+const requiredMode = updateMode.startsWith("required");
 let installHold: Promise<void> | null = null;
 let releaseHold: (() => void) | null = null;
 let releaseCheckHold: (() => void) | null = null;
@@ -600,16 +613,19 @@ const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** What a release marked critical starts its notes with (its CHANGELOG section's "### Critical"). */
 const CRITICAL_NOTES = "### Critical\n\n- Fixes a problem that could lose the games of the last day.\n\n";
+/** What a release marked required starts its notes with (its CHANGELOG section's "### Required"). */
+const REQUIRED_NOTES = "### Required\n\n- Fixes a way to cheat in online games.\n\n";
 
 const OFFERED: AvailableUpdate = {
   currentVersion: "0.1.0",
   version: "0.3.1",
-  notes: `${updateMode === "critical" ? CRITICAL_NOTES : ""}### Added\n\n- In-app updates.\n- Clickable links in Settings.`,
-  critical: updateMode === "critical",
+  notes: `${updateMode === "critical" ? CRITICAL_NOTES : requiredMode ? REQUIRED_NOTES : ""}### Added\n\n- In-app updates.\n- Clickable links in Settings.`,
+  critical: updateMode === "critical" || requiredMode,
+  required: requiredMode,
   date: "2026-12-20T10:00:00Z",
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install:
-    updateMode === "manual"
+    updateMode === "manual" || updateMode === "required-manual"
       ? {
           kind: "deb",
           canInstall: false,
@@ -630,6 +646,10 @@ setUpdaterBackend({
       case "manual":
       case "backup-fails":
       case "bad-signature":
+      case "required":
+      case "required-manual":
+      case "required-unconfirmed":
+      case "required-backup-fails":
         return { kind: "available", ...OFFERED };
       case "offline":
         return { kind: "unreachable", reason: "error sending request: dns error" };
@@ -655,7 +675,7 @@ setUpdaterBackend({
     onProgress({ step: "downloading", percent: 100 });
     onProgress({ step: "backingUp" });
     await pause(30);
-    if (updateMode === "backup-fails" && !installIfBackupFails) {
+    if ((updateMode === "backup-fails" || updateMode === "required-backup-fails") && !installIfBackupFails) {
       throw {
         kind: "backup",
         message:
@@ -668,7 +688,7 @@ setUpdaterBackend({
       version: "0.3.1",
       previousVersion: "0.1.0",
       backupPath:
-        updateMode === "backup-fails"
+        updateMode === "backup-fails" || updateMode === "required-backup-fails"
           ? null
           : `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
       previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
@@ -676,6 +696,17 @@ setUpdaterBackend({
   },
   async restart() {
     restarts += 1;
+  },
+  async prepare() {
+    prepares += 1;
+    await pause(50);
+    if (updateMode === "required-unconfirmed") {
+      throw { kind: "update", message: "update error: signature verification failed" };
+    }
+    return { version: "0.3.1", confirmed: updateMode === "required-manual" ? "published" : "downloaded" };
+  },
+  async quit() {
+    quits += 1;
   },
 });
 
@@ -824,6 +855,8 @@ window.__eighthRankE2e = {
   openedUrls: () => [...openedUrls],
   updateChecks: () => updateChecks,
   restarts: () => restarts,
+  prepares: () => prepares,
+  quits: () => quits,
   releaseUpdateCheck() {
     releaseCheckHold?.();
     checkHold = null;

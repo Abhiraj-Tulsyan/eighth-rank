@@ -11,7 +11,9 @@
  *     [--changelog CHANGELOG.md] [--require release | <entry>,<entry>] [--out <file>]
  *
  * The notes are the version's CHANGELOG section; `critical` is true when that
- * section has a `### Critical` heading (docs/signing.md, "Critical updates").
+ * section has a `### Critical` heading (docs/signing.md, "Critical updates"),
+ * `required` when it has a `### Required` heading (docs/signing.md, "Required
+ * updates"; a required release is critical too).
  *
  * Fails (exit code 1) if a signature does not match, a file was signed for
  * another version or by another key, or a required entry is missing: a
@@ -25,9 +27,11 @@ import {
   CRITICAL_HEADING,
   changelogSection,
   isCritical,
+  isRequired,
   missingPlatforms,
   platformsFor,
   RELEASE_PLATFORMS,
+  REQUIRED_HEADING,
   verifyUpdate,
 } from "./lib/updater-manifest.mjs";
 
@@ -80,18 +84,33 @@ if (values.changelog) {
   notes = changelogSection(readFileSync(values.changelog, "utf8"), version);
   if (!notes) console.warn(`  CHANGELOG has no "## [${version}]" section: the update shows no notes`);
 }
-// A "### Critical" heading in the version's section: shown at every start until installed.
+// A "### Required" heading in the version's section: copies from 0.7.0 cannot be
+// used until it is installed (after they have checked its signature).
+const required = isRequired(notes);
+console.log(
+  required
+    ? `  required: yes (the CHANGELOG section has "${REQUIRED_HEADING}"): copies from 0.7.0 cannot be used until this update is installed, once they have checked it is genuine; older copies ask at every start (it is critical too)`
+    : `  required: no`,
+);
+// A "### Critical" (or "### Required") heading: shown at every start until installed.
 const critical = isCritical(notes);
 console.log(
   critical
-    ? `  critical: yes (the CHANGELOG section has "${CRITICAL_HEADING}"): installed copies show this update at every start until it is installed`
+    ? `  critical: yes (the CHANGELOG section has "${required ? REQUIRED_HEADING : CRITICAL_HEADING}"): installed copies show this update at every start until it is installed`
     : `  critical: no`,
 );
 
-const manifest = buildManifest({ version, notes, pubDate: new Date().toISOString(), files, critical });
-const required =
+const manifest = buildManifest({
+  version,
+  notes,
+  pubDate: new Date().toISOString(),
+  files,
+  critical,
+  required,
+});
+const requiredPlatforms =
   values.require === "release" ? RELEASE_PLATFORMS : (values.require?.split(",").filter(Boolean) ?? []);
-const missing = missingPlatforms(manifest, required);
+const missing = missingPlatforms(manifest, requiredPlatforms);
 if (missing.length > 0) fail(`missing update files for ${missing.join(", ")}`);
 
 const json = `${JSON.stringify(manifest, null, 2)}\n`;

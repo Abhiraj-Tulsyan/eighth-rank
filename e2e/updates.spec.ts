@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { expectMoves, openApp, playMoves } from "./helpers";
+import { clickMove, expectMoves, openApp, playMoves } from "./helpers";
 
 /**
  * Settings → Updates and the start-up update check, with the updater
@@ -12,6 +12,8 @@ type Hooks = {
   openedUrls(): string[];
   updateChecks(): number;
   restarts(): number;
+  prepares(): number;
+  quits(): number;
   holdInstall(): void;
   releaseInstall(): void;
   releaseUpdateCheck(): void;
@@ -28,6 +30,8 @@ const e2e = (page: Page) => {
     openedUrls: () => call("openedUrls"),
     updateChecks: () => call("updateChecks"),
     restarts: () => call("restarts"),
+    prepares: () => call("prepares"),
+    quits: () => call("quits"),
     holdInstall: () => call("holdInstall"),
     releaseInstall: () => call("releaseInstall"),
     releaseUpdateCheck: () => call("releaseUpdateCheck"),
@@ -332,5 +336,153 @@ test.describe("the start-up update dialog", () => {
     await offer.getByRole("button", { name: "Not now" }).click();
     await expect(offer).toHaveCount(0);
     await expect(updateDialog(page)).toBeVisible();
+  });
+});
+
+test.describe("a required update", () => {
+  /** The window a required update, confirmed genuine, puts over everything. */
+  const required = (page: Page) => page.getByRole("dialog", { name: "Update required" });
+  /** Whether the keyboard's focus is inside the required-update window. */
+  const focusInside = (page: Page) =>
+    required(page).evaluate((dialog) => dialog.contains(document.activeElement));
+
+  test("confirmed, it is the whole window: no Later, no ×; Escape and clicks do nothing; the keyboard stays inside", async ({
+    page,
+  }) => {
+    await page.goto("/?update=required");
+    const dialog = required(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("required-update-reason")).toHaveText(
+      "This version of 8th Rank has a problem that is fixed in 0.3.1. It must be updated before you can go on.",
+    );
+    const notes = dialog.getByTestId("required-update-notes");
+    await expect(notes.getByText("Required", { exact: true })).toBeVisible();
+    await expect(notes.getByText("• Fixes a way to cheat in online games.")).toBeVisible();
+    await expect(dialog.getByRole("button")).toHaveText(["Quit", "Update now"]);
+    expect(await e2e(page).prepares()).toBe(1);
+    // Nothing of the app underneath: no menu, no board, no status bar.
+    await expect(page.getByRole("navigation")).toHaveCount(0);
+    await expect(page.getByTestId("board")).toHaveCount(0);
+    await expect(page.getByTestId("update-notice")).toHaveCount(0);
+    // It fills the window.
+    const box = await dialog.boundingBox();
+    const viewport = page.viewportSize();
+    expect(box?.width).toBe(viewport?.width);
+    expect(box?.height).toBe(viewport?.height);
+
+    await page.keyboard.press("Escape");
+    await page.mouse.click(3, 3);
+    await page.mouse.click((viewport?.width ?? 800) - 3, (viewport?.height ?? 600) - 3);
+    await expect(dialog).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+
+    await dialog.getByRole("button", { name: "Update now" }).focus();
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab");
+      expect(await focusInside(page), `Tab ${i + 1}`).toBe(true);
+    }
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Shift+Tab");
+      expect(await focusInside(page), `Shift+Tab ${i + 1}`).toBe(true);
+    }
+    // A reload is a new start: it is confirmed again and blocks again.
+    await page.reload();
+    await expect(required(page)).toBeVisible();
+    expect(await e2e(page).quits()).toBe(0);
+  });
+
+  test("Update now installs inside it, with progress, then Restart now", async ({ page }) => {
+    await page.goto("/?update=required");
+    const dialog = required(page);
+    await e2e(page).holdInstall();
+    await dialog.getByRole("button", { name: "Update now" }).click();
+    await expect(dialog.getByTestId("update-installing")).toContainText("Downloading version 0.3.1… 40%");
+    await expect(dialog.getByRole("button")).toHaveCount(0);
+    await e2e(page).releaseInstall();
+    await expect(dialog.getByText("Version 0.3.1 is installed")).toBeVisible();
+    await expect(dialog.getByTestId("update-backup")).toContainText(
+      "/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db",
+    );
+    await dialog.getByRole("button", { name: "Restart now" }).click();
+    expect(await e2e(page).restarts()).toBe(1);
+    await expect(page.getByRole("navigation")).toHaveCount(0);
+  });
+
+  test("a failed backup installs nothing, until the person chooses Install without a backup", async ({
+    page,
+  }) => {
+    await page.goto("/?update=required-backup-fails");
+    const dialog = required(page);
+    await dialog.getByRole("button", { name: "Update now" }).click();
+    await expect(dialog.getByTestId("required-update-backup-failed")).toContainText("disk full");
+    await expect(dialog.getByRole("button")).toHaveText(["Quit", "Install without a backup", "Try again"]);
+    await dialog.getByRole("button", { name: "Install without a backup" }).click();
+    await expect(dialog.getByText("Version 0.3.1 is installed")).toBeVisible();
+    await expect(dialog.getByTestId("update-backup")).toContainText(
+      "No backup was made before this update (you chose to install without one).",
+    );
+  });
+
+  test("Quit closes the app", async ({ page }) => {
+    await page.goto("/?update=required");
+    await required(page).getByRole("button", { name: "Quit" }).click();
+    expect(await e2e(page).quits()).toBe(1);
+  });
+
+  test("a .deb install: the download page and Quit", async ({ page }) => {
+    await page.goto("/?update=required-manual");
+    const dialog = required(page);
+    await expect(dialog.getByTestId("required-update-manual")).toContainText(
+      "installed from its .deb package",
+    );
+    await expect(dialog).toContainText(
+      "The new .deb package must be installed before 8th Rank can be used again.",
+    );
+    await expect(dialog.getByRole("button")).toHaveText(["Quit", "Open the download page"]);
+    await dialog.getByRole("button", { name: "Open the download page" }).click();
+    expect(await e2e(page).openedUrls()).toEqual([
+      "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
+    ]);
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Quit" }).click();
+    expect(await e2e(page).quits()).toBe(1);
+  });
+
+  test("not confirmed genuine (its download does not match its signature): the app stays usable, with Later", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=required-unconfirmed");
+    const dialog = updateDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("update-dialog-critical")).toContainText("Important update");
+    expect(await e2e(page).prepares()).toBe(1);
+    await expect(required(page)).toHaveCount(0);
+    await later(page);
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+    await expect(page.getByTestId("game-status")).toHaveText("White to move");
+  });
+
+  test("never during a game against the computer: it blocks as soon as the game is over", async ({
+    page,
+  }) => {
+    await openApp(page, "/?update=required&updateCheck=held");
+    await page.evaluate(
+      (fen) => window.__eighthRankE2e?.startComputerGameFrom(fen, "white"),
+      BACK_RANK_MATE_IN_ONE,
+    );
+    await expect(page.getByTestId("game-status")).toContainText("Your move");
+    await e2e(page).releaseUpdateCheck();
+    // Confirmed (the notice says so), and the game goes on undisturbed.
+    await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is required");
+    await expect.poll(() => e2e(page).prepares()).toBe(1);
+    await page.waitForTimeout(200); // it would have blocked by now
+    await expect(required(page)).toHaveCount(0);
+    await expect(page.getByTestId("board")).toBeVisible();
+
+    // Mate: the game is over (and saved), and it blocks at once, before the game's review.
+    await clickMove(page, "a1", "a8");
+    await expect(required(page)).toBeVisible();
+    await expect(page.getByTestId("board")).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Review of your game" })).toHaveCount(0);
   });
 });

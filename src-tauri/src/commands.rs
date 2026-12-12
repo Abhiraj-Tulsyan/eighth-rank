@@ -805,6 +805,30 @@ pub async fn update_check<R: tauri::Runtime>(
     Ok(crate::updates::check(&app, &state.updates).await?)
 }
 
+/// A required update found by the last `update_check` (docs/signing.md,
+/// "Required updates"): confirms it is genuine before the window blocks.
+/// Copies that update themselves download it and check its signature (the
+/// download is kept for `update_install`); .deb and .rpm copies check the
+/// release key's signature of that version in latest.json and that the file
+/// is on the server. Fails (and the window stays usable) when offline, when
+/// the download or the signature fails, and for a build from source.
+#[tauri::command]
+pub async fn update_prepare<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<crate::updates::PreparedUpdate, CommandError> {
+    Ok(crate::updates::prepare(&app, &state.updates).await?)
+}
+
+/// "Quit" in the required-update window: 8th Rank closes (engines stop, as
+/// on any exit).
+#[tauri::command]
+pub async fn update_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), CommandError> {
+    log::info!("closing: the person chose Quit instead of a required update");
+    app.exit(0);
+    Ok(())
+}
+
 /// Installs the version found by the last `update_check`: download, verify its
 /// signature, back up the database (verified), then install. Nothing is
 /// installed if the backup fails, unless `install_if_backup_fails` (the

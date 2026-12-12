@@ -128,6 +128,16 @@ export const commands = {
 	 */
 	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheck_Serialize>("update_check", undefined, options),
 	/**
+	 * A required update found by the last `update_check` (docs/signing.md,
+	 * "Required updates"): confirms it is genuine before the window blocks.
+	 * Copies that update themselves download it and check its signature (the
+	 * download is kept for `update_install`); .deb and .rpm copies check the
+	 * release key's signature of that version in latest.json and that the file
+	 * is on the server. Fails (and the window stays usable) when offline, when
+	 * the download or the signature fails, and for a build from source.
+	 */
+	updatePrepare: (options?: InvokeOptions) => __TAURI_INVOKE<PreparedUpdate>("update_prepare", undefined, options),
+	/**
 	 * Installs the version found by the last `update_check`: download, verify its
 	 * signature, back up the database (verified), then install. Nothing is
 	 * installed if the backup fails, unless `install_if_backup_fails` (the
@@ -136,6 +146,11 @@ export const commands = {
 	 * person chooses.
 	 */
 	updateInstall: (installIfBackupFails: boolean, onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { installIfBackupFails, onProgress }, options),
+	/**
+	 * "Quit" in the required-update window: 8th Rank closes (engines stop, as
+	 * on any exit).
+	 */
+	updateQuit: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_quit", undefined, options),
 	/**
 	 * Prepares the report of an error the window met (docs/error-reports.md):
 	 * scrubbed, cut to the format's limits and fingerprinted, with this app's
@@ -300,10 +315,17 @@ export type AvailableUpdate_Deserialize = {
 	releaseUrl: string,
 	install: InstallSupport_Deserialize,
 	/**
-	 *  The release is marked critical (see [`marked_critical`]): the window
-	 *  then says so and offers it at every start until it is installed.
+	 *  The release is marked critical (see [`marked_critical`]), or required:
+	 *  the window then says so and offers it at every start until it is
+	 *  installed.
 	 */
 	critical: boolean,
+	/**
+	 *  The release is marked required (see [`marked_required`]): once
+	 *  [`prepare`] has confirmed it is genuine, the window cannot be used until
+	 *  it is installed.
+	 */
+	required: boolean,
 };
 
 /**  A newer version, as published in `latest.json`. */
@@ -318,10 +340,17 @@ export type AvailableUpdate_Serialize = {
 	releaseUrl: string,
 	install: InstallSupport_Serialize,
 	/**
-	 *  The release is marked critical (see [`marked_critical`]): the window
-	 *  then says so and offers it at every start until it is installed.
+	 *  The release is marked critical (see [`marked_critical`]), or required:
+	 *  the window then says so and offers it at every start until it is
+	 *  installed.
 	 */
 	critical: boolean,
+	/**
+	 *  The release is marked required (see [`marked_required`]): once
+	 *  [`prepare`] has confirmed it is genuine, the window cannot be used until
+	 *  it is installed.
+	 */
+	required: boolean,
 };
 
 /**  What the person pressed (the window's `online_call` command). */
@@ -475,6 +504,20 @@ export type CommandError = {
 	kind: ErrorKind,
 	message: string,
 };
+
+/**  How a required update was confirmed genuine by [`prepare`]. */
+export type Confirmed = 
+/**
+ *  Downloaded and its signature checked against the release key; the
+ *  download is kept for the install.
+ */
+"downloaded" | 
+/**
+ *  This copy cannot install it itself (a .deb or .rpm package, say): the
+ *  signature for this platform in `latest.json` was made by the release
+ *  key for exactly this version, and the file is on the server.
+ */
+"published";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
 
@@ -1151,6 +1194,15 @@ export type PersonalPuzzle_Serialize = {
 	reviewedAt: number | null,
 };
 
+/**
+ *  A required update [`prepare`] confirmed: the window may now block until it
+ *  is installed.
+ */
+export type PreparedUpdate = {
+	version: string,
+	confirmed: Confirmed,
+};
+
 export type Puzzle = {
 	id: string,
 	/**  The position before the opponent's move that sets the puzzle. */
@@ -1623,7 +1675,9 @@ export type MockCommandHandlers = {
     customPuzzlesUpdate: (args: { id: string; puzzle: CustomPuzzleInput_Deserialize }) => CustomPuzzle_Serialize | Promise<CustomPuzzle_Serialize>,
     customPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
+    updatePrepare: () => PreparedUpdate | Promise<PreparedUpdate>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
+    updateQuit: () => null | Promise<null>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
     errorReportSend: (args: { report: Report_Deserialize }) => ReportSent | Promise<ReportSent>,
     openLink: (args: { url: string }) => null | Promise<null>,
@@ -1771,7 +1825,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "custom_puzzles_update": calls.push({ command: "customPuzzlesUpdate", args }); return mockCommandHandler(mockHandlers.customPuzzlesUpdate, "custom_puzzles_update", args);
             case "custom_puzzles_delete": calls.push({ command: "customPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.customPuzzlesDelete, "custom_puzzles_delete", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
+            case "update_prepare": calls.push({ command: "updatePrepare", args }); return mockCommandHandler(mockHandlers.updatePrepare, "update_prepare", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
+            case "update_quit": calls.push({ command: "updateQuit", args }); return mockCommandHandler(mockHandlers.updateQuit, "update_quit", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);
             case "error_report_send": calls.push({ command: "errorReportSend", args }); return mockCommandHandler(mockHandlers.errorReportSend, "error_report_send", args);
             case "open_link": calls.push({ command: "openLink", args }); return mockCommandHandler(mockHandlers.openLink, "open_link", args);

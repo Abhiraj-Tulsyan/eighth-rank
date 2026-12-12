@@ -15,7 +15,7 @@ runs what).
 | Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
 | Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
 | Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
-| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
+| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused; a required update is confirmed (by its verified download, or for the .deb by its signed version and a HEAD request) before it would block, a forged one is not, and it installs from the verified download. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Online-play relay | Vitest on a Node model of the Workers runtime, and the same scenarios in workerd through Miniflare | Every room rule, signing, the budget, the health numbers, hibernation and restarts, property tests; no Room may touch storage or write to the console. See `workers/online-relay/README.md`. | `pnpm relay:test` (its Node tests also in `pnpm test`) |
 | Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check`, `scripts/credits-libraries.mjs --check` | Types, lint and formatting; the Credits page's list of libraries is up to date | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
@@ -570,16 +570,33 @@ In-app updates are tested at every layer:
   `?update=critical` and `?updateCheck=held` in the browser build), a failed backup, and links
   that open only the allowed pages. Rust reads `critical` from `latest.json` (true only for
   `true`; a critical release is verified and backed up like any other).
+- **Required updates**: Rust (`src-tauri/src/updates/tests.rs`) reads `required` (true only for
+  `true`, critical too), confirms a required update by downloading and verifying it (kept, so
+  the install does not fetch it again; a changed file, another key, an older version, a missing
+  file, a lost connection or a stalled download are not confirmed), confirms a .deb or .rpm copy
+  by the release key's signature of the version and a HEAD request without downloading (another
+  key, another version, an edited signature, a missing package or no server are not), and never
+  stops a build from source. The store (`updates.test.ts`) and the whole app
+  (`App.test.tsx`, `OnlineScreens.test.tsx`) cover every path: confirmed → blocked with no
+  Later, no ×, Escape and clicks doing nothing, the keyboard kept inside and nothing of the app
+  underneath; Update now with progress, a failed backup and Install without a backup, Try again,
+  Quit; a .deb's download page; not confirmed (download, signature, offline) → the critical
+  dialog with Later and another try at the next start; waiting during a game against the computer
+  and during an online game. The browser tests (`e2e/updates.spec.ts`, `?update=required`,
+  `required-manual`, `required-unconfirmed`, `required-backup-fails`) do the same in Chromium and
+  WebKit.
 - **The release's manifest** (`scripts/lib/updater-manifest.test.ts`): signature checks against
   a signature the Tauri CLI wrote, release file names to manifest entries, the notes, the
-  `critical` flag from a `### Critical` heading in the version's own section (and the command
-  that writes it).
+  `critical` flag from a `### Critical` heading and the `required` flag from a `### Required`
+  heading in the version's own section (required is critical too), and the command that writes
+  them.
 - **The published release** (`scripts/lib/published-update.test.ts`): the check run after
   publishing, against a local server laid out like GitHub's release downloads (redirects
   included) with a key made in the test: a good release (served after a first 404), and each
   way installed copies could fail to update: no `latest.json` after the wait, another version,
-  a file the app cannot read (a `critical` that is not true or false too), a `critical` flag
-  that disagrees with the CHANGELOG, a missing platform, an entry pointing at another version's,
+  a file the app cannot read (a `critical` or `required` that is not true or false too), a
+  `critical` or `required` flag that disagrees with the CHANGELOG, a missing `required`, a
+  required release not marked critical, a missing platform, an entry pointing at another version's,
   repository's or platform's file, changed bytes, another key, a signature for another
   version; and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
@@ -603,6 +620,17 @@ In-app updates are tested at every layer:
   before the installer replaces `stockfish.exe` (a locked file stops the passive installer at a
   question, and the new version never opens). The test checks that the engine was running when
   the install began, that it stopped, and that the new version's own Stockfish starts.
+
+  Then required updates, from the old version installed again (`required`, which does what the
+  window does before it blocks, then installs as Update now does): a forged `latest.json`
+  marking the release required with a file whose signature does not match is not confirmed
+  (nothing installed, no backup); on Linux the old .deb's own program (unpacked with
+  `dpkg-deb -x`) is confirmed by the signed version and one HEAD request, without downloading
+  the package, and is not with another key's signature; and the real required update is
+  confirmed by its verified download, installed from it (the file is fetched once), and starts
+  as the new version with the data kept and a new backup. The window's own start-up check is
+  switched off by `seed` so it never races the instructions; `stay` switches it on and keeps the
+  app open, to look at the window (screenshots).
 
   The `update-test` feature is never on in a release: the release workflow builds without
   features, and a Rust test fails if it ever mentions one.
