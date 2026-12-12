@@ -619,6 +619,24 @@ test.describe("the online game", () => {
     await expect(card).toContainText("Your friend resigned · 1-0");
   });
 
+  test("the result stays while your rematch offer waits for its receipt (no flicker back to waiting)", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendResigns");
+    const card = page.getByTestId("game-over");
+    await expect(card).toContainText("You won!");
+    await friend(page, "holdReceipts");
+    await card.getByTestId("online-card-rematch").click();
+    await expect(card).toContainText("Rematch offered. Waiting for your friend…");
+    await expect(page.getByTestId("online-pending")).toHaveCount(0);
+    await expect(card).toContainText("Your friend resigned · 1-0");
+    await friend(page, "releaseReceipts");
+    await expect(card).toContainText("You won!");
+  });
+
   test("both press Rematch at the same moment: the offers cross and the rematch starts", async ({ page }) => {
     await openApp(page);
     await createAndStart(page);

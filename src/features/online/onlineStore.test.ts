@@ -532,6 +532,87 @@ describe("the game", () => {
     expect(said).toEqual([{ type: "rematchAccept" }]);
   });
 
+  // Found by the impolite players (simTraces.test.ts): a message sent after the game (a rematch
+  // offer, chat) leaves the log unsettled until its receipt comes, and the final result went back
+  // to "waiting" meanwhile (and the Games row to unfinished). A final end now stays final while it
+  // stays the same.
+  it("a final result stays final while a rematch offer or a chat message sent after it waits for its receipt", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    hooks.friendMove("e7e5");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+    const result = stampedState(session()).end;
+    hooks.holdReceipts();
+    store().offerRematch();
+    await settle();
+    expect(session().settled).toBe(false); // our offer's stamp is not known yet
+    expect(isFinal(session())).toBe(true);
+    expect(stampedState(session()).end).toEqual(result);
+    hooks.chatOpens();
+    await settle();
+    store().sendChat("gg");
+    await settle();
+    expect(session().settled).toBe(false);
+    expect(isFinal(session())).toBe(true);
+    hooks.releaseReceipts();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("the usual case: a final result with nothing sent after it is final, as before", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(session().settled).toBe(true);
+    expect(session().finalEnd).not.toBeNull();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("an end that is different from the one that was final is not taken as final on that account", async () => {
+    await createdGame();
+    const entry = (
+      mine: boolean,
+      seq: number,
+      stamp: number | null,
+      message: OnlineMessage,
+    ): OnlineLogEntry => ({
+      mine,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const e4: OnlineMessage = { type: "move", ply: 0, uci: "e2e4", thinkMs: 0, board: "0000000000000000" };
+    const log = (entries: OnlineLogEntry[], settled: boolean, horizon: number | null) =>
+      store().handle({ type: "log", game: 1, entries, settled, horizon, friendBoard: null }, store().flow);
+    // The friend resigned at 2 000: final.
+    log([entry(true, 1, 1_000, e4), entry(false, 1, 2_000, { type: "resign" })], true, 2_000);
+    expect(isFinal(session())).toBe(true);
+    const first = session().finalEnd;
+    // A log (that could never come from Rust) where this app resigned first, not settled: the
+    // remembered end is not this one, so this one is not final.
+    log(
+      [
+        entry(true, 1, 1_000, e4),
+        entry(true, 2, 1_500, { type: "resign" }),
+        entry(false, 1, 2_000, { type: "resign" }),
+      ],
+      false,
+      2_000,
+    );
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "resignation", winner: "black" },
+    });
+    expect(isFinal(session())).toBe(false);
+    expect(session().finalEnd).toBe(first); // the first final end is what is remembered
+  });
+
   it("shows a flag waiting for confirmation, then cancelled when the friend's move had come in time", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000_000);

@@ -209,6 +209,8 @@ export interface Session {
   chat: ChatState;
   /** The friend's position in its latest sync of this game (the board check, `board.ts`). */
   friendBoard: { plies: number; board: string } | null;
+  /** The game's end as it was when it became final (`endKey`); null before. */
+  finalEnd: string | null;
 }
 
 interface OnlineStore {
@@ -317,8 +319,11 @@ export function gameSetup(room: RoomSetup, game: number): GameSetup {
   };
 }
 
+/** What decides the game in a session: its log, its setup, and what Rust promises about the log. */
+export type GameFacts = Pick<Session, "log" | "setup" | "horizon" | "settled" | "role">;
+
 /** The game as stamped so far, with a flag the horizon has decided. */
-export function stampedState(session: Session): OnlineGameState {
+export function stampedState(session: Pick<GameFacts, "log" | "setup" | "horizon">): OnlineGameState {
   let state = replays.get(session.log);
   if (!state) {
     state = replay(session.setup, session.log);
@@ -328,7 +333,7 @@ export function stampedState(session: Session): OnlineGameState {
 }
 
 /** What Rust promises about the log (for `endIsFinal`). */
-export const evidenceOf = (session: Session): Evidence => ({
+export const evidenceOf = (session: Pick<GameFacts, "role" | "settled" | "horizon">): Evidence => ({
   me: session.role,
   settled: session.settled,
   horizon: session.horizon,
@@ -387,9 +392,27 @@ export function yourTimeLeft(session: Session, now: number): number | null {
   return clock.running?.color === session.you ? timeLeft(clock, session.you, now) : null;
 }
 
-/** The game is over for good (not waiting for a confirmation). */
-export function isFinal(session: Session): boolean {
-  return endIsFinal(stampedState(session), evidenceOf(session));
+/** A game's end as it stands: the moves played, the end and the clocks. */
+export const endKey = (state: OnlineGameState): string =>
+  JSON.stringify({ plies: state.game.moves.length, end: state.end, clock: state.clock });
+
+/**
+ * The game is over for good (not waiting for a confirmation). Once its end was
+ * final it stays final while it stays the same (`finalEnd`): a message sent
+ * after the game (a rematch offer, chat) leaves the log unsettled until its
+ * receipt comes, but nothing sent after a final end can come before it.
+ */
+export function isFinal(session: GameFacts & { finalEnd?: string | null }): boolean {
+  const state = stampedState(session);
+  if (endIsFinal(state, evidenceOf(session))) return true;
+  return state.end !== null && session.finalEnd != null && session.finalEnd === endKey(state);
+}
+
+/** The end to remember as final: the first one that was (`finalEnd`), else this log's if it is final now. */
+export function confirmedEnd(session: GameFacts, before: string | null): string | null {
+  if (before !== null) return before;
+  const state = stampedState(session);
+  return endIsFinal(state, evidenceOf(session)) ? endKey(state) : null;
 }
 
 /** An online game is being played (not over, the room open): updates wait for it. */
@@ -445,6 +468,7 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     friendFrames: 0,
     chat: newChat(),
     friendBoard: null,
+    finalEnd: null,
   };
   return markTurn(session);
 }
@@ -534,6 +558,34 @@ function lastMoveOf(
   return { ...latest, since: same && session.lastMove ? session.lastMove.since : Date.now() };
 }
 
+/**
+ * A game's log as Rust sent it, read as `log.ts` reads it: the stamped
+ * messages of both seats, and our own not stamped yet. Chat is not part of
+ * the game (log.ts): the chat panel has it.
+ */
+export function readLog(
+  entries: readonly OnlineLogEntry[],
+  role: Seat,
+): { log: LogEvent[]; unstamped: EventBody[] } {
+  const friend = otherSeat(role);
+  const log: LogEvent[] = [];
+  const unstamped: EventBody[] = [];
+  for (const entry of entries) {
+    if (entry.message.type === "chat") continue;
+    if (entry.stamp === null || entry.stamp === undefined) {
+      if (entry.mine) unstamped.push(entry.message);
+    } else {
+      log.push({
+        sender: entry.mine ? role : friend,
+        seq: entry.seq,
+        stamp: entry.stamp,
+        body: entry.message,
+      });
+    }
+  }
+  return { log, unstamped };
+}
+
 /** The log Rust sent, read into the session. */
 function withLog(
   session: Session,
@@ -541,23 +593,7 @@ function withLog(
   settled: boolean,
   horizon: number | null,
 ): Session {
-  const friend = otherSeat(session.role);
-  const log: LogEvent[] = [];
-  const unstamped: EventBody[] = [];
-  for (const entry of entries) {
-    // Chat is not part of the game (log.ts): the chat panel has it.
-    if (entry.message.type === "chat") continue;
-    if (entry.stamp === null) {
-      if (entry.mine) unstamped.push(entry.message);
-    } else {
-      log.push({
-        sender: entry.mine ? session.role : friend,
-        seq: entry.seq,
-        stamp: entry.stamp,
-        body: entry.message,
-      });
-    }
-  }
+  const { log, unstamped } = readLog(entries, session.role);
   // What we sent is in the log now: by its number, or (a move) by its ply.
   const mine = entries.filter((e) => e.mine);
   const local = session.local.filter(
@@ -572,17 +608,16 @@ function withLog(
   // Something new from the friend (a chat message too): their connection is not lost after all.
   const friendFrames = entries.filter((e) => !e.mine).length;
   const heard = friendFrames > session.friendFrames;
+  const read = { ...session, log, settled, horizon };
   const next = markTurn({
-    ...session,
-    log,
+    ...read,
     unstamped,
     local,
-    settled,
-    horizon,
     lastMove: lastMoveOf(session, entries, local),
     friendLostSince: heard ? null : session.friendLostSince,
     friendFrames,
     chat: chatWithLog(session.chat, session.game, entries, chatInView(session)),
+    finalEnd: confirmedEnd(read, session.finalEnd),
   });
   // A flag that waited for confirmation, gone: a move had reached the relay in time.
   const cancelled = before.end !== null && before.proof !== null && stampedState(next).end === null;
