@@ -6,5 +6,8 @@ export function buildFakeRealtime(): void;
 export function startFakeRealtime(options?: { binary?: string; limitGb?: string }): Promise<{
   voice: VoiceSettings;
   pid: number | undefined;
+  blackhole(on: boolean): Promise<void>;
+  /** Frames forwarded, and every API request as "METHOD path" (e.g. "POST sessions/new"). */
+  stats(): Promise<{ forwarded: number; requests: string[] }>;
   stop(): Promise<void>;
 }>;

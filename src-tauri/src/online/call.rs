@@ -581,7 +581,7 @@ impl Call {
     }
 
     /// A `voice-*` message to the relay: now, or once the link is back.
-    fn to_relay(&mut self, control: ControlOut) {
+    fn relay_out(&mut self, control: ControlOut) {
         if self.link.seated {
             self.out.push(CallOutput::SendRelay(control));
         } else {
@@ -614,7 +614,7 @@ impl Call {
                 let call = (self.random)();
                 self.notice = None;
                 self.state = State::Checking { call, since: now };
-                self.to_relay(ControlOut::VoiceCheck {
+                self.relay_out(ControlOut::VoiceCheck {
                     call: call_tag(&call),
                 });
             }
@@ -700,7 +700,7 @@ impl Call {
         }
         if self.live() {
             self.out.push(CallOutput::Leave);
-            self.to_relay(ControlOut::VoiceClose {
+            self.relay_out(ControlOut::VoiceClose {
                 call: call_tag(&call),
             });
         }
@@ -855,19 +855,19 @@ impl Call {
         let tag = call_tag(&call);
         match e {
             MediaEvent::Signal(MediaSignalOut::Publish { offer }) => {
-                self.to_relay(ControlOut::VoiceOpen {
+                self.relay_out(ControlOut::VoiceOpen {
                     call: tag,
                     sdp: offer,
                 });
             }
             MediaEvent::Signal(MediaSignalOut::Replace { offer }) => {
-                self.to_relay(ControlOut::VoiceReplace {
+                self.relay_out(ControlOut::VoiceReplace {
                     call: tag,
                     sdp: offer,
                 });
             }
             MediaEvent::Signal(MediaSignalOut::Answer { sdp }) => {
-                self.to_relay(ControlOut::VoiceAnswer { call: tag, sdp });
+                self.relay_out(ControlOut::VoiceAnswer { call: tag, sdp });
             }
             MediaEvent::Connected => {
                 if let State::Live {
@@ -891,13 +891,15 @@ impl Call {
                 self.lose(now);
             }
             MediaEvent::Failed(problem) => {
-                let notice = match problem {
-                    MediaProblem::NoMicrophone => CallNotice::NoMicrophone,
-                    MediaProblem::NoSpeaker => CallNotice::NoSpeaker,
-                    MediaProblem::CannotConnect => CallNotice::Network,
-                    MediaProblem::Other => CallNotice::NotNow,
+                // The friend hears "Call ended." for a device of ours (not
+                // "your friend's network blocked the call").
+                let (notice, why) = match problem {
+                    MediaProblem::NoMicrophone => (CallNotice::NoMicrophone, CallEndWhy::HangUp),
+                    MediaProblem::NoSpeaker => (CallNotice::NoSpeaker, CallEndWhy::HangUp),
+                    MediaProblem::CannotConnect => (CallNotice::Network, CallEndWhy::Failed),
+                    MediaProblem::Other => (CallNotice::NotNow, CallEndWhy::Failed),
                 };
-                self.stop(call, Some(notice), Some(CallEndWhy::Failed));
+                self.stop(call, Some(notice), Some(why));
             }
         }
     }

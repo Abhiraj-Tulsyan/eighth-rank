@@ -879,8 +879,9 @@ async fn no_microphone_ends_the_call_on_both_sides() {
         c.notice == Some(CallNotice::NoMicrophone)
     })
     .await;
-    a.wait_call("the friend failed", |c| {
-        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::FriendFailed)
+    // The friend's microphone is not the network's fault: "Call ended."
+    a.wait_call("the call ended", |c| {
+        c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
     })
     .await;
 }

@@ -209,22 +209,22 @@ impl Speaker {
     }
 }
 
-/// A device that would not open: one that is missing or that the system
-/// refuses us (macOS and Windows privacy settings) is "no microphone" (or
-/// speaker) for the person; anything else is a failure.
+/// A device that would not open. Busy (another program holds it): a
+/// failure worth saying as such. Anything else (missing, refused by the
+/// system's privacy settings, no sound card at all: ALSA's "Unknown PCM
+/// default" on a computer with no sound device) is "no microphone" (or
+/// speaker) for the person.
 fn open_error(which: Which, e: &cpal::Error) -> ChannelError {
     use cpal::ErrorKind as K;
     match (which, e.kind()) {
-        (Which::Microphone, K::PermissionDenied | K::DeviceNotAvailable) => {
-            ChannelError::NoMicrophone
+        (Which::Microphone, K::DeviceBusy) => {
+            ChannelError::Internal(format!("the microphone is busy: {e}"))
         }
-        (Which::Speaker, K::PermissionDenied | K::DeviceNotAvailable) => ChannelError::NoSpeaker,
-        (Which::Microphone, _) => {
-            ChannelError::Internal(format!("the microphone could not be opened: {e}"))
+        (Which::Speaker, K::DeviceBusy) => {
+            ChannelError::Internal(format!("the speaker is busy: {e}"))
         }
-        (Which::Speaker, _) => {
-            ChannelError::Internal(format!("the speaker could not be opened: {e}"))
-        }
+        (Which::Microphone, _) => ChannelError::NoMicrophone,
+        (Which::Speaker, _) => ChannelError::NoSpeaker,
     }
 }
 
@@ -494,8 +494,8 @@ mod tests {
         assert_eq!(u8out, [128, 128], "silence in unsigned samples");
     }
 
-    /// A microphone or speaker the system refuses (privacy settings) or that
-    /// is missing: "no microphone" / "no speaker"; anything else: a failure.
+    /// A microphone or speaker the system refuses (privacy settings), that
+    /// is missing, or none at all: "no microphone" / "no speaker"; a busy one: a failure.
     #[test]
     fn a_refused_or_missing_device_is_named() {
         use cpal::ErrorKind as K;
@@ -521,9 +521,19 @@ mod tests {
             ChannelError::Internal(_)
         ));
         assert!(matches!(
-            open_error(Which::Speaker, &e(K::UnsupportedConfig)),
+            open_error(Which::Speaker, &e(K::DeviceBusy)),
             ChannelError::Internal(_)
         ));
+        // No sound card at all (ALSA: "Unknown PCM default"), or a format
+        // it will not give: nothing to talk with.
+        assert_eq!(
+            open_error(Which::Speaker, &e(K::UnsupportedConfig)),
+            ChannelError::NoSpeaker
+        );
+        assert_eq!(
+            open_error(Which::Microphone, &e(K::BackendError)),
+            ChannelError::NoMicrophone
+        );
     }
 
     /// A device asked for by an id the computer does not have.

@@ -636,13 +636,14 @@ fn voice_that_cannot_connect_or_has_no_microphone_ends_the_call_with_its_reason(
             media(&mut c, 21, MediaEvent::Connected);
         }
         let out = media(&mut c, 22, MediaEvent::Failed(problem));
+        let why = match problem {
+            MediaProblem::NoMicrophone | MediaProblem::NoSpeaker => CallEndWhy::HangUp,
+            _ => CallEndWhy::Failed,
+        };
         assert_eq!(
             acts(&out),
             vec![
-                CallOutput::SendPeer(CallMessage::End {
-                    call: A,
-                    why: CallEndWhy::Failed
-                }),
+                CallOutput::SendPeer(CallMessage::End { call: A, why }),
                 CallOutput::Leave,
                 CallOutput::SendRelay(ControlOut::VoiceClose { call: tag(&A) })
             ],

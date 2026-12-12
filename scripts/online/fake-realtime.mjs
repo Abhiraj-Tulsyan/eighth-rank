@@ -75,6 +75,16 @@ export async function startFakeRealtime({ binary = FAKE_REALTIME_BINARY, limitGb
   return {
     voice: { appId, secret, limitGb, apiBase: `${url}/v1` },
     pid: child.pid,
+    /** Drops every UDP datagram both ways (a network that blocks voice), or stops dropping them. */
+    async blackhole(on) {
+      const response = await fetch(`${url}/__fake/blackhole?on=${on ? 1 : 0}`, { method: "POST" });
+      if (!response.ok) throw new Error(`fake-realtime blackhole: HTTP ${response.status}`);
+    },
+    /** Frames forwarded, sessions and requests so far. */
+    async stats() {
+      const response = await fetch(`${url}/__fake/stats`);
+      return response.json();
+    },
     async stop() {
       lines.close();
       await stopGroup(child);

@@ -721,9 +721,7 @@ fn a_long_outage_is_lost_then_replaced_and_the_audio_comes_back() {
         }
         // B kept its session (it never lost the server): only A replaced.
         assert!(
-            !sim.events[1]
-                .iter()
-                .any(|e| *e == crate::Event::State(ChannelState::Reconnecting)),
+            !sim.events[1].contains(&crate::Event::State(ChannelState::Reconnecting)),
             "seed {seed}"
         );
     }
