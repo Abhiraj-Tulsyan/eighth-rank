@@ -22,6 +22,15 @@
 //! The window cannot call the updater plugin directly: capabilities/default.json
 //! grants none of its permissions, so every install goes through [`install`]
 //! and is backed up first.
+//!
+//! **Required updates** (docs/signing.md, "Required updates"): `latest.json`
+//! can mark a release required, but that file is not signed, so the window
+//! blocks only after [`prepare`] has confirmed the update is genuine: the
+//! file downloaded and its signature checked (kept, so the install does not
+//! download it again), or, for a copy that cannot install it itself (.deb,
+//! .rpm), the signature in `latest.json` checked as the release key's for
+//! that version and the file found on the server. Anything else (offline, a
+//! failed download, a bad signature) leaves the app usable.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -29,6 +38,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Serialize;
 use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Runtime};
@@ -264,9 +274,14 @@ pub struct AvailableUpdate {
     /// The new version's page on GitHub.
     pub release_url: String,
     pub install: InstallSupport,
-    /// The release is marked critical (see [`marked_critical`]): the window
-    /// then says so and offers it at every start until it is installed.
+    /// The release is marked critical (see [`marked_critical`]), or required:
+    /// the window then says so and offers it at every start until it is
+    /// installed.
     pub critical: bool,
+    /// The release is marked required (see [`marked_required`]): once
+    /// [`prepare`] has confirmed it is genuine, the window cannot be used until
+    /// it is installed.
+    pub required: bool,
 }
 
 /// Whether `latest.json` marks the release critical (`"critical": true`,
@@ -278,6 +293,18 @@ pub struct AvailableUpdate {
 pub fn marked_critical(manifest: &serde_json::Value) -> bool {
     manifest
         .get("critical")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Whether `latest.json` marks the release required (`"required": true`,
+/// written by the release workflow when the version's CHANGELOG section has a
+/// `### Required` heading). Anything else, or no field (releases before
+/// 0.7.0), is not required. latest.json is not signed: the window blocks only
+/// after [`prepare`] has confirmed the update itself is genuine.
+pub fn marked_required(manifest: &serde_json::Value) -> bool {
+    manifest
+        .get("required")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
 }
@@ -320,10 +347,35 @@ pub struct InstalledUpdate {
     pub previous_release_url: String,
 }
 
+/// How a required update was confirmed genuine by [`prepare`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Confirmed {
+    /// Downloaded and its signature checked against the release key; the
+    /// download is kept for the install.
+    Downloaded,
+    /// This copy cannot install it itself (a .deb or .rpm package, say): the
+    /// signature for this platform in `latest.json` was made by the release
+    /// key for exactly this version, and the file is on the server.
+    Published,
+}
+
+/// A required update [`prepare`] confirmed: the window may now block until it
+/// is installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedUpdate {
+    pub version: String,
+    pub confirmed: Confirmed,
+}
+
 /// The update found by the last check, ready to install, and whether an
 /// install is running.
 pub struct UpdateState {
     pending: Mutex<Option<Update>>,
+    /// A verified download of a required update ([`prepare`]), by version:
+    /// [`install`] uses it instead of downloading the file again.
+    prepared: Mutex<Option<(String, Vec<u8>)>>,
     installing: AtomicBool,
     /// The new version is being put in place (after the download and the
     /// backup): no engine may start then, or on Windows its program would be
@@ -340,6 +392,7 @@ impl Default for UpdateState {
     fn default() -> Self {
         UpdateState {
             pending: Mutex::default(),
+            prepared: Mutex::default(),
             installing: AtomicBool::new(false),
             replacing: AtomicBool::new(false),
             stall_timeout_ms: AtomicU64::new(STALL_TIMEOUT.as_millis() as u64),
@@ -385,6 +438,44 @@ impl UpdateState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    fn set_prepared(&self, version: &str, bytes: Vec<u8>) {
+        *self.prepared.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((version.to_owned(), bytes));
+    }
+
+    /// Whether a verified download of `version` is kept.
+    pub fn is_prepared(&self, version: &str) -> bool {
+        self.prepared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(v, _)| v == version)
+    }
+
+    /// The kept download of `version`, if any (taken: an install that fails
+    /// downloads again, as any install does).
+    fn take_prepared(&self, version: &str) -> Option<Vec<u8>> {
+        let mut prepared = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
+        match prepared.take() {
+            Some((v, bytes)) if v == version => Some(bytes),
+            other => {
+                *prepared = other;
+                None
+            }
+        }
+    }
+
+    /// Drops a kept download unless it is of `version` (what a check found now).
+    fn keep_prepared_only_for(&self, version: Option<&str>) {
+        let mut prepared = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
+        if prepared
+            .as_ref()
+            .is_some_and(|(v, _)| Some(v.as_str()) != version)
+        {
+            *prepared = None;
+        }
     }
 }
 
@@ -470,8 +561,13 @@ pub(crate) async fn check_unless<R: Runtime>(
         .map_err(|e| AppError::Update(e.to_string()))?;
     let found = updater.check().await;
     state.set_pending(None);
+    state.keep_prepared_only_for(match &found {
+        Ok(Some(update)) => Some(update.version.as_str()),
+        _ => None,
+    });
     match found {
         Ok(Some(update)) => {
+            let required = marked_required(&update.raw_json);
             let available = AvailableUpdate {
                 current_version: update.current_version.clone(),
                 version: update.version.clone(),
@@ -483,12 +579,16 @@ pub(crate) async fn check_unless<R: Runtime>(
                     .map(str::to_owned),
                 release_url: release_page(&update.version),
                 install: install_support_here(app),
-                critical: marked_critical(&update.raw_json),
+                // A required release is critical too.
+                critical: marked_critical(&update.raw_json) || required,
+                required,
             };
             log::info!(
                 "update check: {} is available{}",
                 update.version,
-                if available.critical {
+                if available.required {
+                    " (required)"
+                } else if available.critical {
                     " (critical)"
                 } else {
                     ""
@@ -506,6 +606,179 @@ pub(crate) async fn check_unless<R: Runtime>(
             classify(err)
         }
     }
+}
+
+/// A failed download in words: a stalled one says how long nothing came.
+fn download_error(e: tauri_plugin_updater::Error, stall: Duration) -> AppError {
+    match &e {
+        tauri_plugin_updater::Error::Reqwest(r) if r.is_timeout() => AppError::Update(format!(
+            "the download stopped: nothing arrived for {} seconds ({e})",
+            stall.as_secs()
+        )),
+        _ => AppError::Update(e.to_string()),
+    }
+}
+
+/// The release key the app trusts (`plugins.updater.pubkey` in tauri.conf.json).
+fn updater_pubkey<R: Runtime>(app: &AppHandle<R>) -> AppResult<String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("pubkey"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Update("no update key in the app's configuration".into()))
+}
+
+/// Base64 text (a `.sig` file or the public key) decoded to its lines.
+fn minisign_lines(base64_text: &str, what: &str) -> AppResult<Vec<String>> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_text.trim())
+        .map_err(|_| AppError::Update(format!("the {what} is not base64")))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::Update(format!("the {what} is not text")))?;
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
+fn base64_bytes(line: Option<&String>, len: usize, what: &str) -> AppResult<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(line.map(|l| l.trim()).unwrap_or_default())
+        .ok()
+        .filter(|b| b.len() == len)
+        .ok_or_else(|| AppError::Update(format!("the {what} is not a minisign {what}")))
+}
+
+/// Checks, without the file, that `signature` (latest.json's entry for this
+/// platform, a minisign `.sig` file in base64) was made by `pubkey` (the
+/// release key, as tauri.conf.json holds it) for exactly `version`.
+///
+/// minisign signs a file's hash, then signs that signature together with its
+/// trusted comment (which `tauri build` writes as `…\tversion:0.7.1`) with a
+/// second, "global" signature, and only that one is checked here: it proves
+/// the holder of the release key signed a file for that version. latest.json
+/// is not signed, but it cannot make this up. Used for copies that cannot
+/// install the file themselves (.deb, .rpm): they are blocked only when the
+/// version is genuine, without downloading a package they cannot use.
+pub fn signed_for_version(signature: &str, pubkey: &str, version: &str) -> AppResult<()> {
+    let key_lines = minisign_lines(pubkey, "public key")?;
+    let key = base64_bytes(key_lines.get(1), 42, "public key")?;
+    if &key[..2] != b"Ed" {
+        return Err(AppError::Update(
+            "the public key is not an Ed25519 key".into(),
+        ));
+    }
+    let sig_lines = minisign_lines(signature, "signature")?;
+    let sig = base64_bytes(sig_lines.get(1), 74, "signature")?;
+    let trusted = sig_lines
+        .get(2)
+        .and_then(|l| l.strip_prefix("trusted comment: "))
+        .ok_or_else(|| AppError::Update("the signature has no trusted comment".into()))?;
+    let global = base64_bytes(sig_lines.get(3), 64, "signature")?;
+    if sig[2..10] != key[2..10] {
+        return Err(AppError::Update(
+            "the update was signed by another key than the one 8th Rank trusts".into(),
+        ));
+    }
+    let mut signed = sig[10..].to_vec();
+    signed.extend_from_slice(trusted.as_bytes());
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key[10..])
+        .verify(&signed, &global)
+        .map_err(|_| AppError::Update("the update's signature does not verify".into()))?;
+    let signed_version = trusted
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+        .ok_or_else(|| AppError::Update("the signature names no version".into()))?;
+    if signed_version.trim_start_matches('v') != version.trim_start_matches('v') {
+        return Err(AppError::Update(format!(
+            "the update was signed for version {signed_version}, not {version}"
+        )));
+    }
+    Ok(())
+}
+
+/// Asks the server whether `url` is there (a HEAD request, following
+/// redirects as a download does), with the check's time limits.
+async fn file_is_there(url: &str, state: &UpdateState) -> AppResult<()> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("eighth-rank/", env!("CARGO_PKG_VERSION")))
+        .timeout(CHECK_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    #[cfg(test)]
+    let client = match state.test_resolve.lock().unwrap().clone() {
+        Some((host, addrs)) => client.resolve_to_addrs(&host, &addrs),
+        None => client,
+    };
+    #[cfg(not(test))]
+    let _ = state;
+    let response = client
+        .build()
+        .map_err(|e| AppError::Update(e.to_string()))?
+        .head(url)
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::Update(format!("the new version's file could not be reached ({e})"))
+        })?;
+    if !response.status().is_success() {
+        return Err(AppError::Update(format!(
+            "the new version's file is not on the server (HTTP {})",
+            response.status().as_u16()
+        )));
+    }
+    Ok(())
+}
+
+/// Confirms the required update found by the last [`check`] is genuine
+/// before the window blocks (the module comment, "Required updates").
+pub async fn prepare<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &UpdateState,
+) -> AppResult<PreparedUpdate> {
+    prepare_for(state, &install_support_here(app), &updater_pubkey(app)?).await
+}
+
+/// [`prepare`] for a copy installed as `support` says, trusting `pubkey`.
+/// Copies that install updates themselves download the file and check its
+/// signature (kept for the install); others ([`InstallKind::Deb`],
+/// [`InstallKind::Rpm`], or an install that cannot replace itself) check the
+/// signature in latest.json ([`signed_for_version`]) and that the file is
+/// there. A build from source ([`InstallKind::Other`]) is never stopped.
+pub(crate) async fn prepare_for(
+    state: &UpdateState,
+    support: &InstallSupport,
+    pubkey: &str,
+) -> AppResult<PreparedUpdate> {
+    let update = state
+        .pending()
+        .ok_or_else(|| AppError::Update("no update to prepare: check for updates first".into()))?;
+    let version = update.version.clone();
+    if !marked_required(&update.raw_json) {
+        return Err(AppError::Update(format!(
+            "{version} is not marked required: it is not prepared ahead"
+        )));
+    }
+    if support.kind == InstallKind::Other {
+        return Err(AppError::Update(
+            "this copy of 8th Rank was not installed from one of its installers: a required update does not stop it".into(),
+        ));
+    }
+    let confirmed = if support.can_install {
+        if !state.is_prepared(&version) {
+            let bytes = update
+                .download(|_, _| {}, || {})
+                .await
+                .map_err(|e| download_error(e, state.stall_timeout()))?;
+            state.set_prepared(&version, bytes);
+        }
+        Confirmed::Downloaded
+    } else {
+        signed_for_version(&update.signature, pubkey, &version)?;
+        file_is_there(update.download_url.as_str(), state).await?;
+        Confirmed::Published
+    };
+    log::info!("required update {version} confirmed ({confirmed:?})");
+    Ok(PreparedUpdate { version, confirmed })
 }
 
 /// A version written into a backup's name: letters, digits, `.` and `-` only.
@@ -663,7 +936,14 @@ where
 
         let mut downloaded: u64 = 0;
         let mut last_sent: Option<(Option<u32>, u64)> = None;
+        // A required update's file was downloaded and verified already.
+        let prepared = state.updates.take_prepared(&to);
         let download = async {
+            if let Some(bytes) = prepared {
+                log::info!("installing the download of {to} verified before");
+                progress(InstallProgress::Downloading { percent: Some(100) });
+                return Ok(bytes);
+            }
             update
                 .download(
                     |chunk, total| {
@@ -685,15 +965,7 @@ where
                     || {},
                 )
                 .await
-                .map_err(|e| match &e {
-                    tauri_plugin_updater::Error::Reqwest(r) if r.is_timeout() => {
-                        AppError::Update(format!(
-                            "the download stopped: nothing arrived for {} seconds ({e})",
-                            state.updates.stall_timeout().as_secs()
-                        ))
-                    }
-                    _ => AppError::Update(e.to_string()),
-                })
+                .map_err(|e| download_error(e, state.updates.stall_timeout()))
         };
         let backup_path = download_backup_install(
             download,

@@ -22,6 +22,8 @@ import type { Env, ObjectNamespace, RateLimit, RelaySocket } from "../src/env";
 import { createRelay } from "../src/index";
 import { OPEN } from "../src/protocol";
 import { Room } from "../src/room";
+import { FakeGraphql, GRAPHQL_TEST_URL } from "./fake-graphql";
+import { FakeRealtime, VOICE_ENV } from "./fake-realtime";
 
 const CONNECTING = 0;
 const CLOSING = 2;
@@ -277,6 +279,26 @@ export class FakeSql {
   }
 }
 
+/**
+ * The Budget's storage: its SQL and its one alarm. The runtime runs the alarm
+ * only when a test asks (`Runtime.alarm`), so time stays the test's.
+ */
+export class FakeStorage {
+  /** The alarm's time, or null when none is set. */
+  alarm: number | null = null;
+  /** Every change of the alarm, in order (null: deleted). */
+  readonly alarms: (number | null)[] = [];
+  constructor(readonly sql: FakeSql = new FakeSql()) {}
+  setAlarm(time: number): void {
+    this.alarm = time;
+    this.alarms.push(time);
+  }
+  deleteAlarm(): void {
+    this.alarm = null;
+    this.alarms.push(null);
+  }
+}
+
 export interface RuntimeOptions {
   env?: Partial<Env>;
   /** New connections per address per minute (wrangler.toml: 30). */
@@ -294,11 +316,18 @@ export class Runtime {
   readonly worker = createRelay();
   readonly rooms = new Map<string, ObjectHost>();
   readonly limiter: FakeRateLimiter;
-  readonly budgetSql = new FakeSql();
+  readonly budgetStorage = new FakeStorage();
+  readonly budgetSql = this.budgetStorage.sql;
+  /** Cloudflare Realtime's API, faked: with the GraphQL API below, the only addresses the relay may fetch. */
+  readonly realtime = new FakeRealtime();
+  /** Cloudflare's GraphQL Analytics API, faked (asked only when a test sets the analytics settings). */
+  readonly graphql = new FakeGraphql();
   budgetInstance: Budget | null = null;
   budgetCalls: { path: string; body: unknown }[] = [];
   /** Makes the budget fail (as if unreachable), when it returns true. */
   budgetFails: (path: string) => boolean = () => false;
+  /** Makes the budget slow: a call to this path answers only when the promise settles. */
+  budgetWaits: (path: string) => Promise<void> | null = () => null;
   readonly storageTouches: string[] = [];
   readonly closeEventsForServerCloses: boolean;
   private inflight = new Set<Promise<unknown>>();
@@ -332,6 +361,8 @@ export class Runtime {
                   .catch(() => null)
               : null;
           this.budgetCalls.push({ path, body });
+          const slow = this.budgetWaits(path);
+          if (slow) await slow;
           if (this.budgetFails(path)) throw new Error("budget unreachable");
           return this.budget().fetch(request);
         },
@@ -347,6 +378,7 @@ export class Runtime {
       DAILY_REQUEST_ALLOWANCE: "100000",
       GAME_REQUEST_ESTIMATE: "135",
       MESSAGES_PER_REQUEST: "1",
+      ...VOICE_ENV,
       ...options.env,
     };
   }
@@ -365,6 +397,27 @@ export class Runtime {
     );
     vi.stubGlobal("Response", RuntimeResponse);
     vi.stubGlobal("WebSocketRequestResponsePair", AutoResponsePair);
+    // No network: the relay's only outbound requests go to the fake Realtime and GraphQL APIs.
+    vi.stubGlobal("fetch", (input: Request | string, init?: RequestInit) => {
+      const request = new Request(input, init);
+      return request.url === GRAPHQL_TEST_URL
+        ? runtime.graphql.handle(request)
+        : runtime.realtime.handle(request);
+    });
+  }
+
+  /**
+   * Runs the Budget's alarm, as Cloudflare would at its time: only if one is
+   * set and due, unless `force` (a second delivery: alarms run at least once).
+   * Returns whether it ran.
+   */
+  async alarm({ force = false } = {}): Promise<boolean> {
+    await this.settle();
+    const at = this.budgetStorage.alarm;
+    if (!force && (at === null || at > Date.now())) return false;
+    this.budgetStorage.alarm = null; // the runtime clears it before the handler runs
+    await this.track(this.budget().alarm());
+    return true;
   }
 
   host(name: string): ObjectHost {
@@ -377,8 +430,7 @@ export class Runtime {
   }
 
   budget(): Budget {
-    if (!this.budgetInstance)
-      this.budgetInstance = new Budget({ storage: { sql: this.budgetSql } }, this.env);
+    if (!this.budgetInstance) this.budgetInstance = new Budget({ storage: this.budgetStorage }, this.env);
     return this.budgetInstance;
   }
 

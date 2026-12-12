@@ -54,6 +54,24 @@ pub fn get_all(conn: &Connection) -> AppResult<Vec<SettingEntry>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// One stored setting's JSON text (None: never stored).
+pub fn get(conn: &Connection, key: &str) -> AppResult<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// A setting that holds a string or null (anything else: None).
+pub fn get_string(conn: &Connection, key: &str) -> Option<String> {
+    get(conn, key)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str::<Option<String>>(&json).ok().flatten())
+}
+
 pub fn set(conn: &Connection, key: &str, value_json: &str, now_ms: i64) -> AppResult<()> {
     validate_key(key)?;
     validate_value(value_json)?;
@@ -73,6 +91,23 @@ mod tests {
     #[test]
     fn empty_database_has_no_settings() {
         assert!(get_all(&migrated_memory_db()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_setting_and_a_string_one() {
+        let conn = migrated_memory_db();
+        assert_eq!(get(&conn, "call.microphone").unwrap(), None);
+        assert_eq!(get_string(&conn, "call.microphone"), None);
+        set(&conn, "call.microphone", r#""pulseaudio:usb-mic""#, NOW).unwrap();
+        assert_eq!(
+            get_string(&conn, "call.microphone").as_deref(),
+            Some("pulseaudio:usb-mic")
+        );
+        set(&conn, "call.microphone", "null", NOW).unwrap();
+        assert_eq!(get_string(&conn, "call.microphone"), None);
+        set(&conn, "call.speaker", "7", NOW).unwrap();
+        assert_eq!(get(&conn, "call.speaker").unwrap().as_deref(), Some("7"));
+        assert_eq!(get_string(&conn, "call.speaker"), None, "not a string");
     }
 
     #[test]

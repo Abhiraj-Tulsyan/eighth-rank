@@ -40,8 +40,17 @@ import { copyText } from "@/lib/clipboard";
 import { online } from "./backend";
 import { useTick } from "./CreateGame";
 import { canAbort, type OnlineGameState } from "./log";
-import { connectionLine, endMessage, SENDING_AFTER_MS, SLOW_SEND_MS, sendingLine } from "./messages";
+import {
+  connectionLine,
+  endMessage,
+  MISMATCH_TITLE,
+  mismatchReason,
+  SENDING_AFTER_MS,
+  SLOW_SEND_MS,
+  sendingLine,
+} from "./messages";
 import classes from "./Online.module.css";
+import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
 import { Beta } from "./OnlineDialog";
 import {
@@ -65,6 +74,13 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
     return {
       title: "Game aborted",
       reason: end.by === session.role ? "You aborted the game" : "Your friend aborted the game",
+      tone: "neutral",
+    };
+  }
+  if (end.kind === "mismatch") {
+    return {
+      title: MISMATCH_TITLE,
+      reason: mismatchReason(end, session.role),
       tone: "neutral",
     };
   }
@@ -97,7 +113,11 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
     : { title: "Your friend won", reason: `${reason} · ${result}`, tone: "loss" };
 }
 
-/** What waits for a confirmation (a flag, an abort decided from a message not coming). */
+/**
+ * What waits for a confirmation: a flag or an abort (decided from a message not
+ * coming), or any other end while a stamp still waits for the friend's app to
+ * confirm it (docs/online-play.md §9: no end is final before the log is settled).
+ */
 function pendingText(state: OnlineGameState, session: Session): string | null {
   const end = state.end;
   if (!end || isFinal(session)) return null;
@@ -108,7 +128,7 @@ function pendingText(state: OnlineGameState, session: Session): string | null {
       ? "You ran out of time. Waiting for the server to confirm."
       : "Your friend ran out of time. Waiting for their app to confirm.";
   }
-  return null;
+  return "The game is over. Waiting for your friend's app to confirm the result.";
 }
 
 /** "Copy diagnostics": what Rust knows about the connection (never moves, the code or keys). */
@@ -246,7 +266,7 @@ function ConnectionLine({ session, lastPly }: { session: Session; lastPly: numbe
 
 /**
  * An online game: the board with both clocks, the move list, a line about the
- * connection, the chat, and what can be done (offer a draw, resign or abort,
+ * connection, the chat, Talk, and what can be done (offer a draw, resign or abort,
  * answer the friend, rematch, leave). Everything shown comes from the log
  * (`log.ts`); the chat is beside the game, never part of it.
  */
@@ -316,8 +336,9 @@ export function OnlineGame() {
   );
 
   const rematchLine = (() => {
-    if (!final || !state.end || state.end.kind === "illegal") return null;
+    if (!final || !state.end || state.end.kind === "illegal" || state.end.kind === "mismatch") return null;
     if (rematch.left === session.role) return null;
+    if (rematch.mismatch) return <Text size="sm">{MISMATCH_TITLE} No rematch.</Text>;
     if (rematch.left) return <Text size="sm">Your friend left.</Text>;
     if (rematch.offer?.by === session.role)
       return <Text size="sm">Rematch offered. Waiting for your friend…</Text>;
@@ -356,8 +377,10 @@ export function OnlineGame() {
     final &&
     state.end !== null &&
     state.end.kind !== "illegal" &&
+    state.end.kind !== "mismatch" &&
     !session.ended &&
     !rematch.left &&
+    !rematch.mismatch &&
     !rematch.agreed &&
     rematch.offer?.by !== session.role;
 
@@ -508,6 +531,21 @@ export function OnlineGame() {
                 {session.sendError}
               </Alert>
             )}
+            {state.end?.kind === "mismatch" && (
+              <Alert mt="xs" py="xs" color="red" variant="light" data-testid="online-mismatch">
+                <Stack gap="xs">
+                  <Text size="sm" fw={600}>
+                    {MISMATCH_TITLE}
+                  </Text>
+                  <Text size="sm">{mismatchReason(state.end, session.role)}</Text>
+                  <Text size="xs" c="dimmed">
+                    The two apps no longer play the same game, so neither result would be right. Copy the
+                    diagnostics and send them with a report, please: this should never happen.
+                  </Text>
+                  <CopyDiagnostics />
+                </Stack>
+              </Alert>
+            )}
             {session.ended && (
               <Alert mt="xs" py="xs" color="yellow" variant="light" data-testid="online-ended">
                 <Stack gap="xs">
@@ -523,6 +561,9 @@ export function OnlineGame() {
           <MoveList game={game} shownPly={shown.ply - 1} onSelect={(i) => view.showPly(i + 1)} />
 
           <OnlineChat session={session} />
+
+          {/* Talk goes under the chat (owner, 2026-12-12), above the game's buttons. */}
+          <OnlineCall ended={session.ended !== null} />
 
           <Group gap="xs" p="sm" justify="space-between" className={playClasses.actions}>
             <Group gap="xs" wrap="nowrap">

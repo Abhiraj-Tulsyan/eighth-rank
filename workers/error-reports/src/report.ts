@@ -78,10 +78,18 @@ const REPORT: Fields = {
   error: ERROR,
   test: (v) => typeof v === "boolean",
 };
-const OPTIONAL = new Set(["test"]);
+const OPTIONAL: ReadonlySet<string> = new Set(["test"]);
 
-/** The first problem with `value`, or null. Unknown fields, at any level, are problems. */
-export function check(value: unknown, fields: Fields, path: string): string | null {
+/**
+ * The first problem with `value`, or null. Unknown fields, at any level, are
+ * problems; the top-level fields in `optional` may be left out.
+ */
+export function check(
+  value: unknown,
+  fields: Fields,
+  path: string,
+  optional: ReadonlySet<string> = OPTIONAL,
+): string | null {
   if (!isObject(value)) return `${path || "the report"} must be an object`;
   const at = (key: string) => (path ? `${path}.${key}` : key);
   for (const key of Object.keys(value)) {
@@ -89,7 +97,7 @@ export function check(value: unknown, fields: Fields, path: string): string | nu
   }
   for (const [key, rule] of Object.entries(fields)) {
     if (!Object.hasOwn(value, key)) {
-      if (path === "" && OPTIONAL.has(key)) continue;
+      if (path === "" && optional.has(key)) continue;
       return `missing field ${at(key)}`;
     }
     const problem =
@@ -97,7 +105,7 @@ export function check(value: unknown, fields: Fields, path: string): string | nu
         ? rule(value[key])
           ? null
           : `${at(key)} is not valid`
-        : check(value[key], rule, at(key));
+        : check(value[key], rule, at(key), optional);
     if (problem !== null) return problem;
   }
   return null;

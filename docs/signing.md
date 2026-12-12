@@ -113,7 +113,9 @@ Tauri's updater signs update files with its own key pair
    shows this section as "What is new"), and set the same version in `package.json`,
    `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Only if the release fixes a serious
    problem, mark it critical with a `### Critical` heading in that section (see
-   [Critical updates](#critical-updates)).
+   [Critical updates](#critical-updates)); only if no one may go on without it (a security or
+   fair-play hole), mark it required with a `### Required` heading instead (see
+   [Required updates](#required-updates)).
 2. Push the tag `vx.y.z`. The release workflow builds every installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
@@ -131,8 +133,8 @@ Tauri's updater signs update files with its own key pair
    by hand: Actions → Run workflow with the tag, or `pnpm check:published --tag vx.y.z`). It
    fetches `latest.json` from that address the way the app does, asking again for up to two
    minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
-   release for every platform and that its `critical` flag matches the version's CHANGELOG
-   section, then downloads every file and checks its signature against the app's public key and
+   release for every platform and that its `critical` and `required` flags match the version's
+   CHANGELOG section, then downloads every file and checks its signature against the app's public key and
    version. **If it fails, installed copies cannot update to this release**:
    without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
    are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
@@ -182,3 +184,71 @@ field.
 for anything that matters: it changes only the dialog's wording and how often it comes, never what
 is installed or how the download is checked. A forged `"critical": true` could at most show the
 dialog at every start; it cannot get an unsigned or older file installed.
+
+## Required updates
+
+From 0.7.0, a release can be marked **required**: a copy that finds it cannot be used until it is
+installed. There is no Later and no ×; Escape and clicks outside do nothing; the app's pages are
+not drawn underneath. The window says "Update required. This version of 8th Rank has a problem
+that is fixed in X.Y.Z. It must be updated before you can go on.", shows the release notes, and
+offers **Update now** (the usual install: the download checked, the data backed up first,
+"Install without a backup" after a failed backup, then Restart now) and **Quit**. It is meant for
+a hole that must be closed everywhere at once, such as a way to cheat in online games.
+
+**How to mark a release required:** in its CHANGELOG section, a heading of its own, exactly
+`### Required`, with what it fixes under it (people see it in the notes too). A required release
+is critical too: `latest.json` then has `"required": true` and `"critical": true`, so copies
+from 0.5.0 to 0.6.x, which know only critical, show the critical dialog at every start (with
+Later). Only that exact line counts (not `#### Required` or `### Required fixes`), and only in
+the released version's own section. The manifest job (`scripts/updater-manifest.mjs`) writes
+`required` (`true` or `false`, always) and says which in its log; the Published update check
+fails if `latest.json` and the CHANGELOG disagree, if `required` is missing or not `true` or
+`false`, or if a required release is not also critical.
+
+```markdown
+## [0.7.1] — 2026-12-20
+
+### Required
+
+- Fixes a way to cheat in online games.
+```
+
+**The safety rule.** `latest.json` is not signed, so the flag alone never locks anyone out. A copy
+blocks only after it has confirmed the update is genuine (Rust, `updates::prepare`):
+
+- **Copies that update themselves** (Windows setup and MSI, the macOS app, the AppImage):
+  the update is **downloaded and its signature checked** against the release key built into the
+  app, for exactly that version (Tauri's updater). Only then does the window block, and "Update
+  now" installs that same verified download (it is not fetched again, and it is checked once
+  more before it is installed).
+- **.deb and .rpm copies** (no self-update): the window offers **Open the download page** and
+  **Quit**, and says plainly that the new package must be installed. They block only when the
+  signature in `latest.json` for their package was made by the release key for exactly that
+  version, and a HEAD request for the package succeeds (it is on the server). minisign signs
+  each file's hash, then signs that signature together with its "trusted comment" (which `tauri
+  build` writes as `…version:0.7.1`) with a second, "global" signature, and that one can be
+  checked without the file: it proves the holder of the release key signed a package for that
+  version, which a forged `latest.json` cannot make up. The package itself (about 110 MB) is not
+  downloaded, because these copies cannot use it: the person downloads it from the release page.
+  (A HEAD request alone would trust any address a forged `latest.json` names.)
+- **A build from source** (not installed from one of the installers) is never blocked: it gets
+  the critical dialog. A developer working on an older version must not be locked out of it.
+
+If the check cannot be made (offline, the start-up check switched off), or the download, the
+signature or the HEAD request fails, the copy is not blocked: it shows the critical dialog with
+Later, stays usable, and tries again at the next start. A forged `"required": true` can at most
+make a copy ask at every start, as a forged `"critical": true` can.
+
+**When it blocks.** The check runs at start-up (once, in the background, when online and when
+"Check for updates when 8th Rank starts" is on); a check by hand and online play's version gate
+find it too. While the download is confirmed the app stays usable (the status bar says "Version
+X.Y.Z is required" once it is confirmed). It never interrupts a game: it waits while an online
+game goes on (on any page), while a game against the computer or a friend is played on the Play
+page, and while the game review, an error report or the voice offer is open; then it blocks, for
+the rest of that start. (A game against the computer is saved after every move and comes back
+after the update; online play already refuses to start a game on an older version.)
+
+**Who obeys it.** Only copies of 0.7.0 and later: an installed copy can only follow a rule it
+already contains. 0.6.0 and older show the critical dialog, with Later. A copy that is offline,
+or has the start-up check switched off, is not reached until it checks again.
+

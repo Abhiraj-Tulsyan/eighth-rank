@@ -6,15 +6,24 @@
 //! Each start, the app reads one instruction from `<test dir>/command` and
 //! reports what happened as JSON lines in `<test dir>/events.jsonl`:
 //!
-//! - `seed <token>`: store a marker setting and a game, then quit;
+//! - `seed <token>`: store a marker setting and a game, and switch off the
+//!   window's own start-up check (so the window never checks, downloads or
+//!   prepares anything while a test instruction runs), then quit;
 //! - `check`: check for an update and report the result, then quit;
 //! - `install`: check; when an update is found, start the bundled Stockfish
 //!   (as a game does, and left running: the install must stop it before the
 //!   Windows installer replaces it), then install exactly as the Settings page
 //!   does (download, verify the signature, back up, install), then restart
 //!   into the new version (Windows: the installer reopens it);
+//! - `required`: check; the update must be marked required. Confirm it as the
+//!   window does before it blocks (`updates::prepare`: download and verify,
+//!   or for a .deb/.rpm copy the signed version and a HEAD request) and report
+//!   the result; when confirmed and this copy updates itself, install it as
+//!   `install` does (from the download already verified) and restart;
 //! - `report`: report the version, the database, the backups and whether the
-//!   bundled Stockfish starts, then quit.
+//!   bundled Stockfish starts, then quit;
+//! - `stay`: switch the window's start-up check back on and keep the app open
+//!   (at most 10 minutes), to look at what the window does (screenshots).
 //!
 //! Every start reports how this copy was installed (`install.kind`, from the
 //! bundle type the bundler wrote into this copy of the program).
@@ -37,6 +46,10 @@ use crate::updates::{self, InstallProgress, UpdateCheck};
 
 /// How long the bundled Stockfish gets to answer `uci`.
 const ENGINE_WAIT: Duration = Duration::from_secs(30);
+/// How long `stay` keeps the app open.
+const STAY: Duration = Duration::from_secs(600);
+/// The window's start-up check (`updates.checkOnStart`).
+const CHECK_ON_START: &str = "updates.checkOnStart";
 
 const DIR: &str = env!(
     "EIGHTH_RANK_UPDATE_TEST_DIR",
@@ -86,6 +99,13 @@ fn event(mut value: Value) {
 pub fn start<R: Runtime>(app: AppHandle<R>) {
     let command = read_command();
     let version = app.package_info().version.to_string();
+    if command == "stay" {
+        // Before the window loads its settings: it checks at start-up.
+        let state = app.state::<AppState>();
+        if let Err(err) = set_setting(&state, CHECK_ON_START, "true") {
+            event(json!({ "event": "stay-failed", "error": err.to_string() }));
+        }
+    }
     event(json!({
         "event": "started",
         "version": version,
@@ -134,6 +154,13 @@ async fn run<R: Runtime>(app: &AppHandle<R>, command: &str, version: &str) -> i3
             code
         }
         Some("install") => install(app, &state).await,
+        Some("required") => required(app, &state).await,
+        Some("stay") => {
+            event(json!({ "event": "staying" }));
+            tokio::time::sleep(STAY).await;
+            set_command("idle");
+            0
+        }
         Some("report") => {
             report(&state, version).await;
             set_command("idle");
@@ -144,6 +171,44 @@ async fn run<R: Runtime>(app: &AppHandle<R>, command: &str, version: &str) -> i3
             0
         }
     }
+}
+
+/// `required`: what the window does with a required update before it blocks
+/// (it blocks only when `updates::prepare` confirms the update), then the
+/// install from the download already verified.
+async fn required<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
+    let found = match updates::check(app, &state.updates).await {
+        Ok(UpdateCheck::Available(found)) => found,
+        Ok(other) => {
+            event(json!({ "event": "no-update", "result": other }));
+            set_command("idle");
+            return 0;
+        }
+        Err(err) => {
+            event(json!({ "event": "check-failed", "error": err.to_string() }));
+            set_command("idle");
+            return 2;
+        }
+    };
+    event(json!({ "event": "update-found", "update": found }));
+    match updates::prepare(app, &state.updates).await {
+        Ok(prepared) => {
+            event(json!({ "event": "required-confirmed", "prepared": prepared }));
+        }
+        Err(err) => {
+            // The window would stay usable and offer the critical dialog (with Later).
+            event(json!({ "event": "required-not-confirmed", "error": err.to_string() }));
+            set_command("idle");
+            return 5;
+        }
+    }
+    if !found.install.can_install {
+        // The window would offer the download page and Quit.
+        set_command("idle");
+        return 0;
+    }
+    event(json!({ "event": "engine-started", "engine": start_engine(state).await }));
+    finish_install(app, state).await
 }
 
 async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
@@ -163,6 +228,12 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
             return 2;
         }
     }
+    finish_install(app, state).await
+}
+
+/// Installs what the last check found, exactly as the Settings page does, and
+/// restarts into it.
+async fn finish_install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
     let progress = |step: InstallProgress| {
         // Every step but the download percentages.
         if !matches!(step, InstallProgress::Downloading { percent } if percent != Some(100)) {
@@ -189,7 +260,18 @@ async fn install<R: Runtime>(app: &AppHandle<R>, state: &AppState) -> i32 {
     }
 }
 
+fn set_setting(state: &AppState, key: &str, value_json: &str) -> crate::error::AppResult<()> {
+    let db = state
+        .db
+        .as_ref()
+        .map_err(|e| crate::error::AppError::InvalidInput(e.message.clone()))?;
+    crate::db::settings::set(&db.lock(), key, value_json, crate::now_ms())
+}
+
 fn seed(state: &AppState, token: &str) -> crate::error::AppResult<()> {
+    // The window's own start-up check would race the instructions (and
+    // download a required update a second time).
+    set_setting(state, CHECK_ON_START, "false")?;
     let db = state
         .db
         .as_ref()

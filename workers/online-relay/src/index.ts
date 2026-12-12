@@ -15,7 +15,15 @@
 
 import { Budget } from "./budget";
 import type { Env } from "./env";
-import { CLOSE_CODES, type ErrorCode, ROOM_PATTERN, refusal, SUBPROTOCOL } from "./protocol";
+import {
+  CLOSE_CODES,
+  type ErrorCode,
+  OLD_VERSION,
+  ROOM_PATTERN,
+  refusal,
+  subprotocolOf,
+  VERSION,
+} from "./protocol";
 import { Room } from "./room";
 import { sameSecret } from "./signing";
 import {
@@ -33,6 +41,8 @@ export { Budget, Room };
 
 /** The longest range /v1/stats answers in one request (the rows kept). */
 const STATS_MAX_DAYS = 90;
+/** The longest bearer token /v1/stats reads (ours: 64 hex characters). */
+const STATS_TOKEN_MAX = 256;
 
 const answer = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
@@ -67,7 +77,8 @@ async function stats(request: Request, env: Env, url: URL): Promise<Response> {
   if (!(await env.RATE_LIMITER.limit({ key: await limitKey(env, request, "stats") })).success)
     return notFound();
   const token = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
-  if (!(await sameSecret(token, env.STATS_TOKEN))) return notFound();
+  // A token longer than any we make is refused before it is hashed.
+  if (token.length > STATS_TOKEN_MAX || !(await sameSecret(token, env.STATS_TOKEN))) return notFound();
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? "";
   const span = (Date.parse(to) - Date.parse(from)) / 86_400_000;
@@ -102,22 +113,27 @@ export function createRelay() {
       return answer(426, { error: "expected a WebSocket" }, { Upgrade: "websocket" });
     }
     const protocols = offered(request);
+    const version = Number(path[1]);
+    const wanted = subprotocolOf(version);
     // An app of another version reads the close code if we answer with a subprotocol it offered.
-    const ours = protocols.includes(SUBPROTOCOL)
-      ? SUBPROTOCOL
-      : protocols.find((p) => /^eighth-rank\.\d+$/.test(p));
+    const ours = protocols.includes(wanted) ? wanted : protocols.find((p) => /^eighth-rank\.\d+$/.test(p));
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
     if (!(await env.RATE_LIMITER.limit({ key: await limitKey(env, request, "connect") })).success) {
       return refuse("rate-limited", ours);
     }
-    if (path[1] !== "1") return refuse("version", ours, "versions.refused");
-    if (!protocols.includes(SUBPROTOCOL)) {
-      return answer(400, { error: `expected the subprotocol ${SUBPROTOCOL}` });
+    // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
+    // refusal, which 0.6.0 shows as "Update to play online".
+    if (String(version) !== path[1] || version !== VERSION) {
+      if (path[1] === String(OLD_VERSION)) add(waiting, "versions.old");
+      return refuse("version", ours, "versions.refused");
+    }
+    if (!protocols.includes(wanted)) {
+      return answer(400, { error: `expected the subprotocol ${wanted}` });
     }
     const target = /^(create|join|resume)\/([^/]+)$/.exec(path[2] ?? "");
     if (!target?.[2] || !ROOM_PATTERN.test(target[2])) return notFound();
-    if (!env.RELAY_SECRET) return refuse("not-configured", SUBPROTOCOL, "errors.notConfigured");
+    if (!env.RELAY_SECRET) return refuse("not-configured", wanted, "errors.notConfigured");
 
     // The room gets the connection, its country, and the counts waiting here.
     const headers = new Headers(request.headers);
@@ -157,7 +173,7 @@ export function createRelay() {
         if (url.pathname === "/v1/stats") return await stats(request, env, url);
         return await connect(request, env, url);
       } catch {
-        add(waiting, "errors.exception");
+        add(waiting, "errors.exception.worker");
         return answer(500, { error: "the relay failed" });
       }
     },

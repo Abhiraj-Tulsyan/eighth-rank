@@ -12,7 +12,9 @@
  * - CPW: Chess Programming Wiki, https://www.chessprogramming.org/Perft_Results (CC BY-SA 3.0)
  * - Sedlak: Martin Sedlak's suite, https://talkchess.com/viewtopic.php?p=508921#p508921
  *   (also https://gist.github.com/peterellisjones/8c46c28141c162d1d8a0f0badbc9cff9)
- * - tricky: shakmaty tests/tricky.perft and chessops src/chess.test.ts (GPL-3.0-or-later)
+ * - tricky: chessops src/chess.test.ts (GPL-3.0-or-later); the position with the most legal
+ *   moves (218) is not in it, so its counts come from Stockfish 19's `go perft` (the engine
+ *   the app ships; 218, 99 and 19073 at depths 1 to 3).
  *
  * The deep suite (about 14 million positions) runs with PERFT_DEEP=1.
  */

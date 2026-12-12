@@ -28,13 +28,13 @@ const find = (year: number, title?: string) => {
 };
 
 describe("the matches", () => {
-  it("are the 54 title matches and tournaments from 1886 to 2024, oldest first", () => {
-    expect(matches).toHaveLength(54);
+  it("are the 55 title matches and tournaments from 1886 to 2026, oldest first", () => {
+    expect(matches).toHaveLength(55);
     expect(matchLabel(matches[0] as Match)).toBe("1886 · Steinitz – Zukertort");
-    expect(matchLabel(matches.at(-1) as Match)).toBe("2024 · Gukesh – Ding Liren");
+    expect(matchLabel(matches.at(-1) as Match)).toBe("2026 · Sindarov – Gukesh");
     const years = matches.map((m) => m.year);
     expect(years).toEqual([...years].sort((a, b) => a - b));
-    expect(matches.reduce((n, m) => n + m.games.length, 0)).toBe(1162);
+    expect(matches.reduce((n, m) => n + m.games.length, 0)).toBe(1175);
   });
 
   it("name the players of every two-player match as they appear in its games", () => {
@@ -66,6 +66,26 @@ describe("the matches", () => {
     expect(score(2013)).toEqual({ Carlsen: 6.5, Anand: 3.5 });
     expect(score(2018)).toEqual({ Carlsen: 9, Caruana: 6 }); // 6–6, then the rapid tiebreak 3–0
     expect(score(2024)).toEqual({ Gukesh: 7.5, "Ding Liren": 6.5 });
+    // FIDE: Sindarov won 7½–5½ after game 13; game 14 was not played.
+    expect(score(2026)).toEqual({ Sindarov: 7.5, Gukesh: 5.5 });
+  });
+
+  it("2026: the games, colours and results of FIDE's game reports", () => {
+    // FIDE's fact sheet of each game (fide.com, "Salesforce FIDE World Championship Match 2026"):
+    // Sindarov had White in the odd games; decisive games 5 (1–0), 6, 11 and 12 (0–1).
+    const games = find(2026).games;
+    expect(games.map((g) => g.round)).toEqual(Array.from({ length: 13 }, (_, i) => String(i + 1)));
+    expect(games.map((g) => surname(g.white))).toEqual(
+      Array.from({ length: 13 }, (_, i) => (i % 2 === 0 ? "Sindarov" : "Gukesh")),
+    );
+    const draw = "1/2-1/2";
+    expect(games.map((g) => g.result)).toEqual([
+      ...[draw, draw, draw, draw, "1-0", "0-1"],
+      ...[draw, draw, draw, draw, "0-1", "0-1", draw],
+    ]);
+    const days = "11.24 11.25 11.26 11.28 11.29 11.30 12.02 12.03 12.04 12.06 12.07 12.08 12.10";
+    expect(games.map((g) => g.date)).toEqual(days.split(" ").map((day) => `2026.${day}`));
+    expect(games[0]).toMatchObject({ white: "Sindarov, Javokhir", black: "Gukesh,D" });
   });
 
   it("the three tournaments have eight players (1948: five), each meeting every other", () => {
@@ -135,6 +155,7 @@ describe("the games", () => {
     expect(tiebreaks(2012)).toEqual([...Array(12).fill(false), ...Array(4).fill(true)]);
     expect(tiebreaks(2018)).toEqual([...Array(12).fill(false), ...Array(3).fill(true)]);
     expect(tiebreaks(1886).some(Boolean)).toBe(false);
+    expect(tiebreaks(2026).some(Boolean)).toBe(false); // decided in the classical games
   });
 
   it("leave out the two games that were forfeited, never played", () => {

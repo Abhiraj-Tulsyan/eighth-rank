@@ -14,7 +14,7 @@ export { wrongCodeFor } from "../scripts/online/codes.mjs";
 
 import { type ChaosProxy, startChaosProxy } from "../scripts/online/chaos-proxy.mjs";
 import { processesOf } from "../scripts/online/processes.mjs";
-import { type LocalRelay, startRelay } from "../scripts/online/relay.mjs";
+import { type LocalRelay, startRelay, type VoiceSettings } from "../scripts/online/relay.mjs";
 import { type App, AppDriver, freshDataHome, moves, playMove, text, waitUntilStill } from "./driver";
 
 export type Label = "A" | "B";
@@ -54,7 +54,16 @@ export function onlineEnv(label: Label, proxyPort: number): Record<string, strin
 
 /** Starts a relay, two proxies and two apps (by default both the online-test build). */
 export async function startOnline(
-  options: { binaryA?: string; binaryB?: string; connectionsPerMinute?: number; seed?: number } = {},
+  options: {
+    binaryA?: string;
+    binaryB?: string;
+    connectionsPerMinute?: number;
+    seed?: number;
+    /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
+    voice?: VoiceSettings;
+    /** More environment for one app (a computer with no sound device…). */
+    env?: Partial<Record<Label, Record<string, string>>>;
+  } = {},
 ): Promise<Online> {
   const binaries: Record<Label, string> = {
     A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
@@ -68,8 +77,12 @@ export async function startOnline(
     const relay = await startRelay({
       runDir: join(freshDataHome(), "relay"),
       connectionsPerMinute: options.connectionsPerMinute,
+      voice: options.voice ?? null,
     });
-    stops.push(() => relay.stop());
+    stops.push(async () => {
+      await relay.stop();
+      relay.removeSecrets();
+    });
     const target = { host: "127.0.0.1", port: relay.port };
     const seed = options.seed ?? 1;
     const proxies = {
@@ -91,8 +104,8 @@ export async function startOnline(
       await expectNothingLeft(Object.values(binaries));
     });
     const [appA, appB] = await Promise.all([
-      drivers.A.launchApp(homes.A, true, onlineEnv("A", proxies.A.port)),
-      drivers.B.launchApp(homes.B, true, onlineEnv("B", proxies.B.port)),
+      drivers.A.launchApp(homes.A, true, { ...onlineEnv("A", proxies.A.port), ...options.env?.A }),
+      drivers.B.launchApp(homes.B, true, { ...onlineEnv("B", proxies.B.port), ...options.env?.B }),
     ]);
     seats.A = {
       label: "A",
@@ -159,12 +172,22 @@ export async function exists(app: App, id: string): Promise<boolean> {
   return app.$(byTestId(id)).isExisting();
 }
 
+/** What the window shows as text (the page's visible words, not its styles or scripts). */
+export async function visibleText(app: App): Promise<string> {
+  try {
+    const words = await app.execute(() => document.body.innerText);
+    return String(words).replace(/\s+/g, " ").trim();
+  } catch (err) {
+    return `(the page's text could not be read: ${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
 /** Waits until the element with `id` exists; says what the page showed if it never does. */
 export async function waitForTestId(app: App, id: string, timeout = 20_000): Promise<void> {
   try {
     await app.waitUntil(() => exists(app, id), { timeout });
   } catch {
-    throw new Error(`${id} never appeared; the page said: ${(await text(app, "body")).slice(0, 600)}`);
+    throw new Error(`${id} never appeared; the page showed: ${(await visibleText(app)).slice(0, 800)}`);
   }
 }
 
@@ -236,7 +259,7 @@ async function radioTile(app: App, name: string) {
   return app.$(`//button[@role="radio"][.//*[normalize-space(.)="${name}"]]`);
 }
 
-async function chooseSegment(app: App, group: string, label: string) {
+export async function chooseSegment(app: App, group: string, label: string) {
   await clickStill(
     app,
     await app.$(`//*[@aria-label="${group}"]//label[normalize-space(.)="${label}"]`),
@@ -353,6 +376,18 @@ export async function typeInto(app: App, input: Awaited<ReturnType<App["$"]>>, w
   const typed = String(await input.getValue());
   if (typed !== words)
     throw new Error(`the field holds ${JSON.stringify(typed)}, not ${JSON.stringify(words)}`);
+}
+
+/** Chat asks first: `inviter` presses Invite to chat, the other app accepts; both show the box. */
+export async function openChat(inviter: App, friend: App): Promise<void> {
+  await clickTestId(inviter, "online-chat-invite", 30_000);
+  await waitForText(inviter, "online-chat-waiting", "Waiting for your friend…");
+  await waitForText(friend, "online-chat-invited", "Your friend wants to chat.", 30_000);
+  await clickTestId(friend, "online-chat-accept");
+  await Promise.all([
+    waitForTestId(inviter, "online-chat-input", 30_000),
+    waitForTestId(friend, "online-chat-input", 30_000),
+  ]);
 }
 
 /** The chat as shown, oldest first: "You: …" or "Friend: …" (read in the page). */

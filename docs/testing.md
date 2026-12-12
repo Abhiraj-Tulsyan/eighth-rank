@@ -15,9 +15,9 @@ runs what).
 | Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
 | Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
 | Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
-| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
+| Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused; a required update is confirmed (by its verified download, or for the .deb by its signed version and a HEAD request) before it would block, a forged one is not, and it installs from the verified download. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Online-play relay | Vitest on a Node model of the Workers runtime, and the same scenarios in workerd through Miniflare | Every room rule, signing, the budget, the health numbers, hibernation and restarts, property tests; no Room may touch storage or write to the console. See `workers/online-relay/README.md`. | `pnpm relay:test` (its Node tests also in `pnpm test`) |
-| Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check` | Types, lint and formatting | `pnpm check` |
+| Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check`, `scripts/credits-libraries.mjs --check` | Types, lint and formatting; the Credits page's list of libraries is up to date | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
 
 ## Running the tests
@@ -57,6 +57,12 @@ and the smoke test run in a private D-Bus session with no services
 question to the settings portal otherwise waits 25 s for a keyring at every
 app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints
 how long each part of starting and stopping the app took.
+
+One failure does not hide the next: once a job's setup (checkout, tools,
+`pnpm install`, Stockfish) has succeeded, each check in it runs even if an
+earlier one failed (`if: ${{ !cancelled() }}` with the steps it really needs,
+such as the smoke test needing the build), and the Rust tests run with
+`--no-fail-fast`, so every test target reports. The job still ends red.
 
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs, and a screenshot of the
@@ -168,6 +174,12 @@ left to each test file:
     replace a module's dependencies with `vi.mock`.
   - `src/test/isolation.test.tsx` guards all of this: its first test leaves a
     mess everywhere, its second fails if anything is left.
+  - A test that starts the whole app mocks the backend with
+    `mockAppCommands` (`src/test/appCommands.ts`): the commands the app sends
+    by itself at start (`online_saved`, `error_reports_pending`,
+    `update_check`) are answered as a fresh real app answers them, under the
+    test's own handlers, so the output has no "No mock handler registered"
+    lines from them.
 - **Browser tests (Playwright):** each test gets a new browser context (fresh
   page, storage and mocked backend). There is no `beforeAll`, no
   `describe.serial` and no shared page. The test server is never reused
@@ -216,6 +228,12 @@ bug in the test setup: fix the isolation, never the order.
   - Learn → Theoretical draws (`src/features/learn/draws/**`) likewise. Every
     lesson position, question, set of holding moves and quoted line is checked
     with the real Stockfish as the app asks it (see [Theoretical draws](#theoretical-draws));
+  - the puzzles you make (`src/features/customPuzzles/*.ts`: the position editor's rules, the
+    solution, the stored and portable format that lessons will load, the store) stay at 95% of
+    lines, functions and statements, and 90% of branches. Their expected values come from the
+    FIDE Laws (each case names its article) and the PGN standard; the same format is checked in
+    Rust (`db/custom_puzzles.rs`) against the same laws, and the browser tests drag pieces from
+    the palettes onto the board, off it, and around it (`e2e/customPuzzles.spec.ts`);
   - the Rust backend stays at 90% of lines or more (`pnpm coverage:rust`,
     needs `cargo-llvm-cov`), every file counted, the voice code included. CI
     runs it with the voice pack and the virtual microphone and speaker (see
@@ -362,10 +380,18 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   no error report was filed, and the diary holds no move, code, key or ticket.
   `simulated_rooms_*` plays 10,002 games (3,334 rooms of three games) on fixed seeds in ten
   tests side by side: about 23 s on 24 threads, 40 s on 4, 140 s on one. The players chat in
-  them too (about 4 messages a game: ASCII, Hindi, emoji, markup, the longest allowed); each
-  app's window records the friend's chat as shown, and after the room every message sent must
-  have been shown to the friend once with its words, in order, and no diary or session file may
-  hold any of them. Every seed that ever failed is replayed from `sim_regressions.txt` (without
+  them too, and chat asks first: they invite, accept, decline, take back and end chat at any
+  time (both at once too, so invitations cross), and try lines in every state (refused unless
+  open; about 3 lines and 3 refusals a game: ASCII, Hindi, emoji, markup, the longest allowed).
+  One chatting room in ten has an older app on the joiner's side (no marks in its hello): chat
+  is open there without asking, and no invitation may ever be in either log. Each app's window
+  records the friend's chat as shown: each line once with its words, in order, sent while the
+  friend's chat was open, and shown while this window had been told chat is open. After the
+  room the two apps agree on chat (open in the same chat, or closed on both); every line sent
+  in the chat the friend is still in was shown to the friend; and no diary or session file
+  holds any words. The run must have opened chats, shown and dropped lines, refused lines and
+  crossed invitations. Scripted flows (`session_tests.rs`, "Chat asks first") and 150 rough
+  seeds of random presses (`random_chat_on_a_rough_network…`) cover the rest. Every seed that ever failed is replayed from `sim_regressions.txt` (without
   chat, so it keeps its story); a seed replays exactly
   (`SIM_SEED=<n> [SIM_CHAT=1] cargo test --lib online::session::tests::replay_one_seed -- --ignored --nocapture`).
   A soak on fresh seeds runs by hand, e.g. 102,000 games in about 3 minutes:
@@ -421,9 +447,10 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   in a 10+5 game, where both pages record when they draw each second of the clocks (to the
   millisecond) and the two apps must draw your friend's clock within 0.5 s of each other,
   your own clock as the relay will charge it (H16), and the connection line must follow
-  the link (`ONLINE_CLOCK_REPORT=<file>` keeps everything drawn and measured as JSON); A and
-  B chatting during the game through a cut line and with Mute on B (each message once, in
-  order, plain text, the game untouched; WebKitGTK's WebDriver drops emoji and other
+  the link (`ONLINE_CLOCK_REPORT=<file>` keeps everything drawn and measured as JSON); chat
+  asking first (an invitation declined, one accepted, chat ended by either side and opened
+  again); A and B chatting during the game through a cut line, then B ending it (each message
+  once, in order, plain text, the game untouched; WebKitGTK's WebDriver drops emoji and other
   characters outside the Basic Multilingual Plane from what it types, so `typeInto` puts
   those in through the page's own text insertion, as an emoji picker does); a wrong code and
   a code nobody uses. After every flow both apps must
@@ -474,6 +501,105 @@ Ctrl-C in the first terminal stops everything it started (by process id) and rem
 real limit of 30 new connections a minute per address; after many `drop`s in a row it answers
 "Too many attempts"; `--connections-per-minute 300` raises it for a session.
 
+## Voice calls
+
+Voice calls in online games ([voice-channel-plan.md](voice-channel-plan.md)) are tested at every
+layer. No test plays through the computer's speakers or listens to its microphone: Rust and the
+real-app tests use test audio (a tone in, a recording out) or the private PipeWire of
+`pnpm virtual-audio`; none needs Cloudflare except `pnpm voice:live`, which is opt-in.
+
+- **The call's consent machine** (`src-tauri/src/online/call_tests.rs`): every press in every
+  state, the friend's messages, the relay's answers, the voice channel's events and time (the
+  30 s ring, the 25 s wait for the voice connection); stale, replayed and foreign messages; both
+  pressing Talk at once; reconnecting (the schedule 2, 4, 8, 16, 16 s and the give-up at 60 s,
+  back by itself, attempts that wait for the relay link, a call that never connected is never
+  reconnected); the friend's voice not arriving (said after 10 s, the friend asked at most three
+  times); a relay link that drops (the call goes on, `voice-*` messages wait); a friend away for a
+  minute; and a property test (proptest, any sequence of inputs) that nothing joins a call without
+  the person's own Talk or Accept and that the channel is open exactly while the call is.
+- **Codecs** (`message.rs`, `relay.rs`, `keys.rs`, `events.rs`): golden bytes for every call
+  and chat-invitation message, the `calls` and `chat` marks in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
+  the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
+- **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
+  (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
+  relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
+  relay connection while ringing and during a call (both go on), lost voice replaced through the
+  relay (`voice-replace`), the chosen devices reaching the channel (at the start and during a
+  call), closing the window (it hangs up first), and a call that goes on through the end of a game
+  and a rematch.
+- **Two simulated apps through a rough network** (`src-tauri/src/online/call_sim_tests.rs`, on
+  `sim.rs`): random presses by both people on a seeded network that delays, cuts, duplicates and
+  reorders frames, restarts the relay and crashes the apps, and blocks either app's voice network
+  for a while; afterwards the two sides are never in different calls and calls never broke the
+  game. 120 seeds in every run; more with `SIM_CALL_SEEDS=20000 pnpm test:rust -- call_sim` (the
+  failing seed is printed with the trace). The stand-in voice channel behaves as `talk` does: up
+  once the server answered its offer, lost after 4 s of a blocked network, back only with a new
+  offer. Named scenarios: lost voice coming back by itself, both sides losing it at once, voice
+  that never comes back ("Voice was lost." on both sides), a network that blocks voice from the
+  start (each side's notice, never reconnected, the game untouched), the relay link dropping or
+  the relay restarting during a call (the call goes on; the room finds it in the ledger), a drop
+  while ringing, hang up, leaving and the game ending while reconnecting, and a friend whose voice
+  does not arrive being asked to connect again.
+- **The relay** (`workers/online-relay`, `pnpm relay:test`): the `voice-*` signalling, consent at
+  the relay, the monthly ledger (made-up limits: under, at, over, missing, invalid), leases and
+  the alarm, month rollover, Cloudflare's errors and timeouts with no retries, tracks closed on
+  every way a call ends, sizes and rates, `voice-replace` (old tracks and the friend's
+  subscription closed, a new session, both subscribed again, no second lease), both seats
+  replacing at once (one renegotiation at a time per session, as Cloudflare requires: the fake
+  answers 406 otherwise), a lost connection keeping the call and the seat's part rebuilt from the
+  Budget's ledger on its resume, the away seat's tracks closed by the Budget when the call ends,
+  and a scan that no secret or address leaks anywhere, on the Node model and in workerd, with a
+  fake Cloudflare API.
+- **The `talk` crate** (`cargo test -p talk`; under `pnpm virtual-audio` its device tests run
+  too): SFrame (RFC 9605 vectors, wrong keys and tampering never played), Opus, the jitter
+  buffer, levels, resampling, the str0m SDP fix, and whole calls between two channels through a
+  stand-in SFU on localhost (`talk::testing`) and through a seeded lossy network. Reconnecting: a
+  path blocked for a few seconds mid-call is `Reconnecting`, replaced on new sessions and heard
+  again both ways with no frame failing to open (threads, sockets) and the same in the seeded
+  simulation; a network that blocks UDP from the start says `CannotConnect` within the connect
+  timeout and never `Reconnecting`. Devices (with `TestAudio`'s plugged-in list): chosen by id,
+  switched during a call (the friend hears the new microphone), a missing or unplugged one
+  replaced by the default and said once, no default at all an error; under `pnpm virtual-audio`
+  the real microphone and speaker, switching to the second virtual microphone (named through the
+  private PulseAudio server).
+- **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `callDevicesStore.test.ts`,
+  `e2e/onlineCall.spec.ts` in Chromium and WebKit): Talk, "Your friend wants to talk." with
+  Accept and Decline (also with the keyboard), who is speaking, Mute, Hang up, "Reconnecting
+  voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network notices,
+  the "Microphone and speaker" popover (the default first, a choice saved and passed on, a saved
+  device not connected, a device notice during a call), and every message.
+- **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
+  relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
+  computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
+  microphone and the test speaker is recorded: muting one side at a time proves each direction,
+  and the speaker is silent after Hang up. Also: the stand-in's UDP blocked for a few seconds
+  ("Reconnecting voice…" on both, new sessions, heard both ways again), the second virtual
+  microphone chosen during a call (its tone reaches the friend at once), and an app with no
+  sound device at all (`PULSE_SERVER` to nowhere and an ALSA with no card, as CI's runner had):
+  "No microphone found.", "Call ended." for the friend, and the game goes on. CI runs these in the
+  private sound server (`pnpm virtual-audio pnpm e2e:online`, with `pipewire-pulse`).
+- **Through Cloudflare** (opt-in, never in CI): `pnpm voice:live --voice-keys <prefix>` starts the
+  local relay with the Realtime app's keys (read from `<prefix>-app-id` and `<prefix>-app-secret`,
+  never printed) and runs two runners that call each other on test audio (440 and 660 Hz), each
+  hearing the other with no frame failing to decrypt; then one side replaces its session in the
+  middle of the call (as after a lost connection) and both are heard again on Cloudflare's new
+  session. About twenty seconds of two streams.
+
+To try a call by hand on this computer: `pnpm online:local --voice-keys <prefix>` (two windows,
+the local relay with the keys in its `.dev.vars`, deleted when it stops).
+
+**Echo cancelling** (`crates/talk/src/echo_tests.rs`, `call_tests.rs`): silent and
+deterministic, on a simulated room (a direct path after 40–250 ms and about 60 reflections over
+200 ms, 10 dB down) with speech-like talkers made from a seed (a pulse train at a voice's pitch
+through three formant resonators, in syllables and pauses). The echo is taken out by at least
+20 dB once converged at every delay (ITU-T G.168); in a double talk our voice is attenuated by at
+most 3 dB (ITU-T P.340, full duplex) and at most one 20 ms stretch in ten is cut by more than
+10 dB; a delay change in the middle is followed; our voice alone passes within 3 dB; the
+kernels of each instruction set this CPU has agree with the plain code. Through two real
+channels: a friend whose microphone hears its own laptop speaker does not send our voice back
+(at least 20 dB taken out). By ear (opt-in): `pnpm echo:listen --tts-data <folder>` writes WAV
+files of two of the app's voices in a simulated room, before and after.
+
 ## Update test
 
 In-app updates are tested at every layer:
@@ -503,16 +629,33 @@ In-app updates are tested at every layer:
   `?update=critical` and `?updateCheck=held` in the browser build), a failed backup, and links
   that open only the allowed pages. Rust reads `critical` from `latest.json` (true only for
   `true`; a critical release is verified and backed up like any other).
+- **Required updates**: Rust (`src-tauri/src/updates/tests.rs`) reads `required` (true only for
+  `true`, critical too), confirms a required update by downloading and verifying it (kept, so
+  the install does not fetch it again; a changed file, another key, an older version, a missing
+  file, a lost connection or a stalled download are not confirmed), confirms a .deb or .rpm copy
+  by the release key's signature of the version and a HEAD request without downloading (another
+  key, another version, an edited signature, a missing package or no server are not), and never
+  stops a build from source. The store (`updates.test.ts`) and the whole app
+  (`App.test.tsx`, `OnlineScreens.test.tsx`) cover every path: confirmed → blocked with no
+  Later, no ×, Escape and clicks doing nothing, the keyboard kept inside and nothing of the app
+  underneath; Update now with progress, a failed backup and Install without a backup, Try again,
+  Quit; a .deb's download page; not confirmed (download, signature, offline) → the critical
+  dialog with Later and another try at the next start; waiting during a game against the computer
+  and during an online game. The browser tests (`e2e/updates.spec.ts`, `?update=required`,
+  `required-manual`, `required-unconfirmed`, `required-backup-fails`) do the same in Chromium and
+  WebKit.
 - **The release's manifest** (`scripts/lib/updater-manifest.test.ts`): signature checks against
   a signature the Tauri CLI wrote, release file names to manifest entries, the notes, the
-  `critical` flag from a `### Critical` heading in the version's own section (and the command
-  that writes it).
+  `critical` flag from a `### Critical` heading and the `required` flag from a `### Required`
+  heading in the version's own section (required is critical too), and the command that writes
+  them.
 - **The published release** (`scripts/lib/published-update.test.ts`): the check run after
   publishing, against a local server laid out like GitHub's release downloads (redirects
   included) with a key made in the test: a good release (served after a first 404), and each
   way installed copies could fail to update: no `latest.json` after the wait, another version,
-  a file the app cannot read (a `critical` that is not true or false too), a `critical` flag
-  that disagrees with the CHANGELOG, a missing platform, an entry pointing at another version's,
+  a file the app cannot read (a `critical` or `required` that is not true or false too), a
+  `critical` or `required` flag that disagrees with the CHANGELOG, a missing `required`, a
+  required release not marked critical, a missing platform, an entry pointing at another version's,
   repository's or platform's file, changed bytes, another key, a signature for another
   version; and the command's exit codes.
 - **End to end** (`scripts/update-test.mjs`, in CI on all three systems): builds an "old" and a
@@ -536,6 +679,17 @@ In-app updates are tested at every layer:
   before the installer replaces `stockfish.exe` (a locked file stops the passive installer at a
   question, and the new version never opens). The test checks that the engine was running when
   the install began, that it stopped, and that the new version's own Stockfish starts.
+
+  Then required updates, from the old version installed again (`required`, which does what the
+  window does before it blocks, then installs as Update now does): a forged `latest.json`
+  marking the release required with a file whose signature does not match is not confirmed
+  (nothing installed, no backup); on Linux the old .deb's own program (unpacked with
+  `dpkg-deb -x`) is confirmed by the signed version and one HEAD request, without downloading
+  the package, and is not with another key's signature; and the real required update is
+  confirmed by its verified download, installed from it (the file is fetched once), and starts
+  as the new version with the data kept and a new backup. The window's own start-up check is
+  switched off by `seed` so it never races the instructions; `stay` switches it on and keeps the
+  app open, to look at the window (screenshots).
 
   The `update-test` feature is never on in a release: the release workflow builds without
   features, and a Rust test fails if it ever mentions one.

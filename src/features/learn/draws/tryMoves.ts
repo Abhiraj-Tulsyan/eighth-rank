@@ -46,9 +46,21 @@ export function startTry(fen: string): TrySession {
   return { game: newGame(fen), evals: {}, unscored: [], judged: {} };
 }
 
-/** Whether nothing can be tried: the lesson's position is over by the rules (mate, stalemate, a dead position). */
+/** Whether the position is over by the rules (mate, stalemate, a dead position). */
 export function positionOver(fen: string): boolean {
   return gameOutcome(positionFromFen(fen)) !== null;
+}
+
+/**
+ * What a learner can do with a question's position: play on ("play"); play on
+ * in a dead position, where no mate can ever come ("dead": FIDE Laws 5.2.2,
+ * moves get no mark, since none is better than another); or nothing, as the
+ * side to move has no legal move ("none": checkmate or stalemate).
+ */
+export function tryKind(fen: string): "play" | "dead" | "none" {
+  const pos = positionFromFen(fen);
+  if (pos.isCheckmate() || pos.isStalemate()) return "none";
+  return pos.isInsufficientMaterial() ? "dead" : "play";
 }
 
 /** Marks the moves whose positions are known (the evaluations are final: searched to the lessons' depth). */
@@ -70,7 +82,7 @@ export function tryMove(
   to: SquareName,
   promotion?: Role,
 ): TrySession | null {
-  const game = playMove(session.game, from, to, promotion, "record");
+  const game = playMove(session.game, from, to, promotion, "explore");
   return game ? judge({ ...session, game }) : null;
 }
 

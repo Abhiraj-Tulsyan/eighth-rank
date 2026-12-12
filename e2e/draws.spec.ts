@@ -153,6 +153,37 @@ test.describe("learn: theoretical draws", () => {
     expect(await page.locator("body").textContent()).not.toMatch(SCORE);
   });
 
+  test("a dead position: the pieces move, no move is marked, and once one is tried it says why; then the answer", async ({
+    page,
+  }) => {
+    await openLesson(page, "Not enough to mate");
+    await goToStep(page, 3); // White: Ke3, Ng1; Black: Ke6. No mate by any series of moves (FIDE 5.2.2)
+    await expect(tryPart(page)).toContainText("Test your idea");
+    await expect(page.getByTestId("draws-try-dead")).toHaveCount(0); // not said before a move: it is the answer
+    await dragMove(page, "g1", "f3");
+    await expect(page.getByTestId("draws-try-dead")).toContainText(
+      "Dead position: whatever either side plays, nobody can ever checkmate.",
+    );
+    await dragMove(page, "e6", "d5");
+    await expectMoves(page, ["Nf3", "Kd5"]);
+    await expect(tryPart(page).getByTestId("move-quality")).toHaveCount(0);
+    await expect(badge(page)).toHaveCount(0);
+    await tryPart(page).getByRole("button", { name: "Back to the position" }).click();
+    await expect.poll(() => pieceOn(page, "g1")).toBe("white knight");
+    await expect(page.getByTestId("draws-try-dead")).toHaveCount(0);
+    await page.keyboard.press("2");
+    await expect(verdict(page)).toHaveAttribute("data-kind", "right");
+  });
+
+  test("a stalemate: nothing to try, and it says so", async ({ page }) => {
+    await openLesson(page, "Stalemate and perpetual check");
+    await expect(page.getByTestId("draws-try-none")).toHaveText(
+      "Black has no legal move here, so there is nothing to try.",
+    );
+    await page.keyboard.press("2");
+    await expect(verdict(page)).toHaveAttribute("data-kind", "right");
+  });
+
   test("a hold step: a losing move is put back and refuted, with the reply drawn; the holding move", async ({
     page,
   }) => {

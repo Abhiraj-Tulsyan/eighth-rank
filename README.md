@@ -104,7 +104,9 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   - 14 **endgame** positions to play out against Stockfish;
   - **Theoretical draws:** 10 lessons on the endings that hold, then hold them yourself against
     the computer, every move judged by Stockfish's evaluation;
-  - 1,162 **World Championship** games, 1886 to 2024.
+  - **Championships:** 1,175 **World Championship** match games, 1886 to 2026, and **World Rapid**
+    and **World Blitz** 2024 and 2025, open and women's, every board (9,414 games): browse by
+    round, find a player's games, replay any game.
 
 <p align="center">
   <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />
@@ -201,6 +203,11 @@ one computer, the relay keeps a one-way code made from it for two days. To add s
 **Open it on GitHub instead** opens GitHub's form with your words filled in (this needs a GitHub
 account). [Details](docs/error-reports.md#report-an-issue).
 
+Have an idea? **Request a feature**, just below, works the same way: write your idea and what it
+would help you do, and press Send. It becomes a public issue labelled `user report` and
+`enhancement`, with the same three facts about the app and nothing else, and counts towards the
+same 3 a day. [Details](docs/error-reports.md#request-a-feature).
+
 ## Support 8th Rank
 
 8th Rank is free and open source, with no ads and no tracking. If it helps you, you can
@@ -284,4 +291,10 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well.
+[GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well. The
+bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
+games from the lichess broadcasts (the 2026 World Championship match, World Rapid and World Blitz
+2024 and 2025) are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and so is our
+adapted copy of them ([src/features/learn/data/README.md](src/features/learn/data/README.md)). The
+app lists everything it ships, with sources and licences, on its **Credits** page (the link in the
+status bar).

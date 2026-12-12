@@ -27,12 +27,27 @@ import {
   sealed,
   startGame,
 } from "./client";
+import { VOICE_ENV } from "./fake-realtime";
 import { setUp, tearDown } from "./fakes";
-import { FakeSql } from "./runtime";
+import { FakeStorage } from "./runtime";
 
 afterEach(tearDown);
 
-const RELAY_TYPES = new Set(["created", "joined", "peer", "ticket", "receipt", "resumed", "error"]);
+const RELAY_TYPES = new Set([
+  "created",
+  "joined",
+  "peer",
+  "ticket",
+  "receipt",
+  "resumed",
+  "error",
+  "voice-ready",
+  "voice-answer",
+  "voice-offer",
+  "voice-peer",
+  "voice-unavailable",
+  "voice-closed",
+]);
 type Seat = "creator" | "joiner";
 
 const op = fc.oneof(
@@ -55,6 +70,10 @@ const op = fc.oneof(
         '{"type":"cancel"}',
         '{"type":"failed"}',
         '{"type":"resume"}',
+        '{"type":"voice-check","call":"call0001xxxxxxxxxxxxxx"}',
+        '{"type":"voice-open","call":"call0001xxxxxxxxxxxxxx","sdp":"v=0\\r\\nm=audio 9 X 111\\r\\na=mid:0\\r\\n"}',
+        '{"type":"voice-answer","call":"call0001xxxxxxxxxxxxxx","sdp":"v=0\\r\\n"}',
+        '{"type":"voice-close","call":"call0001xxxxxxxxxxxxxx"}',
         "ping",
       ),
       fc.jsonValue().map((v) => JSON.stringify(v)),
@@ -272,13 +291,31 @@ test("whatever a report sends, the Budget stores only the date and whole numbers
     DAILY_REQUEST_ALLOWANCE: "100000",
     GAME_REQUEST_ESTIMATE: "135",
     MESSAGES_PER_REQUEST: "1",
+    ...VOICE_ENV,
   } as Env;
+  const voiceBody = fc.record({
+    room: fc.oneof(fc.constant("7KQ2M"), fc.string({ maxLength: 6 })),
+    call: fc.oneof(fc.constant("call0001xxxxxxxxxxxxxx"), fc.string({ maxLength: 24 })),
+    seat: fc.oneof(fc.constantFrom(0, 1), fc.anything()),
+    session: fc.oneof(fc.constant("5e55"), fc.anything()),
+    mids: fc.oneof(fc.constant(["0", "r1"]), fc.anything()),
+  });
   await fc.assert(
     fc.asyncProperty(
-      fc.array(fc.tuple(fc.constantFrom("/check", "/start", "/report"), fc.anything()), { maxLength: 8 }),
+      fc.array(
+        fc.oneof(
+          fc.tuple(fc.constantFrom("/check", "/start", "/report"), fc.anything()),
+          fc.tuple(
+            fc.constantFrom("/voice/check", "/voice/start", "/voice/sessions", "/voice/renew", "/voice/end"),
+            fc.oneof(voiceBody, fc.anything()),
+          ),
+        ),
+        { maxLength: 8 },
+      ),
       async (calls) => {
-        const sql = new FakeSql();
-        const budget = new Budget({ storage: { sql } }, env);
+        const storage = new FakeStorage();
+        const sql = storage.sql;
+        const budget = new Budget({ storage }, env);
         for (const [path, body] of calls) {
           let text: string;
           try {
@@ -297,6 +334,23 @@ test("whatever a report sends, the Budget stores only the date and whole numbers
           expect(readStats(stats)).toEqual(stats);
           const countries = JSON.parse(String(row.countries));
           expect(readCountries(countries)).toEqual(countries);
+        }
+        for (const row of sql.db.prepare("SELECT * FROM voice_period").all() as Record<string, unknown>[]) {
+          expect(row.period).toMatch(/^\d{4}-\d{2}$/);
+          for (const column of ["reserved", "ended", "calls"])
+            expect(Number.isInteger(row[column]), column).toBe(true);
+        }
+        for (const row of sql.db.prepare("SELECT * FROM voice_lease").all() as Record<string, unknown>[]) {
+          expect(row.room).toBe("7KQ2M");
+          expect(row.call).toBe("call0001xxxxxxxxxxxxxx");
+          const sessions = JSON.parse(String(row.sessions)) as Record<
+            string,
+            { session: string; mids: string[] }
+          >;
+          for (const [seat, tracks] of Object.entries(sessions)) {
+            expect(["0", "1"]).toContain(seat);
+            expect(tracks).toEqual({ session: "5e55", mids: ["0", "r1"] });
+          }
         }
       },
     ),

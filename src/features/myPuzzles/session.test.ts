@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { currentFen, positionFromFen } from "@/features/game/game";
 import { forkPuzzle, personalPuzzle } from "@/test/myPuzzleFixtures";
 import {
-  hintSquare,
+  hintMove,
   isYourTurn,
   markWrong,
   playReply,
@@ -50,12 +50,12 @@ describe("solving a 'find the win' puzzle", () => {
     expect(resultOf(s)).toBe("missed");
 
     let h = startSession(forkPuzzle());
-    expect(hintSquare(h)).toBe("b5");
+    expect(hintMove(h)).toBe("b5c7"); // Nc7+, the fork
     h = takeHint(h);
     h = playRight(h, "b5c7");
-    expect(hintSquare(h)).toBeNull(); // the reply is coming
+    expect(hintMove(h)).toBeNull(); // the reply is coming
     h = playReply(h);
-    expect(hintSquare(h)).toBe("c7");
+    expect(hintMove(h)).toBe("c7a8"); // the next move of yours: a hint again
     h = playRight(h, "c7a8");
     expect(resultOf(h)).toBe("with_hint");
     // A hint and a wrong move: missed.

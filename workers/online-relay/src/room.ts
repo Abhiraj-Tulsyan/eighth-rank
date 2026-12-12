@@ -10,11 +10,27 @@
  * after Cloudflare restarts the object. Every rule with a time limit is checked
  * when an event arrives.
  *
- * Events are handled one at a time, in the order they arrive (`queue`), so a
- * call to the budget cannot interleave with another message of the same room.
+ * Events are handled one at a time, in the order they arrive (`queue`).
+ * Nothing an event does there waits on the network once a game runs: a frame
+ * is stamped with the time it arrived and forwarded at once. What waits on the
+ * Budget object or on Cloudflare's Realtime API (the 30-minute report, a call's
+ * lease, every voice request, a call that ends when a seat leaves, a seat's
+ * part of a call after a resume) runs on a second lane (`side`), also one at a
+ * time and in order, so a slow answer never delays a move (a delay would be
+ * charged to the mover's clock). Every such call gives up after 3 seconds.
  * While the room is awake, `known` holds the same facts as the attachments
- * (every change is written through at once), so that every part of an event
- * works on one copy.
+ * (every change is written through at once), so that both lanes work on one
+ * copy.
+ *
+ * Voice calls (docs/online-relay-protocol.md §11): a seat's part of a call (its
+ * SFU session and tracks) is in its attachment too; the room asks Cloudflare's
+ * Realtime API to publish, subscribe and close, and the Budget object for the
+ * call's lease of the monthly voice budget. A call ends when either seat hangs
+ * up or leaves the room; a seat whose connection is only lost keeps its part
+ * (the media does not go through the relay), and gets it back when it
+ * resumes: from the old connection if that is still here, else from the
+ * Budget's ledger. A seat whose voice connection was lost replaces its
+ * session (`voice-replace`).
  *
  * Health numbers (src/stats.ts): an event's counts (`tallies`) go, at its end,
  * into the attachment of a socket that stays, and from there into the next
@@ -38,12 +54,14 @@ import {
   fromBase64url,
   HEADER_SIZE,
   handshakeAttempt,
+  isVoiceType,
   JOIN_ATTEMPTS,
   JOIN_STALE_MS,
   KIND_HANDSHAKE,
   KIND_SEALED,
   MAX_DROPPED,
   message,
+  OLD_VERSION,
   OPEN,
   otherRole,
   REPORT_EVERY_MS,
@@ -58,11 +76,13 @@ import {
   SEAT_WAIT_MS,
   SUBPROTOCOL,
   sayError,
+  subprotocolOf,
   toBase64url,
   tryClose,
   trySend,
   VERSION,
 } from "./protocol";
+import { closeTracks, newSession, publish, RealtimeError, renegotiate, subscribe } from "./realtime";
 import { readFloor, readReceipt, readTicket, signReceipt, signTicket, type Ticket } from "./signing";
 import {
   add,
@@ -78,6 +98,16 @@ import {
   type StatKey,
   type Stats,
 } from "./stats";
+import {
+  audioMid,
+  CALL_PATTERN,
+  RENEW_BEFORE_MS,
+  RENEW_RETRY_MS,
+  readVoiceSettings,
+  sdpOf,
+  trackOf,
+  type VoiceSettings,
+} from "./voice";
 
 /**
  * pending: a /resume socket that has not sent its ticket yet;
@@ -128,7 +158,43 @@ export interface Facts {
   reported: number;
   /** The relay has closed or dropped it: it no longer counts. */
   gone: boolean;
+  /** A seat in a voice call: its part of it (absent in attachments written before voice). */
+  voice?: VoiceSeat | null;
 }
+
+/** A seat's part of a voice call (§11): its SFU session, its published track, its subscription. */
+export interface VoiceSeat {
+  /** The call's tag (22 base64url characters the apps derive; the relay never sees the call itself). */
+  call: string;
+  session: string;
+  /** The mid of the track this seat publishes, and its name (`s0` creator, `s1` joiner). */
+  mid: string;
+  track: string;
+  /** The mid of this seat's subscription to the friend's track (null until both published). */
+  sub: string | null;
+  /** The seat answered the SFU's offer: it hears the friend. */
+  listening: boolean;
+  /**
+   * The friend replaced its track while this seat's offer was still waiting
+   * for its answer: once that answer came, the subscription is made again
+   * (one renegotiation at a time per session).
+   */
+  resub?: boolean;
+  /** When the call's lease must be renewed (at the next message from either seat). */
+  renewAt: number;
+}
+
+/** Why a call ended (`voice-closed`'s `why`). */
+type EndWhy = "hangup" | "left" | "max-length" | "expired" | "replaced" | "error";
+const END_KEYS: Record<EndWhy, StatKey | null> = {
+  hangup: "voice.ended.hangup",
+  left: "voice.ended.left",
+  "max-length": "voice.ended.maxLength",
+  // The Budget's alarm counts the leases it ends; a room that learns of it later adds nothing.
+  expired: null,
+  replaced: "voice.ended.replaced",
+  error: "voice.ended.error",
+};
 
 interface Socket {
   ws: RelaySocket;
@@ -150,12 +216,33 @@ interface How {
 
 type Control = ({ type: string } & Record<string, unknown>) | null;
 
+/** How long the room waits for the Budget object before it goes on without its answer. */
+export const BUDGET_TIMEOUT_MS = 3_000;
+
+/** The Budget object did not answer in time. */
+class BudgetTimeout extends Error {}
+
+/** What the Budget object answers (src/budget.ts). */
+interface BudgetAnswer {
+  ok: boolean;
+  reason?: string;
+  opensAt?: number;
+  leaseEnd?: number;
+  /** `voice/seat`: the seat's part of the room's call. */
+  call?: string;
+  session?: string;
+  mids?: string[];
+}
+
 function readFacts(ws: RelaySocket): Facts | null {
   const value = ws.deserializeAttachment() as Partial<Facts> | null;
   return value && value.v === 1 && typeof value.room === "string" ? (value as Facts) : null;
 }
 
 const seatOf = (view: View, role: Role) => (role === "creator" ? view.creator : view.joiner);
+
+/** The addresses the Worker hands on: /v<version>/create|join|resume/<room>. */
+const CONNECT_PATH = /^\/v(\d{1,6})\/(create|join|resume)\/([^/]+)$/;
 
 /** What is wrong with a binary frame the room did not accept. */
 function frameProblem(bytes: Bytes, role: Role | null, kind: number): StatKey {
@@ -176,6 +263,12 @@ export class Room {
   private readonly known = new WeakMap<RelaySocket, Facts>();
   /** This event's counts, until they find a socket to stay in (or a report). */
   private tallies: Stats = {};
+  /** The side lane: work that waits on the Budget object or Cloudflare's API, one at a time, in order. */
+  private side: Promise<void> = Promise.resolve();
+  /** The side work the event being handled started (its handler ends after it). */
+  private started: Promise<void>[] = [];
+  /** A call's lease renewal is on its way (one at a time). */
+  private renewing = false;
 
   constructor(
     private readonly ctx: RoomState,
@@ -192,7 +285,7 @@ export class Room {
     return this.run(
       async () => this.carryOut(await this.connect(request)),
       () => {
-        this.count("errors.exception");
+        this.count("errors.exception.connect");
         this.count(closeKey(CLOSE_CODES["relay-error"]));
         return this.carryOut(refusal("relay-error", {}, SUBPROTOCOL));
       },
@@ -200,13 +293,15 @@ export class Room {
   }
 
   webSocketMessage(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+    // The runtime's clock is the time of the last I/O: here, the message's arrival.
+    const arrived = Date.now();
     return this.run(
       async () => {
-        await this.receive(ws, data);
+        await this.receive(ws, data, arrived);
         this.flush();
       },
       async () => {
-        this.count("errors.exception");
+        this.count("errors.exception.message");
         const s = this.socket(ws);
         if (s) await this.close([{ s, code: "relay-error" }]);
         else sayError(ws, "relay-error");
@@ -221,7 +316,7 @@ export class Room {
         await this.closed(ws, code);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
   }
 
@@ -231,21 +326,65 @@ export class Room {
         await this.closed(ws, 1006);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
   }
 
-  /** Runs `task` after the events before it; on an unexpected error, `failed` instead. */
+  /** A close the room failed to handle: nothing more can be done for it but count it. */
+  private failedClose(): void {
+    this.count("errors.exception.close");
+    this.flush();
+  }
+
+  /**
+   * Runs `task` after the events before it; on an unexpected error, `failed`
+   * instead. The next event waits only for `task`; the handler itself ends
+   * when the side work `task` started has ended too.
+   */
   private run<T>(task: () => Promise<T>, failed: () => T | Promise<T>): Promise<T> {
-    const result = this.queue.then(task).catch(async () => {
+    const side: Promise<void>[] = [];
+    const result = this.queue
+      .then(() => {
+        this.started = side;
+        return task();
+      })
+      .catch(async () => {
+        try {
+          return await failed();
+        } catch {
+          return undefined as T; // nothing more can be done for this event
+        }
+      });
+    this.queue = result.catch(() => undefined);
+    return result.then(async (value) => {
+      await Promise.all(side);
+      return value;
+    });
+  }
+
+  /**
+   * Runs `task` on the side lane, after the side work before it, without
+   * holding up the room's events. Never throws: an unexpected error is counted
+   * by what the task was (`voice`: a voice request or a call's end; `budget`: a
+   * report or a renewal). At its end, the seats' parts of a call and the counts
+   * go into attachments (the object may hibernate next).
+   */
+  private later(kind: "voice" | "budget", task: () => Promise<void>): void {
+    const done = this.side.then(async () => {
       try {
-        return await failed();
+        await task();
       } catch {
-        return undefined as T; // nothing more can be done for this event
+        this.count(kind === "voice" ? "errors.exception.voice" : "errors.exception.budget");
+      }
+      try {
+        for (const m of this.members()) if (m.f.voice) this.save(m);
+        this.flush();
+      } catch {
+        // Nothing more can be done for this task.
       }
     });
-    this.queue = result.catch(() => undefined);
-    return result;
+    this.side = done;
+    this.started.push(done);
   }
 
   // ------------------------------------------------------------ reading and writing the room
@@ -274,9 +413,9 @@ export class Room {
     return view;
   }
 
-  /** A time for a stamp or a session: now, but always above the last one this room gave. */
-  private tick(): number {
-    this.last = Math.max(Date.now(), this.last + 1);
+  /** A time for a stamp or a session: `at` (now), but always above the last one this room gave. */
+  private tick(at = Date.now()): number {
+    this.last = Math.max(at, this.last + 1);
     return this.last;
   }
 
@@ -313,6 +452,7 @@ export class Room {
       stats: {},
       reported: now,
       gone: false,
+      voice: null,
     };
   }
 
@@ -332,14 +472,14 @@ export class Room {
   }
 
   /** A refusal of a new connection; its request is counted on a socket that stays, if any. */
-  private refuse(code: ErrorCode, extra: Record<string, unknown> = {}): Response {
+  private refuse(code: ErrorCode, extra: Record<string, unknown> = {}, protocol = SUBPROTOCOL): Response {
     this.count(closeKey(CLOSE_CODES[code]));
     const keeper = this.keeper();
     if (keeper) {
       keeper.f.connections += 1;
       this.save(keeper);
     }
-    return refusal(code, extra, SUBPROTOCOL);
+    return refusal(code, extra, protocol);
   }
 
   /**
@@ -468,8 +608,23 @@ export class Room {
       }
     }
     if (ended) this.gameOver(...ended);
-    // Their requests and counts go to a socket that stays, or to the budget now.
-    const keeper = this.keeper(leaving.map(([s]) => s));
+    // A seat in a call that left the room (its app closed with 1000, or the
+    // relay closed it) ends the call. A connection that was only lost (1006,
+    // or the app's 4000 while it reconnects) keeps it: the media does not go
+    // through the relay, and the seat's part waits in the Budget's ledger for
+    // its resume (or the lease's alarm, if it never comes back).
+    // (On the side lane: a voice request of the seat still on its way there
+    // finishes first, so the call it set up is ended too.)
+    const all = leaving.map(([x]) => x);
+    for (const [s, how] of leaving) {
+      if (!how.byRelay && how.code !== CLOSE_DONE) continue;
+      this.later("voice", async () => {
+        const call = s.f.voice?.call;
+        if (call) await this.endCall(call, "left", all);
+      });
+    }
+    // Their requests and counts go to a socket that stays, or to the budget (after the call's end).
+    const keeper = this.keeper(all);
     if (keeper && !ended) {
       for (const [s] of leaving) this.absorb(keeper, s.f);
       this.save(keeper);
@@ -481,7 +636,12 @@ export class Room {
       used.messages += s.f.messages;
       merge(used.stats, s.f.stats);
     }
-    if (used.connections + used.messages > 0 || ended) await this.report({ ...used, end: !!ended });
+    const end = !!ended;
+    this.later("budget", async () => {
+      merge(used.stats, this.takeTallies()); // what the side work before counted (a call ended above)
+      const counts = used.connections + used.messages > 0 || Object.keys(used.stats).length > 0;
+      if (counts || end) await this.report({ ...used, end });
+    });
   }
 
   /**
@@ -500,14 +660,51 @@ export class Room {
 
   // ------------------------------------------------------------ the budget
 
-  private async budget(path: "check" | "start" | "report", body: object) {
+  /**
+   * A call to the Budget object; it gives up after `BUDGET_TIMEOUT_MS`. A
+   * failure is counted (`errors.budget`, or `errors.budgetTimeout`) and thrown
+   * on: every caller has its own way to go on without the answer.
+   */
+  private async budget(path: string, body: object) {
     const stub = this.env.BUDGET.get(this.env.BUDGET.idFromName("budget"));
-    const response = await stub.fetch(`https://budget/${path}`, {
-      method: "POST",
-      body: JSON.stringify(body),
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new BudgetTimeout());
+      }, BUDGET_TIMEOUT_MS);
     });
-    if (!response.ok) throw new Error(`the budget answered ${response.status}`);
-    return (await response.json()) as { ok: boolean; reason?: string; opensAt?: number };
+    const answer = (async () => {
+      const response = await stub.fetch(`https://budget/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      });
+      if (!response.ok) throw new Error(`the budget answered ${response.status}`);
+      return (await response.json()) as BudgetAnswer;
+    })();
+    answer.catch(() => undefined); // an answer that comes after the time is up is dropped
+    try {
+      return await Promise.race([answer, late]);
+    } catch (error) {
+      this.count(error instanceof BudgetTimeout ? "errors.budgetTimeout" : "errors.budget");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A Realtime API call; a failure is counted by kind (`errors.realtime`, `errors.realtimeTimeout`) and thrown on. */
+  private async rt<T>(call: Promise<T>): Promise<T> {
+    try {
+      return await call;
+    } catch (error) {
+      this.count(
+        error instanceof RealtimeError && error.timedOut ? "errors.realtimeTimeout" : "errors.realtime",
+      );
+      throw error;
+    }
   }
 
   /** Best effort: a lost report only makes the day's numbers a little low. */
@@ -515,7 +712,7 @@ export class Room {
     try {
       await this.budget("report", used);
     } catch {
-      // The budget is unreachable; the game itself goes on.
+      // The budget is unreachable (counted); the game itself goes on.
     }
   }
 
@@ -575,9 +772,17 @@ export class Room {
     } catch {
       // Not JSON: nothing to add.
     }
-    const match = /^\/v1\/(create|join|resume)\/([^/]+)$/.exec(new URL(request.url).pathname);
-    const room = match?.[2] ?? "";
+    const match = CONNECT_PATH.exec(new URL(request.url).pathname);
+    const room = match?.[3] ?? "";
     if (!match || !ROOM_PATTERN.test(room)) return new Response("not found", { status: 404 });
+    // This Worker refuses every other version, but during a deploy the Worker of the one
+    // before (0.6.0's relay served protocol 1) runs side by side with this code for a while:
+    // what it hands on is refused here as this Worker would.
+    if (match[1] !== String(VERSION)) {
+      this.count("versions.refused");
+      if (match[1] === String(OLD_VERSION)) this.count("versions.old");
+      return this.refuse("version", {}, subprotocolOf(Number(match[1])));
+    }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("expected a WebSocket", { status: 426 });
     }
@@ -587,20 +792,19 @@ export class Room {
     }
     const now = Date.now();
     const country = countryOf(request.headers.get(COUNTRY_HEADER));
-    if ((await this.sweep(now)) && match[1] === "join") return this.refuse("expired");
-    if (match[1] === "create") return this.create(room, country);
-    if (match[1] === "join") return this.join(room, now, country);
+    if ((await this.sweep(now)) && match[2] === "join") return this.refuse("expired");
+    if (match[2] === "create") return this.create(room, country);
+    if (match[2] === "join") return this.join(room, now, country);
     return this.accept(this.facts(room, "pending", null, now, country)).response;
   }
 
   private async create(room: string, country: string): Promise<Response> {
     const view = this.view();
     if (view.creator || view.joiner) return this.refuse("in-use");
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     try {
       verdict = await this.budget("check", {});
     } catch {
-      this.count("errors.budget");
       return this.refuse("relay-error");
     }
     if (!verdict.ok) return this.refuse("full", { reason: verdict.reason, opensAt: verdict.opensAt });
@@ -667,7 +871,7 @@ export class Room {
 
   // ------------------------------------------------------------ messages
 
-  private async receive(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+  private async receive(ws: RelaySocket, data: string | ArrayBuffer, arrived: number): Promise<void> {
     const s = this.socket(ws);
     if (!s || s.f.gone) return;
     const now = Date.now();
@@ -700,17 +904,6 @@ export class Room {
     const me = this.socket(ws);
     if (!me || me.f.gone) return;
 
-    if (me.f.kind === "seat" && now - me.f.reported >= REPORT_EVERY_MS) {
-      const view = this.view();
-      for (const seat of [view.creator, view.joiner]) {
-        if (seat) {
-          seat.f.reported = now;
-          this.save(seat);
-        }
-      }
-      await this.report({ ...this.takeCounts(), end: false });
-    }
-
     const control = typeof data === "string" ? readControl(data) : null;
     switch (me.f.kind) {
       case "pending":
@@ -722,7 +915,38 @@ export class Room {
           ? this.creatorJoining(me, bytes, control)
           : this.joinerJoining(me, bytes, control);
       case "seat":
-        return this.sealed(me, bytes, control);
+        // The frame first (stamped with its arrival, forwarded); then the bookkeeping, on the side.
+        await this.sealed(me, bytes, control, arrived);
+        this.bookkeeping(me, now);
+    }
+  }
+
+  /**
+   * After a seat's message: the room's report to the Budget every 30 minutes,
+   * and the call's lease renewal when it is due, both on the side lane.
+   */
+  private bookkeeping(me: Socket, now: number): void {
+    if (now - me.f.reported >= REPORT_EVERY_MS) {
+      const view = this.view();
+      for (const seat of [view.creator, view.joiner]) {
+        if (seat) {
+          seat.f.reported = now;
+          this.save(seat);
+        }
+      }
+      const used = this.takeCounts();
+      this.later("budget", () => this.report({ ...used, end: false }));
+    }
+    const due = this.members().some((m) => m.f.kind === "seat" && m.f.voice && m.f.voice.renewAt <= now);
+    if (due && !this.renewing) {
+      this.renewing = true;
+      this.later("budget", async () => {
+        try {
+          await this.renewCall(Date.now());
+        } finally {
+          this.renewing = false;
+        }
+      });
     }
   }
 
@@ -814,7 +1038,7 @@ export class Room {
     // Games per country: each country of the two seats once ("games with a player from XX").
     const countries: Countries = {};
     for (const s of [creator, joiner]) if (s) countries[s.f.country] = 1;
-    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    let verdict: BudgetAnswer;
     const used = this.takeCounts();
     try {
       verdict = await this.budget("start", { ...used, countries });
@@ -824,7 +1048,6 @@ export class Room {
       creator.f.connections += used.connections;
       creator.f.messages += used.messages;
       this.save(creator);
-      this.count("errors.budget");
       return this.close([
         { s: joiner, code: "relay-error" },
         { s: creator, code: "relay-error" },
@@ -867,10 +1090,12 @@ export class Room {
       ticket: toBase64url(ticket),
       started: s.f.started,
       expires: s.f.started + ROOM_LIFE_MS,
+      voice: true,
     });
   }
 
-  private async sealed(s: Socket, bytes: Bytes | null, control: Control): Promise<void> {
+  private async sealed(s: Socket, bytes: Bytes | null, control: Control, arrived: number): Promise<void> {
+    if (control && isVoiceType(control.type)) return this.voice(s, control);
     const role = s.f.role;
     const frame = bytes && role ? readSealed(bytes, role) : null;
     if (!frame || !role) return this.protocolError(s, bytes, control);
@@ -880,7 +1105,8 @@ export class Room {
       : null;
     if (frame.receipt) this.count(kept === null ? "frames.restamped" : "frames.resent");
     if (frame.seq === 0) this.count("frames.syncs");
-    const stamp = kept ?? this.tick();
+    // A new frame's stamp is the time it reached the relay, whatever it waited for in the room.
+    const stamp = kept ?? this.tick(arrived);
     const view = this.view();
     const other = seatOf(view, otherRole(role));
     const sameGame = other?.f.kind === "seat" && other.f.started === s.f.started ? other : undefined;
@@ -1035,6 +1261,20 @@ export class Room {
     s.f.reported = Date.now();
     if (old) this.replace(s, old);
     this.save(s);
+    // The seat's part of a call goes on with this connection (§11.3, 6), or
+    // comes from the Budget's ledger. On the side lane, after the voice
+    // requests of the old connection still on their way there.
+    this.later("voice", async () => {
+      if (s.f.voice) return;
+      if (old?.f.voice) {
+        s.f.voice = old.f.voice;
+        old.f.voice = null;
+        this.save(old);
+        this.save(s);
+        return;
+      }
+      if (!s.f.gone) await this.rebuildVoice(s);
+    });
     this.count("resumes.ok");
     const other = seatOf(this.view(), otherRole(role));
     const here = other?.f.kind === "seat" && other.f.started === started ? other : undefined;
@@ -1048,8 +1288,39 @@ export class Room {
       state: "started",
       peer: here ? "here" : "away",
       expires: started + ROOM_LIFE_MS,
+      voice: true,
     });
     if (here && !old) this.send(here, "peer", { state: "here" });
+  }
+
+  /**
+   * A seat came back on a new connection with nothing of a call in hand
+   * (its old connection's attachment went with it): its part, if the
+   * Budget's ledger has one for this room and seat. Best effort: without
+   * it, the friend's app asks for a new session when it hears nothing.
+   */
+  private async rebuildVoice(s: Socket): Promise<void> {
+    if (!readVoiceSettings(this.env) || !s.f.role) return;
+    const seat = s.f.role === "creator" ? 0 : 1;
+    let part: BudgetAnswer;
+    try {
+      part = await this.budget("voice/seat", { room: s.f.room, seat });
+    } catch {
+      return;
+    }
+    const mids = part.mids ?? [];
+    if (!part.ok || !part.call || !part.session || !mids[0] || typeof part.leaseEnd !== "number") return;
+    s.f.voice = {
+      call: part.call,
+      session: part.session,
+      mid: mids[0],
+      track: trackOf(seat),
+      sub: mids[1] ?? null,
+      listening: mids.length > 1,
+      renewAt: part.leaseEnd - RENEW_BEFORE_MS,
+    };
+    this.save(s);
+    this.count("voice.rebuilt");
   }
 
   /** The creator comes back to its waiting room (or the room starts again from its code ticket). */
@@ -1083,6 +1354,346 @@ export class Room {
       state: "waiting",
       peer: "none",
       expires: s.f.created + CODE_LIFE_MS,
+      voice: true,
     });
+  }
+
+  // ------------------------------------------------------------ voice calls (§11)
+
+  /**
+   * The seats of `s`'s game (open or about to leave), `s` among them even if it
+   * has left since: a voice request is carried out as of when it arrived (the
+   * room's side lane may reach it after the seat's leaving was handled; the
+   * leaving's own end of the call comes after it).
+   */
+  private gameSeats(s: Socket): Socket[] {
+    const seats = this.members().filter((m) => m.f.kind === "seat" && m.f.started === s.f.started);
+    return seats.some((m) => m.ws === s.ws) ? seats : [...seats, s];
+  }
+
+  /**
+   * A voice message from a seat (the only sockets allowed to send one): read
+   * here, carried out on the side lane (it waits on the Budget and on
+   * Cloudflare), in the order the seats sent them.
+   */
+  private async voice(s: Socket, control: { type: string } & Record<string, unknown>): Promise<void> {
+    const call = typeof control.call === "string" && CALL_PATTERN.test(control.call) ? control.call : null;
+    const sdp = sdpOf(control.sdp);
+    let request: (() => Promise<void>) | null = null;
+    switch (control.type) {
+      case "voice-check":
+        if (call) request = () => this.voiceCheck(s, call);
+        break;
+      case "voice-open": {
+        const mid = sdp ? audioMid(sdp) : null;
+        if (call && sdp && mid) request = () => this.voiceOpen(s, call, sdp, mid);
+        break;
+      }
+      case "voice-answer":
+        if (call && sdp) request = () => this.voiceAnswer(s, call, sdp);
+        break;
+      case "voice-replace": {
+        const mid = sdp ? audioMid(sdp) : null;
+        if (call && sdp && mid) request = () => this.voiceReplace(s, call, sdp, mid);
+        break;
+      }
+      default:
+        // voice-close
+        if (call) request = () => this.voiceClose(s, call);
+    }
+    if (!call || !request) return this.protocolError(s, null, null);
+    const carryOut = request;
+    // A request sent before the seat left is carried out all the same, as if
+    // the events were handled one after the other: a call it sets up is then
+    // ended by the leaving (queued after it).
+    this.later("voice", async () => {
+      try {
+        await carryOut();
+      } catch (error) {
+        // Unexpected: the call ends (or is refused) for a definite answer, then it is counted.
+        if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) await this.endCall(call, "error", [s]);
+        else this.unavailable(s, call, "service");
+        throw error;
+      }
+    });
+  }
+
+  private unavailable(s: Socket, call: string, reason: "month" | "off" | "service" | "busy"): void {
+    if (reason !== "busy") this.count(`voice.refused.${reason}`);
+    this.send(s, "voice-unavailable", { call, reason });
+  }
+
+  private async voiceCheck(s: Socket, call: string): Promise<void> {
+    this.count("voice.checks");
+    if (!readVoiceSettings(this.env)) return this.unavailable(s, call, "off");
+    let verdict: BudgetAnswer;
+    try {
+      verdict = await this.budget("voice/check", {});
+    } catch {
+      return this.unavailable(s, call, "service");
+    }
+    if (!verdict.ok) return this.unavailable(s, call, verdict.reason === "month" ? "month" : "off");
+    this.send(s, "voice-ready", { call });
+  }
+
+  /**
+   * A seat publishes its microphone for `call`: the call's lease, a session
+   * and its track at Cloudflare; when the other seat has published too, each
+   * is subscribed to the other's track. Nobody hears anybody before both opened.
+   */
+  private async voiceOpen(s: Socket, call: string, sdp: string, mid: string): Promise<void> {
+    const settings = readVoiceSettings(this.env);
+    if (!settings) return this.unavailable(s, call, "off");
+    if (s.f.voice?.call === call) return this.unavailable(s, call, "busy");
+    // One call per room: a new call replaces one still on.
+    const other = this.gameSeats(s).find((m) => m.f.voice && m.f.voice.call !== call)?.f.voice?.call;
+    if (other) await this.endCall(other, "replaced", [s]);
+    const room = s.f.room;
+    let verdict: BudgetAnswer;
+    try {
+      verdict = await this.budget("voice/start", { room, call });
+    } catch {
+      return this.unavailable(s, call, "service");
+    }
+    if (!verdict.ok || typeof verdict.leaseEnd !== "number") {
+      return this.unavailable(s, call, verdict.reason === "month" ? "month" : "off");
+    }
+    const seat = s.f.role === "creator" ? 0 : 1;
+    const track = trackOf(seat);
+    let session: string;
+    let answer: string;
+    try {
+      session = await this.rt(newSession(settings.realtime));
+      answer = await this.rt(publish(settings.realtime, session, sdp, mid, track));
+    } catch {
+      this.unavailable(s, call, "service");
+      if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "error", [s]);
+      return this.budgetQuietly("voice/end", { room, call });
+    }
+    s.f.voice = {
+      call,
+      session,
+      mid,
+      track,
+      sub: null,
+      listening: false,
+      renewAt: verdict.leaseEnd - RENEW_BEFORE_MS,
+    };
+    this.save(s);
+    await this.budgetQuietly("voice/sessions", { room, call, seat, session, mids: [mid] });
+    this.send(s, "voice-answer", { call, sdp: answer });
+    const friend = this.gameSeats(s).find((m) => m.ws !== s.ws && m.f.voice?.call === call);
+    if (friend) await this.subscribeBoth(settings, s, friend, call);
+  }
+
+  /** Both seats published `call`: each gets an offer of the other's track (this seat first). */
+  private async subscribeBoth(
+    settings: VoiceSettings,
+    s: Socket,
+    friend: Socket,
+    call: string,
+  ): Promise<void> {
+    for (const [a, b] of [
+      [s, friend],
+      [friend, s],
+    ] as const) {
+      if (!(await this.subscribeTo(settings, a, b, call))) return;
+    }
+  }
+
+  /**
+   * Seat `a` hears `b`'s current track: a new subscription and its offer to
+   * `a`. A subscription `a` already has to an older track of `b` is closed
+   * first; one whose offer is still waiting for `a`'s answer is made again
+   * once that answer came (Cloudflare: one renegotiation at a time per
+   * session). False when Cloudflare failed (the call has ended then).
+   */
+  private async subscribeTo(settings: VoiceSettings, a: Socket, b: Socket, call: string): Promise<boolean> {
+    const mine = a.f.voice;
+    const theirs = b.f.voice;
+    if (!mine || !theirs) return true;
+    if (mine.sub !== null && !mine.listening) {
+      mine.resub = true;
+      this.save(a);
+      return true;
+    }
+    if (mine.sub !== null) {
+      await this.rt(closeTracks(settings.realtime, mine.session, [mine.sub])).catch(() => undefined);
+      mine.sub = null;
+      mine.listening = false;
+    }
+    let offer: string;
+    let mid: string;
+    try {
+      ({ offer, mid } = await this.rt(
+        subscribe(settings.realtime, mine.session, theirs.session, theirs.track),
+      ));
+    } catch {
+      await this.endCall(call, "error", [a, b]);
+      return false;
+    }
+    mine.sub = mid;
+    mine.listening = false;
+    mine.resub = false;
+    this.save(a);
+    await this.budgetQuietly("voice/sessions", {
+      room: a.f.room,
+      call,
+      seat: a.f.role === "creator" ? 0 : 1,
+      session: mine.session,
+      mids: [mine.mid, mid],
+    });
+    this.send(a, "voice-offer", { call, sdp: offer });
+    return true;
+  }
+
+  /**
+   * The seat lost its voice connection (Wi-Fi to a hotspot, sleep): its old
+   * session's tracks and the friend's subscription to them close, a new
+   * session publishes its new offer, and each is subscribed to the other
+   * again. No new lease: the call's goes on (the ledger counts listeners,
+   * not sessions). A seat with no part of the call: as `voice-open` if the
+   * friend is in it; a call the room no longer has: `voice-closed hangup`.
+   */
+  private async voiceReplace(s: Socket, call: string, sdp: string, mid: string): Promise<void> {
+    const settings = readVoiceSettings(this.env);
+    if (!settings) return this.unavailable(s, call, "off");
+    const mine = s.f.voice;
+    const friend = this.gameSeats(s).find((m) => m.ws !== s.ws && m.f.voice?.call === call);
+    if (!mine || mine.call !== call) {
+      if (friend) return this.voiceOpen(s, call, sdp, mid);
+      this.send(s, "voice-closed", { call, why: "hangup" });
+      return;
+    }
+    this.count("voice.replaced");
+    // What Cloudflare sends to the old session (the friend's voice) stops now.
+    await this.rt(
+      closeTracks(settings.realtime, mine.session, mine.sub ? [mine.mid, mine.sub] : [mine.mid]),
+    ).catch(() => undefined);
+    const fpart = friend?.f.voice;
+    if (friend && fpart?.sub && fpart.listening) {
+      await this.rt(closeTracks(settings.realtime, fpart.session, [fpart.sub])).catch(() => undefined);
+      fpart.sub = null;
+      fpart.listening = false;
+      this.save(friend);
+    } else if (friend && fpart?.sub) {
+      fpart.resub = true;
+      this.save(friend);
+    }
+    const seat = s.f.role === "creator" ? 0 : 1;
+    let session: string;
+    let answer: string;
+    try {
+      session = await this.rt(newSession(settings.realtime));
+      answer = await this.rt(publish(settings.realtime, session, sdp, mid, mine.track));
+    } catch {
+      this.unavailable(s, call, "service");
+      return this.endCall(call, "error", [s]);
+    }
+    s.f.voice = { ...mine, session, mid, sub: null, listening: false, resub: false };
+    this.save(s);
+    await this.budgetQuietly("voice/sessions", { room: s.f.room, call, seat, session, mids: [mid] });
+    this.send(s, "voice-answer", { call, sdp: answer });
+    if (friend) await this.subscribeBoth(settings, s, friend, call);
+  }
+
+  /** The seat's answer to the SFU's offer: it hears the friend once Cloudflare has it. */
+  private async voiceAnswer(s: Socket, call: string, sdp: string): Promise<void> {
+    const mine = s.f.voice;
+    // Late (the call ended meanwhile) or said twice: dropped quietly.
+    if (!mine || mine.call !== call || mine.sub === null || mine.listening) return;
+    const settings = readVoiceSettings(this.env);
+    if (!settings) return this.endCall(call, "error", [s]);
+    try {
+      await this.rt(renegotiate(settings.realtime, mine.session, sdp));
+    } catch {
+      return this.endCall(call, "error", [s]);
+    }
+    mine.listening = true;
+    this.save(s);
+    this.send(s, "voice-peer", { call, state: "on" });
+    // The friend replaced its track meanwhile: hear the new one.
+    if (mine.resub) {
+      const friend = this.gameSeats(s).find((m) => m.ws !== s.ws && m.f.voice?.call === call);
+      if (friend) await this.subscribeTo(settings, s, friend, call);
+      else {
+        mine.resub = false;
+        this.save(s);
+      }
+    }
+  }
+
+  private async voiceClose(s: Socket, call: string): Promise<void> {
+    if (this.gameSeats(s).some((m) => m.f.voice?.call === call)) return this.endCall(call, "hangup", [s]);
+    // Nothing of that call here (it ended already): the sender's app settles all the same.
+    this.send(s, "voice-closed", { call, why: "hangup" });
+  }
+
+  /**
+   * Ends `call`: every track of it closed at Cloudflare at once (force: true,
+   * best effort), both seats' parts forgotten, the lease given back to the
+   * Budget (which keeps what the call used), and both seats told. `leaving`:
+   * sockets that have just left the room but were in the call.
+   */
+  private async endCall(call: string, why: EndWhy, leaving: Socket[] = []): Promise<void> {
+    const holders = [...this.members(), ...leaving.filter((l) => l.f.gone)].filter(
+      (m, i, all) => m.f.voice?.call === call && all.findIndex((o) => o.ws === m.ws) === i,
+    );
+    if (holders.length === 0) return;
+    const settings = readVoiceSettings(this.env);
+    const closed: string[] = [];
+    for (const h of holders) {
+      const part = h.f.voice;
+      if (!part) continue;
+      h.f.voice = null;
+      this.save(h);
+      if (!settings) continue; // the secret is gone: Cloudflare's own rule ends idle tracks in 30 s
+      const mids = part.sub ? [part.mid, part.sub] : [part.mid];
+      await this.rt(closeTracks(settings.realtime, part.session, mids)).catch(() => undefined);
+      closed.push(part.session);
+    }
+    // The Budget closes what a seat away still has (its part is only in the ledger).
+    await this.budgetQuietly("voice/end", { room: holders[0]?.f.room, call, closed });
+    const key = END_KEYS[why];
+    if (key) this.count(key);
+    for (const m of this.members()) {
+      if (m.f.kind === "seat" && m.ws.readyState === OPEN) this.send(m, "voice-closed", { call, why });
+    }
+  }
+
+  /** At a message from a seat: the call's lease is renewed when it is due (calls in progress finish). */
+  private async renewCall(now: number): Promise<void> {
+    const parts = this.members()
+      .filter((m) => m.f.kind === "seat" && m.f.voice)
+      .map((m) => ({ m, part: m.f.voice as VoiceSeat }));
+    const first = parts[0];
+    if (!first || Math.min(...parts.map((p) => p.part.renewAt)) > now) return;
+    const call = first.part.call;
+    let verdict: BudgetAnswer;
+    try {
+      verdict = await this.budget("voice/renew", { room: first.m.f.room, call });
+    } catch {
+      for (const { m, part } of parts) {
+        part.renewAt = now + RENEW_RETRY_MS;
+        this.save(m);
+      }
+      return;
+    }
+    if (!verdict.ok || typeof verdict.leaseEnd !== "number") {
+      return this.endCall(call, verdict.reason === "max-length" ? "max-length" : "expired");
+    }
+    for (const { m, part } of parts) {
+      part.renewAt = verdict.leaseEnd - RENEW_BEFORE_MS;
+      this.save(m);
+    }
+  }
+
+  /** A Budget call whose answer the room can do without (it only keeps the ledger right). */
+  private async budgetQuietly(path: string, body: object): Promise<void> {
+    try {
+      await this.budget(path, body);
+    } catch {
+      // Counted by `budget`.
+    }
   }
 }

@@ -16,6 +16,22 @@
 //! control characters. It travels, is sequenced, acknowledged and resent like
 //! a move, but nothing about the game reads it, and its text is never saved
 //! or written to the diary (see `log.rs` and docs/online-play.md §7).
+//!
+//! **Chat invitations** (`0x61–0x64`, in chat's range): chat asks first
+//! (owner, 2026-12-12). An invitation, its acceptance, a decline and the end
+//! of a chat, each naming the chat by its 16 random bytes; they travel like
+//! a call's messages and are not part of the game ([`Message::ChatSignal`]).
+//! A friend's app takes them only if its `hello` said so ([`asks_before_chat`]);
+//! with an app that cannot (0.6.0), chat is open without asking, as it was.
+//!
+//! **Calls** (`0x80–0x85`, from the reserved `0x80–0xFF`; docs/voice-channel-plan.md):
+//! a call's request, accept, decline, end, mute, and "your voice is not
+//! arriving here: connect again" (reconnect). Each names the call by
+//! its 16 random bytes; they travel, are sequenced, acknowledged and resent
+//! like chat, but they are not part of the game ([`Message::Call`], never an
+//! [`OnlineMessage`]), so the window's game log never sees them. A friend's
+//! app takes them only if its `hello` said it can ([`supports_calls`]): an
+//! app that cannot would refuse an unknown type and end the game.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +51,58 @@ pub const MIN_MINUTES: u32 = 1;
 pub const MAX_MINUTES: u32 = 180;
 pub const MAX_INCREMENT: u32 = 60;
 
+/// A board's fingerprint (protocol 2): the first [`BOARD_LEN`] bytes of the
+/// SHA-256 of the position's FEN, its first four fields (placement, side to
+/// move, castling, en passant as chessops writes it), as the window computes
+/// it with chessops. Rust knows no chess: it only carries these bytes.
+pub const BOARD_LEN: usize = 8;
+/// The fingerprint of the usual starting position (no move played yet):
+/// what a `sync` carries before the first move.
+pub const START_FEN4: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
+
+/// The fingerprint of a FEN's first four fields (as the window computes it).
+pub fn board_of(fen4: &str) -> [u8; BOARD_LEN] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(fen4.as_bytes());
+    let mut out = [0u8; BOARD_LEN];
+    out.copy_from_slice(&digest[..BOARD_LEN]);
+    out
+}
+
+/// Tests: a board fingerprint where its value does not matter.
+#[cfg(test)]
+pub const TEST_BOARD: &str = "0123456789abcdef";
+
+/// A fingerprint as the window writes it: 16 lowercase hex digits.
+pub fn board_hex(board: &[u8; BOARD_LEN]) -> String {
+    board.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A fingerprint read from the window's 16 lowercase hex digits.
+pub fn board_from_hex(text: &str) -> Option<[u8; BOARD_LEN]> {
+    if text.len() != 2 * BOARD_LEN
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut out = [0u8; BOARD_LEN];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Where a board mismatch was found: the friend's move (its fingerprint), or
+/// the friend's `sync` (the fingerprint of its current position).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MismatchOn {
+    Move,
+    Sync,
+}
+
 pub mod kind {
     pub const HELLO: u8 = 0x01;
     pub const READY: u8 = 0x02;
@@ -46,12 +114,181 @@ pub mod kind {
     pub const RESIGN: u8 = 0x23;
     pub const ABORT: u8 = 0x24;
     pub const FLAG_CLAIM: u8 = 0x25;
+    /// The boards differ (protocol 2): the game stops on both sides.
+    pub const BOARD_MISMATCH: u8 = 0x26;
     pub const REMATCH_OFFER: u8 = 0x30;
     pub const REMATCH_ACCEPT: u8 = 0x31;
     pub const REMATCH_DECLINE: u8 = 0x32;
     pub const LEAVE: u8 = 0x33;
     /// The first of the range `0x60–0x7F` kept for chat (§7).
     pub const CHAT: u8 = 0x60;
+    /// Chat asks first (chat.rs): an invitation and its answers.
+    pub const CHAT_INVITE: u8 = 0x61;
+    pub const CHAT_ACCEPT: u8 = 0x62;
+    pub const CHAT_DECLINE: u8 = 0x63;
+    pub const CHAT_END: u8 = 0x64;
+    /// Calls (`0x80–0x8F`, from the reserved range; docs/voice-channel-plan.md).
+    pub const CALL_REQUEST: u8 = 0x80;
+    pub const CALL_ACCEPT: u8 = 0x81;
+    pub const CALL_DECLINE: u8 = 0x82;
+    pub const CALL_END: u8 = 0x83;
+    pub const CALL_MUTE: u8 = 0x84;
+    pub const CALL_RECONNECT: u8 = 0x85;
+}
+
+/// The build metadata an app that can take calls adds to its version in
+/// `hello` (`0.7.0+calls.chat`). Apps of 0.6.0 read the friend's version and
+/// ignore it, so this tells nothing to them and everything to us.
+pub const CALLS_MARK: &str = "calls";
+/// The build metadata an app adds when its chat asks first: it takes chat
+/// invitations (`0x61–0x64`) and shows the friend's chat only once both agreed.
+pub const CHAT_MARK: &str = "chat";
+
+/// The version this app says in `hello`: its own, marked as able to take
+/// calls and chat invitations. A version too long to carry both marks
+/// (hello's limit is [`MAX_APP_VERSION`] bytes) goes without either, so the
+/// friend's app treats it as an old one: no calls, chat open without asking.
+pub fn hello_version(app_version: &str) -> String {
+    let joiner = if app_version.contains('+') { '.' } else { '+' };
+    let marked = format!("{app_version}{joiner}{CALLS_MARK}.{CHAT_MARK}");
+    if marked.len() <= MAX_APP_VERSION {
+        marked
+    } else {
+        app_version.chars().take(MAX_APP_VERSION).collect()
+    }
+}
+
+/// Whether a version's build metadata (the part after `+`) holds `mark` as
+/// one of its dot-separated identifiers.
+fn has_mark(app_version: &str, mark: &str) -> bool {
+    app_version
+        .split_once('+')
+        .is_some_and(|(_, build)| build.split('.').any(|id| id == mark))
+}
+
+/// Whether a friend's `hello` version says its app takes calls.
+pub fn supports_calls(app_version: &str) -> bool {
+    has_mark(app_version, CALLS_MARK)
+}
+
+/// Whether a friend's `hello` version says its chat asks first (it takes
+/// chat invitations). Without it the friend's app is older: chat is open
+/// without asking, and no invitation is ever sent to it.
+pub fn asks_before_chat(app_version: &str) -> bool {
+    has_mark(app_version, CHAT_MARK)
+}
+
+/// A chat's id: 16 random bytes, new for every invitation.
+pub type ChatId = [u8; 16];
+
+/// What a chat invitation message says (chat.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChatSignal {
+    /// "I want to chat."
+    Invite {
+        chat: ChatId,
+    },
+    /// Consent: the friend pressed Accept (or both invited at once).
+    Accept {
+        chat: ChatId,
+    },
+    Decline {
+        chat: ChatId,
+    },
+    /// The chat ends for both (End chat), or an invitation is taken back.
+    End {
+        chat: ChatId,
+    },
+}
+
+impl ChatSignal {
+    pub fn chat(&self) -> ChatId {
+        match *self {
+            ChatSignal::Invite { chat }
+            | ChatSignal::Accept { chat }
+            | ChatSignal::Decline { chat }
+            | ChatSignal::End { chat } => chat,
+        }
+    }
+
+    pub fn kind(&self) -> u8 {
+        match self {
+            ChatSignal::Invite { .. } => kind::CHAT_INVITE,
+            ChatSignal::Accept { .. } => kind::CHAT_ACCEPT,
+            ChatSignal::Decline { .. } => kind::CHAT_DECLINE,
+            ChatSignal::End { .. } => kind::CHAT_END,
+        }
+    }
+}
+
+/// A call's id: 16 random bytes, new for every call (its keys come from it).
+pub type CallId = [u8; 16];
+
+/// Why a call ended, as the side that ended it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallEndWhy {
+    /// Someone pressed Hang up (or left the game).
+    HangUp,
+    /// Nobody answered in time (the caller gave up).
+    NoAnswer,
+    /// Voice could not start or went wrong on this side.
+    Failed,
+    /// Voice was lost and did not come back (reconnecting gave up).
+    Lost,
+}
+
+/// What a call message says (docs/voice-channel-plan.md, §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallMessage {
+    /// "I want to talk."
+    Request {
+        call: CallId,
+    },
+    /// Consent: the friend pressed Accept (or both pressed Talk at once).
+    Accept {
+        call: CallId,
+    },
+    Decline {
+        call: CallId,
+    },
+    End {
+        call: CallId,
+        why: CallEndWhy,
+    },
+    /// The sender's microphone is muted (or not).
+    Mute {
+        call: CallId,
+        muted: bool,
+    },
+    /// "Your voice has not been arriving here (and you are not muted):
+    /// make a new voice connection." (docs/voice-channel-plan.md §4.6)
+    Reconnect {
+        call: CallId,
+    },
+}
+
+impl CallMessage {
+    pub fn call(&self) -> CallId {
+        match *self {
+            CallMessage::Request { call }
+            | CallMessage::Accept { call }
+            | CallMessage::Decline { call }
+            | CallMessage::End { call, .. }
+            | CallMessage::Mute { call, .. }
+            | CallMessage::Reconnect { call } => call,
+        }
+    }
+
+    pub fn kind(&self) -> u8 {
+        match self {
+            CallMessage::Request { .. } => kind::CALL_REQUEST,
+            CallMessage::Accept { .. } => kind::CALL_ACCEPT,
+            CallMessage::Decline { .. } => kind::CALL_DECLINE,
+            CallMessage::End { .. } => kind::CALL_END,
+            CallMessage::Mute { .. } => kind::CALL_MUTE,
+            CallMessage::Reconnect { .. } => kind::CALL_RECONNECT,
+        }
+    }
 }
 
 /// A colour.
@@ -111,12 +348,14 @@ impl GameSetup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum OnlineMessage {
-    /// A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time.
+    /// A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time and
+    /// the fingerprint of the board after it (16 hex digits; see [`BOARD_LEN`]).
     Move {
         ply: u32,
         uci: String,
         #[serde(rename = "thinkMs")]
         think_ms: u32,
+        board: String,
     },
     /// A draw offer, made when `ply` half-moves had been played.
     DrawOffer {
@@ -145,6 +384,13 @@ pub enum OnlineMessage {
     Chat {
         text: String,
     },
+    /// The sender's window found that the two boards differ (a move's or a
+    /// sync's fingerprint is not its own board's): the game stops on both
+    /// sides, unfinished. `ply`: the moves played when it was found.
+    BoardMismatch {
+        ply: u32,
+        on: MismatchOn,
+    },
 }
 
 impl OnlineMessage {
@@ -162,6 +408,7 @@ impl OnlineMessage {
             OnlineMessage::RematchDecline => kind::REMATCH_DECLINE,
             OnlineMessage::Leave => kind::LEAVE,
             OnlineMessage::Chat { .. } => kind::CHAT,
+            OnlineMessage::BoardMismatch { .. } => kind::BOARD_MISMATCH,
         }
     }
 
@@ -173,16 +420,23 @@ impl OnlineMessage {
     /// Whether it is well formed (not whether it is legal in the game).
     pub fn check(&self) -> Result<(), MessageError> {
         match self {
-            OnlineMessage::Move { ply, uci, .. } => {
+            OnlineMessage::Move {
+                ply, uci, board, ..
+            } => {
                 if *ply > u32::from(u16::MAX) {
                     return Err(MessageError::BadBody("ply out of range"));
                 }
                 if !uci_ok(uci.as_bytes()) {
                     return Err(MessageError::BadBody("not a UCI move"));
                 }
+                if board_from_hex(board).is_none() {
+                    return Err(MessageError::BadBody("not a board fingerprint"));
+                }
                 Ok(())
             }
-            OnlineMessage::DrawOffer { ply } if *ply > u32::from(u16::MAX) => {
+            OnlineMessage::DrawOffer { ply } | OnlineMessage::BoardMismatch { ply, .. }
+                if *ply > u32::from(u16::MAX) =>
+            {
                 Err(MessageError::BadBody("ply out of range"))
             }
             OnlineMessage::DrawDecline { offer_seq } | OnlineMessage::DrawAccept { offer_seq }
@@ -255,6 +509,11 @@ pub struct Sync {
     /// `stamps_from` on (0 where it has none).
     pub stamps_from: u64,
     pub stamps: Vec<u64>,
+    /// The sender's current position (protocol 2): the moves played in
+    /// this game as its log holds them, and the fingerprint of the board
+    /// after them (the start position's before any move).
+    pub plies: u16,
+    pub board: [u8; BOARD_LEN],
 }
 
 /// Everything a sealed frame can say.
@@ -264,6 +523,10 @@ pub enum Message {
     Ready,
     Sync(Sync),
     Game(OnlineMessage),
+    /// A call's signal: logged, but not part of the game.
+    Call(CallMessage),
+    /// A chat invitation or its answer: logged, but not part of the game.
+    ChatSignal(ChatSignal),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -281,6 +544,8 @@ impl Message {
             Message::Ready => kind::READY,
             Message::Sync(_) => kind::SYNC,
             Message::Game(g) => g.kind(),
+            Message::Call(c) => c.kind(),
+            Message::ChatSignal(c) => c.kind(),
         }
     }
 
@@ -338,6 +603,8 @@ impl Message {
                 w.u64(s.own_upto);
                 w.u64(s.want_from);
                 w.u64(s.stamps_from);
+                w.u16(s.plies);
+                w.bytes(&s.board);
                 w.u8(s.stamps.len() as u8);
                 for &t in &s.stamps {
                     w.u64(t);
@@ -346,11 +613,25 @@ impl Message {
             Message::Game(g) => {
                 g.check()?;
                 match g {
-                    OnlineMessage::Move { ply, uci, think_ms } => {
+                    OnlineMessage::Move {
+                        ply,
+                        uci,
+                        think_ms,
+                        board,
+                    } => {
                         w.u16(*ply as u16);
                         w.u8(uci.len() as u8);
                         w.bytes(uci.as_bytes());
                         w.u32(*think_ms);
+                        // Checked above: 16 hex digits.
+                        w.bytes(&board_from_hex(board).unwrap_or_default());
+                    }
+                    OnlineMessage::BoardMismatch { ply, on } => {
+                        w.u16(*ply as u16);
+                        w.u8(match on {
+                            MismatchOn::Move => 0,
+                            MismatchOn::Sync => 1,
+                        });
                     }
                     OnlineMessage::DrawOffer { ply } => w.u16(*ply as u16),
                     OnlineMessage::DrawDecline { offer_seq }
@@ -363,6 +644,20 @@ impl Message {
                     _ => {}
                 }
             }
+            Message::Call(c) => {
+                w.bytes(&c.call());
+                match c {
+                    CallMessage::End { why, .. } => w.u8(match why {
+                        CallEndWhy::HangUp => 0,
+                        CallEndWhy::NoAnswer => 1,
+                        CallEndWhy::Failed => 2,
+                        CallEndWhy::Lost => 3,
+                    }),
+                    CallMessage::Mute { muted, .. } => w.u8(u8::from(*muted)),
+                    _ => {}
+                }
+            }
+            Message::ChatSignal(c) => w.bytes(&c.chat()),
         }
         Ok(w.finish())
     }
@@ -416,6 +711,9 @@ impl Message {
                 let own_upto = r.u64()?;
                 let want_from = r.u64()?;
                 let stamps_from = r.u64()?;
+                let plies = r.u16()?;
+                let mut board = [0u8; BOARD_LEN];
+                board.copy_from_slice(r.bytes(BOARD_LEN)?);
                 let count = usize::from(r.u8()?);
                 if count > MAX_SYNC_STAMPS {
                     return Err(MessageError::BadBody("too many stamps"));
@@ -427,6 +725,8 @@ impl Message {
                     want_from,
                     stamps_from,
                     stamps,
+                    plies,
+                    board,
                 })
             }
             kind::MOVE => {
@@ -437,8 +737,23 @@ impl Message {
                 }
                 let uci = String::from_utf8_lossy(r.bytes(len)?).into_owned();
                 let think_ms = r.u32()?;
-                Message::Game(OnlineMessage::Move { ply, uci, think_ms })
+                let mut board = [0u8; BOARD_LEN];
+                board.copy_from_slice(r.bytes(BOARD_LEN)?);
+                Message::Game(OnlineMessage::Move {
+                    ply,
+                    uci,
+                    think_ms,
+                    board: board_hex(&board),
+                })
             }
+            kind::BOARD_MISMATCH => Message::Game(OnlineMessage::BoardMismatch {
+                ply: u32::from(r.u16()?),
+                on: match r.u8()? {
+                    0 => MismatchOn::Move,
+                    1 => MismatchOn::Sync,
+                    _ => return Err(MessageError::BadBody("not where a mismatch was found")),
+                },
+            }),
             kind::DRAW_OFFER => Message::Game(OnlineMessage::DrawOffer {
                 ply: u32::from(r.u16()?),
             }),
@@ -464,6 +779,44 @@ impl Message {
                     .map_err(|_| MessageError::BadBody("a chat message that is not UTF-8"))?
                     .to_owned();
                 Message::Game(OnlineMessage::Chat { text })
+            }
+            kind::CHAT_INVITE..=kind::CHAT_END => {
+                let mut chat = [0u8; 16];
+                chat.copy_from_slice(r.bytes(16)?);
+                Message::ChatSignal(match kind {
+                    kind::CHAT_INVITE => ChatSignal::Invite { chat },
+                    kind::CHAT_ACCEPT => ChatSignal::Accept { chat },
+                    kind::CHAT_DECLINE => ChatSignal::Decline { chat },
+                    _ => ChatSignal::End { chat },
+                })
+            }
+            kind::CALL_REQUEST..=kind::CALL_RECONNECT => {
+                let mut call = [0u8; 16];
+                call.copy_from_slice(r.bytes(16)?);
+                Message::Call(match kind {
+                    kind::CALL_REQUEST => CallMessage::Request { call },
+                    kind::CALL_ACCEPT => CallMessage::Accept { call },
+                    kind::CALL_DECLINE => CallMessage::Decline { call },
+                    kind::CALL_RECONNECT => CallMessage::Reconnect { call },
+                    kind::CALL_END => CallMessage::End {
+                        call,
+                        why: match r.u8()? {
+                            0 => CallEndWhy::HangUp,
+                            1 => CallEndWhy::NoAnswer,
+                            2 => CallEndWhy::Failed,
+                            3 => CallEndWhy::Lost,
+                            _ => return Err(MessageError::BadBody("not a reason to end a call")),
+                        },
+                    },
+                    _ => CallMessage::Mute {
+                        call,
+                        muted: match r.u8()? {
+                            0 => false,
+                            1 => true,
+                            _ => return Err(MessageError::BadBody("not a mute state")),
+                        },
+                    },
+                })
             }
             other => return Err(MessageError::UnknownType(other)),
         };
@@ -499,7 +852,7 @@ impl Writer {
     fn finish(self) -> [u8; BODY_LEN] {
         let mut out = [0u8; BODY_LEN];
         // Every body above is at most 1 + 1 + 32 + 1 + 5 (hello),
-        // 8 × 4 + 1 + 16 × 8 = 161 (sync) or 1 + 200 (chat) bytes.
+        // 8 × 4 + 2 + 8 + 1 + 16 × 8 = 171 (sync) or 1 + 200 (chat) bytes.
         out[..self.0.len()].copy_from_slice(&self.0);
         out
     }
@@ -572,6 +925,8 @@ mod tests {
                 own_upto: 9,
                 want_from: 3,
                 stamps_from: 2,
+                plies: 65_535,
+                board: [0xFF; BOARD_LEN],
                 stamps: (0..16).map(|i| 1_765_400_000_000 + i).collect(),
             }),
         ];
@@ -580,11 +935,13 @@ mod tests {
                 ply: 0,
                 uci: "e2e4".into(),
                 think_ms: 1234,
+                board: crate::online::message::TEST_BOARD.into(),
             },
             OnlineMessage::Move {
                 ply: 65535,
                 uci: "a7a8n".into(),
                 think_ms: u32::MAX,
+                board: crate::online::message::TEST_BOARD.into(),
             },
             OnlineMessage::DrawOffer { ply: 17 },
             OnlineMessage::DrawDecline { offer_seq: 4 },
@@ -596,6 +953,14 @@ mod tests {
             OnlineMessage::RematchAccept,
             OnlineMessage::RematchDecline,
             OnlineMessage::Leave,
+            OnlineMessage::BoardMismatch {
+                ply: 0,
+                on: MismatchOn::Move,
+            },
+            OnlineMessage::BoardMismatch {
+                ply: 65_535,
+                on: MismatchOn::Sync,
+            },
             OnlineMessage::Chat { text: "gg".into() },
             OnlineMessage::Chat {
                 text: "नमस्ते, good game! 👋".into(),
@@ -605,6 +970,42 @@ mod tests {
             },
         ] {
             all.push(Message::Game(g));
+        }
+        let call = [0xA5; 16];
+        for c in [
+            CallMessage::Request { call },
+            CallMessage::Accept { call },
+            CallMessage::Decline { call },
+            CallMessage::End {
+                call,
+                why: CallEndWhy::HangUp,
+            },
+            CallMessage::End {
+                call,
+                why: CallEndWhy::NoAnswer,
+            },
+            CallMessage::End {
+                call,
+                why: CallEndWhy::Failed,
+            },
+            CallMessage::End {
+                call,
+                why: CallEndWhy::Lost,
+            },
+            CallMessage::Mute { call, muted: true },
+            CallMessage::Mute { call, muted: false },
+            CallMessage::Reconnect { call },
+        ] {
+            all.push(Message::Call(c));
+        }
+        let chat = [0x5A; 16];
+        for c in [
+            ChatSignal::Invite { chat },
+            ChatSignal::Accept { chat },
+            ChatSignal::Decline { chat },
+            ChatSignal::End { chat },
+        ] {
+            all.push(Message::ChatSignal(c));
         }
         all
     }
@@ -632,11 +1033,13 @@ mod tests {
     #[test]
     fn types_are_in_the_designs_ranges() {
         // §7: 0x01–0x0F hello/ready, 0x10–0x1F move/sync, 0x20–0x2F offers,
-        // resign, abort, flag claim; 0x30–0x3F rematch and leave; 0x60–0x7F chat.
+        // resign, abort, flag claim; 0x30–0x3F rematch and leave; 0x60–0x7F chat;
+        // calls 0x80–0x8F (voice-channel-plan.md), outside the lobby's 0x40–0x5F.
         for m in every_message() {
             let k = m.kind();
             let range = match &m {
-                Message::Game(OnlineMessage::Chat { .. }) => 0x60..=0x7F,
+                Message::Call(_) => 0x80..=0x8F,
+                Message::Game(OnlineMessage::Chat { .. }) | Message::ChatSignal(_) => 0x60..=0x7F,
                 Message::Hello(_) | Message::Ready => 0x01..=0x0F,
                 Message::Sync(_) | Message::Game(OnlineMessage::Move { .. }) => 0x10..=0x1F,
                 Message::Game(
@@ -692,9 +1095,11 @@ mod tests {
                     ply: 3,
                     uci: "g1f3".into(),
                     think_ms: 1500,
+                    board: crate::online::message::TEST_BOARD.into(),
                 }),
                 0x10,
-                "0003 04 67316633 000005dc",
+                // ply, the UCI's length and letters, think ms, the board's 8 bytes.
+                "0003 04 67316633 000005dc 0123456789abcdef",
             ),
             (
                 Message::Sync(Sync {
@@ -703,9 +1108,28 @@ mod tests {
                     want_from: 2,
                     stamps_from: 5,
                     stamps: vec![0x0102],
+                    plies: 0x0115,
+                    board: [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7],
                 }),
                 0x11,
-                "0000000000000007 0000000000000006 0000000000000002 0000000000000005 01 0000000000000102",
+                // four seqs, then the plies and the board, then the stamps.
+                "0000000000000007 0000000000000006 0000000000000002 0000000000000005 0115 a0a1a2a3a4a5a6a7 01 0000000000000102",
+            ),
+            (
+                Message::Game(OnlineMessage::BoardMismatch {
+                    ply: 0x0102,
+                    on: MismatchOn::Move,
+                }),
+                0x26,
+                "0102 00",
+            ),
+            (
+                Message::Game(OnlineMessage::BoardMismatch {
+                    ply: 7,
+                    on: MismatchOn::Sync,
+                }),
+                0x26,
+                "0007 01",
             ),
             (
                 Message::Game(OnlineMessage::DrawOffer { ply: 9 }),
@@ -732,6 +1156,80 @@ mod tests {
             // Chat: the length, then the UTF-8 ("gg"; "é" is two bytes, "👋" four).
             (chat("gg"), 0x60, "02 6767"),
             (chat("é👋"), 0x60, "06 c3a9 f09f918b"),
+            // Chat invitations: the chat's 16 bytes, nothing more.
+            (
+                Message::ChatSignal(ChatSignal::Invite { chat: CALL }),
+                0x61,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::ChatSignal(ChatSignal::Accept { chat: CALL }),
+                0x62,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::ChatSignal(ChatSignal::Decline { chat: CALL }),
+                0x63,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::ChatSignal(ChatSignal::End { chat: CALL }),
+                0x64,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            // Calls: the call's 16 bytes, then the reason or the mute state.
+            (
+                Message::Call(CallMessage::Request { call: CALL }),
+                0x80,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::Call(CallMessage::Accept { call: CALL }),
+                0x81,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::Call(CallMessage::Decline { call: CALL }),
+                0x82,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
+            (
+                Message::Call(CallMessage::End {
+                    call: CALL,
+                    why: CallEndWhy::NoAnswer,
+                }),
+                0x83,
+                "000102030405060708090a0b0c0d0e0f 01",
+            ),
+            (
+                Message::Call(CallMessage::End {
+                    call: CALL,
+                    why: CallEndWhy::Failed,
+                }),
+                0x83,
+                "000102030405060708090a0b0c0d0e0f 02",
+            ),
+            (
+                Message::Call(CallMessage::Mute {
+                    call: CALL,
+                    muted: true,
+                }),
+                0x84,
+                "000102030405060708090a0b0c0d0e0f 01",
+            ),
+            (
+                Message::Call(CallMessage::End {
+                    call: CALL,
+                    why: CallEndWhy::Lost,
+                }),
+                0x83,
+                "000102030405060708090a0b0c0d0e0f 03",
+            ),
+            (
+                Message::Call(CallMessage::Reconnect { call: CALL }),
+                0x85,
+                "000102030405060708090a0b0c0d0e0f",
+            ),
         ];
         assert_eq!(RULES_VERSION, 1);
         for (m, k, hex_text) in cases {
@@ -744,31 +1242,185 @@ mod tests {
         }
     }
 
+    const CALL: CallId = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+    #[test]
+    fn call_bodies_with_a_bad_reason_or_mute_state_are_refused() {
+        let mut body = [0u8; BODY_LEN];
+        body[16] = 4;
+        assert_eq!(
+            Message::decode(kind::CALL_END, &body),
+            Err(MessageError::BadBody("not a reason to end a call"))
+        );
+        body[16] = 2;
+        assert!(Message::decode(kind::CALL_MUTE, &body).is_err());
+        // A request has nothing after the call.
+        body[16] = 1;
+        assert!(Message::decode(kind::CALL_REQUEST, &body).is_err());
+        body[16] = 0;
+        assert_eq!(
+            Message::decode(kind::CALL_REQUEST, &body),
+            Ok(Message::Call(CallMessage::Request { call: [0; 16] }))
+        );
+        assert!(Message::Call(CallMessage::Decline { call: CALL }).logged());
+    }
+
+    #[test]
+    fn a_chat_signal_is_its_chat_and_nothing_after() {
+        let mut body = [0u8; BODY_LEN];
+        body[..16].copy_from_slice(&CALL);
+        for k in kind::CHAT_INVITE..=kind::CHAT_END {
+            let m = Message::decode(k, &body).unwrap();
+            assert!(matches!(m, Message::ChatSignal(s) if s.chat() == CALL && s.kind() == k));
+            assert!(m.logged());
+            // Its body counts in the log hash as it is (no words in it).
+            assert_eq!(m.log_body(), body);
+        }
+        body[16] = 1;
+        for k in kind::CHAT_INVITE..=kind::CHAT_END {
+            assert_eq!(
+                Message::decode(k, &body),
+                Err(MessageError::BadBody("bytes after the body"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_hello_version_says_the_app_takes_calls_and_chat_invitations_and_old_ones_do_not() {
+        assert_eq!(hello_version("0.7.0"), "0.7.0+calls.chat");
+        assert_eq!(hello_version("0.7.0+abc"), "0.7.0+abc.calls.chat");
+        assert!(supports_calls(&hello_version("0.7.0")));
+        assert!(asks_before_chat(&hello_version("0.7.0")));
+        assert!(supports_calls("0.7.0+abc.calls"));
+        assert!(supports_calls("1.0.0-rc.1+calls.more"));
+        // Each mark on its own: one does not imply the other.
+        assert!(asks_before_chat("0.7.0+chat") && !supports_calls("0.7.0+chat"));
+        assert!(!asks_before_chat("0.7.0+calls"));
+        // 0.6.0 (and anything without the mark) cannot.
+        for old in [
+            "0.6.0",
+            "0.6.0-rc.1",
+            "calls",
+            "chat",
+            "0.7.0-chat",
+            "0.7.0+call",
+            "0.7.0+callsx",
+            "0.7.0+chats",
+            "0.7.0+xchat",
+            "",
+        ] {
+            assert!(!supports_calls(old), "{old}");
+            assert!(!asks_before_chat(old), "{old}");
+        }
+        // Too long to carry both marks: the version alone (hello's limit is
+        // 32 bytes), never one mark without the other.
+        let longest = "1".repeat(21);
+        assert_eq!(hello_version(&longest), format!("{longest}+calls.chat"));
+        assert_eq!(hello_version(&longest).len(), MAX_APP_VERSION);
+        let too_long = "1".repeat(22);
+        assert_eq!(hello_version(&too_long), too_long);
+        assert!(!supports_calls(&hello_version(&too_long)));
+        assert!(!asks_before_chat(&hello_version(&too_long)));
+        let long = "1".repeat(30);
+        assert_eq!(hello_version(&long), long);
+        assert!(!supports_calls(&hello_version(&long)));
+        // The marked version still fits in a hello.
+        let hello = Message::Hello(Hello {
+            protocol: 1,
+            rules: RULES_VERSION,
+            app_version: hello_version("0.7.0"),
+            setup: None,
+        });
+        assert_eq!(
+            Message::decode(kind::HELLO, &hello.encode_body().unwrap()).unwrap(),
+            hello
+        );
+    }
+
     #[test]
     fn a_move_is_written_as_the_design_says() {
         let body = Message::Game(OnlineMessage::Move {
             ply: 0x0102,
             uci: "e7e8q".into(),
             think_ms: 0x0A0B0C0D,
+            board: crate::online::message::TEST_BOARD.into(),
         })
         .encode_body()
         .unwrap();
         assert_eq!(
-            &body[..12],
+            &body[..20],
             &[
-                0x01, 0x02, 5, b'e', b'7', b'e', b'8', b'q', 0x0A, 0x0B, 0x0C, 0x0D
+                0x01, 0x02, 5, b'e', b'7', b'e', b'8', b'q', 0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x23,
+                0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF
             ]
         );
-        assert!(body[12..].iter().all(|&b| b == 0));
+        assert!(body[20..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn a_board_is_16_lowercase_hex_digits_and_the_start_position_has_a_known_one() {
+        // SHA-256 of the starting position's first four FEN fields, its first
+        // 8 bytes (worked out separately: Python's hashlib, and the window's
+        // own SHA-256 with chessops' FEN in board.test.ts).
+        assert_eq!(board_hex(&board_of(START_FEN4)), "05bd4852088c5cfd");
+        assert_eq!(
+            board_from_hex("05bd4852088c5cfd"),
+            Some(board_of(START_FEN4))
+        );
+        for bad in [
+            "",
+            "05bd4852088c5cf",
+            "05bd4852088c5cfd0",
+            "05BD4852088C5CFD",
+            "05bd4852088c5cfg",
+            "05bd4852088c5cf ",
+        ] {
+            assert_eq!(board_from_hex(bad), None, "{bad:?}");
+            let m = OnlineMessage::Move {
+                ply: 0,
+                uci: "e2e4".into(),
+                think_ms: 0,
+                board: bad.into(),
+            };
+            assert_eq!(
+                m.check(),
+                Err(MessageError::BadBody("not a board fingerprint"))
+            );
+        }
+        // A mismatch's place byte: 0 move, 1 sync, nothing else.
+        let mut body = [0u8; BODY_LEN];
+        body[2] = 2;
+        assert_eq!(
+            Message::decode(kind::BOARD_MISMATCH, &body),
+            Err(MessageError::BadBody("not where a mismatch was found"))
+        );
+        assert!(
+            OnlineMessage::BoardMismatch {
+                ply: 70_000,
+                on: MismatchOn::Move
+            }
+            .check()
+            .is_err()
+        );
+        // JSON for the window.
+        assert_eq!(
+            serde_json::to_string(&OnlineMessage::BoardMismatch {
+                ply: 12,
+                on: MismatchOn::Sync
+            })
+            .unwrap(),
+            r#"{"type":"boardMismatch","ply":12,"on":"sync"}"#
+        );
     }
 
     #[test]
     fn reserved_and_unknown_types_are_refused() {
-        // Lobby (0x40–0x5F), the rest of chat's range (0x61–0x7F) and
-        // 0x80–0xFF are reserved; so are the unused numbers inside the other ranges.
+        // Lobby (0x40–0x5F), the rest of chat's range (0x65–0x7F), the rest of
+        // the calls' (0x86–0x8F) and 0x90–0xFF are reserved; so are the unused
+        // numbers inside the other ranges.
         let known = [
-            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x30, 0x31, 0x32, 0x33,
-            0x60,
+            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x30, 0x31, 0x32,
+            0x33, 0x60, 0x61, 0x62, 0x63, 0x64, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
         ];
         for k in 0..=255u8 {
             if known.contains(&k) {
@@ -797,6 +1449,7 @@ mod tests {
                 ply: 1,
                 uci: uci.into(),
                 think_ms: 0,
+                board: crate::online::message::TEST_BOARD.into(),
             };
             assert!(m.check().is_err(), "{uci}");
             assert!(Message::Game(m).encode_body().is_err());
@@ -805,6 +1458,7 @@ mod tests {
             ply: 65536,
             uci: "e2e4".into(),
             think_ms: 0,
+            board: crate::online::message::TEST_BOARD.into(),
         };
         assert!(m.check().is_err());
         assert!(OnlineMessage::DrawOffer { ply: 70000 }.check().is_err());
@@ -863,9 +1517,9 @@ mod tests {
         let mut body = [0u8; BODY_LEN];
         body[..5].copy_from_slice(&[1, 1, 1, 0xFF, 0]);
         assert!(Message::decode(kind::HELLO, &body).is_err());
-        // A sync claiming 17 stamps.
+        // A sync claiming 17 stamps (after its four seqs, plies and board).
         let mut body = [0u8; BODY_LEN];
-        body[32] = 17;
+        body[42] = 17;
         assert!(Message::decode(kind::SYNC, &body).is_err());
         let too_many = Message::Sync(Sync {
             stamps: vec![1; 17],
@@ -1003,6 +1657,7 @@ mod tests {
             ply: 0,
             uci: "e2e4".into(),
             think_ms: 1,
+            board: crate::online::message::TEST_BOARD.into(),
         });
         assert_eq!(mv.log_body(), mv.encode_body().unwrap());
     }
@@ -1028,10 +1683,11 @@ mod tests {
             ply: 3,
             uci: "g1f3".into(),
             think_ms: 1500,
+            board: crate::online::message::TEST_BOARD.into(),
         };
         assert_eq!(
             serde_json::to_string(&m).unwrap(),
-            r#"{"type":"move","ply":3,"uci":"g1f3","thinkMs":1500}"#
+            r#"{"type":"move","ply":3,"uci":"g1f3","thinkMs":1500,"board":"0123456789abcdef"}"#
         );
         assert_eq!(
             serde_json::to_string(&OnlineMessage::DrawAccept { offer_seq: 4 }).unwrap(),

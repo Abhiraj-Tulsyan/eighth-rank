@@ -17,6 +17,10 @@ daily health numbers it keeps are in
 - `src/budget.ts`: the `Budget` Durable Object: one row per UTC day (games, the
   measured request budget, the health numbers), kept 90 days.
 - `src/signing.ts`: receipts, tickets and stamp floors (HMAC-SHA256).
+- `src/voice.ts`, `src/realtime.ts`: voice calls (protocol §11): the settings,
+  the monthly voice budget's numbers, and the Cloudflare Realtime SFU API calls
+  (publish, subscribe, renegotiate, forced close). The audio itself never passes
+  the relay.
 - `src/stats.ts`: the names of the health numbers (nothing else can be stored).
 
 ## Test
@@ -68,12 +72,58 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   `not-configured`).
 - `deploy` makes the Custom Domain `relay.8thrank.app` (its DNS record and
   certificate) and leaves `workers.dev` and preview URLs off (`wrangler.toml`).
-- Keep `STATS_TOKEN` in the password manager; read the numbers with
-  `curl -H "Authorization: Bearer <token>" "https://relay.8thrank.app/v1/stats?from=YYYY-MM-DD&to=YYYY-MM-DD"`.
+- Keep `STATS_TOKEN` (the relay's stats key: maintainer only) in the password
+  manager and in a file only you can read, `~/.secrets/eighth-rank/online-relay-stats-token`;
+  read the numbers with `pnpm relay:stats` (`scripts/relay-stats.mjs`; `--help`).
+  Without the key the relay answers "not found" (404), as for any unknown address.
 - Firewall (design §5.5, by hand in the dashboard, zone `8thrank.app` → Security):
   a custom rule that blocks requests to `relay.8thrank.app` that are not `GET`
   or whose path does not start with `/v` (keep `/v1/stats` reachable), and one
   rate rule per IP (10 s period, generous: many people share an address).
+- **Voice calls** (protocol §11; off until these are set). The SFU app comes
+  from the dashboard (Realtime → Serverless SFU → Create; use a separate app for
+  production). Put its id and secret, piped from files that only you can read,
+  never typed into a chat or a file in the repository, and the monthly limit:
+
+  ```sh
+  npx wrangler@4.172.1 secret put REALTIME_APP_ID     < ~/.secrets/eighth-rank/realtime-app-id
+  npx wrangler@4.172.1 secret put REALTIME_APP_SECRET < ~/.secrets/eighth-rank/realtime-app-secret
+  printf '%s' "$LIMIT_GB" | npx wrangler@4.172.1 secret put VOICE_MONTHLY_LIMIT_GB   # the limit you chose, in GB
+  ```
+
+  Optional, also as secrets: `VOICE_MAX_CALL_MINUTES` (5–240, 120),
+  `VOICE_ESTIMATE_KBITS` (48–200, 80), `VOICE_PERIOD_START_DAY` (1–28, 1). A
+  setting missing or not exactly valid turns voice off (never unlimited); never
+  put any of them in `wrangler.toml`'s `[vars]`: a variable of the same name
+  replaces the secret at the next deploy. The month's numbers are in
+  `GET /v1/stats` (`voice.*`).
+- **Cloudflare's own measure of the voice egress** (optional; protocol §11.5,
+  `src/usage.ts`): with both secrets set, the Budget asks Cloudflare's GraphQL
+  Analytics API every 5 minutes and a new call fits only if Cloudflare's figure
+  (plus what it cannot show yet) leaves room too. Without them the relay's own
+  meter decides alone. The token needs only Account Analytics: Read:
+
+  ```sh
+  npx wrangler@4.172.1 secret put CF_ACCOUNT_ID       < ~/.secrets/eighth-rank/cf-account-id
+  npx wrangler@4.172.1 secret put CF_ANALYTICS_TOKEN  < ~/.secrets/eighth-rank/cf-analytics-token
+  pnpm relay:usage-live   # the same question once, read-only, from those files: totals only, never the token
+  ```
+- **Deploys and running games.** Durable Objects take new code with the default
+  _deferred_ update: an object that hibernates (a room between moves) picks it
+  up at its next event and its WebSockets stay open; one still busy after 5
+  minutes is updated then, which closes its sockets. Keep that default (no
+  `immediate` code-update strategy, no `--durable-objects-code-update-mode`):
+  apps treat any close code they do not know (Cloudflare documents none for
+  this) as a lost connection and resume with their tickets. Old and new code
+  run side by side for a while (Cloudflare rolls code out gradually), so what
+  the Worker, the rooms and the Budget send each other must stay readable by
+  both versions across one deploy.
+- **Protocol versions.** The relay serves protocol 2 only (0.7.0 and later):
+  any other version, 0.6.0's protocol 1 too, is refused with 4426, which 0.6.0
+  shows as "Update to play online" (counted as `versions.refused`, 0.6.0's alone
+  as `versions.old`). There is no setting for it; a `PROTOCOL_1_UNTIL` left on
+  Cloudflare from an earlier plan does nothing (delete it). 0.6.0 games still
+  running at the first deploy of this relay end with that message.
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.

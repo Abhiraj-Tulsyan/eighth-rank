@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { reportProblems, useReportIssueStore } from "./reportIssueStore";
-import { setUserReportBackend, type UserReportBackend, type UserReportOutcome } from "./userReports";
+import {
+  reportProblems,
+  USER_REPORT_STORES,
+  useReportIssueStore,
+  useRequestFeatureStore,
+} from "./userReportStore";
+import {
+  setUserReportBackend,
+  type UserReportBackend,
+  type UserReportKind,
+  type UserReportOutcome,
+} from "./userReports";
 
 const store = () => useReportIssueStore.getState();
 const SENT: UserReportOutcome = {
@@ -11,7 +21,7 @@ const SENT: UserReportOutcome = {
 
 /** A fake Rust side: answers each send with the next of `answers`; records what was sent. */
 function fake(answers: (UserReportOutcome | Error)[] = [SENT], parts: Partial<UserReportBackend> = {}) {
-  const sent: { title: string; description: string }[] = [];
+  const sent: { title: string; description: string; kind?: UserReportKind }[] = [];
   let abouts = 0;
   setUserReportBackend({
     about:
@@ -20,8 +30,8 @@ function fake(answers: (UserReportOutcome | Error)[] = [SENT], parts: Partial<Us
         abouts += 1;
         return { version: "0.6.0", os: "linux", arch: "x86_64" };
       }),
-    async send(title, description) {
-      sent.push({ title, description });
+    async send(title, description, kind) {
+      sent.push({ title, description, kind });
       const answer = answers.shift() ?? SENT;
       if (answer instanceof Error) throw answer;
       return answer;
@@ -50,6 +60,20 @@ describe("what stops a report", () => {
   });
 });
 
+describe("what stops a feature request", () => {
+  it("is said in Request a feature's own words, at the same limits", () => {
+    expect(reportProblems(" ", "\n", true, "feature")).toEqual({
+      title: "Please write your idea.",
+      description: "Please say what it would help you do.",
+    });
+    expect(reportProblems("🙂".repeat(100), "♞".repeat(2000), true, "feature")).toEqual({});
+    expect(reportProblems("🙂".repeat(101), "♞".repeat(2001), false, "feature")).toEqual({
+      title: "Please shorten your idea to 100 characters.",
+      description: "Please shorten this to 2,000 characters.",
+    });
+  });
+});
+
 describe("Report an issue", () => {
   it("opening asks Rust once what it adds; a send goes with exactly the words written", async () => {
     const backend = fake();
@@ -61,7 +85,9 @@ describe("Report an issue", () => {
 
     write("  Clock runs on ", "After the mate.\n");
     await store().send();
-    expect(backend.sent).toEqual([{ title: "  Clock runs on ", description: "After the mate.\n" }]);
+    expect(backend.sent).toEqual([
+      { title: "  Clock runs on ", description: "After the mate.\n", kind: "issue" },
+    ]);
     expect(store().status).toEqual(SENT);
   });
 
@@ -162,5 +188,62 @@ describe("Report an issue", () => {
     } finally {
       console.warn = original;
     }
+  });
+});
+
+describe("Request a feature", () => {
+  const feature = () => useRequestFeatureStore.getState();
+
+  it("is a store of its own: it sends as a feature, with its own words, status and about", async () => {
+    const backend = fake([SENT, { ...SENT, issue: 322 }]);
+    expect(USER_REPORT_STORES).toEqual({ issue: useReportIssueStore, feature: useRequestFeatureStore });
+    expect([store().kind, feature().kind]).toEqual(["issue", "feature"]);
+
+    feature().open();
+    await expect.poll(() => feature().about).toEqual({ version: "0.6.0", os: "linux", arch: "x86_64" });
+    feature().setTitle("Endgames on the clock");
+    feature().setDescription("Practise them.");
+    expect(store().opened).toBe(false);
+    expect([store().title, store().description]).toEqual(["", ""]);
+
+    await feature().send();
+    expect(backend.sent).toEqual([
+      { title: "Endgames on the clock", description: "Practise them.", kind: "feature" },
+    ]);
+    expect(feature().status).toEqual(SENT);
+    expect(store().status).toEqual({ kind: "writing" });
+
+    // Report an issue still sends as an issue.
+    store().open();
+    write("Clock", "Runs on");
+    await store().send();
+    expect(backend.sent.at(-1)).toEqual({ title: "Clock", description: "Runs on", kind: "issue" });
+  });
+
+  it("offline: the idea stays, and Try again sends it again as a feature", async () => {
+    const backend = fake([{ kind: "offline" }, SENT]);
+    feature().open();
+    feature().setTitle("Endgames on the clock");
+    feature().setDescription("Practise them.");
+    await feature().send();
+    expect(feature().status).toEqual({ kind: "failed", why: { kind: "offline" } });
+    feature().close();
+    feature().open();
+    expect([feature().title, feature().description]).toEqual(["Endgames on the clock", "Practise them."]);
+    await feature().send();
+    expect(feature().status).toEqual(SENT);
+    expect(backend.sent.map((s) => s.kind)).toEqual(["feature", "feature"]);
+  });
+
+  it("an empty idea is not sent, and its problems are in its own words", async () => {
+    const backend = fake();
+    feature().open();
+    feature().setDescription("Practise them.");
+    await feature().send();
+    expect(backend.sent).toEqual([]);
+    expect(feature().tried).toBe(true);
+    expect(reportProblems(feature().title, feature().description, feature().tried, "feature")).toEqual({
+      title: "Please write your idea.",
+    });
   });
 });

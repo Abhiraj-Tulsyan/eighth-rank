@@ -284,9 +284,9 @@ export function SettingsPage() {
                 </ExternalLink>
               </Text>
               <Text size="sm" c="dimmed" mb="sm" data-testid="report-issue-privacy">
-                You can also write to us yourself with Report an issue, at the bottom of the menu. It sends
-                your words, the version and the kind of computer, and becomes a public issue on GitHub. The
-                address of your computer is never stored.
+                You can also write to us yourself with Report an issue or Request a feature, at the bottom of
+                the menu. Each sends your words, the version and the kind of computer, and becomes a public
+                issue on GitHub. The address of your computer is never stored.
               </Text>
               <Switch
                 label="Send error reports automatically"

@@ -10,6 +10,10 @@ name: Update test
 # afterwards); Windows: the per-user NSIS setup runs passive, replaces the
 # bundled Stockfish the old app was running, and reopens the app. A changed
 # download, another key's signature and a re-labelled older file are refused.
+# Then a required release: a forged one (bad signature) is not confirmed and
+# blocks nothing; on Linux the .deb's program is confirmed by the signed
+# version and a HEAD request alone; the real one is confirmed by its verified
+# download and installed from it (after the old version is installed again).
 # What is checked, step by step: scripts/update-test.mjs.
 #
 # Runs on pushes to the updates branch and by hand (Actions → Update test →
@@ -46,6 +50,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libasound2-dev xvfb libfuse2t64
+          # As the release builds it: the sound plugins the AppImage carries, and patchelf to
+          # bundle them (without patchelf the AppImage's GStreamer step fails).
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa patchelf
 
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7

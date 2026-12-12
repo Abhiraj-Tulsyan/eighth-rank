@@ -83,13 +83,46 @@ number it keeps, how they are counted, and how to read them.
 | `frames.rejected.size`, `frames.rejected.version`, `frames.rejected.kind`, `frames.rejected.sender` | binary frames refused (4400): wrong size, protocol version, kind (or reserved byte) for the moment, or sender byte |
 | `frames.rejected.json`, `frames.rejected.notAllowed`, `frames.rejected.first` | text refused (4400): not a control message, one not allowed at that moment, or a first message on /resume that is not `resume` |
 | **Versions** | |
-| `versions.refused` | connections refused for an unknown protocol version (4426): how many old apps still try |
+| `versions.refused` | connections refused for a protocol version other than 2 (4426): how many old apps still try |
+| `versions.old` | of those, the connections of protocol 1: how many 0.6.0 apps still try to play online |
 | **Budget** | |
 | `budget.refusedCap`, `budget.refusedRequests` | new games refused because the day was full (at create or at start) |
+| **Voice calls** ([online-relay-protocol.md](online-relay-protocol.md) §11) | |
+| `voice.checks` | `voice-check`s answered (a call about to ring) |
+| `voice.calls` | calls that started (a lease of the monthly voice budget was taken) |
+| `voice.refused.month`, `voice.refused.off`, `voice.refused.service` | voice refused: the month's limit reached, voice off (a setting missing or not valid), or Cloudflare's API failed |
+| `voice.ended.hangup`, `voice.ended.left`, `voice.ended.maxLength`, `voice.ended.expired`, `voice.ended.error`, `voice.ended.replaced` | calls ended: hung up, a seat left the room (closed by its app or the relay; a lost connection keeps the call), the longest call reached, a lease nobody renewed (the Budget's alarm), an API failure, or a new call in the room |
+| `voice.replaced` | a seat's lost voice connection replaced by a new session (`voice-replace`) |
+| `voice.rebuilt` | a seat back on a new connection that found its part of the room's call in the Budget's ledger |
+| `voice.listenerMinutes` | minutes of calls, counted once per listener (a 1-to-1 call of 10 minutes adds 20) |
+| `voice.usage.measured`, `voice.usage.higher` | answers read from Cloudflare's GraphQL Analytics API (its measure of the voice egress, every 5 minutes when `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` are set); voice checks and starts where that measure (plus what it cannot show yet) was above the relay's own meter, so it decided |
 | **Errors** | |
-| `errors.exception`, `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: an unexpected error, the Budget object unreachable, a missing setting. Never with data. |
+| `errors.exception.worker`, `errors.exception.connect`, `errors.exception.message`, `errors.exception.close`, `errors.exception.voice`, `errors.exception.budget` | an unexpected error, by where it happened: the Worker itself; a room's new connection (refused 4500), message (that socket closed 4500), or close; its side lane: a voice request or a call's end (the call ends `error`, or the seat gets `voice-unavailable service`), a report or a renewal. Never with data: only which entry point. |
+| `errors.exception` | the single counter of unexpected errors before 2026-12-13 (older days still have it) |
+| `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: the Budget object unreachable (or it answered an error), a missing setting. Never with data. |
+| `errors.budgetTimeout` | a room's call to the Budget object that gave up after 3 s (counted apart from `errors.budget`) |
+| `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
+| `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused the question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s: the meter alone decides until a fresh measure |
+| `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
 
 ## Reading them
+
+For the relay's maintainer only: reading them needs the relay's stats key (the
+Worker secret `STATS_TOKEN`), which only the maintainer holds. Without it the
+relay refuses: it answers "not found" (404), as for an address that does not
+exist.
+
+```sh
+pnpm relay:stats                                   # the last 7 days, today included
+pnpm relay:stats --from 2026-12-01 --to 2026-12-12
+```
+
+`scripts/relay-stats.mjs` reads the key from a file of the maintainer's own
+(default `~/.secrets/eighth-rank/online-relay-stats-token`, or `--key-file`),
+never contains or prints one, and prints one line per UTC day (games, ended,
+connections, messages, calls, measured requests, share of the allowance), then
+each day's closes by code and errors by kind (`--help` for the rest). The raw
+answer:
 
 ```sh
 curl -H "Authorization: Bearer $STATS_TOKEN" \

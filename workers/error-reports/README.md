@@ -8,10 +8,12 @@ and new issues per day, and opens an issue labelled `error report`, or counts a
 repeat in the issue the error already has (an edit, so nobody is notified).
 
 It also takes `POST /issue`, what a person wrote in the app's **Report an
-issue** (docs/error-reports.md, "Report an issue"): it checks it, removes the
-same personal details, makes the words plain text (no pictures, links,
-mentions, references or HTML: `src/plain.ts`), allows 3 a day per sender and
-50 a day in all, and opens an issue labelled `user report`.
+issue** or **Request a feature** (docs/error-reports.md, "Report an issue"
+and "Request a feature"): it checks it, removes the same personal details,
+makes the words plain text (no pictures, links, mentions, references or HTML:
+`src/plain.ts`), allows 3 a day per sender and 50 a day in all (both kinds
+together), and opens an issue labelled `user report` (a feature request also
+`enhancement`).
 
 It holds the only secret, the key of the GitHub App "8th Rank error reports",
 which may only read and write this repository's issues. It keeps, in Workers
@@ -38,8 +40,8 @@ throwaway RSA key made in the test, so they never reach Cloudflare or GitHub.
 
 Needs: the GitHub App installed on the repository with _Issues: read and write_,
 its private key (the `.pem` GitHub gives; keep it outside the repository), and
-a Cloudflare account. Create the labels `error report`, `user report` and
-`test` in the repository once (GitHub's documentation does not say whether an
+a Cloudflare account. Create the labels `error report`, `user report`,
+`enhancement` and `test` in the repository once (GitHub's documentation does not say whether an
 issue created with a label that does not exist gets it, so the relay never
 relies on that). Wrangler is run through `npx` at a fixed version (it is not a
 dependency of the project):

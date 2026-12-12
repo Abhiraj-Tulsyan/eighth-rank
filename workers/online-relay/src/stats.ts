@@ -88,15 +88,55 @@ export const STAT_KEYS = [
   "frames.rejected.json",
   "frames.rejected.notAllowed",
   "frames.rejected.first",
-  // Versions: connections refused for an unknown protocol version (4426).
+  // Versions: connections refused for a protocol version other than 2 (4426), and of those
+  // the ones of protocol 1 (how many 0.6.0 apps still try to play online).
   "versions.refused",
+  "versions.old",
   // Budget: new games refused because the day was full.
   "budget.refusedCap",
   "budget.refusedRequests",
+  // Voice calls (docs/online-relay-protocol.md, "Voice"): checks, calls, refusals by reason, ends by why,
+  // and listener-minutes (each minute of a call counts once per listener: twice for a 1-to-1 call).
+  "voice.checks",
+  "voice.calls",
+  "voice.refused.month",
+  "voice.refused.off",
+  "voice.refused.service",
+  "voice.ended.hangup",
+  "voice.ended.left",
+  "voice.ended.maxLength",
+  "voice.ended.expired",
+  "voice.ended.error",
+  "voice.ended.replaced",
+  "voice.replaced",
+  "voice.rebuilt",
+  "voice.listenerMinutes",
+  // Cloudflare's measure of the voice egress (src/usage.ts): answers read, and checks it decided
+  // (it was above the meter).
+  "voice.usage.measured",
+  "voice.usage.higher",
   // Internal errors (4500), by kind only.
+  // An unexpected error, by where it happened: the Worker, a room's new connection, message or
+  // close, or its side lane (a voice request, a report or renewal). `errors.exception` is the
+  // single counter used before 2026-12-13 (kept so older days still read).
   "errors.exception",
+  "errors.exception.worker",
+  "errors.exception.connect",
+  "errors.exception.message",
+  "errors.exception.close",
+  "errors.exception.voice",
+  "errors.exception.budget",
   "errors.budget",
   "errors.notConfigured",
+  // Calls that gave up after 3 s (the Budget object, Cloudflare's Realtime API), and the API's other failures.
+  "errors.budgetTimeout",
+  "errors.realtime",
+  "errors.realtimeTimeout",
+  // Cloudflare's GraphQL Analytics API: an answer refused or not understood, or none in 10 s.
+  "errors.analytics",
+  "errors.analyticsTimeout",
+  // A voice setting the relay cannot use: only one of CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN, or one not valid.
+  "errors.badSetting",
 ] as const;
 
 export type StatKey = (typeof STAT_KEYS)[number];

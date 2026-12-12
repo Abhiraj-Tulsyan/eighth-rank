@@ -67,6 +67,24 @@ Read [docs/architecture.md](docs/architecture.md) first. In short:
    and may contribute it under the project's licence
    ([Developer Certificate of Origin](https://developercertificate.org)).
 
+## How a change gets in
+
+1. **Fork the repository** on GitHub (only the maintainer can push to it) and clone your fork.
+2. **Make a branch from `main`** in your fork, for example `fix/clock-after-mate` or
+   `feat/move-hints`, and commit your work there.
+3. **Open a pull request into `main`.** Fill in the template: what and why, and how you tested it.
+4. **CI runs** on Linux, Windows and macOS. For a first-time contributor it starts once the
+   maintainer approves the run. All five checks must pass before it can be merged.
+5. **Review.** The maintainer reads it and may ask for changes; push them to the same branch and
+   the pull request updates.
+6. **Squash and merge.** Your branch becomes one commit on `main`, with you as its author.
+
+`main` is where all work lands. Releases are made by the maintainer only: a `release/vX.Y.Z`
+branch is cut from `main`, tested on all three systems, tagged `vX.Y.Z` and published. Nobody
+merges into release branches, `main` cannot be deleted or rewritten, and release tags cannot be
+moved (GitHub rulesets enforce this). A fix for a released version also goes into `main` first and
+ships in the next version.
+
 ## Rules that protect users' data
 
 These are enforced by tests, and they matter more than anything else here.

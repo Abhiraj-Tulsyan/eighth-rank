@@ -16,9 +16,17 @@
 //!   from their own log), draw offers and answers, flag claims, resignation,
 //!   a rematch, and leaving; and, in rooms that chat, chat messages at any
 //!   time (ASCII, Hindi, emoji, markup, the longest allowed).
+//! - **Chat asks first**: in rooms that chat, the players invite, accept,
+//!   decline, take back and end chat at any time (both at once too), and
+//!   try to send lines in every state (refused unless chat is open). Some
+//!   rooms have an older app on one side (no mark in its hello): chat is
+//!   open there without asking, and no invitation is ever sent.
 //! - **The window** of each app records every chat message of the friend as
-//!   it is shown: each once, never with other words, in order; after the
-//!   room, every chat message sent must have been shown to the friend.
+//!   it is shown: each once, never with other words, in order, and only ones
+//!   the friend sent while its chat was open, shown while this window was
+//!   told chat is open here too. After the room, the two agree on whether
+//!   chat is open (the same chat, or none), and every line sent in a chat
+//!   the friend is still in was shown to the friend.
 //!
 //! Everything random comes from the seed, which a failing test prints.
 
@@ -41,6 +49,9 @@ use super::session::{Action, Input, Jitter, Session};
 pub const EPOCH: u64 = 1_765_400_000_000;
 const SECRET: &[u8] = b"simulated relay secret";
 pub const APP_VERSION: &str = "0.6.0";
+/// An app whose hello carries no marks (too long for them), as a 0.6.0 app's
+/// carries none: chat is open without asking with it, and it takes no calls.
+pub const OLD_APP_VERSION: &str = "0.6.0-an-app-from-before-0.7";
 
 fn mac16(parts: &[&[u8]]) -> [u8; 16] {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(SECRET).unwrap();
@@ -107,6 +118,18 @@ struct RoomModel {
     last_stamp: u64,
 }
 
+/// A room's call as the relay keeps it (contract §11): its tag, which
+/// seats published, and what each published last (the SDP's words after
+/// `offer `, so an offer names the track it carries). Kept apart from the
+/// rooms, as the Budget's ledger is (it outlives a restart of the room and
+/// a seat's lost connection; a seat that comes back finds its part there).
+#[derive(Debug, Clone, Default)]
+pub struct VoiceRoom {
+    pub call: String,
+    pub opened: [bool; 2],
+    pub tracks: [Option<String>; 2],
+}
+
 #[derive(Debug, Clone)]
 struct ConnModel {
     app: usize,
@@ -144,6 +167,23 @@ pub struct RelayModel {
     /// know about yet); receipts still say "here".
     pub void: Option<usize>,
     pub stats: RelayStats,
+    /// Voice (contract §11): None, a relay from before calls (no `voice`
+    /// flag, and `voice-*` closes 4400); otherwise how it answers.
+    pub voice: Option<VoiceModel>,
+    /// The rooms' calls (the Budget's ledger: never cleared by a restart).
+    pub calls: BTreeMap<String, VoiceRoom>,
+    /// Connections whose app closed them for good (left the room): their
+    /// seat's call ends. Any other close is a lost line: the call stays.
+    left: std::collections::HashSet<ConnId>,
+}
+
+/// How the relay model answers calls: the signalling of contract §11 with a
+/// stand-in for Cloudflare (SDP texts that name the seat), no audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceModel {
+    On,
+    /// Refuses every call with this reason (`off`, `month`, `service`).
+    Refuse(&'static str),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -167,14 +207,22 @@ fn ticket(room: &str, kind: u8, role: Role, issued: u64) -> String {
 }
 
 /// The `ticket` message giving a seat ticket of `session`.
-fn seat_ticket(room: &str, conn: ConnId, role: Role, session: u64, t: u64) -> RelayOut {
+fn seat_ticket(
+    room: &str,
+    conn: ConnId,
+    role: Role,
+    session: u64,
+    t: u64,
+    voice: bool,
+) -> RelayOut {
     RelayOut::Text(
         conn,
         format!(
-            r#"{{"type":"ticket","role":"{}","ticket":"{}","started":{session},"expires":{},"now":{t}}}"#,
+            r#"{{"type":"ticket","role":"{}","ticket":"{}","started":{session},"expires":{},"now":{t}{}}}"#,
             role.word(),
             ticket(room, 2, role, session),
-            session + 43_200_000
+            session + 43_200_000,
+            if voice { r#","voice":true"# } else { "" }
         ),
     )
 }
@@ -330,6 +378,12 @@ impl RelayModel {
         ]
     }
 
+    /// The app closes this connection for good (it leaves the room): the
+    /// close, when noticed, ends its seat's call.
+    pub fn will_leave(&mut self, conn: ConnId) {
+        self.left.insert(conn);
+    }
+
     /// The relay notices a connection closed.
     pub fn closed(&mut self, now: u64, conn: ConnId) -> Vec<RelayOut> {
         let out = self.closed_inner(now, conn);
@@ -412,6 +466,169 @@ impl RelayModel {
                         format!(r#"{{"type":"peer","state":"away","now":{t}}}"#),
                     ));
                 }
+                // A seat that leaves the room ends its call (contract §11.3,
+                // 6); one whose line was lost keeps it (the media does not go
+                // through the relay; its part waits in the ledger).
+                if self.left.remove(&conn)
+                    && let Some(v) = self.calls.remove(&c.room)
+                    && let Some(other) = other
+                {
+                    out.push(RelayOut::Text(
+                        other,
+                        format!(
+                            r#"{{"type":"voice-closed","call":"{}","why":"left","now":{t}}}"#,
+                            v.call
+                        ),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// A seat's `voice-*` message (contract §11.3), Cloudflare stood in for:
+    /// an answer names the offer it answers (`v=0 answer to <offer>`), an
+    /// offer of a track names what was published (`v=0 offer of <offer>`).
+    fn voice_text(
+        &mut self,
+        room: &str,
+        role: Role,
+        kind: &str,
+        v: &serde_json::Value,
+        t: u64,
+    ) -> Vec<RelayOut> {
+        let refusal = match self.voice {
+            Some(VoiceModel::Refuse(reason)) => Some(reason),
+            _ => None,
+        };
+        let r = self.rooms.get(room).expect("the caller found it");
+        let seats = [r.creator, r.joiner];
+        let me = seats[role.rank() as usize];
+        let mine = role.rank() as usize;
+        let Some(call) = v["call"].as_str().map(str::to_owned) else {
+            let conn = me.expect("the sender is seated");
+            return self.refuse(conn, 4400, "bad-json", t);
+        };
+        let say = |conn: Option<ConnId>, body: String| {
+            conn.map(|c| RelayOut::Text(c, format!(r#"{{{body},"now":{t}}}"#)))
+        };
+        let track = |sdp: &serde_json::Value| {
+            sdp.as_str()
+                .unwrap_or("")
+                .strip_prefix("v=0 offer ")
+                .unwrap_or("?")
+                .to_owned()
+        };
+        let mut out = Vec::new();
+        // Each seat hears the other's newest track (once both published).
+        let offers = |v: &VoiceRoom, to: Option<usize>| -> Vec<RelayOut> {
+            let mut out = Vec::new();
+            if v.opened != [true, true] {
+                return out;
+            }
+            for (seat, from) in [(0usize, 1usize), (1, 0)] {
+                if to.is_some_and(|x| x != seat) {
+                    continue;
+                }
+                let of = v.tracks[from].clone().unwrap_or_default();
+                out.extend(say(
+                    seats[seat],
+                    format!(
+                        r#""type":"voice-offer","call":"{}","sdp":"v=0 offer of {of}""#,
+                        v.call
+                    ),
+                ));
+            }
+            out
+        };
+        match kind {
+            "voice-check" => out.extend(say(
+                me,
+                match refusal {
+                    Some(reason) => {
+                        format!(r#""type":"voice-unavailable","call":"{call}","reason":"{reason}""#)
+                    }
+                    None => format!(r#""type":"voice-ready","call":"{call}""#),
+                },
+            )),
+            "voice-open" | "voice-replace" => {
+                if let Some(reason) = refusal {
+                    out.extend(say(
+                        me,
+                        format!(
+                            r#""type":"voice-unavailable","call":"{call}","reason":"{reason}""#
+                        ),
+                    ));
+                    return out;
+                }
+                let current = self.calls.get(room).map(|v| v.call.clone());
+                if kind == "voice-replace" && current.as_deref() != Some(call.as_str()) {
+                    // A call the room no longer has: the app settles.
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                    ));
+                    return out;
+                }
+                if current.as_deref() != Some(call.as_str()) {
+                    if let Some(old) = current {
+                        for seat in seats {
+                            out.extend(say(
+                                seat,
+                                format!(r#""type":"voice-closed","call":"{old}","why":"replaced""#),
+                            ));
+                        }
+                    }
+                    self.calls.insert(
+                        room.to_owned(),
+                        VoiceRoom {
+                            call: call.clone(),
+                            ..VoiceRoom::default()
+                        },
+                    );
+                }
+                let published = track(&v["sdp"]);
+                let room_call = self.calls.get_mut(room).expect("just made");
+                room_call.opened[mine] = true;
+                room_call.tracks[mine] = Some(published);
+                let v = room_call;
+                out.extend(say(
+                    me,
+                    format!(
+                        r#""type":"voice-answer","call":"{call}","sdp":"v=0 answer to {}""#,
+                        v.tracks[mine].clone().unwrap_or_default()
+                    ),
+                ));
+                let v = v.clone();
+                out.extend(offers(&v, None));
+            }
+            "voice-answer" => {
+                if self.calls.get(room).is_some_and(|v| v.call == call) {
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-peer","call":"{call}","state":"on""#),
+                    ));
+                }
+            }
+            "voice-close" => {
+                if self.calls.get(room).is_some_and(|v| v.call == call) {
+                    self.calls.remove(room);
+                    for seat in seats {
+                        out.extend(say(
+                            seat,
+                            format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                        ));
+                    }
+                } else {
+                    out.extend(say(
+                        me,
+                        format!(r#""type":"voice-closed","call":"{call}","why":"hangup""#),
+                    ));
+                }
+            }
+            _ => {
+                let conn = me.expect("the sender is seated");
+                return self.refuse(conn, 4400, "not-allowed", t);
             }
         }
         out
@@ -481,6 +698,14 @@ impl RelayModel {
                 return self.refuse(conn, 4400, "not-allowed", t);
             }
         }
+        let voice = self.voice.is_some();
+        if kind.starts_with("voice-")
+            && voice
+            && r.stage == RoomStage::Started
+            && let Some(role) = c.role
+        {
+            return self.voice_text(&room, role, kind, &v, t);
+        }
         match (kind, c.role) {
             ("start", Some(Role::Creator)) if r.stage == RoomStage::Joining => {
                 // The session is the joiner's attempt (contract §3.5, item 17).
@@ -491,7 +716,7 @@ impl RelayModel {
                 let mut out = Vec::new();
                 for (seat, role) in [(r.creator, Role::Creator), (r.joiner, Role::Joiner)] {
                     if let Some(seat) = seat {
-                        out.push(seat_ticket(&room, seat, role, session, t));
+                        out.push(seat_ticket(&room, seat, role, session, t, voice));
                     }
                 }
                 out
@@ -533,6 +758,7 @@ impl RelayModel {
     }
 
     fn resume(&mut self, now: u64, conn: ConnId, v: &serde_json::Value) -> Vec<RelayOut> {
+        let voice = self.voice.is_some();
         const CODE_LIFE: u64 = 1_800_000;
         const SEAT_LIFE: u64 = 43_200_000;
         const NOT_YET: u64 = 300_000;
@@ -671,6 +897,7 @@ impl RelayModel {
             ));
             out.push(RelayOut::Close(j, 4402));
         }
+        let replaced = old.is_some_and(|o| o != conn);
         if let Some(old) = old.filter(|o| *o != conn) {
             self.conns.remove(&old);
             out.push(RelayOut::Text(
@@ -681,7 +908,7 @@ impl RelayModel {
         }
         // A code ticket into a started game: its seat ticket first.
         if kind == 1 && stage == RoomStage::Started || creator_ticket {
-            out.push(seat_ticket(&room, conn, role, session, t));
+            out.push(seat_ticket(&room, conn, role, session, t, voice));
         }
         let (state, peer) = match stage {
             RoomStage::Started => ("started", if other.is_some() { "here" } else { "away" }),
@@ -690,14 +917,18 @@ impl RelayModel {
         out.push(RelayOut::Text(
             conn,
             format!(
-                r#"{{"type":"resumed","role":"{}","state":"{state}","peer":"{peer}","expires":{},"now":{t}}}"#,
+                r#"{{"type":"resumed","role":"{}","state":"{state}","peer":"{peer}","expires":{},"now":{t}{}}}"#,
                 role.word(),
-                session + SEAT_LIFE
+                session + SEAT_LIFE,
+                if voice { r#","voice":true"# } else { "" }
             ),
         ));
+        // A seat taken by a new connection keeps the room's call (its part
+        // goes to the new connection: contract §11.3, 6).
+        let _ = replaced;
         if let Some(c) = brought {
             // The waiting creator takes its seat: its ticket, then peer here.
-            out.push(seat_ticket(&room, c, Role::Creator, session, t));
+            out.push(seat_ticket(&room, c, Role::Creator, session, t, voice));
             out.push(RelayOut::Text(
                 c,
                 format!(r#"{{"type":"peer","state":"here","now":{t}}}"#),
@@ -744,7 +975,7 @@ impl RelayModel {
             let Some(r) = self.rooms.get(&room) else {
                 return self.refuse(conn, 4400, "not-allowed", t);
             };
-            if bytes[0] != 1 || bytes[1] != 1 || bytes[2] != role.rank() {
+            if bytes[0] != super::PROTOCOL_VERSION || bytes[1] != 1 || bytes[2] != role.rank() {
                 return self.refuse(conn, 4400, "bad-frame", t);
             }
             // Byte 3: the join attempt (contract item 16).
@@ -877,6 +1108,78 @@ enum Event {
     Wake(usize),
     Restart(usize),
     Player(usize),
+    /// An app's call machine is due (call.rs `next_wake`).
+    CallWake(usize),
+    /// An app's voice connection has heard nothing for a while: lost, if
+    /// its network is still blocked (the generation it was up on).
+    MediaQuiet(usize, u32),
+    /// A first voice connection that never came up: `talk` gives up.
+    MediaGiveUp(usize, u32),
+}
+
+/// One app's voice call in the simulation: the call machine as the runner
+/// drives it, and a stand-in voice channel (no audio) that behaves as
+/// `talk` does on the network the test gives it: up once the server
+/// answered its offer (unless its network is blocked), lost when its
+/// network has been blocked for [`MEDIA_LOST_AFTER`], up again only with a
+/// new offer (a replacement), and hearing the friend while both are up and
+/// it answered the offer of the friend's newest track.
+#[derive(Debug)]
+pub struct SimCall {
+    pub machine: super::call::Call,
+    pending: std::collections::VecDeque<super::call::CallInput>,
+    /// The open channel's call, if one is open.
+    pub media: Option<super::message::CallId>,
+    /// Every call this app joined, in order.
+    pub joins: Vec<super::message::CallId>,
+    /// What the window shows.
+    pub view: Option<super::call::CallView>,
+    wake_at: Option<u64>,
+    /// The channel's peer connections so far (each offer names its own).
+    pub generation: u32,
+    /// The current one is up; one was up before (a loss is then Reconnecting).
+    pub up: bool,
+    was_up: bool,
+    /// The offer of the friend's track this channel answered (what it hears).
+    listening_to: Option<String>,
+    /// What the channel last said about hearing the friend.
+    hearing: bool,
+    /// Replacements made (all calls).
+    pub replaces: u32,
+}
+
+/// The stand-in voice channel says it lost a connection whose network has
+/// been blocked this long (`talk`'s `lost_after`).
+pub const MEDIA_LOST_AFTER: u64 = 4_000;
+/// A first connection that never comes up is given up after this (`talk`'s connect timeout).
+pub const MEDIA_CONNECT_TIMEOUT: u64 = 15_000;
+
+impl SimCall {
+    /// Call ids from a seed, so a seed's story is the same every run.
+    pub fn new(seed: u64) -> SimCall {
+        let mut dice = Dice::new(seed ^ 0xCA11);
+        SimCall {
+            machine: super::call::Call::new(move || {
+                std::array::from_fn(|_| dice.between(0, 256) as u8)
+            }),
+            pending: std::collections::VecDeque::new(),
+            media: None,
+            joins: Vec::new(),
+            view: None,
+            wake_at: None,
+            generation: 0,
+            up: false,
+            was_up: false,
+            listening_to: None,
+            hearing: false,
+            replaces: 0,
+        }
+    }
+
+    /// The offer of this app's current peer connection.
+    fn offer(&self, app: usize) -> String {
+        format!("{app} g{}", self.generation)
+    }
 }
 
 /// How rough the network is (per mille per event, and delays in ms).
@@ -948,6 +1251,21 @@ struct Player {
     clock: Option<OnlineEvent>,
     /// When the window last saw it become this app's turn: (game, plies, sim ms).
     turn: Option<(u32, usize, u64)>,
+    /// Impolite rooms (`sim_impolite.rs`): the latest `settled` and `horizon`
+    /// the window got, per game.
+    evidence: BTreeMap<u32, (bool, Option<u64>)>,
+    /// When the window first saw each game's end final (sim ms), and when it
+    /// presses Rematch.
+    final_seen: BTreeMap<u32, u64>,
+    rematch_at: BTreeMap<u32, u64>,
+    /// Games whose rematch this window accepted (an offer, or crossing offers).
+    accepted: Vec<u32>,
+    /// The turn being played.
+    plan: Option<impolite::Plan>,
+    /// The friend's draw offers: how each is answered, by (game, seq).
+    draw_answers: BTreeMap<(u32, u64), impolite::Answer>,
+    /// When the window last claimed the friend's flag (sim ms).
+    last_claim: u64,
 }
 
 impl App {
@@ -977,7 +1295,38 @@ pub struct App {
     /// started, by (game, seq), and every one it ever showed.
     pub chat_life: BTreeMap<(u32, u64), String>,
     pub chat_shown: BTreeMap<(u32, u64), String>,
+    /// Voice calls (only when the relay model answers them).
+    pub call: SimCall,
+    /// The version this app says it is (its hello is marked unless it is too long).
+    pub version: &'static str,
+    /// Every chat this app's chat machine was open in, across restarts.
+    pub chat_opened: std::collections::BTreeSet<super::message::ChatId>,
+    /// For each chat line this app sent: the chat open here when it went
+    /// (none with an older friend's app, where chat is open without asking).
+    pub chat_sent_in: BTreeMap<(u32, u64), Option<super::message::ChatId>>,
+    /// The latest chat view the window was given.
+    pub chat_view: Option<super::chat::ChatView>,
+    /// Tests: the next move this app's window sends claims a wrong board
+    /// (a modified or broken app).
+    pub corrupt_next_board: bool,
+    /// The games in which this app's window found the boards differ, and
+    /// where (move or sync).
+    pub mismatches: BTreeMap<u32, super::message::MismatchOn>,
+    /// Whether the window was told chat is open in the batch of events it
+    /// is taking now (at its start, or by one of them).
+    chat_told_open: bool,
+    /// The games the window has been shown a log of.
+    shown_games: std::collections::BTreeSet<u32>,
+    /// Impolite rooms: every Started, Log and Ended event the window got, compactly
+    /// (`Net::record_event`), the app's life it was recorded in, and the
+    /// entries of each game's last Log event in that life.
+    pub trace: Vec<serde_json::Value>,
+    trace_generation: u64,
+    trace_prev: BTreeMap<u32, TracedEntries>,
 }
+
+/// A game's log entries as last recorded: (mine, seq) to (stamp, compact message).
+type TracedEntries = BTreeMap<(bool, u64), (Option<u64>, serde_json::Value)>;
 
 pub struct Net {
     pub seed: u64,
@@ -1005,12 +1354,25 @@ pub struct Net {
     /// The players chat too (with their own dice, so the rest of a seed's
     /// story starts the same).
     pub chat: bool,
+    /// What the chatting players did (for the run's counts).
+    pub chat_stats: ChatStats,
     talk: Dice,
     /// Connections cut but maybe not noticed yet by their app.
     dead: std::collections::HashSet<ConnId>,
     /// Tests: a fixed delay for one app's link, (to the relay, from the relay) in ms,
     /// instead of the random latency (a slow line, possibly lopsided).
     pub links: [Option<(u64, u64)>; 2],
+    /// Each app's voice network (UDP to the SFU) is blocked (both ways).
+    pub media_blocked: [bool; 2],
+    /// The players are impolite (`sim_impolite.rs`), and the windows' events
+    /// are recorded for the replay through `log.ts`.
+    pub impolite: bool,
+    pub record: bool,
+    /// The time control the creator chooses.
+    pub time_control: TimeControl,
+    /// The impolite players' own dice, and what they did.
+    rude: Dice,
+    pub rudeness: impolite::Rudeness,
 }
 
 fn setup() -> GameSetup {
@@ -1029,6 +1391,37 @@ fn moves_in(entries: &[OnlineLogEntry]) -> usize {
         .iter()
         .filter(|e| matches!(e.message, OnlineMessage::Move { .. }))
         .count()
+}
+
+/// The moves of a window's view in ply order, as far as they go without a gap.
+pub fn moves_by_ply(entries: &[OnlineLogEntry]) -> Vec<String> {
+    let mut moves: Vec<(u32, String)> = entries
+        .iter()
+        .filter_map(|e| match &e.message {
+            OnlineMessage::Move { ply, uci, .. } => Some((*ply, uci.clone())),
+            _ => None,
+        })
+        .collect();
+    moves.sort();
+    moves
+        .into_iter()
+        .enumerate()
+        .take_while(|(i, (ply, _))| *ply as usize == *i)
+        .map(|(_, (_, uci))| uci)
+        .collect()
+}
+
+/// The simulated window's board fingerprint after `moves`. The simulation
+/// plays no chess (the window does, with chessops), so the move list stands
+/// in for the position: two windows that agree on the moves agree on it. Before
+/// any move it is the real starting position's, as Rust's `sync` says.
+pub fn sim_board(moves: &[String]) -> String {
+    use super::message::{START_FEN4, board_hex, board_of};
+    if moves.is_empty() {
+        board_hex(&board_of(START_FEN4))
+    } else {
+        board_hex(&board_of(&moves.join(" ")))
+    }
 }
 
 /// The network allowance per move (docs/online-play.md §6), as `onlineClock.ts` has it.
@@ -1053,7 +1446,7 @@ const UCI: [&str; 8] = [
 ];
 
 /// How often a player step sends a chat message (per mille).
-const CHAT_PER_MILLE: u64 = 40;
+const CHAT_PER_MILLE: u64 = 80;
 /// How many different chat lines the players use.
 pub const CHAT_LINES: usize = 6;
 
@@ -1110,6 +1503,18 @@ impl Net {
                 seed: seed.wrapping_add(i as u64 * 7919),
                 chat_life: BTreeMap::new(),
                 chat_shown: BTreeMap::new(),
+                call: SimCall::new(seed.wrapping_add(i as u64)),
+                version: APP_VERSION,
+                chat_opened: std::collections::BTreeSet::new(),
+                chat_sent_in: BTreeMap::new(),
+                chat_view: None,
+                chat_told_open: false,
+                shown_games: std::collections::BTreeSet::new(),
+                corrupt_next_board: false,
+                mismatches: BTreeMap::new(),
+                trace: Vec::new(),
+                trace_generation: 0,
+                trace_prev: BTreeMap::new(),
             })
             .collect();
         Net {
@@ -1133,8 +1538,15 @@ impl Net {
             scripted: false,
             dead: std::collections::HashSet::new(),
             links: [None, None],
+            media_blocked: [false, false],
             chat: false,
+            chat_stats: ChatStats::default(),
             talk: Dice::new(seed ^ 0x7A1C),
+            impolite: false,
+            record: false,
+            time_control: setup().time_control,
+            rude: Dice::new(seed ^ 0x5255_4445),
+            rudeness: impolite::Rudeness::default(),
         }
     }
 
@@ -1185,15 +1597,23 @@ impl Net {
             )
             .unwrap()
         });
-        let (s, actions) =
-            Session::create(self.now, setup(), APP_VERSION, self.apps[0].seed, codes);
+        let (s, actions) = Session::create(
+            self.now,
+            GameSetup {
+                time_control: self.time_control,
+                ..setup()
+            },
+            self.apps[0].version,
+            self.apps[0].seed,
+            codes,
+        );
         self.apps[0].session = Some(s);
         self.apps[0].generation += 1;
         self.run_actions(0, actions);
     }
 
     fn join(&mut self, code: GameCode) {
-        let (s, actions) = Session::join(self.now, code, APP_VERSION, self.apps[1].seed);
+        let (s, actions) = Session::join(self.now, code, self.apps[1].version, self.apps[1].seed);
         self.apps[1].session = Some(s);
         self.apps[1].generation += 1;
         self.apps[1].player.ended = None;
@@ -1209,6 +1629,9 @@ impl Net {
             None
         };
         let generation = self.apps[app].generation;
+        self.apps[app].chat_told_open = self.apps[app]
+            .chat_view
+            .is_some_and(|v| v.phase == super::chat::ChatPhase::Open);
         for (i, action) in actions.into_iter().enumerate() {
             if Some(i) == crash_at {
                 self.crash(app);
@@ -1240,8 +1663,11 @@ impl Net {
                     },
                 );
             }
-            Action::Disconnect { .. } => {
+            Action::Disconnect { for_good } => {
                 if let Some(conn) = self.apps[app].conn.take() {
+                    if for_good {
+                        self.relay.will_leave(conn);
+                    }
                     let at = self.now + self.delay();
                     self.at(at, Event::RelayNoticesClose(conn));
                 }
@@ -1265,6 +1691,14 @@ impl Net {
             Action::Emit(event) => self.on_event(app, event),
             Action::Report(problem) => self.apps[app].reports.push(problem),
             Action::Ping => {}
+            Action::Call { stamp, message } => self.apps[app]
+                .call
+                .pending
+                .push_back(super::call::CallInput::Peer { stamp, message }),
+            Action::Voice(v) => self.apps[app]
+                .call
+                .pending
+                .push_back(super::call::CallInput::Relay(v)),
             Action::Wake(at) => {
                 // A time already past means "now" (the runner's sleep returns at once).
                 let at = at.map(|t| t.max(self.now));
@@ -1373,15 +1807,27 @@ impl Net {
             })
             .cloned()
             .collect();
+        a.chat_sent_in
+            .retain(|k, _| kept.iter().any(|(g, s, _)| (*g, *s) == *k));
         a.sent = kept;
+        a.chat_view = None;
+        a.shown_games.clear();
         a.player.ply_sent = None;
         a.player.answered.clear();
         a.player.resigned.clear();
         a.player.rematch_sent.clear();
         a.player.invited = false;
         a.player.view.clear();
-        // The window starts again: the chat it showed is gone.
+        a.player.evidence.clear();
+        a.player.final_seen.clear();
+        a.player.rematch_at.clear();
+        a.player.accepted.clear();
+        a.player.plan = None;
+        a.player.draw_answers.clear();
+        // The window starts again: the chat it showed is gone, and so is
+        // its call (the voice channel dies with the app).
         a.chat_life.clear();
+        a.call = SimCall::new(a.seed.wrapping_add(u64::from(a.crashes) * 31));
         if let Some(conn) = a.conn.take() {
             self.fifo.insert((conn, true), u64::MAX / 2);
             self.fifo.insert((conn, false), u64::MAX / 2);
@@ -1414,7 +1860,7 @@ impl Net {
         let (s, actions) = Session::restore(
             self.now,
             &saved,
-            APP_VERSION,
+            self.apps[app].version,
             self.apps[app].seed + self.now,
         )
         .unwrap_or_else(|e| panic!("seed {}: restore failed: {e}", self.seed));
@@ -1424,6 +1870,9 @@ impl Net {
     }
 
     fn on_event(&mut self, app: usize, event: OnlineEvent) {
+        if self.record {
+            self.record_event(app, &event);
+        }
         let now = self.now;
         let p = &mut self.apps[app].player;
         match event {
@@ -1452,7 +1901,14 @@ impl Net {
                 let at = now + 100;
                 self.at(at, Event::Player(app));
             }
-            OnlineEvent::Log { game, entries, .. } => {
+            OnlineEvent::Log {
+                game,
+                entries,
+                friend_board,
+                settled,
+                horizon,
+            } => {
+                p.evidence.insert(game, (settled, horizon));
                 let plies = moves_in(&entries);
                 let mine = p.color.get(&game).copied();
                 let to_move = if plies.is_multiple_of(2) {
@@ -1473,10 +1929,22 @@ impl Net {
                         _ => None,
                     })
                     .collect();
-                p.view.insert(game, entries);
+                p.view.insert(game, entries.clone());
                 let at = now + 50;
                 self.at(at, Event::Player(app));
-                self.chat_shown(app, game, chats);
+                self.check_boards(app, game, &entries, friend_board.as_ref());
+                if self.apps[app].session.is_none() {
+                    return; // crashed while saying so
+                }
+                self.note_chats_opened(app);
+                let first_view = self.apps[app].shown_games.insert(game);
+                self.chat_shown(app, game, chats, first_view);
+            }
+            OnlineEvent::Chat { chat } => {
+                let a = &mut self.apps[app];
+                a.chat_view = Some(chat);
+                a.chat_told_open |= chat.phase == super::chat::ChatPhase::Open;
+                self.note_chats_opened(app);
             }
             // The window keeps the estimate with its game: before one starts it has nowhere to go.
             OnlineEvent::Clock { .. } if !p.color.is_empty() => p.clock = Some(event),
@@ -1547,9 +2015,55 @@ impl Net {
         }
     }
 
+    /// The window checks the boards (protocol 2): each of the friend's moves
+    /// claims the board after it, and its latest sync the board after as many
+    /// moves; this window's own board (here: the move list) must be the same.
+    /// The first difference stops the game: the window says so to the friend.
+    fn check_boards(
+        &mut self,
+        app: usize,
+        game: u32,
+        entries: &[OnlineLogEntry],
+        friend_board: Option<&super::events::BoardAt>,
+    ) {
+        use super::message::MismatchOn;
+        if self.apps[app].mismatches.contains_key(&game)
+            || entries
+                .iter()
+                .any(|e| matches!(e.message, OnlineMessage::BoardMismatch { .. }))
+        {
+            return;
+        }
+        let line = moves_by_ply(entries);
+        let mut found = None;
+        for e in entries.iter().filter(|e| !e.mine) {
+            if let OnlineMessage::Move { ply, board, .. } = &e.message
+                && (*ply as usize) < line.len()
+                && *board != sim_board(&line[..=*ply as usize])
+            {
+                found = Some((*ply + 1, MismatchOn::Move));
+                break;
+            }
+        }
+        if found.is_none()
+            && let Some(at) = friend_board
+            && (at.plies as usize) <= line.len()
+            && at.board != sim_board(&line[..at.plies as usize])
+        {
+            found = Some((at.plies, MismatchOn::Sync));
+        }
+        if let Some((ply, on)) = found {
+            self.trace(format!(
+                "app {app} finds the boards differ at {ply} ({on:?})"
+            ));
+            self.apps[app].mismatches.insert(game, on);
+            self.send(app, OnlineMessage::BoardMismatch { ply, on });
+        }
+    }
+
     /// The window shows the friend's chat messages of a log: each once, with
     /// the words it came with, in the order they were sent.
-    fn chat_shown(&mut self, app: usize, game: u32, chats: Vec<(u64, String)>) {
+    fn chat_shown(&mut self, app: usize, game: u32, chats: Vec<(u64, String)>, first_view: bool) {
         let mut last = self.apps[app]
             .chat_life
             .range((game, 0)..=(game, u64::MAX))
@@ -1568,6 +2082,26 @@ impl Net {
                             "app {app}: chat {game}/{seq} shown after {game}/{last}"
                         ));
                     }
+                    // Shown only when both agreed: the friend sent it while its
+                    // chat was open, and this window was told chat is open as
+                    // it was shown (or, with an older app on either side, chat
+                    // is open without asking). A game's first view may carry
+                    // lines that came before it started here, while chat was
+                    // open (chat_shown_after_the_rematch_starts... in session_tests).
+                    match self.apps[1 - app].chat_sent_in.get(&(game, seq)).copied() {
+                        Some(None) if !self.legacy() => self.fail(&format!(
+                            "app {app}: chat {game}/{seq} was sent outside any chat, and shown"
+                        )),
+                        None => self.fail(&format!(
+                            "app {app}: chat {game}/{seq} shown, but the friend never sent it"
+                        )),
+                        _ => {}
+                    }
+                    if !self.legacy() && !a.chat_told_open && !first_view {
+                        self.fail(&format!(
+                            "app {app}: chat {game}/{seq} shown while the window was not told chat is open"
+                        ));
+                    }
                     if a.chat_shown.get(&(game, seq)).is_some_and(|t| *t != text) {
                         self.fail(&format!(
                             "app {app}: chat {game}/{seq} came again with other words"
@@ -1577,6 +2111,53 @@ impl Net {
                     let a = &mut self.apps[app];
                     a.chat_life.insert((game, seq), text.clone());
                     a.chat_shown.insert((game, seq), text);
+                }
+            }
+        }
+    }
+
+    /// What a chatting player does now, from what its window shows.
+    fn chat_step(&mut self, app: usize) {
+        use super::chat::{ChatAction, ChatPhase};
+        let phase = self.apps[app].chat_view.map(|v| v.phase);
+        let roll = self.talk.between(0, 100);
+        let mut action = match phase {
+            Some(ChatPhase::Open) => (roll < 8).then_some(ChatAction::End),
+            Some(ChatPhase::Invited) if roll < 60 => Some(ChatAction::Accept),
+            Some(ChatPhase::Invited) if roll < 80 => Some(ChatAction::Decline),
+            // Otherwise the invitation is left to lapse.
+            Some(ChatPhase::Invited) => None,
+            Some(ChatPhase::Inviting) => (roll < 10).then_some(ChatAction::Cancel),
+            _ => (roll < 50).then_some(ChatAction::Invite),
+        };
+        // Now and then any press at all (refused when it does not fit).
+        if self.talk.chance(60) {
+            action = Some(match self.talk.between(0, 6) {
+                0 => ChatAction::Invite,
+                1 => ChatAction::Accept,
+                2 => ChatAction::Decline,
+                3 => ChatAction::Cancel,
+                4 => ChatAction::End,
+                _ => ChatAction::Dismiss,
+            });
+        }
+        match action {
+            Some(action) => {
+                let ok = self.chat_press(app, action).is_ok();
+                if ok
+                    && action == ChatAction::Invite
+                    && self.apps[1 - app].session.as_ref().is_some_and(|s| {
+                        matches!(s.chat().state(), super::chat::ChatState::Inviting { .. })
+                    })
+                {
+                    self.chat_stats.both_inviting += 1;
+                }
+            }
+            None => {
+                let text = chat_line(self.talk.between(0, CHAT_LINES as u64));
+                if !self.send(app, OnlineMessage::Chat { text }) && self.apps[app].session.is_some()
+                {
+                    self.chat_stats.refused += 1;
                 }
             }
         }
@@ -1630,11 +2211,11 @@ impl Net {
             self.at(now + long + 1, Event::Player(app));
             return;
         }
-        // A chat message now and then, during the game and after it (refused
-        // when it comes too soon after the last, or before the game).
+        // Chat now and then, during the game and after it: invitations and
+        // their answers, ending it, and lines in every state (refused unless
+        // chat is open, or too soon after the last).
         if self.chat && !self.healed && self.talk.chance(CHAT_PER_MILLE) {
-            let text = chat_line(self.talk.between(0, CHAT_LINES as u64));
-            self.send(app, OnlineMessage::Chat { text });
+            self.chat_step(app);
             if self.apps[app].session.is_none() {
                 return;
             }
@@ -1652,15 +2233,20 @@ impl Net {
             }
             return;
         }
+        if self.impolite {
+            return self.play_impolite(app);
+        }
         let game = p.game;
         let Some(&color) = p.color.get(&game) else {
             return;
         };
         let view = p.view.get(&game).cloned().unwrap_or_default();
-        if view
-            .iter()
-            .any(|e| matches!(e.message, OnlineMessage::Resign | OnlineMessage::Leave))
-        {
+        if view.iter().any(|e| {
+            matches!(
+                e.message,
+                OnlineMessage::Resign | OnlineMessage::Leave | OnlineMessage::BoardMismatch { .. }
+            )
+        }) {
             // Game over: the loser offers a rematch; the other accepts.
             if game < self.games {
                 let offer = view
@@ -1744,10 +2330,21 @@ impl Net {
         if self.dice.chance(20) {
             self.send(app, OnlineMessage::FlagClaim);
         }
+        let uci = UCI[moves as usize % UCI.len()].to_owned();
+        let mut line = moves_by_ply(&view);
+        line.push(uci.clone());
+        let board = if self.apps[app].corrupt_next_board {
+            // A modified app (tests): the board it claims is not the one played.
+            self.apps[app].corrupt_next_board = false;
+            sim_board(&["not", "this", "board"].map(String::from))
+        } else {
+            sim_board(&line)
+        };
         let mv = OnlineMessage::Move {
             ply: moves,
-            uci: UCI[moves as usize % UCI.len()].into(),
+            uci,
             think_ms: think as u32,
+            board,
         };
         if self.send(app, mv) {
             let p = &mut self.apps[app].player;
@@ -1767,12 +2364,72 @@ impl Net {
     ) -> Result<super::events::SentMessage, String> {
         let now = self.now;
         let s = self.apps[app].session.as_mut().ok_or("no session")?;
+        let open = s.chat().open_chat();
         let (sent, actions) = s.send(now, message.clone())?;
         if sent.seq > 0 {
+            if message.is_chat() {
+                self.apps[app]
+                    .chat_sent_in
+                    .insert((sent.game, sent.seq), open);
+            }
             self.apps[app].sent.push((sent.game, sent.seq, message));
         }
         self.run_actions(app, actions);
         Ok(sent)
+    }
+
+    /// Tests: a press on app `app`'s chat header (an error when it does not fit).
+    pub fn chat_press(
+        &mut self,
+        app: usize,
+        action: super::chat::ChatAction,
+    ) -> Result<(), String> {
+        let now = self.now;
+        if self.apps[app].asleep_until > now {
+            return Err("the app is asleep".into());
+        }
+        let s = self.apps[app].session.as_mut().ok_or("no session")?;
+        let actions = s.chat_press(now, action)?;
+        self.trace(format!("chat {app} pressed {action:?}"));
+        self.run_actions(app, actions);
+        self.note_chats_opened(app);
+        Ok(())
+    }
+
+    /// Tests: A invites, B accepts; both are in the same open chat.
+    pub fn open_chat_now(&mut self) {
+        use super::chat::ChatAction;
+        self.chat_press(0, ChatAction::Invite).unwrap();
+        self.run_for(2_000);
+        self.chat_press(1, ChatAction::Accept).unwrap();
+        self.run_for(2_000);
+        let open: Vec<_> = (0..2).map(|a| self.open_chat(a)).collect();
+        if open[0].is_none() || open[0] != open[1] {
+            self.fail(&format!("chat did not open on both: {open:?}"));
+        }
+    }
+
+    /// The chat app `app` is open in, if any.
+    pub fn open_chat(&self, app: usize) -> Option<super::message::ChatId> {
+        self.apps[app]
+            .session
+            .as_ref()
+            .and_then(|s| s.chat().open_chat())
+    }
+
+    /// Keeps the chats app `app` was open in (its machine forgets them when it restarts).
+    fn note_chats_opened(&mut self, app: usize) {
+        if let Some(s) = &self.apps[app].session {
+            let opened: Vec<_> = s.chat().opened().to_vec();
+            self.apps[app].chat_opened.extend(opened);
+        }
+    }
+
+    /// Whether an older app is on either side (chat open without asking).
+    pub fn legacy(&self) -> bool {
+        self.apps
+            .iter()
+            .any(|a| !super::message::asks_before_chat(&super::message::hello_version(a.version)))
     }
 
     /// Tests: runs a session's actions as the app would.
@@ -1808,6 +2465,20 @@ impl Net {
     /// Tests: the app crashes now and comes back from its file a little later.
     pub fn crash_now(&mut self, app: usize) {
         self.crash(app);
+    }
+
+    /// Tests: the relay restarts now (every connection closes 1001).
+    pub fn restart_relay_now(&mut self) {
+        self.restart_relay();
+    }
+
+    /// Tests: the person leaves the room in app `app` (the window's Leave).
+    pub fn leave_now(&mut self, app: usize) {
+        let now = self.now;
+        if let Some(s) = self.apps[app].session.as_mut() {
+            let actions = s.leave(now);
+            self.run_actions(app, actions);
+        }
     }
 
     /// Tests: the app sleeps (no ticks, nothing processed) until `until`.
@@ -1913,6 +2584,16 @@ impl Net {
     /// Tests: both apps playing game 1 (scripted), each app's link fixed by
     /// `links` from the start (see [`Net::links`]).
     pub fn started_on(seed: u64, latency: (u64, u64), links: [Option<(u64, u64)>; 2]) -> Net {
+        Net::started_as(seed, latency, links, [APP_VERSION; 2])
+    }
+
+    /// Tests: [`Net::started_on`], each app saying `versions` in its hello.
+    pub fn started_as(
+        seed: u64,
+        latency: (u64, u64),
+        links: [Option<(u64, u64)>; 2],
+        versions: [&'static str; 2],
+    ) -> Net {
         let mut net = Net::new(
             seed,
             Faults {
@@ -1920,6 +2601,8 @@ impl Net {
                 ..Faults::CALM
             },
         );
+        net.apps[0].version = versions[0];
+        net.apps[1].version = versions[1];
         net.links = links;
         net.scripted = true;
         net.start();
@@ -1947,10 +2630,16 @@ impl Net {
         let Some(s) = self.apps[app].session.as_mut() else {
             return false;
         };
+        let open = s.chat().open_chat();
         match s.send(now, message.clone()) {
             Ok((sent, actions)) => {
                 // A flag claim is an asking sync (seq 0), not in the log.
                 if sent.seq > 0 {
+                    if message.is_chat() {
+                        self.apps[app]
+                            .chat_sent_in
+                            .insert((sent.game, sent.seq), open);
+                    }
                     self.apps[app].sent.push((sent.game, sent.seq, message));
                 }
                 self.run_actions(app, actions);
@@ -2044,7 +2733,271 @@ impl Net {
             }
             Event::Restart(app) => self.restore(app),
             Event::Player(app) => self.play(app),
+            Event::CallWake(app) => {
+                if self.apps[app].call.wake_at.is_some_and(|t| t <= now) {
+                    self.apps[app].call.wake_at = None;
+                    self.apps[app]
+                        .call
+                        .pending
+                        .push_back(super::call::CallInput::Tick);
+                }
+            }
+            Event::MediaQuiet(app, generation) => {
+                let c = &mut self.apps[app].call;
+                if self.media_blocked[app] && c.up && c.generation == generation {
+                    c.up = false;
+                    // As `talk`: a loss starts hearing again from nothing.
+                    c.hearing = false;
+                    c.pending.push_back(super::call::CallInput::Media(
+                        super::call::MediaEvent::Reconnecting,
+                    ));
+                }
+            }
+            Event::MediaGiveUp(app, generation) => {
+                let c = &mut self.apps[app].call;
+                if c.media.is_some() && !c.up && !c.was_up && c.generation == generation {
+                    c.pending.push_back(super::call::CallInput::Media(
+                        super::call::MediaEvent::Failed(super::call::MediaProblem::CannotConnect),
+                    ));
+                }
+            }
         }
+        if self.relay.voice.is_some() {
+            for app in 0..self.apps.len() {
+                self.hear(app);
+                self.drive_call(app);
+            }
+        }
+    }
+
+    /// Whether app `app` hears its friend now: both channels in the same
+    /// call and up, neither network blocked, and it answered the offer of
+    /// the friend's current track. Said to the call machine when it changes.
+    fn hear(&mut self, app: usize) {
+        let friend = 1 - app;
+        let (me, them) = (&self.apps[app].call, &self.apps[friend].call);
+        let hears = me.media.is_some()
+            && me.media == them.media
+            && me.up
+            && them.up
+            && !self.media_blocked[app]
+            && !self.media_blocked[friend]
+            && self.apps[friend].session.is_some()
+            && me.listening_to.as_deref() == Some(them.offer(friend).as_str());
+        let c = &mut self.apps[app].call;
+        if c.media.is_some() && hears != c.hearing {
+            c.hearing = hears;
+            c.pending.push_back(super::call::CallInput::Media(
+                super::call::MediaEvent::Hearing(hears),
+            ));
+        }
+    }
+
+    /// Tests: app `app`'s voice network (UDP to the SFU) is blocked or open
+    /// again. A connection that was up is lost after [`MEDIA_LOST_AFTER`]
+    /// if it is still blocked then.
+    pub fn block_media(&mut self, app: usize, blocked: bool) {
+        self.trace(format!("media of app {app} blocked: {blocked}"));
+        self.media_blocked[app] = blocked;
+        let c = &self.apps[app].call;
+        if blocked && c.up {
+            let (at, g) = (self.now + MEDIA_LOST_AFTER, c.generation);
+            self.at(at, Event::MediaQuiet(app, g));
+        }
+    }
+
+    /// Feeds an app's call machine what waits for it, as the runner does,
+    /// and carries out what it says; the voice channel answers at once.
+    fn drive_call(&mut self, app: usize) {
+        use super::call::CallInput;
+        let now = self.now;
+        if self.apps[app].asleep_until > now {
+            return;
+        }
+        let link = match self.apps[app].session.as_ref() {
+            Some(s) if !s.ended() => s.call_link(now),
+            _ => super::call::CallLink::default(),
+        };
+        self.apps[app]
+            .call
+            .pending
+            .push_front(CallInput::Link(link));
+        let generation = self.apps[app].generation;
+        let mut guard = 0;
+        while let Some(input) = self.apps[app].call.pending.pop_front() {
+            guard += 1;
+            if guard > 1_000 {
+                self.fail("the call machine never settles (a loop)");
+            }
+            let traced = !matches!(input, CallInput::Link(_) | CallInput::Tick);
+            let line = format!("call {app} <- {input:?}");
+            let outputs = self.apps[app]
+                .call
+                .machine
+                .handle(now, input)
+                .unwrap_or_default();
+            if traced
+                || outputs
+                    .iter()
+                    .any(|o| !matches!(o, super::call::CallOutput::View(_)))
+            {
+                self.trace(line);
+                for o in &outputs {
+                    self.trace(format!("call {app} -> {o:?}"));
+                }
+            }
+            if !self.call_outputs(app, generation, outputs) {
+                return;
+            }
+        }
+        if self.apps[app].call.media.is_some() != self.apps[app].call.machine.live() {
+            self.fail("the voice channel is open while the call is not (or the other way)");
+        }
+        let wake = self.apps[app].call.machine.next_wake();
+        if wake != self.apps[app].call.wake_at {
+            self.apps[app].call.wake_at = wake;
+            if let Some(at) = wake {
+                self.at(at.max(now + 1), Event::CallWake(app));
+            }
+        }
+    }
+
+    /// Carries out a call machine's outputs; false when the app crashed on
+    /// the way (its call went with it).
+    fn call_outputs(
+        &mut self,
+        app: usize,
+        generation: u64,
+        outputs: Vec<super::call::CallOutput>,
+    ) -> bool {
+        use super::call::{CallInput, CallOutput, MediaEvent, MediaSignalIn, MediaSignalOut};
+        let now = self.now;
+        for output in outputs {
+            match output {
+                CallOutput::SendPeer(message) => {
+                    let result = self.apps[app]
+                        .session
+                        .as_mut()
+                        .map(|s| s.send_call(now, message));
+                    match result {
+                        Some(Ok(actions)) => self.run_actions(app, actions),
+                        _ => self.apps[app].call.pending.push_back(CallInput::SendFailed),
+                    }
+                }
+                CallOutput::SendRelay(control) => {
+                    if let Some(s) = self.apps[app].session.as_mut() {
+                        let actions = s.send_voice(now, control);
+                        self.run_actions(app, actions);
+                    }
+                }
+                CallOutput::Join { call } => {
+                    if self.apps[app].call.media.is_some() {
+                        self.fail("a second voice channel opened before the first closed");
+                    }
+                    let c = &mut self.apps[app].call;
+                    c.media = Some(call);
+                    c.joins.push(call);
+                    c.generation += 1;
+                    c.up = false;
+                    c.was_up = false;
+                    c.listening_to = None;
+                    c.hearing = false;
+                    let offer = c.offer(app);
+                    let g = c.generation;
+                    c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                        MediaSignalOut::Publish {
+                            offer: format!("v=0 offer {offer}"),
+                        },
+                    )));
+                    let at = now + MEDIA_CONNECT_TIMEOUT;
+                    self.at(at, Event::MediaGiveUp(app, g));
+                }
+                CallOutput::Replace => {
+                    let c = &mut self.apps[app].call;
+                    if c.media.is_some() {
+                        c.generation += 1;
+                        c.replaces += 1;
+                        c.up = false;
+                        c.listening_to = None;
+                        // As `talk`: the new connection's first frame is said as heard.
+                        c.hearing = false;
+                        let offer = c.offer(app);
+                        c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                            MediaSignalOut::Replace {
+                                offer: format!("v=0 offer {offer}"),
+                            },
+                        )));
+                    }
+                }
+                CallOutput::Signal(signal) => {
+                    let blocked = self.media_blocked[app];
+                    let c = &mut self.apps[app].call;
+                    if c.media.is_some() {
+                        match signal {
+                            // Up, if the answer is to our current offer and
+                            // the network lets it through.
+                            MediaSignalIn::Answer { sdp } => {
+                                let current = format!("v=0 answer to {}", c.offer(app));
+                                if sdp == current && !blocked {
+                                    c.up = true;
+                                    c.was_up = true;
+                                    c.pending.push_back(CallInput::Media(MediaEvent::Connected));
+                                }
+                            }
+                            MediaSignalIn::Offer { sdp } => {
+                                c.listening_to =
+                                    sdp.strip_prefix("v=0 offer of ").map(str::to_owned);
+                                c.pending.push_back(CallInput::Media(MediaEvent::Signal(
+                                    MediaSignalOut::Answer {
+                                        sdp: format!("v=0 answer {app}"),
+                                    },
+                                )));
+                            }
+                        }
+                    }
+                }
+                CallOutput::Mute(_) => {}
+                CallOutput::Leave => {
+                    let c = &mut self.apps[app].call;
+                    c.media = None;
+                    c.up = false;
+                    c.listening_to = None;
+                    c.hearing = false;
+                }
+                CallOutput::View(view) => self.apps[app].call.view = Some(view),
+            }
+            // A crash while sending took the app (and its call) away.
+            if self.apps[app].generation != generation || self.apps[app].session.is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Tests: a press on app `app`'s call bar (an error when it does not fit).
+    pub fn call_press(
+        &mut self,
+        app: usize,
+        action: super::call::CallAction,
+    ) -> Result<(), String> {
+        if self.apps[app].session.is_none() || self.apps[app].asleep_until > self.now {
+            return Err("the app is not running".into());
+        }
+        self.drive_call(app);
+        let now = self.now;
+        let generation = self.apps[app].generation;
+        let outputs = self.apps[app]
+            .call
+            .machine
+            .handle(now, super::call::CallInput::Press(action))?;
+        self.trace(format!("call {app} pressed {action:?}"));
+        for o in &outputs {
+            self.trace(format!("call {app} -> {o:?}"));
+        }
+        if self.call_outputs(app, generation, outputs) {
+            self.drive_call(app);
+        }
+        Ok(())
     }
 
     fn input(&mut self, app: usize, conn: ConnId, input: Input) {
@@ -2145,6 +3098,7 @@ impl Net {
     /// Stops the faults and lets everything settle.
     pub fn heal(&mut self) {
         self.healed = true;
+        self.media_blocked = [false, false];
         for app in 0..self.apps.len() {
             self.apps[app].asleep_until = 0;
             // A dead line is noticed now (its ping would fail on waking).
@@ -2287,6 +3241,15 @@ impl Net {
     }
 }
 
+/// What the chatting players did in a room.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChatStats {
+    /// An invitation pressed while the friend's was out (they cross unless one arrived first).
+    pub both_inviting: u32,
+    /// Lines the session refused (chat not open, or too soon).
+    pub refused: u32,
+}
+
 /// One entry of a game as both apps must see it: (sender, seq, stamp, message).
 pub type ViewEntry = (Role, u64, Option<u64>, OnlineMessage);
 
@@ -2297,8 +3260,19 @@ pub struct Outcome {
     pub quiet_drops: u64,
     pub plies: usize,
     pub messages: usize,
-    /// Chat messages sent (and checked to have reached the friend's window).
+    /// Chat messages sent (and checked to have reached the friend's window
+    /// when both were in the same chat).
     pub chats: usize,
+    /// Chats opened (by consent), lines shown to a friend, lines refused
+    /// (chat not open), invitations pressed while the friend's was out.
+    pub chats_opened: usize,
+    pub chat_lines_shown: usize,
+    pub chat_refused: u32,
+    /// The friend's lines dropped because chat was not open on arrival.
+    pub chat_dropped: u32,
+    pub both_inviting: u32,
+    /// Rooms with an older app on one side (chat open without asking).
+    pub legacy_rooms: u32,
     pub frames: u64,
     pub resends_with_receipt: u64,
     pub rate_drops: u64,
@@ -2307,6 +3281,8 @@ pub struct Outcome {
     pub reconnects: u32,
     pub gaps: u32,
     pub resends: u32,
+    /// What the impolite players did (impolite rooms only).
+    pub rudeness: impolite::Rudeness,
 }
 
 /// Plays a whole room with `faults` and checks the invariants.
@@ -2314,11 +3290,22 @@ pub fn play_room(seed: u64, faults: Faults, games: u32) -> Outcome {
     play_room_with(seed, faults, games, false)
 }
 
-/// The same, with the players chatting when `chat`.
+/// The same, with the players chatting when `chat`. One chatting room in
+/// ten has an older app on the joiner's side.
 pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outcome {
     let mut net = Net::new(seed, faults);
     net.games = games;
+    run_room(net, chat).0
+}
+
+/// Plays the room `net` is set up for, then checks the invariants; returns
+/// the outcome and the network as it ended.
+fn run_room(mut net: Net, chat: bool) -> (Outcome, Net) {
+    let (seed, games) = (net.seed, net.games);
     net.chat = chat;
+    if chat && seed % 10 == 7 {
+        net.apps[1].version = OLD_APP_VERSION;
+    }
     net.start();
     // Play with faults for up to 3 simulated hours, then heal and settle.
     let mut until = 0;
@@ -2370,10 +3357,21 @@ pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outc
             .flat_map(|a| &a.sent)
             .filter(|(_, _, m)| m.is_chat())
             .count(),
+        chats_opened: net
+            .apps
+            .iter()
+            .flat_map(|a| &a.chat_opened)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        chat_lines_shown: net.apps.iter().map(|a| a.chat_shown.len()).sum(),
+        chat_refused: net.chat_stats.refused,
+        both_inviting: net.chat_stats.both_inviting,
+        legacy_rooms: u32::from(chat && net.legacy()),
         ..Outcome::default()
     };
     for a in &net.apps {
         if let Some(s) = &a.session {
+            o.chat_dropped += s.chat_dropped();
             o.reconnects += s.diary().reconnects;
             o.gaps += s.diary().gaps;
             o.resends += s.diary().resends;
@@ -2414,7 +3412,7 @@ pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outc
     if net.apps[0].saved.is_some() {
         net.fail("the creator's session file was not removed");
     }
-    o
+    (o, net)
 }
 
 fn finished_playing(net: &Net) -> bool {
@@ -2423,14 +3421,28 @@ fn finished_playing(net: &Net) -> bool {
         a.session
             .as_ref()
             .is_some_and(|s| s.current_game() == net.games)
-            && net
-                .view(app, net.games)
-                .is_some_and(|v| v.iter().any(|e| e.3 == OnlineMessage::Resign))
+            && if net.impolite {
+                // Over as the window sees it, and final.
+                net.judged(app, net.games).is_some_and(|j| j.final_)
+            } else {
+                net.view(app, net.games)
+                    .is_some_and(|v| v.iter().any(|e| e.3 == OnlineMessage::Resign))
+            }
     })
 }
 
-/// Both logs equal for every game, settled, nothing waiting.
+/// Both logs equal for every game, settled, nothing waiting; chat open in
+/// the same chat on both, or on neither.
 fn agreed(net: &Net) -> Result<(), String> {
+    if !net.legacy() {
+        use super::chat::ChatState;
+        let state = |app: usize| net.apps[app].session.as_ref().map(|s| s.chat().state());
+        match (state(0), state(1)) {
+            (Some(ChatState::Idle), Some(ChatState::Idle)) => {}
+            (Some(ChatState::Open { chat: a }), Some(ChatState::Open { chat: b })) if a == b => {}
+            (a, b) => return Err(format!("chat: the apps disagree: {a:?} vs {b:?}")),
+        }
+    }
     for g in 1..=net.games {
         // A chat's words may be gone on an app restarted from its file.
         let a = without_chat_words(net.view(0, g).ok_or(format!("creator has no game {g}"))?);
@@ -2548,6 +3560,13 @@ fn check(net: &Net) {
             // friend sent is in the log.
             let _ = s.horizon(g);
         }
+        // The boards always agreed: both windows play the same moves (protocol 2).
+        if !a.mismatches.is_empty() {
+            net.fail(&format!(
+                "app {app} found the boards differ in an honest room: {:?}",
+                a.mismatches
+            ));
+        }
         // The diary never holds secrets or moves.
         let lines = s.diary().lines().join("\n");
         let saved = a.saved.as_ref().unwrap();
@@ -2556,8 +3575,12 @@ fn check(net: &Net) {
             saved.room.clone(),
         ];
         secrets.push(super::log::hex_bytes::encode(&saved.shared_key));
-        for uci in UCI {
-            secrets.push(uci.to_owned());
+        for uci in UCI.iter().chain(if net.impolite {
+            &impolite::LONG_LINE[..]
+        } else {
+            &[]
+        }) {
+            secrets.push((*uci).to_owned());
         }
         for i in 0..CHAT_LINES as u64 {
             secrets.push(chat_line(i));
@@ -2569,16 +3592,45 @@ fn check(net: &Net) {
                 ));
             }
         }
-        // Every chat message sent reached the friend's window, with its words.
+        // Every chat line went in a chat (or with an older app, open without
+        // asking), and each sent in the chat the friend is still in reached
+        // the friend's window, with its words.
         let friend = &net.apps[1 - app];
+        let friend_open = net.open_chat(1 - app);
         for (game, seq, msg) in &a.sent {
-            if let OnlineMessage::Chat { text } = msg
-                && friend.chat_shown.get(&(*game, *seq)) != Some(text)
-            {
+            let OnlineMessage::Chat { text } = msg else {
+                continue;
+            };
+            let sent_in = a.chat_sent_in.get(&(*game, *seq)).copied().flatten();
+            if sent_in.is_none() && !net.legacy() {
+                net.fail(&format!(
+                    "app {app}'s chat {game}/{seq} was sent while chat was not open"
+                ));
+            }
+            let must_arrive = net.legacy() || (sent_in.is_some() && sent_in == friend_open);
+            if must_arrive && friend.chat_shown.get(&(*game, *seq)) != Some(text) {
                 net.fail(&format!(
                     "app {app}'s chat {game}/{seq} never reached the friend's window ({:?})",
                     friend.chat_shown.get(&(*game, *seq))
                 ));
+            }
+        }
+        // Nothing about inviting is ever sent to (or by) an older app.
+        if net.legacy() {
+            for g in 1..=net.games {
+                if let Some(l) = s.log(g)
+                    && (l
+                        .own
+                        .iter()
+                        .any(|e| matches!(e.message, super::message::Message::ChatSignal(_)))
+                        || l.peer
+                            .iter()
+                            .any(|e| matches!(e.message, super::message::Message::ChatSignal(_))))
+                {
+                    net.fail(&format!(
+                        "app {app}: a chat invitation went to an older app"
+                    ));
+                }
             }
         }
         // The session file never holds a chat's words.
@@ -2593,6 +3645,13 @@ fn check(net: &Net) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "call_sim_tests.rs"]
+mod call_sim_tests;
+
+#[path = "sim_impolite.rs"]
+pub mod impolite;
 
 #[cfg(test)]
 mod tests {

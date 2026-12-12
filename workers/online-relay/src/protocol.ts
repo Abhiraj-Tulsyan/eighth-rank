@@ -1,6 +1,10 @@
 /**
- * The wire contract, protocol 1 (docs/online-relay-protocol.md): addresses,
+ * The wire contract, protocol 2 (docs/online-relay-protocol.md): addresses,
  * sizes, limits, close codes, and checks of what an app sends. Pure: no I/O.
+ * Protocol 2 differs from 1 only inside the sealed frames (every move and sync
+ * carries the board's fingerprint), which the relay never reads. Protocol 1
+ * (0.6.0, no board check) is refused like any other old version (4426), which
+ * 0.6.0 shows as "Update to play online".
  */
 
 import type { RelaySocket } from "./env";
@@ -8,8 +12,13 @@ import type { RelaySocket } from "./env";
 /** Bytes backed by an ArrayBuffer (what Web Crypto takes). */
 export type Bytes = Uint8Array<ArrayBuffer>;
 
-export const VERSION = 1;
-export const SUBPROTOCOL = "eighth-rank.1";
+/** The protocol apps speak now, and the only one served (any other gets 4426). */
+export const VERSION = 2;
+/** The protocol of 0.6.0: refused like any other old version (counted on its own). */
+export const OLD_VERSION = 1;
+/** The WebSocket subprotocol of protocol `version`. */
+export const subprotocolOf = (version: number) => `eighth-rank.${version}`;
+export const SUBPROTOCOL = subprotocolOf(VERSION);
 /** A room: 5 characters of Crockford's base32, uppercase (the app normalises codes). */
 export const ROOM_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}$/;
 
@@ -35,8 +44,21 @@ export const STAMP_SIZE = 8;
 export const FLOOR_SIZE = RECEIPT_SIZE + 32;
 export const TICKET_SIZE = 28;
 export const MAC_SIZE = 16;
-/** Control messages from the app: UTF-8 JSON, at most this many bytes. */
+/** Control messages from the app: UTF-8 JSON, at most this many bytes… */
 export const CONTROL_MAX = 256;
+/** …except voice messages (they carry an SDP offer or answer): at most this many. */
+export const VOICE_CONTROL_MAX = 4096;
+/** The voice messages an app may send (docs/online-relay-protocol.md, "Voice"). */
+export const VOICE_TYPES = [
+  "voice-check",
+  "voice-open",
+  "voice-answer",
+  "voice-replace",
+  "voice-close",
+] as const;
+export type VoiceType = (typeof VOICE_TYPES)[number];
+export const isVoiceType = (type: string): type is VoiceType =>
+  (VOICE_TYPES as readonly string[]).includes(type);
 
 // Room rules (design §5.2, §5.3).
 export const MINUTE = 60_000;
@@ -96,9 +118,18 @@ export const CLOSE_DONE = 1000;
 /** The WebSocket's readyState while it is open (the same number in every runtime). */
 export const OPEN = 1;
 
-/** A control message from the app: a JSON object with a string `type`, or null. */
+/**
+ * A control message from the app: a JSON object with a string `type`, or null.
+ * At most 256 bytes; a voice message (`VOICE_TYPES`) at most 4,096.
+ *
+ * The runtime takes text messages of up to 32 MiB, so the length is checked
+ * before anything is encoded or parsed: UTF-8 never has fewer bytes than the
+ * text has UTF-16 units, so a text longer than 4,096 units is over the limit.
+ */
 export function readControl(message: string): ({ type: string } & Record<string, unknown>) | null {
-  if (new TextEncoder().encode(message).byteLength > CONTROL_MAX) return null;
+  if (message.length > VOICE_CONTROL_MAX) return null;
+  const size = new TextEncoder().encode(message).byteLength;
+  if (size > VOICE_CONTROL_MAX) return null;
   let value: unknown;
   try {
     value = JSON.parse(message);
@@ -107,17 +138,19 @@ export function readControl(message: string): ({ type: string } & Record<string,
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const type = (value as { type?: unknown }).type;
-  return typeof type === "string" ? (value as { type: string } & Record<string, unknown>) : null;
+  if (typeof type !== "string") return null;
+  if (size > CONTROL_MAX && !isVoiceType(type)) return null;
+  return value as { type: string } & Record<string, unknown>;
 }
 
-/** Whether `bytes` starts with the header of protocol 1, this kind and this sender, and byte 3 is 0. */
+/** Whether `bytes` starts with the header of protocol 2, this kind and this sender, and byte 3 is 0. */
 export function hasHeader(bytes: Bytes, kind: number, role: Role): boolean {
   return bytes[0] === VERSION && bytes[1] === kind && bytes[2] === roleIndex(role) && bytes[3] === 0;
 }
 
 /**
  * A handshake frame from `role`: the join attempt it belongs to (byte 3, 1 to 3),
- * or null if it is not a handshake frame of protocol 1 from that sender.
+ * or null if it is not a handshake frame of protocol 2 from that sender.
  */
 export function handshakeAttempt(bytes: Bytes, role: Role): number | null {
   const attempt = bytes[3] ?? 0;

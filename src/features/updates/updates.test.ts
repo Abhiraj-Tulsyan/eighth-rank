@@ -5,9 +5,10 @@
  */
 import type { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
+import { type BlockMoment, blockMoment } from "./RequiredUpdate";
 import { type DialogMoment, dialogMoment } from "./UpdateDialog";
 import {
   type AvailableUpdate,
@@ -27,6 +28,7 @@ const OFFERED: AvailableUpdate = {
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install: { kind: "macApp", canInstall: true, reason: null },
   critical: false,
+  required: false,
 };
 
 const INSTALLED = {
@@ -37,7 +39,14 @@ const INSTALLED = {
 };
 
 function fake(parts: Partial<UpdaterBackend>) {
-  const counts = { checks: 0, installs: 0, restarts: 0, installIfBackupFails: [] as boolean[] };
+  const counts = {
+    checks: 0,
+    installs: 0,
+    restarts: 0,
+    prepares: 0,
+    quits: 0,
+    installIfBackupFails: [] as boolean[],
+  };
   setUpdaterBackend({
     async check() {
       counts.checks += 1;
@@ -51,6 +60,15 @@ function fake(parts: Partial<UpdaterBackend>) {
     async restart() {
       counts.restarts += 1;
       return (parts.restart ?? (async () => {}))();
+    },
+    async prepare() {
+      counts.prepares += 1;
+      if (!parts.prepare) throw new Error("no required update expected");
+      return parts.prepare();
+    },
+    async quit() {
+      counts.quits += 1;
+      return (parts.quit ?? (async () => {}))();
     },
   });
   return counts;
@@ -394,12 +412,259 @@ describe("installing", () => {
   });
 });
 
+describe("a required update", () => {
+  const REQUIRED: AvailableUpdate = {
+    ...OFFERED,
+    version: "0.7.1",
+    critical: true,
+    required: true,
+    notes: "### Required\n\n- Fixes a way to cheat in online games.",
+  };
+  const found = async (): Promise<UpdateCheck> => ({ kind: "available", ...REQUIRED });
+  const confirmed =
+    (confirmed: "downloaded" | "published" = "downloaded") =>
+    async () => ({
+      version: "0.7.1",
+      confirmed,
+    });
+  const restart = () =>
+    useUpdateStore.setState({
+      status: { kind: "idle" },
+      notice: null,
+      startupCheckDone: false,
+      dialog: null,
+      required: { kind: "none" },
+    });
+
+  it("found at start-up, it is confirmed genuine first, then blocks: no dialog with Later", async () => {
+    const counts = fake({ check: found, prepare: confirmed() });
+    await store().checkOnStart();
+    expect(counts.prepares).toBe(1);
+    expect(store().required).toEqual({
+      kind: "ready",
+      update: { kind: "available", ...REQUIRED },
+      confirmed: "downloaded",
+      blocked: false,
+    });
+    expect(store().dialog).toBeNull();
+    expect(store().notice).toBe("0.7.1");
+    expect(store().status).toMatchObject({ kind: "available" });
+    // Blocked once (when no game is in progress), it stays so.
+    store().block();
+    expect(store().required).toMatchObject({ kind: "ready", blocked: true });
+  });
+
+  it("while it is confirmed the app stays usable: nothing blocks yet", async () => {
+    let answer!: (prepared: { version: string; confirmed: "downloaded" }) => void;
+    fake({ check: found, prepare: () => new Promise((done) => (answer = done)) });
+    const startup = store().checkOnStart();
+    await vi.waitFor(() => expect(store().required.kind).toBe("confirming"));
+    expect(store().dialog).toBeNull();
+    store().block(); // not ready: nothing happens
+    expect(store().required.kind).toBe("confirming");
+    answer({ version: "0.7.1", confirmed: "downloaded" });
+    await startup;
+    expect(store().required.kind).toBe("ready");
+  });
+
+  for (const [what, failure] of [
+    [
+      "the download fails",
+      { kind: "update", message: "update error: Download request failed with status: 404" },
+    ],
+    [
+      "the signature does not match",
+      { kind: "update", message: "update error: signature verification failed" },
+    ],
+    [
+      "GitHub cannot be reached for the download",
+      { kind: "update", message: "update error: error sending request" },
+    ],
+  ] as const) {
+    it(`when ${what}, nothing blocks: the critical dialog with Later, and the next start tries again`, async () => {
+      mockCommands({ settingsSet: () => null });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const counts = fake({
+        check: found,
+        prepare: async () => {
+          throw failure;
+        },
+      });
+      for (const start of [1, 2]) {
+        restart();
+        await store().checkOnStart();
+        expect(counts.prepares, `start ${start}`).toBe(start);
+        expect(store().required).toEqual({ kind: "none" });
+        expect(store().dialog).toEqual({ kind: "available", ...REQUIRED });
+        expect(store().dialog?.critical).toBe(true);
+        store().later();
+        expect(store().dialog).toBeNull();
+      }
+      expect(warn).toHaveBeenCalledWith("the required update 0.7.1 could not be confirmed:", failure.message);
+    });
+  }
+
+  it("offline or unreachable: nothing is checked or confirmed, nothing blocks", async () => {
+    const counts = fake({
+      check: async () => ({ kind: "unreachable", reason: "dns error" }),
+      prepare: confirmed(),
+    });
+    await store().checkOnStart();
+    expect(counts.prepares).toBe(0);
+    expect(store().required).toEqual({ kind: "none" });
+
+    restart();
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    try {
+      const offline = fake({ check: found, prepare: confirmed() });
+      await store().checkOnStart();
+      expect(offline.checks).toBe(0);
+      expect(offline.prepares).toBe(0);
+      expect(store().required).toEqual({ kind: "none" });
+    } finally {
+      Reflect.deleteProperty(navigator, "onLine");
+    }
+  });
+
+  it("a build from source is never stopped: the critical dialog only", async () => {
+    const source = { ...REQUIRED, install: { kind: "other" as const, canInstall: false, reason: "built" } };
+    const counts = fake({ check: async () => ({ kind: "available", ...source }), prepare: confirmed() });
+    await store().checkOnStart();
+    expect(counts.prepares).toBe(0);
+    expect(store().required).toEqual({ kind: "none" });
+    expect(store().dialog).toEqual({ kind: "available", ...source });
+  });
+
+  it("a .deb or .rpm copy is confirmed by the signed version and the file on the server", async () => {
+    for (const kind of ["deb", "rpm"] as const) {
+      restart();
+      const update = { ...REQUIRED, install: { kind, canInstall: false, reason: `use the .${kind}` } };
+      const counts = fake({
+        check: async () => ({ kind: "available", ...update }),
+        prepare: confirmed("published"),
+      });
+      await store().checkOnStart();
+      expect(counts.prepares).toBe(1);
+      expect(store().required).toMatchObject({ kind: "ready", confirmed: "published" });
+    }
+  });
+
+  it("a check by hand, or online play's version gate, finds it too: confirmed, then it blocks", async () => {
+    const counts = fake({ check: found, prepare: confirmed() });
+    await store().check();
+    expect(counts.prepares).toBe(1);
+    expect(store().required.kind).toBe("ready");
+    // Found again: not confirmed twice.
+    await store().check();
+    expect(counts.prepares).toBe(1);
+
+    restart();
+    const gate = fake({ prepare: confirmed() });
+    store().offerFound(REQUIRED);
+    await vi.waitFor(() => expect(store().required.kind).toBe("ready"));
+    expect(gate.prepares).toBe(1);
+  });
+
+  it("a check by hand that cannot confirm it opens no dialog (Settings → Updates shows it)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fake({
+      check: found,
+      prepare: async () => {
+        throw new Error("offline");
+      },
+    });
+    await store().check();
+    expect(store().required).toEqual({ kind: "none" });
+    expect(store().dialog).toBeNull();
+    expect(store().status).toMatchObject({ kind: "available" });
+  });
+
+  it("an install started while it is confirmed waits, and uses the verified download", async () => {
+    const order: string[] = [];
+    let answer!: () => void;
+    fake({
+      prepare: () =>
+        new Promise((done) => {
+          answer = () => {
+            order.push("confirmed");
+            done({ version: "0.7.1", confirmed: "downloaded" });
+          };
+        }),
+      install: async () => {
+        order.push("install");
+        return { ...INSTALLED, version: "0.7.1" };
+      },
+    });
+    // Online play's gate: "Update" offers it and installs at once.
+    store().offerFound(REQUIRED);
+    const installing = store().install();
+    await vi.waitFor(() => expect(store().status).toMatchObject({ kind: "installing", step: "downloading" }));
+    expect(order).toEqual([]);
+    answer();
+    await installing;
+    expect(order).toEqual(["confirmed", "install"]);
+    expect(store().status).toMatchObject({ kind: "installed" });
+  });
+
+  it("a confirmation for another version than the one found does not count", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fake({ check: found, prepare: async () => ({ version: "0.7.2", confirmed: "downloaded" }) });
+    await store().checkOnStart();
+    expect(store().required).toEqual({ kind: "none" });
+    expect(store().dialog).toEqual({ kind: "available", ...REQUIRED });
+  });
+
+  it("not marked required: never confirmed ahead, the dialogs as before", async () => {
+    const counts = fake({ check: async () => ({ kind: "available", ...OFFERED, critical: true }) });
+    await store().checkOnStart();
+    expect(counts.prepares).toBe(0);
+    expect(store().required).toEqual({ kind: "none" });
+    expect(store().dialog).toMatchObject({ version: "0.3.1", critical: true });
+  });
+
+  it("Quit closes the app", async () => {
+    const counts = fake({});
+    await store().quit();
+    expect(counts.quits).toBe(1);
+  });
+});
+
+describe("when a required update blocks", () => {
+  const at = (moment: Partial<BlockMoment>) =>
+    blockMoment({
+      pathname: "/games",
+      gameInProgress: false,
+      onlineGame: false,
+      otherDialog: false,
+      ...moment,
+    });
+
+  it("blocks at once when no game is in progress", () => {
+    expect(at({})).toBe("block");
+    expect(at({ pathname: "/" })).toBe("block");
+    expect(at({ pathname: "/settings" })).toBe("block");
+  });
+
+  it("waits while an online game goes on (on any page) or a game is played on the Play page", () => {
+    expect(at({ onlineGame: true })).toBe("wait");
+    expect(at({ pathname: "/", onlineGame: true })).toBe("wait");
+    expect(at({ pathname: "/", gameInProgress: true })).toBe("wait");
+    // The unfinished game is saved; on another page nothing is interrupted.
+    expect(at({ pathname: "/analysis", gameInProgress: true })).toBe("block");
+  });
+
+  it("waits while a dialog the app opened by itself is open", () => {
+    expect(at({ otherDialog: true })).toBe("wait");
+  });
+});
+
 describe("the real backend", () => {
   it("checks, installs with progress through a channel, and restarts through the process plugin", async () => {
     const calls: string[] = [];
     mockIPC((cmd, args) => {
       calls.push(cmd);
       if (cmd === "update_check") return { kind: "upToDate", current: "0.3.0" };
+      if (cmd === "update_prepare") return { version: "0.3.1", confirmed: "downloaded" };
       if (cmd === "update_install") {
         calls.push(
           `installIfBackupFails=${(args as { installIfBackupFails: boolean }).installIfBackupFails}`,
@@ -417,6 +682,8 @@ describe("the real backend", () => {
     expect(steps).toEqual([{ step: "downloading", percent: 10 }, { step: "backingUp" }]);
     await nativeUpdater.install(() => {}, true);
     await nativeUpdater.restart();
+    expect(await nativeUpdater.prepare()).toEqual({ version: "0.3.1", confirmed: "downloaded" });
+    await nativeUpdater.quit();
     expect(calls).toEqual([
       "update_check",
       "update_install",
@@ -424,6 +691,8 @@ describe("the real backend", () => {
       "update_install",
       "installIfBackupFails=true",
       "plugin:process|restart",
+      "update_prepare",
+      "update_quit",
     ]);
   });
 });

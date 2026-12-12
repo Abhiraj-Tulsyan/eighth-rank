@@ -38,20 +38,21 @@ import {
   type AvailableUpdate,
   type InstalledUpdate,
   type InstallProgress,
+  type PreparedUpdate,
   setUpdaterBackend,
   type UpdateCheck,
 } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
-import {
-  type AppInfo_Serialize,
-  type GameInput,
-  type MockCommandHandlers,
-  mockCommands,
-  type VisionAnswer,
-  type VisionSessionInput_Deserialize,
-  type VisionSessionSummary_Serialize,
+import type {
+  AppInfo_Serialize,
+  GameInput,
+  MockCommandHandlers,
+  VisionAnswer,
+  VisionSessionInput_Deserialize,
+  VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
 import { RELEASES_URL, SUPPORT_URL, setLinkOpener } from "@/lib/links";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
 
@@ -63,7 +64,7 @@ const HEALTHY: AppInfo_Serialize = {
 
 function backend(overrides: Partial<MockCommandHandlers> = {}) {
   const stored = new Map<string, string>();
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
     settingsSet: ({ key, valueJson }) => {
@@ -109,9 +110,11 @@ function updates(
       installIfBackupFails: boolean,
     ) => Promise<InstalledUpdate>;
     restart?: () => Promise<void>;
+    prepare?: () => Promise<PreparedUpdate>;
+    quit?: () => Promise<void>;
   } = {},
 ) {
-  const counts = { checks: 0, installs: 0, restarts: 0 };
+  const counts = { checks: 0, installs: 0, restarts: 0, prepares: 0, quits: 0 };
   setUpdaterBackend({
     async check() {
       counts.checks += 1;
@@ -128,6 +131,16 @@ function updates(
       if (!parts.restart) throw new Error("no restart expected");
       return parts.restart();
     },
+    async prepare() {
+      counts.prepares += 1;
+      if (!parts.prepare) throw new Error("no required update expected");
+      return parts.prepare();
+    },
+    async quit() {
+      counts.quits += 1;
+      if (!parts.quit) throw new Error("no quit expected");
+      return parts.quit();
+    },
   });
   return counts;
 }
@@ -140,6 +153,7 @@ const OFFERED: AvailableUpdate = {
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install: { kind: "appImage", canInstall: true, reason: null },
   critical: false,
+  required: false,
 };
 
 const available = async (): Promise<UpdateCheck> => ({ kind: "available", ...OFFERED });
@@ -187,6 +201,21 @@ describe("app start-up", () => {
     expect(screen.getByTestId("app-version")).toHaveTextContent("Data schema v1 · v0.1.0");
     expect(screen.getByTestId("game-status")).toHaveTextContent("White to move");
     expect(screen.getByText(/No moves yet/)).toBeInTheDocument();
+  });
+
+  it("opens the Credits page from the status bar", async () => {
+    backend();
+    const { router } = renderApp("/");
+    await userEvent.click(await screen.findByTestId("link-credits"));
+    expect(await screen.findByRole("heading", { name: "Credits" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/credits");
+    // The broadcast games' credit, with their licence (CC BY-SA 4.0 asks for both).
+    const games = screen.getByRole("list", { name: "Games, puzzles and openings" });
+    const broadcasts = within(games).getByText("lichess.org broadcasts").closest("li") as HTMLElement;
+    expect(within(broadcasts).getByRole("link", { name: /CC BY-SA 4\.0/ })).toHaveAttribute(
+      "href",
+      "https://creativecommons.org/licenses/by-sa/4.0/",
+    );
   });
 
   it("explains a database from a newer version and starts nothing else", async () => {
@@ -272,7 +301,7 @@ describe("app start-up", () => {
 });
 
 describe("navigation", () => {
-  it("has Play, Games, Analysis, Puzzles, Learn, Engines, Settings and Report an issue, nothing coming soon", async () => {
+  it("has Play, Games, Analysis, Puzzles, Learn, Engines, Settings, Report an issue and Request a feature, nothing coming soon", async () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
@@ -285,6 +314,7 @@ describe("navigation", () => {
     expect(within(app).getByRole("link", { name: "Engines" })).toBeInTheDocument();
     expect(within(app).getByRole("link", { name: "Settings" })).toBeInTheDocument();
     expect(within(app).getByRole("button", { name: "Report an issue" })).toBeInTheDocument();
+    expect(within(app).getByRole("button", { name: "Request a feature" })).toBeInTheDocument();
 
     await userEvent.click(within(main).getByText("Analysis"));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
@@ -292,7 +322,7 @@ describe("navigation", () => {
   });
 
   it("Report an issue sits under Settings and opens a dialog over the page, which sends through Rust", async () => {
-    const sent: { title: string; description: string }[] = [];
+    const sent: { title: string; description: string; kind: string }[] = [];
     backend({
       settingsGetAll: () => [VOICE_OFFERED],
       userReportAbout: () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
@@ -309,6 +339,7 @@ describe("navigation", () => {
       "Engines",
       "Settings",
       "Report an issue",
+      "Request a feature",
     ]);
     const item = within(app).getByRole("button", { name: "Report an issue" });
     expect(item).toHaveAttribute("aria-haspopup", "dialog");
@@ -323,7 +354,38 @@ describe("navigation", () => {
     await userEvent.type(dialog.getByRole("textbox", { name: "Description" }), "After the mate.");
     await userEvent.click(dialog.getByRole("button", { name: "Send" }));
     expect(await screen.findByTestId("report-issue-sent")).toHaveTextContent("Your report is now issue #9");
-    expect(sent).toEqual([{ title: "The clock runs on", description: "After the mate." }]);
+    expect(sent).toEqual([{ title: "The clock runs on", description: "After the mate.", kind: "issue" }]);
+  });
+
+  it("Request a feature sits under Report an issue and sends an idea through Rust, as a feature", async () => {
+    const sent: { title: string; description: string; kind: string }[] = [];
+    backend({
+      settingsGetAll: () => [VOICE_OFFERED],
+      userReportAbout: () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
+      userReportSend: (args) => {
+        sent.push(args);
+        return { kind: "sent", issue: 10, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/10" };
+      },
+    });
+    const { router } = renderApp("/games");
+    await screen.findByRole("heading", { name: "Games" });
+
+    const item = within(screen.getByRole("navigation", { name: "App" })).getByRole("button", {
+      name: "Request a feature",
+    });
+    expect(item).toHaveAttribute("aria-haspopup", "dialog");
+    await userEvent.click(item);
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Request a feature" }));
+    expect(router.state.location.pathname).toBe("/games");
+    expect(await dialog.findByTestId("request-feature-about")).toHaveTextContent(
+      "Also sent: 8th Rank 0.1.0 · Linux · x86_64",
+    );
+    await userEvent.type(dialog.getByRole("textbox", { name: "Your idea" }), "Endgames on the clock");
+    await userEvent.type(dialog.getByRole("textbox", { name: "What would it help you do?" }), "Practise.");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(await screen.findByTestId("request-feature-sent")).toHaveTextContent("Your idea is now issue #10");
+    expect(sent).toEqual([{ title: "Endgames on the clock", description: "Practise.", kind: "feature" }]);
   });
 
   it("Engines page lists the engine's real options and the log", async () => {
@@ -573,7 +635,7 @@ describe("updates (Settings → Updates)", () => {
     expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0"]);
 
     await userEvent.click(screen.getByRole("button", { name: "Restart now" }));
-    expect(counts).toEqual({ checks: 1, installs: 1, restarts: 1 });
+    expect(counts).toEqual({ checks: 1, installs: 1, restarts: 1, prepares: 0, quits: 0 });
   });
 
   it.each([
@@ -1038,6 +1100,279 @@ describe("the start-up update dialog", () => {
     await userEvent.click(within(shown).getByRole("link", { name: "Open the page of version 0.3.1" }));
     expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1"]);
     expect(counts.installs).toBe(0);
+  });
+});
+
+describe("a required update (the whole window is blocked)", () => {
+  const REQUIRED: AvailableUpdate = {
+    ...OFFERED,
+    version: "0.7.1",
+    critical: true,
+    required: true,
+    notes: "### Required\n\n- Fixes a way to cheat in online games.\n\n### Fixed\n\n- Something small.",
+    releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.7.1",
+  };
+  const found = async (): Promise<UpdateCheck> => ({ kind: "available", ...REQUIRED });
+  const confirmed = async (): Promise<PreparedUpdate> => ({ version: "0.7.1", confirmed: "downloaded" });
+  const blocking = () => screen.findByRole("dialog", { name: "Update required" });
+
+  it("confirmed at start-up, it is all there is: no Later, no ×, the app is not underneath", async () => {
+    backend();
+    const counts = updates({ check: found, prepare: confirmed });
+    renderApp("/");
+    const shown = await blocking();
+    expect(counts.prepares).toBe(1);
+    expect(within(shown).getByTestId("required-update-reason")).toHaveTextContent(
+      "This version of 8th Rank has a problem that is fixed in 0.7.1. It must be updated before you can go on.",
+    );
+    expect(shown).toHaveTextContent("You have version 0.1.0.");
+    const notes = within(shown).getByTestId("required-update-notes");
+    expect(within(notes).getByText("Required")).toBeInTheDocument();
+    expect(within(notes).getByText("• Fixes a way to cheat in online games.")).toBeInTheDocument();
+    expect(shown).toHaveTextContent("checked against 8th Rank's signature, and your data is backed up");
+    expect(
+      within(shown)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Quit", "Update now"]);
+    expect(within(shown).queryByRole("button", { name: /later|close/i })).toBeNull();
+    // Nothing of the app: no menu, no board, no status bar, no other dialog.
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(screen.queryByTestId("board")).toBeNull();
+    expect(screen.queryByTestId("update-notice")).toBeNull();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(counts.installs).toBe(0);
+  });
+
+  it("cannot be closed: Escape and clicks outside do nothing, and the keyboard stays inside", async () => {
+    backend();
+    updates({ check: found, prepare: confirmed });
+    renderApp("/");
+    const shown = await blocking();
+    await waitFor(() => expect(shown).toContainElement(document.activeElement as HTMLElement));
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(document.body);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    const overlay = document.querySelector(".mantine-Modal-overlay");
+    if (overlay) await userEvent.click(overlay);
+    expect(await blocking()).toBe(shown);
+    // Tab and Shift+Tab go round its buttons only.
+    for (let i = 0; i < 6; i++) {
+      await userEvent.tab();
+      expect(shown).toContainElement(document.activeElement as HTMLElement);
+    }
+    for (let i = 0; i < 6; i++) {
+      await userEvent.tab({ shift: true });
+      expect(shown).toContainElement(document.activeElement as HTMLElement);
+    }
+    // Nor does a page change from outside (the address) bring the app back.
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  it("Update now installs inside it: progress, the backup, then Restart now", async () => {
+    backend();
+    const download = gate();
+    const counts = updates({
+      check: found,
+      prepare: confirmed,
+      async install(onProgress, installIfBackupFails) {
+        expect(installIfBackupFails).toBe(false);
+        onProgress({ step: "downloading", percent: 100 });
+        await download.promise;
+        onProgress({ step: "backingUp" });
+        onProgress({ step: "installing" });
+        return { ...(await installed()), version: "0.7.1" };
+      },
+      restart: async () => {},
+    });
+    renderApp("/");
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
+    expect(await screen.findByTestId("update-installing")).toHaveTextContent(
+      "Downloading version 0.7.1… 100%",
+    );
+    // Nothing to press while it installs.
+    expect(within(await blocking()).queryAllByRole("button")).toEqual([]);
+    download.open();
+    const shown = await blocking();
+    expect(await within(shown).findByText("Version 0.7.1 is installed")).toBeInTheDocument();
+    expect(within(shown).getByTestId("update-backup")).toHaveTextContent("pre-update-0.1.0-to-0.3.1");
+    await userEvent.click(within(shown).getByRole("button", { name: "Restart now" }));
+    expect(counts.installs).toBe(1);
+    expect(counts.restarts).toBe(1);
+    // Still blocked until the new version runs.
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  it("after a failed backup: Try again or Install without a backup; after another failure: Try again", async () => {
+    backend();
+    let attempt = 0;
+    const counts = updates({
+      check: found,
+      prepare: confirmed,
+      async install(_onProgress, installIfBackupFails) {
+        attempt += 1;
+        if (attempt === 1) throw { kind: "backup", message: "backup failed: disk full" };
+        if (attempt === 2) throw { kind: "update", message: "update error: the download stopped" };
+        expect(installIfBackupFails).toBe(false);
+        return installed();
+      },
+      restart: async () => {},
+    });
+    renderApp("/");
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
+    const shown = await blocking();
+    expect(await within(shown).findByTestId("required-update-backup-failed")).toHaveTextContent(
+      "Your data could not be backed up",
+    );
+    expect(within(shown).getByTestId("required-update-backup-failed")).toHaveTextContent("disk full");
+    expect(
+      within(shown)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Quit", "Install without a backup", "Try again"]);
+    await userEvent.click(within(shown).getByRole("button", { name: "Try again" }));
+    expect(await within(shown).findByTestId("required-update-failure")).toHaveTextContent(
+      "Nothing was changed. update error: the download stopped",
+    );
+    expect(within(shown).queryByRole("button", { name: "Install without a backup" })).toBeNull();
+    await userEvent.click(within(shown).getByRole("button", { name: "Try again" }));
+    expect(await within(shown).findByText("Version 0.3.1 is installed")).toBeInTheDocument();
+    expect(counts.installs).toBe(3);
+  });
+
+  it("Install without a backup, after the person was told the backup failed", async () => {
+    backend();
+    const choices: boolean[] = [];
+    updates({
+      check: found,
+      prepare: confirmed,
+      async install(_onProgress, installIfBackupFails) {
+        choices.push(installIfBackupFails);
+        if (!installIfBackupFails) throw { kind: "backup", message: "backup failed: disk full" };
+        return { ...(await installed()), backupPath: null };
+      },
+      restart: async () => {},
+    });
+    renderApp("/");
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Update now" }));
+    await userEvent.click(
+      await within(await blocking()).findByRole("button", { name: "Install without a backup" }),
+    );
+    expect(await screen.findByTestId("update-backup")).toHaveTextContent(
+      "No backup was made before this update (you chose to install without one).",
+    );
+    expect(choices).toEqual([false, true]);
+  });
+
+  it("Quit closes the app", async () => {
+    backend();
+    const counts = updates({ check: found, prepare: confirmed, quit: async () => {} });
+    renderApp("/");
+    await userEvent.click(within(await blocking()).getByRole("button", { name: "Quit" }));
+    expect(counts.quits).toBe(1);
+    expect(counts.installs).toBe(0);
+  });
+
+  it("a .deb install: the download page and Quit, said plainly", async () => {
+    backend();
+    const opened = browser();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...REQUIRED,
+        install: {
+          kind: "deb",
+          canInstall: false,
+          reason:
+            "8th Rank was installed from its .deb package, which only your system's package manager can update.",
+        },
+      }),
+      prepare: async () => ({ version: "0.7.1", confirmed: "published" }),
+      quit: async () => {},
+    });
+    renderApp("/");
+    const shown = await blocking();
+    expect(within(shown).getByTestId("required-update-manual")).toHaveTextContent(
+      "installed from its .deb package",
+    );
+    expect(shown).toHaveTextContent(
+      "The new .deb package must be installed before 8th Rank can be used again. Download it from the page of version 0.7.1, install it, then open 8th Rank again.",
+    );
+    expect(
+      within(shown)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Quit", "Open the download page"]);
+    await userEvent.click(within(shown).getByRole("button", { name: "Open the download page" }));
+    expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.7.1"]);
+    // Still blocked: the package is installed outside 8th Rank.
+    expect(await blocking()).toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole("button", { name: "Quit" }));
+    expect(counts.quits).toBe(1);
+    expect(counts.installs).toBe(0);
+  });
+
+  it("not confirmed genuine (a bad signature, offline): the app stays usable, with the critical dialog and Later", async () => {
+    backend();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    updates({
+      check: found,
+      prepare: async () => {
+        throw { kind: "update", message: "update error: signature verification failed" };
+      },
+    });
+    renderApp("/");
+    const shown = await screen.findByRole("dialog", { name: "8th Rank 0.7.1 is available" });
+    expect(within(shown).getByTestId("update-dialog-critical")).toHaveTextContent("Important update");
+    await userEvent.click(within(shown).getByRole("button", { name: "Later" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    expect(screen.getByTestId("board")).toBeInTheDocument();
+  });
+
+  it("confirmed during a game against the computer, it waits for the game to end, then blocks", async () => {
+    backend();
+    const answer = gate<UpdateCheck>();
+    updates({ check: () => answer.promise, prepare: confirmed });
+    renderApp("/");
+    await screen.findByTestId("board");
+    playTheComputer();
+    answer.open({ kind: "available", ...REQUIRED });
+    // Confirmed: the status bar says so, but the game goes on undisturbed.
+    expect(await screen.findByTestId("update-notice")).toHaveTextContent("Version 0.7.1 is required");
+    await waitFor(() => expect(useUpdateStore.getState().required.kind).toBe("ready"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByTestId("board")).toBeInTheDocument();
+    act(() => useGameStore.getState().resign());
+    expect(await blocking()).toBeInTheDocument();
+    expect(screen.queryByTestId("board")).toBeNull();
+  });
+
+  it("a build from source is never blocked", async () => {
+    backend();
+    const counts = updates({
+      check: async () => ({
+        kind: "available",
+        ...REQUIRED,
+        install: { kind: "other", canInstall: false, reason: "built from source" },
+      }),
+    });
+    renderApp("/");
+    expect(await screen.findByRole("dialog", { name: "8th Rank 0.7.1 is available" })).toBeInTheDocument();
+    expect(counts.prepares).toBe(0);
+    expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+  });
+
+  it("Settings → Updates says it is required while the app waits", async () => {
+    backend();
+    const answer = gate<PreparedUpdate>();
+    updates({ check: found, prepare: () => answer.promise });
+    renderApp("/settings#updates");
+    expect(await screen.findByTestId("update-required-note")).toHaveTextContent(
+      "This update is required: 8th Rank fixes a problem with it, and cannot be used without it.",
+    );
+    answer.open({ version: "0.7.1", confirmed: "downloaded" });
+    expect(await blocking()).toBeInTheDocument();
   });
 });
 
@@ -2255,7 +2590,7 @@ describe("learn page", () => {
       "Openings",
       "Endgames",
       "Theoretical draws",
-      "World Championships",
+      "Championships",
     ];
     // They unfold in the next frames.
     for (const name of sectionLinks)
@@ -2284,11 +2619,12 @@ describe("learn page", () => {
     await userEvent.click(sections().getByRole("link", { name: "Endgames" }));
     const endgames = await screen.findByRole("list", { name: "Endgame positions" });
     expect(within(endgames).getAllByRole("button")).toHaveLength(14);
-    await userEvent.click(sections().getByRole("link", { name: "World Championships" }));
+    await userEvent.click(sections().getByRole("link", { name: "Championships" }));
     const matches = await screen.findByRole("list", { name: "World Championship matches" });
-    expect(within(matches).getAllByRole("button")).toHaveLength(54);
+    expect(within(matches).getAllByRole("button")).toHaveLength(55);
     expect(within(matches).getByRole("button", { name: "1886 · Steinitz – Zukertort" })).toBeInTheDocument();
-    expect(current()).toEqual(["World Championships"]);
+    expect(within(matches).getByRole("button", { name: "2026 · Sindarov – Gukesh" })).toBeInTheDocument();
+    expect(current()).toEqual(["Championships"]);
 
     // Away and back: Learn opens the section left last.
     await userEvent.click(within(main).getByRole("link", { name: "Play" }));
@@ -2298,7 +2634,7 @@ describe("learn page", () => {
     await userEvent.click(within(main).getByRole("link", { name: "Learn" }));
     expect(await screen.findByRole("list", { name: "World Championship matches" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/learn/championships");
-    await waitFor(() => expect(current()).toEqual(["World Championships"])); // once unfolded
+    await waitFor(() => expect(current()).toEqual(["Championships"])); // once unfolded
   });
 
   it("the address /learn opens Basics", async () => {
@@ -2591,6 +2927,55 @@ describe("puzzles page", () => {
       expect(calls.calls).toContainEqual({ command: "puzzlesForget", args: { puzzleId: "00008" } }),
     );
     expect(screen.getByRole("button", { name: "It will come back later" })).toBeDisabled();
+  });
+
+  it("the hint shows the piece, then the move; the solution shown starts at the move to find and is stepped through", async () => {
+    puzzleBackend();
+    renderApp("/puzzles");
+    await screen.findByTestId("puzzle-feedback");
+    // Lichess 00008 after 24…Bxg3: 25.Rxe7 is the move to find.
+    await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: move your rook");
+    await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: Rxe7");
+    expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
+    // Not while it is being solved: the list would give the solution away.
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    expect(screen.queryByTestId("puzzle-hint")).toBeNull();
+    const moves = within(screen.getByRole("list", { name: "Moves" }));
+    const current = () =>
+      moves.getAllByRole("button").find((b) => b.hasAttribute("data-current"))?.textContent;
+    expect(moves.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Bxg3",
+      "Rxe7",
+      "Qb1+",
+      "Nc1",
+      "Qxc1+",
+      "Qxc1",
+    ]);
+    expect(current()).toBe("Bxg3");
+    await userEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(current()).toBe("Rxe7");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(current()).toBe("Qb1+");
+    await userEvent.keyboard("{ArrowLeft}");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(current()).toBe("Bxg3");
+    await userEvent.click(moves.getByRole("button", { name: "Nc1" }));
+    expect(current()).toBe("Nc1");
+    await userEvent.keyboard("{End}");
+    expect(current()).toBe("Qxc1");
+    // The next puzzle starts without the list.
+    await userEvent.click(screen.getByRole("button", { name: "Next puzzle" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
+        "Your turn: find the best move for White.",
+      ),
+    );
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
   });
 
   it("a finished puzzle opens on the analysis board with its whole solution, from your side", async () => {

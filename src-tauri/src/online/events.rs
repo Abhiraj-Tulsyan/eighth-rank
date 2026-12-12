@@ -100,6 +100,15 @@ pub enum OnlineEnd {
     },
 }
 
+/// A position as a `sync` states it: the moves played and the board's fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardAt {
+    pub plies: u32,
+    /// 16 hex digits (`message::BOARD_LEN` bytes).
+    pub board: String,
+}
+
 /// Everything Rust tells the window about online play.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -130,6 +139,10 @@ pub enum OnlineEvent {
         entries: Vec<OnlineLogEntry>,
         settled: bool,
         horizon: Option<u64>,
+        /// The friend's position in its latest `sync` of this game (protocol
+        /// 2): the window compares it with its own board after as many moves.
+        #[serde(rename = "friendBoard")]
+        friend_board: Option<BoardAt>,
     },
     Connection {
         state: ConnectionState,
@@ -160,6 +173,29 @@ pub enum OnlineEvent {
     },
     Ended {
         reason: OnlineEnd,
+    },
+    /// Chat's consent: whether chat can ask, where it is (idle, inviting,
+    /// invited, open) and the last notice (chat.rs). Sent when any of it changes.
+    Chat {
+        chat: super::chat::ChatView,
+    },
+    /// The voice call: whether Talk can be offered, where the call is, mute
+    /// states and the last notice (call.rs). Sent when any of it changes.
+    Call {
+        call: super::call::CallView,
+    },
+    /// About 10 a second for each side during a call: a level 0–100 for the
+    /// meter, and whether that side is speaking.
+    CallLevel {
+        me: bool,
+        level: u8,
+        speaking: bool,
+    },
+    /// During a call, the system's default microphone or speaker took the
+    /// chosen one's place (not there when the call started, or stopped
+    /// working): the call goes on.
+    CallDevice {
+        notice: super::media::DeviceNotice,
     },
 }
 
@@ -217,12 +253,17 @@ mod tests {
                             ply: 0,
                             uci: "e2e4".into(),
                             think_ms: 800,
+                            board: crate::online::message::TEST_BOARD.into(),
                         },
                     }],
                     settled: false,
                     horizon: Some(5),
+                    friend_board: Some(BoardAt {
+                        plies: 0,
+                        board: "05bd4852088c5cfd".into(),
+                    }),
                 },
-                json!({"type":"log","game":1,"entries":[{"mine":true,"seq":3,"stamp":null,"delivered":false,"message":{"type":"move","ply":0,"uci":"e2e4","thinkMs":800}}],"settled":false,"horizon":5}),
+                json!({"type":"log","game":1,"entries":[{"mine":true,"seq":3,"stamp":null,"delivered":false,"message":{"type":"move","ply":0,"uci":"e2e4","thinkMs":800,"board":"0123456789abcdef"}}],"settled":false,"horizon":5,"friendBoard":{"plies":0,"board":"05bd4852088c5cfd"}}),
             ),
             (
                 OnlineEvent::Log {
@@ -238,8 +279,9 @@ mod tests {
                     }],
                     settled: true,
                     horizon: None,
+                    friend_board: None,
                 },
-                json!({"type":"log","game":2,"entries":[{"mine":false,"seq":4,"stamp":1_765_400_000_123u64,"delivered":true,"message":{"type":"chat","text":"<b>gg</b> 👋"}}],"settled":true,"horizon":null}),
+                json!({"type":"log","game":2,"entries":[{"mine":false,"seq":4,"stamp":1_765_400_000_123u64,"delivered":true,"message":{"type":"chat","text":"<b>gg</b> 👋"}}],"settled":true,"horizon":null,"friendBoard":null}),
             ),
             (
                 OnlineEvent::Connection {
@@ -285,6 +327,71 @@ mod tests {
                     reason: OnlineEnd::AlreadyStarted,
                 },
                 json!({"type":"ended","reason":{"kind":"alreadyStarted"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::Yes,
+                        phase: crate::online::chat::ChatPhase::Invited,
+                        notice: Some(crate::online::chat::ChatNotice::NoAnswer),
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"yes","phase":"invited","notice":"noAnswer"}}),
+            ),
+            (
+                OnlineEvent::Chat {
+                    chat: crate::online::chat::ChatView {
+                        available: crate::online::chat::ChatAvailability::FriendOld,
+                        phase: crate::online::chat::ChatPhase::Open,
+                        notice: None,
+                    },
+                },
+                json!({"type":"chat","chat":{"available":"friendOld","phase":"open","notice":null}}),
+            ),
+            (
+                OnlineEvent::Call {
+                    call: crate::online::call::CallView {
+                        available: crate::online::call::CallAvailability::Yes,
+                        phase: crate::online::call::CallPhase::InCall,
+                        muted: true,
+                        friend_muted: false,
+                        hearing: true,
+                        not_arriving: false,
+                        notice: Some(crate::online::call::CallNotice::NotThisMonth),
+                    },
+                },
+                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
+            ),
+            (
+                OnlineEvent::Call {
+                    call: crate::online::call::CallView {
+                        available: crate::online::call::CallAvailability::Yes,
+                        phase: crate::online::call::CallPhase::Reconnecting,
+                        muted: false,
+                        friend_muted: false,
+                        hearing: false,
+                        not_arriving: false,
+                        notice: None,
+                    },
+                },
+                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","muted":false,"friendMuted":false,"hearing":false,"notArriving":false,"notice":null}}),
+            ),
+            (
+                OnlineEvent::CallDevice {
+                    notice: crate::online::media::DeviceNotice {
+                        kind: crate::online::media::DeviceKind::Microphone,
+                        why: crate::online::media::DeviceFallback::Missing,
+                    },
+                },
+                json!({"type":"callDevice","notice":{"kind":"microphone","why":"missing"}}),
+            ),
+            (
+                OnlineEvent::CallLevel {
+                    me: false,
+                    level: 42,
+                    speaking: true,
+                },
+                json!({"type":"callLevel","me":false,"level":42,"speaking":true}),
             ),
             (
                 OnlineEvent::Ended {

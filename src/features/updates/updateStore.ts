@@ -12,10 +12,27 @@
  *   version is not offered in a dialog again (the notice stays), unless the
  *   release is marked critical: then the dialog comes at every start until
  *   it is installed. A check by hand never opens the dialog.
+ * - **Required** (docs/signing.md, "Required updates"): when any check (at
+ *   start-up, by hand, or online play's version gate) finds a version marked
+ *   required, it is first confirmed genuine (`updater().prepare()`: downloaded
+ *   and its signature checked; for a .deb or .rpm copy the release key's
+ *   signature of that version and the file on the server). Meanwhile the app
+ *   stays usable. Confirmed, the app is blocked (RequiredUpdate.tsx) as soon
+ *   as no game is in progress, until it is installed or the person quits. Not
+ *   confirmed (offline, a failed download or signature, a build from source),
+ *   the start-up check offers the critical dialog with Later instead, and the
+ *   next start tries again.
  */
 import { create } from "zustand";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { type AvailableUpdate, type InstalledUpdate, type InstallProgress, updater } from "./updater";
+import { onTestReset } from "@/lib/resettable";
+import {
+  type AvailableUpdate,
+  type InstalledUpdate,
+  type InstallProgress,
+  type PreparedUpdate,
+  updater,
+} from "./updater";
 
 export type InstallStep = InstallProgress["step"];
 
@@ -34,6 +51,17 @@ export type UpdateStatus =
   | { kind: "installFailed"; update: AvailableUpdate; message: string; backupFailed: boolean }
   | { kind: "restartFailed"; result: InstalledUpdate; message: string };
 
+/** A required update, from found to confirmed (see the module comment). */
+export type RequiredState =
+  | { kind: "none" }
+  /** Being confirmed genuine; the app stays usable meanwhile. */
+  | { kind: "confirming"; update: AvailableUpdate }
+  /**
+   * Confirmed: the app is blocked as soon as no game is in progress.
+   * `blocked`: it has been, and stays so for the rest of this start.
+   */
+  | { kind: "ready"; update: AvailableUpdate; confirmed: PreparedUpdate["confirmed"]; blocked: boolean };
+
 interface UpdateStore {
   status: UpdateStatus;
   /** The version the start-up check found, for the status bar's notice. */
@@ -45,6 +73,8 @@ interface UpdateStore {
    * when there is none or it was answered.
    */
   dialog: AvailableUpdate | null;
+  /** A required update (see the module comment). */
+  required: RequiredState;
   /** "Check for updates". */
   check(): Promise<void>;
   /** The background check, once per start (see the module comment). */
@@ -74,6 +104,10 @@ interface UpdateStore {
    * installs it. Nothing changes while a check or an install is running.
    */
   offerFound(update: AvailableUpdate): void;
+  /** The confirmed required update now blocks the app, for the rest of this start. */
+  block(): void;
+  /** "Quit" in the required-update window. */
+  quit(): Promise<void>;
 }
 
 function errorMessage(err: unknown): string {
@@ -91,116 +125,198 @@ function busy(status: UpdateStatus): boolean {
   return status.kind === "checking" || status.kind === "installing";
 }
 
-export const useUpdateStore = create<UpdateStore>()((set, get) => ({
-  status: { kind: "idle" },
-  notice: null,
-  startupCheckDone: false,
-  dialog: null,
+/**
+ * Whether this copy is ever stopped by `update` being required: never a build
+ * from source (it cannot be updated from a release, and a developer working
+ * on an older version must not be locked out of it).
+ */
+export function stopsThisCopy(update: AvailableUpdate): boolean {
+  return update.required && update.install.kind !== "other";
+}
 
-  async check() {
-    if (busy(get().status)) return;
-    set({ status: { kind: "checking" } });
-    try {
-      const result = await updater().check();
-      if (result.kind === "available") set({ status: { kind: "available", update: result } });
-      else if (result.kind === "upToDate")
-        set({ status: { kind: "upToDate", current: result.current }, notice: null });
-      else set({ status: { kind: "unreachable", reason: result.reason } });
-    } catch (err) {
-      set({ status: { kind: "error", message: errorMessage(err) } });
+/**
+ * The confirmation running now, if any: an install waits for it, so the
+ * verified download is used rather than fetched twice.
+ */
+let confirmation: Promise<boolean> | null = null;
+onTestReset(() => {
+  confirmation = null;
+});
+
+export const useUpdateStore = create<UpdateStore>()((set, get) => {
+  /**
+   * Confirms a required `update` (once per version): true when it was
+   * confirmed genuine (the app may now be blocked), false otherwise.
+   */
+  function confirmRequired(update: AvailableUpdate): Promise<boolean> {
+    if (!stopsThisCopy(update)) return Promise.resolve(false);
+    const current = get().required;
+    if (current.kind !== "none" && current.update.version === update.version) {
+      return current.kind === "ready" ? Promise.resolve(true) : (confirmation ?? Promise.resolve(false));
     }
-  },
-
-  async checkOnStart() {
-    if (get().startupCheckDone) return;
-    set({ startupCheckDone: true });
-    if (!useSettingsStore.getState().settings.updatesCheckOnStart) return;
-    // Offline: no request at all.
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    if (get().status.kind !== "idle") return; // a check by hand got there first
-    try {
-      const result = await updater().check();
-      // A check by hand may have started meanwhile: it has the last word.
-      if (get().status.kind !== "idle") return;
-      if (result.kind === "available") {
-        const answered = useSettingsStore.getState().settings.updatesLaterVersion === result.version;
-        set({
-          status: { kind: "available", update: result },
-          notice: result.version,
-          dialog: result.critical || !answered ? result : null,
-        });
-      } else if (result.kind === "upToDate") set({ status: { kind: "upToDate", current: result.current } });
-      // Unreachable: silent, as if no check had been made.
-    } catch (err) {
-      console.warn("the start-up update check did not work:", errorMessage(err));
-    }
-  },
-
-  async install(withoutBackup = false) {
-    const status = get().status;
-    if (status.kind !== "available" && status.kind !== "installFailed") return;
-    const update = status.update;
-    if (!update.install.canInstall) return;
-    const installIfBackupFails = withoutBackup && status.kind === "installFailed" && status.backupFailed;
-    set({ status: { kind: "installing", update, step: "downloading", percent: null } });
-    try {
-      const result = await updater().install(
-        (step) =>
-          set({
-            status: {
-              kind: "installing",
-              update,
-              step: step.step,
-              percent: step.step === "downloading" ? (step.percent ?? null) : 100,
-            },
-          }),
-        installIfBackupFails,
-      );
-      set({ status: { kind: "installed", result }, notice: null });
-    } catch (err) {
-      set({
-        status: {
-          kind: "installFailed",
-          update,
-          message: errorMessage(err),
-          backupFailed: errorKind(err) === "backup",
+    set({ required: { kind: "confirming", update } });
+    const still = () => {
+      const now = get().required;
+      return now.kind === "confirming" && now.update.version === update.version;
+    };
+    const run = updater()
+      .prepare()
+      .then(
+        (prepared) => {
+          if (!still()) return false;
+          if (prepared.version !== update.version) {
+            // Another check found another version meanwhile: not this one.
+            set({ required: { kind: "none" } });
+            return false;
+          }
+          set({ required: { kind: "ready", update, confirmed: prepared.confirmed, blocked: false } });
+          return true;
         },
-      });
-    }
-  },
+        (err: unknown) => {
+          console.warn(`the required update ${update.version} could not be confirmed:`, errorMessage(err));
+          if (still()) set({ required: { kind: "none" } });
+          return false;
+        },
+      );
+    confirmation = run;
+    return run;
+  }
 
-  async restart() {
-    const status = get().status;
-    if (status.kind !== "installed" && status.kind !== "restartFailed") return;
-    try {
-      await updater().restart();
-    } catch (err) {
-      set({ status: { kind: "restartFailed", result: status.result, message: errorMessage(err) } });
-    }
-  },
+  return {
+    status: { kind: "idle" },
+    notice: null,
+    startupCheckDone: false,
+    dialog: null,
+    required: { kind: "none" },
 
-  dismissNotice() {
-    set({ notice: null });
-  },
+    async check() {
+      if (busy(get().status)) return;
+      set({ status: { kind: "checking" } });
+      try {
+        const result = await updater().check();
+        if (result.kind === "available") {
+          set({ status: { kind: "available", update: result } });
+          await confirmRequired(result);
+        } else if (result.kind === "upToDate")
+          set({ status: { kind: "upToDate", current: result.current }, notice: null });
+        else set({ status: { kind: "unreachable", reason: result.reason } });
+      } catch (err) {
+        set({ status: { kind: "error", message: errorMessage(err) } });
+      }
+    },
 
-  later() {
-    const { dialog } = get();
-    if (!dialog) return;
-    set({ dialog: null });
-    void useSettingsStore.getState().update("updatesLaterVersion", dialog.version);
-  },
+    async checkOnStart() {
+      if (get().startupCheckDone) return;
+      set({ startupCheckDone: true });
+      if (!useSettingsStore.getState().settings.updatesCheckOnStart) return;
+      // Offline: no request at all.
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (get().status.kind !== "idle") return; // a check by hand got there first
+      try {
+        const result = await updater().check();
+        // A check by hand may have started meanwhile: it has the last word.
+        if (get().status.kind !== "idle") return;
+        if (result.kind === "available") {
+          const answered = useSettingsStore.getState().settings.updatesLaterVersion === result.version;
+          const offered = result.critical || !answered ? result : null;
+          // A required update is confirmed first: no dialog meanwhile.
+          const required = stopsThisCopy(result);
+          set({
+            status: { kind: "available", update: result },
+            notice: result.version,
+            dialog: required ? null : offered,
+          });
+          if (required && !(await confirmRequired(result))) {
+            // Not confirmed genuine: the critical dialog, with Later (if that update is still the one on offer).
+            const status = get().status;
+            if (status.kind === "available" && status.update.version === result.version)
+              set({ dialog: result });
+          }
+        } else if (result.kind === "upToDate") set({ status: { kind: "upToDate", current: result.current } });
+        // Unreachable: silent, as if no check had been made.
+      } catch (err) {
+        console.warn("the start-up update check did not work:", errorMessage(err));
+      }
+    },
 
-  async updateNow() {
-    set({ dialog: null });
-    await get().install();
-  },
+    async install(withoutBackup = false) {
+      const status = get().status;
+      if (status.kind !== "available" && status.kind !== "installFailed") return;
+      const update = status.update;
+      if (!update.install.canInstall) return;
+      const installIfBackupFails = withoutBackup && status.kind === "installFailed" && status.backupFailed;
+      set({ status: { kind: "installing", update, step: "downloading", percent: null } });
+      // A required update being confirmed: its verified download is used, not fetched again.
+      if (confirmation) await confirmation;
+      try {
+        const result = await updater().install(
+          (step) =>
+            set({
+              status: {
+                kind: "installing",
+                update,
+                step: step.step,
+                percent: step.step === "downloading" ? (step.percent ?? null) : 100,
+              },
+            }),
+          installIfBackupFails,
+        );
+        set({ status: { kind: "installed", result }, notice: null });
+      } catch (err) {
+        set({
+          status: {
+            kind: "installFailed",
+            update,
+            message: errorMessage(err),
+            backupFailed: errorKind(err) === "backup",
+          },
+        });
+      }
+    },
 
-  dialogSeen() {
-    set({ dialog: null });
-  },
+    async restart() {
+      const status = get().status;
+      if (status.kind !== "installed" && status.kind !== "restartFailed") return;
+      try {
+        await updater().restart();
+      } catch (err) {
+        set({ status: { kind: "restartFailed", result: status.result, message: errorMessage(err) } });
+      }
+    },
 
-  offerFound(update) {
-    if (busy(get().status)) return;
-    set({ status: { kind: "available", update }, notice: update.version });
-  },
-}));
+    dismissNotice() {
+      set({ notice: null });
+    },
+
+    later() {
+      const { dialog } = get();
+      if (!dialog) return;
+      set({ dialog: null });
+      void useSettingsStore.getState().update("updatesLaterVersion", dialog.version);
+    },
+
+    async updateNow() {
+      set({ dialog: null });
+      await get().install();
+    },
+
+    dialogSeen() {
+      set({ dialog: null });
+    },
+
+    offerFound(update) {
+      if (busy(get().status)) return;
+      set({ status: { kind: "available", update }, notice: update.version });
+      void confirmRequired(update);
+    },
+
+    block() {
+      const required = get().required;
+      if (required.kind === "ready" && !required.blocked) set({ required: { ...required, blocked: true } });
+    },
+
+    async quit() {
+      await updater().quit();
+    },
+  };
+});

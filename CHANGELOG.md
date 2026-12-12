@@ -4,6 +4,157 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.7.0] — 2026-12-13
+
+### Critical
+
+- **Online games check the whole board after every move.** Each move now carries a short
+  fingerprint of the board it makes, and each app compares it with its own board; the apps also
+  compare their whole positions now and then while you play. If the two boards ever differ, the
+  game stops on both sides at once ("Your boards don't match: the game stops."), is kept in Games
+  unfinished with no winner, and the app offers to send us a report, so a bug can never quietly
+  give the two of you different games. This is a new version of the online protocol: **both of
+  you need 8th Rank 0.7.0 to play online**; 0.6.0 cannot play online any more and is told to
+  update.
+
+### Added
+
+- **Create your own puzzle** (Puzzles → Made by you). Press **New puzzle** and set up the
+  position: drag pieces from above and under the board onto it, move them, drag one off the board
+  to take it away, or pick a piece and click squares. Start from an empty board, the Analysis
+  board's position or a FEN you paste; choose the side to play; castling and en passant are
+  offered only where the rules allow them. Until the position is one a game can reach, the app
+  says what is wrong in plain words ("Pawns never stand on the first or the last rank: move the
+  pawn on c8.") and waits. Then play the solution on the board, your moves and the replies, with
+  the eval bar, Stockfish's lines and the move marks to help (each can be switched off); take
+  back a move or start again. Give it a name and, if you like, a note, and save it. **Your
+  puzzles** lists them newest first, each with the side to play, its number of moves and the
+  date. Click one to solve it (each move right or wrong, the replies played for you, a hint, the
+  solution on request), then **← Your puzzles** to go back; each puzzle's **⋯** menu changes it
+  or deletes it (after asking). Each puzzle is kept in the database (a new table; a backup is
+  taken before it is added) in the form live lessons will load, and is checked by the rules every
+  time it is saved and opened.
+- **World Championships: the 2026 match**, Sindarov – Gukesh (Geneva, 24 November to
+  10 December 2026), all 13 games. Javokhir Sindarov won 7½–5½ and became the new World
+  Champion; game 14 was not needed. The games come from the official lichess broadcast (moves
+  and basic headers only), and every one replays legally. Learn → Championships now has
+  1,175 World Championship games, from 1886 to 2026.
+- **Championships: World Rapid and World Blitz.** Learn → World Championships is now
+  **Championships**, with three parts: the World Championship matches (as before), **World
+  Rapid** and **World Blitz**, open and women's, 2024 and 2025: 9,414 games from the official
+  lichess broadcasts, board by board, every Swiss result the official one (games whose broadcast
+  disagrees with the official results are left out: 10). Pick a year and a section to see its
+  champion, as FIDE reported them, and its rounds; a round lists its boards; type a player's name
+  to see every game they played in that edition. A game opens move by move, as the matches do,
+  and goes to Analysis in one click. Each section's games load only when it is opened, so the
+  app starts as fast as before. The games are CC BY-SA 4.0, from lichess.org. 2023 and earlier
+  editions come later: their broadcasts need more cleaning than is safe to do by script.
+- **Credits**, a page opened from the status bar (bottom right): every piece 8th Rank ships that
+  others made, what it is used for, where it comes from and its licence (the engine, the board and
+  pieces, the rules library, the puzzles, the openings, the championship games, the voice models,
+  what voice calls are made with and the service that carries them, the app's libraries and
+  sounds), and the full list of open-source libraries with their versions and licences.
+- **Request a feature**, at the bottom of the menu under Report an issue: tell us about an idea
+  without a GitHub account. Write your idea (up to 100 characters) and what it would help you do
+  (up to 2,000), and press Send. It becomes a public issue on GitHub labelled `user report` and
+  `enhancement`, with only the app's version, your system and its processor type (shown in the
+  dialog), your words as plain text, as with Report an issue. If it cannot be sent it says why,
+  keeps what you wrote, and offers **Try again** and **Open on GitHub**; **Open it on GitHub
+  instead** opens GitHub's feature-request form with your words filled in. It shares Report an
+  issue's limits (3 a day from one computer, 50 from everyone, both kinds together). Report an
+  issue and Request a feature each keep their own words until sent. The report service takes the
+  new kind and still takes reports from 0.6.0 unchanged.
+- **Talk to your friend during an online game (voice calls, first version).** Press **Invite to
+  talk**: your friend sees "Your friend wants to talk." with **Accept** and **Decline**, and
+  nothing starts until they accept. In a call you see who is speaking, and either of you can
+  **Mute** or **Hang up** at any time; the call goes on through a rematch and ends when someone
+  leaves. Your voice is encrypted end to end with a key made fresh for each call from your game's
+  secret: the Cloudflare service that carries the sound cannot hear it, and neither can our relay.
+  When voice cannot be used the app says why in plain words ("Voice is not available this month.",
+  "Voice is not available right now.", "Your friend's app is too old for calls.", "Voice could not
+  connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes
+  on."; your friend then sees "Your friend's network blocked the call. The game goes on."). Calls
+  need the newest app on both sides; networks that block UDP cannot carry voice yet. **Talk** has
+  its own section right below the chat, and Mute and Hang up keep their place when you mute.
+- **Voice reconnects by itself.** A Wi-Fi blip, a switch to a phone hotspot or a laptop that
+  slept does not end the call: it shows "Reconnecting voice…" and makes a new voice connection
+  (after 2 s, then 4, 8 and 16 s), with no need to accept again. After a minute without it:
+  "Voice was lost. Call again?" Losing the connection to the game's server for a moment does not
+  end a call either. When your friend's voice stops arriving for 10 seconds the call says so, and
+  your friend's app connects again by itself.
+- **Echo cancelling in calls.** With laptop speakers your friend's voice does not come back to
+  them from your microphone: WebRTC's echo canceller (AEC3) runs on your microphone, always on,
+  with moderate noise suppression; no headphones needed. It is a pure-Rust port (sonora) that
+  runs inside the app, on your computer.
+- **Choose your microphone and speaker for calls.** A small settings button next to Invite to talk
+  (and Mute, in a call) opens two lists, the system's default first. The choice is kept for the
+  next call and, during a call, switches at once without dropping it. A saved device that is not
+  connected, or one unplugged during a call, gives way to the default with a short note. On Linux
+  the devices have the names your desktop shows (through PulseAudio or PipeWire).
+- **Chat asks first, as Talk does.** Press **Invite to chat**: your friend sees "Your friend wants
+  to chat." with **Accept** and **Decline**, and nothing either of you writes is shown until they
+  accept. Either of you can **End chat** for both at any time, and invite again later. Chat and a
+  call can be open at the same time; ending one never ends the other.
+- **Updates can now be marked required.** A release that closes a hole no one may keep (a way to
+  cheat in online games, say) can be marked required (a `### Required` heading in its notes).
+  8th Rank then cannot be used until it is updated: a window over the whole app says "Update
+  required", shows what is new, and offers **Update now** (checked against 8th Rank's signature,
+  your data backed up first) or **Quit**; a .deb or .rpm install offers the download page instead.
+  It never interrupts a game: it waits until your game is over. And it never locks you out by
+  mistake: it appears only once the update has been downloaded and its signature checked (for a
+  .deb or .rpm, once its signature and the package on the server are checked). Offline, or if
+  anything fails, 8th Rank keeps working, asks you to update with Later, and tries again at the
+  next start. Copies from this version on follow it; older ones show the important-update dialog.
+
+### Changed
+
+- **Puzzles: go through the moves once a puzzle is over, and a hint in two steps.** In Lichess
+  puzzles, My puzzles, Made by you and Learn → Tactics and mates, a finished puzzle now lists
+  its moves under the feedback, with the step buttons (first, back, forward, last), the arrow
+  keys (← → Home End) and a click on a move, as in the Learn replays; the board shows that
+  position. **Show solution** no longer jumps to the end: the board stays where the solution
+  starts, and you step through it one move at a time (it still counts as not solved). After
+  solving, step back through what was played. While a puzzle is being played nothing changes,
+  so the list never gives the answer away. **Hint** now works as against the computer: the
+  first press marks the piece to move, **Show where** draws its move as an arrow, with the hint
+  in words under the feedback, and it starts again on every move you have to find. A puzzle
+  solved with a hint still counts as solved, but not at the first try.
+- **End chat replaces Mute** in online chat: instead of hiding your friend's messages without
+  telling them, you end the chat for both of you.
+
+### Fixed
+
+- **Online games: a result is final only once both apps agree on the times.** After a short drop
+  in a time scramble, a move sent twice could carry two different times on the two apps for a
+  moment, and a resignation or an accepted draw counted at once on one of them: one app could
+  save "Your friend resigned" while the other saved "lost on time", or "draw agreed" against
+  "won on time". Every end of a game (a resignation, an agreed draw, checkmate, a flag) now waits
+  until the friend's app has confirmed every time, usually a fraction of a second: the game
+  shows "The game is over. Waiting for your friend's app to confirm the result." meanwhile, and
+  nothing is saved as finished before. If your friend's app is gone before it confirms, the
+  game is kept unfinished instead of with a guessed result.
+- **Online games: a draw accepted while you were offline is never lost to a flag.** If you
+  offered a draw, lost your connection, and your friend accepted while you were away, the move
+  you had made meanwhile went out when you came back, and your app could decide your friend had
+  run out of time before their acceptance reached it: you saw a win on time, your friend a draw.
+  Your app now waits for everything your friend sent while you were away before it decides a
+  flag.
+- **Online games stop reconnecting to a server that keeps failing.** After an error on the online
+  play server the app tried again for ever; a fault that repeated could keep one game reconnecting
+  for hours. The third server error within 10 minutes now ends the game with "The online play
+  server had a problem. You can return to this game later.", and the game stays saved.
+- **Online games: both pressing Rematch at the same moment starts the rematch.** The two offers
+  crossed, both screens showed the rematch as agreed, and the next game never started (since
+  0.6.0). Your app now answers the crossing offer for you, and the rematch begins.
+- **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough
+  to mate" with a king and a bishop or a knight against a king, the board did not move at all,
+  with no word why: the position is a draw by the rules already (FIDE Laws 5.2.2), and the app
+  treated it as a finished game. The pieces now move for both sides, so you can chase the king
+  and see for yourself that no mate comes. Once you try a move, a line says why: "Dead position:
+  whatever either side plays, nobody can ever checkmate." No move gets a mark there, as none is
+  better than another. On the stalemate question, where Black has no legal move at all, the box
+  now says so instead of being missing.
+
 ## [0.6.0] — 2026-12-12
 
 ### Added

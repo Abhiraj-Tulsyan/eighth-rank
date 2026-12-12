@@ -16,10 +16,12 @@ import {
   CRITICAL_HEADING,
   changelogSection,
   isCritical,
+  isRequired,
   missingPlatforms,
   parsePublicKey,
   platformsFor,
   RELEASE_PLATFORMS,
+  REQUIRED_HEADING,
   verifyUpdate,
 } from "./updater-manifest.mjs";
 
@@ -266,12 +268,13 @@ describe("critical updates", () => {
     expect(buildManifest(base).critical).toBe(false);
     // Anything but true is not critical.
     expect(buildManifest({ ...base, critical: "yes" as unknown as boolean }).critical).toBe(false);
-    // The field sits with the version's other facts, before the platforms.
+    // The fields sit with the version's other facts, before the platforms.
     expect(Object.keys(buildManifest(base))).toEqual([
       "version",
       "notes",
       "pub_date",
       "critical",
+      "required",
       "platforms",
     ]);
   });
@@ -329,6 +332,140 @@ describe("critical updates", () => {
       const ordinary = release("0.5.0", CHANGELOG);
       expect((await ordinary.run()).stdout).toContain("critical: no");
       expect(ordinary.manifest().critical).toBe(false);
+    });
+  });
+});
+
+describe("required updates", () => {
+  const CHANGELOG = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    "### Required",
+    "",
+    "- Not released yet: does not count for any version.",
+    "",
+    "## [0.7.1] — 2026-12-20",
+    "",
+    "### Required",
+    "",
+    "- Fixes a way to cheat in online games.",
+    "",
+    "### Fixed",
+    "",
+    "- Something small.",
+    "",
+    "## [0.7.0] — 2026-12-14",
+    "",
+    "### Critical",
+    "",
+    "- Critical, but not required.",
+    "",
+    "### Added",
+    "",
+    "- Required reading.",
+    "- ### Required (quoted in an item, not a heading of its own)",
+    "",
+    "#### Required",
+    "",
+    "### Required fixes",
+    "",
+    "## [0.6.0] — 2026-12-12",
+    "",
+    "### Fixed",
+    "",
+    "- Old.",
+    "",
+  ].join("\n");
+  const section = (version: string) => changelogSection(CHANGELOG, version);
+
+  it("a version is required when its own CHANGELOG section has a ### Required heading, and is critical too", () => {
+    expect(REQUIRED_HEADING).toBe("### Required");
+    expect(isRequired(section("0.7.1"))).toBe(true);
+    expect(isCritical(section("0.7.1"))).toBe(true);
+    // Critical alone, the word in an item, another level or other words: not required.
+    expect(isRequired(section("0.7.0"))).toBe(false);
+    expect(isCritical(section("0.7.0"))).toBe(true);
+    expect(isRequired(section("0.6.0"))).toBe(false);
+    expect(isCritical(section("0.6.0"))).toBe(false);
+    // No section (no notes): not required.
+    expect(isRequired(section("9.9.9"))).toBe(false);
+    expect(isRequired(null)).toBe(false);
+    expect(isRequired("### Required\r\n\r\n- Windows line ends.")).toBe(true);
+    expect(isRequired("  ### Required  ")).toBe(true);
+  });
+
+  it("latest.json says required: true only when asked to, and a required release is always critical", () => {
+    const files = [{ name: "8th.Rank_0.7.1_amd64.AppImage", url: "https://x/a", signature: "s" }];
+    const base = { version: "0.7.1", notes: null, pubDate: "2026-12-20T10:00:00Z", files };
+    expect(buildManifest(base)).toMatchObject({ critical: false, required: false });
+    expect(buildManifest({ ...base, required: true })).toMatchObject({ critical: true, required: true });
+    expect(buildManifest({ ...base, critical: true, required: true })).toMatchObject({
+      critical: true,
+      required: true,
+    });
+    expect(buildManifest({ ...base, critical: true })).toMatchObject({ critical: true, required: false });
+    // Anything but true is not required.
+    expect(buildManifest({ ...base, required: "yes" as unknown as boolean })).toMatchObject({
+      critical: false,
+      required: false,
+    });
+  });
+
+  describe("the release workflow's command", () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    async function manifestFor(version: string) {
+      const dir = mkdtempSync(join(tmpdir(), "updater-manifest-"));
+      dirs.push(dir);
+      const key = testKey();
+      const name = `8th.Rank_${version}_amd64.AppImage`;
+      const bytes = Buffer.from("the update\n");
+      writeFileSync(join(dir, name), bytes);
+      writeFileSync(
+        join(dir, `${name}.sig`),
+        key.signFile(bytes, `timestamp:1765372500\tfile:${name}\tversion:${version}`),
+      );
+      writeFileSync(join(dir, "CHANGELOG.md"), CHANGELOG);
+      const out = join(dir, "latest.json");
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        join(process.cwd(), "scripts", "updater-manifest.mjs"),
+        "--dir",
+        dir,
+        "--version",
+        version,
+        "--base-url",
+        `https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/download/v${version}`,
+        "--pubkey",
+        key.pubkey,
+        "--changelog",
+        join(dir, "CHANGELOG.md"),
+        "--out",
+        out,
+      ]);
+      return { stdout, manifest: JSON.parse(readFileSync(out, "utf8")) };
+    }
+
+    it("marks a release required (and critical) from its CHANGELOG section, and says so", async () => {
+      const required = await manifestFor("0.7.1");
+      expect(required.stdout).toContain('required: yes (the CHANGELOG section has "### Required")');
+      expect(required.stdout).toContain('critical: yes (the CHANGELOG section has "### Required")');
+      expect(required.manifest).toMatchObject({ version: "0.7.1", critical: true, required: true });
+      expect(required.manifest.notes).toMatch(/^### Required\n\n- Fixes a way to cheat/);
+
+      const critical = await manifestFor("0.7.0");
+      expect(critical.stdout).toContain("required: no");
+      expect(critical.stdout).toContain('critical: yes (the CHANGELOG section has "### Critical")');
+      expect(critical.manifest).toMatchObject({ critical: true, required: false });
+
+      const ordinary = await manifestFor("0.6.0");
+      expect(ordinary.stdout).toContain("required: no");
+      expect(ordinary.stdout).toContain("critical: no");
+      expect(ordinary.manifest).toMatchObject({ critical: false, required: false });
     });
   });
 });

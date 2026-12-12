@@ -20,10 +20,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Tauri build libraries (the same list as .github/workflows/ci.yml), the
 # WebKitGTK WebDriver and a virtual display for the real-app tests, plus the
-# build tools a GitHub runner already has.
+# build tools a GitHub runner already has (cmake builds libopus for voice calls).
 RUN apt-get update \
  && apt-get install -y \
-      build-essential pkg-config curl wget file ca-certificates git unzip xz-utils procps \
+      build-essential cmake pkg-config curl wget file ca-certificates git unzip xz-utils procps \
       libssl-dev libxdo-dev \
       libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
       webkit2gtk-driver xvfb xauth \

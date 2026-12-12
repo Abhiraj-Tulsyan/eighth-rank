@@ -111,6 +111,8 @@ export default defineConfig({
         "src/features/coach/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
         // Online play: the game from its log, the clocks, the codes, the store and the screens (design §15).
         "src/features/online/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // Puzzles you make: the editor's rules, the solution, the stored and portable format (lessons load it).
+        "src/features/customPuzzles/*.ts": { lines: 95, functions: 95, statements: 95, branches: 90 },
       },
     },
   },

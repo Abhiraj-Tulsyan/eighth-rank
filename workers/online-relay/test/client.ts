@@ -25,6 +25,7 @@ import {
   toBase64url,
   VERSION,
 } from "../src/protocol";
+import type { FakeRealtime } from "./fake-realtime";
 
 export type ClientEvent =
   | { kind: "text"; text: string }
@@ -49,7 +50,7 @@ export interface Link {
 export interface Relay {
   readonly name: "model" | "workerd";
   readonly secret: string;
-  /** Opens a WebSocket (`path` like /v1/create/7KQ2M); throws HttpRefusal if the answer is not an upgrade. */
+  /** Opens a WebSocket (`path` like /v2/create/7KQ2M); throws HttpRefusal if the answer is not an upgrade. */
   open(
     path: string,
     options?: { protocols?: string[]; ip?: string; country?: string; headers?: Record<string, string> },
@@ -71,6 +72,17 @@ export interface Relay {
   budget(): Promise<BudgetState>;
   /** Adds measured use to today's budget, as a room's report would. */
   report(used: { connections?: number; messages?: number; end?: boolean }): Promise<void>;
+  /** Cloudflare Realtime's API as this relay sees it: a fake, with every request it got. */
+  readonly realtime: FakeRealtime;
+  /**
+   * Runs the Budget's alarm if one is set and due (`force`: anyway, as a second
+   * delivery would). Returns whether it ran.
+   */
+  alarm(options?: { force?: boolean }): Promise<boolean>;
+  /** Sets a voice period's totals in the Budget's ledger (a month already partly used). */
+  voicePeriod(row: { period: string; reserved?: number; ended?: number; calls?: number }): Promise<void>;
+  /** Every row of every table of the Budget's storage (to scan what it keeps). */
+  budgetRows(): Promise<Record<string, Record<string, unknown>[]>>;
 }
 
 export interface BudgetState {
@@ -86,6 +98,18 @@ export interface BudgetState {
   stats: Record<string, number>;
   countries: Record<string, number>;
   verdict: { ok: boolean; reason?: string; opensAt?: number };
+  voice: {
+    period: string;
+    reserved: number;
+    ended: number;
+    calls: number;
+    leases: number;
+    limitBytes: number | null;
+    /** Cloudflare's last measure of the voice egress, and what a check takes as used now (src/usage.ts). */
+    measuredBytes: number | null;
+    measuredAt: number | null;
+    measuredNow: number;
+  };
 }
 
 export class HttpRefusal extends Error {
@@ -256,21 +280,21 @@ export function newRoom(): string {
 }
 
 export async function create(relay: Relay, room: string, ip?: string, country?: string) {
-  const app = new App(await relay.open(`/v1/create/${room}`, { ip, country }));
+  const app = new App(await relay.open(`/v${VERSION}/create/${room}`, { ip, country }));
   const created = await app.json("created");
   return { app, created, ticket: created.ticket as string };
 }
 
 export async function join(relay: Relay, room: string, ip?: string, country?: string) {
-  const app = new App(await relay.open(`/v1/join/${room}`, { ip, country }));
+  const app = new App(await relay.open(`/v${VERSION}/join/${room}`, { ip, country }));
   const joined = await app.json("joined");
   return { app, joined, ticket: joined.ticket as string };
 }
 
 /** Create, join, the four handshake frames (each checked to arrive unchanged), `start`, tickets. */
-export async function startGame(relay: Relay, room: string, countries: [string?, string?] = []) {
-  const c = await create(relay, room, undefined, countries[0]);
-  const j = await join(relay, room, undefined, countries[1]);
+export async function startGame(relay: Relay, room: string, countries: [string?, string?] = [], ip?: string) {
+  const c = await create(relay, room, ip, countries[0]);
+  const j = await join(relay, room, ip, countries[1]);
   expect(await c.app.json("peer")).toMatchObject({ state: "joining", attempt: 1 });
   expect(j.joined.attempt).toBe(1);
   const exchange = async (from: App, to: App, frame: Uint8Array) => {
@@ -297,6 +321,38 @@ export async function startGame(relay: Relay, room: string, countries: [string?,
   };
 }
 
+/** `promise`, or an error if it does not settle within `ms` (real time). */
+export async function within<T>(ms: number, promise: Promise<T>, what = "an answer"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not come within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * What one seat sees when both seats sent a sealed frame at once: its own
+ * receipt and the other seat's frame, in whichever order they came.
+ */
+export async function receiptAndFrame(app: App) {
+  let receipt: Json | null = null;
+  let forwarded: ReturnType<typeof readStamped> | null = null;
+  while (!receipt || !forwarded) {
+    const event = await app.event();
+    if (event.kind === "binary" && !forwarded) forwarded = readStamped(event.bytes);
+    else if (event.kind === "text" && !receipt) {
+      const value = JSON.parse(event.text) as Json;
+      if (value.type !== "receipt") throw new Error(`expected a receipt, got ${event.text}`);
+      receipt = value;
+    } else throw new Error(`unexpected ${describe(event)}`);
+  }
+  return { receipt, forwarded };
+}
+
 /** Sends a sealed frame and reads its receipt, and (if the other seat is there) the forwarded frame. */
 export async function move(from: App, to: App | null, role: Role, game: number, seq: number) {
   const frame = sealed(role, game, seq);
@@ -318,9 +374,71 @@ export async function resume(
   ticket: string,
   extra: Record<string, unknown> = {},
 ) {
-  const app = new App(await relay.open(`/v1/resume/${room}`));
+  const app = new App(await relay.open(`/v${VERSION}/resume/${room}`));
   app.sendJson({ type: "resume", ticket, ...extra });
   return app;
+}
+
+/** A join up to the creator's `start`: the handshake done, `start` not sent yet. */
+export async function upToStart(relay: Relay) {
+  const room = newRoom();
+  const c = await create(relay, room);
+  const j = await join(relay, room);
+  await c.app.json("peer");
+  for (const [from, to, frame] of [
+    [c.app, j.app, handshake("creator", 33)],
+    [j.app, c.app, handshake("joiner", 33)],
+    [j.app, c.app, handshake("joiner", 32)],
+    [c.app, j.app, handshake("creator", 32)],
+  ] as const) {
+    from.send(frame);
+    await to.binary();
+  }
+  return { room, c, j };
+}
+
+// ---------------------------------------------------------------- voice
+
+/** A call's tag as an app makes it (22 base64url characters); `n` makes it unique in the test. */
+export function callTag(n: number): string {
+  return `call${String(n).padStart(4, "0")}${"x".repeat(14)}`;
+}
+
+/** An audio offer as an app would publish it (only its mid matters to the relay). */
+export function offerSdp(mid = "0", pad = 0): string {
+  return [
+    "v=0",
+    "o=- 4611731400430051336 2 IN IP4 0.0.0.0",
+    "s=-",
+    "t=0 0",
+    `a=group:BUNDLE ${mid}`,
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+    "c=IN IP4 0.0.0.0",
+    `a=mid:${mid}`,
+    "a=sendonly",
+    "a=rtpmap:111 opus/48000/2",
+    ...(pad > 0 ? [`a=x-pad:${"p".repeat(pad)}`] : []),
+    "",
+  ].join("\r\n");
+}
+
+/** An app's answer to the SFU's offer. */
+export const ANSWER_SDP =
+  "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:r1\r\na=recvonly\r\n";
+
+/** Both seats of a started game open `call`; each answers its offer. Returns the messages of the way. */
+export async function startCall(g: { creator: App; joiner: App }, call: string) {
+  g.creator.sendJson({ type: "voice-open", call, sdp: offerSdp("0") });
+  const creatorAnswer = await g.creator.json("voice-answer");
+  g.joiner.sendJson({ type: "voice-open", call, sdp: offerSdp("a1") });
+  const joinerAnswer = await g.joiner.json("voice-answer");
+  const joinerOffer = await g.joiner.json("voice-offer");
+  const creatorOffer = await g.creator.json("voice-offer");
+  g.creator.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+  expect(await g.creator.json("voice-peer")).toMatchObject({ call, state: "on" });
+  g.joiner.sendJson({ type: "voice-answer", call, sdp: ANSWER_SDP });
+  expect(await g.joiner.json("voice-peer")).toMatchObject({ call, state: "on" });
+  return { creatorAnswer, joinerAnswer, creatorOffer, joinerOffer };
 }
 
 export { SUBPROTOCOL };

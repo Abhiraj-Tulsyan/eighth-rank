@@ -84,7 +84,7 @@ is known).
 
 ```ts
 type OnlineMessage =
-  | { type: "move"; ply: number; uci: string; thinkMs: number } // ply from 0 (White's first move)
+  | { type: "move"; ply: number; uci: string; thinkMs: number; board: string } // ply from 0 (White's first move); board: 16 hex digits (board.ts)
   | { type: "drawOffer"; ply: number }        // plies played when offered
   | { type: "drawDecline"; offerSeq: number } // seq of the friend's drawOffer entry
   | { type: "drawAccept"; offerSeq: number }
@@ -95,13 +95,16 @@ type OnlineMessage =
   | { type: "rematchAccept" }                 // only while the friend's rematchOffer stands
   | { type: "rematchDecline" }
   | { type: "leave" }                         // not sent this way: use online_leave
-  | { type: "chat"; text: string };           // see "Chat" below
+  | { type: "chat"; text: string }            // see "Chat" below
+  | { type: "boardMismatch"; ply: number; on: "move" | "sync" }; // this window found the boards differ: the game stops
 
 type SentMessage = { game: number; seq: number }; // seq 0 for flagClaim (not logged)
 ```
 
 Fails with kind `"online"` when no game is running, when the message is not
-well formed (`uci` must be `[a-h][1-8][a-h][1-8]` plus an optional `q r b n`),
+well formed (`uci` must be `[a-h][1-8][a-h][1-8]` plus an optional `q r b n`;
+`board` 16 lowercase hex digits: the fingerprint of the board after the move,
+docs/online-play.md §7 "The board check"),
 when `rematchAccept` answers no offer, or when 16 of your messages are still
 waiting for the friend's app (it is away; try again when it is back).
 
@@ -117,6 +120,46 @@ the game runs and after it ends, until the room is left. A chat message comes
 back in the log like any other entry; it is never part of the game (`log.ts`
 leaves it out). An entry restored from the session file has `text: ""`: the
 file keeps a chat's place, never its words; show nothing for it.
+
+### `online_chat(action: ChatAction) → void`
+
+A press on the chat's header (chat asks first; `src-tauri/src/online/chat.rs`):
+`"invite" | "accept" | "decline" | "cancel" | "end" | "dismiss"` (`cancel`
+takes back our invitation, `end` ends the open chat for both, `dismiss` closes
+the last notice). Rust's chat machine decides everything: a press that does not
+fit is refused with its reason ("There is no invitation to answer.", "Chat is
+already open.", "Your friend's app is older, so chat is open without asking.",
+"Chat is not available now."), and the window shows the next `chat` event.
+`online_send` of a chat message is refused unless chat is open ("Chat is not
+open. Invite your friend to chat first."). A friend's chat message that arrives
+while chat is not open comes in the log with `text: ""`, like one restored from
+the session file: show nothing for it.
+
+### `online_call(action: CallAction) → void`
+
+A press on the call bar ([voice-channel-plan.md](voice-channel-plan.md)):
+`"talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | "dismiss"`
+(`dismiss` closes the last notice). Rust's call machine decides everything: a
+press that does not fit the call's state is refused with its reason ("There is
+no call to answer.", "A call is already on.", "Your friend's app is too old for
+calls.", "Voice is not available right now."), and the window shows the next
+`call` event. Talk asks the relay first; the friend is asked only when voice is
+available. Hang up while ringing declines.
+
+### `call_devices() → CallDevices`
+
+The computer's microphones and speakers for the call bar's "Microphone and
+speaker" popover: `{ microphones, speakers, defaultMicrophone, defaultSpeaker }`,
+each device `{ id, name }` (the system's default first in each list; on Linux
+the names a desktop shows, through PulseAudio or PipeWire's pulse server; ALSA's
+codes when no sound server runs). Works with no game running.
+
+### `online_call_device(kind: "microphone" | "speaker", device: string | null) → void`
+
+A device was chosen in the popover (the window has saved it already, as the
+settings `call.microphone` / `call.speaker`; `null` is the system's default): a
+call on switches to it at once, without dropping. With no call it does nothing;
+the next call opens the saved devices.
 
 ### `online_leave() → void`
 
@@ -208,7 +251,8 @@ type OnlineEvent =
   // apps (to key the Games row).
   | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; startedAt: number }
   // The whole ordered log of game `game`, sent again whenever it changes.
-  | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null }
+  | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null;
+      friendBoard: { plies: number; board: string } | null } // the friend's position in its latest sync of this game
   // Your own connection to the relay; `latencyMs` is the median round trip
   // (send to receipt) of the last 3 frames, for "Connected · 120 ms".
   | { type: "connection"; state: ConnectionState; retryAt: number | null; latencyMs: number | null }
@@ -219,6 +263,22 @@ type OnlineEvent =
   // Relay time ≈ Date.now() + offsetMs (estimated from round trips, docs/online-play.md §6);
   // rttMs: the round trip now; upMs: how long a message takes to reach the relay now.
   | { type: "clock"; offsetMs: number; rttMs: number; upMs: number }
+  // The voice call, whenever any of it changes: whether Talk can be offered
+  // ("yes", "friendTooOld", "no"), where the call is ("idle", "checking",
+  // "calling", "ringing", "connecting", "inCall", "reconnecting": the voice
+  // connection was lost and a new one is being made), both mute states,
+  // whether the friend's audio arrives, `notArriving` (in a call, nothing of
+  // the friend's voice for 10 s: "Your friend's voice is not arriving."), and
+  // the last notice (shown until the next call or dismissed): "notThisMonth",
+  // "notNow", "network", "declined", "noAnswer", "missed", "ended", "dropped",
+  // "tooLong", "lost", "friendFailed", "noMicrophone", "noSpeaker".
+  | { type: "call"; call: CallView }
+  // About 10 a second for each side during a call: a level 0–100 and whether speaking.
+  | { type: "callLevel"; me: boolean; level: number; speaking: boolean }
+  // During a call the system's default device took the chosen one's place:
+  // kind "microphone" | "speaker", why "missing" (not connected when the call
+  // started) | "lost" (it stopped working during the call). The call goes on.
+  | { type: "callDevice"; notice: { kind: "microphone" | "speaker"; why: "missing" | "lost" } }
   // Online play in this room is over; nothing more comes on this channel.
   | { type: "ended"; reason: OnlineEnd };
 
@@ -250,8 +310,11 @@ type OnlineLogEntry = {
   same rule to the same facts, so both get the same stamps and the same order,
   and a side's entries are always in its own order.
 - **`settled`** is true when every stamp is final (none is `null` or still
-  waiting for the friend's app to confirm it). Decide a result from the clocks
-  only on a settled log; a resignation, agreed draw or checkmate does not need it.
+  waiting for the friend's app to confirm it), nothing waits after a gap, and
+  nothing the friend's `sync` says it sent is missing. **No result is final on a
+  log that is not settled** (online-play.md §9): a resignation, agreed draw or
+  checkmate waits for it too, since an unconfirmed stamp can still move a frame
+  to the other side of a deadline.
 - **Two stamps for one frame** (a frame sent again without its receipt) are
   resolved by Rust: the stamp of the copy the friend's app received first wins,
   on both sides (online-testing.md).
@@ -275,7 +338,9 @@ promised yet.
 - Rust computes it from the friend's frames held in full up to a stamped frame,
   the friend's `sync` (it says how many frames were sent), and relay messages on
   the connection that delivered the receipt of your last move (online-testing.md,
-  "decisions from absence").
+  "decisions from absence"), the last only once every frame of the friend's
+  stamped before that connection was seated is held and none is known to be
+  missing (online-play.md §6).
 
 ### Why online play ended (`OnlineEnd`)
 
@@ -380,6 +445,13 @@ EIGHTH_RANK_WINDOW_LABEL=A EIGHTH_RANK_DATA_DIR=/tmp/a src-tauri/target/debug/ei
 | `EIGHTH_RANK_ONLINE_SKIP_GATE` | `1`: the version gate passes without asking GitHub. |
 | `EIGHTH_RANK_WINDOW_LABEL` | added to the window title: "8th Rank — A". |
 | `EIGHTH_RANK_WINDOW_GEOMETRY` | `x,y,width,height` in physical pixels: the window's size, then its place, set after any start-up sizing. A value that does not parse is ignored. |
+
+**`online_test_corrupt_board`** (only in `online-test` builds; not in
+`bindings.ts`): the next move this app sends claims a wrong board (one bit of
+its fingerprint flipped), as a broken or changed app's would, so the real-app
+test of the board check can see the game stop on both apps
+(e2e-app/online.test.ts). Its name is in `scripts/check-no-test-hooks.mjs`, and
+the code behind it is compiled only with the feature (a unit test checks both).
 
 **`online_test_log`** (only in `online-test` builds; not in `bindings.ts`):
 `window.__TAURI_INTERNALS__.invoke("online_test_log")` returns the current game:

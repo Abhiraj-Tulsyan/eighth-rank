@@ -167,4 +167,17 @@ describe.runIf(relayAvailable())("the relay, the chaos proxies and two fake apps
     expect(await second.json("error")).toMatchObject({ code: "busy" });
     expect((await second.closed()).code).toBe(4423);
   });
+
+  it("0.6.0's protocol 1 is refused 4426 (its update message), whatever it asks; protocol 2 goes on", async () => {
+    const { viaA, viaB } = await setUp();
+    const room = randomRoom();
+    for (const endpoint of ["create", "join", "resume"]) {
+      const old = await FakeConnection.open(viaA, endpoint, room, { version: 1 });
+      expect(old.ws.protocol).toBe("eighth-rank.1");
+      expect(await old.json("error")).toMatchObject({ code: "version" });
+      expect(await old.closed()).toEqual({ code: 4426, reason: "version" });
+    }
+    const creator = await FakeConnection.open(viaB, "create", room);
+    await creator.json("created");
+  });
 });

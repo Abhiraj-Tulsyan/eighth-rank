@@ -5,10 +5,12 @@
  */
 
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, test } from "vitest";
-import { App, create, HttpRefusal, join, newRoom, startGame } from "../test/client";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { App, create, HttpRefusal, join, move, newRoom, startGame } from "../test/client";
 import { counted, IP, setUp, tearDown } from "../test/fakes";
 import { SALT } from "../test/runtime";
+import type { Env } from "./env";
+import * as entry from "./index";
 
 afterEach(tearDown);
 
@@ -20,7 +22,7 @@ describe("the per-address limit: 30 new connections a minute (Rate Limiting bind
   test("the 31st connection in a minute from one address is refused 4429; another address is not", async () => {
     const relay = setUp();
     for (let i = 0; i < 30; i++) await create(relay, newRoom());
-    await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("rate-limited");
+    await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("rate-limited");
     await create(relay, newRoom(), "198.51.100.1");
     // The limit counts per minute.
     await relay.advance(60_000);
@@ -37,19 +39,19 @@ describe("the per-address limit: 30 new connections a minute (Rate Limiting bind
   test("it applies before the version check, so an old app cannot get around it", async () => {
     const relay = setUp({ perAddress: 1 });
     await create(relay, newRoom());
-    await new App(await relay.open(`/v2/create/${newRoom()}`, { protocols: ["eighth-rank.2"] })).refused(
+    await new App(await relay.open(`/v3/create/${newRoom()}`, { protocols: ["eighth-rank.3"] })).refused(
       "rate-limited",
     );
   });
 });
 
 describe("versions and subprotocols", () => {
-  test.each(["/v0/create/ABCDE", "/v2/join/ABCDE", "/v10/anything", "/v2/"])(
+  test.each(["/v0/create/ABCDE", "/v3/join/ABCDE", "/v10/anything", "/v3/"])(
     "%s is refused 4426 and counted",
     async (path) => {
       const relay = setUp();
-      const app = new App(await relay.open(path, { protocols: ["eighth-rank.2", "other"] }));
-      expect(app.link.protocol).toBe("eighth-rank.2");
+      const app = new App(await relay.open(path, { protocols: ["eighth-rank.3", "other"] }));
+      expect(app.link.protocol).toBe("eighth-rank.3");
       await app.refused("version");
       expect(relay.runtime.worker.waiting()).toEqual({ "versions.refused": 1, "closes.4426": 1 });
     },
@@ -57,18 +59,89 @@ describe("versions and subprotocols", () => {
 
   test("an old app that offers no subprotocol of ours still gets the close code, without a subprotocol", async () => {
     const relay = setUp();
-    const app = new App(await relay.open("/v2/create/ABCDE", { protocols: [] }));
+    const app = new App(await relay.open("/v3/create/ABCDE", { protocols: [] }));
     expect(app.link.protocol).toBe("");
     await app.refused("version");
   });
 
-  test("the relay answers with eighth-rank.1 among several offered", async () => {
+  test("the relay answers with eighth-rank.2 among several offered", async () => {
     const relay = setUp();
     const app = new App(
-      await relay.open(`/v1/create/${newRoom()}`, { protocols: ["x", "eighth-rank.1", "y"] }),
+      await relay.open(`/v2/create/${newRoom()}`, { protocols: ["x", "eighth-rank.2", "y"] }),
     );
-    expect(app.link.protocol).toBe("eighth-rank.1");
+    expect(app.link.protocol).toBe("eighth-rank.2");
     await app.json("created");
+  });
+
+  test("protocol 2's path with another version's subprotocol is a 400", async () => {
+    const relay = setUp();
+    for (const protocol of ["eighth-rank.1", "eighth-rank.3"]) {
+      await expect(relay.open("/v2/create/ABCDE", { protocols: [protocol] })).rejects.toMatchObject({
+        status: 400,
+      });
+    }
+  });
+});
+
+describe("protocol 1 (0.6.0, no board check) is refused, always", () => {
+  test.each(["create", "join", "resume"])(
+    "/v1/%s gets the version refusal 0.6.0 shows as 'Update to play online', and is counted as 0.6.0",
+    async (what) => {
+      const relay = setUp();
+      const app = new App(await relay.open(`/v1/${what}/${newRoom()}`, { protocols: ["eighth-rank.1"] }));
+      // 0.6.0 offered eighth-rank.1: it reads the error and the close code 4426.
+      expect(app.link.protocol).toBe("eighth-rank.1");
+      await app.refused("version");
+      expect(relay.runtime.worker.waiting()).toEqual({
+        "versions.refused": 1,
+        "versions.old": 1,
+        "closes.4426": 1,
+      });
+      // No room was asked: the Worker refused it.
+      expect(relay.runtime.rooms.size).toBe(0);
+    },
+  );
+
+  test("whatever the time, and with a setting of the old relay left behind", async () => {
+    const relay = setUp({ env: { PROTOCOL_1_UNTIL: "2099-01-01T00:00:00Z" } as Partial<Env> });
+    for (const at of [Date.UTC(2026, 11, 11), Date.UTC(2030, 0, 1)]) {
+      await relay.setTime(at);
+      await new App(await relay.open(`/v1/create/${newRoom()}`, { protocols: ["eighth-rank.1"] })).refused(
+        "version",
+      );
+      // Protocol 2 goes on as ever.
+      await new App(await relay.open(`/v2/create/${newRoom()}`)).json("created");
+    }
+  });
+
+  test("a protocol 1 path offered protocol 2's subprotocol is refused 4426 too, never served", async () => {
+    const relay = setUp();
+    const app = new App(await relay.open("/v1/create/ABCDE", { protocols: ["eighth-rank.2"] }));
+    expect(app.link.protocol).toBe("eighth-rank.2");
+    await app.refused("version");
+  });
+
+  test("what a Worker of the relay before (it served protocol 1) hands on, a room refuses as this Worker would", async () => {
+    const relay = setUp();
+    const room = newRoom();
+    const g = await startGame(relay, room);
+    // Old and new code run side by side during a deploy: the old Worker passes /v1 on to a new room.
+    const response = await relay.runtime.env.ROOM.get(relay.runtime.env.ROOM.idFromName(room)).fetch(
+      new Request(`https://relay.8thrank.app/v1/join/${room}`, {
+        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1" },
+      }),
+    );
+    expect(response.status).toBe(101);
+    expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("eighth-rank.1");
+    // The game in the room goes on, and the refusal is counted with the room's numbers.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    g.creator.link.close(1000, "bye");
+    g.joiner.link.close(1000, "bye");
+    expect((await relay.budget()).stats).toMatchObject({
+      "versions.refused": 1,
+      "versions.old": 1,
+      "closes.4426": 1,
+    });
   });
 });
 
@@ -76,7 +149,7 @@ describe("settings", () => {
   test("without RATE_SALT or RELAY_SECRET the relay refuses 4500 and counts it", async () => {
     for (const env of [{ RATE_SALT: "" }, { RELAY_SECRET: "" }]) {
       const relay = setUp({ env });
-      await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("not-configured");
+      await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("not-configured");
       expect(relay.runtime.worker.waiting()).toEqual({ "errors.notConfigured": 1, "closes.4500": 1 });
       await tearDown();
     }
@@ -90,12 +163,13 @@ describe("settings", () => {
         throw new Error("the namespace is broken");
       },
     };
-    const response = await relay.http(`/v1/create/${newRoom()}`, {
-      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1" },
+    const response = await relay.http(`/v2/create/${newRoom()}`, {
+      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2" },
     });
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "the relay failed" });
-    expect(relay.runtime.worker.waiting()).toMatchObject({ "errors.exception": 1 });
+    // Counted by where it happened (the Worker), never with the error itself.
+    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception.worker": 1 });
   });
 });
 
@@ -103,7 +177,7 @@ describe("the counts the Worker keeps go on to a room, and from it to the budget
   test("refusals made by the Worker are handed to the next room and reported with its numbers", async () => {
     const relay = setUp();
     for (let i = 0; i < 3; i++) {
-      await new App(await relay.open("/v2/create/ABCDE", { protocols: ["eighth-rank.2"] })).refused(
+      await new App(await relay.open("/v3/create/ABCDE", { protocols: ["eighth-rank.3"] })).refused(
         "version",
       );
     }
@@ -117,7 +191,7 @@ describe("the counts the Worker keeps go on to a room, and from it to the budget
 
   test("a room with nobody to keep a refusal's count hands it back to the Worker", async () => {
     const relay = setUp();
-    await new App(await relay.open(`/v1/join/${newRoom()}`)).refused("not-found");
+    await new App(await relay.open(`/v2/join/${newRoom()}`)).refused("not-found");
     expect(relay.runtime.worker.waiting()).toEqual({ "joins.notFound": 1, "closes.4404": 1 });
     expect(await counted(relay)).toMatchObject({ "joins.notFound": 1, "closes.4404": 1 });
   });
@@ -126,7 +200,7 @@ describe("the counts the Worker keeps go on to a room, and from it to the budget
     const relay = setUp();
     const room = newRoom();
     const forged = { "x-relay-carry": JSON.stringify({ "codes.created": 1000 }), "x-relay-country": "FR" };
-    const c = new App(await relay.open(`/v1/create/${room}`, { headers: forged, country: "IN" }));
+    const c = new App(await relay.open(`/v2/create/${room}`, { headers: forged, country: "IN" }));
     await c.json("created");
     const j = await join(relay, room, undefined, "IN");
     await c.json("peer");
@@ -139,12 +213,12 @@ describe("the counts the Worker keeps go on to a room, and from it to the budget
 
   test("the app never sees the internal header on its answer", async () => {
     const relay = setUp();
-    const response = await relay.http(`/v1/join/${newRoom()}`, {
-      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1", "CF-Connecting-IP": IP },
+    const response = await relay.http(`/v2/join/${newRoom()}`, {
+      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", "CF-Connecting-IP": IP },
     });
     expect(response.status).toBe(101);
     expect(response.headers.get("x-relay-carry")).toBeNull();
-    expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("eighth-rank.1");
+    expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("eighth-rank.2");
   });
 });
 
@@ -181,6 +255,15 @@ describe("GET /v1/stats", () => {
     const unknown = await relay.http("/nothing-here");
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual(await unknown.json());
+  });
+
+  test("a token longer than 256 characters is refused (404) before it is hashed", async () => {
+    const relay = setUp({ env: { STATS_TOKEN: TOKEN } });
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const long = "x".repeat(1024 * 1024);
+    const response = await read(relay, "?from=2026-12-11&to=2026-12-11", bearer(long));
+    expect(response.status).toBe(404);
+    expect(encode.mock.calls.filter(([text]) => (text?.length ?? 0) > 256)).toEqual([]);
   });
 
   test("when STATS_TOKEN is not set, even a guess is 404", async () => {
@@ -229,5 +312,27 @@ describe("requests that are not the app", () => {
     expect(error).toBeInstanceOf(HttpRefusal);
     expect((error as HttpRefusal).status).toBe(404);
     expect(relay.runtime.limiter.keys).toEqual([]);
+  });
+});
+
+describe("the Worker's entry module, as workerd loads it", () => {
+  // workerd takes every named export of the entry module as a handler or a
+  // class (a Durable Object, an entrypoint) and refuses to start the Worker
+  // at all otherwise: a stray `export const` (a number, a string) stopped
+  // `wrangler dev` with "Incorrect type for map entry …", while these Node
+  // tests, which import the module, still passed.
+  test("exports only Room, Budget and handlers: no other value, so the runtime starts it", () => {
+    const refused = Object.entries(entry).filter(([name, value]) => {
+      if (name === "default") return false;
+      const handler =
+        typeof value === "object" &&
+        value !== null &&
+        typeof (value as { fetch?: unknown }).fetch === "function";
+      return typeof value !== "function" && !handler;
+    });
+    expect(refused.map(([name]) => name)).toEqual([]);
+    expect(entry.Room).toBeTypeOf("function");
+    expect(entry.Budget).toBeTypeOf("function");
+    expect(entry.default.fetch).toBeTypeOf("function");
   });
 });

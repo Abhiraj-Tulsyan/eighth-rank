@@ -292,7 +292,15 @@ test.describe("joining a game", () => {
     await friend(page, "friendMove", "e2e4", 2_000);
     await expect(status(page)).toContainText("Your move");
     await play(page, "e7", "e5");
-    expect(await sent(page)).toEqual([{ type: "move", ply: 1, uci: "e7e5", thinkMs: expect.any(Number) }]);
+    expect(await sent(page)).toEqual([
+      {
+        type: "move",
+        ply: 1,
+        uci: "e7e5",
+        thinkMs: expect.any(Number),
+        board: expect.stringMatching(/^[0-9a-f]{16}$/),
+      },
+    ]);
   });
 
   test("every message when a code cannot be used (§10)", async ({ page }) => {
@@ -365,7 +373,14 @@ test.describe("the online game", () => {
     await expect(time(page, "Your clock")).toHaveText("4:55");
     // Your think time goes with your move (White's first is not on the clock).
     expect((await sent(page)).map((m) => (m.type === "move" ? m.uci : m.type))).toEqual(["e2e4", "g1f3"]);
-    expect((await sent(page))[1]).toEqual({ type: "move", ply: 2, uci: "g1f3", thinkMs: 10_001 });
+    expect((await sent(page))[1]).toEqual({
+      type: "move",
+      ply: 2,
+      uci: "g1f3",
+      thinkMs: 10_001,
+      // The board after 1. e4 e5 2. Nf3: SHA-256 of the FEN's first four fields, 8 bytes.
+      board: "a8d5998865a9743f",
+    });
 
     await friend(page, "latency", 950);
     await expect(line(page)).toHaveText("Slow connection · 950 ms");
@@ -581,6 +596,47 @@ test.describe("the online game", () => {
     await expect(status(page)).toContainText("Your move");
   });
 
+  test("an end waits while our move's stamp is unconfirmed: no result, no card, until it is settled", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendMove", "e7e5");
+    // Our next move's receipt is late; the friend resigns meanwhile.
+    await friend(page, "holdReceipts");
+    await play(page, "g1", "f3");
+    await friend(page, "friendResigns");
+    await expect(page.getByTestId("online-pending")).toHaveText(
+      "The game is over. Waiting for your friend's app to confirm the result.",
+    );
+    await expect(page.getByTestId("online-result")).toHaveCount(0);
+    await expect(page.getByTestId("game-over")).toHaveCount(0);
+    await friend(page, "releaseReceipts");
+    await expect(page.getByTestId("online-pending")).toHaveCount(0);
+    const card = page.getByTestId("game-over");
+    await expect(card).toContainText("You won!");
+    await expect(card).toContainText("Your friend resigned · 1-0");
+  });
+
+  test("the result stays while your rematch offer waits for its receipt (no flicker back to waiting)", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendResigns");
+    const card = page.getByTestId("game-over");
+    await expect(card).toContainText("You won!");
+    await friend(page, "holdReceipts");
+    await card.getByTestId("online-card-rematch").click();
+    await expect(card).toContainText("Rematch offered. Waiting for your friend…");
+    await expect(page.getByTestId("online-pending")).toHaveCount(0);
+    await expect(card).toContainText("Your friend resigned · 1-0");
+    await friend(page, "releaseReceipts");
+    await expect(card).toContainText("You won!");
+  });
+
   test("both press Rematch at the same moment: the offers cross and the rematch starts", async ({ page }) => {
     await openApp(page);
     await createAndStart(page);
@@ -589,9 +645,10 @@ test.describe("the online game", () => {
     const card = page.getByTestId("game-over");
     await card.getByTestId("online-card-rematch").click();
     await friend(page, "friendOffersRematch"); // sent before theirs saw yours
+    // Rust starts the next game only on an accept: this window sends one by itself (G3).
     await expect(card).toHaveCount(0);
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
-    expect((await sent(page)).map((m) => m.type)).toEqual(["move", "rematchOffer"]);
+    expect((await sent(page)).map((m) => m.type)).toEqual(["move", "rematchOffer", "rematchAccept"]);
   });
 
   test("abort before both have moved; an aborted game is not kept in Games", async ({ page }) => {
@@ -795,7 +852,7 @@ test.describe("debugging and the rest of the app", () => {
     await page.getByRole("menuitem", { name: "Copy diagnostics" }).click();
     await expect(page.getByTestId("online-diagnostics-copied")).toHaveText("Diagnostics copied.");
     const [text] = await copied(page);
-    expect(text).toContain("online protocol 1");
+    expect(text).toContain("online protocol 2");
     expect(text).toContain("Connection: connected");
     expect(text).toMatch(/Latency: median \d+ ms, 90th percentile \d+ ms/);
     expect(text).toMatch(/Reconnects: \d+ · Resends: \d+ · Gaps: \d+/);
@@ -896,12 +953,124 @@ test.describe("chat (owner, 2026-12-12)", () => {
   const input = (page: Page) => page.getByTestId("online-chat-input");
   const lines = (page: Page) => page.getByTestId("online-chat-message");
   const counter = (page: Page) => page.getByTestId("online-chat-counter");
+  const notice = (page: Page) => page.getByTestId("online-chat-notice");
+  const chatPresses = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.online.chatPresses() ?? []);
+  /** Invite to chat, and the friend accepts: the box is there. */
+  const openChat = async (page: Page) => {
+    await page.getByTestId("online-chat-invite").click();
+    await expect(page.getByTestId("online-chat-waiting")).toHaveText("Waiting for your friend…");
+    await friend(page, "friendAnswersChat", true);
+    await expect(input(page)).toBeVisible();
+  };
+
+  test("chat asks first: Invite to chat, Cancel, a decline, no answer; accepted, then End chat for both", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    // Idle: the header and Invite to chat; nothing to type in, and nothing the friend says is shown.
+    await expect(chat(page)).toHaveAttribute("data-phase", "idle");
+    await expect(input(page)).toHaveCount(0);
+    await friend(page, "friendChats", "nobody agreed to this");
+    await page.waitForTimeout(100);
+    await expect(lines(page)).toHaveCount(0);
+    await page.getByTestId("online-chat-invite").click();
+    await expect(page.getByTestId("online-chat-waiting")).toHaveText("Waiting for your friend…");
+    await page.getByTestId("online-chat-cancel").click();
+    await expect(page.getByTestId("online-chat-invite")).toBeVisible();
+    await page.getByTestId("online-chat-invite").click();
+    await friend(page, "friendAnswersChat", false);
+    await expect(notice(page)).toHaveText("Your friend declined.");
+    await page.getByTestId("online-chat-invite").click();
+    await friend(page, "chatTimesOut");
+    await expect(notice(page)).toHaveText("No answer.");
+    await page.getByTestId("online-chat-dismiss").click();
+    await expect(notice(page)).toHaveCount(0);
+    await openChat(page);
+    await input(page).fill("hello");
+    await input(page).press("Enter");
+    await friend(page, "friendChats", "hi");
+    await expect(lines(page)).toHaveText(["Youhello", "Friendhi"]);
+    await page.getByTestId("online-chat-end").click();
+    await expect(notice(page)).toHaveText("Chat ended.");
+    await expect(input(page)).toHaveCount(0);
+    // The conversation stays in view; what the friend sends now is not shown.
+    await friend(page, "friendChats", "after the end");
+    await page.waitForTimeout(100);
+    await expect(lines(page)).toHaveText(["Youhello", "Friendhi"]);
+    expect(await chatPresses(page)).toEqual([
+      "invite",
+      "cancel",
+      "invite",
+      "invite",
+      "dismiss",
+      "invite",
+      "end",
+    ]);
+    expect((await sent(page)).map((m) => (m.type === "chat" ? m.text : m.type))).toEqual(["hello"]);
+  });
+
+  test("the friend invites: Accept or Decline (with the keyboard too), even with the chat folded", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await page.getByTestId("online-chat-toggle").click();
+    await friend(page, "friendInvitesChat");
+    const invited = page.getByTestId("online-chat-invited");
+    await expect(invited).toContainText("Your friend wants to chat.");
+    await expect(invited).toHaveAttribute("role", "alertdialog");
+    await page.getByTestId("online-chat-accept").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("online-chat-decline")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(invited).toHaveCount(0);
+    await friend(page, "friendInvitesChat");
+    await friend(page, "friendEndsChat");
+    await expect(notice(page)).toHaveText("You missed an invitation to chat.");
+    await friend(page, "friendInvitesChat");
+    await page.getByTestId("online-chat-accept").focus();
+    await page.keyboard.press("Space");
+    // Open: unfolded for typing; the friend ends it, and it says so.
+    await expect(page.getByTestId("online-chat-toggle")).toHaveAttribute("aria-expanded", "true");
+    await expect(input(page)).toBeVisible();
+    await friend(page, "friendEndsChat");
+    await expect(notice(page)).toHaveText("Chat ended.");
+    expect(await chatPresses(page)).toEqual(["decline", "accept"]);
+  });
+
+  test("both invite at once: one chat opens on both sides", async ({ page }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await page.getByTestId("online-chat-invite").click();
+    await expect(page.getByTestId("online-chat-waiting")).toBeVisible();
+    await friend(page, "friendInvitesChat");
+    await expect(input(page)).toBeVisible();
+    await expect(page.getByTestId("online-chat-end")).toBeVisible();
+  });
+
+  test("with an older friend's app chat is open without asking, and a line says so", async ({ page }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await friend(page, "chatAvailable", "friendOld");
+    await expect(page.getByTestId("online-chat-older")).toHaveText(
+      "Your friend's app is older, so chat is open without asking.",
+    );
+    await expect(page.getByTestId("online-chat-invite")).toHaveCount(0);
+    await expect(page.getByTestId("online-chat-end")).toHaveCount(0);
+    await friend(page, "friendChats", "hello from 0.6.0");
+    await input(page).fill("hello back");
+    await input(page).press("Enter");
+    await expect(lines(page)).toHaveText(["Friendhello from 0.6.0", "Youhello back"]);
+    expect(await chatPresses(page)).toEqual([]);
+  });
 
   test("send with Enter or Send, receive through the friend's app; You and Friend; plain text, never markup or links", async ({
     page,
   }) => {
     await openApp(page);
     await createAndStart(page);
+    await openChat(page);
     await expect(chat(page)).toContainText("Say hello. Chat is not saved: it goes when you leave.");
     await expect(page.getByTestId("online-chat-send")).toBeDisabled();
     await input(page).fill("<b>hello</b> https://example.org");
@@ -935,6 +1104,7 @@ test.describe("chat (owner, 2026-12-12)", () => {
   }) => {
     await openApp(page);
     await createAndStart(page);
+    await openChat(page);
     await expect(counter(page)).toHaveText("100");
     await input(page).fill("a".repeat(130));
     await expect(input(page)).toHaveValue("a".repeat(100));
@@ -959,6 +1129,7 @@ test.describe("chat (owner, 2026-12-12)", () => {
     await page.clock.install();
     await openApp(page);
     await createAndStart(page);
+    await openChat(page);
     await stopTime(page);
     await input(page).fill("one");
     await input(page).press("Enter");
@@ -974,42 +1145,19 @@ test.describe("chat (owner, 2026-12-12)", () => {
     expect((await sent(page)).map((m) => (m.type === "chat" ? m.text : m.type))).toEqual(["one", "two"]);
   });
 
-  test("Mute: the friend's messages are not shown, then or later, no count grows, and the friend is not told", async ({
-    page,
-  }) => {
-    await openApp(page);
-    await createAndStart(page);
-    await friend(page, "friendChats", "before");
-    await expect(lines(page)).toHaveCount(1);
-    const mute = page.getByTestId("online-chat-mute");
-    await expect(mute).toHaveAttribute("aria-pressed", "false");
-    await mute.click();
-    await expect(mute).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("online-chat-muted")).toHaveText(
-      "Chat is muted: your friend's messages are not shown. Your friend is not told.",
-    );
-    await expect(input(page)).toBeDisabled();
-    await friend(page, "friendChats", "while muted");
-    await page.getByTestId("online-chat-toggle").click();
-    await friend(page, "friendChats", "folded and muted");
-    await page.waitForTimeout(100);
-    await expect(page.getByTestId("online-chat-unread")).toHaveCount(0);
-    await page.getByTestId("online-chat-toggle").click();
-    await mute.click();
-    await friend(page, "friendChats", "after");
-    await expect(lines(page)).toHaveText(["Friendbefore", "Friendafter"]);
-    expect(await sent(page)).toEqual([]);
-  });
-
   test("folded away, new messages are counted; away from the game, the way back says so", async ({
     page,
   }) => {
     await openApp(page);
     await createAndStart(page);
+    await openChat(page);
     const toggle = page.getByTestId("online-chat-toggle");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(input(page)).toHaveCount(0);
+    // Folded, End chat is still at hand; there is no Mute any more.
+    await expect(page.getByTestId("online-chat-end")).toBeVisible();
+    await expect(page.getByTestId("online-chat-mute")).toHaveCount(0);
     await friend(page, "friendChats", "one");
     await friend(page, "friendChats", "two");
     await expect(page.getByTestId("online-chat-unread")).toHaveText("2");
@@ -1032,6 +1180,7 @@ test.describe("chat (owner, 2026-12-12)", () => {
   }) => {
     await openApp(page);
     await createAndStart(page);
+    await openChat(page);
     await friend(page, "drop");
     await expect(line(page)).toHaveText("Reconnecting…");
     await input(page).fill("are you there?");
@@ -1049,6 +1198,61 @@ test.describe("chat (owner, 2026-12-12)", () => {
     await expect(page.getByTestId("game-over")).toHaveCount(0);
     await friend(page, "friendChats", "again, with Black");
     await expect(lines(page)).toHaveText(["Youare you there?", "Friendyes!", "Friendagain, with Black"]);
+  });
+});
+
+test.describe("the board check (protocol 2: every move and sync carries the board)", () => {
+  const stop = (page: Page) => page.getByTestId("online-mismatch");
+
+  test("a friend's move claiming another board stops the game: said plainly, diagnostics at hand, no rematch", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendMove", "e7e5");
+    await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
+    await expect(stop(page)).toHaveCount(0);
+    await play(page, "g1", "f3");
+    await friend(page, "friendWrongBoard");
+    await friend(page, "friendMove", "b8c6");
+    await expect(stop(page)).toContainText("Your boards don't match: the game stops.");
+    await expect(stop(page)).toContainText("This app found a different position after 4 moves.");
+    await expect(stop(page).getByRole("button", { name: /Copy diagnostics/ })).toBeVisible();
+    await expect(page.getByTestId("game-over")).toContainText("Your boards don't match: the game stops.");
+    await expect(page.getByTestId("online-card-rematch")).toHaveCount(0);
+    // The friend's app is told, once.
+    expect((await sent(page)).filter((m) => m.type === "boardMismatch")).toEqual([
+      { type: "boardMismatch", ply: 4, on: "move" },
+    ]);
+    // Every move this app sent carried its board.
+    for (const m of (await sent(page)).filter((x) => x.type === "move")) {
+      expect(m.type === "move" && /^[0-9a-f]{16}$/.test(m.board)).toBe(true);
+    }
+  });
+
+  test("a sync stating another board stops it too; the friend's app finding it stops it here", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendSyncs", 1);
+    await page.waitForTimeout(100);
+    await expect(stop(page)).toHaveCount(0);
+    await friend(page, "friendSyncs", 1, "0000000000000000");
+    await expect(stop(page)).toContainText(
+      "This app found a different position when the two apps compared the whole board after 1 move.",
+    );
+  });
+
+  test("the friend's app found the boards differ: the game stops here as well", async ({ page }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendFindsMismatch", "move");
+    await expect(stop(page)).toContainText("Your friend's app found a different position after 1 move.");
+    expect((await sent(page)).some((m) => m.type === "boardMismatch")).toBe(false);
   });
 });
 
@@ -1112,7 +1316,7 @@ test.describe("chat layout", () => {
     [900, 600, 1],
     [1280, 800, 1.3],
   ] as const) {
-    test(`the chat fits at ${width}×${height}, text ×${fontScale}: long words, Hindi, emoji, folded and muted`, async ({
+    test(`the chat fits at ${width}×${height}, text ×${fontScale}: long words, Hindi, emoji, folded, invited, Talk below`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height });
@@ -1123,6 +1327,16 @@ test.describe("chat layout", () => {
       }, fontScale);
       await openApp(page);
       await createAndStart(page);
+      const panel = page.getByTestId("play-panel");
+      // Idle: Chat and Talk each a header with its one button; nothing overflows.
+      await expect(page.getByTestId("online-chat-invite")).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("online-call-talk")).toBeInViewport({ ratio: 1 });
+      expect(await overflowIn(panel), "idle").toEqual([]);
+      // The friend's invitation and ours waiting fit too.
+      await friend(page, "friendInvitesChat");
+      await expect(page.getByTestId("online-chat-accept")).toBeInViewport({ ratio: 1 });
+      expect(await overflowIn(panel), "invited").toEqual([]);
+      await page.getByTestId("online-chat-accept").click();
       await play(page, "e2", "e4");
       await friend(page, "friendMove", "e7e5");
       await friend(page, "friendOffersDraw");
@@ -1136,35 +1350,57 @@ test.describe("chat layout", () => {
       for (const text of said) await friend(page, "friendChats", text);
       await page.getByTestId("online-chat-input").fill("a short reply");
       await expect(page.getByTestId("online-chat-message")).toHaveCount(said.length);
-      const panel = page.getByTestId("play-panel");
       expect(await overflowIn(panel), "the panel with the chat").toEqual([]);
       // A full box scrolls inside itself; its counter and Send stay in view.
       await page.getByTestId("online-chat-input").fill("a".repeat(100));
       await expect(page.getByTestId("online-chat-counter")).toHaveText("0");
       await expect(page.getByTestId("online-chat-counter")).toBeInViewport({ ratio: 1 });
       await page.getByTestId("online-chat-input").fill("a short reply");
-      for (const id of ["online-chat-input", "online-chat-send", "online-chat-mute", "online-leave"]) {
+      for (const id of [
+        "online-chat-input",
+        "online-chat-send",
+        "online-chat-end",
+        "online-call-talk",
+        "online-leave",
+      ]) {
         await expect(page.getByTestId(id), id).toBeInViewport({ ratio: 1 });
       }
+      // Talk is below Chat on screen too, and above the game's buttons.
+      const chatBox = await page.getByTestId("online-chat").boundingBox();
+      const talkBox = await page.getByTestId("online-call").boundingBox();
+      const leaveBox = await page.getByTestId("online-leave").boundingBox();
+      expect(talkBox?.y ?? 0).toBeGreaterThanOrEqual((chatBox?.y ?? 0) + (chatBox?.height ?? 0) - 1);
+      expect(leaveBox?.y ?? 0).toBeGreaterThanOrEqual((talkBox?.y ?? 0) + (talkBox?.height ?? 0) - 1);
       // The move list keeps room of its own above the chat.
       const list = await page.getByRole("list", { name: "Moves" }).boundingBox();
       expect(list?.height ?? 0).toBeGreaterThan(30);
       // The newest message is in view in the chat's own scroll.
       await expect(page.getByTestId("online-chat-message").last()).toBeInViewport();
-      // Rectangles, not pills: the unread count and the mute switch have small corners.
+      // Rectangles, not pills: the unread count has small corners.
       await page.getByTestId("online-chat-toggle").click();
       await friend(page, "friendChats", "one more");
       const badge = page.getByTestId("online-chat-unread");
       await expect(badge).toHaveText("1");
-      for (const el of [badge, page.getByTestId("online-chat-mute")]) {
-        const radius = await el.evaluate((e) => Number.parseFloat(getComputedStyle(e).borderTopLeftRadius));
-        const box = await el.boundingBox();
-        expect(radius).toBeLessThan((box?.height ?? 0) / 3);
-      }
+      const radius = await badge.evaluate((e) => Number.parseFloat(getComputedStyle(e).borderTopLeftRadius));
+      const box = await badge.boundingBox();
+      expect(radius).toBeLessThan((box?.height ?? 0) / 3);
       expect(await overflowIn(panel), "folded").toEqual([]);
-      await page.getByTestId("online-chat-toggle").click();
-      await page.getByTestId("online-chat-mute").click();
-      expect(await overflowIn(panel), "muted").toEqual([]);
     });
   }
+
+  test("idle at 1280×800 the panel has no scroll bar", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openApp(page);
+    await createAndStart(page);
+    await expect(page.getByTestId("online-call-talk")).toBeVisible();
+    const scrolls = await page.getByTestId("play-panel").evaluate((panel) =>
+      [panel, ...panel.querySelectorAll<HTMLElement>("*")]
+        .filter((el) => {
+          const style = getComputedStyle(el);
+          return /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1;
+        })
+        .map((el) => `${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]}`),
+    );
+    expect(scrolls).toEqual([]);
+  });
 });

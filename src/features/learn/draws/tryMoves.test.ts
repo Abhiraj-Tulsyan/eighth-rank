@@ -16,6 +16,7 @@ import {
   positionOver,
   startTry,
   type TrySession,
+  tryKind,
   tryMove,
   withEvaluation,
 } from "./tryMoves";
@@ -65,6 +66,26 @@ describe("trying moves on a question step", () => {
     expect(positionOver(questionFen("tricks", "stalemate"))).toBe(true); // Black to move has no move, not in check
     expect(positionOver(questionFen("not-enough", "two-knights"))).toBe(false); // a mate exists: play on
     expect(positionOver(KP)).toBe(false);
+  });
+
+  it("tells what a learner can do with a question's position: play on, play on in a dead position, or nothing", () => {
+    expect(tryKind(KP)).toBe("play");
+    expect(tryKind(questionFen("not-enough", "two-knights"))).toBe("play"); // a mate exists, so it is not dead
+    expect(tryKind(questionFen("not-enough", "bishop"))).toBe("dead"); // FIDE 5.2.2: no mate by any series of moves
+    expect(tryKind(questionFen("not-enough", "knight"))).toBe("dead");
+    expect(tryKind(questionFen("tricks", "stalemate"))).toBe("none"); // Black to move has no legal move (5.2.1)
+  });
+
+  it("plays on in a dead position, both sides in turn, legal moves only; no move is marked or sent to Stockfish", () => {
+    // White: Ke3, Ng1; Black: Ke6. A dead position from the start (5.2.2), and after every move.
+    let s = startTry(questionFen("not-enough", "knight"));
+    s = play(s, "g1f3");
+    s = play(s, "e6d5");
+    s = play(s, "f3d2");
+    expect(s.game.moves.map((m) => m.san)).toEqual(["Nf3", "Kd5", "Nd2"]);
+    expect(tryMove(s, "d5" as SquareName, "d4" as SquareName)).toBeNull(); // Kd4 would stand next to Ke3
+    expect(nextToEvaluate(s)).toBeNull();
+    expect(marksOf(s)).toEqual([null, null, null]);
   });
 
   it("plays both sides in turn, legal moves only", () => {

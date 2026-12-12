@@ -98,7 +98,7 @@ describe("the real app on macOS", () => {
     const main = area(root, "Main");
     const bottom = area(root, "App");
     expect(main && lines(main)).toEqual(["Play", "Games", "Analysis", "Puzzles", "Learn"]);
-    expect(bottom && lines(bottom)).toEqual(["Engines", "Settings", "Report an issue"]);
+    expect(bottom && lines(bottom)).toEqual(["Engines", "Settings", "Report an issue", "Request a feature"]);
     // The status bar: the engine, and "Data schema v<n> · v<version>" (spaces may come apart).
     expect(lines(root).some((l) => /^Stockfish\b.* ready$/.test(l))).toBe(true);
     expect(

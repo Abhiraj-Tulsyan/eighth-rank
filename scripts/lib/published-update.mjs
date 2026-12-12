@@ -15,10 +15,12 @@ import {
   CRITICAL_HEADING,
   changelogSection,
   isCritical,
+  isRequired,
   missingPlatforms,
   parsePublicKey,
   platformsFor,
   RELEASE_PLATFORMS,
+  REQUIRED_HEADING,
   verifyUpdate,
 } from "./updater-manifest.mjs";
 
@@ -72,6 +74,12 @@ export function readManifest(bytes) {
   if (manifest.critical != null && typeof manifest.critical !== "boolean") {
     throw new Error(
       `latest.json's critical ${JSON.stringify(manifest.critical)} is not true or false: installed copies read it as not critical`,
+    );
+  }
+  // Read by 0.7.0 and later (older copies ignore it): only true blocks, after the download is verified.
+  if (manifest.required != null && typeof manifest.required !== "boolean") {
+    throw new Error(
+      `latest.json's required ${JSON.stringify(manifest.required)} is not true or false: installed copies read it as not required`,
     );
   }
   if (
@@ -244,10 +252,12 @@ export function checkCritical(manifest, { version, changelog = null, log = () =>
   }
   const marked = isCritical(section);
   if (marked !== critical) {
+    // A required release is critical too: say which heading made it so.
+    const heading = isRequired(section) ? REQUIRED_HEADING : CRITICAL_HEADING;
     throw new Error(
       marked
-        ? `the CHANGELOG section of ${version} has "${CRITICAL_HEADING}", but latest.json does not mark it critical: installed copies show it as an ordinary update`
-        : `latest.json marks ${version} critical, but its CHANGELOG section has no "${CRITICAL_HEADING}": installed copies would ask at every start`,
+        ? `the CHANGELOG section of ${version} has "${heading}", but latest.json does not mark it critical: installed copies show it as an ordinary update`
+        : `latest.json marks ${version} critical, but its CHANGELOG section has no "${CRITICAL_HEADING}" (nor "${REQUIRED_HEADING}"): installed copies would ask at every start`,
     );
   }
   log(`  the critical flag matches the CHANGELOG section of ${version}`);
@@ -255,10 +265,53 @@ export function checkCritical(manifest, { version, changelog = null, log = () =>
 }
 
 /**
+ * Whether latest.json marks the release required as its CHANGELOG section
+ * says (a `### Required` heading). Unlike `critical`, the field must be there
+ * as true or false: the release workflow has written it since 0.7.0, so a
+ * file without it was not made by that workflow. `changelog`: CHANGELOG.md's
+ * text, or null to skip the comparison. A version without a section is not
+ * compared (its notes are empty; the release workflow warned about it).
+ */
+export function checkRequired(manifest, { version, changelog = null, log = () => {} }) {
+  if (typeof manifest.required !== "boolean") {
+    throw new Error(
+      `latest.json has no required field (true or false): it was not written by the release workflow's manifest job (scripts/updater-manifest.mjs)`,
+    );
+  }
+  const required = manifest.required;
+  log(
+    required
+      ? "  required: yes (copies from 0.7.0 cannot be used until it is installed, once they have checked it is genuine)"
+      : "  required: no",
+  );
+  if (required && manifest.critical !== true) {
+    throw new Error(
+      `latest.json marks ${version} required but not critical: copies before 0.7.0 would show it as an ordinary update`,
+    );
+  }
+  if (changelog === null) return required;
+  const section = changelogSection(changelog, version);
+  if (section === null) {
+    log(`  the CHANGELOG has no "## [${version}]" section: the required flag is not compared`);
+    return required;
+  }
+  const marked = isRequired(section);
+  if (marked !== required) {
+    throw new Error(
+      marked
+        ? `the CHANGELOG section of ${version} has "${REQUIRED_HEADING}", but latest.json does not mark it required: copies from 0.7.0 can go on without it`
+        : `latest.json marks ${version} required, but its CHANGELOG section has no "${REQUIRED_HEADING}": copies from 0.7.0 would be stopped until they update`,
+    );
+  }
+  log(`  the required flag matches the CHANGELOG section of ${version}`);
+  return required;
+}
+
+/**
  * The whole check, in the order the app meets each part: latest.json
- * (waiting for it right after publishing), its critical flag (against the
- * CHANGELOG, when given), its entries, then every file and signature. Throws
- * with the first problem found.
+ * (waiting for it right after publishing), its critical and required flags
+ * (against the CHANGELOG, when given), its entries, then every file and
+ * signature. Throws with the first problem found.
  */
 export async function checkPublishedUpdate({
   endpoint,
@@ -278,8 +331,16 @@ export async function checkPublishedUpdate({
   const manifest = await fetchManifest(endpoint, version, { retryFor, firstDelay, log });
   log(`  version ${manifest.version}, ${Object.keys(manifest.platforms).length} entries`);
   const critical = checkCritical(manifest, { version, changelog, log });
+  const requiredRelease = checkRequired(manifest, { version, changelog, log });
   checkEntries(manifest, { version, base, required });
   log(`  every entry is a file of v${version} (${base})`);
   const files = await verifyFiles(manifest, { version, pubkey, log });
-  return { version: manifest.version, base, critical, platforms: Object.keys(manifest.platforms), files };
+  return {
+    version: manifest.version,
+    base,
+    critical,
+    required: requiredRelease,
+    platforms: Object.keys(manifest.platforms),
+    files,
+  };
 }

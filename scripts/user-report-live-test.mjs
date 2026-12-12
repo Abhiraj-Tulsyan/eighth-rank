@@ -8,7 +8,11 @@
  * it files a real issue and uses one of this computer's reports for the day.
  *
  *   GH_TOKEN=<a token that may close issues> pnpm user-report:live
+ *   GH_TOKEN=<…> pnpm user-report:live --feature
  *
+ * --feature sends it as "Request a feature" does (`kind: "feature"`): the
+ *   issue also has the label `enhancement`, its words come under "What would
+ *   it help you do?", and it says it came from the Request a feature button.
  * --relay <url> sends to another relay's /issue (the relay built into the app by default).
  */
 import { randomBytes } from "node:crypto";
@@ -18,7 +22,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { values } = parseArgs({ options: { relay: { type: "string" } } });
+const { values } = parseArgs({ options: { relay: { type: "string" }, feature: { type: "boolean" } } });
+const feature = values.feature === true;
 const source = readFileSync(join(ROOT, "src-tauri", "src", "error_reports.rs"), "utf8");
 const builtIn = source.match(/pub const RELAY_URL: &str = "([^"]+)";/)?.[1]?.replace(/\/report$/, "/issue");
 const relay = values.relay ?? builtIn;
@@ -37,8 +42,9 @@ function check(ok, what) {
 const marker = randomBytes(4).toString("hex");
 const report = {
   schema: 1,
+  ...(feature ? { kind: "feature" } : {}),
   app: { version, os: "linux", arch: "x86_64" },
-  title: `The live user-report test ${marker} @octocat #1`,
+  title: `The live ${feature ? "feature-request" : "user-report"} test ${marker} @octocat #1`,
   description: [
     "This is a test from scripts/user-report-live-test.mjs; it closes itself.",
     "![a picture](https://github.githubassets.com/images/icons/emoji/unicode/1f600.png)",
@@ -65,8 +71,8 @@ async function github(path, init = {}, accept = "application/vnd.github+json") {
   return res.json();
 }
 
-console.log(`relay: ${relay}`);
-console.log("== 1. a report becomes an issue");
+console.log(`relay: ${relay}${feature ? " (Request a feature)" : ""}`);
+console.log(`== 1. a ${feature ? "feature request" : "report"} becomes an issue`);
 const res = await fetch(relay, {
   method: "POST",
   headers: { "Content-Type": "application/json", "User-Agent": `8th-Rank/${version}` },
@@ -80,7 +86,14 @@ check(answer.url === `https://github.com/${repo}/issues/${number}`, `the issue's
 
 const issue = await github(`/issues/${number}`, {}, "application/vnd.github.full+json");
 const labels = issue.labels.map((l) => l.name).sort();
-check(JSON.stringify(labels) === JSON.stringify(["test", "user report"]), `labels ${labels.join(", ")}`);
+const expected = feature ? ["enhancement", "test", "user report"] : ["test", "user report"];
+check(JSON.stringify(labels) === JSON.stringify(expected), `labels ${labels.join(", ")}`);
+const button = feature ? "Request a feature" : "Report an issue";
+check(issue.body.includes(`Sent from 8th Rank's **${button}** button`), `sent from the ${button} button`);
+check(
+  feature === issue.body.startsWith("### What would it help you do?"),
+  feature ? "the words under What would it help you do?" : "no heading before the words",
+);
 check(issue.user.type === "Bot", `filed by the app, not a person (${issue.user.login})`);
 check(issue.title.includes(marker) && !issue.title.includes("@octocat"), `title "${issue.title}"`);
 check(issue.body.includes(`\`${version}\``) && issue.body.includes("`linux`"), "the version and system");
@@ -94,7 +107,10 @@ check(
   !/<(pre|code)\b/i.test(html.replace(/<table[\s\S]*?<\/table>/i, "")),
   "no code (only in the relay's table)",
 );
-const links = [...html.matchAll(/<a\b[^>]*href="([^"]+)"/gi)].map((m) => m[1]);
+// GitHub may give the relay's own heading (a feature request's question) an anchor in the page.
+const links = [...html.matchAll(/<a\b[^>]*href="([^"]+)"/gi)]
+  .map((m) => m[1])
+  .filter((href) => !(feature && href === "#what-would-it-help-you-do"));
 check(
   links.every((href) => href.startsWith(`https://github.com/${repo}/blob/main/docs/error-reports.md`)),
   `the only link is the relay's own (${links.join(", ") || "none"})`,

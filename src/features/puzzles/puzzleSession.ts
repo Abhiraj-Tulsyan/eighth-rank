@@ -28,8 +28,30 @@ export interface PuzzleSession {
 
 export type MoveResult = "correct" | "solved" | "wrong" | "illegal";
 
-/** Starts a puzzle: the opponent's first move is played, and it is your turn. */
-export function startPuzzle(puzzle: Puzzle): PuzzleSession {
+/**
+ * Who moves first in a puzzle: "theirs" (lichess's puzzles: the position is
+ * set before the opponent's move that creates the chance), or "yours" (a
+ * puzzle you made: `moves` starts with your move).
+ */
+export type PuzzleOpening = "theirs" | "yours";
+
+/**
+ * Starts a puzzle: the opponent's first move is played (lichess's puzzles),
+ * and it is your turn. A puzzle that opens with your move starts at once.
+ */
+export function startPuzzle(puzzle: Puzzle, opening: PuzzleOpening = "theirs"): PuzzleSession {
+  if (opening === "yours") {
+    const game = newGame(puzzle.fen);
+    return {
+      puzzle,
+      game,
+      step: 0,
+      you: positionFromFen(game.startFen).turn,
+      status: "playing",
+      missed: false,
+      hinted: false,
+    };
+  }
   const first = puzzle.moves[0];
   const start = newGame(puzzle.fen);
   const game = first ? playUci(start, first, "fide") : null;
@@ -83,12 +105,10 @@ export function showSolution(s: PuzzleSession): PuzzleSession {
   return { ...s, game, step: s.puzzle.moves.length, status: "failed", missed: true };
 }
 
-/** The square of the piece to move now (the hint). */
-export function hintSquare(s: PuzzleSession): string | null {
-  return expectedMove(s)?.slice(0, 2) ?? null;
-}
-
-/** The hint is shown: remembered, as a puzzle solved with it was not solved at the first try. */
+/**
+ * The hint is shown (either step: the piece, or its move): remembered, as a
+ * puzzle solved with it was not solved at the first try. It is still solved.
+ */
 export function takeHint(s: PuzzleSession): PuzzleSession {
   return expectedMove(s) === null || s.hinted ? s : { ...s, hinted: true };
 }

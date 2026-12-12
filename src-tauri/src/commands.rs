@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::db::custom_puzzles;
 use crate::db::my_puzzles::{self, Day};
 use crate::db::puzzles as db_puzzles;
 use crate::db::vision;
@@ -427,6 +428,51 @@ pub async fn my_puzzles_delete(
     Ok(my_puzzles::delete(&state.db()?.lock(), &id)?)
 }
 
+/// Every puzzle you made, the newest first.
+#[tauri::command]
+pub async fn custom_puzzles_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<custom_puzzles::CustomPuzzle>, CommandError> {
+    Ok(custom_puzzles::list(&state.db()?.lock())?)
+}
+
+/// Saves a puzzle you made and returns it with its id.
+#[tauri::command]
+pub async fn custom_puzzles_create(
+    state: State<'_, AppState>,
+    puzzle: custom_puzzles::CustomPuzzleInput,
+) -> Result<custom_puzzles::CustomPuzzle, CommandError> {
+    Ok(custom_puzzles::create(
+        &state.db()?.lock(),
+        &puzzle,
+        now_ms(),
+    )?)
+}
+
+/// Replaces the name, position, solution and note of a puzzle you made.
+#[tauri::command]
+pub async fn custom_puzzles_update(
+    state: State<'_, AppState>,
+    id: String,
+    puzzle: custom_puzzles::CustomPuzzleInput,
+) -> Result<custom_puzzles::CustomPuzzle, CommandError> {
+    Ok(custom_puzzles::update(
+        &state.db()?.lock(),
+        &id,
+        &puzzle,
+        now_ms(),
+    )?)
+}
+
+/// Deletes a puzzle you made. False if there was none.
+#[tauri::command]
+pub async fn custom_puzzles_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, CommandError> {
+    Ok(custom_puzzles::delete(&state.db()?.lock(), &id)?)
+}
+
 /// The most recent unfinished game, to continue it.
 #[tauri::command]
 pub async fn games_latest_unfinished(
@@ -759,6 +805,30 @@ pub async fn update_check<R: tauri::Runtime>(
     Ok(crate::updates::check(&app, &state.updates).await?)
 }
 
+/// A required update found by the last `update_check` (docs/signing.md,
+/// "Required updates"): confirms it is genuine before the window blocks.
+/// Copies that update themselves download it and check its signature (the
+/// download is kept for `update_install`); .deb and .rpm copies check the
+/// release key's signature of that version in latest.json and that the file
+/// is on the server. Fails (and the window stays usable) when offline, when
+/// the download or the signature fails, and for a build from source.
+#[tauri::command]
+pub async fn update_prepare<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<crate::updates::PreparedUpdate, CommandError> {
+    Ok(crate::updates::prepare(&app, &state.updates).await?)
+}
+
+/// "Quit" in the required-update window: 8th Rank closes (engines stop, as
+/// on any exit).
+#[tauri::command]
+pub async fn update_quit<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), CommandError> {
+    log::info!("closing: the person chose Quit instead of a required update");
+    app.exit(0);
+    Ok(())
+}
+
 /// Installs the version found by the last `update_check`: download, verify its
 /// signature, back up the database (verified), then install. Nothing is
 /// installed if the backup fails, unless `install_if_backup_fails` (the
@@ -828,8 +898,8 @@ pub async fn error_report_send(
     Ok(sent)
 }
 
-/// What "Report an issue" adds to the person's words (docs/error-reports.md):
-/// the app's version, the system and the processor type.
+/// What "Report an issue" and "Request a feature" add to the person's words
+/// (docs/error-reports.md): the app's version, the system and the processor type.
 #[tauri::command]
 pub fn user_report_about(
     state: State<'_, AppState>,
@@ -837,7 +907,8 @@ pub fn user_report_about(
     crate::error_reports::user_reports::about(&state.version)
 }
 
-/// "Report an issue": sends the title and description, with only what
+/// "Report an issue" (`kind` issue) and "Request a feature" (`kind`
+/// feature): sends the title and description, with only what
 /// `user_report_about` gives, to the relay, which files a public issue.
 /// Refused (invalidInput) when a text is empty or too long.
 #[tauri::command]
@@ -845,10 +916,12 @@ pub async fn user_report_send(
     state: State<'_, AppState>,
     title: String,
     description: String,
+    kind: crate::error_reports::user_reports::UserReportKind,
 ) -> Result<crate::error_reports::user_reports::UserReportOutcome, CommandError> {
     use crate::error_reports::user_reports as reports;
     let report = reports::prepare(
         reports::about(&state.version),
+        kind,
         &title,
         &description,
         crate::error_reports::test_mode(),
@@ -860,7 +933,7 @@ pub async fn user_report_send(
     .await
     .map_err(|e| crate::error::AppError::ErrorReport(e.to_string()))?;
     if let reports::UserReportOutcome::Sent { issue, .. } = &outcome {
-        log::info!("user report sent: issue {issue}");
+        log::info!("user report ({kind:?}) sent: issue {issue}");
     }
     Ok(outcome)
 }
@@ -991,7 +1064,57 @@ fn online_env<R: tauri::Runtime>(
                 let _ = handle.emit(reports::PENDING_EVENT, report.error.fingerprint.clone());
             }
         }),
+        media: Arc::new(crate::online::media::TalkMedia),
+        devices: {
+            let handle = app.clone();
+            Arc::new(move || {
+                use tauri::Manager;
+                saved_call_devices(&handle.state::<AppState>())
+            })
+        },
     }
+}
+
+/// The call's microphone and speaker saved in the settings (None: the default).
+fn saved_call_devices(state: &AppState) -> (Option<String>, Option<String>) {
+    let Ok(db) = state.db() else {
+        return (None, None);
+    };
+    let conn = db.lock();
+    (
+        settings::get_string(&conn, CALL_MICROPHONE_SETTING),
+        settings::get_string(&conn, CALL_SPEAKER_SETTING),
+    )
+}
+
+/// The settings holding the call's microphone and speaker: a device id
+/// (`call_devices`), or null for the system's default. The window writes
+/// them (src/features/settings/settingsStore.ts); a call reads them when it starts.
+pub const CALL_MICROPHONE_SETTING: &str = "call.microphone";
+pub const CALL_SPEAKER_SETTING: &str = "call.speaker";
+
+/// The computer's microphones and speakers for the call's device choice:
+/// the system's default of each and every one (on Linux by the names the
+/// desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
+#[tauri::command]
+pub async fn call_devices() -> Result<crate::online::media::CallDevices, CommandError> {
+    tokio::task::spawn_blocking(|| crate::online::media::CallDevices::from(talk::devices()))
+        .await
+        .map_err(|e| {
+            crate::error::AppError::Online(format!("the devices could not be listed: {e}")).into()
+        })
+}
+
+/// A microphone or speaker was chosen (the window saved it already): a call
+/// on switches to it at once, without dropping (None: the system's default).
+#[tauri::command]
+pub async fn online_call_device(
+    state: State<'_, AppState>,
+    kind: crate::online::media::DeviceKind,
+    device: Option<String>,
+) -> Result<(), CommandError> {
+    state.online.call_device(kind, device).await;
+    Ok(())
 }
 
 fn online_error(message: String) -> CommandError {
@@ -1048,6 +1171,26 @@ pub async fn online_join<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn online_accept(state: State<'_, AppState>) -> Result<(), CommandError> {
     state.online.accept().await.map_err(online_error)
+}
+
+/// A press on the online game's call bar: Talk, Accept, Decline, Hang up,
+/// Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+#[tauri::command]
+pub async fn online_call(
+    state: State<'_, AppState>,
+    action: crate::online::call::CallAction,
+) -> Result<(), CommandError> {
+    state.online.call(action).await.map_err(online_error)
+}
+
+/// A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+/// End chat, or closing the last notice (chat asks first; online/chat.rs).
+#[tauri::command]
+pub async fn online_chat(
+    state: State<'_, AppState>,
+    action: crate::online::chat::ChatAction,
+) -> Result<(), CommandError> {
+    state.online.chat(action).await.map_err(online_error)
 }
 
 /// Sends one message of the current game.
@@ -1150,6 +1293,19 @@ pub async fn online_test_log(
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, CommandError> {
     state.online.test_log().await.map_err(online_error)
+}
+
+/// Online-test builds only: the next move this app sends carries a wrong
+/// board fingerprint, as a modified app's would (the real-app test of the
+/// board check). Never in a release: scripts/check-no-test-hooks.mjs.
+#[cfg(feature = "online-test")]
+#[tauri::command]
+pub async fn online_test_corrupt_board(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .online
+        .test_corrupt_board()
+        .await
+        .map_err(online_error)
 }
 
 /// Directory of the running executable (where bundled engines live).
@@ -1324,7 +1480,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 4);
+        assert_eq!(info["database"]["schemaVersion"], 5);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1473,11 +1629,12 @@ mod ipc_tests {
         let state = tauri::Manager::state::<AppState>(&app.window);
         assert_eq!(state.report_relay, url);
 
-        // Report an issue: to the relay's /issue, with the person's words and the app's version.
+        // Report an issue: to the relay's /issue, with the person's words and the app's version,
+        // and no kind (as 0.6.0 sends it).
         let outcome = invoke(
             &app,
             "user_report_send",
-            json!({ "title": " The clock runs on ", "description": "After the mate.\r\n" }),
+            json!({ "title": " The clock runs on ", "description": "After the mate.\r\n", "kind": "issue" }),
         )
         .unwrap();
         assert_eq!(
@@ -1491,6 +1648,28 @@ mod ipc_tests {
         assert_eq!(body["description"], "After the mate.");
         assert_eq!(body["app"]["version"], state.version.as_str());
         assert_eq!(body["test"], crate::error_reports::test_mode());
+        assert!(body.get("kind").is_none(), "{body}");
+
+        // Request a feature: to the same /issue, marked as a feature.
+        let (url, relay) = crate::error_reports::tests::relay_at(
+            "/report",
+            201,
+            r#"{"issue":14,"url":"https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/14"}"#,
+        );
+        let featured = start_with(|_| {}, |state| state.with_report_relay(url));
+        let outcome = invoke(
+            &featured,
+            "user_report_send",
+            json!({ "title": "Endgames on the clock", "description": "Practise them.", "kind": "feature" }),
+        )
+        .unwrap();
+        assert_eq!(outcome["issue"], 14);
+        let request = relay.join().unwrap();
+        assert!(request.starts_with("POST /issue HTTP/1.1"), "{request}");
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["kind"], "feature");
+        assert_eq!(body["title"], "Endgames on the clock");
+        assert_eq!(body["description"], "Practise them.");
 
         // An error report: to the relay's /report; then it is not offered again in this version.
         let (url, relay) = crate::error_reports::tests::relay_at(
@@ -1520,20 +1699,33 @@ mod ipc_tests {
         assert_eq!(about["arch"], crate::error_reports::arch_name());
         assert_eq!(about.as_object().unwrap().len(), 3, "{about}");
 
-        // Refused before anything is sent.
-        for (title, description) in [
-            (" ".to_owned(), "what happened".to_owned()),
-            ("A title".to_owned(), "\n\t".to_owned()),
-            ("x".repeat(101), "what happened".to_owned()),
-            ("A title".to_owned(), "x".repeat(2001)),
+        // Refused before anything is sent, for either kind.
+        for kind in ["issue", "feature"] {
+            for (title, description) in [
+                (" ".to_owned(), "what happened".to_owned()),
+                ("A title".to_owned(), "\n\t".to_owned()),
+                ("x".repeat(101), "what happened".to_owned()),
+                ("A title".to_owned(), "x".repeat(2001)),
+            ] {
+                let err = invoke(
+                    &app,
+                    "user_report_send",
+                    json!({ "title": title, "description": description, "kind": kind }),
+                )
+                .unwrap_err();
+                assert_eq!(err["kind"], "invalidInput", "{kind} {title:?}");
+            }
+        }
+        // Only the two kinds; the window always says which (nothing reaches a relay here).
+        for args in [
+            json!({ "title": "A title", "description": "x", "kind": "bug" }),
+            json!({ "title": "A title", "description": "x", "kind": "Feature" }),
+            json!({ "title": "A title", "description": "x" }),
         ] {
-            let err = invoke(
-                &app,
-                "user_report_send",
-                json!({ "title": title, "description": description }),
-            )
-            .unwrap_err();
-            assert_eq!(err["kind"], "invalidInput", "{title:?}");
+            assert!(
+                invoke(&app, "user_report_send", args.clone()).is_err(),
+                "{args}"
+            );
         }
     }
 
@@ -1664,6 +1856,8 @@ mod ipc_tests {
             ("my_puzzles_list", json!({})),
             ("my_puzzles_due_count", json!({ "today": "2026-12-11" })),
             ("my_puzzles_delete", json!({ "id": "x" })),
+            ("custom_puzzles_list", json!({})),
+            ("custom_puzzles_delete", json!({ "id": "x" })),
         ] {
             let err = invoke(&app, cmd, args).unwrap_err();
             assert_eq!(err["kind"], "databaseTooNew", "{cmd}");
@@ -2037,6 +2231,83 @@ mod ipc_tests {
         );
     }
 
+    #[test]
+    fn puzzles_you_make_are_created_listed_edited_and_deleted_through_ipc() {
+        let app = app();
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([])
+        );
+        // 1.e4 e5 2.Bc4 Nc6 3.Qh5 Nf6: 4.Qxf7 is mate.
+        let fen = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
+        let made = invoke(
+            &app,
+            "custom_puzzles_create",
+            json!({ "puzzle": { "name": "Mate on f7", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": "Scholar's mate" } }),
+        )
+        .unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        assert_eq!(made["name"], "Mate on f7");
+        assert_eq!(made["fen"], fen);
+        assert_eq!(made["solution"], json!({ "v": 1, "line": ["h5f7"] }));
+        assert_eq!(made["side"], "white");
+        assert_eq!(made["format"], 1);
+        assert_eq!(made["problem"], Value::Null);
+        assert_eq!(made["note"], "Scholar's mate");
+        assert_eq!(made["createdAt"], made["updatedAt"]);
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([made])
+        );
+
+        // Edited: another name, no note.
+        let edited = invoke(
+            &app,
+            "custom_puzzles_update",
+            json!({ "id": id, "puzzle": { "name": "Mate in one", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+        )
+        .unwrap();
+        assert_eq!(edited["id"], id.as_str());
+        assert_eq!(edited["name"], "Mate in one");
+        assert_eq!(edited["note"], Value::Null);
+        assert_eq!(edited["createdAt"], made["createdAt"]);
+
+        // Bad input says why; an unknown puzzle is not found.
+        for args in [
+            json!({ "puzzle": { "name": "", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": [] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5h9"] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": "nonsense", "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+        ] {
+            assert_eq!(
+                invoke(&app, "custom_puzzles_create", args).unwrap_err()["kind"],
+                "invalidInput"
+            );
+        }
+        assert_eq!(
+            invoke(
+                &app,
+                "custom_puzzles_update",
+                json!({ "id": "nope", "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
+            )
+            .unwrap_err()["kind"],
+            "notFound"
+        );
+
+        assert_eq!(
+            invoke(&app, "custom_puzzles_delete", json!({ "id": id })).unwrap(),
+            true
+        );
+        assert_eq!(
+            invoke(&app, "custom_puzzles_delete", json!({ "id": id })).unwrap(),
+            false
+        );
+        assert_eq!(
+            invoke(&app, "custom_puzzles_list", json!({})).unwrap(),
+            json!([])
+        );
+    }
+
     // Blindfold voice, as far as it goes without a microphone, a speaker or
     // the downloaded models (CI has none of them).
 
@@ -2312,6 +2583,55 @@ mod ipc_tests {
             invoke(&app, "online_accept", json!({})).unwrap_err()["kind"],
             "online"
         );
+        // No call without a game; an action that does not exist is refused by its shape.
+        let call = invoke(&app, "online_call", json!({ "action": "talk" })).unwrap_err();
+        assert_eq!(call["kind"], "online");
+        assert_eq!(call["message"], "No online game is running.");
+        assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
+        // A device chosen with no game: nothing to switch (it is saved by the window).
+        assert_eq!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "microphone", "device": "pulseaudio:x" })
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert!(
+            invoke(
+                &app,
+                "online_call_device",
+                json!({ "kind": "camera", "device": null })
+            )
+            .is_err()
+        );
+        // What a call opens: the devices the window saved.
+        {
+            use tauri::Manager;
+            let state = app.window.state::<AppState>();
+            assert_eq!(saved_call_devices(&state), (None, None));
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.microphone", "valueJson": "\"pulseaudio:usb\"" }),
+            )
+            .unwrap();
+            invoke(
+                &app,
+                "settings_set",
+                json!({ "key": "call.speaker", "valueJson": "null" }),
+            )
+            .unwrap();
+            assert_eq!(
+                saved_call_devices(&state),
+                (Some("pulseaudio:usb".into()), None)
+            );
+        }
+        // The device list has its shape (whatever this computer has: it is only listed).
+        let devices = invoke(&app, "call_devices", json!({})).unwrap();
+        assert!(devices["microphones"].is_array() && devices["speakers"].is_array());
+        assert!(devices.get("defaultMicrophone").is_some());
         assert_eq!(
             invoke(&app, "online_saved", json!({})).unwrap(),
             json!(null)
@@ -2335,9 +2655,18 @@ mod ipc_tests {
         let bad = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1 } }),
+            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
         )
         .unwrap_err();
         assert_eq!(bad["kind"], "online");
+        // Protocol 2: a move without the board after it is not a move at all.
+        assert!(
+            invoke(
+                &app,
+                "online_send",
+                json!({ "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
+            )
+            .is_err()
+        );
     }
 }

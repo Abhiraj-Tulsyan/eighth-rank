@@ -16,6 +16,10 @@
  *   tests play recordings into.
  * - "8th Rank test microphone" (eighth-rank-test-microphone): the default
  *   input, a loopback of the feed: what is played into the feed, the app hears.
+ * - A second microphone and speaker, never the default, for the tests that
+ *   switch devices during a call: "8th Rank test microphone 2"
+ *   (eighth-rank-test-microphone-2, fed through eighth-rank-test-mic2-feed)
+ *   and "8th Rank test speaker 2" (eighth-rank-test-speaker-2).
  *
  * When pipewire-pulse is installed, it also starts a private PulseAudio
  * server on that PipeWire (its socket in the same folder), as desktops run
@@ -50,6 +54,9 @@ import { join } from "node:path";
 const SPEAKER = "eighth-rank-test-speaker";
 const FEED = "eighth-rank-test-mic-feed";
 const MICROPHONE = "eighth-rank-test-microphone";
+const FEED_2 = "eighth-rank-test-mic2-feed";
+const MICROPHONE_2 = "eighth-rank-test-microphone-2";
+const SPEAKER_2 = "eighth-rank-test-speaker-2";
 const TOOLS = ["pipewire", "wireplumber", "wpctl", "pw-play", "pw-record", "pw-link"];
 
 const command = process.argv.slice(2);
@@ -132,6 +139,23 @@ context.modules = [
             }
         }
     }
+    { name = libpipewire-module-loopback
+        args = {
+            node.description = "8th Rank test microphone 2"
+            audio.position = [ MONO ]
+            capture.props = {
+                node.name = "${MICROPHONE_2}.feed"
+                target.object = "${FEED_2}"
+                stream.capture.sink = true
+            }
+            playback.props = {
+                node.name = "${MICROPHONE_2}"
+                node.description = "8th Rank test microphone 2"
+                media.class = "Audio/Source"
+                priority.session = 1000
+            }
+        }
+    }
 ]
 context.objects = [
     { factory = spa-node-factory
@@ -170,6 +194,28 @@ context.objects = [
             media.class = Audio/Sink
             audio.position = [ MONO ]
             priority.session = 100
+            object.linger = true
+        }
+    }
+    { factory = adapter
+        args = {
+            factory.name = support.null-audio-sink
+            node.name = "${FEED_2}"
+            node.description = "8th Rank test microphone 2 feed"
+            media.class = Audio/Sink
+            audio.position = [ MONO ]
+            priority.session = 90
+            object.linger = true
+        }
+    }
+    { factory = adapter
+        args = {
+            factory.name = support.null-audio-sink
+            node.name = "${SPEAKER_2}"
+            node.description = "8th Rank test speaker 2"
+            media.class = Audio/Sink
+            audio.position = [ FL FR ]
+            priority.session = 1000
             object.linger = true
         }
     }

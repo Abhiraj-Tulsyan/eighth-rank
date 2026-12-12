@@ -10,9 +10,15 @@
  * run folder, next to a copy of wrangler.toml whose `main` points at the
  * relay's source; wrangler's own files (.wrangler/) go there too, so nothing is
  * written into the source tree.
+ *
+ * Voice (docs/voice-channel-plan.md): `voice` adds the voice settings to that
+ * same `.dev.vars` (mode 600): the Realtime app's id and secret, read from
+ * files whose contents are never printed, or those of a local stand-in
+ * (`fake-realtime`, with `REALTIME_API_BASE`), and a made-up monthly limit.
+ * `removeSecrets()` deletes the file (the run folder may be kept).
  */
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +77,44 @@ export function wranglerEnv(runDir, base = process.env) {
  * the WebSocket base an app takes in EIGHTH_RANK_ONLINE_RELAY. A restart keeps
  * the port, the secrets and the stored budget, as a Cloudflare restart would.
  */
-export async function startRelay({ runDir, port = 0, connectionsPerMinute, readyMs = 60_000 } = {}) {
+/**
+ * The voice settings for `.dev.vars`, checked but never shown: `appId` and
+ * `secret` must look like a Realtime app's (letters, digits, `-`, `_`).
+ */
+export function voiceVars({ appId, secret, limitGb = "1", apiBase = null }) {
+  const ok = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{8,256}$/.test(v);
+  if (!ok(appId) || !ok(secret))
+    throw new Error("the voice app id or secret does not look like one (not shown)");
+  if (!/^\d{1,4}(\.\d{1,3})?$/.test(String(limitGb)))
+    throw new Error("the voice limit must be a number of GB");
+  const lines = [
+    `REALTIME_APP_ID=${appId}`,
+    `REALTIME_APP_SECRET=${secret}`,
+    `VOICE_MONTHLY_LIMIT_GB=${limitGb}`,
+  ];
+  if (apiBase) lines.push(`REALTIME_API_BASE=${apiBase}`);
+  return lines;
+}
+
+/** Reads `<prefix>-app-id` and `<prefix>-app-secret` (trimmed); their contents are never printed. */
+export function readVoiceKeys(prefix) {
+  const read = (name) => {
+    try {
+      return readFileSync(`${prefix}-${name}`, "utf8").trim();
+    } catch (err) {
+      throw new Error(`cannot read ${prefix}-${name}: ${err?.code ?? "error"}`);
+    }
+  };
+  return { appId: read("app-id"), secret: read("app-secret") };
+}
+
+export async function startRelay({
+  runDir,
+  port = 0,
+  connectionsPerMinute,
+  readyMs = 60_000,
+  voice = null,
+} = {}) {
   if (!relayAvailable())
     throw new Error(
       "the relay is not in this checkout (workers/online-relay, from feat/online-relay) or wrangler is missing",
@@ -83,11 +126,14 @@ export async function startRelay({ runDir, port = 0, connectionsPerMinute, ready
     join(runDir, "wrangler.toml"),
     devConfig(readFileSync(join(RELAY_DIR, "wrangler.toml"), "utf8"), { connectionsPerMinute }),
   );
-  writeFileSync(
-    join(runDir, ".dev.vars"),
-    `RELAY_SECRET=${randomBytes(32).toString("hex")}\nRATE_SALT=${randomBytes(16).toString("hex")}\n`,
-    { mode: 0o600 },
-  );
+  const vars = [
+    `RELAY_SECRET=${randomBytes(32).toString("hex")}`,
+    `RATE_SALT=${randomBytes(16).toString("hex")}`,
+  ];
+  if (voice) vars.push(...voiceVars(voice));
+  const varsFile = join(runDir, ".dev.vars");
+  writeFileSync(varsFile, `${vars.join("\n")}\n`, { mode: 0o600 });
+  chmodSync(varsFile, 0o600);
   const logFile = join(runDir, "relay.log");
   let child = null;
 
@@ -149,6 +195,10 @@ export async function startRelay({ runDir, port = 0, connectionsPerMinute, ready
     async stop() {
       await stopGroup(child);
       child = null;
+    },
+    /** Deletes `.dev.vars` (its secrets), e.g. before a kept run folder is left behind. */
+    removeSecrets() {
+      rmSync(varsFile, { force: true });
     },
   };
 }

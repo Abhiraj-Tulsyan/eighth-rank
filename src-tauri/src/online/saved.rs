@@ -64,6 +64,10 @@ pub struct SavedSession {
     pub origin: u64,
     pub logs: Vec<SavedLog>,
     pub diary: Diary,
+    /// Where chat's consent stands (chat.rs): never any words. Left out
+    /// while idle, so a file from 0.6.0 reads the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<super::chat::ChatState>,
 }
 
 /// Never shows the keys or tickets.
@@ -229,7 +233,45 @@ mod tests {
             origin: 1_765_399_999_000,
             logs: Vec::new(),
             diary: Diary::default(),
+            chat: None,
         }
+    }
+
+    #[test]
+    fn chats_consent_is_kept_without_words_and_a_file_without_it_reads_as_idle() {
+        use crate::online::chat::ChatState;
+        let dir = tempfile::tempdir().unwrap();
+        // Idle: not written at all, so the file is as 0.6.0 wrote it.
+        save(dir.path(), &session(1)).unwrap();
+        let text = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(!text.contains("chat"), "{text}");
+        assert_eq!(load(dir.path()).unwrap().unwrap().chat, None);
+        for state in [
+            ChatState::Open { chat: [0x11; 16] },
+            ChatState::Inviting {
+                chat: [0x22; 16],
+                since: 1234,
+            },
+            ChatState::Invited {
+                chat: [0x33; 16],
+                since: 5678,
+            },
+        ] {
+            let mut s = session(1);
+            s.chat = Some(state);
+            save(dir.path(), &s).unwrap();
+            assert_eq!(load(dir.path()).unwrap().unwrap().chat, Some(state));
+        }
+        let text = std::fs::read_to_string(path(dir.path())).unwrap();
+        assert!(
+            text.contains(r#""chat":{"state":"invited","chat":"33333333333333333333333333333333","since":5678}"#),
+            "{text}"
+        );
+        // A chat id that is not 16 bytes: damaged.
+        let mut v = serde_json::to_value(session(1)).unwrap();
+        v["chat"] = serde_json::json!({"state":"open","chat":"3333"});
+        std::fs::write(path(dir.path()), v.to_string()).unwrap();
+        assert!(matches!(load(dir.path()), Err(SavedError::Damaged(_))));
     }
 
     #[test]

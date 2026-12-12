@@ -1,12 +1,21 @@
 /**
- * "Report an issue" at the relay (docs/error-reports.md, "Report an issue"):
- * each test sends to a new relay with its own fake KV, rate limiter, clock and
- * GitHub (test/fakes.ts).
+ * "Report an issue" and "Request a feature" at the relay (docs/error-reports.md,
+ * "Report an issue" and "Request a feature"): each test sends to a new relay
+ * with its own fake KV, rate limiter, clock and GitHub (test/fakes.ts).
  */
 
 import { createHash } from "node:crypto";
 import { describe, expect, test, vi } from "vitest";
-import { exampleUserReport, IP, post, REPO, SALT, SETTINGS, setUp } from "../test/fakes";
+import {
+  exampleFeatureRequest,
+  exampleUserReport,
+  IP,
+  post,
+  REPO,
+  SALT,
+  SETTINGS,
+  setUp,
+} from "../test/fakes";
 import { linksNothing, shownText } from "../test/plainText";
 import { USER_REPORTS_PER_DAY, USER_REPORTS_PER_SENDER } from "./index";
 import { MAX_DESCRIPTION, MAX_TITLE } from "./userReport";
@@ -65,6 +74,20 @@ describe("a report from Report an issue", () => {
     expect([...kv.entries.keys()].join()).not.toContain("203.0.113");
   });
 
+  test('a 0.6.0 app\'s report (no kind) and one marked `kind: "issue"` become the same issue', async () => {
+    const { send: relay, github } = setUp();
+    const old = exampleUserReport();
+    expect(old).not.toHaveProperty("kind"); // as Report an issue in 0.6.0 sends it
+    expect(await relay(send(old))).toMatchObject({ status: 201, body: { issue: 1 } });
+    expect(await relay(send({ ...old, kind: "issue" }))).toMatchObject({ status: 201, body: { issue: 2 } });
+    const [first, second] = [github.issues.get(1), github.issues.get(2)];
+    expect(first?.labels).toEqual(["user report"]);
+    expect(second?.labels).toEqual(first?.labels);
+    expect(second?.title).toBe(first?.title);
+    expect(second?.body).toBe(first?.body);
+    expect(first?.body).not.toContain("What would it help you do?");
+  });
+
   test("a test report gets the `test` label too; `test` may be left out", async () => {
     const { send: relay, github } = setUp();
     await relay(send(userReport((r) => Object.assign(r, { test: true }))));
@@ -82,6 +105,54 @@ describe("a report from Report an issue", () => {
     });
     expect(await relay(send(atLimits))).toMatchObject({ status: 201 });
     expect(github.issues.get(1)?.title).toBe("🙂".repeat(MAX_TITLE));
+  });
+});
+
+describe("a feature request from Request a feature", () => {
+  test("becomes a new issue: the idea as its title, labels `user report` and `enhancement`, the words under their question", async () => {
+    const { send: relay, github, kv } = setUp();
+    const answer = await relay(send(exampleFeatureRequest()));
+
+    expect(answer).toMatchObject({ status: 201, body: { issue: 1, url: issueUrl(1) } });
+    expect(answer.body).toEqual({ issue: 1, url: issueUrl(1) });
+    const issue = github.issues.get(1);
+    expect(issue?.title).toBe("Practise endgames against the clock");
+    expect(issue?.labels).toEqual(["user report", "enhancement"]);
+    const body = issue?.body ?? "";
+    // The question is the relay's own heading (as GitHub's feature form shows it); the answer is plain text.
+    expect(body.startsWith("### What would it help you do?\n\n")).toBe(true);
+    expect(shownText(written(body).slice("### What would it help you do?\n\n".length))).toBe(
+      "I lose won endgames when my time runs low.\nI want to practise them with a clock.",
+    );
+    expect(body).toContain(
+      "| Version | System | Processor |\n|---|---|---|\n| `0.7.0` | `linux` | `x86_64` |",
+    );
+    expect(body).toContain("Sent from 8th Rank's **Request a feature** button");
+    expect(body).not.toContain("Report an issue");
+    expect(body).toContain(`https://github.com/${REPO}/blob/main/docs/error-reports.md#request-a-feature`);
+    expect(body).not.toContain(IP);
+    expect(github.calls.map((c) => `${c.method} ${c.path}`)).toEqual([`POST ${TOKENS}`, `POST ${ISSUES}`]);
+    // Counted with Report an issue's reports.
+    expect(kv.entries.get(senderKey(IP))?.value).toBe("1");
+    expect(kv.entries.get(`user-day:${DAY}`)?.value).toBe("1");
+  });
+
+  test("a test feature request gets the `test` label too", async () => {
+    const { send: relay, github } = setUp();
+    await relay(send({ ...exampleFeatureRequest(), test: true }));
+    expect(github.issues.get(1)?.labels).toEqual(["user report", "enhancement", "test"]);
+  });
+
+  test("its words are plain text and scrubbed, as in Report an issue", async () => {
+    const { send: relay, github } = setUp();
+    const description =
+      "@octocat #12 ![x](https://example.com/x.png) <b>bold</b> dave@example.com /home/alice/x";
+    await relay(send({ ...exampleFeatureRequest(), title: "@octocat #12 www.x.example", description }));
+    const issue = github.issues.get(1);
+    expect(issue?.title).toBe(`@${ZWJ}octocat #${ZWJ}12 www${ZWJ}.x.example`);
+    const shown = shownText(written(issue?.body ?? "").slice("### What would it help you do?\n\n".length));
+    linksNothing(shown);
+    expect(shown).not.toMatch(/alice|dave/);
   });
 });
 
@@ -162,6 +233,25 @@ describe("what is refused (400, nothing filed or counted)", () => {
       "description is not valid",
     ],
     ["test not true or false", userReport((r) => Object.assign(r, { test: "yes" })), "test is not valid"],
+    ["another kind", userReport((r) => Object.assign(r, { kind: "bug" })), "kind is not valid"],
+    ["a kind in capitals", userReport((r) => Object.assign(r, { kind: "Feature" })), "kind is not valid"],
+    ["an empty kind", userReport((r) => Object.assign(r, { kind: "" })), "kind is not valid"],
+    ["a kind that is null", userReport((r) => Object.assign(r, { kind: null })), "kind is not valid"],
+    [
+      "a kind that is a list",
+      userReport((r) => Object.assign(r, { kind: ["feature"] })),
+      "kind is not valid",
+    ],
+    [
+      "a feature request with an unknown field",
+      { ...exampleFeatureRequest(), alternatives: "x" },
+      "unknown field alternatives",
+    ],
+    [
+      "a feature request without its words",
+      { ...exampleFeatureRequest(), description: " " },
+      "description is not valid",
+    ],
   ])("%s", async (_, body, why) => {
     const { send: relay, github, kv } = setUp();
     expect(await relay(send(body))).toMatchObject({ status: 400, body: { error: why } });
@@ -246,6 +336,42 @@ describe("limits", () => {
       body: { error: "too many reports", limit: "minute" },
     });
     expect(limiter.keys).toEqual([sha256(`${SALT}\n${IP}`), sha256(`${SALT}\n${IP}`)]);
+  });
+
+  test("Report an issue and Request a feature share the limits: 3 a day from one sender, 50 from everyone", async () => {
+    const { send: relay, github, kv } = setUp({ perSender: 100 });
+    const feature = exampleFeatureRequest();
+    expect(await relay(send(exampleUserReport()))).toMatchObject({ status: 201 });
+    expect(await relay(send(feature))).toMatchObject({ status: 201 });
+    expect(await relay(send({ ...exampleUserReport(), kind: "issue" }))).toMatchObject({ status: 201 });
+    for (const next of [feature, exampleUserReport()]) {
+      expect(await relay(send(next))).toMatchObject({
+        status: 429,
+        body: { error: "too many reports from you today", limit: "sender" },
+      });
+    }
+    expect(github.issues.size).toBe(USER_REPORTS_PER_SENDER);
+    expect(kv.entries.get(senderKey(IP))?.value).toBe(String(USER_REPORTS_PER_SENDER));
+
+    // Everyone's day: a feature request takes the last place, then an issue is refused (and the other way).
+    await kv.put(`user-day:${DAY}`, String(USER_REPORTS_PER_DAY - 1), { expirationTtl: 172800 });
+    const other = { "CF-Connecting-IP": "198.51.100.23" };
+    expect(await relay(send(feature, other))).toMatchObject({ status: 201 });
+    expect(await relay(send(exampleUserReport(), other))).toMatchObject({
+      status: 429,
+      body: { error: "too many reports today", limit: "day" },
+    });
+    expect(await relay(send(feature, other))).toMatchObject({ status: 429, body: { limit: "day" } });
+    expect(kv.entries.get(`user-day:${DAY}`)?.value).toBe(String(USER_REPORTS_PER_DAY));
+  });
+
+  test("the per-minute limit counts feature requests too", async () => {
+    const { send: relay } = setUp({ perSender: 1 });
+    expect(await relay(send(exampleUserReport()))).toMatchObject({ status: 201 });
+    expect(await relay(send(exampleFeatureRequest()))).toMatchObject({
+      status: 429,
+      body: { error: "too many reports", limit: "minute" },
+    });
   });
 
   test("error reports do not use up the day's user reports", async () => {

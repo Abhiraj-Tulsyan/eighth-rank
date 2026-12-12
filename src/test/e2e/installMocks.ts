@@ -17,7 +17,15 @@
  *                   a backup" then installs), bad-signature
  *                   (the install stops: the download does not match),
  *                   critical (0.3.1 marked critical, its notes starting with
- *                   "### Critical"; installs itself)
+ *                   "### Critical"; installs itself), required (0.3.1 marked
+ *                   required, its notes starting with "### Required"; confirmed
+ *                   genuine, then it blocks the app; installs itself),
+ *                   required-manual (the same for a .deb install: confirmed by
+ *                   its signed version, the download page offered),
+ *                   required-unconfirmed (required, but its download does not
+ *                   match its signature: not confirmed, nothing blocks),
+ *                   required-backup-fails (required; the install stops: no
+ *                   backup, until "Install without a backup")
  *   ?updateCheck=held  the start-up check waits for `releaseUpdateCheck()`
  *   ?mypuzzles=sample  your puzzles start with three: the knight fork (due
  *                   today, solved twice before), a mate in one (due in 3 days)
@@ -30,8 +38,9 @@
  *                   a new issue #123), repeat (a known one, #45), fail (the relay
  *                   cannot be reached), panic (a Rust panic's report is waiting
  *                   at start)
- *   ?userReport=…   Report an issue (the relay is faked): sent (default: issue
- *                   #321), offline, too-many-now, too-many-you, too-many-today,
+ *   ?userReport=…   Report an issue and Request a feature (the relay is
+ *                   faked): sent (default: issue #321, a feature request #322),
+ *                   offline, too-many-now, too-many-you, too-many-today,
  *                   refused, unavailable, fail-then-send (offline once, then sent)
  *
  * Settings survive a reload of the page, as they survive a restart of the
@@ -50,19 +59,26 @@ import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import soundFixture from "@/features/blindfold/__fixtures__/sounds.json";
 import { setListeningBackend } from "@/features/blindfold/listening";
 import { setSpeechBackend } from "@/features/blindfold/speech";
+import { puzzleProblem } from "@/features/customPuzzles/puzzleFormat";
 import { type ErrorReport, setErrorReportBackend } from "@/features/errors/errorReports";
 import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
 import { localDay } from "@/features/myPuzzles/days";
 import { setOnlineBackend } from "@/features/online/backend";
-import { setUserReportBackend, type UserReportOutcome } from "@/features/report/userReports";
+import {
+  setUserReportBackend,
+  type UserReportKind,
+  type UserReportOutcome,
+} from "@/features/report/userReports";
 import { setAudioBackend } from "@/features/sound/player";
 import { setStartDecoder } from "@/features/sound/soundCheck";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
 import {
   type AppInfo_Serialize,
+  type CustomPuzzle_Serialize,
+  type CustomPuzzleInput_Deserialize,
   type GameRecord_Serialize,
   mockCommands,
   type PersonalPuzzle_Serialize,
@@ -72,6 +88,7 @@ import {
 } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
+import { HAND_EDITED_MADE_PUZZLE, SAMPLE_MADE_PUZZLES } from "../madePuzzleFixtures";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
 import { installOnlineMock, type OnlineHooks } from "./onlineMock";
@@ -101,18 +118,23 @@ declare global {
       soundUrls: Record<string, string>;
       /** Every web address the app asked the browser to open, in order. */
       openedUrls(): string[];
-      /** How often the app checked for updates, and asked to restart. */
+      /** How often the app checked for updates, and asked to restart, to confirm a required update, and to quit. */
       updateChecks(): number;
       restarts(): number;
+      prepares(): number;
+      quits(): number;
       /** Lets the checks held by `?updateCheck=held` answer. */
       releaseUpdateCheck(): void;
       /** Holds the next install after 40% of the download, until `releaseInstall`. */
       holdInstall(): void;
       releaseInstall(): void;
+      /** Holds the next voice pack download at 40%, until `releaseVoiceDownload`. */
+      holdVoiceDownload(): void;
+      releaseVoiceDownload(): void;
       /** Every error report sent to the (fake) relay, and every waiting one declined. */
       sentReports(): ErrorReport[];
-      /** Every "Report an issue" report the (fake) relay was asked to file, in order. */
-      sentUserReports(): { title: string; description: string }[];
+      /** Every "Report an issue" and "Request a feature" report the (fake) relay was asked to file, in order. */
+      sentUserReports(): { kind: UserReportKind; title: string; description: string }[];
       forgottenReports(): string[];
       /** Every try at one of your puzzles the app recorded, in order. */
       myPuzzleTries(): { id: string; result: ReviewResult; today: string }[];
@@ -218,6 +240,39 @@ export function installE2eMocks(): void {
       myPuzzles.set(p.id, p);
     }
   }
+  // Puzzles you made, newest first. Rust checks only their shape (db/custom_puzzles.rs); this
+  // mock also refuses what the rules refuse, so a test fails if the app ever sends a puzzle its
+  // own check (puzzleProblem) should have stopped. `?madepuzzles=damaged` adds a row edited by
+  // hand that Rust reads without a problem and the rules refuse.
+  const madePuzzles = new Map<string, CustomPuzzle_Serialize>();
+  const madeSample = params.get("madepuzzles");
+  if (madeSample === "sample" || madeSample === "damaged") {
+    for (const p of SAMPLE_MADE_PUZZLES) madePuzzles.set(p.id, p);
+  }
+  if (madeSample === "damaged") madePuzzles.set(HAND_EDITED_MADE_PUZZLE.id, HAND_EDITED_MADE_PUZZLE);
+  const madePuzzle = (
+    input: CustomPuzzleInput_Deserialize,
+    id: string,
+    createdAt: number,
+  ): CustomPuzzle_Serialize => {
+    const name = input.name.trim();
+    if (!name || [...name].length > 60)
+      throw { kind: "invalidInput", message: "invalid input: a puzzle's name is 1-60 characters" };
+    const problem = input.solution.v === 1 ? puzzleProblem(input.fen, input.solution.line) : "format";
+    if (problem) throw { kind: "invalidInput", message: `invalid input: ${problem}` };
+    return {
+      id,
+      format: 1,
+      name,
+      note: input.note?.trim() || null,
+      fen: input.fen,
+      side: input.fen.split(" ")[1] === "b" ? "black" : "white",
+      solution: { v: 1, line: [...input.solution.line] },
+      createdAt,
+      updatedAt: Math.max(Date.now(), createdAt),
+      problem: null,
+    };
+  };
   const myPuzzleTries: { id: string; result: ReviewResult; today: string }[] = [];
   const withGame = (p: PersonalPuzzle_Serialize): PersonalPuzzle_Serialize => ({
     ...p,
@@ -416,6 +471,22 @@ export function installE2eMocks(): void {
       return withGame(updated);
     },
     myPuzzlesDelete: ({ id }) => myPuzzles.delete(id),
+    customPuzzlesList: () =>
+      [...madePuzzles.values()].sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id)),
+    customPuzzlesCreate: ({ puzzle }) => {
+      const id = `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+      const made = madePuzzle(puzzle, id, Date.now());
+      madePuzzles.set(id, made);
+      return made;
+    },
+    customPuzzlesUpdate: ({ id, puzzle }) => {
+      const old = madePuzzles.get(id);
+      if (!old) throw { kind: "notFound", message: `not found: puzzle ${id}` };
+      const made = madePuzzle(puzzle, id, old.createdAt);
+      madePuzzles.set(id, made);
+      return made;
+    },
+    customPuzzlesDelete: ({ id }) => madePuzzles.delete(id),
     puzzlesStats: ({ levels }) =>
       levels.map((l) => ({
         total: TEST_PUZZLES.filter((p) => p.rating >= l.min && p.rating <= l.max).length,
@@ -491,13 +562,17 @@ const fakeSounds = (text: string): string =>
 // the speech model starts not downloaded (the download is instant).
 const toHear: string[] = [];
 let modelInstalled = false;
+let voiceHold: Promise<void> | null = null;
+let releaseVoiceHold: (() => void) | null = null;
 setListeningBackend({
   status: async () => ({
     listening: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 148 },
     speaking: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 93 },
   }),
   async download(onProgress) {
-    for (const percent of [0, 40, 100]) onProgress(percent);
+    for (const percent of [0, 40]) onProgress(percent);
+    if (voiceHold) await voiceHold;
+    onProgress(100);
     modelInstalled = true;
   },
   async calibrate(onLevel) {
@@ -522,6 +597,9 @@ const updateMode = new URLSearchParams(window.location.search).get("update") ?? 
 const openedUrls: string[] = [];
 let updateChecks = 0;
 let restarts = 0;
+let prepares = 0;
+let quits = 0;
+const requiredMode = updateMode.startsWith("required");
 let installHold: Promise<void> | null = null;
 let releaseHold: (() => void) | null = null;
 let releaseCheckHold: (() => void) | null = null;
@@ -535,16 +613,19 @@ const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** What a release marked critical starts its notes with (its CHANGELOG section's "### Critical"). */
 const CRITICAL_NOTES = "### Critical\n\n- Fixes a problem that could lose the games of the last day.\n\n";
+/** What a release marked required starts its notes with (its CHANGELOG section's "### Required"). */
+const REQUIRED_NOTES = "### Required\n\n- Fixes a way to cheat in online games.\n\n";
 
 const OFFERED: AvailableUpdate = {
   currentVersion: "0.1.0",
   version: "0.3.1",
-  notes: `${updateMode === "critical" ? CRITICAL_NOTES : ""}### Added\n\n- In-app updates.\n- Clickable links in Settings.`,
-  critical: updateMode === "critical",
+  notes: `${updateMode === "critical" ? CRITICAL_NOTES : requiredMode ? REQUIRED_NOTES : ""}### Added\n\n- In-app updates.\n- Clickable links in Settings.`,
+  critical: updateMode === "critical" || requiredMode,
+  required: requiredMode,
   date: "2026-12-20T10:00:00Z",
   releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
   install:
-    updateMode === "manual"
+    updateMode === "manual" || updateMode === "required-manual"
       ? {
           kind: "deb",
           canInstall: false,
@@ -565,6 +646,10 @@ setUpdaterBackend({
       case "manual":
       case "backup-fails":
       case "bad-signature":
+      case "required":
+      case "required-manual":
+      case "required-unconfirmed":
+      case "required-backup-fails":
         return { kind: "available", ...OFFERED };
       case "offline":
         return { kind: "unreachable", reason: "error sending request: dns error" };
@@ -590,7 +675,7 @@ setUpdaterBackend({
     onProgress({ step: "downloading", percent: 100 });
     onProgress({ step: "backingUp" });
     await pause(30);
-    if (updateMode === "backup-fails" && !installIfBackupFails) {
+    if ((updateMode === "backup-fails" || updateMode === "required-backup-fails") && !installIfBackupFails) {
       throw {
         kind: "backup",
         message:
@@ -603,7 +688,7 @@ setUpdaterBackend({
       version: "0.3.1",
       previousVersion: "0.1.0",
       backupPath:
-        updateMode === "backup-fails"
+        updateMode === "backup-fails" || updateMode === "required-backup-fails"
           ? null
           : `${DATA_DIR}/backups/pre-update-0.1.0-to-0.3.1-20261220-100000-000.db`,
       previousReleaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.1.0",
@@ -611,6 +696,17 @@ setUpdaterBackend({
   },
   async restart() {
     restarts += 1;
+  },
+  async prepare() {
+    prepares += 1;
+    await pause(50);
+    if (updateMode === "required-unconfirmed") {
+      throw { kind: "update", message: "update error: signature verification failed" };
+    }
+    return { version: "0.3.1", confirmed: updateMode === "required-manual" ? "published" : "downloaded" };
+  },
+  async quit() {
+    quits += 1;
   },
 });
 
@@ -719,9 +815,9 @@ setErrorReportBackend({
   },
 });
 
-// Report an issue: the relay is faked; what Rust adds is fixed.
+// Report an issue and Request a feature: the relay is faked; what Rust adds is fixed.
 const userReportMode = new URLSearchParams(window.location.search).get("userReport") ?? "sent";
-const sentUserReports: { title: string; description: string }[] = [];
+const sentUserReports: { kind: UserReportKind; title: string; description: string }[] = [];
 let userReportTries = 0;
 const USER_REPORT_FAILURES: Record<string, UserReportOutcome> = {
   offline: { kind: "offline" },
@@ -733,7 +829,7 @@ const USER_REPORT_FAILURES: Record<string, UserReportOutcome> = {
 };
 setUserReportBackend({
   about: async () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
-  async send(title, description) {
+  async send(title, description, kind) {
     await pause(150);
     userReportTries += 1;
     const failure =
@@ -743,8 +839,9 @@ setUserReportBackend({
           : undefined
         : USER_REPORT_FAILURES[userReportMode];
     if (failure) return failure;
-    sentUserReports.push({ title, description });
-    return { kind: "sent", issue: 321, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/321" };
+    sentUserReports.push({ kind, title, description });
+    const issue = kind === "feature" ? 322 : 321;
+    return { kind: "sent", issue, url: `https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/${issue}` };
   },
 });
 
@@ -758,6 +855,8 @@ window.__eighthRankE2e = {
   openedUrls: () => [...openedUrls],
   updateChecks: () => updateChecks,
   restarts: () => restarts,
+  prepares: () => prepares,
+  quits: () => quits,
   releaseUpdateCheck() {
     releaseCheckHold?.();
     checkHold = null;
@@ -770,6 +869,15 @@ window.__eighthRankE2e = {
   releaseInstall() {
     releaseHold?.();
     installHold = null;
+  },
+  holdVoiceDownload() {
+    voiceHold = new Promise((done) => {
+      releaseVoiceHold = done;
+    });
+  },
+  releaseVoiceDownload() {
+    releaseVoiceHold?.();
+    voiceHold = null;
   },
   soundsPlayed: () => [...soundsPlayed],
   soundTimes: () => [...soundTimes],

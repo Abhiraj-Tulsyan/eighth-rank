@@ -32,13 +32,15 @@ export async function clickMove(page: Page, from: string, to: string): Promise<v
  * Plays moves like a person: after each one, waits until the app has recorded
  * it. (chessground reports a move about 1 ms after the mouse is released; a
  * test robot clicking faster than that would lose the next click, a human
- * cannot.)
+ * cannot.) Against the computer its reply can be recorded before the first
+ * look, so the list may have grown by more than the move played; the test
+ * checks the moves themselves.
  */
 export async function playMoves(page: Page, list: readonly (readonly [string, string])[]): Promise<void> {
   for (const [from, to] of list) {
     const before = (await moves(page)).length;
     await clickMove(page, from, to);
-    await expect.poll(async () => (await moves(page)).length).toBe(before + 1);
+    await expect.poll(async () => (await moves(page)).length).toBeGreaterThanOrEqual(before + 1);
   }
 }
 
@@ -74,6 +76,59 @@ export async function moves(page: Page): Promise<string[]> {
   if ((await list.count()) === 0) return [];
   return list.locator("[data-ply]").allTextContents();
 }
+
+/**
+ * The pieces on the board as the first part of a FEN ("r6k/pp2r2p/…"), read
+ * from chessground's pieces (a captured piece fading away is not counted).
+ */
+export async function boardPlacement(page: Page): Promise<string> {
+  return page.locator('[data-testid="board"] cg-board piece:not(.ghost):not(.fading)').evaluateAll((els) => {
+    const letters: Record<string, string> = {
+      king: "k",
+      queen: "q",
+      rook: "r",
+      bishop: "b",
+      knight: "n",
+      pawn: "p",
+    };
+    const at = new Map<string, string>();
+    for (const el of els as (HTMLElement & { cgKey: string })[]) {
+      const role = Object.keys(letters).find((r) => el.classList.contains(r));
+      if (!role) continue;
+      const letter = letters[role] as string;
+      at.set(el.cgKey, el.classList.contains("white") ? letter.toUpperCase() : letter);
+    }
+    const ranks: string[] = [];
+    for (let rank = 8; rank >= 1; rank--) {
+      let row = "";
+      let empty = 0;
+      for (const file of "abcdefgh") {
+        const piece = at.get(`${file}${rank}`);
+        if (!piece) {
+          empty++;
+          continue;
+        }
+        row += `${empty || ""}${piece}`;
+        empty = 0;
+      }
+      ranks.push(`${row}${empty || ""}`);
+    }
+    return ranks.join("/");
+  });
+}
+
+/** The squares chessground marks with `className` ("marked", "last-move", "check"), visible ones only. */
+export async function squaresMarked(page: Page, className: string): Promise<string[]> {
+  const keys = await page
+    .locator(`[data-testid="board"] square.${className}`)
+    .filter({ visible: true })
+    .evaluateAll((els) => (els as (HTMLElement & { cgKey: string })[]).map((e) => e.cgKey));
+  return keys.sort();
+}
+
+/** The green arrows on the board (the hint's second step). */
+export const greenArrows = (page: Page) =>
+  page.locator('[data-testid="board"] svg.cg-shapes line[stroke="#15781B"]');
 
 export async function expectMoves(page: Page, expected: string[]): Promise<void> {
   await expect.poll(() => moves(page)).toEqual(expected);

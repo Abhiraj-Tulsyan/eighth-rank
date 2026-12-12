@@ -90,6 +90,12 @@ pub enum DiaryEvent {
         game: u32,
         seq: u64,
     },
+    /// A friend's chat line came while chat was not open here: not shown
+    /// (its words are dropped; only its place is noted).
+    ChatDropped {
+        game: u32,
+        seq: u64,
+    },
     /// Our flag claim was stamped, and whether everything before it is known.
     Claim {
         game: u32,
@@ -137,6 +143,12 @@ pub enum Kind {
     Leave,
     /// A chat message (its words are never noted).
     Chat,
+    /// A board mismatch (protocol 2): the game stopped.
+    BoardMismatch,
+    /// A call's request, answer, end or mute (which call is never noted).
+    Call,
+    /// A chat invitation, its answer or a chat's end (which chat is never noted).
+    ChatSignal,
     Handshake,
     Control,
 }
@@ -161,7 +173,10 @@ impl Kind {
                 M::RematchDecline => Kind::RematchDecline,
                 M::Leave => Kind::Leave,
                 M::Chat { .. } => Kind::Chat,
+                M::BoardMismatch { .. } => Kind::BoardMismatch,
             },
+            Message::Call(_) => Kind::Call,
+            Message::ChatSignal(_) => Kind::ChatSignal,
         }
     }
 }
@@ -190,6 +205,8 @@ pub enum Problem {
     RelayError,
     /// The saved session could not be read.
     SavedDamaged,
+    /// The two apps' boards differed (a fingerprint did not match): the game stopped.
+    BoardMismatch,
 }
 
 impl Problem {
@@ -204,6 +221,7 @@ impl Problem {
             Problem::UnexpectedClose => "unexpected-close",
             Problem::RelayError => "relay-error",
             Problem::SavedDamaged => "session-file-damaged",
+            Problem::BoardMismatch => "board-mismatch",
         }
     }
 }
@@ -454,6 +472,15 @@ mod tests {
             ]
         );
         assert_eq!(kind_label(Kind::FlagClaim), "flagClaim");
+        // A chat invitation: its kind, never which chat.
+        let invite =
+            super::super::message::Message::ChatSignal(super::super::message::ChatSignal::Invite {
+                chat: [0xAB; 16],
+            });
+        assert_eq!(kind_label(Kind::of(&invite)), "chatSignal");
+        let mut d = Diary::default();
+        d.note(2, DiaryEvent::ChatDropped { game: 1, seq: 9 });
+        assert_eq!(d.lines(), vec!["+0.002s chatDropped game=1 seq=9"]);
         // A chat frame: its kind, never its words.
         let chat =
             super::super::message::Message::Game(super::super::message::OnlineMessage::Chat {

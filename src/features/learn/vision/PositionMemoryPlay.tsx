@@ -141,8 +141,8 @@ function useMemoryKeys() {
   }, []);
 }
 
-/** The board's own drawing of a piece (chessground draws a <piece> inside a .cg-wrap). */
-function PieceIcon({ code }: { code: PieceCode }) {
+/** The board's own drawing of a piece (chessground draws a <piece> inside a .cg-wrap); also the puzzle editor's palette. */
+export function PieceIcon({ code }: { code: PieceCode }) {
   const { color, role } = pieceOf(code);
   return (
     <span

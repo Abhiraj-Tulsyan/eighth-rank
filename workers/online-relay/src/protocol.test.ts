@@ -6,7 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   attemptOf,
   CLOSE_CODES,
@@ -15,13 +15,19 @@ import {
   fromBase64url,
   handshakeAttempt,
   hasHeader,
+  isVoiceType,
   nextUtcMidnight,
+  OLD_VERSION,
   ROOM_PATTERN,
   readControl,
   readSealed,
   readU64,
+  SUBPROTOCOL,
+  subprotocolOf,
   toBase64url,
   u64,
+  VOICE_CONTROL_MAX,
+  VOICE_TYPES,
 } from "./protocol";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
@@ -66,25 +72,99 @@ describe("control messages: JSON objects with a string type, at most 256 bytes",
   });
 });
 
+describe("voice messages (§11): the five voice types may be up to 4,096 bytes", () => {
+  const sized = (type: string, n: number, char = "a") => {
+    const base = `{"type":"${type}","sdp":""}`;
+    return `${base.slice(0, -2)}${char.repeat(n - base.length)}"}`;
+  };
+
+  test("the types", () => {
+    expect(VOICE_TYPES).toEqual([
+      "voice-check",
+      "voice-open",
+      "voice-answer",
+      "voice-replace",
+      "voice-close",
+    ]);
+    expect(VOICE_CONTROL_MAX).toBe(4096);
+    for (const type of VOICE_TYPES) expect(isVoiceType(type)).toBe(true);
+    for (const type of ["voice-ready", "voice-offer", "voice", "start", ""])
+      expect(isVoiceType(type)).toBe(false);
+  });
+
+  test.each(VOICE_TYPES)("%s: 4,096 bytes are read, 4,097 are not (UTF-8 bytes)", (type) => {
+    expect(Buffer.byteLength(sized(type, 4096), "utf8")).toBe(4096);
+    expect(readControl(sized(type, 4096))?.type).toBe(type);
+    expect(readControl(sized(type, 4097))).toBeNull();
+    // Two-byte characters: under 4,096 characters, over 4,096 bytes.
+    const wide = `{"type":"${type}","sdp":"${"é".repeat(2100)}"}`;
+    expect(wide.length).toBeLessThan(VOICE_CONTROL_MAX);
+    expect(readControl(wide)).toBeNull();
+  });
+
+  test("any other type over 256 bytes is still refused, even one that starts with voice-", () => {
+    expect(readControl(sized("voice-ready", 257))).toBeNull();
+    expect(readControl(sized("start", 257))).toBeNull();
+    expect(readControl(sized("voice-check", 257))?.type).toBe("voice-check");
+  });
+});
+
+describe("a huge text (the runtime takes up to 32 MiB): refused by its length, before it is encoded or parsed", () => {
+  test("8 MiB of text is refused without encoding or parsing it", () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const huge = `{"type":"voice-open","sdp":"${"a".repeat(8 * 1024 * 1024)}"}`;
+      expect(readControl(huge)).toBeNull();
+      expect(encode).not.toHaveBeenCalled();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
+  test("4,097 characters are over the limit whatever they are; 4,096 one-byte characters are read", () => {
+    const sized = (n: number) => `{"type":"voice-open","sdp":"${"a".repeat(n - 30)}"}`;
+    expect(sized(4096)).toHaveLength(4096);
+    expect(readControl(sized(4096))?.type).toBe("voice-open");
+    expect(readControl(sized(4097))).toBeNull();
+  });
+});
+
 describe("frame headers (§3)", () => {
-  const handshake = (length: number, head = [1, 1, 0, 1]) => {
+  const handshake = (length: number, head = [2, 1, 0, 1]) => {
     const b = new Uint8Array(length);
     b.set(head.slice(0, length));
     return b;
   };
 
-  test("a handshake frame is 5 to 64 bytes: version 1, kind 1, its sender, and its join attempt (1 to 3)", () => {
+  test("a handshake frame is 5 to 64 bytes: version 2, kind 1, its sender, and its join attempt (1 to 3)", () => {
     expect(handshakeAttempt(handshake(4), "creator")).toBeNull();
     expect(handshakeAttempt(handshake(5), "creator")).toBe(1);
     expect(handshakeAttempt(handshake(64), "creator")).toBe(1);
     expect(handshakeAttempt(handshake(65), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 2]), "joiner")).toBe(2);
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 3]), "joiner")).toBe(3);
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [2, 1, 0, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 2, 0, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 0, 0]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 0, 4]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 2]), "joiner")).toBe(2);
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 3]), "joiner")).toBe(3);
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [3, 1, 0, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 2, 0, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 0, 0]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 0, 4]), "creator")).toBeNull();
+  });
+
+  test("frames of protocol 1 (0.6.0) are not read: only protocol 2's", () => {
+    expect(OLD_VERSION).toBe(1);
+    const v1 = handshake(37, [1, 1, 0, 1]);
+    expect(handshakeAttempt(v1, "creator")).toBeNull();
+    const frame = new Uint8Array(296);
+    frame.set([1, 2, 0, 0, 0, 0, 0, 1]);
+    expect(readSealed(frame, "creator")).toBeNull();
+    frame[0] = 2;
+    expect(readSealed(frame, "creator")).toMatchObject({ game: 1, seq: 0 });
+    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner")).toBe(false);
+    expect(subprotocolOf(1)).toBe("eighth-rank.1");
+    expect(SUBPROTOCOL).toBe("eighth-rank.2");
   });
 
   test("a control message names its attempt as a whole number", () => {
@@ -96,14 +176,14 @@ describe("frame headers (§3)", () => {
   });
 
   test("hasHeader checks all four bytes", () => {
-    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner")).toBe(true);
-    expect(hasHeader(bytes(1, 2, 1, 0, 9), 2, "joiner")).toBe(true);
-    expect(hasHeader(bytes(1, 2, 1), 2, "joiner")).toBe(false);
+    expect(hasHeader(bytes(2, 2, 1, 0), 2, "joiner")).toBe(true);
+    expect(hasHeader(bytes(2, 2, 1, 0, 9), 2, "joiner")).toBe(true);
+    expect(hasHeader(bytes(2, 2, 1), 2, "joiner")).toBe(false);
   });
 
   test("a sealed frame is 296 bytes, or 320 with its receipt; game and sequence are big-endian", () => {
     const frame = new Uint8Array(296);
-    frame.set([1, 2, 0, 0, 0x01, 0x02, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
+    frame.set([2, 2, 0, 0, 0x01, 0x02, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
     expect(readSealed(frame, "creator")).toMatchObject({ game: 0x01020304, seq: 0x0102, receipt: null });
     const resend = concat(frame, new Uint8Array(24).fill(7));
     const read = readSealed(resend, "creator");
@@ -119,7 +199,7 @@ describe("frame headers (§3)", () => {
 
   test("sequence 0 (a sync) is valid; sequence numbers must fit a JSON number (below 2^53)", () => {
     const frame = new Uint8Array(296);
-    frame.set([1, 2, 1, 0]);
+    frame.set([2, 2, 1, 0]);
     expect(readSealed(frame, "joiner")?.seq).toBe(0);
     const view = new DataView(frame.buffer);
     view.setBigUint64(8, 2n ** 53n - 1n);

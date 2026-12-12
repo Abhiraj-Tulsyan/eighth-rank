@@ -69,6 +69,10 @@ Each milestone ends with a working app and its own tests.
   lessons on the rules (each piece, capturing, check, mate, castling, en
   passant, promotion, stalemate, draws), every step done on the board and
   every mistake explained with its FIDE article; progress kept in a setting.
+  *Done for the next release:* the 2026 World Championship match (Sindarov – Gukesh, 13 games),
+  so the World Championship games now run from 1886 to 2026; Learn → Championships with World
+  Rapid and World Blitz 2024 and 2025 (every board, each result checked against the official one;
+  2023 and earlier later, see src/features/learn/data/README.md); a Credits page in the status bar.
 - **Safety view and a coach in plain words.** *Shipped in 0.4.0:* a switch next to the
   board marks your pieces that can be taken for free and draws the opponent's threats; after an
   inaccuracy or worse, one sentence says why (mate allowed or missed, a piece left hanging, a
@@ -79,6 +83,9 @@ Each milestone ends with a working app and its own tests.
   ONNX Runtime: Kokoro speaks, Cohere Transcribe 2.0 Nano listens, and
   misheard words are matched to the legal moves by sound. Still to come:
   listening on Intel Macs.
+- **Several online games at once.** Planned, after the work on making online play robust: up
+  to five live games at a time, a **Live games** list showing for each game whose move it is
+  and both clocks, display names sent inside the encryption, and one voice call at a time.
 - **Android.** Stockfish runs as a native library or WASM, behind the same
   engine interface.
 - **Public website.** Next.js. It can reuse the app's design.

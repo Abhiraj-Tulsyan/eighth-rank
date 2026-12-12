@@ -74,8 +74,14 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::my_puzzles_due_count,
             commands::my_puzzles_record,
             commands::my_puzzles_delete,
+            commands::custom_puzzles_list,
+            commands::custom_puzzles_create,
+            commands::custom_puzzles_update,
+            commands::custom_puzzles_delete,
             commands::update_check::<R>,
+            commands::update_prepare::<R>,
             commands::update_install::<R>,
+            commands::update_quit::<R>,
             commands::error_report_prepare,
             commands::error_report_send,
             commands::open_link,
@@ -90,6 +96,10 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::online_join::<R>,
             commands::online_accept,
             commands::online_send,
+            commands::online_call,
+            commands::online_chat,
+            commands::online_call_device,
+            commands::call_devices,
             commands::online_leave::<R>,
             commands::online_saved::<R>,
             commands::online_resume::<R>,
@@ -103,7 +113,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
 }
 
 /// The commands' handler: tauri-specta's, plus in online-test builds the
-/// test-only `online_test_log` (kept out of the generated bindings).
+/// test-only `online_test_log` and `online_test_corrupt_board` (kept out of
+/// the generated bindings, and out of every release: scripts/check-no-test-hooks.mjs).
 pub fn with_test_commands<R, F>(
     specta: F,
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static
@@ -114,9 +125,15 @@ where
     #[cfg(feature = "online-test")]
     {
         let extra: Box<dyn Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync> =
-            Box::new(tauri::generate_handler![commands::online_test_log]);
+            Box::new(tauri::generate_handler![
+                commands::online_test_log,
+                commands::online_test_corrupt_board
+            ]);
         move |invoke: tauri::ipc::Invoke<R>| {
-            if invoke.message.command() == "online_test_log" {
+            if matches!(
+                invoke.message.command(),
+                "online_test_log" | "online_test_corrupt_board"
+            ) {
                 extra(invoke)
             } else {
                 specta(invoke)

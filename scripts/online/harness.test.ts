@@ -3,14 +3,15 @@
  * chaos command line, the launcher's app settings and guide, and the relay's
  * local configuration (which must never reach the owner's Cloudflare account).
  */
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appEnv, DEFAULT_PORTS, guide, primaryMonitor, sideBySide } from "../online-local.mjs";
 import { HELP, requestFor, summary } from "./chaos.mjs";
 import { normalFaults } from "./chaos-proxy.mjs";
 import { codeValid, codeValues, wrongCodeFor } from "./codes.mjs";
-import { devConfig, RELAY_DIR, wranglerEnv } from "./relay.mjs";
+import { devConfig, RELAY_DIR, readVoiceKeys, voiceVars, wranglerEnv } from "./relay.mjs";
 
 describe("game codes", () => {
   it("agree with the codes Rust made (docs/online-bindings.md)", () => {
@@ -210,5 +211,60 @@ describe("the local relay's settings", () => {
       WRANGLER_SEND_METRICS: "false",
       WRANGLER_HIDE_BANNER: "true",
     });
+  });
+});
+
+describe("voice settings for the local relay", () => {
+  const appId = "a".repeat(32);
+  const secret = "S3cr3t-".repeat(9);
+
+  it("go into .dev.vars as the relay reads them, with a made-up limit", () => {
+    expect(voiceVars({ appId, secret })).toEqual([
+      `REALTIME_APP_ID=${appId}`,
+      `REALTIME_APP_SECRET=${secret}`,
+      "VOICE_MONTHLY_LIMIT_GB=1",
+    ]);
+    expect(voiceVars({ appId, secret, limitGb: "0.5", apiBase: "http://127.0.0.1:9000/v1" })).toEqual([
+      `REALTIME_APP_ID=${appId}`,
+      `REALTIME_APP_SECRET=${secret}`,
+      "VOICE_MONTHLY_LIMIT_GB=0.5",
+      "REALTIME_API_BASE=http://127.0.0.1:9000/v1",
+    ]);
+  });
+
+  it("refuse keys that do not look like keys, without showing them", () => {
+    for (const bad of ["", "short", "has space in it", "line\nbreak-1234", "é".repeat(20)]) {
+      let message = "";
+      try {
+        voiceVars({ appId: bad, secret });
+      } catch (err) {
+        message = String(err);
+      }
+      expect(message).toContain("not shown");
+      if (bad) expect(message).not.toContain(bad);
+      expect(message).not.toContain(secret);
+    }
+    expect(() => voiceVars({ appId, secret, limitGb: "lots" })).toThrow("number of GB");
+  });
+
+  it("are read from <prefix>-app-id and <prefix>-app-secret, trimmed; a missing file is named, not shown", () => {
+    const dir = mkdtempSync(join(tmpdir(), "voice-keys-"));
+    try {
+      const prefix = join(dir, "realtime-test");
+      writeFileSync(`${prefix}-app-id`, `${appId}\n`);
+      writeFileSync(`${prefix}-app-secret`, ` ${secret} \n`);
+      expect(readVoiceKeys(prefix)).toEqual({ appId, secret });
+      rmSync(`${prefix}-app-secret`);
+      expect(() => readVoiceKeys(prefix)).toThrow(`cannot read ${prefix}-app-secret: ENOENT`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never sit in wrangler.toml's [vars] (a var there would replace the secret)", () => {
+    const toml = readFileSync(join(RELAY_DIR, "wrangler.toml"), "utf8");
+    const vars = /\[vars\]\n([\s\S]*?)\n\[/.exec(toml)?.[1] ?? "";
+    for (const name of ["REALTIME_APP_ID", "REALTIME_APP_SECRET", "VOICE_MONTHLY_LIMIT_GB"])
+      expect(vars).not.toMatch(new RegExp(`^${name}\\s*=`, "m"));
   });
 });

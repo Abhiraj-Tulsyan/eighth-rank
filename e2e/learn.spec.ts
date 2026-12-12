@@ -41,14 +41,7 @@ test.describe("learn: the menu", () => {
     const nav = page.getByRole("navigation", { name: "Main" });
     const learn = nav.getByRole("link", { name: "Learn", exact: true });
     const section = (name: string) => nav.getByRole("link", { name, exact: true });
-    const names = [
-      "Basics",
-      "Tactics and mates",
-      "Board vision",
-      "Openings",
-      "Endgames",
-      "World Championships",
-    ];
+    const names = ["Basics", "Tactics and mates", "Board vision", "Openings", "Endgames", "Championships"];
     await expect(learn).toHaveAttribute("aria-expanded", "false");
     await expect(section("Basics")).toHaveCount(0); // folded away: not shown, not reachable
 
@@ -95,7 +88,7 @@ test.describe("learn: the menu", () => {
         });
       }, fontScale);
       await openApp(page);
-      await openLearnSection(page, "World Championships");
+      await openLearnSection(page, "Championships");
       const nav = page.getByRole("navigation", { name: "Main" });
       // Every label inside the menu's width (a long one wraps) and every link at least 24 px high.
       const outside = await nav.evaluate((el) => {
@@ -217,7 +210,8 @@ test.describe("learn: endgames", () => {
 test.describe("learn: World Championship games", () => {
   test("opens a game, steps through it, and opens it in Analysis", async ({ page }) => {
     await openLearn(page);
-    await openSection(page, "World Championships");
+    await openSection(page, "Championships");
+    await expect(page.getByRole("tab", { name: "Matches" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "1886 · Steinitz – Zukertort" }).click();
     await page.getByRole("button", { name: "Game 1: Zukertort – Steinitz, 0-1" }).click();
     await expect(page.getByTestId("wcc-game")).toHaveText("Zukertort – Steinitz · 0-1");
@@ -231,6 +225,104 @@ test.describe("learn: World Championship games", () => {
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
     await page.keyboard.press("End");
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bf4"); // 46...Bf4, 0-1
+  });
+});
+
+test.describe("learn: World Rapid and World Blitz", () => {
+  /** Learn → Championships → World Rapid (or Blitz). */
+  async function openPart(page: Page, part: "World Rapid" | "World Blitz") {
+    await openLearn(page);
+    await openSection(page, "Championships");
+    await page.getByRole("tab", { name: part }).click();
+    await expect(page.getByRole("list", { name: `${part} editions` })).toBeVisible();
+  }
+
+  test("browses an edition: year and section, a round, its boards, a game; back the same way", async ({
+    page,
+  }) => {
+    await openPart(page, "World Rapid");
+    const editions = page.getByRole("list", { name: "World Rapid editions" });
+    // 2024 and 2025, open and women's; the champion as FIDE reported them.
+    await expect(editions.getByRole("button")).toHaveCount(4);
+    const open2025 = editions.getByRole("button", { name: "World Rapid 2025 · Open" });
+    await expect(open2025).toContainText("Magnus Carlsen");
+    expect(await panelOverflow(page), "the editions").toEqual([]);
+
+    await open2025.click();
+    await expect(page.getByTestId("swiss-section")).toHaveText("World Rapid 2025 · Open");
+    await expect(page.getByTestId("swiss-champion")).toHaveText("Champion: Magnus Carlsen");
+    const rounds = page.getByRole("list", { name: "Rounds" });
+    await expect(rounds.getByRole("button")).toHaveCount(13);
+    await rounds.getByRole("button", { name: /^Round 1, / }).click();
+
+    await expect(page.getByTestId("swiss-round")).toHaveText("Round 1");
+    const boards = page.getByRole("list", { name: "Boards" });
+    await expect(boards.getByRole("button").first()).toHaveAccessibleName(
+      "Board 1: Carlsen, Magnus – Lodici, Lorenzo, 1-0",
+    );
+    expect(await panelOverflow(page), "a round's boards").toEqual([]);
+    await boards.getByRole("button").first().click();
+
+    await expect(page.getByTestId("wcc-game")).toHaveText("Carlsen, Magnus – Lodici, Lorenzo · 1-0");
+    await expect(page.getByTestId("wcc-game-detail")).toHaveText(
+      "Round 1, board 1 · FIDE World Rapid Championship 2025 · Doha · 2025.12.26",
+    );
+    expect((await moves(page)).slice(0, 4)).toEqual(["d4", "Nf6", "c4", "e6"]);
+    await page.keyboard.press("End");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Nf3"); // 47.Nf3, 1-0
+    expect(await panelOverflow(page), "the game").toEqual([]);
+
+    await page.getByRole("button", { name: "Back to the games" }).click();
+    await expect(page.getByTestId("swiss-round")).toHaveText("Round 1");
+    await page.getByRole("button", { name: "All rounds" }).click();
+    await expect(rounds).toBeVisible();
+    await page.getByRole("button", { name: "All editions" }).click();
+    await expect(editions).toBeVisible();
+  });
+
+  test("a player filter lists every game of that player in the edition", async ({ page }) => {
+    await openPart(page, "World Rapid");
+    await page.getByRole("button", { name: "World Rapid 2025 · Open" }).click();
+    const find = page.getByRole("textbox", { name: "Find a player" });
+    await find.fill("c");
+    await expect(page.getByTestId("swiss-found")).toHaveText("Type at least two letters of a name");
+    await find.fill("zzzz");
+    await expect(page.getByTestId("swiss-found")).toHaveText("No player of that name");
+    await find.fill("carlsen");
+    // He played all 13 rounds.
+    await expect(page.getByTestId("swiss-found")).toHaveText("13 games");
+    const games = page.getByRole("list", { name: "Games of the player" }).getByRole("button");
+    await expect(games).toHaveCount(13);
+    for (const name of await games.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))) {
+      expect(name).toMatch(/^Round \d+, board \d+: .*Carlsen, Magnus/);
+    }
+    expect(await panelOverflow(page), "a player's games").toEqual([]);
+
+    await games.first().click();
+    await expect(page.getByTestId("wcc-game")).toHaveText("Carlsen, Magnus – Lodici, Lorenzo · 1-0");
+    await page.getByRole("button", { name: "Back to the games" }).click();
+    await expect(find).toHaveValue("carlsen"); // back to the same list
+    await expect(games).toHaveCount(13);
+  });
+
+  test("World Blitz: the knockout after the Swiss, each game a round of its own", async ({ page }) => {
+    await openPart(page, "World Blitz");
+    await page.getByRole("button", { name: "World Blitz 2025 · Open" }).click();
+    const rounds = page.getByRole("list", { name: "Rounds" });
+    // FIDE's format since 2025: 19 Swiss rounds, then semi-finals and a final of four games each.
+    await expect(rounds.getByRole("button")).toHaveCount(27);
+    await rounds.getByRole("button", { name: "Final, game 4, 1 game" }).click();
+    const boards = page.getByRole("list", { name: "Boards" });
+    await expect(boards.getByRole("button")).toHaveCount(1);
+    await expect(boards.getByRole("button")).toHaveAccessibleName(
+      "Board 1: Abdusattorov, Nodirbek – Carlsen, Magnus, 0-1",
+    );
+
+    // Each part keeps its place: the matches and back.
+    await page.getByRole("tab", { name: "Matches" }).click();
+    await expect(page.getByRole("list", { name: "World Championship matches" })).toBeVisible();
+    await page.getByRole("tab", { name: "World Blitz" }).click();
+    await expect(page.getByTestId("swiss-round")).toHaveText("Final, game 4");
   });
 });
 

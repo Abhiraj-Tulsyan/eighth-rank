@@ -22,6 +22,7 @@ import {
   currentFen,
   currentPosition,
   describeOutcome,
+  exploreDests,
   gameOutcome,
   legalDests,
   needsPromotion,
@@ -54,7 +55,7 @@ import { type Evaluator, engineStep, holdAsPlayStep, useDrawsStore } from "./dra
 import { sideName } from "./explain";
 import { DRAW_LESSONS, type DrawLesson, type DrawStep, type PracticeStep } from "./lessons";
 import { learnerMoves, learnerToMove, type PracticeSession } from "./practice";
-import { marksOf, nextToEvaluate, positionOver, type TrySession } from "./tryMoves";
+import { marksOf, nextToEvaluate, type TrySession, tryKind } from "./tryMoves";
 import { DRAWS_DEPTH } from "./verdict";
 
 const draws = useDrawsStore.getState;
@@ -525,7 +526,7 @@ function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Colo
         fen={fen}
         orientation={orientation}
         turnColor={pos.turn}
-        dests={legalDests(pos)}
+        dests={exploreDests(pos)}
         lastMove={last ? [last.from, last.to] : undefined}
         check={checkedColor(pos)}
         coordinates
@@ -562,12 +563,26 @@ function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Colo
 function TryMoves({ trial }: { trial: TrySession }) {
   const engineError = useDrawsStore((s) => s.engineError);
   useMoveSounds(trial.game);
+  const kind = tryKind(trial.game.startFen);
   const marks = marksOf(trial);
   const tried = trial.game.moves.length > 0;
   const last = trial.game.moves.at(-1);
   const lastMark = marks.at(-1);
   const marking = nextToEvaluate(trial) !== null && !engineError;
   const over = gameOutcome(currentPosition(trial.game));
+  if (kind === "none") {
+    const turn = positionFromFen(trial.game.startFen).turn;
+    return (
+      <div className={css.try} data-testid="draws-try">
+        <Text size="sm" fw={600}>
+          Try moves
+        </Text>
+        <Text size="sm" c="dimmed" data-testid="draws-try-none">
+          {turn === "white" ? "White" : "Black"} has no legal move here, so there is nothing to try.
+        </Text>
+      </div>
+    );
+  }
   return (
     <div className={css.try} data-testid="draws-try">
       <Group gap="xs" justify="space-between">
@@ -609,11 +624,18 @@ function TryMoves({ trial }: { trial: TrySession }) {
             </Text>
           )
         )}
-        {over && (
-          <Text size="sm" fw={600} data-testid="draws-try-over">
-            {describeOutcome(over)}
-          </Text>
-        )}
+        {over?.kind === "insufficientMaterial"
+          ? tried && (
+              <Text size="sm" fw={600} data-testid="draws-try-dead">
+                Dead position: whatever either side plays, nobody can ever checkmate. It stays a draw, so no
+                move is better than another.
+              </Text>
+            )
+          : over && (
+              <Text size="sm" fw={600} data-testid="draws-try-over">
+                {describeOutcome(over)}
+              </Text>
+            )}
       </div>
     </div>
   );
@@ -751,7 +773,7 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
             )}
           </Group>
         )}
-        {step.kind === "question" && trial && !positionOver(step.fen) && <TryMoves trial={trial} />}
+        {step.kind === "question" && trial && <TryMoves trial={trial} />}
       </div>
     </ScrollArea>
   );
@@ -854,7 +876,7 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
   const board =
     step.kind === "practice" && practice ? (
       <PracticeBoard session={practice} />
-    ) : step.kind === "question" && trial && !positionOver(step.fen) ? (
+    ) : step.kind === "question" && trial && tryKind(step.fen) !== "none" ? (
       <TryBoard trial={trial} orientation={learnerOf(step.fen)} />
     ) : (
       <StepBoard step={step} state={state} />

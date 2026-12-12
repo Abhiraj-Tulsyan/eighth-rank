@@ -2,7 +2,7 @@
  * What online play says, in plain words (docs/online-play.md §10, §11;
  * docs/online-bindings.md). Pure functions: the time is passed in.
  */
-import type { OnlineEnd, OnlineGate } from "./backend";
+import type { CallNotice, ChatNotice, OnlineEnd, OnlineGate } from "./backend";
 import type { CodeReading } from "./code";
 
 /** "in 3 h 12 min", "in 12 min", "in less than a minute": until `at`, rounded up to the minute. */
@@ -176,4 +176,51 @@ export function codeHint(reading: CodeReading): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * What a call says, in plain words (docs/voice-channel-plan.md §4.5; the
+ * owner's own words for the first four).
+ */
+export const CALL_NOTICES: Record<CallNotice, string> = {
+  notThisMonth: "Voice is not available this month.",
+  notNow: "Voice is not available right now.",
+  network:
+    "Voice could not connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes on.",
+  declined: "Your friend declined.",
+  noAnswer: "No answer.",
+  missed: "You missed a call from your friend.",
+  ended: "Call ended.",
+  dropped: "Call ended: your connection to the server dropped.",
+  tooLong: "Call ended: it reached the longest a call can last.",
+  lost: "Voice was lost. Call again?",
+  friendFailed: "Your friend's network blocked the call. The game goes on.",
+  noMicrophone: "No microphone found.",
+  noSpeaker: "No speaker found.",
+};
+
+/** Said instead of Talk when the friend's app cannot take calls. */
+export const FRIEND_TOO_OLD = "Your friend's app is too old for calls.";
+
+/** What chat's consent says, in plain words (chat asks first; owner, 2026-12-12). */
+export const CHAT_NOTICES: Record<ChatNotice, string> = {
+  declined: "Your friend declined.",
+  noAnswer: "No answer.",
+  missed: "You missed an invitation to chat.",
+  ended: "Chat ended.",
+};
+
+/** Said in the chat when the friend's app is older (0.6.0): it cannot be asked. */
+export const FRIEND_OLD_CHAT = "Your friend's app is older, so chat is open without asking.";
+
+/** What both apps show when the boards differ (protocol 2; `board.ts`). */
+export const MISMATCH_TITLE = "Your boards don't match: the game stops.";
+
+/** The line under it: where it was found, and by whose app. */
+export function mismatchReason(end: { by: string; ply: number; on: "move" | "sync" }, role: string): string {
+  const moves = `${end.ply} ${end.ply === 1 ? "move" : "moves"}`;
+  const where =
+    end.on === "move" ? `after ${moves}` : `when the two apps compared the whole board after ${moves}`;
+  const who = end.by === role ? "This app" : "Your friend's app";
+  return `${who} found a different position ${where}. The game is kept unfinished, with no winner.`;
 }

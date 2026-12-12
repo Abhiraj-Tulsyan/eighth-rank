@@ -49,7 +49,8 @@ function headersOf(pgn: string): Map<string, string> {
   return headers;
 }
 
-function gameOf(pgn: string): ChampionshipGame {
+/** A game's basic headers, read from its PGN text; a missing header is a data error. */
+export function gameOf(pgn: string): ChampionshipGame {
   const h = headersOf(pgn);
   const text = (name: string) => {
     const value = h.get(name);
@@ -76,12 +77,17 @@ function gameOf(pgn: string): ChampionshipGame {
   };
 }
 
-/** Splits the games file into matches, as the index lists them. */
-export function parseChampionships(pgn: string, index: readonly MatchInfo[]): Match[] {
-  const texts = pgn
+/** A games file cut into its games' PGN texts (each game starts with its Event header). */
+export function splitGames(pgn: string): string[] {
+  return pgn
     .split(/\n(?=\[Event )/)
     .map((g) => g.trim())
     .filter(Boolean);
+}
+
+/** Splits the games file into matches, as the index lists them. */
+export function parseChampionships(pgn: string, index: readonly MatchInfo[]): Match[] {
+  const texts = splitGames(pgn);
   const wanted = index.reduce((sum, m) => sum + m.games, 0);
   if (texts.length !== wanted) {
     throw new ChampionshipDataError(`the index lists ${wanted} games, the file has ${texts.length}`);

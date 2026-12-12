@@ -1,0 +1,60 @@
+year	section	round	board	white	black	result	change
+2025	rapid-open	Round 1	21	Andreikin, Dmitry	Karthik Venkataraman	0-1	left out: no moves (unplayed)
+2025	rapid-open	Round 5	87	Zverev, Lev	Jacobson, Brandon	1-0	left out: the official result is + - - (chess-results.com tournament 1313074, round 5)
+2025	rapid-open	Round 5	89	Sapenov, Daniyal	Mendonca, Leon Luke	1/2-1/2	cut after 88... Nxf7: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-open	Round 6	81	Ganguly, Surya Shekhar	Bai, Adelard	1/2-1/2	cut after 79. Kxg8: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-open	Round 7	25	Motylev, Alexander	Amar, Elham	1/2-1/2	cut after 151... Kxh1: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-open	Round 9	46	Bjerre, Jonas Buhl	Ibrahimli, Murad	1/2-1/2	cut after 82. Kxg4: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-open	Round 12	110	Anwoir,Tarik	Suleymenov, Alisher	1/2-1/2	cut after 71. Kxb8: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-women	Round 3	9	Maltsevskaya, Aleksandra	Song, Yuxin	1/2-1/2	cut after 70. Kxg7: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-women	Round 7	1	Batsiashvili, Nino	Goryachkina, Aleksandra	1/2-1/2	cut after 68... Kxh2: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-women	Round 9	37	Shvedova, Alexandra	Kirtadze, Anastasia	1/2-1/2	cut after 81. Kxf2: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	rapid-women	Round 9	62	Dwilewicz, Katarzyna	Jiang, Tianyu	1/2-1/2	cut after 94... Kxg4: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 5	86	Keymer, Vincent	Khubukshanov, Erdem	0-1	left out: the official result is ½ - ½ (chess-results.com tournament 1313076, round 5)
+2025	blitz-open	Round 7	12	Paravyan, David	Duda, Jan-Krzysztof	1/2-1/2	cut after 139. Bxe2: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 7	45	Hakobyan, Aram	Tsaruk, Maksim	1/2-1/2	cut after 76... Kxh1: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 7	98	Motylev, Alexander	Harshavardhan G B	1/2-1/2	cut after 70... Bxb5: Kxb5 Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 8	63	Mitrabha, Guha	Tin, Jingyao	1/2-1/2	cut after 108. Nxg5: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 9	124	Alsaqer, Meshal	Alkhuriji, Abdulaziz N	1/2-1/2	cut after 65. Kxb5: Ke5 Kc5 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 10	125	Al-Mansouri, Fahad	Alsaqer, Meshal	1-0	left out: the official result is + - - (chess-results.com tournament 1313076, round 10)
+2025	blitz-open	Round 11	53	Theodorou, Nikolas	Hong, Andrew	1/2-1/2	cut after 66... Kxa7: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 12	26	Robson, Ray	Hovhannisyan, Robert	1/2-1/2	cut after 136... Kxe1: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 14	65	Morris, James	Sychev, Klementy	0-1	left out: no moves (unplayed)
+2025	blitz-open	Round 18	72	Kobalia, Mikhail	Kadric, Denis	1/2-1/2	cut after 66. Bxb3: Kxb3 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-open	Round 18	103	Bodemar, Jonathan	Chigaev, Maksim	1-0	left out: the official result is + - - (chess-results.com tournament 1313076, round 18)
+2025	blitz-open	Round 19	4	Nepomniachtchi, Ian	Vachier-Lagrave, Maxime	1/2-1/2	cut after 77. Kxg6: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-women	Round 13	4	Muzychuk, Anna	Song, Yuxin	1/2-1/2	cut after 80... Kxf2: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2025	blitz-women	Round 14	32	Nguyen Hong Anh	Charvi A	1/2-1/2	cut after 68... Kxc1: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 3	1	Dudin, Gleb	Carlsen, Magnus	1/2-1/2	cut after 70. Nxa5: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 3	30	Hardaway, Brewington	Bluebaum, Matthias	1/2-1/2	cut after 64. Kxh3: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 4	54	Jumabayev, Rinat	Isanzhulov, Arystan	1/2-1/2	cut after 85. Kxa4: Kd5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 5	19	Deac, Bogdan-Daniel	Petrosian, Tigran L.	1/2-1/2	cut after 105. Kxc3: Kd5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 5	41	Chirila, Ioan-Cristian	Le, Quang Liem	1/2-1/2	cut after 68... Kxg5: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 7	27	Ghaem Maghami, Ehsan	Gelfand, Boris	0-1	left out: the official result is - - + (chess-results.com tournament 1074690, round 7)
+2024	rapid-open	Round 10	54	Hovhannisyan, Robert	Tsaruk, Maksim	0-1	left out: no moves
+2024	rapid-open	Round 10	59	Escobar Forero, Alder	Chirila, Ioan-Cristian	1/2-1/2	left out: the official result is 0 - 1 (chess-results.com tournament 1074690, round 10)
+2024	rapid-open	Round 10	60	Sardana, Rishi	Grebnev, Aleksey	0-1	left out: the official result is ½ - ½ (chess-results.com tournament 1074690, round 10)
+2024	rapid-open	Round 10	66	Blohberger, Felix	Fressinet, Laurent	1-0	left out: no moves
+2024	rapid-open	Round 10	81	Thavandiran, Shiyam	Degenbaev, Aziz	1-0	left out: no moves
+2024	rapid-open	Round 10	83	Rosen, Eric	Christiansen, Johan-Sebastian	0-1	left out: no moves
+2024	rapid-open	Round 11	81	Dragnev, Valentin	Gaehwiler, Gabriel	1-0	left out: no moves
+2024	rapid-open	Round 11	83	Druska, Juraj	Soo, Kai Jie	1/2-1/2	left out: no moves
+2024	rapid-open	Round 11	85	Papasimakopoulos, Alexandros	Makoto, Rodwell	1/2-1/2	cut after 82. Kxh8: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 12	56	Suleymenov, Alisher	Donchenko, Alexander	1/2-1/2	cut after 100... Kxb7: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-open	Round 13	40	Jumabayev, Rinat	Ohanyan, Emin	1/2-1/2	cut after 81... Bxd6: Bxd6 Kxd6 (moves after a dead position, FIDE Laws 5.2.2)
+2024	rapid-women	Round 6	14	Zhao, Xue	Sargsyan, Anna M.	0-1	left out: the official result is 1 - 0 (chess-results.com tournament 1074691, round 6)
+2024	blitz-open	Round 1	7	Moradiabadi, Elshan	Duda, Jan-Krzysztof	0-1	left out: no moves
+2024	blitz-open	Round 1	77	George, Kevin	Benjamin, Joel	1/2-1/2	cut after 55... Kxh4: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 4	39	Abdusattorov, Nodirbek	Manafov, Vugar	1/2-1/2	cut after 104... Kxg6: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 5	22	Hakobyan, Aram	Bu, Xiangzhi	1/2-1/2	cut after 61... Bxg3: Ke4 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 5	76	Ghaem Maghami, Ehsan	Chasin, Nico	1/2-1/2	cut after 108. Kxg4: Ke6 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 6	92	Risteski, Emil	Fogo Esquivel, Levi Kalani Alexander	0-1	left out: no moves
+2024	blitz-open	Round 6	94	Pereira, Fabian	Ahmed, Nidal	1-0	left out: the official result is + - - (chess-results.com tournament 1074692, round 6)
+2024	blitz-open	Round 8	40	Hardaway, Brewington	Paravyan, David	1/2-1/2	cut after 59. Nxc5: Ke5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 8	65	Harsha Bharathakoti	Ohanyan, Emin	1/2-1/2	cut after 86... Nxf3: Kxf3 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 10	4	Dubov, Daniil	Niemann, Hans Moke	0-1	left out: no moves
+2024	blitz-open	Round 10	46	Rasulov, Vugar	Cheparinov, Ivan	1-0	left out: the official result is + - - (chess-results.com tournament 1074692, round 10)
+2024	blitz-open	Round 10	62	Saraci, Nderim	Chanda, Sandipan	1/2-1/2	cut after 55. Kxe3: Kf5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Round 12	36	Esipenko, Andrey	Liang, Awonder	1/2-1/2	cut after 69... Kxh6: Kd5 (moves after a dead position, FIDE Laws 5.2.2)
+2024	blitz-open	Final, tiebreaks	4	Carlsen, Magnus	Nepomniachtchi, Ian	1/2-1/2	left out: no moves
+2024	blitz-women	Round 8	52	Bodnaruk, Anastasia	Stanford, Sheila Barth	*	left out: no moves

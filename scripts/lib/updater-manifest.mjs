@@ -146,22 +146,48 @@ export function changelogSection(changelog, version) {
 export const CRITICAL_HEADING = "### Critical";
 
 /**
+ * The line in a version's CHANGELOG section that marks the release required
+ * (docs/signing.md, "Required updates"): copies from 0.7.0 cannot be used
+ * until it is installed. A required release is critical too.
+ */
+export const REQUIRED_HEADING = "### Required";
+
+/** Whether `section` has a line that is exactly `heading`. */
+function hasHeading(section, heading) {
+  if (!section) return false;
+  return section.split(/\r?\n/).some((line) => line.trim() === heading);
+}
+
+/**
  * Whether a version's CHANGELOG section (from `changelogSection`) marks it
- * critical: a line that is exactly `### Critical`. Installed copies then show
- * the update at every start until it is installed. Only the wording and how
- * often it is shown depend on it, never what is installed.
+ * required: a line that is exactly `### Required`. Copies from 0.7.0 then
+ * block until it is installed, but only after they have downloaded it and
+ * checked its signature (or, for .deb and .rpm, checked its signed entry and
+ * that the package is there).
+ */
+export function isRequired(section) {
+  return hasHeading(section, REQUIRED_HEADING);
+}
+
+/**
+ * Whether a version's CHANGELOG section (from `changelogSection`) marks it
+ * critical: a line that is exactly `### Critical`, or `### Required` (a
+ * required release is critical too, so copies before 0.7.0, which know only
+ * critical, ask at every start). Installed copies then show the update at
+ * every start until it is installed. Only the wording and how often it is
+ * shown depend on it, never what is installed.
  */
 export function isCritical(section) {
-  if (!section) return false;
-  return section.split(/\r?\n/).some((line) => line.trim() === CRITICAL_HEADING);
+  return hasHeading(section, CRITICAL_HEADING) || isRequired(section);
 }
 
 /**
  * Builds latest.json from update files and their signatures.
- * `files`: `{ name, url, signature }`, one per update file. `critical`: see
- * `isCritical` (written as true or false, so the file says it either way).
+ * `files`: `{ name, url, signature }`, one per update file. `critical` and
+ * `required`: see `isCritical` and `isRequired` (each written as true or
+ * false, so the file says it either way; required is always critical too).
  */
-export function buildManifest({ version, notes, pubDate, files, critical = false }) {
+export function buildManifest({ version, notes, pubDate, files, critical = false, required = false }) {
   const platforms = {};
   for (const file of files) {
     for (const platform of platformsFor(file.name)) {
@@ -170,7 +196,15 @@ export function buildManifest({ version, notes, pubDate, files, critical = false
       platforms[platform] = { signature: file.signature.trim(), url: file.url };
     }
   }
-  return { version, notes, pub_date: pubDate, critical: critical === true, platforms };
+  const isRequiredRelease = required === true;
+  return {
+    version,
+    notes,
+    pub_date: pubDate,
+    critical: critical === true || isRequiredRelease,
+    required: isRequiredRelease,
+    platforms,
+  };
 }
 
 /** The entries of `required` that `manifest` lacks. */

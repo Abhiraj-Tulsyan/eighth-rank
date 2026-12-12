@@ -5,7 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
-import { type OnlineBackend, type OnlineEvent, setOnlineBackend } from "./backend";
+import {
+  type OnlineBackend,
+  type OnlineEvent,
+  type OnlineLogEntry,
+  type OnlineMessage,
+  setOnlineBackend,
+} from "./backend";
+import { boardOfFen } from "./board";
+
+const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+
 import { codeHint } from "./messages";
 import {
   chatShown,
@@ -275,7 +285,14 @@ describe("the game", () => {
     await settle();
     mono += 4_200;
     expect(store().tryMove("g1", "f3")).toBe("played");
-    expect(hooks.sent().at(-1)).toEqual({ type: "move", ply: 2, uci: "g1f3", thinkMs: 4_200 });
+    expect(hooks.sent().at(-1)).toEqual({
+      type: "move",
+      ply: 2,
+      uci: "g1f3",
+      thinkMs: 4_200,
+      // The board after 1. e4 e5 2. Nf3 (FEN's first four fields, SHA-256, 8 bytes).
+      board: boardOfFen("rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -"),
+    });
   });
 
   it("refuses moves that are not yours to make, and redraws the board", async () => {
@@ -347,7 +364,9 @@ describe("the game", () => {
     expect(store().connection.state).toBe("reconnecting");
     store().tryMove("e2", "e4");
     await settle();
-    expect(session().unstamped).toEqual([{ type: "move", ply: 0, uci: "e2e4", thinkMs: 0 }]);
+    expect(session().unstamped).toEqual([
+      { type: "move", ply: 0, uci: "e2e4", thinkMs: 0, board: boardOfFen(FEN_AFTER_E4) },
+    ]);
     expect(session().settled).toBe(false);
     expect(sans()).toEqual(["e4"]);
     hooks.reconnect();
@@ -450,6 +469,148 @@ describe("the game", () => {
     store().offerRematch();
     await settle();
     expect(session().game).toBe(2);
+  });
+
+  it("both press Rematch at the same moment: the offers cross, and this app sends one accept (G3)", async () => {
+    await createdGame();
+    store().resign();
+    await settle();
+    store().offerRematch();
+    hooks.friendOffersRematch(); // sent before the friend's app saw ours
+    await settle(30);
+    // Rust starts the next game only on an accept: the window sends exactly one.
+    expect(hooks.sent()).toEqual([{ type: "resign" }, { type: "rematchOffer" }, { type: "rematchAccept" }]);
+    expect(session()).toMatchObject({ game: 2, you: "black" });
+  });
+
+  it("sends one accept for crossing offers: none while one is on its way or in the log, none after a leave (G3)", async () => {
+    await createdGame();
+    const said: OnlineMessage[] = [];
+    // Rust takes each message and never answers: what the window sends stays on its way.
+    setOnlineBackend({
+      ...backend,
+      send: (m) => {
+        said.push(m);
+        return new Promise<never>(() => {});
+      },
+    });
+    type Entry = OnlineLogEntry;
+    const mine = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      mine: true,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const friends = (seq: number, stamp: number, message: OnlineMessage): Entry => ({
+      ...mine(seq, stamp, message),
+      mine: false,
+    });
+    const log = (entries: Entry[], settled = true) =>
+      store().handle(
+        { type: "log", game: 1, entries, settled, horizon: 10_000, friendBoard: null },
+        store().flow,
+      );
+    const crossed = [
+      mine(1, 1_000, { type: "resign" }),
+      mine(2, 2_000, { type: "rematchOffer" }),
+      friends(1, 2_001, { type: "rematchOffer" }),
+    ];
+    // Not final yet (a stamp still unconfirmed): nothing.
+    log(crossed, false);
+    expect(said).toEqual([]);
+    // The friend's app accepted already (or left): Rust starts the next game on that, or never.
+    log([...crossed, friends(2, 2_500, { type: "rematchAccept" })]);
+    log([...crossed, friends(2, 2_500, { type: "leave" })]);
+    expect(said).toEqual([]);
+    // Final, agreed by the crossing offers, nobody accepted: one accept, and only one.
+    log(crossed);
+    log(crossed);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
+    // In the log now, unstamped: still one.
+    log([...crossed, { ...mine(3, 0, { type: "rematchAccept" }), stamp: null }]);
+    expect(said).toEqual([{ type: "rematchAccept" }]);
+  });
+
+  // Found by the impolite players (simTraces.test.ts): a message sent after the game (a rematch
+  // offer, chat) leaves the log unsettled until its receipt comes, and the final result went back
+  // to "waiting" meanwhile (and the Games row to unfinished). A final end now stays final while it
+  // stays the same.
+  it("a final result stays final while a rematch offer or a chat message sent after it waits for its receipt", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    hooks.friendMove("e7e5");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+    const result = stampedState(session()).end;
+    hooks.holdReceipts();
+    store().offerRematch();
+    await settle();
+    expect(session().settled).toBe(false); // our offer's stamp is not known yet
+    expect(isFinal(session())).toBe(true);
+    expect(stampedState(session()).end).toEqual(result);
+    hooks.chatOpens();
+    await settle();
+    store().sendChat("gg");
+    await settle();
+    expect(session().settled).toBe(false);
+    expect(isFinal(session())).toBe(true);
+    hooks.releaseReceipts();
+    await settle();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("the usual case: a final result with nothing sent after it is final, as before", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendResigns();
+    await settle();
+    expect(session().settled).toBe(true);
+    expect(session().finalEnd).not.toBeNull();
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("an end that is different from the one that was final is not taken as final on that account", async () => {
+    await createdGame();
+    const entry = (
+      mine: boolean,
+      seq: number,
+      stamp: number | null,
+      message: OnlineMessage,
+    ): OnlineLogEntry => ({
+      mine,
+      seq,
+      stamp,
+      delivered: true,
+      message,
+    });
+    const e4: OnlineMessage = { type: "move", ply: 0, uci: "e2e4", thinkMs: 0, board: "0000000000000000" };
+    const log = (entries: OnlineLogEntry[], settled: boolean, horizon: number | null) =>
+      store().handle({ type: "log", game: 1, entries, settled, horizon, friendBoard: null }, store().flow);
+    // The friend resigned at 2 000: final.
+    log([entry(true, 1, 1_000, e4), entry(false, 1, 2_000, { type: "resign" })], true, 2_000);
+    expect(isFinal(session())).toBe(true);
+    const first = session().finalEnd;
+    // A log (that could never come from Rust) where this app resigned first, not settled: the
+    // remembered end is not this one, so this one is not final.
+    log(
+      [
+        entry(true, 1, 1_000, e4),
+        entry(true, 2, 1_500, { type: "resign" }),
+        entry(false, 1, 2_000, { type: "resign" }),
+      ],
+      false,
+      2_000,
+    );
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "resignation", winner: "black" },
+    });
+    expect(isFinal(session())).toBe(false);
+    expect(session().finalEnd).toBe(first); // the first final end is what is remembered
   });
 
   it("shows a flag waiting for confirmation, then cancelled when the friend's move had come in time", async () => {
@@ -601,7 +762,10 @@ describe("the game", () => {
   it("ignores logs of other games, and a second start of the same game", async () => {
     await createdGame();
     const before = session();
-    store().handle({ type: "log", game: 7, entries: [], settled: true, horizon: 1 }, store().flow);
+    store().handle(
+      { type: "log", game: 7, entries: [], settled: true, horizon: 1, friendBoard: null },
+      store().flow,
+    );
     store().handle(
       {
         type: "started",
@@ -754,9 +918,95 @@ describe("chat (owner, 2026-12-12)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000_000);
   });
+  /** A game with chat open (we invited, the friend accepted). */
+  const chatting = async () => {
+    await createdGame();
+    await store().pressChat("invite");
+    hooks.friendAnswersChat(true);
+    await settle();
+    expect(store().chatConsent?.phase).toBe("open");
+  };
+
+  it("asks first: nothing goes before the friend accepts; Rust's words for each step reach the window", async () => {
+    await createdGame();
+    expect(store().chatConsent).toEqual({ available: "yes", phase: "idle", notice: null });
+    expect(store().sendChat("too early")).toBe(false);
+    await store().pressChat("invite");
+    await settle();
+    expect(store().chatConsent?.phase).toBe("inviting");
+    expect(store().sendChat("still early")).toBe(false);
+    hooks.friendAnswersChat(false);
+    await settle();
+    expect(store().chatConsent).toMatchObject({ phase: "idle", notice: "declined" });
+    await store().pressChat("dismiss");
+    await settle();
+    expect(store().chatConsent?.notice).toBeNull();
+    // The friend invites; we accept: open, and the panel unfolds for it.
+    store().setChatExpanded(false);
+    hooks.friendInvitesChat();
+    await settle();
+    expect(store().chatConsent?.phase).toBe("invited");
+    await store().pressChat("accept");
+    await settle();
+    expect(store().chatConsent?.phase).toBe("open");
+    expect(session().chat.expanded).toBe(true);
+    expect(store().sendChat("now")).toBe(true);
+    await settle();
+    // The friend ends it: closed again, with a word.
+    hooks.friendEndsChat();
+    await settle();
+    expect(store().chatConsent).toMatchObject({ phase: "idle", notice: "ended" });
+    later(1_000);
+    expect(store().sendChat("after")).toBe(false);
+    expect(hooks.chatPresses()).toEqual(["invite", "dismiss", "accept"]);
+    expect(hooks.sent()).toEqual([{ type: "chat", text: "now" }]);
+  });
+
+  it("a press Rust refuses says why, and the next one clears it", async () => {
+    await createdGame();
+    await store().pressChat("accept");
+    expect(store().chatPressError).toBe("There is no invitation to answer.");
+    expect(store().chatBusy).toBe(false);
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBeNull();
+  });
+
+  it("with an older friend's app chat is open without asking", async () => {
+    await createdGame();
+    hooks.chatAvailable("friendOld");
+    await settle();
+    expect(store().chatConsent).toEqual({ available: "friendOld", phase: "open", notice: null });
+    expect(store().sendChat("hello, old friend")).toBe(true);
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBe("Your friend's app is older, so chat is open without asking.");
+  });
+
+  it("a friend's message that came while chat was not open has no words, and is never shown", async () => {
+    await createdGame();
+    hooks.friendChats("before anyone agreed");
+    await settle();
+    expect(chatShown(session().chat)).toEqual([]);
+    expect(session().chat.unread).toBe(0);
+    await store().pressChat("invite");
+    hooks.friendAnswersChat(true);
+    hooks.friendChats("after");
+    await settle();
+    expect(shown()).toEqual(["Friend: after"]);
+  });
+
+  it("a new room starts with nothing of the last one's chat", async () => {
+    await chatting();
+    store().resign();
+    await settle();
+    await store().leave(); // after the game: the room is left
+    await settle();
+    expect(store().session).toBeNull();
+    await createdGame();
+    expect(store().chatConsent).toEqual({ available: "yes", phase: "idle", notice: null });
+  });
 
   it("shows yours at once, then as the log has it; the friend's as it comes; the game is untouched", async () => {
-    await createdGame();
+    await chatting();
     expect(store().sendChat("  Hello, Black!  ")).toBe(true);
     expect(chatShown(session().chat)).toMatchObject([
       { mine: true, text: "Hello, Black!", state: "sending" },
@@ -776,7 +1026,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("goes at most once a second: too soon is refused with a word, and the words stay to send", async () => {
-    await createdGame();
+    await chatting();
     expect(store().sendChat("one")).toBe(true);
     await settle();
     later(999);
@@ -794,50 +1044,25 @@ describe("chat (owner, 2026-12-12)", () => {
     expect(shown()).toEqual(["You: one", "You: two", "You: three"]);
   });
 
-  it("sends nothing blank, and nothing while muted or after online play ended", async () => {
-    await createdGame();
+  it("sends nothing blank, and nothing after online play ended", async () => {
+    await chatting();
     expect(store().sendChat("   ")).toBe(false);
-    store().setChatMuted(true);
-    expect(store().sendChat("hi")).toBe(false);
-    store().setChatMuted(false);
     hooks.end({ kind: "friendLeft" });
     await settle();
     expect(store().sendChat("hi")).toBe(false);
     expect(hooks.sent()).toEqual([]);
   });
 
-  it("muted: the friend's messages are not shown, then or later, and no count grows; the friend is not told", async () => {
-    await createdGame();
-    hooks.friendChats("before");
-    await settle();
-    store().setChatOpen(false);
-    store().setChatMuted(true);
-    expect(session().chat.unread).toBe(0);
-    hooks.friendChats("while muted");
-    hooks.friendChats("and again");
-    await settle();
-    expect(session().chat.unread).toBe(0);
-    expect(session().chat.hidden).toEqual(["1:friend:2", "1:friend:3"]);
-    store().setChatMuted(false);
-    store().setChatOpen(true);
-    hooks.friendChats("after");
-    await settle();
-    expect(shown()).toEqual(["Friend: before", "Friend: after"]);
-    // Muting is this app's own: nothing was sent about it.
-    expect(hooks.sent()).toEqual([]);
-    expect(hooks.calls().send).toBeUndefined();
-  });
-
   it("counts what comes while the chat is folded away or the game is not shown, until it is in view", async () => {
-    await createdGame();
+    await chatting();
     store().tryMove("e2", "e4");
     await settle();
-    store().setChatOpen(false);
+    store().setChatExpanded(false);
     hooks.friendChats("one");
     hooks.friendChats("two");
     await settle();
     expect(session().chat.unread).toBe(2);
-    store().setChatOpen(true);
+    store().setChatExpanded(true);
     expect(session().chat.unread).toBe(0);
     await store().leave(); // mid-game: only the view closes
     expect(session().hidden).toBe(true);
@@ -847,7 +1072,7 @@ describe("chat (owner, 2026-12-12)", () => {
     await store().returnToGame();
     expect(session().chat.unread).toBe(0);
     // Your own messages are never unread.
-    store().setChatOpen(false);
+    store().setChatExpanded(false);
     later(1_000);
     store().sendChat("yes");
     await settle();
@@ -855,7 +1080,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("a message that could not be sent says why, and its words come back to the box", async () => {
-    await createdGame();
+    await chatting();
     setOnlineBackend({
       ...backend,
       send: () => Promise.reject({ kind: "online", message: "No online game is running." }),
@@ -870,7 +1095,7 @@ describe("chat (owner, 2026-12-12)", () => {
   });
 
   it("keeps the conversation through a rematch, and a late message of the last game too", async () => {
-    await createdGame();
+    await chatting();
     store().sendChat("good luck");
     await settle();
     store().resign();
@@ -896,6 +1121,7 @@ describe("chat (owner, 2026-12-12)", () => {
         ],
         settled: true,
         horizon: null,
+        friendBoard: null,
       },
       store().flow,
     );
@@ -914,6 +1140,7 @@ describe("chat (owner, 2026-12-12)", () => {
         ],
         settled: true,
         horizon: null,
+        friendBoard: null,
       },
       store().flow,
     );
@@ -932,6 +1159,70 @@ describe("chat (owner, 2026-12-12)", () => {
     const chat = chatWithLog(newChat(), 1, entries, true);
     expect(chat.lines).toHaveLength(200);
     expect(chat.lines[0]?.text).toBe("line 51");
+  });
+});
+
+describe("the board check (protocol 2: every move and sync carries the board)", () => {
+  const mismatches = () => hooks.sent().filter((m) => m.type === "boardMismatch");
+
+  it("honest moves both ways, and a sync of the same board, never stop the game", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendMove("e7e5");
+    await settle();
+    store().tryMove("g1", "f3");
+    await settle();
+    hooks.friendSyncs(3);
+    hooks.friendSyncs(0);
+    await settle();
+    expect(shownState(session()).end).toBeNull();
+    expect(mismatches()).toEqual([]);
+  });
+
+  it("a friend's move claiming another board stops the game here at once, and the friend is told once", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendWrongBoard();
+    hooks.friendMove("e7e5");
+    await settle();
+    expect(shownState(session()).end).toEqual({ kind: "mismatch", by: "creator", ply: 2, on: "move" });
+    expect(mismatches()).toEqual([{ type: "boardMismatch", ply: 2, on: "move" }]);
+    // More of the friend's frames change nothing, and nothing is sent again.
+    hooks.friendMove("g8f6");
+    hooks.friendSyncs(1, "0000000000000000");
+    await settle();
+    expect(mismatches()).toHaveLength(1);
+    expect(shownState(session()).game.moves).toHaveLength(2);
+    // No move can be made, no rematch offered.
+    expect(store().tryMove("g1", "f3")).not.toBe("played");
+    store().offerRematch();
+    expect(hooks.sent().some((m) => m.type === "rematchOffer")).toBe(false);
+    expect(isFinal(session())).toBe(true);
+  });
+
+  it("a friend's sync stating another board stops it too; one ahead of this window waits", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendSyncs(3, "0000000000000000"); // the friend says 3 moves: we know 1
+    await settle();
+    expect(mismatches()).toEqual([]);
+    hooks.friendSyncs(1, "0123456789abcdef");
+    await settle();
+    expect(mismatches()).toEqual([{ type: "boardMismatch", ply: 1, on: "sync" }]);
+    expect(shownState(session()).end).toMatchObject({ kind: "mismatch", on: "sync", ply: 1 });
+  });
+
+  it("when the friend's app finds it, the game stops here too, and nothing is sent back", async () => {
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    hooks.friendFindsMismatch("move");
+    await settle();
+    expect(stampedState(session()).end).toEqual({ kind: "mismatch", by: "joiner", ply: 1, on: "move" });
+    expect(mismatches()).toEqual([]);
   });
 });
 

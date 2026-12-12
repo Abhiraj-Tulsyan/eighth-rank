@@ -107,9 +107,12 @@ export function takeHint(s: MySession): MySession {
   return { ...s, hinted: true };
 }
 
-/** The square of the piece to move now (the hint), or null when it is not your turn. */
-export function hintSquare(s: MySession): string | null {
-  return isYourTurn(s) ? (s.puzzle.solution[s.step]?.slice(0, 2) ?? null) : null;
+/**
+ * The move the hint points at (UCI): the solution's next move, or null when
+ * it is not your turn. The hint shows its piece first, then the move.
+ */
+export function hintMove(s: MySession): string | null {
+  return isYourTurn(s) ? (s.puzzle.solution[s.step] ?? null) : null;
 }
 
 /** How it went, for the schedule. */

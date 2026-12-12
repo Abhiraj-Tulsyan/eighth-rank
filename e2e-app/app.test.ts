@@ -495,6 +495,60 @@ describe("board vision (Learn)", () => {
   });
 });
 
+describe("championships (Learn)", () => {
+  it("World Rapid: an edition's round lists its boards, and a game opens move by move", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
+    const section = await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Championships"]');
+    await section.waitForClickable({ timeout: 10_000 });
+    await section.click();
+    const tab = await app.$('//*[@role="tab"][normalize-space(.)="World Rapid"]');
+    await tab.waitForClickable({ timeout: 10_000 });
+    await tab.click();
+    // The section's games load when it is opened (a chunk of their own).
+    const edition = await app.$('//button[@aria-label="World Rapid 2025 · Open"]');
+    await edition.waitForClickable({ timeout: 10_000 });
+    await edition.click();
+    await app.waitUntil(
+      async () => (await text(app, '[data-testid="swiss-champion"]')) === "Champion: Magnus Carlsen",
+      {
+        timeout: 10_000,
+        timeoutMsg: "the section did not open",
+      },
+    );
+    const round = await app.$('//ul[@aria-label="Rounds"]//button[starts-with(@aria-label, "Round 1,")]');
+    await round.waitForClickable({ timeout: 10_000 });
+    await round.click();
+    const board = await app.$('//button[@aria-label="Board 1: Carlsen, Magnus – Lodici, Lorenzo, 1-0"]');
+    await board.waitForClickable({ timeout: 10_000 });
+    await board.click();
+    await app.waitUntil(
+      async () => (await text(app, '[data-testid="wcc-game"]')) === "Carlsen, Magnus – Lodici, Lorenzo · 1-0",
+      { timeout: 10_000, timeoutMsg: "the game did not open" },
+    );
+    expect((await moves(app)).slice(0, 4)).toEqual(["d4", "Nf6", "c4", "e6"]);
+    await app.keys("End");
+    await app.waitUntil(
+      async () =>
+        (await app.execute(
+          () => document.querySelector('[aria-label="Moves"] [data-current]')?.textContent ?? "",
+        )) === "Nf3",
+      { timeout: 5_000, timeoutMsg: "End did not go to the last move, 47.Nf3" },
+    );
+  });
+
+  it("the status bar's Credits link opens the Credits page, with the lichess games' licence", async () => {
+    const link = await app.$('[data-testid="link-credits"]');
+    await link.waitForClickable({ timeout: 10_000 });
+    await link.click();
+    const heading = await app.$('//h2[normalize-space(.)="Credits"]');
+    await heading.waitForDisplayed({ timeout: 10_000 });
+    const licence = await app.$(
+      '//ul[@aria-label="Games, puzzles and openings"]//li[.//*[normalize-space(.)="lichess.org broadcasts"]]//a[@href="https://creativecommons.org/licenses/by-sa/4.0/"]',
+    );
+    expect(await licence.isDisplayed()).toBe(true);
+  });
+});
+
 describe("theoretical draws (Learn)", () => {
   /** A score as the eval bar writes one: "+0.4", "-1.2", "0.0", "#3", "#-2". */
   const SCORE = /[+-]\d+\.\d|(^|[^\d.])0\.0($|[^\d.])|#-?\d/;

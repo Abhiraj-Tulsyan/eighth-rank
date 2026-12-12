@@ -42,7 +42,17 @@
   border-top: 1px solid var(--mantine-color-default-border);
 }
 
-/* Lichess puzzles / My puzzles: the same height with or without the "due" count. */
+/*
+ * Lichess puzzles / My puzzles / Made by you: one line in the 380 px panel, and
+ * the same height, with or without the "due" count. The tabs share the width
+ * equally; the padding only sets how narrow one may get (wider fonts, such as
+ * DejaVu Sans, still fit; a font wider still wraps a tab rather than cut it).
+ */
 .tab {
   height: 44px;
+  padding-inline: 8px;
+}
+
+.tab [data-position="right"] {
+  margin-inline-start: 6px;
 }

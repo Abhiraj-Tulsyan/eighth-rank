@@ -10,6 +10,11 @@
  *   pnpm online:local --keep          keep the run folder (logs, data) after stopping
  *   pnpm online:local --connections-per-minute 300   raise the relay's per-address limit (default: the real 30)
  *   pnpm online:local --screen 1920x1080+1920+0       the monitor to share between A and B (default: the primary one)
+ *   pnpm online:local --voice-keys <prefix>   voice calls through Cloudflare's real Realtime SFU, with the
+ *                                     app id and secret read from <prefix>-app-id and <prefix>-app-secret
+ *                                     (never printed; written only to the run folder's .dev.vars, mode 600,
+ *                                     deleted when stopping, even with --keep)
+ *   pnpm online:local --voice-limit-gb 0.5    the made-up monthly voice limit for this run (default 1)
  *
  * Then, in another terminal: `pnpm online:chaos A drop`, `A offline 20`,
  * `A slow 800`, … (scripts/online/chaos.mjs). Ctrl-C stops what this started
@@ -26,7 +31,7 @@ import { pathToFileURL } from "node:url";
 import { buildOnlineApp, ONLINE_APP_BINARY } from "./online/build.mjs";
 import { handleControl, jsonServer, startChaosProxy } from "./online/chaos-proxy.mjs";
 import { portOpen, startGroup, stopGroup } from "./online/processes.mjs";
-import { ROOT, startRelay } from "./online/relay.mjs";
+import { ROOT, readVoiceKeys, startRelay } from "./online/relay.mjs";
 
 /** The run folders live here (ignored by git); `current.json` tells `pnpm online:chaos` where to send faults. */
 export const LOCAL_DIR = join(ROOT, ".online-local");
@@ -41,6 +46,8 @@ function parseArgs(argv) {
     appB: null,
     connectionsPerMinute: undefined,
     screen: null,
+    voiceKeys: null,
+    voiceLimitGb: "1",
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -49,12 +56,14 @@ function parseArgs(argv) {
     else if (arg === "--app") out.app = resolve(argv[++i] ?? "");
     else if (arg === "--app-b") out.appB = resolve(argv[++i] ?? "");
     else if (arg === "--connections-per-minute") out.connectionsPerMinute = Number(argv[++i]);
+    else if (arg === "--voice-keys") out.voiceKeys = resolve(argv[++i] ?? "");
+    else if (arg === "--voice-limit-gb") out.voiceLimitGb = argv[++i] ?? "";
     else if (arg === "--screen") {
       out.screen = primaryMonitor(` connected ${argv[++i] ?? ""}`);
       if (!out.screen) throw new Error("--screen takes WIDTHxHEIGHT+X+Y, as xrandr shows a monitor");
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "usage: pnpm online:local [--no-build] [--app <binary>] [--app-b <binary>] [--keep] [--screen WxH+X+Y]",
+        "usage: pnpm online:local [--no-build] [--app <binary>] [--app-b <binary>] [--keep] [--screen WxH+X+Y] [--voice-keys <prefix>] [--voice-limit-gb <n>]",
       );
       process.exit(0);
     } else throw new Error(`unknown option ${arg} (see --help)`);
@@ -138,6 +147,8 @@ export function guide({ runDir, ports, binaries, placed = false }) {
     "  pnpm online:chaos B kill          B crashes; then: pnpm online:chaos B reopen",
     "  pnpm online:chaos help            every command (B and both work too)",
     "",
+    "Voice: in a game, Talk in one window, Accept in the other. Use headphones (no echo cancelling yet).",
+    "",
     "Stop everything: Ctrl-C here.",
     "",
   ].join("\n");
@@ -172,6 +183,8 @@ async function main() {
     for (const proxy of started.proxies) await proxy.close();
     if (started.control) await new Promise((done) => started.control.close(() => done()));
     await started.relay?.stop();
+    // The voice keys never stay behind, even in a kept folder.
+    started.relay?.removeSecrets();
     rmSync(STATE_FILE, { force: true });
     if (args.keep) console.log(`Kept ${runDir}`);
     else rmSync(runDir, { recursive: true, force: true });
@@ -188,11 +201,18 @@ async function main() {
 
   try {
     console.log("Starting the relay…");
+    const voice = args.voiceKeys ? { ...readVoiceKeys(args.voiceKeys), limitGb: args.voiceLimitGb } : null;
     started.relay = await startRelay({
       runDir: join(runDir, "relay"),
       port: ports.relay,
       connectionsPerMinute: args.connectionsPerMinute,
+      voice,
     });
+    console.log(
+      voice
+        ? `Voice calls: on, through Cloudflare's Realtime SFU (monthly limit for this run: ${args.voiceLimitGb} GB).`
+        : "Voice calls: Talk shows, but the relay says voice is not available (start with --voice-keys <prefix>).",
+    );
     const target = { host: "127.0.0.1", port: ports.relay };
     const proxies = {
       A: await startChaosProxy({ listen: ports.A, target, name: "A", seed: 1 }),

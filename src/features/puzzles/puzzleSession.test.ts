@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { currentFen } from "@/features/game/game";
+import { hintSquares } from "@/features/game/hint";
 import type { Puzzle } from "@/lib/bindings";
 import { lastMoveBy } from "./PuzzlesPage";
 import {
   expectedMove,
-  hintSquare,
   isYourTurn,
   playReply,
   playYourMove,
@@ -40,7 +40,7 @@ describe("playing a puzzle", () => {
     expect(s.you).toBe("white");
     expect(isYourTurn(s)).toBe(true);
     expect(expectedMove(s)).toBe("e6e7");
-    expect(hintSquare(s)).toBe("e6");
+    expect(hintSquares(expectedMove(s), 1)).toEqual(["e6"]); // the hint marks the rook
   });
 
   it("plays the whole lichess solution: your moves, then the opponent's replies, until solved", () => {
@@ -94,7 +94,7 @@ describe("playing a puzzle", () => {
     expect(s.status).toBe("failed");
     expect(s.game.moves.map((m) => m.uci)).toEqual(LICHESS_00008.moves);
     expect(expectedMove(s)).toBeNull();
-    expect(hintSquare(s)).toBeNull();
+    expect(hintSquares(expectedMove(s), 1)).toEqual([]); // nothing left to hint
   });
 
   it("refuses a puzzle whose first move is not legal", () => {
@@ -134,5 +134,45 @@ describe("playing a puzzle", () => {
     expect(solvedAtFirstTry(showSolution(startPuzzle(TWO_MATES)))).toBe(false);
     // No hint once the puzzle is over (nothing is left to find).
     expect(takeHint(clean)).toBe(clean);
+  });
+});
+
+describe("a puzzle that opens with your move (a puzzle you made)", () => {
+  /** Black to play: 1…Rd1+ 2.Re1 (forced) Rxe1#. */
+  const BACK_RANK: Puzzle = {
+    id: "made",
+    fen: "3r2k1/5ppp/8/8/8/4R3/5PPP/6K1 b - - 0 30",
+    moves: ["d8d1", "e3e1", "d1e1"],
+    rating: 0,
+    themes: [],
+  };
+
+  it("starts at once, nothing played, with you as the side to move", () => {
+    const s = startPuzzle(BACK_RANK, "yours");
+    expect(s.game.moves).toEqual([]);
+    expect(currentFen(s.game)).toBe(BACK_RANK.fen);
+    expect(s.you).toBe("black");
+    expect(isYourTurn(s)).toBe(true);
+    expect(expectedMove(s)).toBe("d8d1");
+    expect(hintSquares(expectedMove(s), 1)).toEqual(["d8"]);
+  });
+
+  it("checks your moves, plays the reply, and is solved after your last one", () => {
+    let s = startPuzzle(BACK_RANK, "yours");
+    const wrong = playYourMove(s, "d8d7");
+    expect(wrong.result).toBe("wrong");
+    s = playYourMove(s, "d8d1").session;
+    s = playReply(s);
+    expect(s.game.moves.map((m) => m.san)).toEqual(["Rd1+", "Re1"]);
+    const last = playYourMove(s, "d1e1");
+    expect(last.result).toBe("solved");
+    expect(last.session.status).toBe("solved");
+    expect(solvedAtFirstTry(last.session)).toBe(true);
+  });
+
+  it("shows the whole solution on request", () => {
+    const s = showSolution(startPuzzle(BACK_RANK, "yours"));
+    expect(s.game.moves.map((m) => m.san)).toEqual(["Rd1+", "Re1", "Rxe1#"]);
+    expect(s.status).toBe("failed");
   });
 });

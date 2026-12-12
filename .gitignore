@@ -50,6 +50,9 @@ dist-e2e
 # Notes about one developer's computer (Claude Code reads it; never committed)
 CLAUDE.local.md
 
+# A local brief for another coding agent; never committed
+CODEX.md
+
 # Private keys and certificates never belong in the repository (the update
 # signing key, the error-report GitHub App's key: they live outside it).
 *.pem

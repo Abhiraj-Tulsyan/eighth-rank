@@ -9,6 +9,7 @@ import { expect } from "vitest";
 import { MINUTE } from "../src/protocol";
 import {
   App,
+  callTag,
   create,
   floor,
   HttpRefusal,
@@ -16,39 +17,28 @@ import {
   join,
   move,
   newRoom,
+  offerSdp,
   type Relay,
   readStamped,
+  receiptAndFrame,
   resend,
   resume,
   SUBPROTOCOL,
   sealed,
   startGame,
+  upToStart,
+  within,
 } from "./client";
+import { voiceScenarios } from "./voice-scenarios";
 
 export interface Scenario {
   name: string;
+  /** For a scenario that waits in real time (ms; the test's default otherwise). */
+  timeout?: number;
   run(relay: Relay): Promise<void>;
 }
 
 const HOUR = 60 * MINUTE;
-
-/** A join up to the creator's `start`: the handshake done, `start` not sent yet. */
-async function upToStart(relay: Relay) {
-  const room = newRoom();
-  const c = await create(relay, room);
-  const j = await join(relay, room);
-  await c.app.json("peer");
-  for (const [from, to, frame] of [
-    [c.app, j.app, handshake("creator", 33)],
-    [j.app, c.app, handshake("joiner", 33)],
-    [j.app, c.app, handshake("joiner", 32)],
-    [c.app, j.app, handshake("creator", 32)],
-  ] as const) {
-    from.send(frame);
-    await to.binary();
-  }
-  return { room, c, j };
-}
 
 export const scenarios: Scenario[] = [
   {
@@ -170,7 +160,7 @@ export const scenarios: Scenario[] = [
       await (await resume(relay, room, "AAAA")).refused("bad-ticket");
       await (await resume(relay, room, other.tickets.creator)).refused("bad-ticket");
       await (await resume(relay, room, j.ticket)).refused("not-yet");
-      const silent = new App(await relay.open(`/v1/resume/${room}`));
+      const silent = new App(await relay.open(`/v2/resume/${room}`));
       silent.sendJson({ type: "hello" });
       await silent.refused("bad-first");
       // The room is still empty: the creator's seat ticket rebuilds it, then the joiner's code ticket.
@@ -207,7 +197,7 @@ export const scenarios: Scenario[] = [
           await j.app.refused("creator-away");
           await back.refused("used-up");
           // The code is over: the room is free, a join finds nobody.
-          await new App(await relay.open(`/v1/join/${room}`)).refused("not-found");
+          await new App(await relay.open(`/v2/join/${room}`)).refused("not-found");
         }
       }
     },
@@ -217,7 +207,7 @@ export const scenarios: Scenario[] = [
     async run(relay) {
       const room = newRoom();
       const first = await create(relay, room);
-      const second = new App(await relay.open(`/v1/create/${room}`));
+      const second = new App(await relay.open(`/v2/create/${room}`));
       await second.refused("in-use");
       await first.app.quiet();
     },
@@ -225,7 +215,7 @@ export const scenarios: Scenario[] = [
   {
     name: "a join with no creator waiting is refused 4404",
     async run(relay) {
-      await new App(await relay.open(`/v1/join/${newRoom()}`)).refused("not-found");
+      await new App(await relay.open(`/v2/join/${newRoom()}`)).refused("not-found");
     },
   },
   {
@@ -235,10 +225,10 @@ export const scenarios: Scenario[] = [
       const c = await create(relay, room);
       await join(relay, room);
       await c.app.json("peer");
-      await new App(await relay.open(`/v1/join/${room}`)).refused("busy");
+      await new App(await relay.open(`/v2/join/${room}`)).refused("busy");
 
       const g = await startGame(relay, newRoom());
-      await new App(await relay.open(`/v1/join/${g.room}`)).refused("started");
+      await new App(await relay.open(`/v2/join/${g.room}`)).refused("started");
       await g.creator.quiet();
       await g.joiner.quiet();
     },
@@ -260,7 +250,7 @@ export const scenarios: Scenario[] = [
       await j.app.refused("wrong-code");
       expect(await c.app.closed()).toEqual({ code: 1000, reason: "done" });
       // The code is burned: nobody waits in the room, so the creator can make a new one there.
-      await new App(await relay.open(`/v1/join/${room}`)).refused("not-found");
+      await new App(await relay.open(`/v2/join/${room}`)).refused("not-found");
       await create(relay, room);
     },
   },
@@ -321,7 +311,7 @@ export const scenarios: Scenario[] = [
       }
       expect(await c.app.json("peer")).toMatchObject({ state: "left", attempts: 3 });
       await c.app.refused("used-up");
-      await new App(await relay.open(`/v1/join/${room}`)).refused("not-found");
+      await new App(await relay.open(`/v2/join/${room}`)).refused("not-found");
     },
   },
   {
@@ -336,7 +326,7 @@ export const scenarios: Scenario[] = [
       early.app.link.close(1000, "bye");
       await c.app.json("peer");
       await relay.advance(1);
-      await new App(await relay.open(`/v1/join/${room}`)).refused("expired");
+      await new App(await relay.open(`/v2/join/${room}`)).refused("expired");
       await c.app.refused("expired");
     },
   },
@@ -442,8 +432,8 @@ export const scenarios: Scenario[] = [
   {
     name: "an unknown protocol version is refused 4426, answering with the subprotocol it offered",
     async run(relay) {
-      const app = new App(await relay.open(`/v2/create/${newRoom()}`, { protocols: ["eighth-rank.2"] }));
-      expect(app.link.protocol).toBe("eighth-rank.2");
+      const app = new App(await relay.open(`/v3/create/${newRoom()}`, { protocols: ["eighth-rank.3"] }));
+      expect(app.link.protocol).toBe("eighth-rank.3");
       await app.refused("version");
     },
   },
@@ -459,13 +449,13 @@ export const scenarios: Scenario[] = [
         expect((error as HttpRefusal).status).toBe(status);
       };
       await expectHttp("/", 404);
-      await expectHttp("/v1/create/abcde", 404); // lowercase: the app normalises
-      await expectHttp("/v1/create/ABCDI", 404); // I is not in the alphabet
-      await expectHttp("/v1/create/ABCD", 404);
-      await expectHttp("/v1/watch/ABCDE", 404);
-      await expectHttp(`/v1/create/${newRoom()}`, 400, ["chat"]);
-      expect((await relay.http(`/v1/create/${newRoom()}`)).status).toBe(426);
-      const post = await relay.http(`/v1/create/${newRoom()}`, { method: "POST" });
+      await expectHttp("/v2/create/abcde", 404); // lowercase: the app normalises
+      await expectHttp("/v2/create/ABCDI", 404); // I is not in the alphabet
+      await expectHttp("/v2/create/ABCD", 404);
+      await expectHttp("/v2/watch/ABCDE", 404);
+      await expectHttp(`/v2/create/${newRoom()}`, 400, ["chat"]);
+      expect((await relay.http(`/v2/create/${newRoom()}`)).status).toBe(426);
+      const post = await relay.http(`/v2/create/${newRoom()}`, { method: "POST" });
       expect(post.status).toBe(405);
       expect(post.headers.get("Allow")).toBe("GET");
     },
@@ -523,7 +513,7 @@ export const scenarios: Scenario[] = [
     name: "the budget is full: create is refused 4503 with the next 00:00 UTC",
     async run(relay) {
       await relay.report({ connections: 70_000 });
-      const app = new App(await relay.open(`/v1/create/${newRoom()}`));
+      const app = new App(await relay.open(`/v2/create/${newRoom()}`));
       const error = await app.refused("full");
       expect(error.reason).toBe("requests");
       expect(error.opensAt).toBe(Date.UTC(2026, 11, 12));
@@ -619,7 +609,7 @@ export const scenarios: Scenario[] = [
       await (await resume(relay, g.room, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")).refused("bad-ticket");
       const other = await startGame(relay, newRoom());
       await (await resume(relay, other.room, g.tickets.creator)).refused("bad-ticket");
-      const silent = new App(await relay.open(`/v1/resume/${g.room}`));
+      const silent = new App(await relay.open(`/v2/resume/${g.room}`));
       silent.send(sealed("creator", 1, 1));
       await silent.refused("bad-first");
       // A waiting creator in the room: a seat ticket of an older game there is refused.
@@ -632,4 +622,75 @@ export const scenarios: Scenario[] = [
       await (await resume(relay, room, old.tickets.creator)).refused("in-use");
     },
   },
+  {
+    name: "both seats send in the same instant: distinct rising stamps, and both sides see the same order",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      await relay.advance(1000);
+      let last = g.started;
+      for (let seq = 1; seq <= 5; seq++) {
+        // Neither waits for the other (nor for the relay): the same instant on a frozen clock.
+        const a = sealed("creator", 1, seq);
+        const b = sealed("joiner", 1, seq);
+        g.creator.send(a);
+        g.joiner.send(b);
+        const creator = await receiptAndFrame(g.creator);
+        const joiner = await receiptAndFrame(g.joiner);
+        expect(creator.forwarded.frame).toEqual(b);
+        expect(joiner.forwarded.frame).toEqual(a);
+        // Each frame has one stamp: the sender's receipt and the copy forwarded carry the same.
+        const stampA = creator.receipt.stamp as number;
+        const stampB = joiner.receipt.stamp as number;
+        expect(joiner.forwarded.stamp).toBe(stampA);
+        expect(creator.forwarded.stamp).toBe(stampB);
+        // Distinct, and above every stamp before (the clock stood still: the relay counts up by 1).
+        expect(stampA).not.toBe(stampB);
+        expect(Math.min(stampA, stampB)).toBeGreaterThan(last);
+        expect(Math.abs(stampA - stampB)).toBe(1);
+        last = Math.max(stampA, stampB);
+        // The same order on both sides: by stamp (a tie would go to the creator; there is none).
+        const order = (frames: { stamp: number; who: string }[]) =>
+          frames.sort((x, y) => x.stamp - y.stamp).map((f) => f.who);
+        const creatorSide = order([
+          { stamp: stampA, who: "creator" },
+          { stamp: creator.forwarded.stamp, who: "joiner" },
+        ]);
+        const joinerSide = order([
+          { stamp: joiner.forwarded.stamp, who: "creator" },
+          { stamp: stampB, who: "joiner" },
+        ]);
+        expect(creatorSide).toEqual(joinerSide);
+      }
+    },
+  },
+  {
+    name: "a slow Cloudflare API never delays a move: the frame is stamped when it arrives and forwarded at once",
+    timeout: 30_000,
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      // The creator starts a call; Cloudflare takes its time to make the session.
+      const release = relay.realtime.hold(/sessions\/new/);
+      g.creator.sendJson({ type: "voice-open", call: callTag(300), sdp: offerSdp("0") });
+      await expect.poll(() => relay.realtime.holding, { timeout: 10_000 }).toBe(1);
+      // Meanwhile the joiner moves (the relay's clock, frozen: a minute after the start):
+      // stamped with the time it arrived, forwarded at once.
+      const arrival = g.started + 60_000;
+      await relay.setTime(arrival);
+      const frame = sealed("joiner", 1, 1);
+      g.joiner.send(frame);
+      const receipt = await within(1_500, g.joiner.json("receipt"), "the receipt, while Cloudflare is slow");
+      expect(receipt.stamp).toBe(arrival);
+      const forwarded = readStamped(await within(1_500, g.creator.binary(), "the forwarded frame"));
+      expect(forwarded).toMatchObject({ stamp: arrival, frame });
+      expect(relay.realtime.holding).toBe(1); // Cloudflare still has not answered
+      // Then Cloudflare answers, and the call goes on.
+      await relay.advance(2_000);
+      release();
+      expect(await g.creator.json("voice-answer")).toMatchObject({ call: callTag(300) });
+      // The next move is stamped at its own arrival, above the first.
+      const next = await move(g.creator, g.joiner, "creator", 1, 1);
+      expect(next.stamp).toBe(arrival + 2_000);
+    },
+  },
+  ...voiceScenarios,
 ];

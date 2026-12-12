@@ -1,0 +1,214 @@
+/* Puzzles → Made by you: the editor's board with its palettes, the panel, the list. */
+
+/* The board leaves room for a palette above and under it (56 px + 8 px gap each). */
+.editorFrame {
+  --above: 64px;
+  --below: 64px;
+}
+
+/* Exactly as wide as the board: its buttons never widen the column. */
+.paletteRow {
+  width: 0;
+  min-width: 100%;
+  height: 56px;
+}
+
+.paletteRow:first-child {
+  margin-bottom: 8px;
+}
+
+.paletteRow:last-child,
+.paletteRow + .paletteRow {
+  margin-top: 8px;
+}
+
+/* With the board's own buttons under the lower palette (30 px + 8 px gap more below). */
+.editorFrame.withTools {
+  --below: 102px;
+}
+
+/* Clear board and Flip board: on the right, under the lower palette, as wide as the board. */
+.toolsRow {
+  width: 0;
+  min-width: 100%;
+  height: 30px;
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.palette {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+}
+
+.paletteButton {
+  position: relative;
+  height: 100%;
+  aspect-ratio: 1;
+  padding: 3px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+  cursor: grab;
+}
+
+.paletteButton:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.paletteButton[aria-pressed="true"] {
+  outline: 3px solid var(--mantine-color-blue-7);
+  outline-offset: 1px;
+  background: var(--mantine-primary-color-light);
+}
+
+/* The picked piece also carries a tick, so the choice never shows by colour alone. */
+.pickedMark {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  z-index: 1;
+  display: flex;
+  color: var(--mantine-color-blue-7);
+}
+
+/* chessground's drawing of the piece fills the button. */
+.paletteButton.paletteButton :global(.cg-wrap) {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.paletteButton.paletteButton :global(.cg-wrap) > * {
+  width: 100%;
+  height: 100%;
+  will-change: auto;
+}
+
+/* The panel: the tabs, then the content scrolling on its own. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.header {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.problems {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+/* The recorded solution: the moves in a row, each with its mark. */
+.solution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin: 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  list-style: none;
+  font-size: var(--mantine-font-size-md);
+}
+
+.solution li {
+  white-space: nowrap;
+}
+
+.moveNumber {
+  color: var(--mantine-color-dimmed);
+  margin-right: 3px;
+}
+
+.reply {
+  color: var(--mantine-color-dimmed);
+}
+
+.quality {
+  margin-left: 2px;
+  font-weight: 700;
+}
+
+/* Your puzzles: one row each, the row opens the puzzle, its "⋯" menu on the right. */
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.row:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.row[data-current] {
+  background: var(--mantine-primary-color-light);
+}
+
+.rowOpen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: 6px var(--mantine-spacing-xs);
+  border: 0;
+  border-radius: var(--mantine-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.date {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.menuButton {
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+/* "← Your puzzles": the arrow lines up with the panel's text, as in Learn. */
+.back {
+  margin-left: -6px;
+}
+
+.name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  border-left: 3px solid var(--mantine-primary-color-filled);
+  padding-left: var(--mantine-spacing-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

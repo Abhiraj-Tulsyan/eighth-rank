@@ -114,11 +114,29 @@ export const commands = {
 	myPuzzlesRecord: (id: string, result: ReviewResult, timeMs: number, today: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonalPuzzle_Serialize>("my_puzzles_record", { id, result, timeMs, today }, options),
 	/** Deletes one of your puzzles and its tries. False if there was none. */
 	myPuzzlesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("my_puzzles_delete", { id }, options),
+	/** Every puzzle you made, the newest first. */
+	customPuzzlesList: (options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize[]>("custom_puzzles_list", undefined, options),
+	/** Saves a puzzle you made and returns it with its id. */
+	customPuzzlesCreate: (puzzle: CustomPuzzleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize>("custom_puzzles_create", { puzzle }, options),
+	/** Replaces the name, position, solution and note of a puzzle you made. */
+	customPuzzlesUpdate: (id: string, puzzle: CustomPuzzleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomPuzzle_Serialize>("custom_puzzles_update", { id, puzzle }, options),
+	/** Deletes a puzzle you made. False if there was none. */
+	customPuzzlesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("custom_puzzles_delete", { id }, options),
 	/**
 	 * Asks GitHub whether a newer version of 8th Rank is published. Only the
 	 * release's small `latest.json` file is fetched; nothing is sent.
 	 */
 	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheck_Serialize>("update_check", undefined, options),
+	/**
+	 * A required update found by the last `update_check` (docs/signing.md,
+	 * "Required updates"): confirms it is genuine before the window blocks.
+	 * Copies that update themselves download it and check its signature (the
+	 * download is kept for `update_install`); .deb and .rpm copies check the
+	 * release key's signature of that version in latest.json and that the file
+	 * is on the server. Fails (and the window stays usable) when offline, when
+	 * the download or the signature fails, and for a build from source.
+	 */
+	updatePrepare: (options?: InvokeOptions) => __TAURI_INVOKE<PreparedUpdate>("update_prepare", undefined, options),
 	/**
 	 * Installs the version found by the last `update_check`: download, verify its
 	 * signature, back up the database (verified), then install. Nothing is
@@ -128,6 +146,11 @@ export const commands = {
 	 * person chooses.
 	 */
 	updateInstall: (installIfBackupFails: boolean, onProgress: Channel<InstallProgress_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<InstalledUpdate_Serialize>("update_install", { installIfBackupFails, onProgress }, options),
+	/**
+	 * "Quit" in the required-update window: 8th Rank closes (engines stop, as
+	 * on any exit).
+	 */
+	updateQuit: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_quit", undefined, options),
 	/**
 	 * Prepares the report of an error the window met (docs/error-reports.md):
 	 * scrubbed, cut to the format's limits and fingerprinted, with this app's
@@ -157,16 +180,17 @@ export const commands = {
 	 */
 	errorReportTestPanic: (options?: InvokeOptions) => __TAURI_INVOKE<null>("error_report_test_panic", undefined, options),
 	/**
-	 * What "Report an issue" adds to the person's words (docs/error-reports.md):
-	 * the app's version, the system and the processor type.
+	 * What "Report an issue" and "Request a feature" add to the person's words
+	 * (docs/error-reports.md): the app's version, the system and the processor type.
 	 */
 	userReportAbout: (options?: InvokeOptions) => __TAURI_INVOKE<UserReportApp>("user_report_about", undefined, options),
 	/**
-	 * "Report an issue": sends the title and description, with only what
+	 * "Report an issue" (`kind` issue) and "Request a feature" (`kind`
+	 * feature): sends the title and description, with only what
 	 * `user_report_about` gives, to the relay, which files a public issue.
 	 * Refused (invalidInput) when a text is empty or too long.
 	 */
-	userReportSend: (title: string, description: string, options?: InvokeOptions) => __TAURI_INVOKE<UserReportOutcome>("user_report_send", { title, description }, options),
+	userReportSend: (title: string, description: string, kind: UserReportKind, options?: InvokeOptions) => __TAURI_INVOKE<UserReportOutcome>("user_report_send", { title, description, kind }, options),
 	/**
 	 * The version gate: online play only with the newest version (GitHub's
 	 * latest.json); refused when GitHub cannot be reached.
@@ -180,6 +204,27 @@ export const commands = {
 	onlineAccept: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_accept", undefined, options),
 	/** Sends one message of the current game. */
 	onlineSend: (message: OnlineMessage, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("online_send", { message }, options),
+	/**
+	 * A press on the online game's call bar: Talk, Accept, Decline, Hang up,
+	 * Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+	 */
+	onlineCall: (action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { action }, options),
+	/**
+	 * A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+	 * End chat, or closing the last notice (chat asks first; online/chat.rs).
+	 */
+	onlineChat: (action: ChatAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_chat", { action }, options),
+	/**
+	 * A microphone or speaker was chosen (the window saved it already): a call
+	 * on switches to it at once, without dropping (None: the system's default).
+	 */
+	onlineCallDevice: (kind: DeviceKind, device: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call_device", { kind, device }, options),
+	/**
+	 * The computer's microphones and speakers for the call's device choice:
+	 * the system's default of each and every one (on Linux by the names the
+	 * desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
+	 */
+	callDevices: (options?: InvokeOptions) => __TAURI_INVOKE<CallDevices_Serialize>("call_devices", undefined, options),
 	/**
 	 * Leaves the room (cancel, decline or leave); with no session running but
 	 * one saved, comes back to it only to tell the friend, then forgets it.
@@ -250,6 +295,12 @@ export type AppInfo_Serialize = {
 	database: DatabaseStatus_Serialize,
 };
 
+/**  A microphone or speaker the window can offer: its id (what is saved) and its name. */
+export type AudioDevice = {
+	id: string,
+	name: string,
+};
+
 export type AudioDevices = AudioDevices_Serialize | AudioDevices_Deserialize;
 
 export type AudioDevices_Deserialize = {
@@ -281,10 +332,17 @@ export type AvailableUpdate_Deserialize = {
 	releaseUrl: string,
 	install: InstallSupport_Deserialize,
 	/**
-	 *  The release is marked critical (see [`marked_critical`]): the window
-	 *  then says so and offers it at every start until it is installed.
+	 *  The release is marked critical (see [`marked_critical`]), or required:
+	 *  the window then says so and offers it at every start until it is
+	 *  installed.
 	 */
 	critical: boolean,
+	/**
+	 *  The release is marked required (see [`marked_required`]): once
+	 *  [`prepare`] has confirmed it is genuine, the window cannot be used until
+	 *  it is installed.
+	 */
+	required: boolean,
 };
 
 /**  A newer version, as published in `latest.json`. */
@@ -299,10 +357,204 @@ export type AvailableUpdate_Serialize = {
 	releaseUrl: string,
 	install: InstallSupport_Serialize,
 	/**
-	 *  The release is marked critical (see [`marked_critical`]): the window
-	 *  then says so and offers it at every start until it is installed.
+	 *  The release is marked critical (see [`marked_critical`]), or required:
+	 *  the window then says so and offers it at every start until it is
+	 *  installed.
 	 */
 	critical: boolean,
+	/**
+	 *  The release is marked required (see [`marked_required`]): once
+	 *  [`prepare`] has confirmed it is genuine, the window cannot be used until
+	 *  it is installed.
+	 */
+	required: boolean,
+};
+
+/**  A position as a `sync` states it: the moves played and the board's fingerprint. */
+export type BoardAt = {
+	plies: number,
+	/**  16 hex digits (`message::BOARD_LEN` bytes). */
+	board: string,
+};
+
+/**  What the person pressed (the window's `online_call` command). */
+export type CallAction = "talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | 
+/**  Close the last notice. */
+"dismiss";
+
+/**  Whether Talk can be offered. */
+export type CallAvailability = 
+/**  This app, the friend's and the relay can all do calls. */
+"yes" | 
+/**  The friend's app cannot ("Your friend's app is too old for calls."). */
+"friendTooOld" | 
+/**  Not now: not in a game, not connected, or the relay cannot. */
+"no";
+
+/**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices = CallDevices_Serialize | CallDevices_Deserialize;
+
+/**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices_Deserialize = {
+	microphones: AudioDevice[],
+	speakers: AudioDevice[],
+	defaultMicrophone?: AudioDevice | null,
+	defaultSpeaker?: AudioDevice | null,
+};
+
+/**
+ *  The computer's microphones and speakers (`call_devices`): the system's
+ *  default of each, then all of them (the default among them).
+ */
+export type CallDevices_Serialize = {
+	microphones: AudioDevice[],
+	speakers: AudioDevice[],
+	defaultMicrophone: AudioDevice | null,
+	defaultSpeaker: AudioDevice | null,
+};
+
+/**
+ *  The last thing worth telling the person about a call (shown until the
+ *  next call or dismissed).
+ */
+export type CallNotice = 
+/**  "Voice is not available this month." */
+"notThisMonth" | 
+/**  "Voice is not available right now." */
+"notNow" | 
+/**  "Voice could not connect: this network may block calls (…). The game goes on." */
+"network" | 
+/**  "Your friend declined." */
+"declined" | 
+/**  "No answer." */
+"noAnswer" | 
+/**  "You missed a call from your friend." */
+"missed" | 
+/**  "Call ended." */
+"ended" | 
+/**  "Call ended: your connection to the server dropped." */
+"dropped" | 
+/**  "Call ended: calls can last up to the server's limit." */
+"tooLong" | 
+/**  "Voice was lost. Call again?" */
+"lost" | 
+/**  "Your friend's network blocked the call. The game goes on." */
+"friendFailed" | 
+/**  "No microphone found." */
+"noMicrophone" | 
+/**  "No speaker found." */
+"noSpeaker";
+
+/**  Where the call is, for the window. */
+export type CallPhase = "idle" | 
+/**  Talk pressed: asking the server. */
+"checking" | 
+/**  Our request is out; the friend has not answered. */
+"calling" | 
+/**  The friend wants to talk: Accept or Decline. */
+"ringing" | 
+/**  Both agreed; the voice connection is being made. */
+"connecting" | "inCall" | 
+/**  The voice connection was lost: a new one is being made (no new Accept). */
+"reconnecting";
+
+/**  Everything the window shows about the call. */
+export type CallView = CallView_Serialize | CallView_Deserialize;
+
+/**  Everything the window shows about the call. */
+export type CallView_Deserialize = {
+	available: CallAvailability,
+	phase: CallPhase,
+	muted: boolean,
+	friendMuted: boolean,
+	/**  The friend's audio is arriving (only in a call). */
+	hearing: boolean,
+	/**
+	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
+	 */
+	notArriving: boolean,
+	notice?: CallNotice | null,
+};
+
+/**  Everything the window shows about the call. */
+export type CallView_Serialize = {
+	available: CallAvailability,
+	phase: CallPhase,
+	muted: boolean,
+	friendMuted: boolean,
+	/**  The friend's audio is arriving (only in a call). */
+	hearing: boolean,
+	/**
+	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
+	 */
+	notArriving: boolean,
+	notice: CallNotice | null,
+};
+
+/**  What the person pressed (the window's `online_chat` command). */
+export type ChatAction = "invite" | "accept" | "decline" | 
+/**  Take back our invitation. */
+"cancel" | 
+/**  End the open chat for both. */
+"end" | 
+/**  Close the last notice. */
+"dismiss";
+
+/**  Whether chat can ask, or is open without asking. */
+export type ChatAvailability = 
+/**  Both apps ask first: Invite to chat. */
+"yes" | 
+/**  The friend's app is older (0.6.0): chat is open without asking. */
+"friendOld" | 
+/**  Not now: not in a game (before it starts, or after the room ended). */
+"no";
+
+/**
+ *  The last thing worth telling the person about chat (shown until the next
+ *  invitation or dismissed).
+ */
+export type ChatNotice = 
+/**  "Your friend declined." */
+"declined" | 
+/**  "No answer." */
+"noAnswer" | 
+/**  "You missed an invitation to chat." */
+"missed" | 
+/**  "Chat ended." */
+"ended";
+
+/**  Where chat is, for the window. */
+export type ChatPhase = "idle" | 
+/**  Our invitation is out; the friend has not answered. */
+"inviting" | 
+/**  The friend wants to chat: Accept or Decline. */
+"invited" | 
+/**  Both agreed (or the friend's app is older): lines go both ways. */
+"open";
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView = ChatView_Serialize | ChatView_Deserialize;
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView_Deserialize = {
+	available: ChatAvailability,
+	phase: ChatPhase,
+	notice?: ChatNotice | null,
+};
+
+/**  Everything the window shows about chat's consent. */
+export type ChatView_Serialize = {
+	available: ChatAvailability,
+	phase: ChatPhase,
+	notice: ChatNotice | null,
 };
 
 /**  A colour. */
@@ -317,7 +569,87 @@ export type CommandError = {
 	message: string,
 };
 
+/**  How a required update was confirmed genuine by [`prepare`]. */
+export type Confirmed = 
+/**
+ *  Downloaded and its signature checked against the release key; the
+ *  download is kept for the install.
+ */
+"downloaded" | 
+/**
+ *  This copy cannot install it itself (a .deb or .rpm package, say): the
+ *  signature for this platform in `latest.json` was made by the release
+ *  key for exactly this version, and the file is on the server.
+ */
+"published";
+
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
+
+/**  A stored puzzle. */
+export type CustomPuzzle = CustomPuzzle_Serialize | CustomPuzzle_Deserialize;
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput = CustomPuzzleInput_Serialize | CustomPuzzleInput_Deserialize;
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput_Deserialize = {
+	/**  "Back-rank mate in two". */
+	name: string,
+	/**  Shown with the puzzle (a hint, where it comes from); none when empty. */
+	note?: string | null,
+	/**  The start position, the side to solve to move. */
+	fen: string,
+	solution: PuzzleSolution,
+};
+
+/**  A puzzle as the editor sends it, to create or to replace one. */
+export type CustomPuzzleInput_Serialize = {
+	/**  "Back-rank mate in two". */
+	name: string,
+	/**  Shown with the puzzle (a hint, where it comes from); none when empty. */
+	note: string | null,
+	/**  The start position, the side to solve to move. */
+	fen: string,
+	solution: PuzzleSolution,
+};
+
+/**  A stored puzzle. */
+export type CustomPuzzle_Deserialize = {
+	id: string,
+	/**  The puzzle format it was written in (1). */
+	format: number,
+	name: string,
+	note?: string | null,
+	fen: string,
+	side: Side,
+	solution: PuzzleSolution,
+	createdAt: number,
+	updatedAt: number,
+	/**
+	 *  Why this version cannot use the puzzle (made by a newer version, or
+	 *  damaged), in plain words; none when it can.
+	 */
+	problem?: string | null,
+};
+
+/**  A stored puzzle. */
+export type CustomPuzzle_Serialize = {
+	id: string,
+	/**  The puzzle format it was written in (1). */
+	format: number,
+	name: string,
+	note: string | null,
+	fen: string,
+	side: Side,
+	solution: PuzzleSolution,
+	createdAt: number,
+	updatedAt: number,
+	/**
+	 *  Why this version cannot use the puzzle (made by a newer version, or
+	 *  damaged), in plain words; none when it can.
+	 */
+	problem: string | null,
+};
 
 export type DatabaseStatus = DatabaseStatus_Serialize | DatabaseStatus_Deserialize;
 
@@ -339,6 +671,22 @@ export type DatabaseStatus_Serialize = {
 	/**  The verified backup taken before migrating, if any. */
 	backupPath: string | null,
 	error: CommandError | null,
+};
+
+/**  Why the system's default device is used instead of the chosen one. */
+export type DeviceFallback = 
+/**  "Your saved microphone is not connected: using the default one." */
+"missing" | 
+/**  "Your microphone stopped working: using the default one." */
+"lost";
+
+/**  A microphone or a speaker. */
+export type DeviceKind = "microphone" | "speaker";
+
+/**  Said to the window: the call goes on with the default device. */
+export type DeviceNotice = {
+	kind: DeviceKind,
+	why: DeviceFallback,
 };
 
 /**  Something an engine did, streamed to the frontend in order. */
@@ -607,6 +955,12 @@ export type ListenEvent =
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
 
+/**
+ *  Where a board mismatch was found: the friend's move (its fingerprint), or
+ *  the friend's `sync` (the fingerprint of its current position).
+ */
+export type MismatchOn = "move" | "sync";
+
 /**  A puzzle as the review makes it, to be saved. */
 export type NewPersonalPuzzle = NewPersonalPuzzle_Serialize | NewPersonalPuzzle_Deserialize;
 
@@ -696,7 +1050,12 @@ export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt
  *  Relay ms when the room's first game started (the same on both
  *  apps; keys the Games row).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null } | { type: "connection"; state: ConnectionState; retryAt?: number | null; 
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
+/**
+ *  The friend's position in its latest `sync` of this game (protocol
+ *  2): the window compares it with its own board after as many moves.
+ */
+friendBoard?: BoardAt | null } | { type: "connection"; state: ConnectionState; retryAt?: number | null; 
 /**
  *  The median round trip to the relay (send to receipt) over the
  *  last 32 frames, for "Connected · 120 ms".
@@ -712,7 +1071,28 @@ lost: boolean; since: number } |
  *  trip now; `upMs`: how long a message takes to reach the relay now
  *  (docs/online-play.md §6).
  */
-{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
+/**
+ *  Chat's consent: whether chat can ask, where it is (idle, inviting,
+ *  invited, open) and the last notice (chat.rs). Sent when any of it changes.
+ */
+{ type: "chat"; chat: ChatView_Deserialize } | 
+/**
+ *  The voice call: whether Talk can be offered, where the call is, mute
+ *  states and the last notice (call.rs). Sent when any of it changes.
+ */
+{ type: "call"; call: CallView_Deserialize } | 
+/**
+ *  About 10 a second for each side during a call: a level 0–100 for the
+ *  meter, and whether that side is speaking.
+ */
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean } | 
+/**
+ *  During a call, the system's default microphone or speaker took the
+ *  chosen one's place (not there when the call started, or stopped
+ *  working): the call goes on.
+ */
+{ type: "callDevice"; notice: DeviceNotice };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
@@ -720,7 +1100,12 @@ export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: 
  *  Relay ms when the room's first game started (the same on both
  *  apps; keys the Games row).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null } | { type: "connection"; state: ConnectionState; retryAt: number | null; 
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
+/**
+ *  The friend's position in its latest `sync` of this game (protocol
+ *  2): the window compares it with its own board after as many moves.
+ */
+friendBoard: BoardAt | null } | { type: "connection"; state: ConnectionState; retryAt: number | null; 
 /**
  *  The median round trip to the relay (send to receipt) over the
  *  last 32 frames, for "Connected · 120 ms".
@@ -736,7 +1121,28 @@ lost: boolean; since: number } |
  *  trip now; `upMs`: how long a message takes to reach the relay now
  *  (docs/online-play.md §6).
  */
-{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd } | 
+/**
+ *  Chat's consent: whether chat can ask, where it is (idle, inviting,
+ *  invited, open) and the last notice (chat.rs). Sent when any of it changes.
+ */
+{ type: "chat"; chat: ChatView_Serialize } | 
+/**
+ *  The voice call: whether Talk can be offered, where the call is, mute
+ *  states and the last notice (call.rs). Sent when any of it changes.
+ */
+{ type: "call"; call: CallView_Serialize } | 
+/**
+ *  About 10 a second for each side during a call: a level 0–100 for the
+ *  meter, and whether that side is speaking.
+ */
+{ type: "callLevel"; me: boolean; level: number; speaking: boolean } | 
+/**
+ *  During a call, the system's default microphone or speaker took the
+ *  chosen one's place (not there when the call started, or stopped
+ *  working): the call goes on.
+ */
+{ type: "callDevice"; notice: DeviceNotice };
 
 /**  What the gate says. */
 export type OnlineGate = OnlineGate_Serialize | OnlineGate_Deserialize;
@@ -790,8 +1196,11 @@ export type OnlineLogEntry_Serialize = {
  *  sequence number of the offer's frame.
  */
 export type OnlineMessage = 
-/**  A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time. */
-{ type: "move"; ply: number; uci: string; thinkMs: number } | 
+/**
+ *  A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time and
+ *  the fingerprint of the board after it (16 hex digits; see [`BOARD_LEN`]).
+ */
+{ type: "move"; ply: number; uci: string; thinkMs: number; board: string } | 
 /**  A draw offer, made when `ply` half-moves had been played. */
 { type: "drawOffer"; ply: number } | { type: "drawDecline"; offerSeq: number } | { type: "drawAccept"; offerSeq: number } | { type: "resign" } | { type: "abort" } | 
 /**  The sender's opponent's flag has fallen (§6). */
@@ -803,7 +1212,13 @@ export type OnlineMessage =
  *  the game. A chat restored from the session file has an empty text:
  *  the file keeps its place in the log, never its words.
  */
-{ type: "chat"; text: string };
+{ type: "chat"; text: string } | 
+/**
+ *  The sender's window found that the two boards differ (a move's or a
+ *  sync's fingerprint is not its own board's): the game stops on both
+ *  sides, unfinished. `ply`: the moves played when it was found.
+ */
+{ type: "boardMismatch"; ply: number; on: MismatchOn };
 
 /**  What the creator chose on the Create screen. */
 export type OnlineSetup = {
@@ -896,6 +1311,15 @@ export type PersonalPuzzle_Serialize = {
 	reviewedAt: number | null,
 };
 
+/**
+ *  A required update [`prepare`] confirmed: the window may now block until it
+ *  is installed.
+ */
+export type PreparedUpdate = {
+	version: string,
+	confirmed: Confirmed,
+};
+
 export type Puzzle = {
 	id: string,
 	/**  The position before the opponent's move that sets the puzzle. */
@@ -937,6 +1361,18 @@ export type PuzzleRound = {
 	 *  starts from the first again.
 	 */
 	rounds: number,
+};
+
+/**
+ *  A puzzle's solution as it is stored: `{"v": 1, "line": ["h5f7"]}`. A later
+ *  version may add to the object (other moves that also count, say) without a
+ *  migration; `line` always stays the main line.
+ */
+export type PuzzleSolution = {
+	/**  The solution's format: 1. */
+	v: number,
+	/**  UCI moves: the solver's, the reply, the solver's… (it ends with the solver's). */
+	line: string[],
 };
 
 export type RatingRange = {
@@ -1063,6 +1499,9 @@ export type SettingEntry = {
 	valueJson: string,
 };
 
+/**  The side that solves the puzzle: the side to move in its position. */
+export type Side = "white" | "black";
+
 export type ThemeCount = {
 	theme: string,
 	count: number,
@@ -1113,6 +1552,13 @@ export type UserReportApp = {
 	/**  `x86_64` or `aarch64`. */
 	arch: string,
 };
+
+/**  Which button a report was sent from. */
+export type UserReportKind = 
+/**  "Report an issue". */
+"issue" | 
+/**  "Request a feature". */
+"feature";
 
 /**  How sending went. */
 export type UserReportOutcome = 
@@ -1341,8 +1787,14 @@ export type MockCommandHandlers = {
     myPuzzlesDueCount: (args: { today: string }) => number | Promise<number>,
     myPuzzlesRecord: (args: { id: string; result: ReviewResult; timeMs: number; today: string }) => PersonalPuzzle_Serialize | Promise<PersonalPuzzle_Serialize>,
     myPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
+    customPuzzlesList: () => CustomPuzzle_Serialize[] | Promise<CustomPuzzle_Serialize[]>,
+    customPuzzlesCreate: (args: { puzzle: CustomPuzzleInput_Deserialize }) => CustomPuzzle_Serialize | Promise<CustomPuzzle_Serialize>,
+    customPuzzlesUpdate: (args: { id: string; puzzle: CustomPuzzleInput_Deserialize }) => CustomPuzzle_Serialize | Promise<CustomPuzzle_Serialize>,
+    customPuzzlesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     updateCheck: () => UpdateCheck_Serialize | Promise<UpdateCheck_Serialize>,
+    updatePrepare: () => PreparedUpdate | Promise<PreparedUpdate>,
     updateInstall: (args: { installIfBackupFails: boolean; onProgress: Channel<InstallProgress_Serialize> }) => InstalledUpdate_Serialize | Promise<InstalledUpdate_Serialize>,
+    updateQuit: () => null | Promise<null>,
     errorReportPrepare: (args: { kind: ReportKind; module: string; message: string; stack: string }) => Report_Serialize | null | Promise<Report_Serialize | null>,
     errorReportSend: (args: { report: Report_Deserialize }) => ReportSent | Promise<ReportSent>,
     openLink: (args: { url: string }) => null | Promise<null>,
@@ -1351,12 +1803,16 @@ export type MockCommandHandlers = {
     errorReportsTestMode: () => boolean | Promise<boolean>,
     errorReportTestPanic: () => null | Promise<null>,
     userReportAbout: () => UserReportApp | Promise<UserReportApp>,
-    userReportSend: (args: { title: string; description: string }) => UserReportOutcome | Promise<UserReportOutcome>,
+    userReportSend: (args: { title: string; description: string; kind: UserReportKind }) => UserReportOutcome | Promise<UserReportOutcome>,
     onlineGate: () => OnlineGate_Serialize | Promise<OnlineGate_Serialize>,
     onlineCreate: (args: { setup: OnlineSetup; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
     onlineJoin: (args: { code: string; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
     onlineAccept: () => null | Promise<null>,
     onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
+    onlineCall: (args: { action: CallAction }) => null | Promise<null>,
+    onlineChat: (args: { action: ChatAction }) => null | Promise<null>,
+    onlineCallDevice: (args: { kind: DeviceKind; device: string | null }) => null | Promise<null>,
+    callDevices: () => CallDevices_Serialize | Promise<CallDevices_Serialize>,
     onlineLeave: () => null | Promise<null>,
     onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
     onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
@@ -1483,8 +1939,14 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "my_puzzles_due_count": calls.push({ command: "myPuzzlesDueCount", args }); return mockCommandHandler(mockHandlers.myPuzzlesDueCount, "my_puzzles_due_count", args);
             case "my_puzzles_record": calls.push({ command: "myPuzzlesRecord", args }); return mockCommandHandler(mockHandlers.myPuzzlesRecord, "my_puzzles_record", args);
             case "my_puzzles_delete": calls.push({ command: "myPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.myPuzzlesDelete, "my_puzzles_delete", args);
+            case "custom_puzzles_list": calls.push({ command: "customPuzzlesList", args }); return mockCommandHandler(mockHandlers.customPuzzlesList, "custom_puzzles_list", args);
+            case "custom_puzzles_create": calls.push({ command: "customPuzzlesCreate", args }); return mockCommandHandler(mockHandlers.customPuzzlesCreate, "custom_puzzles_create", args);
+            case "custom_puzzles_update": calls.push({ command: "customPuzzlesUpdate", args }); return mockCommandHandler(mockHandlers.customPuzzlesUpdate, "custom_puzzles_update", args);
+            case "custom_puzzles_delete": calls.push({ command: "customPuzzlesDelete", args }); return mockCommandHandler(mockHandlers.customPuzzlesDelete, "custom_puzzles_delete", args);
             case "update_check": calls.push({ command: "updateCheck", args }); return mockCommandHandler(mockHandlers.updateCheck, "update_check", args);
+            case "update_prepare": calls.push({ command: "updatePrepare", args }); return mockCommandHandler(mockHandlers.updatePrepare, "update_prepare", args);
             case "update_install": calls.push({ command: "updateInstall", args }); return mockCommandHandler(mockHandlers.updateInstall, "update_install", args);
+            case "update_quit": calls.push({ command: "updateQuit", args }); return mockCommandHandler(mockHandlers.updateQuit, "update_quit", args);
             case "error_report_prepare": calls.push({ command: "errorReportPrepare", args }); return mockCommandHandler(mockHandlers.errorReportPrepare, "error_report_prepare", args);
             case "error_report_send": calls.push({ command: "errorReportSend", args }); return mockCommandHandler(mockHandlers.errorReportSend, "error_report_send", args);
             case "open_link": calls.push({ command: "openLink", args }); return mockCommandHandler(mockHandlers.openLink, "open_link", args);
@@ -1499,6 +1961,10 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_join": calls.push({ command: "onlineJoin", args }); return mockCommandHandler(mockHandlers.onlineJoin, "online_join", args);
             case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);
             case "online_send": calls.push({ command: "onlineSend", args }); return mockCommandHandler(mockHandlers.onlineSend, "online_send", args);
+            case "online_call": calls.push({ command: "onlineCall", args }); return mockCommandHandler(mockHandlers.onlineCall, "online_call", args);
+            case "online_chat": calls.push({ command: "onlineChat", args }); return mockCommandHandler(mockHandlers.onlineChat, "online_chat", args);
+            case "online_call_device": calls.push({ command: "onlineCallDevice", args }); return mockCommandHandler(mockHandlers.onlineCallDevice, "online_call_device", args);
+            case "call_devices": calls.push({ command: "callDevices", args }); return mockCommandHandler(mockHandlers.callDevices, "call_devices", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
             case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
             case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);

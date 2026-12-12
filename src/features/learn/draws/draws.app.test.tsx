@@ -16,7 +16,7 @@ import type { BoardBadge } from "@/features/board/Board";
 import { resetLearnStore } from "@/features/learn/learnStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
-import { mockCommands } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useDrawsStore } from "./drawsStore";
 
@@ -65,7 +65,7 @@ beforeEach(async () => {
   resetLearnStore();
   setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
   setAudioBackend({ play: async () => undefined });
-  mockCommands({
+  mockAppCommands({
     appInfo: () => ({
       version: "0.1.0",
       dataDir: "/data/org.eighthrank.chess",
@@ -134,11 +134,17 @@ describe("the board of a question (Learn → Theoretical draws)", () => {
     expect(board.fen).toBe("6K1/8/8/8/8/8/4k3/3n3Q w - - 0 2");
   });
 
-  it("a position over by the rules gets the board of the step, with nothing to move", async () => {
+  it("a dead position gets the free board all the same; a stalemate gets the board of the step, with nothing to move", async () => {
     renderApp("/learn/draws");
     await userEvent.click(await screen.findByRole("button", { name: "Not enough to mate" }));
-    await userEvent.click(screen.getByRole("button", { name: "Step 2" })); // king and bishop: a dead position
+    await userEvent.click(screen.getByRole("button", { name: "Step 2" })); // king and bishop: a dead position (5.2.2)
     expect(board.fen).toBe("8/8/4k3/8/8/4K3/8/2B5 w - - 0 1");
+    expect(board.interactive).toBe(true);
+    expect([...board.dests.keys()].sort()).toEqual(["c1", "e3"]); // White's bishop and king
+    expect([...(board.dests.get("c1") ?? [])].sort()).toEqual(["a3", "b2", "d2"]); // e3 (its own king) blocks the way to h6
+    await userEvent.click(screen.getByRole("button", { name: "Back to the lessons" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stalemate and perpetual check" }));
+    expect(board.fen).toBe("4k3/4P3/4K3/8/8/8/8/8 b - - 0 1"); // Black to move is stalemated (5.2.1)
     expect(board.interactive).toBe(false);
     expect(board.dests.size).toBe(0);
   });

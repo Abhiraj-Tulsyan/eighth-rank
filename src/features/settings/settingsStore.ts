@@ -72,6 +72,13 @@ export interface Settings {
   drawsProgress: BasicsProgress;
   /** Open the review (turning points, puzzles from your mistakes) by itself when a game against the computer ends. */
   reviewOfferAfterGame: boolean;
+  /**
+   * Voice calls: the microphone and speaker to use, by the id the app lists
+   * them by (`call_devices`); null: the system's default. Read by Rust when a
+   * call starts (src-tauri/src/commands.rs, CALL_MICROPHONE_SETTING).
+   */
+  callMicrophone: string | null;
+  callSpeaker: string | null;
 }
 
 /** Used for any setting that was never stored (or is unreadable). */
@@ -108,6 +115,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   // finds the button gets nothing from it. One click closes it, and it can be
   // switched off right there.
   reviewOfferAfterGame: true,
+  callMicrophone: null,
+  callSpeaker: null,
 });
 
 type Definitions = {
@@ -235,7 +244,22 @@ export const SETTING_DEFINITIONS: Definitions = {
     key: "review.offerAfterGame",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
+  callMicrophone: {
+    // Read by the Rust backend too (src-tauri/src/commands.rs).
+    key: "call.microphone",
+    parse: parseDeviceId,
+  },
+  callSpeaker: {
+    key: "call.speaker",
+    parse: parseDeviceId,
+  },
 };
+
+/** A device id as `call_devices` gives them (or null: the default). */
+function parseDeviceId(v: unknown): string | null | undefined {
+  if (v === null) return null;
+  return typeof v === "string" && v !== "" && v.length <= 512 ? v : undefined;
+}
 
 function parseOnlineSavedGame(v: unknown): Settings["onlineSavedGame"] | undefined {
   if (v === null) return null;

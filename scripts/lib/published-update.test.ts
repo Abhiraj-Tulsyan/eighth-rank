@@ -43,6 +43,7 @@ interface Manifest {
   notes: string | null;
   pub_date: string;
   critical?: unknown;
+  required?: unknown;
   platforms: Record<string, { url: string; signature: string }>;
 }
 
@@ -104,7 +105,7 @@ async function serve(): Promise<Site> {
 const signedFor = (name: string, version: string) => `timestamp:1765372500\tfile:${name}\tversion:${version}`;
 
 /** A good release on `site`: each file signed by `key` for VERSION, and latest.json as the release workflow writes it. */
-function release(site: Site, key = testKey(), critical = false) {
+function release(site: Site, key = testKey(), critical = false, required = false) {
   const files = NAMES.map((name) => {
     const bytes = Buffer.from(`${name}: the update\n`);
     site.files.set(`${FOLDER}/${name}`, bytes);
@@ -120,6 +121,7 @@ function release(site: Site, key = testKey(), critical = false) {
     pubDate: "2026-12-20T10:00:00Z",
     files,
     critical,
+    required,
   });
   site.latest = () => ({ status: 200, body: JSON.stringify(manifest) });
   return { key, manifest };
@@ -135,14 +137,18 @@ const check = (site: Site, pubkey: string, retryFor = 0, changelog: string | nul
     firstDelay: 50,
   });
 
-/** A CHANGELOG with VERSION's section, marked critical or not, and an older critical one. */
-const changelogWith = (critical: boolean) =>
+/**
+ * A CHANGELOG with VERSION's section, marked critical, required (`### Required`
+ * alone: required is critical too) or neither, and older critical and required ones.
+ */
+const changelogWith = (critical: boolean, required = false) =>
   [
     "# Changelog",
     "",
     `## [${VERSION}] — 2026-12-20`,
     "",
-    ...(critical ? ["### Critical", "", "- Fixes a problem that could lose games.", ""] : []),
+    ...(required ? ["### Required", "", "- Fixes a way to cheat in online games.", ""] : []),
+    ...(critical && !required ? ["### Critical", "", "- Fixes a problem that could lose games.", ""] : []),
     "### Fixed",
     "",
     "- Something small.",
@@ -152,6 +158,12 @@ const changelogWith = (critical: boolean) =>
     "### Critical",
     "",
     "- An older one.",
+    "",
+    "## [0.2.9] — 2026-12-10",
+    "",
+    "### Required",
+    "",
+    "- An older required one.",
     "",
   ].join("\n");
 
@@ -169,6 +181,7 @@ describe("the published update check", () => {
 
     expect(result.version).toBe(VERSION);
     expect(result.critical).toBe(false);
+    expect(result.required).toBe(false);
     expect(result.base).toBe(`${site.origin}${FOLDER}/`);
     expect([...result.platforms].sort()).toEqual([
       "darwin-aarch64",
@@ -245,6 +258,11 @@ describe("the published update check", () => {
         JSON.stringify({ ...manifest, critical: "yes" }),
         /latest\.json's critical "yes" is not true or false: installed copies read it as not critical/,
       ],
+      [
+        JSON.stringify({ ...manifest, required: "true" }),
+        /latest\.json's required "true" is not true or false: installed copies read it as not required/,
+      ],
+      [JSON.stringify({ ...manifest, required: 1 }), /latest\.json's required 1 is not true or false/],
     ];
     for (const [body, error] of cases) {
       site.latest = () => ({ status: 200, body });
@@ -353,7 +371,7 @@ describe("the published update check", () => {
     const site = await serve();
     const marked = release(site, testKey(), true);
     await expect(check(site, marked.key.pubkey, 0, changelogWith(false))).rejects.toThrow(
-      `latest.json marks ${VERSION} critical, but its CHANGELOG section has no "### Critical": installed copies would ask at every start`,
+      `latest.json marks ${VERSION} critical, but its CHANGELOG section has no "### Critical" (nor "### Required"): installed copies would ask at every start`,
     );
     const ordinary = release(site, testKey(), false);
     await expect(check(site, ordinary.key.pubkey, 0, changelogWith(true))).rejects.toThrow(
@@ -366,6 +384,68 @@ describe("the published update check", () => {
     expect(downloads(site)).toBe(NAMES.length);
     // A CHANGELOG without this version's section: not compared.
     expect((await check(site, ordinary.key.pubkey, 0, "# Changelog\n")).critical).toBe(false);
+  });
+
+  it("a required release passes when its CHANGELOG section says so, and is critical too", async () => {
+    const site = await serve();
+    const { key, manifest } = release(site, testKey(), true, true);
+    expect(manifest.required).toBe(true);
+    expect(manifest.critical).toBe(true);
+    const lines: string[] = [];
+    const result = await checkPublishedUpdate({
+      endpoint: `${site.origin}${LATEST}`,
+      version: VERSION,
+      pubkey: key.pubkey,
+      changelog: changelogWith(true, true),
+      retryFor: 0,
+      log: (line: string) => lines.push(line),
+    });
+    expect(result.required).toBe(true);
+    expect(result.critical).toBe(true);
+    expect(lines).toContain(
+      "  required: yes (copies from 0.7.0 cannot be used until it is installed, once they have checked it is genuine)",
+    );
+    expect(lines).toContain(`  the critical flag matches the CHANGELOG section of ${VERSION}`);
+    expect(lines).toContain(`  the required flag matches the CHANGELOG section of ${VERSION}`);
+    // Every file is still checked as for any release.
+    expect(result.files).toHaveLength(NAMES.length);
+  });
+
+  it("fails when latest.json's required flag does not match the CHANGELOG, is missing, or comes without critical", async () => {
+    const site = await serve();
+    const marked = release(site, testKey(), true, true);
+    // Critical in the CHANGELOG, but not required: the required flag is wrong.
+    await expect(check(site, marked.key.pubkey, 0, changelogWith(true))).rejects.toThrow(
+      `latest.json marks ${VERSION} required, but its CHANGELOG section has no "### Required": copies from 0.7.0 would be stopped until they update`,
+    );
+    // Not marked at all: the critical flag is wrong first.
+    await expect(check(site, marked.key.pubkey, 0, changelogWith(false))).rejects.toThrow(
+      `latest.json marks ${VERSION} critical, but its CHANGELOG section has no "### Critical" (nor "### Required")`,
+    );
+    // Required but not critical: copies before 0.7.0 would not ask at every start.
+    marked.manifest.critical = false;
+    await expect(check(site, marked.key.pubkey, 0, null)).rejects.toThrow(
+      `latest.json marks ${VERSION} required but not critical: copies before 0.7.0 would show it as an ordinary update`,
+    );
+
+    const critical = release(site, testKey(), true, false);
+    await expect(check(site, critical.key.pubkey, 0, changelogWith(true, true))).rejects.toThrow(
+      `the CHANGELOG section of ${VERSION} has "### Required", but latest.json does not mark it required: copies from 0.7.0 can go on without it`,
+    );
+    const ordinary = release(site, testKey(), false, false);
+    await expect(check(site, ordinary.key.pubkey, 0, changelogWith(true, true))).rejects.toThrow(
+      `the CHANGELOG section of ${VERSION} has "### Required", but latest.json does not mark it critical: installed copies show it as an ordinary update`,
+    );
+    // Since 0.7.0 the release workflow always writes the field.
+    delete ordinary.manifest.required;
+    await expect(check(site, ordinary.key.pubkey, 0, changelogWith(false))).rejects.toThrow(
+      "latest.json has no required field (true or false): it was not written by the release workflow's manifest job",
+    );
+    // Nothing was downloaded for any of them.
+    expect(downloads(site)).toBe(0);
+    // A CHANGELOG without this version's section: not compared.
+    ordinary.manifest.required = false;
+    expect((await check(site, ordinary.key.pubkey, 0, "# Changelog\n")).required).toBe(false);
   });
 
   it("checks the app's own endpoint: GitHub's latest release, whose files are in the tag's folder", () => {
@@ -413,9 +493,9 @@ describe("the published update check", () => {
     const { key } = release(site, testKey(), true);
     const dir = mkdtempSync(join(tmpdir(), "published-update-"));
     try {
-      const run = (critical: boolean) => {
-        const changelog = join(dir, `CHANGELOG-${critical}.md`);
-        writeFileSync(changelog, changelogWith(critical));
+      const run = (critical: boolean, required = false) => {
+        const changelog = join(dir, `CHANGELOG-${critical}-${required}.md`);
+        writeFileSync(changelog, changelogWith(critical, required));
         return promisify(execFile)(process.execPath, [
           `${process.cwd()}/scripts/check-published-update.mjs`,
           "--tag",
@@ -439,6 +519,39 @@ describe("the published update check", () => {
         code: 1,
         stderr: expect.stringContaining("latest.json marks 0.3.1 critical, but its CHANGELOG section has no"),
       });
+      await expect(run(true, true)).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining('has "### Required", but latest.json does not mark it required'),
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the command says when a release is required", async () => {
+    const site = await serve();
+    const { key } = release(site, testKey(), true, true);
+    const dir = mkdtempSync(join(tmpdir(), "published-update-"));
+    try {
+      const changelog = join(dir, "CHANGELOG.md");
+      writeFileSync(changelog, changelogWith(true, true));
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        `${process.cwd()}/scripts/check-published-update.mjs`,
+        "--tag",
+        `v${VERSION}`,
+        "--endpoint",
+        `${site.origin}${LATEST}`,
+        "--pubkey",
+        key.pubkey,
+        "--changelog",
+        changelog,
+        "--retry-for",
+        "0",
+      ]);
+      expect(stdout).toContain("required: yes");
+      expect(stdout.trimEnd().split("\n").at(-1)).toBe(
+        "ok: installed copies can update to 0.3.1 (11 entries, 7 files), marked required (and critical)",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

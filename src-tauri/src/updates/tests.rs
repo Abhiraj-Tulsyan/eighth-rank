@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread::JoinHandle;
 
-use base64::Engine as _;
 use serde_json::{Value, json};
 use tauri::Manager;
 use tauri::ipc::{CallbackFn, InvokeBody};
@@ -467,7 +466,7 @@ struct Server {
     routes: Routes,
     /// Paths that send their headers and half the body, then nothing.
     stalls: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Every path asked for, in order.
+    /// Every path asked for, in order (`HEAD /path` for a HEAD request).
     requests: Arc<std::sync::Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -561,8 +560,13 @@ fn answer(
         }
     }
     let head = String::from_utf8_lossy(&request);
+    let method = head.split_whitespace().next().unwrap_or("GET").to_owned();
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-    requests.lock().unwrap().push(path.clone());
+    requests.lock().unwrap().push(if method == "HEAD" {
+        format!("HEAD {path}")
+    } else {
+        path.clone()
+    });
     let (status, body) = routes
         .lock()
         .unwrap()
@@ -574,6 +578,9 @@ fn answer(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
         body.len()
     );
+    if method == "HEAD" {
+        return;
+    }
     if stalls.lock().unwrap().contains(&path) {
         let _ = stream.write_all(&body[..body.len() / 2]);
         let _ = stream.flush();
@@ -1269,6 +1276,11 @@ fn the_update_commands_speak_camel_case_through_ipc() {
     assert_eq!(found["install"]["canInstall"], false);
     assert!(found["install"]["reason"].is_string());
     assert_eq!(found["critical"], false);
+    assert_eq!(found["required"], false);
+
+    // Not marked required: nothing is prepared ahead.
+    let err = app.invoke("update_prepare", json!({})).unwrap_err();
+    assert_eq!(err["kind"], "update");
 
     // This test program cannot update itself: refused with the reason, nothing installed.
     let err = app
@@ -1284,6 +1296,432 @@ fn the_update_commands_speak_camel_case_through_ipc() {
     let unreachable = app.invoke("update_check", json!({})).unwrap();
     assert_eq!(unreachable["kind"], "unreachable");
     assert!(unreachable["reason"].is_string());
+}
+
+// ---------------------------------------------------------------------------
+// Required updates: confirmed genuine before the window blocks
+// ---------------------------------------------------------------------------
+
+/// [`offering`], with `latest.json` marked required (and critical, as the
+/// release workflow writes it).
+fn offering_required(bytes: &[u8], signed_by: &Key, signed_for: &str) -> Server {
+    let server = offering(bytes, signed_by, signed_for);
+    let mut manifest: Value = serde_json::from_str(&manifest(
+        "0.2.0",
+        &server.url("/update.bin"),
+        &signed_by.sign(bytes, signed_for),
+    ))
+    .unwrap();
+    manifest["critical"] = json!(true);
+    manifest["required"] = json!(true);
+    server.route("/latest.json", 200, manifest.to_string());
+    server
+}
+
+/// How a copy was installed, for [`prepare_for`] (a test program is not installed).
+fn installed_as(kind: InstallKind) -> InstallSupport {
+    let can_install = matches!(
+        kind,
+        InstallKind::AppImage
+            | InstallKind::MacApp
+            | InstallKind::WindowsSetup
+            | InstallKind::WindowsMsi
+    );
+    InstallSupport {
+        kind,
+        can_install,
+        reason: (!can_install).then(|| "the package manager".to_owned()),
+    }
+}
+
+impl TestApp {
+    fn prepare(&self, kind: InstallKind, key: &Key) -> AppResult<PreparedUpdate> {
+        tauri::async_runtime::block_on(prepare_for(
+            &self.state().updates,
+            &installed_as(kind),
+            &key.public(),
+        ))
+    }
+}
+
+fn downloads(server: &Server, path: &str) -> usize {
+    server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| *r == path)
+        .count()
+}
+
+#[test]
+fn a_release_marked_required_is_found_required_and_critical_and_nothing_else_is() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    for (critical, required, expected_critical, expected_required) in [
+        (Some(json!(true)), Some(json!(true)), true, true),
+        // Required is critical too, even when latest.json forgot to say so.
+        (Some(json!(false)), Some(json!(true)), true, true),
+        (None, Some(json!(true)), true, true),
+        (Some(json!(true)), Some(json!(false)), true, false),
+        (Some(json!(false)), Some(json!(false)), false, false),
+        // Not true or false (the published update check refuses these): not required.
+        (None, Some(json!("true")), false, false),
+        (None, Some(json!(1)), false, false),
+        (None, Some(Value::Null), false, false),
+        // Every latest.json before 0.7.0: no field.
+        (None, None, false, false),
+    ] {
+        let mut manifest: Value = serde_json::from_str(&manifest(
+            "0.2.0",
+            &server.url("/update.bin"),
+            &key.sign(b"new version", "0.2.0"),
+        ))
+        .unwrap();
+        if let Some(value) = critical.clone() {
+            manifest["critical"] = value;
+        }
+        if let Some(value) = required.clone() {
+            manifest["required"] = value;
+        }
+        server.route("/latest.json", 200, manifest.to_string());
+        let UpdateCheck::Available(found) = app.check().unwrap() else {
+            panic!("expected an update for {critical:?} {required:?}");
+        };
+        assert_eq!(
+            found.required, expected_required,
+            "{critical:?} {required:?}"
+        );
+        assert_eq!(
+            found.critical, expected_critical,
+            "{critical:?} {required:?}"
+        );
+        assert_eq!(found.version, "0.2.0");
+    }
+}
+
+#[test]
+fn required_is_read_from_the_manifest_alone() {
+    assert!(marked_required(
+        &json!({ "version": "0.2.0", "required": true })
+    ));
+    for manifest in [
+        json!({ "version": "0.2.0" }),
+        json!({ "version": "0.2.0", "required": false }),
+        json!({ "version": "0.2.0", "required": "yes" }),
+        json!({ "version": "0.2.0", "critical": true }),
+        json!({ "version": "0.2.0", "platforms": { "x": { "required": true } } }),
+        json!("required"),
+    ] {
+        assert!(!marked_required(&manifest), "{manifest}");
+    }
+}
+
+#[test]
+fn a_required_update_is_downloaded_and_verified_first_then_installed_from_that_download() {
+    let key = Key::new();
+    let payload = vec![9u8; 200_000];
+    let server = offering_required(&payload, &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(u) if u.required));
+
+    let prepared = app.prepare(InstallKind::AppImage, &key).unwrap();
+    assert_eq!(
+        prepared,
+        PreparedUpdate {
+            version: "0.2.0".into(),
+            confirmed: Confirmed::Downloaded
+        }
+    );
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+    assert!(app.state().updates.is_prepared("0.2.0"));
+    // Confirming again (another start-up path) does not download again.
+    app.prepare(InstallKind::AppImage, &key).unwrap();
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+    // Nothing installed and nothing backed up yet: the window decides when.
+    assert!(app.backups().is_empty());
+
+    // "Update now": the verified download is backed up and installed, not fetched again.
+    let (result, installed, steps) = app.install();
+    assert_eq!(result.unwrap().version, "0.2.0");
+    assert_eq!(installed.as_deref(), Some(payload.as_slice()));
+    assert_eq!(downloads(&server, "/update.bin"), 1);
+    assert_eq!(
+        steps,
+        [
+            InstallProgress::Downloading { percent: Some(100) },
+            InstallProgress::BackingUp,
+            InstallProgress::Installing
+        ]
+    );
+    assert_eq!(app.backups().len(), 1);
+    // The download was used up: a later install would fetch the file again.
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+}
+
+#[test]
+fn a_required_update_that_does_not_verify_is_not_confirmed_and_never_installed() {
+    let key = Key::new();
+    // One byte changed on the way.
+    let server = offering_required(b"genuine new version", &key, "0.2.0");
+    server.route("/update.bin", 200, b"genuine new versioN".to_vec());
+    let app = app_checking(&server.url("/latest.json"), &key);
+    assert!(matches!(app.check().unwrap(), UpdateCheck::Available(u) if u.required));
+    let err = app.prepare(InstallKind::AppImage, &key).unwrap_err();
+    assert!(matches!(err, AppError::Update(_)), "{err}");
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+    // Installing downloads it again and refuses it, as any update.
+    let (result, installed, _) = app.install();
+    assert!(matches!(result, Err(AppError::Update(_))), "{result:?}");
+    assert_eq!(installed, None);
+    assert!(app.backups().is_empty());
+
+    // Signed by another key, or signed for another version (an older release passed off).
+    for (signer, version) in [(Key::new(), "0.2.0"), (Key::new(), "0.0.5")] {
+        let server = offering_required(b"new version", &signer, version);
+        let app = app_checking(&server.url("/latest.json"), &key);
+        assert!(matches!(app.check().unwrap(), UpdateCheck::Available(u) if u.required));
+        let err = app.prepare(InstallKind::MacApp, &key).unwrap_err();
+        assert!(matches!(err, AppError::Update(_)), "{err}");
+        assert!(!app.state().updates.is_prepared("0.2.0"));
+    }
+    let server = offering_required(b"old release", &key, "0.0.5");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::WindowsSetup, &key).unwrap_err();
+    assert!(
+        err.to_string().contains("signed for version 0.0.5"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_required_update_that_cannot_be_downloaded_is_not_confirmed() {
+    let key = Key::new();
+    // The file is missing.
+    let server = offering_required(b"new version", &key, "0.2.0");
+    server.route("/update.bin", 404, "not found");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    assert!(app.prepare(InstallKind::AppImage, &key).is_err());
+
+    // The connection drops (offline after the check): the server is gone.
+    let server = offering_required(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    drop(server);
+    assert!(app.prepare(InstallKind::AppImage, &key).is_err());
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+
+    // A download that stops coming is given up.
+    let server = offering_required(&vec![1u8; 256 * 1024], &key, "0.2.0");
+    server.stall("/update.bin");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.state()
+        .updates
+        .set_stall_timeout(Duration::from_secs(1));
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::AppImage, &key).unwrap_err();
+    assert!(err.to_string().contains("the download stopped"), "{err}");
+}
+
+#[test]
+fn only_a_required_update_found_by_a_check_is_prepared_and_never_for_a_build_from_source() {
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    let err = app.prepare(InstallKind::AppImage, &key).unwrap_err();
+    assert!(err.to_string().contains("check for updates first"), "{err}");
+    // Found, but not required: no download ahead.
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::AppImage, &key).unwrap_err();
+    assert!(err.to_string().contains("not marked required"), "{err}");
+    assert_eq!(downloads(&server, "/update.bin"), 0);
+
+    // A build from source is never stopped.
+    let server = offering_required(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::Other, &key).unwrap_err();
+    assert!(err.to_string().contains("does not stop it"), "{err}");
+    assert_eq!(downloads(&server, "/update.bin"), 0);
+}
+
+#[test]
+fn a_new_check_keeps_the_verified_download_only_for_the_same_version() {
+    let key = Key::new();
+    let server = offering_required(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    app.prepare(InstallKind::AppImage, &key).unwrap();
+    // The same version again (online play's gate checks too): kept.
+    app.check().unwrap();
+    assert!(app.state().updates.is_prepared("0.2.0"));
+    // A newer one: the old download is dropped.
+    server.route(
+        "/latest.json",
+        200,
+        manifest(
+            "0.3.0",
+            &server.url("/update.bin"),
+            &key.sign(b"new version", "0.3.0"),
+        ),
+    );
+    app.check().unwrap();
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+    // Nothing newer: dropped too.
+    app.check().unwrap();
+    app.prepare(InstallKind::AppImage, &key).unwrap_err(); // 0.3.0 is not required
+    server.route("/latest.json", 404, "gone");
+    app.check().unwrap();
+    assert!(!app.state().updates.is_prepared("0.2.0"));
+}
+
+#[test]
+fn a_deb_or_rpm_copy_is_confirmed_by_the_signed_version_and_a_head_request_without_downloading() {
+    for kind in [InstallKind::Deb, InstallKind::Rpm] {
+        let key = Key::new();
+        let server = offering_required(b"the new package", &key, "0.2.0");
+        let app = app_checking(&server.url("/latest.json"), &key);
+        app.check().unwrap();
+        let prepared = app.prepare(kind, &key).unwrap();
+        assert_eq!(
+            prepared,
+            PreparedUpdate {
+                version: "0.2.0".into(),
+                confirmed: Confirmed::Published
+            },
+            "{kind:?}"
+        );
+        // Asked whether the package is there; never downloaded (the person downloads it).
+        assert_eq!(downloads(&server, "HEAD /update.bin"), 1, "{kind:?}");
+        assert_eq!(downloads(&server, "/update.bin"), 0, "{kind:?}");
+        assert!(!app.state().updates.is_prepared("0.2.0"));
+    }
+}
+
+#[test]
+fn a_deb_copy_is_not_stopped_by_a_forged_entry_or_a_package_that_is_not_there() {
+    let key = Key::new();
+    // latest.json's signature is another key's: a forged latest.json cannot make it.
+    let server = offering_required(b"the new package", &Key::new(), "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::Deb, &key).unwrap_err();
+    assert!(err.to_string().contains("another key"), "{err}");
+
+    // Genuinely signed, but for an older version: no newer release exists.
+    let server = offering_required(b"an old package", &key, "0.0.5");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::Deb, &key).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("signed for version 0.0.5, not 0.2.0"),
+        "{err}"
+    );
+
+    // The signature's text changed (its version edited): the release key's
+    // signature of it no longer verifies.
+    let genuine = key.sign(b"the new package", "0.2.0");
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(&genuine)
+            .unwrap(),
+    )
+    .unwrap()
+    .replace("version:0.2.0", "version:0.9.0");
+    let edited = b64(&text);
+    let server = Server::start();
+    server.route(
+        "/latest.json",
+        200,
+        json!({
+            "version": "0.9.0",
+            "required": true,
+            "platforms": { tauri_plugin_updater::target().unwrap(): { "url": server.url("/update.bin"), "signature": edited } }
+        })
+        .to_string(),
+    );
+    server.route("/update.bin", 200, b"the new package".to_vec());
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::Deb, &key).unwrap_err();
+    assert!(err.to_string().contains("does not verify"), "{err}");
+
+    // Genuine, but the package is not on the server (or the server cannot be reached).
+    let server = offering_required(b"the new package", &key, "0.2.0");
+    server.route("/update.bin", 404, "not found");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    app.check().unwrap();
+    let err = app.prepare(InstallKind::Rpm, &key).unwrap_err();
+    assert!(err.to_string().contains("HTTP 404"), "{err}");
+    drop(server);
+    let err = app.prepare(InstallKind::Rpm, &key).unwrap_err();
+    assert!(err.to_string().contains("could not be reached"), "{err}");
+}
+
+#[test]
+fn the_signed_version_is_read_only_from_a_whole_minisign_signature() {
+    let key = Key::new();
+    let genuine = key.sign(b"x", "0.7.1");
+    signed_for_version(&genuine, &key.public(), "0.7.1").unwrap();
+    signed_for_version(&genuine, &key.public(), "v0.7.1").unwrap();
+    for (signature, pubkey, expected) in [
+        ("not base64!".to_owned(), key.public(), "not base64"),
+        (
+            b64("only one line"),
+            key.public(),
+            "not a minisign signature",
+        ),
+        (
+            genuine.clone(),
+            b64("no key here"),
+            "not a minisign public key",
+        ),
+        (genuine.clone(), "%%%".to_owned(), "not base64"),
+        (
+            b64("untrusted comment: x\nRUQAAAAAAAAAAA==\ntrusted comment: version:0.7.1\nAAAA"),
+            key.public(),
+            "not a minisign signature",
+        ),
+    ] {
+        let err = signed_for_version(&signature, &pubkey, "0.7.1").unwrap_err();
+        assert!(err.to_string().contains(expected), "{expected}: {err}");
+    }
+    // No trusted comment, or one without a version.
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(&genuine)
+            .unwrap(),
+    )
+    .unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let without = b64(&format!(
+        "{}\n{}\nnot a comment\n{}",
+        lines[0], lines[1], lines[3]
+    ));
+    assert!(
+        signed_for_version(&without, &key.public(), "0.7.1")
+            .unwrap_err()
+            .to_string()
+            .contains("no trusted comment")
+    );
+    let unversioned = minisign::sign(
+        Some(&key.0.pk),
+        &key.0.sk,
+        std::io::Cursor::new(b"x"),
+        Some("timestamp:1765372500\tfile:update.bin"),
+        None,
+    )
+    .unwrap();
+    assert!(
+        signed_for_version(&b64(&unversioned.to_string()), &key.public(), "0.7.1")
+            .unwrap_err()
+            .to_string()
+            .contains("names no version")
+    );
 }
 
 // ---------------------------------------------------------------------------

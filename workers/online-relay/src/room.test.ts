@@ -23,11 +23,12 @@ import {
   resume,
   sealed,
   startGame,
+  within,
 } from "../test/client";
 import { counted, IP, type ModelRelay, setUp, T0, tearDown } from "../test/fakes";
 import { SECRET } from "../test/runtime";
 import { MINUTE } from "./protocol";
-import { type Facts, Room } from "./room";
+import { BUDGET_TIMEOUT_MS, type Facts, Room } from "./room";
 
 afterEach(tearDown);
 
@@ -60,6 +61,8 @@ describe("no storage, no alarms, no console (design §5.2)", () => {
       "signing.ts",
       "stats.ts",
       "env.ts",
+      "realtime.ts",
+      "voice.ts",
     ]) {
       expect(source(file), file).not.toMatch(/\bconsole\b/);
     }
@@ -109,10 +112,10 @@ describe("hibernation: the room is rebuilt from its attachments", () => {
       if (hibernate) await relay.hibernate();
     };
     const room = "HBRN8";
-    const c = new App(await relay.open(`/v1/create/${room}`));
+    const c = new App(await relay.open(`/v2/create/${room}`));
     record("c")(await c.event());
     await pause();
-    const j = new App(await relay.open(`/v1/join/${room}`));
+    const j = new App(await relay.open(`/v2/join/${room}`));
     record("j")(await j.event());
     record("c")(await c.event());
     await pause();
@@ -219,16 +222,47 @@ describe("the budget's accounting (design §14)", () => {
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start"]);
     await relay.setTime(g.started + 30 * MINUTE);
     await move(g.creator, g.joiner, "creator", 1, 3);
+    // After the frame (forwarded first), on the room's side lane: the report includes it.
+    await relay.settle();
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start", "/report"]);
     expect(relay.runtime.budgetCalls[2]?.body).toMatchObject({ messages: 3, end: false });
-    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 2 });
+    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 3 });
+  });
+
+  test("a Budget that does not answer never delays a move; after 3 s the room gives up on it, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE); // the room's report is due at the next message
+    let answer: () => void = () => undefined;
+    relay.runtime.budgetWaits = (path) =>
+      path === "/report"
+        ? new Promise<void>((resolve) => {
+            answer = resolve;
+          })
+        : null;
+    try {
+      const arrival = Date.now();
+      const frame = sealed("creator", 1, 1);
+      g.creator.send(frame);
+      const receipt = await within(1_500, g.creator.json("receipt"), "the receipt, while the Budget is slow");
+      expect(receipt.stamp).toBe(arrival);
+      expect(readStamped(await within(1_500, g.joiner.binary(), "the forwarded frame")).frame).toEqual(frame);
+      // The room's report waits on the side; after 3 s (real time) the room gives up on it.
+      await new Promise((resolve) => setTimeout(resolve, BUDGET_TIMEOUT_MS + 300));
+      expect(await counted(relay)).toMatchObject({ "errors.budgetTimeout": 1 });
+      expect(await counted(relay)).not.toHaveProperty("errors.budget");
+      // The game goes on, with the next frame at once.
+      await move(g.joiner, g.creator, "joiner", 1, 1);
+    } finally {
+      answer();
+    }
   });
 
   test("a refused connection is counted on a socket that stays", async () => {
     const relay = setUp();
     const room = newRoom();
     const c = await create(relay, room);
-    await new App(await relay.open(`/v1/create/${room}`)).refused("in-use");
+    await new App(await relay.open(`/v2/create/${room}`)).refused("in-use");
     expect(attachments(relay).find((f) => f.role === "creator")?.connections).toBe(2);
     await leave(relay, c.app);
     expect((await relay.budget()).connections).toBe(2);
@@ -237,7 +271,7 @@ describe("the budget's accounting (design §14)", () => {
   test("the budget unreachable: create is refused 4500, and so are both seats at the start", async () => {
     const relay = setUp();
     relay.runtime.budgetFails = (path) => path === "/check";
-    await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("relay-error");
+    await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("relay-error");
     relay.runtime.budgetFails = (path) => path === "/start";
     const room = newRoom();
     const c = await create(relay, room);
@@ -252,7 +286,7 @@ describe("the budget's accounting (design §14)", () => {
 
   test("a budget that is not configured answers 500: the relay refuses 4500", async () => {
     const relay = setUp({ env: { GAME_REQUEST_ESTIMATE: "" } });
-    await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("relay-error");
+    await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("relay-error");
   });
 });
 
@@ -268,7 +302,7 @@ describe("full", () => {
     const error = await j.app.refused("full");
     expect(error).toMatchObject({ reason: "cap", opensAt: Date.UTC(2026, 11, 12) });
     await c.app.refused("full");
-    expect((await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("full")).reason).toBe("cap");
+    expect((await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full")).reason).toBe("cap");
     expect((await relay.budget()).stats).toMatchObject({ "budget.refusedCap": 2 });
   });
 });
@@ -316,7 +350,7 @@ describe("time limits checked when an event arrives", () => {
   test("a /resume socket that sends nothing for 10 s is closed 4408 at the next event", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
-    const silent = new App(await relay.open(`/v1/resume/${g.room}`));
+    const silent = new App(await relay.open(`/v2/resume/${g.room}`));
     await relay.advance(9_999);
     await move(g.creator, g.joiner, "creator", 1, 1);
     await silent.quiet();
@@ -333,7 +367,7 @@ describe("time limits checked when an event arrives", () => {
     await c.app.json("peer");
     const joinedAt = (first.joined.expires as number) - 30 * MINUTE;
     await relay.setTime(joinedAt + 59_999);
-    await new App(await relay.open(`/v1/join/${room}`)).refused("busy");
+    await new App(await relay.open(`/v2/join/${room}`)).refused("busy");
     await relay.setTime(joinedAt + 60_000);
     const second = await join(relay, room);
     await first.app.refused("timeout");
@@ -650,7 +684,7 @@ describe("health numbers: each counter moves on its event", () => {
     const broken = await startGame(relay, newRoom());
     broken.joiner.link.close(1000, "bye");
     await broken.creator.json("peer");
-    broken.creator.send(new Uint8Array([1, 2, 0, 0, 0, 0, 0, 0, 0, 0]));
+    broken.creator.send(new Uint8Array([2, 2, 0, 0, 0, 0, 0, 0, 0, 0]));
     await broken.creator.refused("bad-frame");
 
     const flaky = await startGame(relay, newRoom());
@@ -694,9 +728,9 @@ describe("health numbers: each counter moves on its event", () => {
     const roomC = newRoom();
     const c = await create(relay, roomC);
     await relay.advance(30 * MINUTE);
-    await new App(await relay.open(`/v1/join/${newRoom()}`)).refused("not-found");
+    await new App(await relay.open(`/v2/join/${newRoom()}`)).refused("not-found");
     await c.app.quiet();
-    await new App(await relay.open(`/v1/join/${roomC}`)).refused("expired");
+    await new App(await relay.open(`/v2/join/${roomC}`)).refused("expired");
     await c.app.refused("expired");
     // Used up after three attempts; a third person while a join is in progress.
     const roomD = newRoom();
@@ -704,7 +738,7 @@ describe("health numbers: each counter moves on its event", () => {
     for (let i = 0; i < 3; i++) {
       const j = await join(relay, roomD);
       await d.app.json("peer");
-      if (i === 2) await new App(await relay.open(`/v1/join/${roomD}`)).refused("busy");
+      if (i === 2) await new App(await relay.open(`/v2/join/${roomD}`)).refused("busy");
       j.app.link.close(1000, "bye");
       await d.app.json("peer");
     }
@@ -726,11 +760,23 @@ describe("health numbers: each counter moves on its event", () => {
     });
   });
 
+  test("a stranger's huge text on /resume (8 MiB) is refused 4400 without being encoded", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    const stranger = new App(await relay.open(`/v2/resume/${g.room}`));
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    stranger.send(`{"type":"resume","ticket":"${"A".repeat(8 * 1024 * 1024)}"}`);
+    await stranger.refused("bad-first");
+    expect(encode.mock.calls.filter(([text]) => (text?.length ?? 0) > 4096)).toEqual([]);
+    // The game goes on.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+  });
+
   test("resumes: ok, expired, not valid, another session, replaced", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
     await (await resume(relay, g.room, "AAAA")).refused("bad-ticket");
-    const first = new App(await relay.open(`/v1/resume/${g.room}`));
+    const first = new App(await relay.open(`/v2/resume/${g.room}`));
     first.sendJson({ type: "hello" });
     await first.refused("bad-first");
     const again = await resume(relay, g.room, g.tickets.joiner);
@@ -757,9 +803,11 @@ describe("health numbers: each counter moves on its event", () => {
   test("rejected frames by reason", async () => {
     const relay = setUp();
     const cases: [Uint8Array | string, string][] = [
-      [new Uint8Array([2, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
-      [new Uint8Array([1, 1, 0, 0, 9]), "frames.rejected.kind"],
-      [new Uint8Array([1, 2, 0, 1, ...new Array(292).fill(0)]), "frames.rejected.kind"],
+      // Protocol 1's byte in a room of protocol 2, and an unknown one.
+      [new Uint8Array([1, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
+      [new Uint8Array([3, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
+      [new Uint8Array([2, 1, 0, 0, 9]), "frames.rejected.kind"],
+      [new Uint8Array([2, 2, 0, 1, ...new Array(292).fill(0)]), "frames.rejected.kind"],
       [sealed("joiner", 1, 1), "frames.rejected.sender"],
       [new Uint8Array(3), "frames.rejected.size"],
       [new Uint8Array([...sealed("creator", 1, 1), 0, 0, 0, 0]), "frames.rejected.size"],
@@ -785,7 +833,7 @@ describe("health numbers: each counter moves on its event", () => {
     await g.creator.refused("relay-error");
     expect((await g.joiner.json("peer")).state).toBe("away");
     relay.runtime.env.RELAY_SECRET = SECRET;
-    expect(await counted(relay)).toMatchObject({ "errors.exception": 1, "closes.4500": 1 });
+    expect(await counted(relay)).toMatchObject({ "errors.exception.message": 1, "closes.4500": 1 });
   });
 });
 
@@ -803,7 +851,7 @@ describe("the last attempts and the start race", () => {
     const third = await join(relay, room);
     await c.app.json("peer");
     await relay.setTime((third.joined.expires as number) - 30 * MINUTE + 60_000);
-    await new App(await relay.open(`/v1/join/${room}`)).refused("used-up");
+    await new App(await relay.open(`/v2/join/${room}`)).refused("used-up");
     await third.app.refused("timeout");
     expect(await c.app.json("peer")).toMatchObject({ state: "left", attempts: 3 });
     await c.app.refused("used-up");
@@ -860,20 +908,20 @@ describe("the Room on its own (only the Worker calls it)", () => {
   const call = (relay: ModelRelay, path: string, headers: Record<string, string> = {}) =>
     relay.runtime.env.ROOM.get("ABCDE").fetch(
       new Request(`https://relay.8thrank.app${path}`, {
-        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1", ...headers },
+        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", ...headers },
       }),
     );
 
   test("a path it does not know: 404; not an upgrade: 426", async () => {
     const relay = setUp();
     expect((await call(relay, "/v1/watch/ABCDE")).status).toBe(404);
-    expect((await call(relay, "/v1/create/abcde")).status).toBe(404);
-    expect((await call(relay, "/v1/create/ABCDE", { Upgrade: "h2c" })).status).toBe(426);
+    expect((await call(relay, "/v2/create/abcde")).status).toBe(404);
+    expect((await call(relay, "/v2/create/ABCDE", { Upgrade: "h2c" })).status).toBe(426);
   });
 
   test("without RELAY_SECRET it refuses 4500, counted", async () => {
     const relay = setUp({ env: { RELAY_SECRET: "" } });
-    const response = await call(relay, "/v1/create/ABCDE");
+    const response = await call(relay, "/v2/create/ABCDE");
     expect(response.status).toBe(101);
     expect(JSON.parse(response.headers.get("x-relay-carry") ?? "{}")).toEqual({
       "errors.notConfigured": 1,
@@ -883,8 +931,8 @@ describe("the Room on its own (only the Worker calls it)", () => {
 
   test("a carried header that is not JSON, or holds unknown names, adds nothing", async () => {
     const relay = setUp();
-    await call(relay, "/v1/join/ABCDE", { "x-relay-carry": "{not json" });
-    const response = await call(relay, "/v1/join/ABCDE", {
+    await call(relay, "/v2/join/ABCDE", { "x-relay-carry": "{not json" });
+    const response = await call(relay, "/v2/join/ABCDE", {
       "x-relay-carry": JSON.stringify({ "joins.notFound": 2, room: "ABCDE", "codes.created": "1" }),
     });
     expect(JSON.parse(response.headers.get("x-relay-carry") ?? "{}")).toEqual({
@@ -900,11 +948,11 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
   test("in a new connection: refused 4500 and counted", async () => {
     const relay = setUp();
     vi.spyOn(room, "create").mockRejectedValue(new Error("boom"));
-    const response = await relay.http(`/v1/create/${newRoom()}`, {
-      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1", "CF-Connecting-IP": IP },
+    const response = await relay.http(`/v2/create/${newRoom()}`, {
+      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", "CF-Connecting-IP": IP },
     });
     expect(response.status).toBe(101);
-    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception": 1, "closes.4500": 1 });
+    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception.connect": 1, "closes.4500": 1 });
   });
 
   test("in a close: nothing more happens, and the room goes on", async () => {
@@ -915,6 +963,29 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
     await relay.settle();
     expect(closed).toHaveBeenCalled();
     await move(g.creator, null, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.close": 1 });
+  });
+
+  test("on the side lane: a voice request that fails unexpectedly ends with a definite answer, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    vi.spyOn(room, "voiceCheck").mockRejectedValueOnce(new Error("boom"));
+    g.creator.sendJson({ type: "voice-check", call: "call0001xxxxxxxxxxxxxx" });
+    expect(await g.creator.json("voice-unavailable")).toMatchObject({ reason: "service" });
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.voice": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
+  });
+
+  test("on the side lane: a report that fails unexpectedly is counted, and the game goes on", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE);
+    vi.spyOn(room, "report").mockRejectedValueOnce(new Error("boom"));
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    await move(g.joiner, g.creator, "joiner", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.budget": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
   });
 
   test("even when closing after the error fails too", async () => {
@@ -973,7 +1044,7 @@ describe("a refused resume leaves the room exactly as it was", () => {
       [
         "no resume first",
         async () => {
-          const app = new App(await relay.open(`/v1/resume/${room}`));
+          const app = new App(await relay.open(`/v2/resume/${room}`));
           app.sendJson({ type: "start", attempt: 1 });
           return app;
         },
@@ -1021,5 +1092,41 @@ describe("a refused resume leaves the room exactly as it was", () => {
     expect(await back.json("resumed")).toMatchObject({ state: "waiting", expires: c.created.expires });
     const j = await join(relay, room);
     expect(j.joined.attempt).toBe(1);
+  });
+});
+
+describe("protocol 2 only: 0.6.0's protocol 1 has no place in a room", () => {
+  test("every socket answers with protocol 2's subprotocol", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    expect(g.creator.link.protocol).toBe("eighth-rank.2");
+    expect(g.joiner.link.protocol).toBe("eighth-rank.2");
+  });
+
+  test("a 0.6.0 game running when this relay is deployed: its next frame is refused (4400), its resume 4426", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    // A frame of protocol 1 (0.6.0 has no other) is a breach of the contract.
+    const old = sealed("joiner", 1, 1);
+    old[0] = 1;
+    g.joiner.send(old);
+    await g.joiner.refused("bad-frame");
+    expect(await counted(relay)).toMatchObject({ "frames.rejected.version": 1 });
+    // 0.6.0 resumes once after a 4400: the Worker refuses its protocol, and 0.6.0 says "Update to play online".
+    const back = new App(await relay.open(`/v1/resume/${g.room}`, { protocols: ["eighth-rank.1"] }));
+    await back.refused("version");
+  });
+
+  test("a handshake frame of protocol 1 during a join is a breach of the contract", async () => {
+    const relay = setUp();
+    const room = newRoom();
+    const c = await create(relay, room);
+    const j = await join(relay, room);
+    await c.app.json("peer");
+    const old = handshake("joiner");
+    old[0] = 1;
+    j.app.send(old);
+    await j.app.refused("bad-frame");
   });
 });

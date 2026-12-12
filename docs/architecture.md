@@ -265,8 +265,40 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   so it needs no migration and a round carries on after a restart.
 - **One puzzle player.** `src/features/puzzles/PuzzlePlayer.tsx` (the board, the moves, the
   replies, the hint, the solution, the red tint on a wrong move) is shared by Puzzles →
-  Lichess puzzles and Tactics and mates. `TacticsSection` is one of the Learn sections in the
-  menu (`LEARN_SECTIONS` in `LearnPage.tsx`, the route `/learn/tactics`).
+  Lichess puzzles, Made by you and Tactics and mates. `TacticsSection` is one of the Learn
+  sections in the menu (`LEARN_SECTIONS` in `LearnPage.tsx`, the route `/learn/tactics`).
+  The hint is the Play page's two-step hint (`src/features/game/hint.ts`: the piece, then the
+  move as an arrow), again on every move to find. Once a puzzle is over, `PuzzleSteps` lists
+  its moves with Learn's `StepControls` and `useStepKeys` and the board shows the move stepped
+  to (`play.ply`); Show solution leaves the board where the solution starts. My puzzles keeps
+  its own session (`src/features/myPuzzles/session.ts`) but uses the same hint and `PuzzleSteps`.
+
+## Puzzles: Made by you
+
+- **Two steps** (`src/features/customPuzzles/`): the position (`editor.ts`: pieces put on and
+  taken off, the side to play, castling only while the king and the rook stand on their first
+  squares, en passant only where the capture would be legal, and what is wrong with the position
+  in plain words from the FIDE Laws), then the solution played on the board (`solution.ts`) with
+  the Analysis board's help: the eval bar, the engine lines and the move marks run on the shared
+  analysis engine (`analysis.ts`, through its `board` and a viewer) only while one of them is on.
+- **The board editor** (`EditorBoard.tsx`) is chessground in free mode: pieces dragged in from
+  the palettes above and under the board (`dragNewPiece`), moved, or dragged off to remove them;
+  a piece picked in a palette is put on squares by clicking (the real-app tests use that). The
+  page keeps the pieces; the board only reports changes.
+- **The stored format is the lesson format.** A puzzle is its position, its solution
+  (`{"v": 1, "line": […]}`), a name and a note, its shape checked in Rust on every write and
+  read and its chess by chessops (the app's one chess library) before every save and whenever
+  a stored one is opened, with PGN as its portable form (`puzzleFormat.ts`). Details in
+  [database.md](database.md#puzzles-you-make-schema-5). Lessons load it as it is; nothing in it
+  belongs to a screen.
+- **Trying one** uses the shared puzzle player (`PuzzlePlayer.tsx`), started with the solver's
+  move first (`startPuzzle(puzzle, "yours")`) instead of lichess's opponent move first.
+- **Two views** (`CustomPuzzlesSection.tsx`, the store's `view`), as Learn goes from a list to a
+  lesson: the list ("Your puzzles (N)", New puzzle, a row per puzzle with its "⋯" menu: Edit,
+  Delete after asking in the menu) and one puzzle open to solve ("← Your puzzles", its menu, the
+  task, Hint and Show solution). The board shows the open puzzle, or in the list the one chosen
+  last (the newest at first); a move on it there opens that puzzle. Saving opens the puzzle
+  saved; Cancel goes back to the view the editor was opened from.
 
 ## Learn: Theoretical draws
 
@@ -289,15 +321,18 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   search that judged the learner's move. After a losing move it is played and the game stops, to
   be taken back. A draw by the rules or the step's number of moves without a losing one is held.
 - **Trying moves on a question** (`tryMoves.ts`): while a question is open (and after it is
-  answered) the board is free for both sides in turn: legal moves only, the game ending by the
-  position alone (checkmate, stalemate, a dead position; not repetition, as on the analysis
-  board). Each position the line reaches is searched as the verdicts are (depth 16, a fresh
+  answered) the board is free for both sides in turn: legal moves only, the line ending only
+  at checkmate or stalemate (the `explore` rules of `game.ts`: neither repetition nor a dead
+  position ends it). Each position the line reaches is searched as the verdicts are (depth 16, a fresh
   start, one position at a time, in the order played), and each move gets the move-feedback
   mark through `moveQuality.ts`'s `newJudgements`, the engine's line counting the material it
   wins. Stockfish's answers are kept per position, so going back and trying the same move marks
   it at once. The evaluation is never shown: a 0.0 would give the answer away. Answering puts
-  the board back on the lesson's position, which the explanation is about. A question whose
-  position is already over by the rules (a dead position, stalemate) has nothing to try.
+  the board back on the lesson's position, which the explanation is about. In a dead position
+  (FIDE 5.2.2: king and bishop or knight against king) the pieces move all the same, so a
+  learner can see that mate never comes; no move is marked (none is better than another), and
+  once a move is tried a line says it is a dead position, never before, as that is the answer.
+  A question whose side to move has no legal move (stalemate) says so and has nothing to try.
 - **Progress** is one setting, `learn.draws`, the same shape as Basics' (no migration).
 
 ## Learn: Board vision
@@ -376,7 +411,12 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
 start-up (setting on, online) or "Check for updates"
   window ──update_check──► Rust: tauri-plugin-updater fetches
                            github.com/…/releases/latest/download/latest.json
-         ◄── upToDate | available {version, notes, install support, critical} | unreachable
+         ◄── upToDate | available {version, notes, install support, critical, required} | unreachable
+a required update (any check)
+  window ──update_prepare──► Rust: self-updating copies download the file and check its
+           signature (kept for the install); .deb/.rpm check the release key's signature of
+           the version in latest.json and HEAD the package
+         ◄── {version, confirmed: downloaded | published} (blocks) | error (stays usable)
 "Download and install"
   window ──update_install(progress channel)──► Rust:
            1. download the file for this install type, with progress (given
@@ -425,6 +465,14 @@ start-up (setting on, online) or "Check for updates"
   from a `### Critical` heading in its CHANGELOG section; docs/signing.md, "Critical updates")
   says so and comes at every start until installed. latest.json is not signed, so the flag only
   changes wording and frequency, never what is installed.
+- **Required updates** (src/features/updates/RequiredUpdate.tsx; docs/signing.md, "Required
+  updates"): a release marked required (`"required": true`, from a `### Required` heading) is
+  first confirmed genuine by `update_prepare` while the app stays usable; confirmed, AppLayout
+  draws only the required-update window (no app underneath, no Later, Escape does nothing):
+  Update now (the usual install, from the download already verified) or Quit; .deb and .rpm get
+  the download page and Quit. It waits while a game is in progress, then blocks for the rest of
+  that start. Not confirmed (offline, a failed download, signature or HEAD request), it falls
+  back to the critical dialog; a build from source is never blocked. `update_quit` closes the app.
 - **Links.** The Releases page, a version's page and the Support page open in the browser through
   tauri-plugin-opener, scoped to exactly those addresses (src/lib/links.ts checks them too).
 - **Going back** in this version is the pre-update backup plus the previous version's release page
@@ -448,8 +496,10 @@ eighth-rank/
 │   ├── features/
 │   │   ├── board/              chessground wrapper, promotion picker
 │   │   ├── coach/              the coach's sentences and the safety view (exact chess logic)
+│   │   ├── credits/            the Credits page (status bar): what the app ships, sources, licences
+│   │   ├── customPuzzles/      Puzzles → Made by you: the position editor, the solution, the stored and portable format
 │   │   ├── game/               game state, SAN move list, game-end rules
-│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), World Championship games
+│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), championship games (World Championship matches, World Rapid and Blitz; each section loads when opened)
 │   │   ├── online/             play a friend online: the game from its log, the clocks, codes, store, screens
 │   │   │   └── data/           the bundled opening list and games (sources in its README)
 │   │   ├── settings/

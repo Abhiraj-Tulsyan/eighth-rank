@@ -57,7 +57,8 @@ both kinds.
 - A daily cap (5,000 games, the owner's choice) and a measured request budget stop new
   games before the allowance runs out; running games always finish.
 - Both players need the newest version, and the app must be able to reach GitHub to check.
-- Chat between friends (owner, 2026-12-12): plain text, on by default, with Mute; never saved.
+- Chat between friends (owner, 2026-12-12): plain text, never saved. It asks first (0.7.0):
+  Invite to chat, the friend's Accept or Decline, End chat for both.
 - Not in phase 1: lobby, take-backs, premoves, spectators.
 
 **Estimate:** phase 1 (play a friend by code), tests included: about 14–18 working
@@ -346,6 +347,18 @@ left'   = left − charged + increment
     was stamped before it.
   - The waiting app sends a `flag-claim` when its estimate of relay time passes the
     deadline, and again each second if the claim arrived early.
+  - A flag is final only once Rust's **horizon** is past the deadline: every frame
+    of the friend's stamped up to the horizon is held. Rust takes it from the
+    friend's frames and syncs, and from the relay's time on a connection that has
+    stayed open since our last move's receipt came on it, **but only once the
+    friend's frames from before that connection was seated are all held** and
+    nothing is known to be missing (0.7.1, G2). Without that, a reconnect could
+    pass a frame the friend sent while we were away (the relay keeps no copy, the
+    friend resends it when it hears we are back): you offer a draw and drop, your
+    friend accepts, you come back and your waiting move goes out, and your app
+    must not see your friend lose on time before the late acceptance arrives
+    (`Session::horizon`). A rematch begun on a connection open since before it
+    needs no such wait (`Session::begun_after`).
   - When the opponent cannot checkmate by any legal sequence of moves, the game is
     drawn, as in the local game (FIDE 6.9, `outcomeOf`).
 - **Same answer on both sides.** Both apps hold the same stamps and the same reported
@@ -422,11 +435,11 @@ the relay costs the relay one line of code and removes the disagreement.
 
 ## 7. Message format
 
-**Client to relay, sealed frame (296 bytes; version 1):**
+**Client to relay, sealed frame (296 bytes; version 2 since 0.7.0, 1 in 0.6.0):**
 
 | Bytes | Field |
 |---|---|
-| 0 | protocol version (1) |
+| 0 | protocol version (2) |
 | 1 | kind: 1 handshake, 2 sealed (3–15 reserved) |
 | 2 | sender: 0 creator, 1 joiner |
 | 3 | reserved (0) |
@@ -456,15 +469,55 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | Range | Types |
 |---|---|
 | `0x01–0x0F` | `hello` (protocol and app version; from the creator: time control and colours), `ready` |
-| `0x10–0x1F` | `move` (ply, UCI move, think ms), `sync` (the stamps the sender holds for the other side's last 8 frames) |
-| `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim` |
+| `0x10–0x1F` | `move` (ply, UCI move, think ms, the board after it: 8 bytes), `sync` (the stamps the sender holds for the other side's last 8 frames, and the sender's current position: the moves played and its board) |
+| `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim`, `0x26` `board-mismatch` (the moves played when found, and where: 0 a move, 1 a sync) |
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
 | `0x40–0x5F` | reserved: lobby |
-| `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61–0x7F` reserved (for example preset phrases for a lobby) |
-| `0x80–0xFF` | reserved |
+| `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61` invite, `0x62` accept, `0x63` decline, `0x64` end (chat asks first, below; each names the chat by its 16 random bytes, nothing after them); `0x65–0x7F` reserved (for example preset phrases for a lobby) |
+| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed, lost), `0x84` mute, `0x85` reconnect ("your voice is not arriving here: connect again"); each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries the `calls` mark; never part of the game's log the window sees |
+| `0x90–0xFF` | reserved |
 
 - Both apps must run the same protocol version: the URL carries it and `hello`
   repeats it. A type the version does not know is a protocol error.
+
+**The board check** (protocol 2, 0.7.0; owner 2026-12-12: "compare the whole board
+after every move"; `src/features/online/board.ts`):
+
+- **Every move carries the board after it**: the first 8 bytes of the SHA-256 of
+  the position's FEN, its first four fields (placement, side to move, castling,
+  en passant as chessops writes it: only when a pawn can really take), as the
+  mover's window works it out with chessops. **Every sync carries the sender's
+  current position**: the moves its log holds and the board after the latest
+  (the starting position's, `05bd4852088c5cfd`, before any move). Rust knows no
+  chess: it carries the bytes (the move's body gains 8 bytes, the sync's 10; both
+  fit the 220 body bytes) and puts the friend's latest sync position in the log
+  event (`friendBoard`).
+- **8 bytes**: two different positions share a fingerprint by chance with odds
+  of 2⁻⁶⁴ (about 5 × 10⁻²⁰) per comparison; a billion compared moves would still
+  leave odds of about 5 × 10⁻¹¹ of one slipping through. It is a check against
+  bugs and changed apps, not a secret. Measured cost: about 3.6 µs a board
+  (`board.test.ts`); a 100-move game's whole log is checked in well under a
+  millisecond.
+- **The receiving window compares**, after replaying the log with chessops:
+  each move's board with its own board after that move (only the move the game
+  took for each ply), and the friend's sync with its own board after as many
+  moves (once it has played as far). The first difference **stops the game on
+  both sides**: the window that found it sends `board-mismatch` (sealed, once),
+  shows the stop at once, and both apps then end the game where that message
+  falls in the log: "Your boards don't match: the game stops.", a line saying
+  which app found it and after how many moves, Copy diagnostics, no rematch. The
+  game is kept in Games unfinished, no result (PGN `Termination "abandoned"`,
+  `Result "*"`), with the reason "Stopped: the two apps' boards did not match".
+  Found after a game ended, it leaves the result as it was but allows no
+  rematch. Both apps file an error report (kind `online`, "online
+  board-mismatch", with the diary's newest lines and never a board or a move),
+  so real bugs reach us. A mismatch is never mended silently.
+- **Compulsory**: an optional mark would let a changed app pretend to be old and
+  leave the check out, so it is protocol 2 (`/v2/`, `eighth-rank.2`, `hello`'s
+  protocol 2, the version byte of every frame and of the key's transcript), and a
+  protocol 2 app never speaks protocol 1. The relay serves protocol 2 only: 0.6.0
+  (protocol 1) cannot play online any more and is told to update
+  ([online-relay-protocol.md](online-relay-protocol.md) §1, "Versions").
 - A later version can add types in the reserved ranges, and the lobby gets endpoints of
   its own (`/v1/lobby`), so phase 1's frames do not change.
 - Fixed-size frames hide which type a frame is: the relay cannot tell a chat message from a
@@ -486,8 +539,37 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
   window and again in Rust). The relay is unchanged.
 - **The log hash** counts a chat message by its type and place, not its words, so an app that
   restarted from its session file (which keeps no words, §12) still agrees with its friend's.
-- **Mute** is the app's own: muted, the friend's messages are not shown (not even after
-  unmuting) and no count of new messages grows. The friend is not told.
+- **Chat asks first** (owner, 2026-12-12; 0.7.0, `src-tauri/src/online/chat.rs`). Chat is
+  closed until both agree, the same way a call is:
+  - **Invite to chat** sends `0x61` invite; the inviter sees "Waiting for your friend…" with
+    Cancel (`0x64` end). The friend sees "Your friend wants to chat." with **Accept** (`0x62`)
+    and **Decline** (`0x63`; the inviter sees "Your friend declined."). No answer in 30 s: the
+    inviter takes it back ("No answer."; the friend's prompt goes 5 s later, "You missed an
+    invitation to chat."). An invitation stamped more than 30 s before the relay's time now
+    never pops up (one resent after a reconnect).
+  - **Open**: the lines, the box, Send and **End chat**. Either side ends it for both (`0x64`
+    end; the other sees "Chat ended."), and either can invite again. End chat replaces 0.6.0's
+    Mute.
+  - **Crossing invitations** (both pressed Invite before seeing the other's) are an agreement,
+    as crossing draw offers are: the lower chat id wins, and the other side accepts it at once.
+  - **A friend's line counts only while chat is open here**: one that arrives otherwise (sent
+    just before this side's End reached the friend, say) keeps its place in the log, so both
+    logs still agree, and loses its words on arrival: the window never shows it, and the
+    diary notes `chatDropped` with its number only. The window cannot send unless chat is
+    open, and Rust refuses a chat message then too ("Chat is not open. Invite your friend to
+    chat first.").
+  - **Talk and chat are independent**: both may be open at once; ending one never ends the
+    other. Chat survives reconnects and restarts (its state, never any words, is in the
+    session file); it closes with the room (leaving, the friend leaving).
+  - **An older friend's app** cannot take an invitation: its `hello` has no `chat`
+    mark (an app says `0.7.0+calls.chat`; a version too long to carry both marks carries
+    neither, and an app whose own hello is unmarked behaves as an old one too). With such a
+    friend chat is open without asking, as it was in 0.6.0, with a small dimmed line "Your
+    friend's app is older, so chat is open without asking.", and no invitation is ever sent
+    (an app that does not know the type would refuse it and end the game). Since protocol 2
+    (the board check) a real 0.6.0 app can never be in the same room, so this, and the
+    calls' `calls` mark, only matter between protocol 2 apps of different builds (a later
+    version, or a build whose version is too long for the marks).
 - **Not saved:** not in Games, not in the PGN, not in diagnostics or error reports (the diary
   notes `kind=chat`, never words). During the room the conversation lives in the window's
   memory, across rematches, and is gone when the room is left.
@@ -530,7 +612,19 @@ and no take-backs.
 - **Draw offers:** either player can offer at any time. The offer stands until the
   friend accepts, declines or makes a move (FIDE 9.1.2). Only one offer can be open at
   a time; after a declined offer, the player can offer again after their next move.
-- **Resign:** at any time; final.
+- **Resign:** at any time; final once both apps' times are confirmed (below).
+- **No result is final before the log is settled** (0.7.1, G1). A frame sent twice
+  after a short drop can carry two stamps, one on each app, until the friend's `sync`
+  reports which one its app holds. Until then the two apps may place a resignation, an
+  accepted draw or a move on different sides of a deadline: one sees "resigned", the
+  other "lost on time". So every end (a resignation, an agreed draw, checkmate, a
+  flag, an abort, a move that is not legal, boards that differ) waits until Rust says
+  the log is settled: every stamp final, nothing after a gap, and nothing the friend's
+  `sync` says it sent missing (`GameLog::settled`). A flag or an abort also waits for
+  the horizon ([§6](#6-who-keeps-time)). Meanwhile the window shows "The game is over.
+  Waiting for your friend's app to confirm the result." (about one round trip), and
+  nothing is saved finished. If the friend's app leaves for good first, the game is
+  saved unfinished, never with a guessed result.
 - **Abort:** possible while either side has yet to make its first move. Aborted games
   are not kept.
 - **Away:** there is no away claim (owner, 2026-12-11). When the friend is away, the
@@ -540,6 +634,16 @@ and no take-backs.
 - **Rematch:** either player offers, and the other accepts. The game number goes up,
   so the keys are new; the colours swap and the time control stays. Rematches are
   possible while the room lives (12 h).
+  - **Both press Rematch at the same moment** (0.7.1, G3): the two offers cross, and
+    both logs say the rematch is agreed (`log.ts`). Rust starts the next game only on
+    a `rematchAccept` (`check_rematch`; two offers alone must never start one, or an
+    old offer the friend declined would count as a yes). So each window, when its log
+    shows the rematch agreed by crossing offers, sends one `rematchAccept` itself:
+    once per game, only when the game is final, and never when an accept of either
+    side is already in the log or on its way, or a player left
+    (`onlineStore.ts` `acceptCrossedRematch`). The first accept to arrive starts the
+    next game on both apps; a second one, sent at the same moment, lands in the old
+    game's log and changes nothing. Until 0.7.1 the game never started.
 - **Illegal move from the friend's app** (only possible with a modified or broken app):
   the game stops with "Your friend's app sent a move that is not legal", and it is
   saved unfinished.
@@ -566,6 +670,7 @@ and no take-backs.
 | Wrong secret | The code is burned and the creator gets a new one. The joiner is told: "That code did not work." |
 | Typing mistake | Caught by the check character, before connecting. |
 | Relay restart or object eviction | Cloudflare closes the sockets (V5). The apps resume with tickets, and resent frames keep their stamps. The downtime is charged to the side to move. |
+| The relay keeps failing (4500) | Each relay error is reported once and retried, but the third within 10 minutes ends the game (0.7.1): "The online play server had a problem. You can return to this game later." It stays saved, in Games and to return to. A relay bug that repeats would otherwise keep one stuck game reconnecting for hours (about a quarter of the free plan's daily requests in 12 hours). |
 | Relay deployed with new code | Hibernated sockets stay connected. A forced update closes them (V3), and the apps resume as above. |
 | Clock skew between computers | Has no effect ([§6](#6-who-keeps-time)). |
 | Duplicate, out-of-order or replayed frame | Dropped, buffered or rejected ([§8](#8-reliability)). A frame from another game, room or direction does not decrypt. |
@@ -585,9 +690,11 @@ and no take-backs.
     version first. Check your connection and try again." with **Retry**.
 - A game in progress is never stopped by a new release. Installing waits until the game
   ends.
-- **The relay accepts only the current protocol version.** In a release that changes
-  the protocol, it also accepts the previous one for 12 hours, so games already running
-  can finish. `hello` checks that both apps run the same protocol.
+- **The relay accepts only the current protocol version.** A release that changes the
+  protocol ends online play for the versions before it at once (owner, 2026-12-13, for
+  0.7.0): they get the version refusal and say "Update to play online", and their games
+  still running when the new relay is deployed end there. `hello` checks that both apps
+  run the same protocol.
 
 ## 12. Saved locally (no migration)
 
@@ -773,9 +880,9 @@ The `wrangler dev` integration and the real-app tests run in the Linux jobs.
   - Abuse limits, and ignoring a player.
   - Strangers share no secret, so their key exchange (X25519 through the relay) cannot
     stop a dishonest relay from reading along. The app will say so.
-- **Chat with strangers (with a lobby).** Chat between friends is built (§7): on by
-  default, text up to 100 characters or 200 bytes, Mute, links shown as text. A lobby would
-  add preset phrases for strangers (in `0x61–0x7F`).
+- **Chat with strangers (with a lobby).** Chat between friends is built (§7): it asks
+  first, text up to 100 characters or 200 bytes, End chat for both, links shown as text. A
+  lobby would add preset phrases for strangers (in `0x65–0x7F`).
 
 ## 17. The public page (draft for `docs/online-privacy.md`)
 

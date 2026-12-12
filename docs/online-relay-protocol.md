@@ -1,4 +1,4 @@
-# Online play: the app ↔ relay contract (protocol 1)
+# Online play: the app ↔ relay contract (protocol 2)
 
 The exact wire contract between 8th Rank and the online-play relay
 (`workers/online-relay/`). The design and its reasons are in
@@ -22,13 +22,38 @@ Conventions:
 ## 1. Addresses
 
 ```
-wss://relay.8thrank.app/v1/create/<room>
-wss://relay.8thrank.app/v1/join/<room>
-wss://relay.8thrank.app/v1/resume/<room>
+wss://relay.8thrank.app/v2/create/<room>
+wss://relay.8thrank.app/v2/join/<room>
+wss://relay.8thrank.app/v2/resume/<room>
 ```
 
-- Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.1`**
+- Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.2`**
   (`Sec-WebSocket-Protocol`). The relay answers with that subprotocol.
+
+**Versions (0.7.0, owner 2026-12-12; protocol 2 only: owner 2026-12-13).**
+Protocol 2 is protocol 1 with the board check: every move and every sync
+carries the fingerprint of the board ([online-play.md](online-play.md) §7, "The
+board check"). It lives entirely inside the sealed frames, which the relay never
+reads, so for the relay the two differ only in the version byte of every frame
+(§3) and the subprotocol. The check is **compulsory**: the relay serves
+**protocol 2 only**, and 0.6.0 (protocol 1, `/v1/…` with `eighth-rank.1`) cannot
+play online any more:
+
+- Every `/v1/…` connection gets the version refusal (4426), which 0.6.0 shows as
+  "Update to play online: both of you need the newest version of 8th Rank."
+  (`OnlineEnd::UpdateNeeded`; checked with a real 0.6.0 build,
+  e2e-app/onlineVersions.test.ts). 0.6.0's own version gate (GitHub's latest
+  release, asked before Create and Join) already says "Online play needs the
+  newest 8th Rank" once 0.7.0 is out. Counted as `versions.refused` and
+  `versions.old` ([online-relay-stats.md](online-relay-stats.md)).
+- A room never holds two protocols, so there is no refusal of a "friend's
+  version": both players run 0.7.0 or later.
+- A 0.6.0 game still running when this relay is deployed ends: its next frame is
+  refused (4400, the version byte is 1), 0.6.0 resumes once and gets 4426. A
+  room also refuses with 4426 a `/v1/…` connection that the Worker of the relay
+  before hands on while old and new code run side by side during the deploy.
+- Tickets (§3.5) and receipts did not change with protocol 2 (a ticket's byte 0
+  is the ticket format, `1`, not the protocol).
 - The relay is only on `relay.8thrank.app` (custom domain; `workers.dev` is off).
   Tests use a local address; the app must take the base URL from one constant.
 - No query string is needed; one is ignored.
@@ -43,19 +68,19 @@ wss://relay.8thrank.app/v1/resume/<room>
 
 | Status | When |
 |---|---|
-| 404 | path is not `/v<n>/…`, or for `v1`: endpoint not `create`/`join`/`resume`, or room not 5 canonical characters |
+| 404 | path is not `/v<n>/…`, or for a served version: endpoint not `create`/`join`/`resume`, or room not 5 canonical characters |
 | 405 | method is not `GET` (`Allow: GET`) |
 | 426 | not a WebSocket upgrade (`Upgrade: websocket` missing) |
-| 400 | `v1` path without the subprotocol `eighth-rank.1` offered |
+| 400 | a `v2` path without the subprotocol `eighth-rank.2` offered |
 
 Everything else gets a WebSocket, and a refusal is a WebSocket close with a code
 from [§7](#7-close-codes-and-errors).
 
 **Order of checks** (the first that fails decides): path shape → method → upgrade →
-**per-address limit** (4429) → **version** (any `/v<n>/` with `n ≠ 1`: close
-4426; the relay echoes an offered `eighth-rank.<n>` subprotocol so the client's
-handshake completes and it can read the close code) → subprotocol (400) → endpoint
-and room (404) → relay configured (4500) → the room.
+**per-address limit** (4429) → **version** (any `/v<n>/` other than `v2`, `v1`
+too: close 4426; the relay echoes an offered `eighth-rank.<n>` subprotocol so
+the client's handshake completes and it can read the close code) → subprotocol
+(400) → endpoint and room (404) → relay configured (4500) → the room.
 
 **Per-address limit:** 30 new connections a minute per address, counted by
 Cloudflare's Rate Limiting binding under a salted SHA-256 of the address (as the
@@ -66,14 +91,15 @@ error relay does). Counts are per Cloudflare location and approximate.
 | Direction | WebSocket frame | What |
 |---|---|---|
 | app → relay | binary | a handshake frame (5–64 bytes) or a sealed frame (296 or 320 bytes) |
-| app → relay | text | a control message: UTF-8 JSON object, **at most 256 bytes**, with a string `type` |
+| app → relay | text | a control message: UTF-8 JSON object, **at most 256 bytes** (a voice message, [§11](#11-voice-calls): at most 4,096), with a string `type` |
 | app → relay | text `ping` | answered `pong` by the runtime itself (see [§8](#8-pings)) |
 | relay → app | binary | a forwarded handshake frame (5–64 bytes, unchanged) or a stamped sealed frame (320 bytes: receipt, then frame) |
 | relay → app | text | a control message (JSON, `type` first) or `pong` |
 
 Anything else (an empty frame, a binary frame of another size, a text frame over
-256 bytes, text that is not a JSON object with a known `type`, a known message in
-the wrong state) closes the socket with **4400**. Exception, the **late
+256 bytes that is not a voice message, or over 4,096 bytes, text that is not a
+JSON object with a known `type`, a known message in the wrong state) closes the
+socket with **4400**. Exception, the **late
 messages of a join**: a creator's handshake frame, `start` or `failed` for a
 join attempt that has already ended (its attempt number is below the current
 one, or no join is in progress and it names an attempt that was used) is dropped
@@ -101,7 +127,7 @@ at most 4 a second, so it never reaches the limit.
 
 | Bytes | Field |
 |---|---|
-| 0 | protocol version: `1` |
+| 0 | protocol version: `2` |
 | 1 | kind: `1` (handshake) |
 | 2 | sender: `0` creator, `1` joiner (must be the socket's own role) |
 | 3 | the join attempt it belongs to: `1`–`3` (from `joined` / `peer joining`) |
@@ -118,10 +144,10 @@ frame must name its own attempt. (Byte 3 of a sealed frame stays `0`.)
 
 ### 3.2 Sealed frame (app → relay)
 
-The 296-byte frame of design §7: version `1`, kind `2`, sender, reserved `0`,
-game (`u32`, bytes 4–7), sequence (`u64`, bytes 8–15), nonce (16–39),
-ciphertext and tag (40–295). The relay checks bytes 0–3 (version 1, kind 2, the
-socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
+The 296-byte frame of design §7: version `2`,
+kind `2`, sender, reserved `0`, game (`u32`, bytes 4–7), sequence (`u64`, bytes
+8–15), nonce (16–39), ciphertext and tag (40–295). The relay checks bytes 0–3
+(version 2, kind 2, the socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
 a JSON number), reads game and sequence for the receipt, and never looks at the
 rest. Allowed only after the game started (the tickets were given).
 
@@ -154,8 +180,13 @@ then receipt (a resend, §3.2); **the relay forwards** receipt then frame.
 An app tells the two binary kinds it receives apart by size: 320 bytes is stamped
 and sealed, 5–64 bytes is a handshake frame.
 
-**Stamps:** `T = max(Date.now(), last + 1)`, where `last` is the highest stamp or
-session time this room has given or been shown in a valid ticket or stamp floor.
+**Stamps:** `T = max(arrival, last + 1)`, where `arrival` is the relay's time when
+the frame reached the room (`Date.now()` as its message event starts), and `last`
+is the highest stamp or session time this room has given or been shown in a valid
+ticket or stamp floor. A frame is stamped with its arrival and forwarded at once:
+nothing the room is waiting for (the Budget object, Cloudflare's Realtime API)
+delays it, because those calls wait on a lane of their own (§10, item 27); a delay
+would otherwise be charged to the mover's clock.
 Stamps are strictly increasing within one life of the room's object, also across
 hibernation (`last` is kept in the sockets' attachments). After a restart (or
 when both seats were gone, so nothing was left to rebuild from), every new stamp
@@ -188,7 +219,7 @@ valid receipt keeps its original `T` and does not move `last`.
 
 | Bytes | Field |
 |---|---|
-| 0 | version: `1` |
+| 0 | ticket format: `1` (the same in both protocols) |
 | 1 | kind: `1` code ticket (before the game starts), `2` seat ticket |
 | 2 | role: `0` creator, `1` joiner |
 | 3 | reserved: `0` |
@@ -229,6 +260,7 @@ All JSON. Times are relay ms. `ticket` and `receipt` values are base64url.
 | `start` | `attempt`: number (the join attempt, from `peer joining`) | creator, during a join, **after** it sent its confirmation frame | the relay counts the game and gives both seats a seat ticket, or refuses with `full`; for an attempt that has ended: dropped quietly (§2) |
 | `failed` | `attempt`: number | creator, during a join, when the joiner's confirmation was wrong | the joiner is closed 4401; the creator is closed 1000 (the code is burned); for an attempt that has ended: dropped quietly |
 | `cancel` | – | creator, while waiting or during a join | any joiner is closed 4410 (`cancelled`); the creator is closed 1000 |
+| `voice-check`, `voice-open`, `voice-answer`, `voice-close` | `call`; `sdp` for open and answer ([§11](#11-voice-calls)) | a seat of a started game, only if its relay said `voice: true` | a voice call (§11); up to 4,096 bytes |
 
 **Stamp floor** (`floor` in `resume`): base64url (75 characters) of 56 bytes, the
 24-byte receipt of a frame of this game followed by the 32-byte SHA-256 of that
@@ -246,9 +278,10 @@ always a floor too. With a code ticket into a waiting room, `floor` is ignored.
 | `created` | `ticket` (code ticket), `expires` (issued + 30 min), `now` | first message on `/create` |
 | `joined` | `ticket` (code ticket), `expires`, `attempt` (this join attempt, 1–3), `now` | first message on `/join` |
 | `peer` | `state`, `now`; with `state` `joining`: also `attempt` (1–3); with `left`: also `attempts` (join attempts used, 1–3) | see below |
-| `ticket` | `role` (`"creator"`/`"joiner"`), `ticket` (seat ticket), `started` (the session), `expires` (started + 12 h), `now` | to both seats when the game starts; again after a code-ticket resume into a started game |
+| `ticket` | `role` (`"creator"`/`"joiner"`), `ticket` (seat ticket), `started` (the session), `expires` (started + 12 h), `voice` (`true`: this relay understands voice messages, §11), `now` | to both seats when the game starts; again after a code-ticket resume into a started game |
 | `receipt` | `game`, `seq` (numbers, from the frame), `stamp` (T), `peer` (`"here"`/`"away"`), `receipt` (24 bytes, base64url) | to the sender, for every sealed frame |
-| `resumed` | `role`, `state` (`"waiting"`/`"started"`), `peer` (`"here"`/`"away"`; `"none"` while waiting), `expires`, `now` | after a valid `resume` |
+| `resumed` | `role`, `state` (`"waiting"`/`"started"`), `peer` (`"here"`/`"away"`; `"none"` while waiting), `expires`, `voice` (`true`, §11), `now` | after a valid `resume` |
+| `voice-ready`, `voice-answer`, `voice-offer`, `voice-peer`, `voice-unavailable`, `voice-closed` | `call`, and per type `sdp`, `state`, `reason` or `why`; `now` ([§11](#11-voice-calls)) | answers to voice messages, and the end of a call |
 | `error` | `code` (string, [§7](#7-close-codes-and-errors)), `now`; with `full`: also `reason` (`"cap"`/`"requests"`) and `opensAt`; with `rate`: also `game` and `seq` of the dropped sealed frame | just before the relay closes a socket with a 4xxx code; or, with `code` `"rate"`, when a message over the rate was dropped (**no close**, §2) |
 
 `peer` states:
@@ -277,7 +310,7 @@ Examples:
 
 ### 5.1 Create
 
-1. The creator connects to `/v1/create/<room>`. It sends nothing first.
+1. The creator connects to `/v2/create/<room>`. It sends nothing first.
 2. If any connection holds a seat in the room (a waiting creator or a game): close
    **4409** `in-use`; the app draws another code (silently).
 3. The relay asks the budget whether a game could start today. No: `error full`,
@@ -296,7 +329,7 @@ Examples:
 
 ### 5.2 Join and the handshake
 
-1. The joiner connects to `/v1/join/<room>`. It sends nothing first.
+1. The joiner connects to `/v2/join/<room>`. It sends nothing first.
 2. Refusals: no creator waiting → **4404** `not-found`; the game already started
    → **4424** `started`; the code is older than 30 minutes → **4410** `expired`
    (the creator is closed 4410 `expired` too); another join in progress and less
@@ -341,7 +374,7 @@ Examples:
 
 ### 5.4 Resume
 
-1. Connect to `/v1/resume/<room>`, then send
+1. Connect to `/v2/resume/<room>`, then send
    `{"type":"resume","ticket":"…","floor":"…"}` (`floor` optional, §4.1) as the
    first message within 10 s (else **4408** `timeout`, checked when the next
    event reaches the room). Any other first message: **4400**.
@@ -419,13 +452,17 @@ without a close is `rate` (§2).
 | 4410 | `expired`, `used-up`, `cancelled` | a code past 30 min; the third attempt used; the creator cancelled; a room past 12 h; an expired ticket | joiner: "This code is not in use. Ask your friend for a new one."; creator: make a new code; seat: the room's 12 hours are over |
 | 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
 | 4424 | `started` | `/join` after the game started | "This game has already started." |
-| 4426 | `version` | any `/v<n>/` other than `v1` | "Update to play online" |
+| 4426 | `version` | any `/v<n>/` other than `v2` (`v1`, 0.6.0's, too) | "Update to play online" |
 | 4429 | `rate-limited` | more than 30 new connections a minute from the address | "Too many attempts from your network. Try again in a minute." |
-| 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes |
+| 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes, but the third 4500 within 10 minutes ends it (kept to return to later: "You can return to this game later.") |
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
 
 Codes the runtime may give: 1001 (going away: the relay was updated or restarted;
-resume), 1006 (connection lost; resume).
+resume), 1006 (connection lost; resume). **Any close code the app does not know
+means "resume"** (with its ticket, after its backoff). Cloudflare documents no
+close code for a deploy that has to close a room's sockets (a room still busy
+when the deferred update's 5 minutes run out) or for a restart of its servers:
+the app must not count on 1001.
 
 ## 8. Pings
 
@@ -444,9 +481,16 @@ resume), 1006 (connection lost; resume).
   rate bucket, the last stamp, and request counts not yet reported to the budget.
 - Per socket also: the connection's country (2 letters, for the daily count of
   games per country) and counts not yet reported; all gone with the socket.
+- Per seat in a voice call, also in its attachment: the call's tag, its SFU
+  session id, the mids of its published track and of its subscription, whether it
+  hears the friend, and when the call's lease is due for renewal (§11). Never an SDP.
 - Nothing in Room storage, no alarms, no logs. The Budget object keeps one row per
   UTC day for 90 days: the budget's numbers and the health numbers, totals only
   ([online-relay-stats.md](online-relay-stats.md)).
+- The Budget object also keeps the voice ledger (§11.5): one row per voice
+  period (bytes reserved and used, calls), and one row per call in progress (its
+  lease and its SFU sessions and mids), deleted when the call ends. It has one
+  alarm, set to the earliest lease's end.
 
 ## 10. Decisions taken here (not in the design)
 
@@ -508,3 +552,271 @@ resume), 1006 (connection lost; resume).
     holds the creator's old connection; once the room is empty, a code-ticket
     resume starts the code again (the relay keeps nothing). A conformance model
     must forget a room's attempts when its last connection is gone.
+
+**Voice calls (2026-12-12, milestone 1 of docs/voice-channel-plan.md):**
+
+19. Cloudflare Realtime SFU carries the audio; the relay only signals and holds
+    the SFU app's secret. Voice messages are text control messages of up to
+    4,096 bytes (an SDP offer is 1–2 KB); every other type keeps 256.
+20. `"voice": true` in `ticket` and `resumed` means "this relay understands voice
+    messages"; an app never sends one to a relay that did not say so (an older
+    relay closes 4400 on an unknown type). Whether voice is *available* is what
+    `voice-check` and `voice-open` answer.
+21. Consent at the relay follows from the order: a seat is subscribed to the
+    other's track only once **both** seats opened the same call (each app opens
+    only after its own person pressed Talk or Accept).
+22. One call per room; a `voice-open` of another call ends the one still on
+    (`replaced`). A seat's second `voice-open` of the same call: `busy`.
+23. **A relay connection that drops keeps the call** (since voice reconnect;
+    milestone 1 ended it): the media does not pass the relay, so a seat whose
+    connection is only **lost** (1006, or the app's 4000 while it reconnects)
+    keeps its part of the call, which waits in the Budget's ledger; the friend
+    hears `peer away` only. Back with its ticket, the seat gets its part again
+    (from the old connection if it is still open, 4001, else from the ledger:
+    `voice.rebuilt`). A seat that **leaves** (its app closes with 1000) or that
+    the relay closes ends its call (`left`); a seat that never comes back ends it
+    when its friend's app gives up, or when the lease runs out (the Budget's
+    alarm). §11.3 step 6.
+24. Late voice messages (`voice-answer` of a call that ended, or said twice) are
+    dropped quietly; `voice-close` of a call the room no longer has is answered
+    `voice-closed hangup` to its sender only. Malformed ones close 4400 `bad-json`.
+25. The monthly voice budget is the relay's own estimate (Cloudflare documents no
+    stop past its free 1,000 GB): 80 kbit/s per listener for every second of a
+    call, leases of 10 minutes renewed at messages, an alarm for leases nobody
+    renews. Every voice setting is a Worker secret; missing or not valid turns
+    voice off, never unlimited.
+26. Every Realtime API call gives up after 3 s; its timer is cleared as soon as
+    the answer is read, so the room can hibernate.
+27. **Frames never wait** (2026-12-13, after the edge-case review): the room
+    handles its events one at a time, in order, but nothing there waits on the
+    network once a game runs. Calls to the Budget object and to Cloudflare's
+    Realtime API (the 30-minute report, a call's lease renewal, every voice
+    request, a call ended by a seat's leaving, a seat's part of a call after a
+    resume) run on a second lane, one at a time and in the order they were
+    asked for; a frame is stamped with its arrival and forwarded at once, and
+    the report and the renewal come after it. A voice request is carried out as
+    of when it arrived, even if its seat has left since (the leaving's end of the
+    call comes after it). Every call to the Budget object gives up after 3 s
+    (`errors.budgetTimeout`); `create` and `start` then refuse 4500 as before.
+
+## 11. Voice (calls)
+
+A 1-to-1 voice call between the two seats of a started game. The audio goes
+through **Cloudflare Realtime SFU**, end-to-end encrypted by the apps (SFrame,
+keys from the game's own key exchange: neither the relay nor Cloudflare can hear
+a call). The relay signals: it asks Cloudflare's API to publish each seat's
+microphone, to subscribe each seat to the other's track once both agreed, and to
+close the tracks; it keeps the monthly voice budget. The design is
+[voice-channel-plan.md](voice-channel-plan.md); what the apps send each other
+(call request, accept, decline, end, mute) travels in sealed frames like any
+other message and is not the relay's business.
+
+### 11.1 The call's tag
+
+The apps never show the relay the call's id. Each derives the same **tag**:
+base64url (no padding) of the first 16 bytes of
+SHA-256(`"8th Rank voice call 1"` ‖ call id) → **22 characters**,
+`^[A-Za-z0-9_-]{22}$`.
+
+### 11.2 Messages
+
+App → relay (text, a JSON object of **at most 4,096 bytes**, one token from the
+rate bucket each; allowed only on a seat of a started game, anything else 4400
+`not-allowed`; unknown fields ignored):
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `voice-check` | `call` | could a call start now? (asked before ringing the friend; nothing is reserved) |
+| `voice-open` | `call`, `sdp` (the app's offer: one audio section to publish) | this seat joins the call: publish its microphone |
+| `voice-answer` | `call`, `sdp` (the app's answer) | the answer to the relay's `voice-offer` |
+| `voice-replace` | `call`, `sdp` (a new offer: one audio section to publish) | this seat's voice connection was lost: a new session replaces its old one |
+| `voice-close` | `call` | hang up |
+
+Relay → app (each also has `now`):
+
+| `type` | Fields | When |
+|---|---|---|
+| `voice-ready` | `call` | `voice-check` found voice available |
+| `voice-answer` | `call`, `sdp` (the SFU's answer) | the seat's track is published |
+| `voice-offer` | `call`, `sdp` (the SFU's offer of the friend's track) | both seats published: answer it with `voice-answer` |
+| `voice-peer` | `call`, `state`: `"on"` | Cloudflare took the seat's answer: it hears the friend |
+| `voice-unavailable` | `call`, `reason`: `month`, `off`, `service`, `busy` | refused (below) |
+| `voice-closed` | `call`, `why`: `hangup`, `left`, `max-length`, `expired`, `replaced`, `error` | the call ended, to both seats |
+
+`reason`: `month` the month's voice budget is used up ("Voice is not available
+this month."); `off` a voice setting is missing or not valid; `service`
+Cloudflare's API or the Budget object failed; `busy` this seat already opened
+this call (the last three: "Voice is not available right now.").
+
+`why`: `hangup` a seat sent `voice-close`; `left` a seat left the room (its app
+closed with 1000, or the relay closed it); `max-length` the longest call
+(`VOICE_MAX_CALL_MINUTES`) was reached; `expired` the call's lease ran out with
+nobody renewing it; `replaced` a new call in the room, or a new connection took
+a seat; `error` Cloudflare refused a subscription or a renegotiation.
+
+A malformed voice message (a `call` that is not a tag; `voice-open`,
+`voice-answer` or `voice-replace` without an `sdp` string starting `v=0`; an
+offer whose audio section has no `a=mid:`) closes **4400** `bad-json`.
+
+### 11.3 What the room does, in order
+
+The room carries out voice requests one at a time, in order, on its side lane
+(§10, item 27), so the calls to Cloudflare for one session never overlap
+(Cloudflare: "Serialize mutations that target the same SFU session"), and they
+never delay a game's frames. Base `https://rtc.live.cloudflare.com/v1/apps/<REALTIME_APP_ID>/`,
+header `Authorization: Bearer <REALTIME_APP_SECRET>`; a non-2xx answer or an
+`errorCode` (top level or on a track) is a failure (`errors.realtime`); each call
+gives up after 3 s (`errors.realtimeTimeout`).
+
+1. **`voice-check`**: settings not valid → `voice-unavailable off`. Budget
+   `POST /voice/check`: `month` → `voice-unavailable month`; unreachable →
+   `service`; otherwise `voice-ready`.
+2. **`voice-open`** from seat X:
+   1. settings not valid → `off`; X already opened this call → `busy`;
+   2. another call is on in the room → it ends (`voice-closed replaced` to both);
+   3. Budget `POST /voice/start {room, call}` takes the call's lease (the second
+      seat's start finds it): `month`/`off` → `voice-unavailable` with it;
+      unreachable → `service`;
+   4. `POST sessions/new`, then `POST sessions/<X>/tracks/new`
+      `{"sessionDescription":{"type":"offer","sdp":…},"tracks":[{"location":"local","mid":<the offer's audio mid>,"trackName":"s0"|"s1"}]}`
+      (`s0` creator, `s1` joiner). A failure → `voice-unavailable service`, and
+      the call ends (`error`) if the other seat had published, else the lease is
+      given back;
+   5. X's part goes into its attachment; Budget `POST /voice/sessions` records
+      the session and mid (for the alarm); `voice-answer` to X;
+   6. if the other seat Y has published this call: for X then Y,
+      `POST sessions/<S>/tracks/new`
+      `{"tracks":[{"location":"remote","sessionId":<the other's session>,"trackName":<the other's track>}]}`
+      → the SFU's offer and the new track's mid; Budget `/voice/sessions` again;
+      `voice-offer` to that seat. A failure ends the call (`error`).
+3. **`voice-answer`** from X, with a subscription waiting for it:
+   `PUT sessions/<X>/renegotiate {"sessionDescription":{"type":"answer","sdp":…}}`
+   → `voice-peer on` to X. A failure ends the call (`error`). Late or repeated:
+   dropped quietly. **One offer at a time per session** (Cloudflare: "Serialize
+   mutations that target the same SFU session", else 406): a subscription that
+   must be made again while X's offer waits for its answer (Y replaced its track
+   meanwhile) is made once this answer came: the old subscription closed
+   (`force: true`), a new one to Y's new track, its offer to X.
+3a. **`voice-replace`** from X (its voice connection was lost: Wi-Fi to a
+   hotspot, a sleep; docs/voice-channel-plan.md §4.6):
+   1. settings not valid → `off`;
+   2. X holds no part of the call: if Y is in it, as `voice-open` (X's part was
+      lost, the lease is found); else `voice-closed hangup` to X only;
+   3. X's old tracks (its publish and its subscription) closed with
+      `force: true`, and Y's subscription to X's old track (now, or once Y's
+      waiting offer is answered);
+   4. `POST sessions/new` and `POST sessions/<X'>/tracks/new` (local, the new
+      offer's mid, the same track name); a failure → `voice-unavailable service`
+      and the call ends (`error`);
+   5. no new lease (the call's goes on: the ledger counts listeners, not
+      sessions); Budget `/voice/sessions` records X's new session in place of
+      the old; `voice-answer` to X; then each is subscribed to the other again
+      as in 2.6. Counted `voice.replaced`.
+4. **`voice-close`**: the call ends (`hangup`). For a call the room no longer
+   has: `voice-closed hangup` to the sender only.
+5. **A call ends** (any `why`): for each seat in it,
+   `PUT sessions/<S>/tracks/close {"tracks":[{"mid":…}…],"force":true}` (no SDP;
+   best effort: a failure changes nothing); both seats' parts are forgotten;
+   Budget `POST /voice/end {room, call, closed}` (the period keeps what the call
+   used; the Budget closes the tracks of any session not in `closed`, a seat
+   away whose part is only in the ledger); `voice-closed` to both seats that are
+   still connected.
+6. **A seat leaves the room** (its app closes with 1000, or the relay closes it,
+   or the room's 12 hours): its call ends (`left`). A connection that is only
+   **lost** (1006, or the app's 4000 while it reconnects) keeps the call: the
+   media does not go through the relay; the friend hears `peer away` only. The
+   seat's part comes back with its resume: from the old connection if that is
+   still open (4001: its part moves to the new connection), else from the
+   Budget's ledger (`POST /voice/seat {room, seat}`; counted `voice.rebuilt`).
+   A seat that never comes back: the friend's app ends the call (its friend away
+   a minute), or the lease runs out (the Budget's alarm).
+7. **Renewal**: at a message from either seat, when the call's lease has under 5
+   minutes left: Budget `POST /voice/renew`, on the room's side lane after the
+   message itself (its frame is stamped and forwarded first, so its `receipt`
+   comes before any `voice-closed`). `max-length` or `expired` → the call ends
+   with it; unreachable (or no answer in 3 s) → tried again 30 s later; the call
+   goes on.
+
+### 11.4 Settings (all Worker secrets, never in wrangler.toml)
+
+A `[vars]` entry with a secret's name would replace the secret at the next
+deploy, so every voice setting is a secret (`wrangler secret put`, piped, as
+`RELAY_SECRET`; `workers/online-relay/README.md`). Read at every request; strict:
+
+| Setting | Required | Valid | Missing | Not valid |
+|---|---|---|---|---|
+| `REALTIME_APP_ID`, `REALTIME_APP_SECRET` | yes | `^[A-Za-z0-9_-]{8,256}$` | voice off | voice off |
+| `VOICE_MONTHLY_LIMIT_GB` | yes | the monthly limit, set on Cloudflare as a Worker secret (no value in the repository): `^\d{1,4}(\.\d{1,3})?$`, above 0, at most 1000 (Cloudflare's published free allowance per month) | voice off | voice off |
+| `VOICE_MAX_CALL_MINUTES` | no | whole number 5–240 | 120 | voice off |
+| `VOICE_ESTIMATE_KBITS` | no | whole number 48–200 | 80 | voice off |
+| `VOICE_PERIOD_START_DAY` | no | whole number 1–28 | 1 | voice off |
+| `REALTIME_API_BASE` | no (tests and local fakes only) | `https://…`, or `http://127.0.0.1…`/`http://localhost…`, no trailing `/` | Cloudflare's | voice off |
+| `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` | no (both or neither) | the account's id, `^[0-9a-f]{32}$`; an API token with Account Analytics: Read only, `^[A-Za-z0-9_-]{20,256}$` | the meter alone decides | the meter alone decides (`errors.badSetting`) |
+| `CF_GRAPHQL_URL` | no (tests and local fakes only) | as `REALTIME_API_BASE` | Cloudflare's | the meter alone decides |
+
+### 11.5 The monthly voice budget (the Budget object)
+
+Cloudflare documents no stop past Realtime's free 1,000 GB a month, so the relay
+refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
+
+- **Rate**: `VOICE_ESTIMATE_KBITS` (80) kbit/s per listener (10,000 bytes a
+  second), for every second of a call, talking or not; a call has 2 listeners.
+  The trial measured 49 kbit/s talking (about 55 with speech that fills the
+  codec), so 80 errs on the safe side.
+- **Lease**: a call's first `voice-open` reserves 10 minutes × 2 listeners × the
+  rate (12 MB at 80). The room renews it at messages when under 5 minutes are
+  left: always granted (calls in progress finish), until `VOICE_MAX_CALL_MINUTES`
+  from the call's start. At the end the period keeps the call's real time × 2 ×
+  the rate instead of its reservation.
+- **Check** (before ringing, and at the first `voice-open`): allowed only if
+  max(meter, measured) + one lease ≤ `VOICE_MONTHLY_LIMIT_GB` × 10⁹ bytes, where
+  the meter is reserved + used, and measured (0 without a fresh measure) is
+  Cloudflare's own figure plus what it cannot show yet (below).
+- **Cloudflare's measure** (when `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` are
+  set; `src/usage.ts`): every 5 minutes the Budget's alarm asks Cloudflare's
+  GraphQL Analytics API (`https://api.cloudflare.com/client/v4/graphql`) for
+  `sum { egressBytes }` of `callsUsageAdaptiveGroups` (SFU) +
+  `callsTurnUsageAdaptiveGroups` (TURN) in two windows, since the 1st of the
+  month (UTC) and over the last 30 days, and keeps the larger with its time
+  (`voice.usage.measured`). A check then takes that figure + every open lease's
+  reservation + the calls that ended from 15 minutes before the measure on
+  (Cloudflare may not show them yet; the Budget keeps ended calls' bytes and
+  times for 30 minutes, nothing else). A measure older than 15 minutes is not
+  used. GraphQL errors, an HTTP error, an answer of another shape
+  (`errors.analytics`) or none in 10 s (`errors.analyticsTimeout`) leave the
+  last measure in place (until it is 15 minutes old) and the meter decides
+  after that. The question holds the account id and times only; the answer is
+  four totals; the token is never in a row, a number or an error.
+  `pnpm relay:usage-live` asks the same question once (read-only) with the
+  maintainer's own files, to check it against the real account.
+- **Period**: the calendar month in UTC (`YYYY-MM`); with
+  `VOICE_PERIOD_START_DAY` d, days before the d-th belong to the previous month's
+  period. A call's bytes stay in the period it started in.
+- **Alarm**: set to the earliest lease's end, or Cloudflare's next measure when
+  that comes first (every 5 minutes once a voice request has come, when the
+  measure's settings are there). Each lease past its end (its room
+  vanished, or neither seat sent anything until the lease ran out) is ended and
+  its bytes counted, all leases at once; then their tracks are closed at
+  Cloudflare (best effort; closing twice is harmless; without the secret nothing
+  can be closed and Cloudflare's own rule ends tracks that get no media for 30 s).
+  Alarms run at least once: a second run finds nothing.
+- **No lost updates**: Durable Objects let another request in while one waits on
+  the network, so every Budget request reads, changes and writes its rows with no
+  wait in between, and calls Cloudflare only after (`/voice/end` closes a seat
+  away's tracks after the lease has ended; failures are counted in the day's row,
+  read again then). A renewal that arrives while the alarm waits on Cloudflare
+  finds the lease ended (`expired`), never half-renewed; a lease ends once.
+- **Storage**: `voice_period(period, reserved, ended, calls)` and, while a call
+  lasts, `voice_lease(room, call, period, started, lease_end, reserved, rate,
+  sessions)`; `voice_usage(polled_at, measured_at, bytes)` (Cloudflare's last
+  measure) and `voice_recent(ended_at, bytes)` (calls ended in the last 30
+  minutes). Nothing of a call stays after it ended but the period's totals and,
+  for 30 minutes, its bytes and end time.
+- Stats ([online-relay-stats.md](online-relay-stats.md)): `voice.checks`,
+  `voice.calls`, `voice.refused.*`, `voice.ended.*`, `voice.listenerMinutes`.
+
+Budget requests (rooms only): `POST /voice/check`, `/voice/start {room, call}`,
+`/voice/sessions {room, call, seat, session, mids}`, `/voice/renew {room, call}`,
+`/voice/end {room, call, closed}`, `/voice/seat {room, seat}`; answers
+`{"ok":true}` (`leaseEnd` with start and renew; `call`, `session`, `mids`,
+`leaseEnd` with seat) or `{"ok":false,"reason":"off"|"month"|"expired"|"max-length"|"none"}`.

@@ -42,6 +42,26 @@ describe("wrangler.toml", () => {
     }
   });
 
+  // A `[vars]` entry named like a secret would replace the secret at the next deploy (and delete it).
+  test("the voice settings are secrets: named in a comment, none of them a variable", () => {
+    for (const secret of [
+      "REALTIME_APP_ID",
+      "REALTIME_APP_SECRET",
+      "VOICE_MONTHLY_LIMIT_GB",
+      "VOICE_MAX_CALL_MINUTES",
+      "VOICE_ESTIMATE_KBITS",
+      "VOICE_PERIOD_START_DAY",
+      "CF_ACCOUNT_ID",
+      "CF_ANALYTICS_TOKEN",
+    ]) {
+      expect(toml).toContain(secret);
+      expect(settings).not.toMatch(new RegExp(`\\b${secret}\\b`));
+      expect(Object.keys(vars)).not.toContain(secret);
+    }
+    expect(settings).not.toMatch(/REALTIME_API_BASE/);
+    expect(settings).not.toMatch(/CF_GRAPHQL_URL/);
+  });
+
   test("two SQLite-backed Durable Object classes, bound as ROOM and BUDGET, and exported by the Worker", () => {
     expect(settings).toMatch(/name = "ROOM"\s*\nclass_name = "Room"/);
     expect(settings).toMatch(/name = "BUDGET"\s*\nclass_name = "Budget"/);
@@ -58,6 +78,11 @@ describe("wrangler.toml", () => {
     const errorNamespace = /namespace_id = "(\d+)"/.exec(errorRelay)?.[1];
     expect(rateLimit.namespace).toMatch(/^\d+$/);
     expect(rateLimit.namespace).not.toBe(errorNamespace);
+  });
+
+  // A room busy past the deferred update's 5 minutes is the only one a deploy disconnects (README, "Deploys").
+  test("deploys keep Durable Objects' default deferred code update (no immediate strategy, no shorter delay)", () => {
+    expect(toml).not.toMatch(/code_update|immediate|max_delay/i);
   });
 
   test("no account id in the file (wrangler takes it from CLOUDFLARE_ACCOUNT_ID)", () => {

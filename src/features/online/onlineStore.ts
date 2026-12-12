@@ -11,8 +11,10 @@
  *
  * Chat (`chat.ts`) comes in the same log and is kept apart from the game:
  * the room's conversation lives here, in memory only, across rematches, and
- * is gone when the room is left. Muted, the friend's messages are not shown
- * (not even after unmuting) and no unread count grows; the friend is not told.
+ * is gone when the room is left. Chat asks first: Rust's chat machine says
+ * whether it is open (`chat` events, `chatConsent` here), and only then can a
+ * message be sent; the friend's messages that come while it is not open never
+ * reach the window (Rust drops their words).
  */
 import { opposite } from "chessops/util";
 import { create } from "zustand";
@@ -29,6 +31,8 @@ import type { MoveAttempt } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
 import {
+  type ChatAction,
+  type ChatView,
   type ConnectionState,
   errorOf,
   type OnlineEnd,
@@ -42,6 +46,9 @@ import {
   type SavedOnline,
   type WaitingReason,
 } from "./backend";
+import { boardOfFen, moveMismatch, syncMismatch } from "./board";
+import { useCallDevicesStore } from "./callDevicesStore";
+import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
 import {
@@ -116,13 +123,10 @@ export interface ChatLine {
 export interface ChatState {
   /** Shown, oldest first: the room's games in turn, each in the log's order. */
   lines: ChatLine[];
-  /** The friend's messages that came while muted: never shown. */
-  hidden: string[];
   /** Sent, not in the log yet. */
   pending: { key: number; game: number; text: string; seq: number | null }[];
-  muted: boolean;
-  /** The panel is open (not folded away). */
-  open: boolean;
+  /** The panel is unfolded (not folded away). */
+  expanded: boolean;
   /** The friend's messages that came while the panel was not in view. */
   unread: number;
   /** Why the last message did not go (and its words, to put back in the box). */
@@ -134,10 +138,8 @@ export interface ChatState {
 
 export const newChat = (): ChatState => ({
   lines: [],
-  hidden: [],
   pending: [],
-  muted: false,
-  open: true,
+  expanded: true,
   unread: 0,
   error: null,
   unsent: null,
@@ -205,6 +207,10 @@ export interface Session {
   friendFrames: number;
   /** The room's chat. */
   chat: ChatState;
+  /** The friend's position in its latest sync of this game (the board check, `board.ts`). */
+  friendBoard: { plies: number; board: string } | null;
+  /** The game's end as it was when it became final (`endKey`); null before. */
+  finalEnd: string | null;
 }
 
 interface OnlineStore {
@@ -227,6 +233,12 @@ interface OnlineStore {
   lastCreate: OnlineSetup | null;
   /** Bumped whenever a create, join or return starts or is given up: older events are not ours. */
   flow: number;
+  /** Chat's consent, as Rust's chat machine last said (null before it said anything in this room). */
+  chatConsent: ChatView | null;
+  /** A press on the chat's header is on its way to Rust. */
+  chatBusy: boolean;
+  /** A press Rust refused, in its words. */
+  chatPressError: string | null;
 
   openDialog(): void;
   closeDialog(): void;
@@ -268,10 +280,12 @@ interface OnlineStore {
   cancelLeave(): void;
   leave(): Promise<void>;
   dismissFlagCancelled(): void;
-  /** Sends a chat message (trimmed); false when nothing went (empty, muted, or within a second of the last). */
+  /** Sends a chat message (trimmed); false when nothing went (empty, chat not open, or within a second of the last). */
   sendChat(text: string): boolean;
-  setChatMuted(muted: boolean): void;
-  setChatOpen(open: boolean): void;
+  /** A press on the chat's header: Invite to chat, Accept, Decline, Cancel, End chat, or closing the notice. */
+  pressChat(action: ChatAction): Promise<void>;
+  /** Folds the chat away or unfolds it. */
+  setChatExpanded(expanded: boolean): void;
   /** The words of a message that did not go are back in the box. */
   takeUnsentChat(): void;
   /** Rust held the window's closing during an online game: ask first. */
@@ -305,8 +319,11 @@ export function gameSetup(room: RoomSetup, game: number): GameSetup {
   };
 }
 
+/** What decides the game in a session: its log, its setup, and what Rust promises about the log. */
+export type GameFacts = Pick<Session, "log" | "setup" | "horizon" | "settled" | "role">;
+
 /** The game as stamped so far, with a flag the horizon has decided. */
-export function stampedState(session: Session): OnlineGameState {
+export function stampedState(session: Pick<GameFacts, "log" | "setup" | "horizon">): OnlineGameState {
   let state = replays.get(session.log);
   if (!state) {
     state = replay(session.setup, session.log);
@@ -316,7 +333,7 @@ export function stampedState(session: Session): OnlineGameState {
 }
 
 /** What Rust promises about the log (for `endIsFinal`). */
-export const evidenceOf = (session: Session): Evidence => ({
+export const evidenceOf = (session: Pick<GameFacts, "role" | "settled" | "horizon">): Evidence => ({
   me: session.role,
   settled: session.settled,
   horizon: session.horizon,
@@ -375,9 +392,27 @@ export function yourTimeLeft(session: Session, now: number): number | null {
   return clock.running?.color === session.you ? timeLeft(clock, session.you, now) : null;
 }
 
-/** The game is over for good (not waiting for a confirmation). */
-export function isFinal(session: Session): boolean {
-  return endIsFinal(stampedState(session), evidenceOf(session));
+/** A game's end as it stands: the moves played, the end and the clocks. */
+export const endKey = (state: OnlineGameState): string =>
+  JSON.stringify({ plies: state.game.moves.length, end: state.end, clock: state.clock });
+
+/**
+ * The game is over for good (not waiting for a confirmation). Once its end was
+ * final it stays final while it stays the same (`finalEnd`): a message sent
+ * after the game (a rematch offer, chat) leaves the log unsettled until its
+ * receipt comes, but nothing sent after a final end can come before it.
+ */
+export function isFinal(session: GameFacts & { finalEnd?: string | null }): boolean {
+  const state = stampedState(session);
+  if (endIsFinal(state, evidenceOf(session))) return true;
+  return state.end !== null && session.finalEnd != null && session.finalEnd === endKey(state);
+}
+
+/** The end to remember as final: the first one that was (`finalEnd`), else this log's if it is final now. */
+export function confirmedEnd(session: GameFacts, before: string | null): string | null {
+  if (before !== null) return before;
+  const state = stampedState(session);
+  return endIsFinal(state, evidenceOf(session)) ? endKey(state) : null;
 }
 
 /** An online game is being played (not over, the room open): updates wait for it. */
@@ -432,19 +467,25 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     flagCancelled: false,
     friendFrames: 0,
     chat: newChat(),
+    friendBoard: null,
+    finalEnd: null,
   };
   return markTurn(session);
 }
 
-/** Whether the chat panel is in view: open, and the game shown. */
-const chatInView = (session: Session) => session.chat.open && !session.hidden;
+/** Whether the chat panel is in view: unfolded, and the game shown. */
+const chatInView = (session: Session) => session.chat.expanded && !session.hidden;
+
+/** Whether chat is open (both agreed, or the friend's app is older): messages can be sent. */
+export const chatIsOpen = (consent: ChatView | null): boolean => consent?.phase === "open";
 
 /**
  * The chat of game `game` from its log: your messages and the friend's, in
  * the log's order, then what you sent that is not in the log yet. A message
- * of the friend's seen for the first time is hidden when muted, and counted
- * as unread when the panel is not in view. A chat restored from the session
- * file has no words: it is not shown.
+ * of the friend's seen for the first time is counted as unread when the
+ * panel is not in view. A message with no words is not shown: one restored
+ * from the session file, or one of the friend's that came while chat was not
+ * open (Rust dropped its words).
  */
 export function chatWithLog(
   chat: ChatState,
@@ -453,7 +494,6 @@ export function chatWithLog(
   inView: boolean,
 ): ChatState {
   const known = new Set(chat.lines.map((l) => l.id));
-  const hidden = [...chat.hidden];
   let unread = chat.unread;
   const lines: ChatLine[] = [];
   const mineSeqs = new Set<number>();
@@ -462,14 +502,7 @@ export function chatWithLog(
     if (e.mine) mineSeqs.add(e.seq);
     if (e.message.text === "") continue;
     const id = `${game}:${e.mine ? "you" : "friend"}:${e.seq}`;
-    if (!e.mine && !known.has(id)) {
-      if (hidden.includes(id)) continue;
-      if (chat.muted) {
-        hidden.push(id);
-        continue;
-      }
-      if (!inView) unread += 1;
-    }
+    if (!e.mine && !known.has(id) && !inView) unread += 1;
     lines.push({
       id,
       game,
@@ -488,7 +521,6 @@ export function chatWithLog(
   return {
     ...chat,
     lines: all.slice(-CHAT_KEEP),
-    hidden: hidden.slice(-CHAT_KEEP),
     unread,
     pending: chat.pending.filter((p) => !(p.game === game && p.seq !== null && mineSeqs.has(p.seq))),
   };
@@ -526,6 +558,34 @@ function lastMoveOf(
   return { ...latest, since: same && session.lastMove ? session.lastMove.since : Date.now() };
 }
 
+/**
+ * A game's log as Rust sent it, read as `log.ts` reads it: the stamped
+ * messages of both seats, and our own not stamped yet. Chat is not part of
+ * the game (log.ts): the chat panel has it.
+ */
+export function readLog(
+  entries: readonly OnlineLogEntry[],
+  role: Seat,
+): { log: LogEvent[]; unstamped: EventBody[] } {
+  const friend = otherSeat(role);
+  const log: LogEvent[] = [];
+  const unstamped: EventBody[] = [];
+  for (const entry of entries) {
+    if (entry.message.type === "chat") continue;
+    if (entry.stamp === null || entry.stamp === undefined) {
+      if (entry.mine) unstamped.push(entry.message);
+    } else {
+      log.push({
+        sender: entry.mine ? role : friend,
+        seq: entry.seq,
+        stamp: entry.stamp,
+        body: entry.message,
+      });
+    }
+  }
+  return { log, unstamped };
+}
+
 /** The log Rust sent, read into the session. */
 function withLog(
   session: Session,
@@ -533,23 +593,7 @@ function withLog(
   settled: boolean,
   horizon: number | null,
 ): Session {
-  const friend = otherSeat(session.role);
-  const log: LogEvent[] = [];
-  const unstamped: EventBody[] = [];
-  for (const entry of entries) {
-    // Chat is not part of the game (log.ts): the chat panel has it.
-    if (entry.message.type === "chat") continue;
-    if (entry.stamp === null) {
-      if (entry.mine) unstamped.push(entry.message);
-    } else {
-      log.push({
-        sender: entry.mine ? session.role : friend,
-        seq: entry.seq,
-        stamp: entry.stamp,
-        body: entry.message,
-      });
-    }
-  }
+  const { log, unstamped } = readLog(entries, session.role);
   // What we sent is in the log now: by its number, or (a move) by its ply.
   const mine = entries.filter((e) => e.mine);
   const local = session.local.filter(
@@ -564,17 +608,16 @@ function withLog(
   // Something new from the friend (a chat message too): their connection is not lost after all.
   const friendFrames = entries.filter((e) => !e.mine).length;
   const heard = friendFrames > session.friendFrames;
+  const read = { ...session, log, settled, horizon };
   const next = markTurn({
-    ...session,
-    log,
+    ...read,
     unstamped,
     local,
-    settled,
-    horizon,
     lastMove: lastMoveOf(session, entries, local),
     friendLostSince: heard ? null : session.friendLostSince,
     friendFrames,
     chat: chatWithLog(session.chat, session.game, entries, chatInView(session)),
+    finalEnd: confirmedEnd(read, session.finalEnd),
   });
   // A flag that waited for confirmation, gone: a move had reached the relay in time.
   const cancelled = before.end !== null && before.proof !== null && stampedState(next).end === null;
@@ -659,8 +702,43 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       ply: state.game.moves.length,
       uci: played.uci,
       thinkMs: Math.max(0, Math.round(monotonic() - session.turnSinceMono)),
+      // The board after it, as this window has it: the friend's window compares (board.ts).
+      board: boardOfFen(played.fenAfter),
     });
     return true;
+  };
+
+  /**
+   * The board check (protocol 2, `board.ts`): the log's moves, and the
+   * friend's latest sync, against this window's own board. The first
+   * difference stops the game on both sides: this app says so to the friend
+   * (once), and its window shows it at once. Never mended silently.
+   */
+  const checkBoards = () => {
+    const s = get().session;
+    if (!s || s.ended) return;
+    const said = (b: EventBody) => b.type === "boardMismatch";
+    if (s.log.some((e) => said(e.body)) || s.unstamped.some(said) || s.local.some((p) => said(p.body)))
+      return;
+    const game = stampedState(s).game;
+    const found = moveMismatch(game, s.log) ?? syncMismatch(game, s.friendBoard);
+    if (found) send({ type: "boardMismatch", ply: found.ply, on: found.on });
+  };
+
+  /**
+   * Both pressed Rematch at the same moment (docs/online-play.md §9): the two
+   * offers crossed, so the log says the rematch is agreed, but Rust starts the
+   * next game only on an accept (an old, declined offer must never count as a
+   * yes). This app then sends one `rematchAccept`: once per game (none while an
+   * accept of either side is in the log or on its way), only once the game is
+   * final, and never after either player left.
+   */
+  const acceptCrossedRematch = () => {
+    const s = get().session;
+    if (!s || s.ended || !isFinal(s) || !stampedState(s).rematch.agreed) return;
+    const said = [...s.log.map((e) => e.body), ...s.unstamped, ...s.local.map((p) => p.body)];
+    if (said.some((b) => b.type === "rematchAccept" || b.type === "leave")) return;
+    send({ type: "rematchAccept" });
   };
 
   return {
@@ -677,6 +755,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     confirmClose: false,
     lastCreate: null,
     flow: 0,
+    chatConsent: null,
+    chatBusy: false,
+    chatPressError: null,
 
     openDialog() {
       set({ dialogOpen: true, create: { step: "form" }, join: { step: "form", error: null }, error: null });
@@ -799,7 +880,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     async returnToGame() {
       const { session, saved } = get();
       if (session?.hidden) {
-        const unread = session.chat.open ? 0 : session.chat.unread;
+        const unread = session.chat.expanded ? 0 : session.chat.unread;
         set({ session: { ...session, hidden: false, chat: { ...session.chat, unread } } });
         return;
       }
@@ -861,6 +942,12 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           return;
         case "started": {
           if (session?.game === event.game && session.role === event.role) return;
+          // A new room: the last room's call and chat are not shown (a rematch keeps both).
+          if (!session) {
+            useCallStore.getState().reset();
+            useCallDevicesStore.getState().dismiss();
+            set({ chatConsent: null, chatBusy: false, chatPressError: null });
+          }
           // The room's start (the same on both apps) names its Games row, so a game returned to
           // after a restart keeps it.
           const next = {
@@ -892,7 +979,14 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         }
         case "log":
           if (session && event.game === session.game) {
-            set({ session: withLog(session, event.entries, event.settled, event.horizon) });
+            set({
+              session: {
+                ...withLog(session, event.entries, event.settled, event.horizon),
+                friendBoard: event.friendBoard,
+              },
+            });
+            checkBoards();
+            acceptCrossedRematch();
           } else if (session && event.game < session.game) {
             // The last game's late messages (a chat sent as the rematch began): chat only.
             set({
@@ -923,6 +1017,24 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         case "clock":
           if (session)
             set({ session: { ...session, offset: event.offsetMs, rtt: event.rttMs, up: event.upMs } });
+          return;
+        case "call":
+          useCallStore.getState().take(event.call);
+          return;
+        case "chat": {
+          const opened = chatIsOpen(event.chat) && !chatIsOpen(get().chatConsent);
+          set({ chatConsent: event.chat, chatPressError: null });
+          // Chat has just opened (both agreed): unfold it, so the box is there to type in.
+          if (opened && session && !session.chat.expanded) {
+            set({ session: { ...session, chat: { ...session.chat, expanded: true, unread: 0 } } });
+          }
+          return;
+        }
+        case "callLevel":
+          useCallStore.getState().level(event.me, event.level, event.speaking);
+          return;
+        case "callDevice":
+          useCallDevicesStore.getState().takeNotice(event.notice);
           return;
         case "ended":
           if (session) {
@@ -1008,10 +1120,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     offerRematch() {
       const now = shown();
-      if (!now?.state.end || now.state.end.kind === "illegal" || !isFinal(now.session)) return;
+      const end = now?.state.end;
+      if (!now || !end || end.kind === "illegal" || end.kind === "mismatch" || !isFinal(now.session)) return;
       const { session, state } = now;
       const r = state.rematch;
-      if (r.left || r.agreed) return;
+      if (r.left || r.mismatch || r.agreed) return;
       if (r.offer && r.offer.by !== session.role) send({ type: "rematchAccept" });
       else if (!r.offer) send({ type: "rematchOffer" });
     },
@@ -1079,7 +1192,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     sendChat(typed) {
       const s = get().session;
-      if (!s || s.ended || s.chat.muted) return false;
+      if (!s || s.ended || !chatIsOpen(get().chatConsent)) return false;
       const text = chatToSend(typed);
       if (text === null) return false;
       const last = s.chat.lastSentAt;
@@ -1136,17 +1249,19 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       return true;
     },
 
-    setChatMuted(muted) {
-      const s = get().session;
-      if (s)
-        set({
-          session: { ...s, chat: { ...s.chat, muted, unread: muted ? 0 : s.chat.unread, error: null } },
-        });
+    async pressChat(action) {
+      set({ chatBusy: true, chatPressError: null });
+      try {
+        await online().chat(action);
+        set({ chatBusy: false });
+      } catch (err) {
+        set({ chatBusy: false, chatPressError: message(err) });
+      }
     },
 
-    setChatOpen(open) {
+    setChatExpanded(expanded) {
       const s = get().session;
-      if (s) set({ session: { ...s, chat: { ...s.chat, open, unread: open ? 0 : s.chat.unread } } });
+      if (s) set({ session: { ...s, chat: { ...s.chat, expanded, unread: expanded ? 0 : s.chat.unread } } });
     },
 
     takeUnsentChat() {
