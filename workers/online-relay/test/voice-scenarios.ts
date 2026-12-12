@@ -921,10 +921,12 @@ export const voiceScenarios: Scenario[] = [
       expect(lines().filter((l) => l.endsWith("tracks/new"))).toHaveLength(accepted);
       expect(api.openTracks()).toEqual([]);
       // The last call's lease is given back right after its tracks close.
-      await expect.poll(async () => (await relay.budget()).voice, { timeout: 20_000 }).toMatchObject({
-        leases: 0,
-        reserved: 0,
-      });
+      await expect
+        .poll(async () => (await relay.budget()).voice, { timeout: 20_000 })
+        .toMatchObject({
+          leases: 0,
+          reserved: 0,
+        });
     },
   },
 ];
