@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { App } from "./driver";
 import {
   chooseSegment,
+  clickStill,
   clickTestId,
   createGame,
   exists,
@@ -21,7 +22,7 @@ import {
   waitForText,
 } from "./online";
 
-/** Types a code into Join a game and presses Find (no invitation expected). */
+/** Opens Join a game, types a code and presses Find (no invitation expected). */
 async function tryCode(app: App, code: string): Promise<void> {
   await openOnline(app);
   await chooseSegment(app, "Create or join", "Join a game");
@@ -71,14 +72,12 @@ describe.runIf(ONLINE && OLD)("0.6.0 (protocol 1) and this app (protocol 2)", ()
     );
     // 0.6.0's code still waits for a friend of its own version.
     expect(await exists(A.app, "online-code-text")).toBe(true);
-    // This app closes the dialog (Escape), then makes a code of its own.
-    await B.app.keys(["Escape"]);
-    await B.app.waitUntil(async () => !(await exists(B.app, "online-dialog")), {
-      timeout: 10_000,
-      timeoutMsg: "the online dialog did not close",
-    });
+    // This app closes the dialog (its × button), then makes a code of its own.
+    await clickStill(B.app, ".mantine-Modal-close", "the dialog's close button");
     // This app makes a code; 0.6.0 tries it: the update message.
     const code = await createGame(B.app);
+    // 0.6.0 gives up its own code (Cancel closes its dialog), then tries this one.
+    await clickStill(A.app, '//button[normalize-space(.)="Cancel"]', "0.6.0's Cancel");
     await tryCode(A.app, code);
     await waitForTestId(A.app, "online-join-ended", 30_000);
     await waitForText(A.app, "online-join-ended", UPDATE, 30_000);
