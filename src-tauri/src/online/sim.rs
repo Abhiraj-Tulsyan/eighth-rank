@@ -1251,6 +1251,21 @@ struct Player {
     clock: Option<OnlineEvent>,
     /// When the window last saw it become this app's turn: (game, plies, sim ms).
     turn: Option<(u32, usize, u64)>,
+    /// Impolite rooms (`sim_impolite.rs`): the latest `settled` and `horizon`
+    /// the window got, per game.
+    evidence: BTreeMap<u32, (bool, Option<u64>)>,
+    /// When the window first saw each game's end final (sim ms), and when it
+    /// presses Rematch.
+    final_seen: BTreeMap<u32, u64>,
+    rematch_at: BTreeMap<u32, u64>,
+    /// Games whose rematch this window accepted (an offer, or crossing offers).
+    accepted: Vec<u32>,
+    /// The turn being played.
+    plan: Option<impolite::Plan>,
+    /// The friend's draw offers: how each is answered, by (game, seq).
+    draw_answers: BTreeMap<(u32, u64), impolite::Answer>,
+    /// When the window last claimed the friend's flag (sim ms).
+    last_claim: u64,
 }
 
 impl App {
@@ -1302,6 +1317,12 @@ pub struct App {
     chat_told_open: bool,
     /// The games the window has been shown a log of.
     shown_games: std::collections::BTreeSet<u32>,
+    /// Impolite rooms: every Started, Log and Ended event the window got, compactly
+    /// (`Net::record_event`), the app's life it was recorded in, and the
+    /// entries of each game's last Log event in that life.
+    pub trace: Vec<serde_json::Value>,
+    trace_generation: u64,
+    trace_prev: BTreeMap<u32, BTreeMap<(bool, u64), (Option<u64>, serde_json::Value)>>,
 }
 
 pub struct Net {
@@ -1340,6 +1361,15 @@ pub struct Net {
     pub links: [Option<(u64, u64)>; 2],
     /// Each app's voice network (UDP to the SFU) is blocked (both ways).
     pub media_blocked: [bool; 2],
+    /// The players are impolite (`sim_impolite.rs`), and the windows' events
+    /// are recorded for the replay through `log.ts`.
+    pub impolite: bool,
+    pub record: bool,
+    /// The time control the creator chooses.
+    pub time_control: TimeControl,
+    /// The impolite players' own dice, and what they did.
+    rude: Dice,
+    pub rudeness: impolite::Rudeness,
 }
 
 fn setup() -> GameSetup {
@@ -1479,6 +1509,9 @@ impl Net {
                 shown_games: std::collections::BTreeSet::new(),
                 corrupt_next_board: false,
                 mismatches: BTreeMap::new(),
+                trace: Vec::new(),
+                trace_generation: 0,
+                trace_prev: BTreeMap::new(),
             })
             .collect();
         Net {
@@ -1506,6 +1539,11 @@ impl Net {
             chat: false,
             chat_stats: ChatStats::default(),
             talk: Dice::new(seed ^ 0x7A1C),
+            impolite: false,
+            record: false,
+            time_control: setup().time_control,
+            rude: Dice::new(seed ^ 0x52_5544_45),
+            rudeness: impolite::Rudeness::default(),
         }
     }
 
@@ -1558,7 +1596,10 @@ impl Net {
         });
         let (s, actions) = Session::create(
             self.now,
-            setup(),
+            GameSetup {
+                time_control: self.time_control,
+                ..setup()
+            },
             self.apps[0].version,
             self.apps[0].seed,
             codes,
@@ -1774,6 +1815,12 @@ impl Net {
         a.player.rematch_sent.clear();
         a.player.invited = false;
         a.player.view.clear();
+        a.player.evidence.clear();
+        a.player.final_seen.clear();
+        a.player.rematch_at.clear();
+        a.player.accepted.clear();
+        a.player.plan = None;
+        a.player.draw_answers.clear();
         // The window starts again: the chat it showed is gone, and so is
         // its call (the voice channel dies with the app).
         a.chat_life.clear();
@@ -1820,6 +1867,9 @@ impl Net {
     }
 
     fn on_event(&mut self, app: usize, event: OnlineEvent) {
+        if self.record {
+            self.record_event(app, &event);
+        }
         let now = self.now;
         let p = &mut self.apps[app].player;
         match event {
@@ -1852,8 +1902,10 @@ impl Net {
                 game,
                 entries,
                 friend_board,
-                ..
+                settled,
+                horizon,
             } => {
+                p.evidence.insert(game, (settled, horizon));
                 let plies = moves_in(&entries);
                 let mine = p.color.get(&game).copied();
                 let to_move = if plies.is_multiple_of(2) {
@@ -2177,6 +2229,9 @@ impl Net {
                 return;
             }
             return;
+        }
+        if self.impolite {
+            return self.play_impolite(app);
         }
         let game = p.game;
         let Some(&color) = p.color.get(&game) else {
@@ -3223,6 +3278,8 @@ pub struct Outcome {
     pub reconnects: u32,
     pub gaps: u32,
     pub resends: u32,
+    /// What the impolite players did (impolite rooms only).
+    pub rudeness: impolite::Rudeness,
 }
 
 /// Plays a whole room with `faults` and checks the invariants.
@@ -3235,6 +3292,13 @@ pub fn play_room(seed: u64, faults: Faults, games: u32) -> Outcome {
 pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outcome {
     let mut net = Net::new(seed, faults);
     net.games = games;
+    run_room(net, chat).0
+}
+
+/// Plays the room `net` is set up for, then checks the invariants; returns
+/// the outcome and the network as it ended.
+fn run_room(mut net: Net, chat: bool) -> (Outcome, Net) {
+    let (seed, games) = (net.seed, net.games);
     net.chat = chat;
     if chat && seed % 10 == 7 {
         net.apps[1].version = OLD_APP_VERSION;
@@ -3345,7 +3409,7 @@ pub fn play_room_with(seed: u64, faults: Faults, games: u32, chat: bool) -> Outc
     if net.apps[0].saved.is_some() {
         net.fail("the creator's session file was not removed");
     }
-    o
+    (o, net)
 }
 
 fn finished_playing(net: &Net) -> bool {
@@ -3354,9 +3418,13 @@ fn finished_playing(net: &Net) -> bool {
         a.session
             .as_ref()
             .is_some_and(|s| s.current_game() == net.games)
-            && net
-                .view(app, net.games)
-                .is_some_and(|v| v.iter().any(|e| e.3 == OnlineMessage::Resign))
+            && if net.impolite {
+                // Over as the window sees it, and final.
+                net.judged(app, net.games).is_some_and(|j| j.final_)
+            } else {
+                net.view(app, net.games)
+                    .is_some_and(|v| v.iter().any(|e| e.3 == OnlineMessage::Resign))
+            }
     })
 }
 
@@ -3504,8 +3572,12 @@ fn check(net: &Net) {
             saved.room.clone(),
         ];
         secrets.push(super::log::hex_bytes::encode(&saved.shared_key));
-        for uci in UCI {
-            secrets.push(uci.to_owned());
+        for uci in UCI.iter().chain(if net.impolite {
+            &impolite::LONG_LINE[..]
+        } else {
+            &[]
+        }) {
+            secrets.push((*uci).to_owned());
         }
         for i in 0..CHAT_LINES as u64 {
             secrets.push(chat_line(i));
@@ -3574,6 +3646,9 @@ fn check(net: &Net) {
 #[cfg(test)]
 #[path = "call_sim_tests.rs"]
 mod call_sim_tests;
+
+#[path = "sim_impolite.rs"]
+pub mod impolite;
 
 #[cfg(test)]
 mod tests {

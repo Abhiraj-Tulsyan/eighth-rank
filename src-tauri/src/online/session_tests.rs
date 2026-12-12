@@ -156,6 +156,157 @@ fn replay_one_seed() {
     println!("{o:?}");
 }
 
+// ---------------------------------------------------------------------------
+// Impolite players (sim_impolite.rs), and the window's rules on their games
+// (src/features/online/simTraces.test.ts)
+// ---------------------------------------------------------------------------
+
+const IMPOLITE_ROOMS_PER_TEST: u64 = 150;
+
+fn impolite_rooms(first: u64, count: u64) -> sim::Outcome {
+    let mut total = sim::Outcome::default();
+    for seed in first..first + count {
+        let (o, _) = sim::impolite::play_impolite_room(seed, faults_for(seed), GAMES_PER_ROOM);
+        total.games += o.games;
+        total.plies += o.plies;
+        total.messages += o.messages;
+        total.rate_drops += o.rate_drops;
+        total.reconnects += o.reconnects;
+        total.crashes += o.crashes;
+        total.restarts += o.restarts;
+        total.rudeness.add(&o.rudeness);
+    }
+    println!("impolite rooms {first}..{}: {total:?}", first + count);
+    total
+}
+
+macro_rules! impolite_rooms {
+    ($($name:ident: $block:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            let o = impolite_rooms(30_000 + $block * IMPOLITE_ROOMS_PER_TEST, IMPOLITE_ROOMS_PER_TEST);
+            assert_eq!(o.games, IMPOLITE_ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
+            assert_eq!(o.rate_drops, 0, "an honest app never goes over the relay's rate");
+            // Every kind of rudeness happened.
+            let r = o.rudeness;
+            for (what, n) in [
+                ("moves in the last second", r.last_second),
+                ("moves after zero", r.after_zero),
+                ("resignations as the flag falls", r.resign_at_flag),
+                ("going away in a scramble", r.away_in_scramble),
+                ("draw offers with moves", r.offers),
+                ("late accepts", r.accepts),
+                ("late declines", r.declines),
+                ("flag claims", r.claims),
+                ("rematch offers", r.rematch_offers),
+                ("accepts of crossing rematch offers", r.crossed_rematch_accepts),
+            ] {
+                assert!(n > 0, "no {what}: {r:?}");
+            }
+        }
+    )*};
+}
+
+impolite_rooms! {
+    impolite_rooms_0: 0,
+    impolite_rooms_1: 1,
+    impolite_rooms_2: 2,
+    impolite_rooms_3: 3,
+}
+
+/// The sample `pnpm test` replays through the window's rules for both seats
+/// (`simTraces.test.ts`): these seeds' traces, gzipped JSON.
+const SAMPLE_FROM: u64 = 50_000;
+const SAMPLE_COUNT: u64 = 60;
+
+fn sample_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("src")
+        .join("test")
+        .join("fixtures")
+        .join("online-sim-traces.json.gz")
+}
+
+/// The committed sample is what this code plays: a change to the session,
+/// the relay model or the players changes it, and the sample must be made
+/// again (`UPDATE_SIM_TRACES=1`), so `pnpm test` runs today's games through
+/// the window's rules.
+#[test]
+fn the_impolite_sample_is_current() {
+    use std::io::{Read, Write};
+    let traces =
+        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, faults_for);
+    let path = sample_path();
+    if std::env::var("UPDATE_SIM_TRACES").is_ok_and(|v| v == "1") {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::best());
+        gz.write_all(&serde_json::to_vec(&traces).unwrap()).unwrap();
+        gz.finish().unwrap();
+        return;
+    }
+    let bytes =
+        std::fs::read(&path).expect("the sample (src/test/fixtures/online-sim-traces.json.gz)");
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&bytes[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let committed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rooms = |v: &serde_json::Value| v["rooms"].as_array().cloned().unwrap_or_default();
+    let (now, then) = (rooms(&traces), rooms(&committed));
+    let first = now
+        .iter()
+        .zip(&then)
+        .position(|(a, b)| a != b)
+        .map(|i| now[i]["seed"].clone());
+    assert!(
+        now == then,
+        "the impolite sample changed (first at seed {first:?}, {} rooms now, {} committed): make it again with \
+         `UPDATE_SIM_TRACES=1 cargo test --manifest-path src-tauri/Cargo.toml --features talk/testing --lib \
+         online::session::tests::the_impolite_sample_is_current`, then `pnpm test` replays it through log.ts",
+        now.len(),
+        then.len()
+    );
+}
+
+/// More impolite rooms by hand: `SIM_FROM`, `SIM_COUNT`, and their traces to
+/// `SIM_TRACES_OUT` for `SIM_TRACES=… pnpm exec vitest run src/features/online/simTraces.test.ts`
+/// (`pnpm online:sim-soak` does both).
+#[test]
+#[ignore]
+fn impolite_soak() {
+    let from = std::env::var("SIM_FROM")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200_000);
+    let count = std::env::var("SIM_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(500);
+    let traces = sim::impolite::impolite_traces(from..from + count, faults_for);
+    if let Ok(out) = std::env::var("SIM_TRACES_OUT") {
+        std::fs::write(out, serde_json::to_vec(&traces).unwrap()).unwrap();
+    }
+    println!("{count} impolite rooms from {from}");
+}
+
+/// Replays one impolite seed (`SIM_SEED`) with its whole story, and writes
+/// its trace to `SIM_TRACE_OUT` if set.
+#[test]
+#[ignore]
+fn replay_one_impolite_seed() {
+    let seed = std::env::var("SIM_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let (o, trace) = sim::impolite::play_impolite_room(seed, faults_for(seed), GAMES_PER_ROOM);
+    println!("{o:?}");
+    if let Ok(path) = std::env::var("SIM_TRACE_OUT") {
+        let all = serde_json::json!({ "format": 1, "rooms": [trace] });
+        std::fs::write(path, serde_json::to_vec(&all).unwrap()).unwrap();
+    }
+}
+
 #[test]
 fn a_calm_room_plays_three_games_and_both_logs_agree() {
     let o = play_room(8, Faults::CALM, 3);
@@ -359,6 +510,56 @@ fn a_reconnect_does_not_pass_the_friends_frames_sent_while_we_were_away() {
     // Once held, the horizon moves on (B's later frames and syncs).
     let h = net.apps[0].session.as_ref().unwrap().horizon(1);
     assert!(h.is_some_and(|h| h >= accepted_at), "{h:?}");
+}
+
+/// Found by the impolite players (sim_impolite.rs, replayed through log.ts):
+/// the horizon moved back when the connection dropped (the relay's time on
+/// the old line no longer counted), so a flag the window had shown final
+/// ("Your friend ran out of time") became undecided again, and the game came
+/// back to life on the screen until the line was back. A horizon is a
+/// promise about frames held, and held frames stay held: it never moves back.
+#[test]
+fn the_horizon_never_moves_back_when_the_line_drops() {
+    let mut net = Net::started(64, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(2_000);
+    // B thinks, its app quiet: A's horizon comes from the relay's time on A's line.
+    net.sleep_now(1, 60_000);
+    net.send_now(0, mv(2)).unwrap();
+    net.run_for(150);
+    let before = net.apps[0].session.as_ref().unwrap().horizon(1);
+    let from_b = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .peer_horizon();
+    assert!(before > from_b, "{before:?} vs {from_b:?}");
+    let moved = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .last_own_move()
+        .unwrap()
+        .receipt_stamp;
+    assert!(
+        before.is_some_and(|h| moved.is_some_and(|m| h >= m)),
+        "the relay's time on this line: {before:?} vs {moved:?}"
+    );
+    // A's line dies; A notices and reconnects meanwhile.
+    net.cut_now(0, 50, 100);
+    for _ in 0..200 {
+        net.run_for(50);
+        let h = net.apps[0].session.as_ref().unwrap().horizon(1);
+        assert!(h >= before, "the horizon moved back: {h:?} < {before:?}");
+    }
+    net.run_for(60_000);
+    agree(&net, 1);
 }
 
 /// The other side of G2: on a connection open since before a rematch

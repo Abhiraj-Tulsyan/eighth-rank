@@ -294,6 +294,10 @@ pub struct Session {
     /// (`created`, `joined` or `resumed`): from then on it forwards the
     /// friend's frames to it, in order (the horizon, G2).
     seated_at: Option<u64>,
+    /// The highest horizon given for each game: a promise about frames held,
+    /// which stays true (held frames never go), so the horizon never moves
+    /// back when a connection drops.
+    horizon_given: BTreeMap<u32, u64>,
     attempt: u32,
     reconnect_at: Option<u64>,
     /// When the relay last closed us with 4400 (resumed once; a second
@@ -427,6 +431,7 @@ impl Session {
             conn: 0,
             relay_time: None,
             seated_at: None,
+            horizon_given: BTreeMap::new(),
             attempt: 0,
             reconnect_at: None,
             protocol_closed_at: None,
@@ -2844,6 +2849,9 @@ impl Session {
         if game > self.game {
             return;
         }
+        if let Some(h) = self.horizon(game) {
+            self.horizon_given.insert(game, h);
+        }
         if let Some(view) = self.view(game) {
             // Only the latest view of a game matters.
             self.out.retain(
@@ -2881,10 +2889,15 @@ impl Session {
                     && m.stamp() == m.receipt_stamp
             })
             .and(self.relay_time);
-        match (from_friend, on_this_line) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        }
+        // What was promised before stays true: the frames held stay held.
+        [
+            from_friend,
+            on_this_line,
+            self.horizon_given.get(&game).copied(),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
     }
 
     /// Whether the friend can have stamped no frame of `game` at or before
