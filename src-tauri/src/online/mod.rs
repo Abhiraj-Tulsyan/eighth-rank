@@ -46,7 +46,7 @@ pub mod transport;
 use serde::{Deserialize, Serialize};
 
 /// The protocol version: in the relay's URL (`/v1/`), in every frame and in `hello`.
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 /// Sequence numbers stay below 2⁵³ (they travel as JSON numbers in receipts).
 pub const MAX_SEQ: u64 = 1 << 53;
 

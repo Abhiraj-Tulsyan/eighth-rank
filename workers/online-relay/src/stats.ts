@@ -68,6 +68,7 @@ export const STAT_KEYS = [
   "closes.4423",
   "closes.4424",
   "closes.4426",
+  "closes.4427",
   "closes.4429",
   "closes.4500",
   "closes.4503",
@@ -88,8 +89,12 @@ export const STAT_KEYS = [
   "frames.rejected.json",
   "frames.rejected.notAllowed",
   "frames.rejected.first",
-  // Versions: connections refused for an unknown protocol version (4426).
+  // Versions: connections refused for an unknown protocol version, or for protocol 1 after
+  // PROTOCOL_1_UNTIL (4426); a join or resume into a room of the other protocol (4426 or 4427);
+  // connections of protocol 1 still served (how many 0.6.0 apps are left).
   "versions.refused",
+  "versions.mixed",
+  "versions.old",
   // Budget: new games refused because the day was full.
   "budget.refusedCap",
   "budget.refusedRequests",
@@ -111,6 +116,8 @@ export const STAT_KEYS = [
   "errors.exception",
   "errors.budget",
   "errors.notConfigured",
+  // PROTOCOL_1_UNTIL is set but is not a time (it counts as passed).
+  "errors.badSetting",
 ] as const;
 
 export type StatKey = (typeof STAT_KEYS)[number];

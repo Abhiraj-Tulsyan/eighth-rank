@@ -931,7 +931,7 @@ impl RelayModel {
             let Some(r) = self.rooms.get(&room) else {
                 return self.refuse(conn, 4400, "not-allowed", t);
             };
-            if bytes[0] != 1 || bytes[1] != 1 || bytes[2] != role.rank() {
+            if bytes[0] != super::PROTOCOL_VERSION || bytes[1] != 1 || bytes[2] != role.rank() {
                 return self.refuse(conn, 4400, "bad-frame", t);
             }
             // Byte 3: the join attempt (contract item 16).
@@ -1209,6 +1209,12 @@ pub struct App {
     pub chat_sent_in: BTreeMap<(u32, u64), Option<super::message::ChatId>>,
     /// The latest chat view the window was given.
     pub chat_view: Option<super::chat::ChatView>,
+    /// Tests: the next move this app's window sends claims a wrong board
+    /// (a modified or broken app).
+    pub corrupt_next_board: bool,
+    /// The games in which this app's window found the boards differ, and
+    /// where (move or sync).
+    pub mismatches: BTreeMap<u32, super::message::MismatchOn>,
     /// Whether the window was told chat is open in the batch of events it
     /// is taking now (at its start, or by one of them).
     chat_told_open: bool,
@@ -1268,6 +1274,37 @@ fn moves_in(entries: &[OnlineLogEntry]) -> usize {
         .iter()
         .filter(|e| matches!(e.message, OnlineMessage::Move { .. }))
         .count()
+}
+
+/// The moves of a window's view in ply order, as far as they go without a gap.
+pub fn moves_by_ply(entries: &[OnlineLogEntry]) -> Vec<String> {
+    let mut moves: Vec<(u32, String)> = entries
+        .iter()
+        .filter_map(|e| match &e.message {
+            OnlineMessage::Move { ply, uci, .. } => Some((*ply, uci.clone())),
+            _ => None,
+        })
+        .collect();
+    moves.sort();
+    moves
+        .into_iter()
+        .enumerate()
+        .take_while(|(i, (ply, _))| *ply as usize == *i)
+        .map(|(_, (_, uci))| uci)
+        .collect()
+}
+
+/// The simulated window's board fingerprint after `moves`. The simulation
+/// plays no chess (the window does, with chessops), so the move list stands
+/// in for the position: two windows that agree on the moves agree on it. Before
+/// any move it is the real starting position's, as Rust's `sync` says.
+pub fn sim_board(moves: &[String]) -> String {
+    use super::message::{START_FEN4, board_hex, board_of};
+    if moves.is_empty() {
+        board_hex(&board_of(START_FEN4))
+    } else {
+        board_hex(&board_of(&moves.join(" ")))
+    }
 }
 
 /// The network allowance per move (docs/online-play.md §6), as `onlineClock.ts` has it.
@@ -1356,6 +1393,8 @@ impl Net {
                 chat_view: None,
                 chat_told_open: false,
                 shown_games: std::collections::BTreeSet::new(),
+                corrupt_next_board: false,
+                mismatches: BTreeMap::new(),
             })
             .collect();
         Net {
@@ -1721,7 +1760,12 @@ impl Net {
                 let at = now + 100;
                 self.at(at, Event::Player(app));
             }
-            OnlineEvent::Log { game, entries, .. } => {
+            OnlineEvent::Log {
+                game,
+                entries,
+                friend_board,
+                ..
+            } => {
                 let plies = moves_in(&entries);
                 let mine = p.color.get(&game).copied();
                 let to_move = if plies.is_multiple_of(2) {
@@ -1742,9 +1786,13 @@ impl Net {
                         _ => None,
                     })
                     .collect();
-                p.view.insert(game, entries);
+                p.view.insert(game, entries.clone());
                 let at = now + 50;
                 self.at(at, Event::Player(app));
+                self.check_boards(app, game, &entries, friend_board.as_ref());
+                if self.apps[app].session.is_none() {
+                    return; // crashed while saying so
+                }
                 self.note_chats_opened(app);
                 let first_view = self.apps[app].shown_games.insert(game);
                 self.chat_shown(app, game, chats, first_view);
@@ -1821,6 +1869,52 @@ impl Net {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The window checks the boards (protocol 2): each of the friend's moves
+    /// claims the board after it, and its latest sync the board after as many
+    /// moves; this window's own board (here: the move list) must be the same.
+    /// The first difference stops the game: the window says so to the friend.
+    fn check_boards(
+        &mut self,
+        app: usize,
+        game: u32,
+        entries: &[OnlineLogEntry],
+        friend_board: Option<&super::events::BoardAt>,
+    ) {
+        use super::message::MismatchOn;
+        if self.apps[app].mismatches.contains_key(&game)
+            || entries
+                .iter()
+                .any(|e| matches!(e.message, OnlineMessage::BoardMismatch { .. }))
+        {
+            return;
+        }
+        let line = moves_by_ply(entries);
+        let mut found = None;
+        for e in entries.iter().filter(|e| !e.mine) {
+            if let OnlineMessage::Move { ply, board, .. } = &e.message
+                && (*ply as usize) < line.len()
+                && *board != sim_board(&line[..=*ply as usize])
+            {
+                found = Some((*ply + 1, MismatchOn::Move));
+                break;
+            }
+        }
+        if found.is_none()
+            && let Some(at) = friend_board
+            && (at.plies as usize) <= line.len()
+            && at.board != sim_board(&line[..at.plies as usize])
+        {
+            found = Some((at.plies, MismatchOn::Sync));
+        }
+        if let Some((ply, on)) = found {
+            self.trace(format!(
+                "app {app} finds the boards differ at {ply} ({on:?})"
+            ));
+            self.apps[app].mismatches.insert(game, on);
+            self.send(app, OnlineMessage::BoardMismatch { ply, on });
         }
     }
 
@@ -2001,10 +2095,12 @@ impl Net {
             return;
         };
         let view = p.view.get(&game).cloned().unwrap_or_default();
-        if view
-            .iter()
-            .any(|e| matches!(e.message, OnlineMessage::Resign | OnlineMessage::Leave))
-        {
+        if view.iter().any(|e| {
+            matches!(
+                e.message,
+                OnlineMessage::Resign | OnlineMessage::Leave | OnlineMessage::BoardMismatch { .. }
+            )
+        }) {
             // Game over: the loser offers a rematch; the other accepts.
             if game < self.games {
                 let offer = view
@@ -2088,10 +2184,21 @@ impl Net {
         if self.dice.chance(20) {
             self.send(app, OnlineMessage::FlagClaim);
         }
+        let uci = UCI[moves as usize % UCI.len()].to_owned();
+        let mut line = moves_by_ply(&view);
+        line.push(uci.clone());
+        let board = if self.apps[app].corrupt_next_board {
+            // A modified app (tests): the board it claims is not the one played.
+            self.apps[app].corrupt_next_board = false;
+            sim_board(&["not", "this", "board"].map(String::from))
+        } else {
+            sim_board(&line)
+        };
         let mv = OnlineMessage::Move {
             ply: moves,
-            uci: UCI[moves as usize % UCI.len()].into(),
+            uci,
             think_ms: think as u32,
+            board,
         };
         if self.send(app, mv) {
             let p = &mut self.apps[app].player;
@@ -3182,6 +3289,13 @@ fn check(net: &Net) {
             // The horizon never promises more than is held: everything the
             // friend sent is in the log.
             let _ = s.horizon(g);
+        }
+        // The boards always agreed: both windows play the same moves (protocol 2).
+        if !a.mismatches.is_empty() {
+            net.fail(&format!(
+                "app {app} found the boards differ in an honest room: {:?}",
+                a.mismatches
+            ));
         }
         // The diary never holds secrets or moves.
         let lines = s.diary().lines().join("\n");

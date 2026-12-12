@@ -422,7 +422,8 @@ without a close is `rate` (§2).
 | 4410 | `expired`, `used-up`, `cancelled` | a code past 30 min; the third attempt used; the creator cancelled; a room past 12 h; an expired ticket | joiner: "This code is not in use. Ask your friend for a new one."; creator: make a new code; seat: the room's 12 hours are over |
 | 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
 | 4424 | `started` | `/join` after the game started | "This game has already started." |
-| 4426 | `version` | any `/v<n>/` other than `v1` | "Update to play online" |
+| 4426 | `version` | any `/v<n>/` other than `v2`, and `v1` after `PROTOCOL_1_UNTIL`; a `v1` join or resume into a `v2` room | "Update to play online" |
+| 4427 | `friend-version` | a `v2` join or resume into a room an app of protocol 1 made | "This code was made by an older 8th Rank. Ask your friend to update, then make a new code." |
 | 4429 | `rate-limited` | more than 30 new connections a minute from the address | "Too many attempts from your network. Try again in a minute." |
 | 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes |
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |

@@ -22,6 +22,7 @@ import {
   resetFiller,
   resume,
   sealed,
+  speak,
   startGame,
 } from "../test/client";
 import { counted, IP, type ModelRelay, setUp, T0, tearDown } from "../test/fakes";
@@ -111,10 +112,10 @@ describe("hibernation: the room is rebuilt from its attachments", () => {
       if (hibernate) await relay.hibernate();
     };
     const room = "HBRN8";
-    const c = new App(await relay.open(`/v1/create/${room}`));
+    const c = new App(await relay.open(`/v2/create/${room}`));
     record("c")(await c.event());
     await pause();
-    const j = new App(await relay.open(`/v1/join/${room}`));
+    const j = new App(await relay.open(`/v2/join/${room}`));
     record("j")(await j.event());
     record("c")(await c.event());
     await pause();
@@ -230,7 +231,7 @@ describe("the budget's accounting (design §14)", () => {
     const relay = setUp();
     const room = newRoom();
     const c = await create(relay, room);
-    await new App(await relay.open(`/v1/create/${room}`)).refused("in-use");
+    await new App(await relay.open(`/v2/create/${room}`)).refused("in-use");
     expect(attachments(relay).find((f) => f.role === "creator")?.connections).toBe(2);
     await leave(relay, c.app);
     expect((await relay.budget()).connections).toBe(2);
@@ -239,7 +240,7 @@ describe("the budget's accounting (design §14)", () => {
   test("the budget unreachable: create is refused 4500, and so are both seats at the start", async () => {
     const relay = setUp();
     relay.runtime.budgetFails = (path) => path === "/check";
-    await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("relay-error");
+    await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("relay-error");
     relay.runtime.budgetFails = (path) => path === "/start";
     const room = newRoom();
     const c = await create(relay, room);
@@ -254,7 +255,7 @@ describe("the budget's accounting (design §14)", () => {
 
   test("a budget that is not configured answers 500: the relay refuses 4500", async () => {
     const relay = setUp({ env: { GAME_REQUEST_ESTIMATE: "" } });
-    await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("relay-error");
+    await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("relay-error");
   });
 });
 
@@ -270,7 +271,7 @@ describe("full", () => {
     const error = await j.app.refused("full");
     expect(error).toMatchObject({ reason: "cap", opensAt: Date.UTC(2026, 11, 12) });
     await c.app.refused("full");
-    expect((await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("full")).reason).toBe("cap");
+    expect((await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full")).reason).toBe("cap");
     expect((await relay.budget()).stats).toMatchObject({ "budget.refusedCap": 2 });
   });
 });
@@ -318,7 +319,7 @@ describe("time limits checked when an event arrives", () => {
   test("a /resume socket that sends nothing for 10 s is closed 4408 at the next event", async () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
-    const silent = new App(await relay.open(`/v1/resume/${g.room}`));
+    const silent = new App(await relay.open(`/v2/resume/${g.room}`));
     await relay.advance(9_999);
     await move(g.creator, g.joiner, "creator", 1, 1);
     await silent.quiet();
@@ -335,7 +336,7 @@ describe("time limits checked when an event arrives", () => {
     await c.app.json("peer");
     const joinedAt = (first.joined.expires as number) - 30 * MINUTE;
     await relay.setTime(joinedAt + 59_999);
-    await new App(await relay.open(`/v1/join/${room}`)).refused("busy");
+    await new App(await relay.open(`/v2/join/${room}`)).refused("busy");
     await relay.setTime(joinedAt + 60_000);
     const second = await join(relay, room);
     await first.app.refused("timeout");
@@ -652,7 +653,7 @@ describe("health numbers: each counter moves on its event", () => {
     const broken = await startGame(relay, newRoom());
     broken.joiner.link.close(1000, "bye");
     await broken.creator.json("peer");
-    broken.creator.send(new Uint8Array([1, 2, 0, 0, 0, 0, 0, 0, 0, 0]));
+    broken.creator.send(new Uint8Array([2, 2, 0, 0, 0, 0, 0, 0, 0, 0]));
     await broken.creator.refused("bad-frame");
 
     const flaky = await startGame(relay, newRoom());
@@ -696,9 +697,9 @@ describe("health numbers: each counter moves on its event", () => {
     const roomC = newRoom();
     const c = await create(relay, roomC);
     await relay.advance(30 * MINUTE);
-    await new App(await relay.open(`/v1/join/${newRoom()}`)).refused("not-found");
+    await new App(await relay.open(`/v2/join/${newRoom()}`)).refused("not-found");
     await c.app.quiet();
-    await new App(await relay.open(`/v1/join/${roomC}`)).refused("expired");
+    await new App(await relay.open(`/v2/join/${roomC}`)).refused("expired");
     await c.app.refused("expired");
     // Used up after three attempts; a third person while a join is in progress.
     const roomD = newRoom();
@@ -706,7 +707,7 @@ describe("health numbers: each counter moves on its event", () => {
     for (let i = 0; i < 3; i++) {
       const j = await join(relay, roomD);
       await d.app.json("peer");
-      if (i === 2) await new App(await relay.open(`/v1/join/${roomD}`)).refused("busy");
+      if (i === 2) await new App(await relay.open(`/v2/join/${roomD}`)).refused("busy");
       j.app.link.close(1000, "bye");
       await d.app.json("peer");
     }
@@ -732,7 +733,7 @@ describe("health numbers: each counter moves on its event", () => {
     const relay = setUp();
     const g = await startGame(relay, newRoom());
     await (await resume(relay, g.room, "AAAA")).refused("bad-ticket");
-    const first = new App(await relay.open(`/v1/resume/${g.room}`));
+    const first = new App(await relay.open(`/v2/resume/${g.room}`));
     first.sendJson({ type: "hello" });
     await first.refused("bad-first");
     const again = await resume(relay, g.room, g.tickets.joiner);
@@ -759,9 +760,11 @@ describe("health numbers: each counter moves on its event", () => {
   test("rejected frames by reason", async () => {
     const relay = setUp();
     const cases: [Uint8Array | string, string][] = [
-      [new Uint8Array([2, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
-      [new Uint8Array([1, 1, 0, 0, 9]), "frames.rejected.kind"],
-      [new Uint8Array([1, 2, 0, 1, ...new Array(292).fill(0)]), "frames.rejected.kind"],
+      // Protocol 1's byte in a room of protocol 2, and an unknown one.
+      [new Uint8Array([1, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
+      [new Uint8Array([3, 2, 0, 0, ...new Array(292).fill(0)]), "frames.rejected.version"],
+      [new Uint8Array([2, 1, 0, 0, 9]), "frames.rejected.kind"],
+      [new Uint8Array([2, 2, 0, 1, ...new Array(292).fill(0)]), "frames.rejected.kind"],
       [sealed("joiner", 1, 1), "frames.rejected.sender"],
       [new Uint8Array(3), "frames.rejected.size"],
       [new Uint8Array([...sealed("creator", 1, 1), 0, 0, 0, 0]), "frames.rejected.size"],
@@ -805,7 +808,7 @@ describe("the last attempts and the start race", () => {
     const third = await join(relay, room);
     await c.app.json("peer");
     await relay.setTime((third.joined.expires as number) - 30 * MINUTE + 60_000);
-    await new App(await relay.open(`/v1/join/${room}`)).refused("used-up");
+    await new App(await relay.open(`/v2/join/${room}`)).refused("used-up");
     await third.app.refused("timeout");
     expect(await c.app.json("peer")).toMatchObject({ state: "left", attempts: 3 });
     await c.app.refused("used-up");
@@ -862,20 +865,20 @@ describe("the Room on its own (only the Worker calls it)", () => {
   const call = (relay: ModelRelay, path: string, headers: Record<string, string> = {}) =>
     relay.runtime.env.ROOM.get("ABCDE").fetch(
       new Request(`https://relay.8thrank.app${path}`, {
-        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1", ...headers },
+        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", ...headers },
       }),
     );
 
   test("a path it does not know: 404; not an upgrade: 426", async () => {
     const relay = setUp();
     expect((await call(relay, "/v1/watch/ABCDE")).status).toBe(404);
-    expect((await call(relay, "/v1/create/abcde")).status).toBe(404);
-    expect((await call(relay, "/v1/create/ABCDE", { Upgrade: "h2c" })).status).toBe(426);
+    expect((await call(relay, "/v2/create/abcde")).status).toBe(404);
+    expect((await call(relay, "/v2/create/ABCDE", { Upgrade: "h2c" })).status).toBe(426);
   });
 
   test("without RELAY_SECRET it refuses 4500, counted", async () => {
     const relay = setUp({ env: { RELAY_SECRET: "" } });
-    const response = await call(relay, "/v1/create/ABCDE");
+    const response = await call(relay, "/v2/create/ABCDE");
     expect(response.status).toBe(101);
     expect(JSON.parse(response.headers.get("x-relay-carry") ?? "{}")).toEqual({
       "errors.notConfigured": 1,
@@ -885,8 +888,8 @@ describe("the Room on its own (only the Worker calls it)", () => {
 
   test("a carried header that is not JSON, or holds unknown names, adds nothing", async () => {
     const relay = setUp();
-    await call(relay, "/v1/join/ABCDE", { "x-relay-carry": "{not json" });
-    const response = await call(relay, "/v1/join/ABCDE", {
+    await call(relay, "/v2/join/ABCDE", { "x-relay-carry": "{not json" });
+    const response = await call(relay, "/v2/join/ABCDE", {
       "x-relay-carry": JSON.stringify({ "joins.notFound": 2, room: "ABCDE", "codes.created": "1" }),
     });
     expect(JSON.parse(response.headers.get("x-relay-carry") ?? "{}")).toEqual({
@@ -902,8 +905,8 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
   test("in a new connection: refused 4500 and counted", async () => {
     const relay = setUp();
     vi.spyOn(room, "create").mockRejectedValue(new Error("boom"));
-    const response = await relay.http(`/v1/create/${newRoom()}`, {
-      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1", "CF-Connecting-IP": IP },
+    const response = await relay.http(`/v2/create/${newRoom()}`, {
+      headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", "CF-Connecting-IP": IP },
     });
     expect(response.status).toBe(101);
     expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception": 1, "closes.4500": 1 });
@@ -975,7 +978,7 @@ describe("a refused resume leaves the room exactly as it was", () => {
       [
         "no resume first",
         async () => {
-          const app = new App(await relay.open(`/v1/resume/${room}`));
+          const app = new App(await relay.open(`/v2/resume/${room}`));
           app.sendJson({ type: "start", attempt: 1 });
           return app;
         },
@@ -1023,5 +1026,94 @@ describe("a refused resume leaves the room exactly as it was", () => {
     expect(await back.json("resumed")).toMatchObject({ state: "waiting", expires: c.created.expires });
     const j = await join(relay, room);
     expect(j.joined.attempt).toBe(1);
+  });
+});
+
+describe("protocols: a room keeps the one it was made with (2 now; 1 for 0.6.0 until PROTOCOL_1_UNTIL)", () => {
+  test("a room of protocol 1 plays protocol 1 end to end, and refuses protocol 2's frames", async () => {
+    const relay = setUp();
+    speak(1);
+    const g = await startGame(relay, newRoom());
+    expect(g.creator.link.protocol).toBe("eighth-rank.1");
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    await move(g.joiner, g.creator, "joiner", 1, 1);
+    expect(attachments(relay).every((f) => f.p === 1)).toBe(true);
+    // A frame of protocol 2 in it is a breach of the contract.
+    speak(2);
+    g.creator.send(sealed("creator", 1, 2));
+    await g.creator.refused("bad-frame");
+    expect(await counted(relay)).toMatchObject({ "frames.rejected.version": 1, "versions.old": 2 });
+  });
+
+  test("a room of protocol 2 refuses protocol 1's frames", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    expect(attachments(relay).every((f) => f.p === 2)).toBe(true);
+    speak(1);
+    g.joiner.send(sealed("joiner", 1, 1));
+    await g.joiner.refused("bad-frame");
+  });
+
+  test("a join of the other protocol is refused: 0.6.0 is told to update, a 0.7 app that its friend must", async () => {
+    const relay = setUp();
+    // 0.6.0 made the code; 0.7 joins: the friend's app is the old one.
+    speak(1);
+    const old = newRoom();
+    const c = await create(relay, old);
+    speak(2);
+    await new App(await relay.open(`/v2/join/${old}`)).refused("friend-version");
+    // The code still works for an app of its own protocol.
+    speak(1);
+    const j = await join(relay, old);
+    expect(j.joined.attempt).toBe(1);
+    expect((await c.app.json("peer")).state).toBe("joining");
+    // 0.7 made the code; 0.6.0 joins: it gets the version refusal it shows as "Update to play online".
+    speak(2);
+    const room = newRoom();
+    await create(relay, room);
+    const refused = new App(await relay.open(`/v1/join/${room}`, { protocols: ["eighth-rank.1"] }));
+    expect(refused.link.protocol).toBe("eighth-rank.1");
+    await refused.refused("version");
+    expect(await counted(relay)).toMatchObject({ "versions.mixed": 2, "closes.4427": 1 });
+  });
+
+  test("a resume of the other protocol is refused and changes nothing; its own takes the seat", async () => {
+    const relay = setUp();
+    speak(1);
+    const g = await startGame(relay, newRoom());
+    g.joiner.link.drop();
+    await relay.settle();
+    speak(2);
+    const other = await resume(relay, g.room, g.tickets.joiner);
+    await other.refused("friend-version");
+    speak(1);
+    const back = await resume(relay, g.room, g.tickets.joiner);
+    expect((await back.json("resumed")).state).toBeDefined();
+    // And the other way: a 0.6.0 app back into a room of protocol 2.
+    speak(2);
+    const h = await startGame(relay, newRoom());
+    h.creator.link.drop();
+    await relay.settle();
+    speak(1);
+    await (await resume(relay, h.room, h.tickets.creator)).refused("version");
+  });
+
+  test("a socket written before protocol 2 (no protocol in its attachment) is one of protocol 1", async () => {
+    const relay = setUp();
+    speak(1);
+    const g = await startGame(relay, newRoom());
+    // As the relay wrote it before it knew protocol 2: no `p`.
+    for (const host of relay.runtime.rooms.values()) {
+      for (const socket of host.sockets) {
+        const f = socket.deserializeAttachment() as Facts | null;
+        if (f) {
+          const { p: _, ...before } = f;
+          socket.serializeAttachment(before);
+        }
+      }
+    }
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    speak(2);
+    await new App(await relay.open(`/v2/join/${g.room}`)).refused("started");
   });
 });

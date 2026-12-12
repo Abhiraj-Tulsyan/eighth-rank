@@ -30,7 +30,7 @@ use super::chat::{Chat, ChatAction, ChatInput, ChatLink, ChatView};
 use super::code::{GameCode, Room};
 use super::diary::{Diary, DiaryEvent, EndLabel, Kind, Latency, Problem, ResendWhy};
 use super::events::{
-    ConnectionState, OnlineEnd, OnlineEvent, OnlineLogEntry, SavedOnline, SentMessage,
+    BoardAt, ConnectionState, OnlineEnd, OnlineEvent, OnlineLogEntry, SavedOnline, SentMessage,
     WaitingReason,
 };
 use super::frame::{self, FLAG_ASK, FLAG_GAP, Handshake, Header, Incoming, Plaintext, RECEIPT_LEN};
@@ -360,6 +360,9 @@ pub struct Session {
     chat_shown: Option<ChatView>,
     /// The friend's chat lines dropped since this session started (not open here).
     chat_dropped: u32,
+    /// Online-test builds: the next move sent carries a wrong board fingerprint.
+    #[cfg(feature = "online-test")]
+    test_corrupt_board: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -465,6 +468,8 @@ impl Session {
             },
             chat_shown: None,
             chat_dropped: 0,
+            #[cfg(feature = "online-test")]
+            test_corrupt_board: false,
         }
     }
 
@@ -643,6 +648,10 @@ impl Session {
             entries,
             settled: log.settled(),
             horizon: self.horizon(game),
+            friend_board: log.peer_board.map(|(plies, board)| BoardAt {
+                plies: u32::from(plies),
+                board: super::message::board_hex(&board),
+            }),
         })
     }
 
@@ -742,9 +751,15 @@ impl Session {
             );
             return Ok((SentMessage { game, seq: 0 }, self.finish(now)));
         }
+        #[cfg(feature = "online-test")]
+        let message = self.test_corrupted(message);
         let seq = self.push_logged(now, Message::Game(message.clone()))?;
         if message.is_chat() {
             self.last_chat = Some(now);
+        }
+        if matches!(message, OnlineMessage::BoardMismatch { .. }) {
+            // Our window found the boards differ: we want to hear of it.
+            self.report(now, Problem::BoardMismatch);
         }
         if message == OnlineMessage::RematchAccept {
             self.check_rematch(now);
@@ -818,6 +833,37 @@ impl Session {
                 .relay_clock
                 .offset()
                 .map(|offset| (now as i64 + offset).max(0) as u64),
+        }
+    }
+
+    /// Online-test builds only (never in a release: scripts/check-no-test-hooks.mjs):
+    /// the next move this app sends carries a wrong board fingerprint, as a
+    /// modified or broken app's would, so the real-app tests see the game stop.
+    #[cfg(feature = "online-test")]
+    pub fn test_corrupt_next_board(&mut self) {
+        self.test_corrupt_board = true;
+    }
+
+    #[cfg(feature = "online-test")]
+    fn test_corrupted(&mut self, message: OnlineMessage) -> OnlineMessage {
+        match message {
+            OnlineMessage::Move {
+                ply,
+                uci,
+                think_ms,
+                board,
+            } if self.test_corrupt_board => {
+                self.test_corrupt_board = false;
+                let mut bytes = super::message::board_from_hex(&board).unwrap_or_default();
+                bytes[0] ^= 0x01;
+                OnlineMessage::Move {
+                    ply,
+                    uci,
+                    think_ms,
+                    board: super::message::board_hex(&bytes),
+                }
+            }
+            other => other,
         }
     }
 
@@ -1049,6 +1095,7 @@ impl Session {
         match closed {
             Closed::Replaced => return self.end(now, OnlineEnd::Replaced),
             Closed::Version => return self.end(now, OnlineEnd::UpdateNeeded),
+            Closed::FriendVersion => return self.end(now, OnlineEnd::FriendUpdateNeeded),
             Closed::Full => {
                 let (opens_at, at) = opens
                     .map(|(_, opens_at, at)| (opens_at.unwrap_or(0), at.unwrap_or(0)))
@@ -2002,6 +2049,7 @@ impl Session {
     fn on_sync(&mut self, now: u64, game: u32, stamp: u64, plain: &Plaintext, sync: &Sync) {
         let log = self.logs.get_mut(&game).expect("made by the caller");
         log.peer_synced(stamp, sync.sent_hi);
+        log.peer_board = Some((sync.plies, sync.board));
         let before: Vec<Option<u64>> = log.own.iter().map(OwnEntry::stamp).collect();
         let (changed, refused) = log.take_report(sync.stamps_from, &sync.stamps);
         let changes: Vec<(u64, i64)> = log
@@ -2126,6 +2174,10 @@ impl Session {
                 self.end(now, OnlineEnd::FriendLeft);
             }
             Message::Game(OnlineMessage::RematchAccept) => self.check_rematch(now),
+            // The friend's window found the boards differ: this side's diary helps too.
+            Message::Game(OnlineMessage::BoardMismatch { .. }) => {
+                self.report(now, Problem::BoardMismatch);
+            }
             Message::Call(message) => {
                 let stamp = self.logs[&game].peer[seq as usize - 1].stamp;
                 self.out.push(Action::Call { stamp, message });
@@ -2429,12 +2481,15 @@ impl Session {
         } else {
             log.report(stamps_from, MAX_SYNC_STAMPS)
         };
+        let (plies, board) = log.current_board();
         let sync = Sync {
             sent_hi: log.sent_hi(),
             own_upto: log.peer_ack,
             want_from: log.wanted_report().unwrap_or(0),
             stamps_from,
             stamps,
+            plies,
+            board,
         };
         let (hash, plies) = log.cut_hash(log.cut(log.peer_ack, ack))?;
         let flags = if gap { FLAG_GAP } else { 0 } | if ask { FLAG_ASK } else { 0 };
@@ -2848,6 +2903,7 @@ pub fn end_label(reason: &OnlineEnd) -> EndLabel {
         OnlineEnd::Unreachable => EndLabel::Unreachable,
         OnlineEnd::Full { .. } => EndLabel::Full,
         OnlineEnd::UpdateNeeded => EndLabel::UpdateNeeded,
+        OnlineEnd::FriendUpdateNeeded => EndLabel::FriendUpdateNeeded,
         OnlineEnd::RateLimited => EndLabel::RateLimited,
         OnlineEnd::RelayError => EndLabel::RelayError,
         OnlineEnd::Replaced => EndLabel::Replaced,

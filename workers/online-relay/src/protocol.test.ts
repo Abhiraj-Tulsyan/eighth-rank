@@ -18,9 +18,13 @@ import {
   isVoiceType,
   nextUtcMidnight,
   ROOM_PATTERN,
+  readableUntil,
   readControl,
   readSealed,
   readU64,
+  SUBPROTOCOL,
+  servesVersion,
+  subprotocolOf,
   toBase64url,
   u64,
   VOICE_CONTROL_MAX,
@@ -101,24 +105,57 @@ describe("voice messages (§11): the four voice types may be up to 4,096 bytes",
 });
 
 describe("frame headers (§3)", () => {
-  const handshake = (length: number, head = [1, 1, 0, 1]) => {
+  const handshake = (length: number, head = [2, 1, 0, 1]) => {
     const b = new Uint8Array(length);
     b.set(head.slice(0, length));
     return b;
   };
 
-  test("a handshake frame is 5 to 64 bytes: version 1, kind 1, its sender, and its join attempt (1 to 3)", () => {
+  test("a handshake frame is 5 to 64 bytes: version 2, kind 1, its sender, and its join attempt (1 to 3)", () => {
     expect(handshakeAttempt(handshake(4), "creator")).toBeNull();
     expect(handshakeAttempt(handshake(5), "creator")).toBe(1);
     expect(handshakeAttempt(handshake(64), "creator")).toBe(1);
     expect(handshakeAttempt(handshake(65), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 2]), "joiner")).toBe(2);
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 3]), "joiner")).toBe(3);
-    expect(handshakeAttempt(handshake(37, [1, 1, 1, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [2, 1, 0, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 2, 0, 1]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 0, 0]), "creator")).toBeNull();
-    expect(handshakeAttempt(handshake(37, [1, 1, 0, 4]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 2]), "joiner")).toBe(2);
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 3]), "joiner")).toBe(3);
+    expect(handshakeAttempt(handshake(37, [2, 1, 1, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [3, 1, 0, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 2, 0, 1]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 0, 0]), "creator")).toBeNull();
+    expect(handshakeAttempt(handshake(37, [2, 1, 0, 4]), "creator")).toBeNull();
+  });
+
+  test("each room reads frames of its own protocol only: 1 (0.6.0) or 2", () => {
+    const v1 = handshake(37, [1, 1, 0, 1]);
+    expect(handshakeAttempt(v1, "creator")).toBeNull();
+    expect(handshakeAttempt(v1, "creator", 1)).toBe(1);
+    expect(handshakeAttempt(handshake(37), "creator", 1)).toBeNull();
+    const frame = new Uint8Array(296);
+    frame.set([1, 2, 0, 0, 0, 0, 0, 1]);
+    expect(readSealed(frame, "creator")).toBeNull();
+    expect(readSealed(frame, "creator", 1)).toMatchObject({ game: 1, seq: 0 });
+    frame[0] = 2;
+    expect(readSealed(frame, "creator", 1)).toBeNull();
+    expect(readSealed(frame, "creator")).toMatchObject({ game: 1, seq: 0 });
+    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner", 1)).toBe(true);
+    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner")).toBe(false);
+  });
+
+  test("protocol 2 always; protocol 1 until PROTOCOL_1_UNTIL (none: still; not a time: passed)", () => {
+    const at = Date.parse("2026-12-20T12:00:00Z");
+    expect(servesVersion(2, undefined, at)).toBe(true);
+    expect(servesVersion(2, "2000-01-01T00:00:00Z", at)).toBe(true);
+    expect(servesVersion(1, undefined, at)).toBe(true);
+    expect(servesVersion(1, "", at)).toBe(true);
+    expect(servesVersion(1, "2026-12-20T12:00:00Z", at - 1)).toBe(true);
+    expect(servesVersion(1, "2026-12-20T12:00:00Z", at)).toBe(false);
+    expect(servesVersion(1, "not a time", at)).toBe(false);
+    expect(readableUntil("not a time")).toBe(false);
+    expect(readableUntil("2026-12-20T12:00:00Z")).toBe(true);
+    expect(readableUntil(undefined)).toBe(true);
+    for (const v of [0, 3, 10]) expect(servesVersion(v, undefined, at)).toBe(false);
+    expect(subprotocolOf(1)).toBe("eighth-rank.1");
+    expect(SUBPROTOCOL).toBe("eighth-rank.2");
   });
 
   test("a control message names its attempt as a whole number", () => {
@@ -130,14 +167,14 @@ describe("frame headers (§3)", () => {
   });
 
   test("hasHeader checks all four bytes", () => {
-    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner")).toBe(true);
-    expect(hasHeader(bytes(1, 2, 1, 0, 9), 2, "joiner")).toBe(true);
-    expect(hasHeader(bytes(1, 2, 1), 2, "joiner")).toBe(false);
+    expect(hasHeader(bytes(2, 2, 1, 0), 2, "joiner")).toBe(true);
+    expect(hasHeader(bytes(2, 2, 1, 0, 9), 2, "joiner")).toBe(true);
+    expect(hasHeader(bytes(2, 2, 1), 2, "joiner")).toBe(false);
   });
 
   test("a sealed frame is 296 bytes, or 320 with its receipt; game and sequence are big-endian", () => {
     const frame = new Uint8Array(296);
-    frame.set([1, 2, 0, 0, 0x01, 0x02, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
+    frame.set([2, 2, 0, 0, 0x01, 0x02, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
     expect(readSealed(frame, "creator")).toMatchObject({ game: 0x01020304, seq: 0x0102, receipt: null });
     const resend = concat(frame, new Uint8Array(24).fill(7));
     const read = readSealed(resend, "creator");
@@ -153,7 +190,7 @@ describe("frame headers (§3)", () => {
 
   test("sequence 0 (a sync) is valid; sequence numbers must fit a JSON number (below 2^53)", () => {
     const frame = new Uint8Array(296);
-    frame.set([1, 2, 1, 0]);
+    frame.set([2, 2, 1, 0]);
     expect(readSealed(frame, "joiner")?.seq).toBe(0);
     const view = new DataView(frame.buffer);
     view.setBigUint64(8, 2n ** 53n - 1n);

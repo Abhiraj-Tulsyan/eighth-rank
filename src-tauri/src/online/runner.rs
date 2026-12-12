@@ -59,6 +59,9 @@ enum Command {
     TestLog(oneshot::Sender<serde_json::Value>),
     Call(CallAction, oneshot::Sender<Result<(), String>>),
     Chat(ChatAction, oneshot::Sender<Result<(), String>>),
+    /// Online-test builds: the next move sent carries a wrong board fingerprint.
+    #[cfg(feature = "online-test")]
+    TestCorruptBoard(oneshot::Sender<()>),
 }
 
 /// This computer's time in ms, monotonic but anchored to the wall clock at
@@ -252,6 +255,13 @@ impl Online {
     /// A press on the call bar (Talk, Accept, Decline, Hang up, Mute…).
     pub async fn call(&self, action: CallAction) -> Result<(), String> {
         self.ask(|r| Command::Call(action, r)).await?
+    }
+
+    /// Online-test builds only: the next move this app sends carries a wrong
+    /// board fingerprint (the real-app tests of the board check).
+    #[cfg(feature = "online-test")]
+    pub async fn test_corrupt_board(&self) -> Result<(), String> {
+        self.ask(Command::TestCorruptBoard).await
     }
 
     /// A press on the chat's header (Invite to chat, Accept, Decline, Cancel, End chat…).
@@ -678,6 +688,12 @@ async fn run(
                     }
                     Some(Command::Call(action, reply)) => {
                         let _ = reply.send(task.press(action));
+                        Vec::new()
+                    }
+                    #[cfg(feature = "online-test")]
+                    Some(Command::TestCorruptBoard(reply)) => {
+                        task.session.test_corrupt_next_board();
+                        let _ = reply.send(());
                         Vec::new()
                     }
                     Some(Command::Chat(action, reply)) => match task.session.chat_press(now, action) {

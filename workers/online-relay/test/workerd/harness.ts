@@ -15,7 +15,7 @@ import { transformWithOxc } from "vite";
 import { expect } from "vitest";
 import WebSocket from "ws";
 import type { BudgetState, ClientEvent, Link, Relay } from "../client";
-import { HttpRefusal, SUBPROTOCOL } from "../client";
+import { HttpRefusal, subprotocol } from "../client";
 import { FakeRealtime, VOICE_ENV } from "../fake-realtime";
 
 /** The relay's folder (tests run from the repository's root, as `pnpm relay:test` does). */
@@ -178,7 +178,7 @@ export async function startWorkerd(
     secret: options.bindings?.RELAY_SECRET ?? SECRET,
     logs,
     mf,
-    async open(path, { protocols = [SUBPROTOCOL], ip, headers } = {}) {
+    async open(path, { protocols = [subprotocol()], ip, headers } = {}) {
       const url = new URL(path, base);
       url.protocol = "ws:";
       const ws = new WebSocket(url, protocols, {

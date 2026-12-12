@@ -75,6 +75,13 @@ export interface Env {
   RATE_SALT?: string;
   /** Secret: signs receipts and seat tickets. */
   RELAY_SECRET?: string;
+  /**
+   * Optional setting: until when protocol 1 (0.6.0, no board check) is still
+   * served, an ISO 8601 time (e.g. 2026-12-20T12:00:00Z). Missing: still
+   * served. Not a time: counts as passed. Set at the 0.7.0 release to the
+   * release time plus 12 hours (docs/online-relay-protocol.md, "Versions").
+   */
+  PROTOCOL_1_UNTIL?: string;
   /** Secret, optional: the previous RELAY_SECRET, still accepted while the secret is changed. */
   RELAY_SECRET_OLD?: string;
   /** Secret: the bearer token for GET /v1/stats (without it, the endpoint answers 404). */

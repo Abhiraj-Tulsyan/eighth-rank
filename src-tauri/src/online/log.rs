@@ -140,6 +140,9 @@ pub struct GameLog {
     pub sync_horizon: Option<u64>,
     /// Not saved: the highest acknowledgement we have sent in this game.
     pub ack_sent: u64,
+    /// Not saved: the friend's position in its latest sync (protocol 2):
+    /// the moves played and the board's fingerprint (the next sync brings it again).
+    pub peer_board: Option<(u16, [u8; super::message::BOARD_LEN])>,
     own_chain: Vec<[u8; 32]>,
     peer_chain: Vec<[u8; 32]>,
     own_moves: Vec<u16>,
@@ -206,6 +209,7 @@ impl GameLog {
             peer_sync: None,
             sync_horizon: None,
             ack_sent: 0,
+            peer_board: None,
             own_chain: vec![chain_start(game, me)],
             peer_chain: vec![chain_start(game, me.other())],
             own_moves: vec![0],
@@ -328,6 +332,28 @@ impl GameLog {
     }
 
     /// The friend's sync: its stamp and how many frames it had sent.
+    /// The current position as this log holds it (for our `sync`): the
+    /// moves played, and the fingerprint the latest of them carried (ours as
+    /// our window computed it, the friend's as its window did and ours
+    /// checked); the starting position's before any move.
+    pub fn current_board(&self) -> (u16, [u8; super::message::BOARD_LEN]) {
+        use super::message::{START_FEN4, board_from_hex, board_of};
+        self.own
+            .iter()
+            .map(|e| &e.message)
+            .chain(self.peer.iter().map(|e| &e.message))
+            .filter_map(|m| match m {
+                Message::Game(OnlineMessage::Move { ply, board, .. }) => {
+                    Some((*ply, board_from_hex(board)?))
+                }
+                _ => None,
+            })
+            .max_by_key(|(ply, _)| *ply)
+            .map_or((0, board_of(START_FEN4)), |(ply, board)| {
+                ((ply + 1).min(u32::from(u16::MAX)) as u16, board)
+            })
+    }
+
     pub fn peer_synced(&mut self, stamp: u64, sent_hi: u64) {
         self.peer_sent_hi = self.peer_sent_hi.max(sent_hi);
         if self.peer_sync.is_none_or(|(t, _)| stamp >= t) {
@@ -858,6 +884,7 @@ mod tests {
             ply,
             uci: "e2e4".into(),
             think_ms: 10,
+            board: crate::online::message::TEST_BOARD.into(),
         })
     }
 

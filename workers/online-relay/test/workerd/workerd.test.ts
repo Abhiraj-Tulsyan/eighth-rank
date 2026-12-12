@@ -94,14 +94,14 @@ test("workerd hibernates an idle room (the constructor runs again) and the game 
 test("the real Rate Limiting binding refuses the 31st connection in a minute (4429)", async () => {
   const relay = await start();
   for (let i = 0; i < 30; i++) await create(relay, newRoom());
-  await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("rate-limited");
+  await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("rate-limited");
 });
 
 test("the day rolls over at 00:00 UTC in the real SQLite storage", async () => {
   const relay = await start({ bindings: { DAILY_GAME_CAP: "1" } });
   await relay.setTime(Date.UTC(2026, 11, 11, 23, 59, 59, 900));
   await startGame(relay, newRoom());
-  const refused = await new App(await relay.open(`/v1/create/${newRoom()}`)).refused("full");
+  const refused = await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full");
   expect(refused).toMatchObject({ reason: "cap", opensAt: Date.UTC(2026, 11, 12) });
   await relay.setTime(Date.UTC(2026, 11, 12));
   await startGame(relay, newRoom());

@@ -11,7 +11,7 @@ import { OPEN } from "../src/protocol";
 import type { Facts } from "../src/room";
 import { merge, type Stats } from "../src/stats";
 import type { ClientEvent, Link, Relay } from "./client";
-import { HttpRefusal, SUBPROTOCOL } from "./client";
+import { HttpRefusal, speak, subprotocol } from "./client";
 import { type ClientSocket, Runtime, type RuntimeOptions, SECRET } from "./runtime";
 
 /** 2026-12-11 12:00 UTC: the relay's clock starts here in every test. */
@@ -43,6 +43,7 @@ let consoleSpies: MockInstance[] = [];
 let current: Runtime | null = null;
 
 export function setUp(options: RuntimeOptions = {}): ModelRelay {
+  speak(2);
   vi.useFakeTimers({ toFake: ["Date"], now: T0 });
   consoleSpies = CONSOLE.map((method) => vi.spyOn(console, method));
   const runtime = new Runtime(options);
@@ -52,7 +53,7 @@ export function setUp(options: RuntimeOptions = {}): ModelRelay {
     name: "model",
     runtime,
     secret: options.env?.RELAY_SECRET ?? SECRET,
-    async open(path, { protocols = [SUBPROTOCOL], ip = IP, country, headers: extra } = {}) {
+    async open(path, { protocols = [subprotocol()], ip = IP, country, headers: extra } = {}) {
       const headers: Record<string, string> = { Upgrade: "websocket", "CF-Connecting-IP": ip, ...extra };
       if (protocols.length > 0) headers["Sec-WebSocket-Protocol"] = protocols.join(", ");
       const response = await runtime.request(path, { headers, country });

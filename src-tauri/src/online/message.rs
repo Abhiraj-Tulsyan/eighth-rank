@@ -50,6 +50,58 @@ pub const MIN_MINUTES: u32 = 1;
 pub const MAX_MINUTES: u32 = 180;
 pub const MAX_INCREMENT: u32 = 60;
 
+/// A board's fingerprint (protocol 2): the first [`BOARD_LEN`] bytes of the
+/// SHA-256 of the position's FEN, its first four fields (placement, side to
+/// move, castling, en passant as chessops writes it), as the window computes
+/// it with chessops. Rust knows no chess: it only carries these bytes.
+pub const BOARD_LEN: usize = 8;
+/// The fingerprint of the usual starting position (no move played yet):
+/// what a `sync` carries before the first move.
+pub const START_FEN4: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
+
+/// The fingerprint of a FEN's first four fields (as the window computes it).
+pub fn board_of(fen4: &str) -> [u8; BOARD_LEN] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(fen4.as_bytes());
+    let mut out = [0u8; BOARD_LEN];
+    out.copy_from_slice(&digest[..BOARD_LEN]);
+    out
+}
+
+/// Tests: a board fingerprint where its value does not matter.
+#[cfg(test)]
+pub const TEST_BOARD: &str = "0123456789abcdef";
+
+/// A fingerprint as the window writes it: 16 lowercase hex digits.
+pub fn board_hex(board: &[u8; BOARD_LEN]) -> String {
+    board.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A fingerprint read from the window's 16 lowercase hex digits.
+pub fn board_from_hex(text: &str) -> Option<[u8; BOARD_LEN]> {
+    if text.len() != 2 * BOARD_LEN
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut out = [0u8; BOARD_LEN];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Where a board mismatch was found: the friend's move (its fingerprint), or
+/// the friend's `sync` (the fingerprint of its current position).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MismatchOn {
+    Move,
+    Sync,
+}
+
 pub mod kind {
     pub const HELLO: u8 = 0x01;
     pub const READY: u8 = 0x02;
@@ -61,6 +113,8 @@ pub mod kind {
     pub const RESIGN: u8 = 0x23;
     pub const ABORT: u8 = 0x24;
     pub const FLAG_CLAIM: u8 = 0x25;
+    /// The boards differ (protocol 2): the game stops on both sides.
+    pub const BOARD_MISMATCH: u8 = 0x26;
     pub const REMATCH_OFFER: u8 = 0x30;
     pub const REMATCH_ACCEPT: u8 = 0x31;
     pub const REMATCH_DECLINE: u8 = 0x32;
@@ -283,12 +337,14 @@ impl GameSetup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum OnlineMessage {
-    /// A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time.
+    /// A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time and
+    /// the fingerprint of the board after it (16 hex digits; see [`BOARD_LEN`]).
     Move {
         ply: u32,
         uci: String,
         #[serde(rename = "thinkMs")]
         think_ms: u32,
+        board: String,
     },
     /// A draw offer, made when `ply` half-moves had been played.
     DrawOffer {
@@ -317,6 +373,13 @@ pub enum OnlineMessage {
     Chat {
         text: String,
     },
+    /// The sender's window found that the two boards differ (a move's or a
+    /// sync's fingerprint is not its own board's): the game stops on both
+    /// sides, unfinished. `ply`: the moves played when it was found.
+    BoardMismatch {
+        ply: u32,
+        on: MismatchOn,
+    },
 }
 
 impl OnlineMessage {
@@ -334,6 +397,7 @@ impl OnlineMessage {
             OnlineMessage::RematchDecline => kind::REMATCH_DECLINE,
             OnlineMessage::Leave => kind::LEAVE,
             OnlineMessage::Chat { .. } => kind::CHAT,
+            OnlineMessage::BoardMismatch { .. } => kind::BOARD_MISMATCH,
         }
     }
 
@@ -345,16 +409,23 @@ impl OnlineMessage {
     /// Whether it is well formed (not whether it is legal in the game).
     pub fn check(&self) -> Result<(), MessageError> {
         match self {
-            OnlineMessage::Move { ply, uci, .. } => {
+            OnlineMessage::Move {
+                ply, uci, board, ..
+            } => {
                 if *ply > u32::from(u16::MAX) {
                     return Err(MessageError::BadBody("ply out of range"));
                 }
                 if !uci_ok(uci.as_bytes()) {
                     return Err(MessageError::BadBody("not a UCI move"));
                 }
+                if board_from_hex(board).is_none() {
+                    return Err(MessageError::BadBody("not a board fingerprint"));
+                }
                 Ok(())
             }
-            OnlineMessage::DrawOffer { ply } if *ply > u32::from(u16::MAX) => {
+            OnlineMessage::DrawOffer { ply } | OnlineMessage::BoardMismatch { ply, .. }
+                if *ply > u32::from(u16::MAX) =>
+            {
                 Err(MessageError::BadBody("ply out of range"))
             }
             OnlineMessage::DrawDecline { offer_seq } | OnlineMessage::DrawAccept { offer_seq }
@@ -427,6 +498,11 @@ pub struct Sync {
     /// `stamps_from` on (0 where it has none).
     pub stamps_from: u64,
     pub stamps: Vec<u64>,
+    /// The sender's current position (protocol 2): the moves played in
+    /// this game as its log holds them, and the fingerprint of the board
+    /// after them (the start position's before any move).
+    pub plies: u16,
+    pub board: [u8; BOARD_LEN],
 }
 
 /// Everything a sealed frame can say.
@@ -516,6 +592,8 @@ impl Message {
                 w.u64(s.own_upto);
                 w.u64(s.want_from);
                 w.u64(s.stamps_from);
+                w.u16(s.plies);
+                w.bytes(&s.board);
                 w.u8(s.stamps.len() as u8);
                 for &t in &s.stamps {
                     w.u64(t);
@@ -524,11 +602,25 @@ impl Message {
             Message::Game(g) => {
                 g.check()?;
                 match g {
-                    OnlineMessage::Move { ply, uci, think_ms } => {
+                    OnlineMessage::Move {
+                        ply,
+                        uci,
+                        think_ms,
+                        board,
+                    } => {
                         w.u16(*ply as u16);
                         w.u8(uci.len() as u8);
                         w.bytes(uci.as_bytes());
                         w.u32(*think_ms);
+                        // Checked above: 16 hex digits.
+                        w.bytes(&board_from_hex(board).unwrap_or_default());
+                    }
+                    OnlineMessage::BoardMismatch { ply, on } => {
+                        w.u16(*ply as u16);
+                        w.u8(match on {
+                            MismatchOn::Move => 0,
+                            MismatchOn::Sync => 1,
+                        });
                     }
                     OnlineMessage::DrawOffer { ply } => w.u16(*ply as u16),
                     OnlineMessage::DrawDecline { offer_seq }
@@ -607,6 +699,9 @@ impl Message {
                 let own_upto = r.u64()?;
                 let want_from = r.u64()?;
                 let stamps_from = r.u64()?;
+                let plies = r.u16()?;
+                let mut board = [0u8; BOARD_LEN];
+                board.copy_from_slice(r.bytes(BOARD_LEN)?);
                 let count = usize::from(r.u8()?);
                 if count > MAX_SYNC_STAMPS {
                     return Err(MessageError::BadBody("too many stamps"));
@@ -618,6 +713,8 @@ impl Message {
                     want_from,
                     stamps_from,
                     stamps,
+                    plies,
+                    board,
                 })
             }
             kind::MOVE => {
@@ -628,8 +725,23 @@ impl Message {
                 }
                 let uci = String::from_utf8_lossy(r.bytes(len)?).into_owned();
                 let think_ms = r.u32()?;
-                Message::Game(OnlineMessage::Move { ply, uci, think_ms })
+                let mut board = [0u8; BOARD_LEN];
+                board.copy_from_slice(r.bytes(BOARD_LEN)?);
+                Message::Game(OnlineMessage::Move {
+                    ply,
+                    uci,
+                    think_ms,
+                    board: board_hex(&board),
+                })
             }
+            kind::BOARD_MISMATCH => Message::Game(OnlineMessage::BoardMismatch {
+                ply: u32::from(r.u16()?),
+                on: match r.u8()? {
+                    0 => MismatchOn::Move,
+                    1 => MismatchOn::Sync,
+                    _ => return Err(MessageError::BadBody("not where a mismatch was found")),
+                },
+            }),
             kind::DRAW_OFFER => Message::Game(OnlineMessage::DrawOffer {
                 ply: u32::from(r.u16()?),
             }),
@@ -726,7 +838,7 @@ impl Writer {
     fn finish(self) -> [u8; BODY_LEN] {
         let mut out = [0u8; BODY_LEN];
         // Every body above is at most 1 + 1 + 32 + 1 + 5 (hello),
-        // 8 × 4 + 1 + 16 × 8 = 161 (sync) or 1 + 200 (chat) bytes.
+        // 8 × 4 + 2 + 8 + 1 + 16 × 8 = 171 (sync) or 1 + 200 (chat) bytes.
         out[..self.0.len()].copy_from_slice(&self.0);
         out
     }
@@ -799,6 +911,8 @@ mod tests {
                 own_upto: 9,
                 want_from: 3,
                 stamps_from: 2,
+                plies: 65_535,
+                board: [0xFF; BOARD_LEN],
                 stamps: (0..16).map(|i| 1_765_400_000_000 + i).collect(),
             }),
         ];
@@ -807,11 +921,13 @@ mod tests {
                 ply: 0,
                 uci: "e2e4".into(),
                 think_ms: 1234,
+                board: crate::online::message::TEST_BOARD.into(),
             },
             OnlineMessage::Move {
                 ply: 65535,
                 uci: "a7a8n".into(),
                 think_ms: u32::MAX,
+                board: crate::online::message::TEST_BOARD.into(),
             },
             OnlineMessage::DrawOffer { ply: 17 },
             OnlineMessage::DrawDecline { offer_seq: 4 },
@@ -823,6 +939,14 @@ mod tests {
             OnlineMessage::RematchAccept,
             OnlineMessage::RematchDecline,
             OnlineMessage::Leave,
+            OnlineMessage::BoardMismatch {
+                ply: 0,
+                on: MismatchOn::Move,
+            },
+            OnlineMessage::BoardMismatch {
+                ply: 65_535,
+                on: MismatchOn::Sync,
+            },
             OnlineMessage::Chat { text: "gg".into() },
             OnlineMessage::Chat {
                 text: "नमस्ते, good game! 👋".into(),
@@ -952,9 +1076,11 @@ mod tests {
                     ply: 3,
                     uci: "g1f3".into(),
                     think_ms: 1500,
+                    board: crate::online::message::TEST_BOARD.into(),
                 }),
                 0x10,
-                "0003 04 67316633 000005dc",
+                // ply, the UCI's length and letters, think ms, the board's 8 bytes.
+                "0003 04 67316633 000005dc 0123456789abcdef",
             ),
             (
                 Message::Sync(Sync {
@@ -963,9 +1089,28 @@ mod tests {
                     want_from: 2,
                     stamps_from: 5,
                     stamps: vec![0x0102],
+                    plies: 0x0115,
+                    board: [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7],
                 }),
                 0x11,
-                "0000000000000007 0000000000000006 0000000000000002 0000000000000005 01 0000000000000102",
+                // four seqs, then the plies and the board, then the stamps.
+                "0000000000000007 0000000000000006 0000000000000002 0000000000000005 0115 a0a1a2a3a4a5a6a7 01 0000000000000102",
+            ),
+            (
+                Message::Game(OnlineMessage::BoardMismatch {
+                    ply: 0x0102,
+                    on: MismatchOn::Move,
+                }),
+                0x26,
+                "0102 00",
+            ),
+            (
+                Message::Game(OnlineMessage::BoardMismatch {
+                    ply: 7,
+                    on: MismatchOn::Sync,
+                }),
+                0x26,
+                "0007 01",
             ),
             (
                 Message::Game(OnlineMessage::DrawOffer { ply: 9 }),
@@ -1166,16 +1311,74 @@ mod tests {
             ply: 0x0102,
             uci: "e7e8q".into(),
             think_ms: 0x0A0B0C0D,
+            board: crate::online::message::TEST_BOARD.into(),
         })
         .encode_body()
         .unwrap();
         assert_eq!(
-            &body[..12],
+            &body[..20],
             &[
-                0x01, 0x02, 5, b'e', b'7', b'e', b'8', b'q', 0x0A, 0x0B, 0x0C, 0x0D
+                0x01, 0x02, 5, b'e', b'7', b'e', b'8', b'q', 0x0A, 0x0B, 0x0C, 0x0D, 0x01, 0x23,
+                0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF
             ]
         );
-        assert!(body[12..].iter().all(|&b| b == 0));
+        assert!(body[20..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn a_board_is_16_lowercase_hex_digits_and_the_start_position_has_a_known_one() {
+        // SHA-256 of the starting position's first four FEN fields, its first
+        // 8 bytes (worked out separately: Python's hashlib, and the window's
+        // own SHA-256 with chessops' FEN in board.test.ts).
+        assert_eq!(board_hex(&board_of(START_FEN4)), "05bd4852088c5cfd");
+        assert_eq!(
+            board_from_hex("05bd4852088c5cfd"),
+            Some(board_of(START_FEN4))
+        );
+        for bad in [
+            "",
+            "05bd4852088c5cf",
+            "05bd4852088c5cfd0",
+            "05BD4852088C5CFD",
+            "05bd4852088c5cfg",
+            "05bd4852088c5cf ",
+        ] {
+            assert_eq!(board_from_hex(bad), None, "{bad:?}");
+            let m = OnlineMessage::Move {
+                ply: 0,
+                uci: "e2e4".into(),
+                think_ms: 0,
+                board: bad.into(),
+            };
+            assert_eq!(
+                m.check(),
+                Err(MessageError::BadBody("not a board fingerprint"))
+            );
+        }
+        // A mismatch's place byte: 0 move, 1 sync, nothing else.
+        let mut body = [0u8; BODY_LEN];
+        body[2] = 2;
+        assert_eq!(
+            Message::decode(kind::BOARD_MISMATCH, &body),
+            Err(MessageError::BadBody("not where a mismatch was found"))
+        );
+        assert!(
+            OnlineMessage::BoardMismatch {
+                ply: 70_000,
+                on: MismatchOn::Move
+            }
+            .check()
+            .is_err()
+        );
+        // JSON for the window.
+        assert_eq!(
+            serde_json::to_string(&OnlineMessage::BoardMismatch {
+                ply: 12,
+                on: MismatchOn::Sync
+            })
+            .unwrap(),
+            r#"{"type":"boardMismatch","ply":12,"on":"sync"}"#
+        );
     }
 
     #[test]
@@ -1184,8 +1387,8 @@ mod tests {
         // the calls' (0x85–0x8F) and 0x90–0xFF are reserved; so are the unused
         // numbers inside the other ranges.
         let known = [
-            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x30, 0x31, 0x32, 0x33,
-            0x60, 0x61, 0x62, 0x63, 0x64, 0x80, 0x81, 0x82, 0x83, 0x84,
+            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x30, 0x31, 0x32,
+            0x33, 0x60, 0x61, 0x62, 0x63, 0x64, 0x80, 0x81, 0x82, 0x83, 0x84,
         ];
         for k in 0..=255u8 {
             if known.contains(&k) {
@@ -1214,6 +1417,7 @@ mod tests {
                 ply: 1,
                 uci: uci.into(),
                 think_ms: 0,
+                board: crate::online::message::TEST_BOARD.into(),
             };
             assert!(m.check().is_err(), "{uci}");
             assert!(Message::Game(m).encode_body().is_err());
@@ -1222,6 +1426,7 @@ mod tests {
             ply: 65536,
             uci: "e2e4".into(),
             think_ms: 0,
+            board: crate::online::message::TEST_BOARD.into(),
         };
         assert!(m.check().is_err());
         assert!(OnlineMessage::DrawOffer { ply: 70000 }.check().is_err());
@@ -1280,9 +1485,9 @@ mod tests {
         let mut body = [0u8; BODY_LEN];
         body[..5].copy_from_slice(&[1, 1, 1, 0xFF, 0]);
         assert!(Message::decode(kind::HELLO, &body).is_err());
-        // A sync claiming 17 stamps.
+        // A sync claiming 17 stamps (after its four seqs, plies and board).
         let mut body = [0u8; BODY_LEN];
-        body[32] = 17;
+        body[42] = 17;
         assert!(Message::decode(kind::SYNC, &body).is_err());
         let too_many = Message::Sync(Sync {
             stamps: vec![1; 17],
@@ -1420,6 +1625,7 @@ mod tests {
             ply: 0,
             uci: "e2e4".into(),
             think_ms: 1,
+            board: crate::online::message::TEST_BOARD.into(),
         });
         assert_eq!(mv.log_body(), mv.encode_body().unwrap());
     }
@@ -1445,10 +1651,11 @@ mod tests {
             ply: 3,
             uci: "g1f3".into(),
             think_ms: 1500,
+            board: crate::online::message::TEST_BOARD.into(),
         };
         assert_eq!(
             serde_json::to_string(&m).unwrap(),
-            r#"{"type":"move","ply":3,"uci":"g1f3","thinkMs":1500}"#
+            r#"{"type":"move","ply":3,"uci":"g1f3","thinkMs":1500,"board":"0123456789abcdef"}"#
         );
         assert_eq!(
             serde_json::to_string(&OnlineMessage::DrawAccept { offer_seq: 4 }).unwrap(),

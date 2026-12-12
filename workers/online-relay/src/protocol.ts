@@ -1,6 +1,10 @@
 /**
- * The wire contract, protocol 1 (docs/online-relay-protocol.md): addresses,
- * sizes, limits, close codes, and checks of what an app sends. Pure: no I/O.
+ * The wire contract, protocols 2 and 1 (docs/online-relay-protocol.md):
+ * addresses, sizes, limits, close codes, and checks of what an app sends.
+ * Pure: no I/O. Protocol 2 differs from 1 only inside the sealed frames
+ * (every move and sync carries the board's fingerprint), which the relay never
+ * reads: here the two differ in their version byte and subprotocol only. A
+ * room keeps the version it was made with.
  */
 
 import type { RelaySocket } from "./env";
@@ -8,8 +12,34 @@ import type { RelaySocket } from "./env";
 /** Bytes backed by an ArrayBuffer (what Web Crypto takes). */
 export type Bytes = Uint8Array<ArrayBuffer>;
 
-export const VERSION = 1;
-export const SUBPROTOCOL = "eighth-rank.1";
+/** The protocol apps speak now. */
+export const VERSION = 2;
+/** The protocol of 0.6.0, served until `PROTOCOL_1_UNTIL` (see `servesVersion`). */
+export const OLD_VERSION = 1;
+/** The WebSocket subprotocol of protocol `version`. */
+export const subprotocolOf = (version: number) => `eighth-rank.${version}`;
+export const SUBPROTOCOL = subprotocolOf(VERSION);
+
+/**
+ * Whether protocol `version` is served at `now`: protocol 2 always; protocol 1
+ * until the time in the Worker setting PROTOCOL_1_UNTIL (an ISO 8601 time).
+ * With no setting protocol 1 is still served, so the relay can be deployed
+ * before the release that speaks protocol 2; at the release the setting is
+ * the release time plus 12 hours. A setting that does not read as a time
+ * counts as passed: the board check is compulsory, and a typo must not keep
+ * the old protocol alive.
+ */
+export function servesVersion(version: number, until: string | undefined, now: number): boolean {
+  if (version === VERSION) return true;
+  if (version !== OLD_VERSION) return false;
+  if (until === undefined || until.trim() === "") return true;
+  const at = Date.parse(until);
+  return Number.isFinite(at) && now < at;
+}
+
+/** Whether a PROTOCOL_1_UNTIL setting is missing or reads as a time (else it counts as passed). */
+export const readableUntil = (until: string | undefined) =>
+  until === undefined || until.trim() === "" || Number.isFinite(Date.parse(until));
 /** A room: 5 characters of Crockford's base32, uppercase (the app normalises codes). */
 export const ROOM_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}$/;
 
@@ -91,6 +121,8 @@ export const CLOSE_CODES = {
   busy: 4423,
   started: 4424,
   version: 4426,
+  /** The room was made by an app of an older protocol: the friend must update. */
+  "friend-version": 4427,
   "rate-limited": 4429,
   "relay-error": 4500,
   "not-configured": 4500,
@@ -123,21 +155,21 @@ export function readControl(message: string): ({ type: string } & Record<string,
   return value as { type: string } & Record<string, unknown>;
 }
 
-/** Whether `bytes` starts with the header of protocol 1, this kind and this sender, and byte 3 is 0. */
-export function hasHeader(bytes: Bytes, kind: number, role: Role): boolean {
-  return bytes[0] === VERSION && bytes[1] === kind && bytes[2] === roleIndex(role) && bytes[3] === 0;
+/** Whether `bytes` starts with the header of protocol `version`, this kind and this sender, and byte 3 is 0. */
+export function hasHeader(bytes: Bytes, kind: number, role: Role, version: number = VERSION): boolean {
+  return bytes[0] === version && bytes[1] === kind && bytes[2] === roleIndex(role) && bytes[3] === 0;
 }
 
 /**
  * A handshake frame from `role`: the join attempt it belongs to (byte 3, 1 to 3),
- * or null if it is not a handshake frame of protocol 1 from that sender.
+ * or null if it is not a handshake frame of protocol `version` from that sender.
  */
-export function handshakeAttempt(bytes: Bytes, role: Role): number | null {
+export function handshakeAttempt(bytes: Bytes, role: Role, version: number = VERSION): number | null {
   const attempt = bytes[3] ?? 0;
   const ok =
     bytes.byteLength >= HANDSHAKE_MIN &&
     bytes.byteLength <= HANDSHAKE_MAX &&
-    bytes[0] === VERSION &&
+    bytes[0] === version &&
     bytes[1] === KIND_HANDSHAKE &&
     bytes[2] === roleIndex(role) &&
     attempt >= 1 &&
@@ -152,9 +184,9 @@ export function attemptOf(control: Record<string, unknown> | null): number | nul
 }
 
 /** A sealed frame (296 bytes) or a resend (296 + receipt): its parts, or null. */
-export function readSealed(bytes: Bytes, role: Role) {
+export function readSealed(bytes: Bytes, role: Role, version: number = VERSION) {
   if (bytes.byteLength !== SEALED_SIZE && bytes.byteLength !== RESEND_SIZE) return null;
-  if (!hasHeader(bytes, KIND_SEALED, role)) return null;
+  if (!hasHeader(bytes, KIND_SEALED, role, version)) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const seq = view.getBigUint64(8);
   if (seq > BigInt(Number.MAX_SAFE_INTEGER)) return null;

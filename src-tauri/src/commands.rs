@@ -1173,6 +1173,19 @@ pub async fn online_test_log(
     state.online.test_log().await.map_err(online_error)
 }
 
+/// Online-test builds only: the next move this app sends carries a wrong
+/// board fingerprint, as a modified app's would (the real-app test of the
+/// board check). Never in a release: scripts/check-no-test-hooks.mjs.
+#[cfg(feature = "online-test")]
+#[tauri::command]
+pub async fn online_test_corrupt_board(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .online
+        .test_corrupt_board()
+        .await
+        .map_err(online_error)
+}
+
 /// Directory of the running executable (where bundled engines live).
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()

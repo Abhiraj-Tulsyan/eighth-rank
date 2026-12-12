@@ -21,10 +21,22 @@ import {
   roleIndex,
   SEALED_SIZE,
   STAMPED_SIZE,
-  SUBPROTOCOL,
+  subprotocolOf,
   toBase64url,
   VERSION,
 } from "../src/protocol";
+
+/**
+ * The protocol the fake apps speak: 2 (now) unless a test about 0.6.0's
+ * protocol 1 says otherwise (`speak`); setUp puts it back to 2.
+ */
+export let PROTOCOL: number = VERSION;
+export function speak(version: number): void {
+  PROTOCOL = version;
+}
+/** The subprotocol the fake apps offer (of `PROTOCOL`). */
+export const subprotocol = () => subprotocolOf(PROTOCOL);
+
 import type { FakeRealtime } from "./fake-realtime";
 
 export type ClientEvent =
@@ -50,7 +62,7 @@ export interface Link {
 export interface Relay {
   readonly name: "model" | "workerd";
   readonly secret: string;
-  /** Opens a WebSocket (`path` like /v1/create/7KQ2M); throws HttpRefusal if the answer is not an upgrade. */
+  /** Opens a WebSocket (`path` like /v2/create/7KQ2M); throws HttpRefusal if the answer is not an upgrade. */
   open(
     path: string,
     options?: { protocols?: string[]; ip?: string; country?: string; headers?: Record<string, string> },
@@ -205,7 +217,7 @@ export function filler(length: number, start = seed++): Uint8Array {
 }
 
 export function header(kind: number, role: Role): Uint8Array {
-  return new Uint8Array([VERSION, kind, roleIndex(role), 0]);
+  return new Uint8Array([PROTOCOL, kind, roleIndex(role), 0]);
 }
 
 /** A handshake frame of join attempt `attempt` (byte 3), and a payload (a SPAKE2 message is 33 bytes). */
@@ -276,13 +288,13 @@ export function newRoom(): string {
 }
 
 export async function create(relay: Relay, room: string, ip?: string, country?: string) {
-  const app = new App(await relay.open(`/v1/create/${room}`, { ip, country }));
+  const app = new App(await relay.open(`/v${PROTOCOL}/create/${room}`, { ip, country }));
   const created = await app.json("created");
   return { app, created, ticket: created.ticket as string };
 }
 
 export async function join(relay: Relay, room: string, ip?: string, country?: string) {
-  const app = new App(await relay.open(`/v1/join/${room}`, { ip, country }));
+  const app = new App(await relay.open(`/v${PROTOCOL}/join/${room}`, { ip, country }));
   const joined = await app.json("joined");
   return { app, joined, ticket: joined.ticket as string };
 }
@@ -338,7 +350,7 @@ export async function resume(
   ticket: string,
   extra: Record<string, unknown> = {},
 ) {
-  const app = new App(await relay.open(`/v1/resume/${room}`));
+  const app = new App(await relay.open(`/v${PROTOCOL}/resume/${room}`));
   app.sendJson({ type: "resume", ticket, ...extra });
   return app;
 }
@@ -405,4 +417,5 @@ export async function startCall(g: { creator: App; joiner: App }, call: string) 
   return { creatorAnswer, joinerAnswer, creatorOffer, joinerOffer };
 }
 
-export { SUBPROTOCOL };
+/** The subprotocol of protocol 2 (what the app offers now). */
+export const SUBPROTOCOL = subprotocolOf(VERSION);

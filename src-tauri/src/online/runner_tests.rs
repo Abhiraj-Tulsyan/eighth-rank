@@ -396,6 +396,7 @@ fn mv(ply: u32, uci: &str) -> OnlineMessage {
         ply,
         uci: uci.into(),
         think_ms: 500,
+        board: crate::online::message::TEST_BOARD.into(),
     }
 }
 
@@ -710,7 +711,7 @@ async fn nothing_running_answers_plainly() {
     assert_eq!(saved_summary(dir.path()).unwrap(), None);
     let text = diagnostics_text("0.6.0", None, None);
     assert!(text.contains("no online game"));
-    assert!(text.contains("protocol 1"));
+    assert!(text.contains("protocol 2"));
 }
 
 #[tokio::test]

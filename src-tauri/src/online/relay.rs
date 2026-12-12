@@ -11,8 +11,9 @@ use super::frame::RECEIPT_LEN;
 
 /// Where the relay is (contract §1).
 pub const RELAY_BASE: &str = "wss://relay.8thrank.app";
-/// The WebSocket subprotocol the app offers.
-pub const SUBPROTOCOL: &str = "eighth-rank.1";
+/// The WebSocket subprotocol the app offers (protocol 2: every move and sync
+/// carries the board's fingerprint).
+pub const SUBPROTOCOL: &str = "eighth-rank.2";
 /// Most bytes in one control message (contract §2).
 pub const MAX_CONTROL: usize = 256;
 /// Most bytes in one voice control message (`voice-*`, contract §11.2).
@@ -39,7 +40,7 @@ impl Endpoint {
     }
 }
 
-/// `<base>/v1/<endpoint>/<room>`.
+/// `<base>/v2/<endpoint>/<room>`.
 pub fn url(base: &str, endpoint: Endpoint, room: &Room) -> String {
     format!(
         "{base}/v{}/{}/{}",
@@ -259,8 +260,10 @@ pub enum Closed {
     Busy,
     /// 4424: the game already started.
     Started,
-    /// 4426: this protocol version is not served.
+    /// 4426: this protocol version is not served (or the room is of a newer one).
     Version,
+    /// 4427: the room was made by an app of an older protocol (the friend must update).
+    FriendVersion,
     /// 4429: too many new connections from this address.
     RateLimited,
     /// 4500: the relay had a problem.
@@ -291,6 +294,7 @@ impl Closed {
             "busy" => Closed::Busy,
             "started" => Closed::Started,
             "version" => Closed::Version,
+            "friend-version" => Closed::FriendVersion,
             "rate-limited" => Closed::RateLimited,
             "relay-error" | "not-configured" => Closed::RelayError,
             "full" => Closed::Full,
@@ -313,6 +317,7 @@ impl Closed {
             Some(4423) => Closed::Busy,
             Some(4424) => Closed::Started,
             Some(4426) => Closed::Version,
+            Some(4427) => Closed::FriendVersion,
             Some(4429) => Closed::RateLimited,
             Some(4500) => Closed::RelayError,
             Some(4503) => Closed::Full,
@@ -335,6 +340,7 @@ impl Closed {
             Closed::Busy => 4423,
             Closed::Started => 4424,
             Closed::Version => 4426,
+            Closed::FriendVersion => 4427,
             Closed::RateLimited => 4429,
             Closed::RelayError => 4500,
             Closed::Full => 4503,
@@ -409,17 +415,17 @@ mod tests {
         let room = Room::parse("7KQ2M").unwrap();
         assert_eq!(
             url(RELAY_BASE, Endpoint::Create, &room),
-            "wss://relay.8thrank.app/v1/create/7KQ2M"
+            "wss://relay.8thrank.app/v2/create/7KQ2M"
         );
         assert_eq!(
             url("ws://127.0.0.1:8787", Endpoint::Join, &room),
-            "ws://127.0.0.1:8787/v1/join/7KQ2M"
+            "ws://127.0.0.1:8787/v2/join/7KQ2M"
         );
         assert_eq!(
             url(RELAY_BASE, Endpoint::Resume, &room),
-            "wss://relay.8thrank.app/v1/resume/7KQ2M"
+            "wss://relay.8thrank.app/v2/resume/7KQ2M"
         );
-        assert_eq!(SUBPROTOCOL, "eighth-rank.1");
+        assert_eq!(SUBPROTOCOL, "eighth-rank.2");
     }
 
     #[test]
@@ -705,6 +711,7 @@ mod tests {
             (4423, Closed::Busy),
             (4424, Closed::Started),
             (4426, Closed::Version),
+            (4427, Closed::FriendVersion),
             (4429, Closed::RateLimited),
             (4500, Closed::RelayError),
             (4503, Closed::Full),
@@ -738,6 +745,7 @@ mod tests {
             ("busy", 4423),
             ("started", 4424),
             ("version", 4426),
+            ("friend-version", 4427),
             ("rate-limited", 4429),
             ("relay-error", 4500),
             ("not-configured", 4500),

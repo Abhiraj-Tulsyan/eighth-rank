@@ -171,11 +171,23 @@ fn a_calm_room_plays_three_games_and_both_logs_agree() {
 // Research findings (docs/online-testing.md), one scenario each
 // ---------------------------------------------------------------------------
 
+/// The moves the scripted games play, in turn.
+const LINE: [&str; 4] = ["e2e4", "e7e5", "g1f3", "b8c6"];
+
+/// The simulated board after the scripted line's first `plies` moves.
+fn board_after(plies: u32) -> String {
+    let line: Vec<String> = (0..plies)
+        .map(|p| LINE[p as usize % 4].to_owned())
+        .collect();
+    sim::sim_board(&line)
+}
+
 fn mv(ply: u32) -> OnlineMessage {
     OnlineMessage::Move {
         ply,
-        uci: ["e2e4", "e7e5", "g1f3", "b8c6"][ply as usize % 4].into(),
+        uci: LINE[ply as usize % 4].into(),
         think_ms: 1000,
+        board: board_after(ply + 1),
     }
 }
 
@@ -359,6 +371,7 @@ fn a_crash_between_sealing_and_saving_never_reuses_a_sequence_number_on_the_wire
         ply: 1,
         uci: "c7c5".into(),
         think_ms: 1,
+        board: sim::sim_board(&["e2e4".into(), "c7c5".into()]),
     };
     let again = net.send_now(1, other.clone()).unwrap();
     assert_eq!(again.seq, sent.seq, "the seq that never left is used again");
@@ -939,8 +952,9 @@ fn play_watching_clocks(
         let turn = net.turn_since(mover, 1).unwrap_or(net.now);
         let message = OnlineMessage::Move {
             ply,
-            uci: ["e2e4", "e7e5", "g1f3", "b8c6"][ply as usize % 4].into(),
+            uci: LINE[ply as usize % 4].into(),
             think_ms: (net.now - turn) as u32,
+            board: board_after(ply + 1),
         };
         net.send_now(mover, message).unwrap();
     }

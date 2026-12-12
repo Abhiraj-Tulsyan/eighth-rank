@@ -90,6 +90,8 @@ pub enum OnlineEnd {
         now: u64,
     },
     UpdateNeeded,
+    /// The code's room was made by an app of an older protocol: the friend must update.
+    FriendUpdateNeeded,
     RateLimited,
     RelayError,
     Replaced,
@@ -98,6 +100,15 @@ pub enum OnlineEnd {
     ProtocolError {
         detail: String,
     },
+}
+
+/// A position as a `sync` states it: the moves played and the board's fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardAt {
+    pub plies: u32,
+    /// 16 hex digits (`message::BOARD_LEN` bytes).
+    pub board: String,
 }
 
 /// Everything Rust tells the window about online play.
@@ -130,6 +141,10 @@ pub enum OnlineEvent {
         entries: Vec<OnlineLogEntry>,
         settled: bool,
         horizon: Option<u64>,
+        /// The friend's position in its latest `sync` of this game (protocol
+        /// 2): the window compares it with its own board after as many moves.
+        #[serde(rename = "friendBoard")]
+        friend_board: Option<BoardAt>,
     },
     Connection {
         state: ConnectionState,
@@ -234,12 +249,17 @@ mod tests {
                             ply: 0,
                             uci: "e2e4".into(),
                             think_ms: 800,
+                            board: crate::online::message::TEST_BOARD.into(),
                         },
                     }],
                     settled: false,
                     horizon: Some(5),
+                    friend_board: Some(BoardAt {
+                        plies: 0,
+                        board: "05bd4852088c5cfd".into(),
+                    }),
                 },
-                json!({"type":"log","game":1,"entries":[{"mine":true,"seq":3,"stamp":null,"delivered":false,"message":{"type":"move","ply":0,"uci":"e2e4","thinkMs":800}}],"settled":false,"horizon":5}),
+                json!({"type":"log","game":1,"entries":[{"mine":true,"seq":3,"stamp":null,"delivered":false,"message":{"type":"move","ply":0,"uci":"e2e4","thinkMs":800,"board":"0123456789abcdef"}}],"settled":false,"horizon":5,"friendBoard":{"plies":0,"board":"05bd4852088c5cfd"}}),
             ),
             (
                 OnlineEvent::Log {
@@ -255,8 +275,9 @@ mod tests {
                     }],
                     settled: true,
                     horizon: None,
+                    friend_board: None,
                 },
-                json!({"type":"log","game":2,"entries":[{"mine":false,"seq":4,"stamp":1_765_400_000_123u64,"delivered":true,"message":{"type":"chat","text":"<b>gg</b> 👋"}}],"settled":true,"horizon":null}),
+                json!({"type":"log","game":2,"entries":[{"mine":false,"seq":4,"stamp":1_765_400_000_123u64,"delivered":true,"message":{"type":"chat","text":"<b>gg</b> 👋"}}],"settled":true,"horizon":null,"friendBoard":null}),
             ),
             (
                 OnlineEvent::Connection {
