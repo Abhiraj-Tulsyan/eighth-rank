@@ -114,6 +114,7 @@ export async function startRelay({
   connectionsPerMinute,
   readyMs = 60_000,
   voice = null,
+  protocol1Until = null,
 } = {}) {
   if (!relayAvailable())
     throw new Error(
@@ -131,6 +132,8 @@ export async function startRelay({
     `RATE_SALT=${randomBytes(16).toString("hex")}`,
   ];
   if (voice) vars.push(...voiceVars(voice));
+  // Until when 0.6.0's protocol 1 is served (docs/online-relay-protocol.md, "Versions").
+  if (protocol1Until) vars.push(`PROTOCOL_1_UNTIL=${protocol1Until}`);
   const varsFile = join(runDir, ".dev.vars");
   writeFileSync(varsFile, `${vars.join("\n")}\n`, { mode: 0o600 });
   chmodSync(varsFile, 0o600);

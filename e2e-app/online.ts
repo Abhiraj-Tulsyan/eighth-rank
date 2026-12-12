@@ -61,6 +61,8 @@ export async function startOnline(
     seed?: number;
     /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
     voice?: VoiceSettings;
+    /** The relay's PROTOCOL_1_UNTIL: until when 0.6.0's protocol 1 is served. */
+    protocol1Until?: string;
   } = {},
 ): Promise<Online> {
   const binaries: Record<Label, string> = {
@@ -76,6 +78,7 @@ export async function startOnline(
       runDir: join(freshDataHome(), "relay"),
       connectionsPerMinute: options.connectionsPerMinute,
       voice: options.voice ?? null,
+      protocol1Until: options.protocol1Until ?? null,
     });
     stops.push(async () => {
       await relay.stop();
@@ -247,7 +250,7 @@ async function radioTile(app: App, name: string) {
   return app.$(`//button[@role="radio"][.//*[normalize-space(.)="${name}"]]`);
 }
 
-async function chooseSegment(app: App, group: string, label: string) {
+export async function chooseSegment(app: App, group: string, label: string) {
   await clickStill(
     app,
     await app.$(`//*[@aria-label="${group}"]//label[normalize-space(.)="${label}"]`),

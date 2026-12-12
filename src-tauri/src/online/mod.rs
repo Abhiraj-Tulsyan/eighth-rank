@@ -154,6 +154,42 @@ mod report_tests {
             serde_json::to_value(&r).unwrap()["error"]["kind"],
             serde_json::json!("online")
         );
+        // Boards that differ (protocol 2) are a failure of their own.
+        let boards = report(app(), diary::Problem::BoardMismatch, &diary, false);
+        assert_eq!(boards.error.message, "online board-mismatch");
+        assert!(
+            boards
+                .error
+                .stack
+                .starts_with("online failure: board-mismatch\nprotocol: 2\n")
+        );
+        assert_ne!(boards.error.fingerprint, r.error.fingerprint);
+    }
+
+    /// The test-only switch that makes a move claim a wrong board exists only
+    /// in the online-test build: without the feature the session has no such
+    /// field and the app no such command (release_tests checks the names).
+    #[test]
+    #[cfg(not(feature = "online-test"))]
+    fn the_wrong_board_switch_is_not_in_this_build() {
+        let lib = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/online/session.rs"),
+        )
+        .unwrap();
+        for (i, line) in lib.lines().enumerate() {
+            if line.contains("test_corrupt") {
+                let before: Vec<&str> = lib.lines().take(i).collect();
+                assert!(
+                    before
+                        .iter()
+                        .rev()
+                        .take(25)
+                        .any(|l| l.contains("cfg(feature = \"online-test\")")),
+                    "session.rs:{} is not behind the online-test feature",
+                    i + 1
+                );
+            }
+        }
     }
 }
 
@@ -181,6 +217,7 @@ mod release_tests {
             "EIGHTH_RANK_WINDOW_LABEL",
             "EIGHTH_RANK_WINDOW_GEOMETRY",
             "online_test_log",
+            "online_test_corrupt_board",
         ] {
             assert!(script.contains(&format!("\"{name}\"")), "{name} is checked");
             assert!(

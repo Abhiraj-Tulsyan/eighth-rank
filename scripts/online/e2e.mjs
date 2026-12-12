@@ -35,7 +35,14 @@ if (!args.includes("--no-build")) {
 const rest = args.filter((a) => a !== "--no-build");
 const result = spawnSync(
   process.execPath,
-  ["scripts/e2e-app.mjs", "--no-build", "e2e-app/online.test.ts", "e2e-app/onlineVoice.test.ts", ...rest],
+  [
+    "scripts/e2e-app.mjs",
+    "--no-build",
+    "e2e-app/online.test.ts",
+    "e2e-app/onlineVoice.test.ts",
+    "e2e-app/onlineVersions.test.ts",
+    ...rest,
+  ],
   {
     stdio: "inherit",
     env: { ...process.env, E2E_APP_ONLINE: "1" },
