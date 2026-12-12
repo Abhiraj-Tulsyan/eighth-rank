@@ -104,7 +104,9 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   - 14 **endgame** positions to play out against Stockfish;
   - **Theoretical draws:** 10 lessons on the endings that hold, then hold them yourself against
     the computer, every move judged by Stockfish's evaluation;
-  - 1,175 **World Championship** games, 1886 to 2026.
+  - **Championships:** 1,175 **World Championship** match games, 1886 to 2026, and **World Rapid**
+    and **World Blitz** 2024 and 2025, open and women's, every board (9,414 games): browse by
+    round, find a player's games, replay any game.
 
 <p align="center">
   <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />
@@ -284,4 +286,10 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well.
+[GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well. The
+bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
+games from the lichess broadcasts (the 2026 World Championship match, World Rapid and World Blitz
+2024 and 2025) are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and so is our
+adapted copy of them ([src/features/learn/data/README.md](src/features/learn/data/README.md)). The
+app lists everything it ships, with sources and licences, on its **Credits** page (the link in the
+status bar).

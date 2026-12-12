@@ -11,8 +11,22 @@ All notable changes are listed here. The format follows
 - **World Championships: the 2026 match**, Sindarov – Gukesh (Geneva, 24 November to
   10 December 2026), all 13 games. Javokhir Sindarov won 7½–5½ and became the new World
   Champion; game 14 was not needed. The games come from the official lichess broadcast (moves
-  and basic headers only), and every one replays legally. Learn → World Championships now has
-  1,175 games, from 1886 to 2026.
+  and basic headers only), and every one replays legally. Learn → Championships now has
+  1,175 World Championship games, from 1886 to 2026.
+- **Championships: World Rapid and World Blitz.** Learn → World Championships is now
+  **Championships**, with three parts: the World Championship matches (as before), **World
+  Rapid** and **World Blitz**, open and women's, 2024 and 2025: every game the official lichess
+  broadcasts recorded, board by board, each result checked against the official one (9,414
+  games). Pick a year and a section to see
+  its champion, as FIDE reported them, and its rounds; a round lists its boards; type a player's
+  name to see every game they played in that edition. A game opens move by move, as the matches
+  do, and goes to Analysis in one click. Each section's games load only when it is opened, so the
+  app starts as fast as before. The games are CC BY-SA 4.0, from lichess.org.
+- **Credits**, a page opened from the status bar (bottom right): every piece 8th Rank ships that
+  others made, what it is used for, where it comes from and its licence (the engine, the board and
+  pieces, the rules library, the puzzles, the openings, the championship games, the voice models,
+  the app's libraries and sounds), and the full list of open-source libraries with their versions
+  and licences.
 
 ### Fixed
 

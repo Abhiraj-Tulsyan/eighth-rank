@@ -24,7 +24,7 @@
     "screenshots": "SCREENSHOTS=1 playwright test zz-screenshots --project=webkit",
     "verify": "pnpm check && pnpm test:coverage && pnpm relay:test && pnpm test:rust && pnpm e2e && pnpm e2e:app",
     "verify:docker": "node scripts/verify-docker.mjs",
-    "check": "tsc --noEmit && pnpm check:relay && node scripts/check-paths.mjs && biome check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-tools -- -D warnings",
+    "check": "tsc --noEmit && pnpm check:relay && node scripts/check-paths.mjs && node scripts/credits-libraries.mjs --check && biome check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-tools -- -D warnings",
     "error-report:live": "node scripts/error-report-live-test.mjs",
     "user-report:live": "node scripts/user-report-live-test.mjs",
     "check:relay": "tsc -p workers/error-reports && tsc -p workers/error-reports/tsconfig.test.json && tsc -p workers/online-relay && tsc -p workers/online-relay/tsconfig.test.json",

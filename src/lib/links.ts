@@ -1,11 +1,12 @@
 /**
  * The web pages 8th Rank opens in the browser: the Releases page (and a
  * version's own page on it), the Support page, the page saying what an error
- * report holds, the issue a report became, and GitHub's new-issue form filled
- * in by "Report an issue". Nothing else can be opened: the app's `open_link`
- * command allows exactly these (src-tauri/src/links.rs), the opener's scope
- * allows all but the form (src-tauri/capabilities/default.json, tested in
- * src-tauri/src/updates/tests.rs; the window never opens the form through
+ * report holds, the issue a report became, GitHub's new-issue form filled
+ * in by "Report an issue", and the sources and licences named on the Credits
+ * page. Nothing else can be opened: the app's `open_link` command allows
+ * exactly these (src-tauri/src/links.rs), the opener's scope allows all but
+ * the form and the credit pages (src-tauri/capabilities/default.json, tested
+ * in src-tauri/src/updates/tests.rs; the window never opens those through
  * it), and `openLink` refuses anything else before asking.
  */
 import { commands } from "./bindings";
@@ -40,6 +41,39 @@ const NEW_ISSUE_PAGE = new RegExp(
   `^${NEW_ISSUE_FORM.replace(/[.?/]/g, "\\$&")}&title=${VALUE}&what=${VALUE}&version=${VALUE}&os=${VALUE}$`,
 );
 
+/**
+ * The pages the Credits page links to, exactly (src/features/credits/credits.ts;
+ * the same list as CREDIT_PAGES in src-tauri/src/links.rs, both checked by
+ * src/features/credits/credits.test.ts).
+ */
+export const CREDIT_PAGES: readonly string[] = [
+  "https://creativecommons.org/licenses/by-sa/4.0/",
+  "https://creativecommons.org/publicdomain/zero/1.0/",
+  "https://database.lichess.org/#puzzles",
+  "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/src/assets/sounds/CREDITS.md",
+  "https://github.com/eugenehp/espeak-ng-rs",
+  "https://github.com/lichess-org/chess-openings",
+  "https://github.com/lichess-org/chessground",
+  "https://github.com/lichess-org/lila/blob/master/COPYING.md",
+  "https://github.com/niklasf/chessops",
+  "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX",
+  "https://huggingface.co/hexgrad/Kokoro-82M",
+  "https://lichess.org/broadcast",
+  "https://mantine.dev",
+  "https://onnxruntime.ai",
+  "https://opensource.org/license/mit",
+  "https://react.dev",
+  "https://sqlite.org",
+  "https://sqlite.org/copyright.html",
+  "https://stockfishchess.org",
+  "https://tabler.io/icons",
+  "https://tauri.app",
+  "https://www.apache.org/licenses/LICENSE-2.0",
+  "https://www.gnu.org/licenses/gpl-3.0.html",
+  "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+  "https://www.pgnmentor.com/files.html",
+];
+
 const RELEASE_PAGE =
   /^https:\/\/github\.com\/Abhiraj-Tulsyan\/eighth-rank\/releases\/tag\/v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
@@ -54,6 +88,7 @@ export function isAllowedLink(url: string): boolean {
     url === `${RELEASES_URL}/latest` ||
     url === SUPPORT_URL ||
     url === ERROR_REPORTS_DOC_URL ||
+    CREDIT_PAGES.includes(url) ||
     ISSUE_PAGE.test(url) ||
     (url.length <= MAX_NEW_ISSUE_URL && NEW_ISSUE_PAGE.test(url)) ||
     (RELEASE_PAGE.test(url) && !url.includes(".."))

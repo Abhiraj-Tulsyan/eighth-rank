@@ -109,6 +109,9 @@ declare global {
       /** Holds the next install after 40% of the download, until `releaseInstall`. */
       holdInstall(): void;
       releaseInstall(): void;
+      /** Holds the next voice pack download at 40%, until `releaseVoiceDownload`. */
+      holdVoiceDownload(): void;
+      releaseVoiceDownload(): void;
       /** Every error report sent to the (fake) relay, and every waiting one declined. */
       sentReports(): ErrorReport[];
       /** Every "Report an issue" report the (fake) relay was asked to file, in order. */
@@ -491,13 +494,17 @@ const fakeSounds = (text: string): string =>
 // the speech model starts not downloaded (the download is instant).
 const toHear: string[] = [];
 let modelInstalled = false;
+let voiceHold: Promise<void> | null = null;
+let releaseVoiceHold: (() => void) | null = null;
 setListeningBackend({
   status: async () => ({
     listening: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 148 },
     speaking: { installed: modelInstalled, downloadMb: modelInstalled ? 0 : 93 },
   }),
   async download(onProgress) {
-    for (const percent of [0, 40, 100]) onProgress(percent);
+    for (const percent of [0, 40]) onProgress(percent);
+    if (voiceHold) await voiceHold;
+    onProgress(100);
     modelInstalled = true;
   },
   async calibrate(onLevel) {
@@ -770,6 +777,15 @@ window.__eighthRankE2e = {
   releaseInstall() {
     releaseHold?.();
     installHold = null;
+  },
+  holdVoiceDownload() {
+    voiceHold = new Promise((done) => {
+      releaseVoiceHold = done;
+    });
+  },
+  releaseVoiceDownload() {
+    releaseVoiceHold?.();
+    voiceHold = null;
   },
   soundsPlayed: () => [...soundsPlayed],
   soundTimes: () => [...soundTimes],

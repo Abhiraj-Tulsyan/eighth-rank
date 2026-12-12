@@ -451,8 +451,9 @@ eighth-rank/
 │   ├── features/
 │   │   ├── board/              chessground wrapper, promotion picker
 │   │   ├── coach/              the coach's sentences and the safety view (exact chess logic)
+│   │   ├── credits/            the Credits page (status bar): what the app ships, sources, licences
 │   │   ├── game/               game state, SAN move list, game-end rules
-│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), World Championship games
+│   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), championship games (World Championship matches, World Rapid and Blitz; each section loads when opened)
 │   │   ├── online/             play a friend online: the game from its log, the clocks, codes, store, screens
 │   │   │   └── data/           the bundled opening list and games (sources in its README)
 │   │   ├── settings/
