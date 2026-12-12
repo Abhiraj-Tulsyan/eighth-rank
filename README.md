@@ -201,6 +201,11 @@ one computer, the relay keeps a one-way code made from it for two days. To add s
 **Open it on GitHub instead** opens GitHub's form with your words filled in (this needs a GitHub
 account). [Details](docs/error-reports.md#report-an-issue).
 
+Have an idea? **Request a feature**, just below, works the same way: write your idea and what it
+would help you do, and press Send. It becomes a public issue labelled `user report` and
+`enhancement`, with the same three facts about the app and nothing else, and counts towards the
+same 3 a day. [Details](docs/error-reports.md#request-a-feature).
+
 ## Support 8th Rank
 
 8th Rank is free and open source, with no ads and no tracking. If it helps you, you can

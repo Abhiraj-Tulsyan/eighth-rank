@@ -60,6 +60,18 @@ export function exampleUserReport() {
   };
 }
 
+/** A feature request from "Request a feature" (docs/error-reports.md, "Request a feature"). */
+export function exampleFeatureRequest() {
+  return {
+    schema: 1,
+    kind: "feature",
+    app: { version: "0.7.0", os: "linux", arch: "x86_64" },
+    title: "Practise endgames against the clock",
+    description: "I lose won endgames when my time runs low.\nI want to practise them with a clock.",
+    test: false,
+  };
+}
+
 export class Clock {
   ms = Date.UTC(2026, 11, 11, 12, 0, 0);
   now = () => this.ms;

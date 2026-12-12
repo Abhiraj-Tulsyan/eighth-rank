@@ -1,14 +1,15 @@
 /**
- * "Open it on GitHub instead": GitHub's bug-report form
- * (.github/ISSUE_TEMPLATE/bug_report.yml) filled in with what the person
- * wrote, for people with a GitHub account who want to add screenshots.
- * Opened through src/lib/links.ts, which (with src-tauri/src/links.rs) allows
- * exactly this form with exactly these fields.
+ * "Open it on GitHub instead": GitHub's own form filled in with what the
+ * person wrote, for people with a GitHub account who want to add screenshots:
+ * the bug-report form (.github/ISSUE_TEMPLATE/bug_report.yml) for "Report an
+ * issue", the feature-request form (feature_request.yml) for "Request a
+ * feature". Opened through src/lib/links.ts, which (with
+ * src-tauri/src/links.rs) allows exactly these forms with exactly these fields.
  */
-import { MAX_NEW_ISSUE_URL, NEW_ISSUE_FORM } from "@/lib/links";
-import type { UserReportApp } from "./userReports";
+import { FEATURE_REQUEST_FORM, MAX_NEW_ISSUE_URL, NEW_ISSUE_FORM } from "@/lib/links";
+import type { UserReportApp, UserReportKind } from "./userReports";
 
-export { MAX_NEW_ISSUE_URL, NEW_ISSUE_FORM };
+export { FEATURE_REQUEST_FORM, MAX_NEW_ISSUE_URL, NEW_ISSUE_FORM };
 /** The limits of a report, in characters (Unicode code points), as Rust and the relay count them. */
 export const MAX_TITLE = 100;
 export const MAX_DESCRIPTION = 2000;
@@ -53,6 +54,10 @@ export function aboutLine(about: UserReportApp): string {
 
 /**
  * The form filled in with the title, the description and what the app knows.
+ * The bug-report form: the title, what happened (with the line of what the
+ * app adds), the version and the system. The feature-request form, which has
+ * no version or system: the idea as the title and as "Your idea", and what it
+ * would help to do (with that line) as "What would it help you do?".
  * When it would be longer than MAX_NEW_ISSUE_URL, the description is cut (at
  * a whole character) and ends with "…"; `shortened` says so.
  */
@@ -60,6 +65,7 @@ export function newIssueUrl(
   title: string,
   description: string,
   about: UserReportApp | null,
+  kind: UserReportKind = "issue",
 ): { url: string; shortened: boolean } {
   const head = [...wellFormed(title.trim())].slice(0, MAX_TITLE).join("");
   const words = [...wellFormed(description.trim())];
@@ -67,6 +73,12 @@ export function newIssueUrl(
   const os = (about && SYSTEMS[about.os]) ?? "Other";
   const url = (text: string) => {
     const what = [text, about ? aboutLine(about) : ""].filter(Boolean).join("\n\n");
+    if (kind === "feature") {
+      return (
+        `${FEATURE_REQUEST_FORM}&title=${encodeValue(head)}&problem=${encodeValue(what)}` +
+        `&idea=${encodeValue(head)}`
+      );
+    }
     return (
       `${NEW_ISSUE_FORM}&title=${encodeValue(head)}&what=${encodeValue(what)}` +
       `&version=${encodeValue(version)}&os=${encodeValue(os)}`

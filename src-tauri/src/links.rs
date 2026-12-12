@@ -4,10 +4,11 @@
 //! (inputs and expected values alike), never a path joined on this system.
 //!
 //! The pages are the same few as in src/lib/links.ts and the opener's scope
-//! in capabilities/default.json; anything else is refused here too. One page
-//! is only here and in links.ts, not in the opener's scope (which the window
-//! never uses directly): GitHub's new-issue form, filled in with what the
-//! person wrote in "Report an issue" (`is_new_issue_page`).
+//! in capabilities/default.json; anything else is refused here too. Two pages
+//! are only here and in links.ts, not in the opener's scope (which the window
+//! never uses directly): GitHub's new-issue forms, filled in with what the
+//! person wrote in "Report an issue" or "Request a feature"
+//! (`is_new_issue_page`).
 //!
 //! Inside an AppImage, the AppImage's start-up script points many variables
 //! (LD_LIBRARY_PATH, GTK_PATH, GIO_MODULE_DIR, XDG_DATA_DIRS, PATH…) at the
@@ -65,29 +66,38 @@ fn is_encoded(value: &str) -> bool {
     true
 }
 
-/// GitHub's bug-report form (.github/ISSUE_TEMPLATE/bug_report.yml) filled in
-/// with a title, what happened, the version and the system, exactly these
-/// fields in this order (src/features/report/newIssueUrl.ts).
+/// The new-issue forms (.github/ISSUE_TEMPLATE/) the app fills in, and their
+/// fields in the order it writes them (src/features/report/newIssueUrl.ts):
+/// "Report an issue" fills the bug-report form with a title, what happened,
+/// the version and the system; "Request a feature" fills the feature-request
+/// form with the idea as the title, what it would help to do, and the idea.
+const NEW_ISSUE_FORMS: [(&str, &[&str]); 2] = [
+    ("bug_report.yml", &["title", "what", "version", "os"]),
+    ("feature_request.yml", &["title", "problem", "idea"]),
+];
+
+/// One of `NEW_ISSUE_FORMS` filled in with exactly its fields, in their order.
 fn is_new_issue_page(url: &str) -> bool {
-    let Some(query) = url.strip_prefix(&format!("{REPO}/issues/new?template=bug_report.yml&"))
-    else {
-        return false;
-    };
-    let fields: Vec<&str> = query.split('&').collect();
-    let names = ["title", "what", "version", "os"];
     url.len() <= MAX_NEW_ISSUE_URL
-        && fields.len() == names.len()
-        && fields.iter().zip(names).all(|(field, name)| {
-            field
-                .strip_prefix(name)
-                .and_then(|f| f.strip_prefix('='))
-                .is_some_and(is_encoded)
+        && NEW_ISSUE_FORMS.iter().any(|(template, names)| {
+            let Some(query) = url.strip_prefix(&format!("{REPO}/issues/new?template={template}&"))
+            else {
+                return false;
+            };
+            let fields: Vec<&str> = query.split('&').collect();
+            fields.len() == names.len()
+                && fields.iter().zip(names.iter()).all(|(field, name)| {
+                    field
+                        .strip_prefix(name)
+                        .and_then(|f| f.strip_prefix('='))
+                        .is_some_and(is_encoded)
+                })
         })
 }
 
 /// One of the pages 8th Rank opens: the Releases page (and a version's own
 /// page), the Support page, what an error report holds, an issue, and the
-/// new-issue form filled in by "Report an issue".
+/// new-issue forms filled in by "Report an issue" and "Request a feature".
 pub fn is_allowed_link(url: &str) -> bool {
     if is_new_issue_page(url) {
         return true;
@@ -243,6 +253,39 @@ mod tests {
             format!("{REPO}/issues/new?template=other.yml&title=a&what=x&version=0.6.0&os=Windows"),
             format!("{REPO}/issues/new"),
             "https://github.com/someone/else/issues/new?template=bug_report.yml&title=a&what=x&version=0.6.0&os=Windows".to_owned(),
+        ] {
+            assert!(!is_allowed_link(&url), "{url}");
+        }
+    }
+
+    #[test]
+    fn opens_the_feature_request_form_only_filled_in_as_request_a_feature_fills_it() {
+        let form = format!("{REPO}/issues/new?template=feature_request.yml&");
+        let filled = |title: &str, problem: &str| {
+            format!("{form}title={title}&problem={problem}&idea={title}")
+        };
+        let ok = filled(
+            "Endgames%20on%20the%20clock",
+            "%E0%A4%B6%E0%A4%A4%20%F0%9F%99%82%0A%0A8th%20Rank%200.7.0%20%C2%B7%20Linux%20%C2%B7%20x86_64",
+        );
+        assert!(is_allowed_link(&ok), "{ok}");
+        let longest = filled("t", &"a".repeat(MAX_NEW_ISSUE_URL - filled("t", "").len()));
+        assert_eq!(longest.len(), MAX_NEW_ISSUE_URL);
+        assert!(is_allowed_link(&longest));
+
+        for url in [
+            format!("{longest}a"),                                  // too long for GitHub
+            filled("a b", "x"),                                     // not encoded
+            filled("a", "x&labels=bug"),                            // another field
+            filled("a", "x#top"),                                   // a fragment
+            filled("a", "(x)"),                                     // characters encoded by the app
+            format!("{form}title=a&problem=x"),                     // a field missing
+            format!("{form}title=a&idea=a&problem=x"),              // another order
+            format!("{form}title=a&what=x&version=0.6.0&os=Linux"), // the bug form's fields
+            format!("{form}title=a&problem=x&idea=a&alternatives=b"), // a field the app never fills
+            format!("{REPO}/issues/new?template=bug_report.yml&title=a&problem=x&idea=a"),
+            format!("{REPO}/issues/new?template=feature_request.yml"),
+            "https://github.com/someone/else/issues/new?template=feature_request.yml&title=a&problem=x&idea=a".to_owned(),
         ] {
             assert!(!is_allowed_link(&url), "{url}");
         }

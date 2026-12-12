@@ -5,7 +5,9 @@ becomes an issue in this repository, labelled `error report`, so the people
 who work on 8th Rank can find and fix the problem. Nothing is sent unless the
 person agrees (each time, or once with "Send error reports automatically").
 People can also write about a problem themselves with **Report an issue**
-(below): it becomes an issue labelled `user report`.
+(below): it becomes an issue labelled `user report`. **Request a feature**
+works the same way for ideas: it becomes an issue labelled `user report` and
+`enhancement`.
 
 ## What a report holds, and what it never holds
 
@@ -150,6 +152,7 @@ day), then Cloudflare deletes it.
 | Field | Rule |
 |---|---|
 | `schema` | `1` |
+| `kind` | optional: `"issue"` (Report an issue) or `"feature"` ([Request a feature](#request-a-feature)); left out, it is `"issue"`. The app leaves it out for Report an issue, as 0.6.0 did, and sends `"feature"` for Request a feature; any other value is refused |
 | `app.version`, `app.os`, `app.arch` | as in an error report |
 | `title` | 1 to 100 characters, not only spaces, one line; no control characters and no direction overrides or isolates (U+202A–U+202E, U+2066–U+2069) |
 | `description` | 1 to 2,000 characters, not only spaces; tabs and line breaks allowed, other control characters, direction overrides and isolates not |
@@ -164,8 +167,8 @@ and outer spaces before sending.
 | `400` | `{ "error": "<why>" }` | not a valid report (nothing filed) |
 | `413` | `{ "error": "too large" }` | over 16 KB |
 | `429` | `{ "error": "too many reports", "limit": "minute" }` | more than 5 reports (of either kind) a minute from this sender |
-| `429` | `{ "error": "too many reports from you today", "limit": "sender" }` | 3 reports a day (UTC) from this sender |
-| `429` | `{ "error": "too many reports today", "limit": "day" }` | 50 reports a day (UTC) from everyone |
+| `429` | `{ "error": "too many reports from you today", "limit": "sender" }` | 3 reports a day (UTC) from this sender (issues and feature requests together) |
+| `429` | `{ "error": "too many reports today", "limit": "day" }` | 50 reports a day (UTC) from everyone (issues and feature requests together) |
 | `503` | `{ "error": "<why>" }` | GitHub could not be reached, or the relay is not set up |
 
 The app puts each answer in plain words, keeps what was written, and offers
@@ -191,6 +194,41 @@ they are shown as plain text only:
   task list, heading, quote, code, maths or emphasis comes through;
 - indentation becomes no-break spaces, so no line turns into a code block.
 
+## Request a feature
+
+"Request a feature", at the bottom of the menu (under Report an issue), is
+the same dialog for ideas, in the words of the repository's feature-request
+form (`.github/ISSUE_TEMPLATE/feature_request.yml`): **Your idea** (one line,
+1 to 100 characters) and **What would it help you do?** (1 to 2,000
+characters). Everything else is as in Report an issue: no GitHub account
+needed, the line "Also sent: 8th Rank 0.7.0 · Linux · x86_64", the warning
+that it becomes a public issue, nothing sent until Send is pressed, the
+words kept (in memory only) until sent, and each failure put in plain words
+with **Try again** and **Open on GitHub**. The two dialogs keep their own
+words.
+
+What is sent is the same report, at the same `POST /issue`, with
+`"kind": "feature"`: the idea as `title`, what it would help to do as
+`description`, and the app's version, system and processor type. Nothing
+else. The limits are shared with Report an issue: 3 a day from one sender
+and 50 a day from everyone count both kinds together, so the dialog says
+"reports and ideas" when one is met.
+
+The issue: the idea as its title; labels `user report` and `enhancement`
+(and `test` for the live test); the body starts with the heading "What would
+it help you do?" (the relay's own, as GitHub's feature form shows its
+answers), then the person's words as plain text, scrubbed as above, then the
+table of version, system and processor type and the line "Sent from 8th
+Rank's **Request a feature** button".
+
+**Open it on GitHub instead** opens GitHub's feature-request form
+(`issues/new?template=feature_request.yml`) with the idea as the title and as
+"Your idea", and what it would help to do, followed by the line of what the
+app adds, as "What would it help you do?" (the form has no version or system
+fields). The app opens exactly this form with exactly these fields
+(`src/lib/links.ts`, `src-tauri/src/links.rs`); a long text is cut with "…"
+to fit 6,000 characters.
+
 ## Where it runs, and how it is tested
 
 The relay is a Cloudflare Worker named `error-reports`, at
@@ -208,13 +246,17 @@ on Cloudflare. How to deploy it: `workers/error-reports/README.md`.
   relay, checks the issue (labels `error report` and `test`, no IP address,
   filed by the app), sends it again (its count goes up, no new issue, no
   comment) and closes it.
-- Report an issue: Rust tests (`src-tauri/src/error_reports/user_reports/tests.rs`:
-  the report's shape, hidden characters, limits in characters, every answer
-  of the relay, a relay that does not answer), unit tests
-  (`src/features/report/`), browser tests (`e2e/reportIssue.spec.ts`), a
-  real-app test (`e2e-app/reportIssue.test.ts`, to a local relay), the relay's
-  tests (`workers/error-reports/src/userRelay.test.ts`, `plain.test.ts`), and
-  live, by hand, `pnpm user-report:live`: a test report becomes a real issue
-  (labels `user report` and `test`), GitHub's own rendering of it is checked
-  (no picture, link, mention or HTML), and the issue is closed. It uses one of
-  this computer's three reports for the day.
+- Report an issue and Request a feature: Rust tests
+  (`src-tauri/src/error_reports/user_reports/tests.rs`: the report's shape
+  with and without `kind`, hidden characters, limits in characters, every
+  answer of the relay, a relay that does not answer), unit tests
+  (`src/features/report/`), browser tests (`e2e/reportIssue.spec.ts`,
+  `e2e/requestFeature.spec.ts`), real-app tests (`e2e-app/reportIssue.test.ts`,
+  to a local relay), the relay's tests
+  (`workers/error-reports/src/userRelay.test.ts`, `plain.test.ts`: a body
+  without `kind` as 0.6.0 sends it, `kind` values, labels, the footer, the
+  shared limits), and live, by hand, `pnpm user-report:live` (add `--feature`
+  for a feature request): a test report becomes a real issue (labels `user
+  report` and `test`, and `enhancement` for a feature request), GitHub's own
+  rendering of it is checked (no picture, link, mention or HTML), and the
+  issue is closed. It uses one of this computer's three reports for the day.

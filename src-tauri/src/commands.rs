@@ -874,8 +874,8 @@ pub async fn error_report_send(
     Ok(sent)
 }
 
-/// What "Report an issue" adds to the person's words (docs/error-reports.md):
-/// the app's version, the system and the processor type.
+/// What "Report an issue" and "Request a feature" add to the person's words
+/// (docs/error-reports.md): the app's version, the system and the processor type.
 #[tauri::command]
 pub fn user_report_about(
     state: State<'_, AppState>,
@@ -883,7 +883,8 @@ pub fn user_report_about(
     crate::error_reports::user_reports::about(&state.version)
 }
 
-/// "Report an issue": sends the title and description, with only what
+/// "Report an issue" (`kind` issue) and "Request a feature" (`kind`
+/// feature): sends the title and description, with only what
 /// `user_report_about` gives, to the relay, which files a public issue.
 /// Refused (invalidInput) when a text is empty or too long.
 #[tauri::command]
@@ -891,10 +892,12 @@ pub async fn user_report_send(
     state: State<'_, AppState>,
     title: String,
     description: String,
+    kind: crate::error_reports::user_reports::UserReportKind,
 ) -> Result<crate::error_reports::user_reports::UserReportOutcome, CommandError> {
     use crate::error_reports::user_reports as reports;
     let report = reports::prepare(
         reports::about(&state.version),
+        kind,
         &title,
         &description,
         crate::error_reports::test_mode(),
@@ -906,7 +909,7 @@ pub async fn user_report_send(
     .await
     .map_err(|e| crate::error::AppError::ErrorReport(e.to_string()))?;
     if let reports::UserReportOutcome::Sent { issue, .. } = &outcome {
-        log::info!("user report sent: issue {issue}");
+        log::info!("user report ({kind:?}) sent: issue {issue}");
     }
     Ok(outcome)
 }
@@ -1519,11 +1522,12 @@ mod ipc_tests {
         let state = tauri::Manager::state::<AppState>(&app.window);
         assert_eq!(state.report_relay, url);
 
-        // Report an issue: to the relay's /issue, with the person's words and the app's version.
+        // Report an issue: to the relay's /issue, with the person's words and the app's version,
+        // and no kind (as 0.6.0 sends it).
         let outcome = invoke(
             &app,
             "user_report_send",
-            json!({ "title": " The clock runs on ", "description": "After the mate.\r\n" }),
+            json!({ "title": " The clock runs on ", "description": "After the mate.\r\n", "kind": "issue" }),
         )
         .unwrap();
         assert_eq!(
@@ -1537,6 +1541,28 @@ mod ipc_tests {
         assert_eq!(body["description"], "After the mate.");
         assert_eq!(body["app"]["version"], state.version.as_str());
         assert_eq!(body["test"], crate::error_reports::test_mode());
+        assert!(body.get("kind").is_none(), "{body}");
+
+        // Request a feature: to the same /issue, marked as a feature.
+        let (url, relay) = crate::error_reports::tests::relay_at(
+            "/report",
+            201,
+            r#"{"issue":14,"url":"https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/14"}"#,
+        );
+        let featured = start_with(|_| {}, |state| state.with_report_relay(url));
+        let outcome = invoke(
+            &featured,
+            "user_report_send",
+            json!({ "title": "Endgames on the clock", "description": "Practise them.", "kind": "feature" }),
+        )
+        .unwrap();
+        assert_eq!(outcome["issue"], 14);
+        let request = relay.join().unwrap();
+        assert!(request.starts_with("POST /issue HTTP/1.1"), "{request}");
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["kind"], "feature");
+        assert_eq!(body["title"], "Endgames on the clock");
+        assert_eq!(body["description"], "Practise them.");
 
         // An error report: to the relay's /report; then it is not offered again in this version.
         let (url, relay) = crate::error_reports::tests::relay_at(
@@ -1566,20 +1592,33 @@ mod ipc_tests {
         assert_eq!(about["arch"], crate::error_reports::arch_name());
         assert_eq!(about.as_object().unwrap().len(), 3, "{about}");
 
-        // Refused before anything is sent.
-        for (title, description) in [
-            (" ".to_owned(), "what happened".to_owned()),
-            ("A title".to_owned(), "\n\t".to_owned()),
-            ("x".repeat(101), "what happened".to_owned()),
-            ("A title".to_owned(), "x".repeat(2001)),
+        // Refused before anything is sent, for either kind.
+        for kind in ["issue", "feature"] {
+            for (title, description) in [
+                (" ".to_owned(), "what happened".to_owned()),
+                ("A title".to_owned(), "\n\t".to_owned()),
+                ("x".repeat(101), "what happened".to_owned()),
+                ("A title".to_owned(), "x".repeat(2001)),
+            ] {
+                let err = invoke(
+                    &app,
+                    "user_report_send",
+                    json!({ "title": title, "description": description, "kind": kind }),
+                )
+                .unwrap_err();
+                assert_eq!(err["kind"], "invalidInput", "{kind} {title:?}");
+            }
+        }
+        // Only the two kinds; the window always says which (nothing reaches a relay here).
+        for args in [
+            json!({ "title": "A title", "description": "x", "kind": "bug" }),
+            json!({ "title": "A title", "description": "x", "kind": "Feature" }),
+            json!({ "title": "A title", "description": "x" }),
         ] {
-            let err = invoke(
-                &app,
-                "user_report_send",
-                json!({ "title": title, "description": description }),
-            )
-            .unwrap_err();
-            assert_eq!(err["kind"], "invalidInput", "{title:?}");
+            assert!(
+                invoke(&app, "user_report_send", args.clone()).is_err(),
+                "{args}"
+            );
         }
     }
 

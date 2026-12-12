@@ -1,9 +1,10 @@
 /**
- * Report an issue in the real app (docs/error-reports.md, "Report an issue"):
- * the built app, its real webview and its Rust side, sending to a local
- * stand-in for the relay (EIGHTH_RANK_ERROR_REPORTS_URL; the app posts to its
- * `/issue`), which records what arrives. EIGHTH_RANK_TEST_ERRORS marks the
- * report as a test, as the live test does.
+ * Report an issue and Request a feature in the real app (docs/error-reports.md,
+ * "Report an issue" and "Request a feature"): the built app, its real webview
+ * and its Rust side, sending to a local stand-in for the relay
+ * (EIGHTH_RANK_ERROR_REPORTS_URL; the app posts to its `/issue`), which records
+ * what arrives. EIGHTH_RANK_TEST_ERRORS marks the report as a test, as the
+ * live test does.
  */
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -54,27 +55,28 @@ async function startRelay(
   return { url: `http://127.0.0.1:${port}/report`, received };
 }
 
-async function openReport(relayUrl: string): Promise<App> {
+async function openReport(relayUrl: string, item = "Report an issue"): Promise<App> {
   const opened = await launchApp(freshDataHome(), true, {
     EIGHTH_RANK_TEST_ERRORS: "1",
     EIGHTH_RANK_ERROR_REPORTS_URL: relayUrl,
   });
-  const item = await opened.$('//nav[@aria-label="App"]//button[normalize-space(.)="Report an issue"]');
-  await item.waitForClickable({ timeout: 10_000 });
-  await item.click();
+  const button = await opened.$(`//nav[@aria-label="App"]//button[normalize-space(.)="${item}"]`);
+  await button.waitForClickable({ timeout: 10_000 });
+  await button.click();
   await opened.waitUntil(async () => (await dialogText(opened)).includes("Also sent: 8th Rank"), {
     timeout: 10_000,
-    timeoutMsg: "the Report an issue dialog did not open",
+    timeoutMsg: `the ${item} dialog did not open`,
   });
   return opened;
 }
 
 const dialogText = (a: App) => a.execute(() => document.querySelector('[role="dialog"]')?.textContent ?? "");
 
-async function write(a: App, title: string, description: string): Promise<void> {
-  await (await a.$('[data-testid="report-issue-title"]')).setValue(title);
+/** Writes into the dialog whose test ids start with `prefix` (report-issue or request-feature). */
+async function write(a: App, title: string, description: string, prefix = "report-issue"): Promise<void> {
+  await (await a.$(`[data-testid="${prefix}-title"]`)).setValue(title);
   // Typed line by line: a line break is the Enter key (WebDriver types "\n" as nothing).
-  const box = await a.$('[data-testid="report-issue-description"]');
+  const box = await a.$(`[data-testid="${prefix}-description"]`);
   const [first = "", ...rest] = description.split("\n");
   await box.setValue(first);
   for (const line of rest) {
@@ -138,6 +140,44 @@ describe("Report an issue in the real app", () => {
         name,
       );
     }
+  });
+
+  it("Request a feature: the idea reaches the relay's /issue marked as a feature, with nothing more about the computer", async () => {
+    const stand = await startRelay(201, {
+      issue: 4244,
+      url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/4244",
+    });
+    app = await openReport(stand.url, "Request a feature");
+    const a = app;
+    const shown = await dialogText(a);
+    expect(shown).toContain("Your idea");
+    expect(shown).toContain("What would it help you do?");
+    const about = /Also sent: 8th Rank (\S+) · (Windows|macOS|Linux) · (x86_64|aarch64)/.exec(shown);
+    expect(about, shown).not.toBeNull();
+    const [, version, system, arch] = about ?? [];
+
+    await write(
+      a,
+      "Practise endgames against the clock",
+      "I lose won endgames when time runs low.\nशतरंज ♞",
+      "request-feature",
+    );
+    await clickInDialog(a, "Send");
+    await dialogSays(a, "Your idea is now issue #4244 on GitHub.");
+
+    expect(stand.received).toHaveLength(1);
+    const [request] = stand.received;
+    expect(request?.method).toBe("POST");
+    expect(request?.path).toBe("/issue");
+    expect(request?.body).toEqual({
+      schema: 1,
+      kind: "feature",
+      app: { version, os: { Windows: "windows", macOS: "macos", Linux: "linux" }[system ?? ""], arch },
+      title: "Practise endgames against the clock",
+      description: "I lose won endgames when time runs low.\nशतरंज ♞",
+      test: true,
+    });
+    expect(request?.headers["user-agent"]).toBe(`8th-Rank/${version}`);
   });
 
   it("the relay's limit for the day is said in plain words, and what was written stays", async () => {

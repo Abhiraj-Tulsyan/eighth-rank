@@ -3,10 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { setLinkOpener } from "@/lib/links";
 import { renderWithMantine } from "@/test/render";
-import { newIssueUrl } from "./newIssueUrl";
-import { notSentMessage, ReportIssueDialog } from "./ReportIssueDialog";
-import { useReportIssueStore } from "./reportIssueStore";
-import { setUserReportBackend, type UserReportOutcome } from "./userReports";
+import { FEATURE_REQUEST_FORM, newIssueUrl } from "./newIssueUrl";
+import { notSentMessage, UserReportDialog } from "./UserReportDialog";
+import { useReportIssueStore, useRequestFeatureStore } from "./userReportStore";
+import { setUserReportBackend, type UserReportKind, type UserReportOutcome } from "./userReports";
 
 const ABOUT = { version: "0.6.0", os: "windows", arch: "x86_64" };
 const SENT: UserReportOutcome = {
@@ -15,22 +15,28 @@ const SENT: UserReportOutcome = {
   url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/321",
 };
 
-/** The dialog, opened, with a fake Rust side and browser. */
-async function openDialog(answers: UserReportOutcome[] = [SENT]) {
-  const sent: { title: string; description: string }[] = [];
+/** Both dialogs, as the app mounts them, with a fake Rust side and browser; one of them opened. */
+async function openDialog(answers: UserReportOutcome[] = [SENT], kind: UserReportKind = "issue") {
+  const sent: { title: string; description: string; kind: UserReportKind }[] = [];
   const opened: string[] = [];
   setUserReportBackend({
     about: async () => ABOUT,
-    async send(title, description) {
-      sent.push({ title, description });
+    async send(title, description, kind) {
+      sent.push({ title, description, kind });
       return answers.shift() ?? SENT;
     },
   });
   setLinkOpener(async (url) => void opened.push(url));
-  renderWithMantine(<ReportIssueDialog />);
-  useReportIssueStore.getState().open();
-  const dialog = within(await screen.findByRole("dialog", { name: "Report an issue" }));
-  await dialog.findByTestId("report-issue-about");
+  renderWithMantine(
+    <>
+      <UserReportDialog kind="issue" />
+      <UserReportDialog kind="feature" />
+    </>,
+  );
+  (kind === "feature" ? useRequestFeatureStore : useReportIssueStore).getState().open();
+  const name = kind === "feature" ? "Request a feature" : "Report an issue";
+  const dialog = within(await screen.findByRole("dialog", { name }));
+  await dialog.findByTestId(kind === "feature" ? "request-feature-about" : "report-issue-about");
   return { dialog, sent, opened };
 }
 
@@ -96,7 +102,9 @@ describe("the Report an issue dialog", () => {
     await userEvent.type(title(dialog), "Clock runs on");
     await userEvent.type(description(dialog), "After the mate{Enter}it ran on.");
     await userEvent.click(dialog.getByRole("button", { name: "Send" }));
-    expect(sent).toEqual([{ title: "Clock runs on", description: "After the mate\nit ran on." }]);
+    expect(sent).toEqual([
+      { title: "Clock runs on", description: "After the mate\nit ran on.", kind: "issue" },
+    ]);
 
     const done = within(await screen.findByRole("dialog", { name: "Sent, thank you" }));
     expect(done.getByTestId("report-issue-sent")).toHaveTextContent(
@@ -152,6 +160,27 @@ describe("the Report an issue dialog", () => {
     expect(messages.at(-1)).toBe("It could not be sent (the title must have 1 to 100 characters).");
   });
 
+  it("the day's limits count reports and ideas together, and Request a feature says so", () => {
+    expect(notSentMessage({ kind: "tooMany", limit: "you" }, "feature")).toBe(
+      "You have already sent the most reports and ideas allowed in one day. Please try again tomorrow, or open it on GitHub.",
+    );
+    expect(notSentMessage({ kind: "tooMany", limit: "today" }, "feature")).toBe(
+      "Many reports and ideas were sent today, more than can be taken in one day. Please try again tomorrow, or open it on GitHub.",
+    );
+    expect(notSentMessage({ kind: "tooMany", limit: "now" }, "feature")).toBe(
+      "You sent several reports and ideas just now. Please wait a minute and try again.",
+    );
+    // The rest is said the same way for both.
+    for (const why of [
+      { kind: "offline" },
+      { kind: "refused", reason: "x" },
+      { kind: "unavailable" },
+      { kind: "error", message: "m" },
+    ] as const) {
+      expect(notSentMessage(why, "feature")).toBe(notSentMessage(why, "issue"));
+    }
+  });
+
   it("Open it on GitHub opens the form filled in with the words so far, long text in other scripts too", async () => {
     const { dialog, opened, sent } = await openDialog();
     const long = "शतरंज की घड़ी 🙂 ".repeat(130).trim(); // 1,949 characters, far past the address limit
@@ -186,5 +215,128 @@ describe("the Report an issue dialog", () => {
     useReportIssueStore.getState().open();
     const again = within(await screen.findByRole("dialog", { name: "Report an issue" }));
     expect(title(again)).toHaveValue("Clock");
+  });
+});
+
+describe("the Request a feature dialog", () => {
+  const idea = (d: ReturnType<typeof within>) => d.getByRole("textbox", { name: "Your idea" });
+  const helps = (d: ReturnType<typeof within>) =>
+    d.getByRole("textbox", { name: "What would it help you do?" });
+  const SENT_IDEA: UserReportOutcome = {
+    kind: "sent",
+    issue: 322,
+    url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/322",
+  };
+
+  it("asks for your idea and what it would help you do, with the same line of what else is sent", async () => {
+    const { dialog } = await openDialog([SENT_IDEA], "feature");
+    expect(idea(dialog)).toHaveFocus();
+    expect(idea(dialog)).toHaveAttribute("placeholder", "For example: Practise endgames against the clock");
+    expect(helps(dialog)).toHaveAttribute(
+      "placeholder",
+      "Describe the problem or the learning goal, not only the solution.",
+    );
+    expect(
+      dialog.getByText(/^Missing something, or have an idea that would help you learn\?/),
+    ).toBeInTheDocument();
+    expect(dialog.getByTestId("request-feature-about")).toHaveTextContent(
+      "Also sent: 8th Rank 0.6.0 · Windows · x86_64",
+    );
+    expect(dialog.getByTestId("request-feature-public")).toHaveTextContent(
+      "This becomes a public issue on GitHub. Please don't write personal details.",
+    );
+    expect(dialog.getByTestId("request-feature-github")).toHaveTextContent(
+      "Want to add screenshots? Open it on GitHub instead (needs a GitHub account).",
+    );
+    expect(dialog.getAllByRole("textbox")).toHaveLength(2);
+    // Only this dialog is open.
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  it("says what is missing or too long in its own words, and sends nothing then", async () => {
+    const { dialog, sent } = await openDialog([SENT_IDEA], "feature");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(dialog.getByText("Please write your idea.")).toBeInTheDocument();
+    expect(dialog.getByText("Please say what it would help you do.")).toBeInTheDocument();
+    await userEvent.click(idea(dialog));
+    await userEvent.paste("♞".repeat(101));
+    expect(dialog.getByTestId("request-feature-title-count")).toHaveTextContent("101 / 100");
+    expect(dialog.getByText("Please shorten your idea to 100 characters.")).toBeInTheDocument();
+    await userEvent.click(helps(dialog));
+    await userEvent.paste("a".repeat(2001));
+    expect(dialog.getByTestId("request-feature-description-count")).toHaveTextContent("2,001 / 2,000");
+    expect(dialog.getByText("Please shorten this to 2,000 characters.")).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(sent).toEqual([]);
+  });
+
+  it("sends the idea as a feature request; then says thank you with its issue", async () => {
+    const { dialog, sent, opened } = await openDialog([SENT_IDEA], "feature");
+    await userEvent.type(idea(dialog), "Endgames on the clock");
+    await userEvent.type(helps(dialog), "I lose won endgames{Enter}when time runs low.");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(sent).toEqual([
+      {
+        title: "Endgames on the clock",
+        description: "I lose won endgames\nwhen time runs low.",
+        kind: "feature",
+      },
+    ]);
+    const done = within(await screen.findByRole("dialog", { name: "Sent, thank you" }));
+    expect(done.getByTestId("request-feature-sent")).toHaveTextContent(
+      "Your idea is now issue #322 on GitHub. The people who work on 8th Rank will read it.",
+    );
+    await userEvent.click(done.getByTestId("request-feature-link"));
+    expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/322"]);
+  });
+
+  it("not sent: says why, keeps the words; Open on GitHub opens the feature form; Try again sends", async () => {
+    const { dialog, sent, opened } = await openDialog(
+      [{ kind: "tooMany", limit: "you" }, SENT_IDEA],
+      "feature",
+    );
+    await userEvent.type(idea(dialog), "Endgames on the clock");
+    await userEvent.type(helps(dialog), "Practise them");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    const failed = await dialog.findByTestId("request-feature-failed");
+    expect(failed).toHaveTextContent("You have already sent the most reports and ideas allowed in one day.");
+    expect(failed).toHaveTextContent("What you wrote is still here.");
+    expect(idea(dialog)).toHaveValue("Endgames on the clock");
+
+    await userEvent.click(dialog.getByRole("button", { name: "Open on GitHub" }));
+    expect(opened).toEqual([newIssueUrl("Endgames on the clock", "Practise them", ABOUT, "feature").url]);
+    expect(opened[0]?.startsWith(`${FEATURE_REQUEST_FORM}&`)).toBe(true);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("request-feature-sent")).toBeInTheDocument();
+    expect(sent.map((s) => s.kind)).toEqual(["feature", "feature"]);
+  });
+
+  it("Open it on GitHub instead opens the feature form filled in, and sends nothing", async () => {
+    const { dialog, sent, opened } = await openDialog([SENT_IDEA], "feature");
+    await userEvent.type(idea(dialog), "Endgames on the clock");
+    await userEvent.type(helps(dialog), "Practise them");
+    await userEvent.click(dialog.getByRole("button", { name: "Open it on GitHub instead" }));
+    expect(opened).toEqual([newIssueUrl("Endgames on the clock", "Practise them", ABOUT, "feature").url]);
+    expect(sent).toEqual([]);
+  });
+
+  it("each dialog keeps its own words: an idea never turns up in Report an issue, nor the other way", async () => {
+    const { dialog } = await openDialog([SENT_IDEA], "feature");
+    await userEvent.type(idea(dialog), "Endgames on the clock");
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    useReportIssueStore.getState().open();
+    const issue = within(await screen.findByRole("dialog", { name: "Report an issue" }));
+    expect(title(issue)).toHaveValue("");
+    await userEvent.type(title(issue), "Clock");
+    await userEvent.click(issue.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    useRequestFeatureStore.getState().open();
+    const again = within(await screen.findByRole("dialog", { name: "Request a feature" }));
+    expect(idea(again)).toHaveValue("Endgames on the clock");
+    expect(useReportIssueStore.getState().title).toBe("Clock");
   });
 });

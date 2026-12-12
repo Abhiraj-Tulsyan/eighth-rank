@@ -23,6 +23,16 @@ All notable changes are listed here. The format follows
   or deletes it (after asking). Each puzzle is kept in the database (a new table; a backup is
   taken before it is added) in the form live lessons will load, and is checked by the rules every
   time it is saved and opened.
+- **Request a feature**, at the bottom of the menu under Report an issue: tell us about an idea
+  without a GitHub account. Write your idea (up to 100 characters) and what it would help you do
+  (up to 2,000), and press Send. It becomes a public issue on GitHub labelled `user report` and
+  `enhancement`, with only the app's version, your system and its processor type (shown in the
+  dialog), your words as plain text, as with Report an issue. If it cannot be sent it says why,
+  keeps what you wrote, and offers **Try again** and **Open on GitHub**; **Open it on GitHub
+  instead** opens GitHub's feature-request form with your words filled in. It shares Report an
+  issue's limits (3 a day from one computer, 50 from everyone, both kinds together). Report an
+  issue and Request a feature each keep their own words until sent. The report service takes the
+  new kind and still takes reports from 0.6.0 unchanged.
 
 ### Changed
 
