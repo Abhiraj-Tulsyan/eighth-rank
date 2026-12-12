@@ -563,7 +563,8 @@ export class Budget {
         .map(rowToLease);
       for (const l of leases) {
         const part = l.sessions[seat];
-        if (part) return { ok: true, call: l.call, session: part.session, mids: part.mids, leaseEnd: l.leaseEnd };
+        if (part)
+          return { ok: true, call: l.call, session: part.session, mids: part.mids, leaseEnd: l.leaseEnd };
       }
       return { ok: false, reason: "none" };
     }
