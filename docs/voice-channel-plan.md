@@ -108,7 +108,12 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
     An offer from the session that was replaced (it crossed the replacement) is recognised by its
     ICE ufrag and dropped; the friend's new track (a new receive mid) restarts the jitter buffer.
     A connection that never came up is never `Reconnecting`: `CannotConnect` at the connect
-    timeout, as before.
+    timeout, as before. After a loss or a replacement the friend's next frame is said as heard
+    again (found through Cloudflare's SFU in `pnpm voice:live`: a replacement made while the sound
+    flowed left a gap shorter than the 3 s that says "not hearing", and the call stayed "not
+    arriving"). Seen there too: Cloudflare keeps a force-closed subscription's section in later
+    offers (still `sendonly`) and gives the new subscription a new mid; each session keeps its ICE
+    ufrag across renegotiations, which is what tells a stale offer.
   - The call machine (`call.rs`, sans-I/O) owns the schedule, so the simulations test it: phase
     `reconnecting` ("Reconnecting voice…"); a replacement 2 s after the loss, then after 4, 8,
     16, 16 s; give up 60 s after the loss: "Voice was lost." here and (`CallEndWhy::Lost`) at the
