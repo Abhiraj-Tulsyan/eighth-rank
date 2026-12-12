@@ -90,7 +90,8 @@ pub fn devices() -> Devices {
 /// Most sound waiting in either direction (200 ms): older sound is dropped,
 /// so a slow consumer never builds up delay.
 const MAX_QUEUED_MS: usize = 200;
-/// Sound the speaker waits for before it starts (again).
+/// Sound the speaker waits for before it starts (and again after more than
+/// [`MAX_QUEUED_MS`] of nothing to play).
 const PRIME_MS: usize = 40;
 
 type Queue = Arc<Mutex<VecDeque<f32>>>;
@@ -200,23 +201,37 @@ where
 }
 
 /// Fills the speaker's buffers from the queue (mono, at the device's rate):
-/// the same sample in every channel. After running dry it waits for 40 ms of
-/// sound before playing again, so a late frame makes one short gap instead
-/// of a crackle of small ones.
-struct Speaker {
+/// the same sample in every channel. It starts once 40 ms are queued.
+///
+/// When it runs dry (the channel's thread came late: a busy computer) it
+/// plays silence and keeps its place: the sound that then comes late for
+/// those moments is skipped, so what plays stays exactly as far behind what
+/// the channel gave it as before. The echo canceller takes what the channel
+/// gives as its reference: had the speaker waited for 40 ms again, the echo
+/// would come back later than that reference by the gap, at every gap, and
+/// the canceller would lose it each time (a busy computer then sent the
+/// friend's voice back: 18 dB taken out instead of 60). After more than
+/// 200 ms of nothing (the friend's sound stopped, not late) it starts again
+/// from 40 ms.
+pub(crate) struct Speaker {
     prime: usize,
     primed: bool,
+    /// Moments played as silence whose sound has not come yet (to skip).
+    owed: usize,
+    max_owed: usize,
 }
 
 impl Speaker {
-    fn new(rate: u32) -> Speaker {
+    pub(crate) fn new(rate: u32) -> Speaker {
         Speaker {
             prime: rate as usize * PRIME_MS / 1000,
             primed: false,
+            owed: 0,
+            max_owed: rate as usize * MAX_QUEUED_MS / 1000,
         }
     }
 
-    fn fill<T: Sample + FromSample<f32>>(
+    pub(crate) fn fill<T: Sample + FromSample<f32>>(
         &mut self,
         q: &mut VecDeque<f32>,
         data: &mut [T],
@@ -224,9 +239,22 @@ impl Speaker {
     ) {
         self.primed = self.primed || q.len() >= self.prime;
         for frame in data.chunks_mut(channels.max(1)) {
-            let sample = if self.primed { q.pop_front() } else { None };
-            // Ran dry: wait for 40 ms again.
-            self.primed &= sample.is_some();
+            let mut sample = None;
+            if self.primed {
+                // What came too late for its moment is skipped.
+                let late = self.owed.min(q.len());
+                q.drain(..late);
+                self.owed -= late;
+                sample = q.pop_front();
+                if sample.is_none() {
+                    self.owed += 1;
+                    if self.owed > self.max_owed {
+                        // Not late: nothing to play. Start again from 40 ms.
+                        self.primed = false;
+                        self.owed = 0;
+                    }
+                }
+            }
             frame.fill(T::from_sample(sample.unwrap_or(0.0)));
         }
     }
@@ -525,10 +553,9 @@ mod tests {
         assert_eq!(q, [0.5, 0.5], "no channels count as one");
     }
 
-    /// Mono out: the same sample in every channel; after running dry, the
-    /// speaker waits for 40 ms of sound before it plays again.
+    /// Mono out: the same sample in every channel, from 40 ms queued on.
     #[test]
-    fn mono_out_fills_every_channel_and_waits_after_running_dry() {
+    fn mono_out_fills_every_channel_once_40_ms_are_queued() {
         let mut s = Speaker::new(1_000); // 40 samples of 40 ms at 1 kHz
         let mut q: VecDeque<f32> = std::iter::repeat_n(0.5, 39).collect();
         let mut out = [1.0f32; 4];
@@ -540,17 +567,46 @@ mod tests {
         let mut stereo16 = [0i16; 6];
         s.fill(&mut q, &mut stereo16, 3);
         assert!(stereo16.iter().all(|&v| v == stereo16[0] && v > 16_000));
-        // Ran dry: silence, then nothing until 40 ms are queued again.
-        let mut q: VecDeque<f32> = std::iter::repeat_n(0.5, 2).collect();
-        let mut out = [1.0f32; 4];
+        let mut u8out = [0u8; 2];
+        Speaker::new(1_000).fill(&mut VecDeque::new(), &mut u8out, 1);
+        assert_eq!(u8out, [128, 128], "silence in unsigned samples");
+    }
+
+    /// Run dry, the speaker plays silence and keeps its place: what comes
+    /// late for those moments is skipped, and the sound after it plays at
+    /// its own moment (as far behind as before: the echo canceller's
+    /// reference keeps its delay). After more than 200 ms of nothing it
+    /// starts again from 40 ms.
+    #[test]
+    fn run_dry_the_speaker_keeps_its_place() {
+        let mut s = Speaker::new(1_000);
+        // Samples numbered by the moment they are for: 1, 2, 3…
+        let mut q: VecDeque<f32> = (1..=40).map(|i| i as f32).collect();
+        let mut out = [0.0f32; 38];
         s.fill(&mut q, &mut out, 1);
-        assert_eq!(out, [0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(out[37], 38.0);
+        // Two left, then dry for 3 moments (41, 42, 43): silence.
+        let mut out = [9.0f32; 5];
+        s.fill(&mut q, &mut out, 1);
+        assert_eq!(out, [39.0, 40.0, 0.0, 0.0, 0.0]);
+        // 41 to 50 come late: 41 to 43 are skipped, 44 plays at its moment.
+        q.extend((41..=50).map(|i| i as f32));
+        let mut out = [0.0f32; 3];
+        s.fill(&mut q, &mut out, 1);
+        assert_eq!(out, [44.0, 45.0, 46.0]);
+        // Nothing for longer than 200 ms: it waits for 40 ms again.
+        let mut long = [1.0f32; 210];
+        s.fill(&mut q, &mut long, 1);
+        assert_eq!(&long[..4], &[47.0, 48.0, 49.0, 50.0]);
+        assert!(long[4..].iter().all(|&v| v == 0.0));
+        q.extend(std::iter::repeat_n(0.5, 39));
+        let mut out = [1.0f32; 2];
+        s.fill(&mut q, &mut out, 1);
+        assert_eq!(out, [0.0, 0.0], "not 40 ms yet: nothing skipped");
         q.push_back(0.5);
         s.fill(&mut q, &mut out, 1);
-        assert_eq!(out, [0.0; 4]);
-        let mut u8out = [0u8; 2];
-        s.fill(&mut VecDeque::new(), &mut u8out, 1);
-        assert_eq!(u8out, [128, 128], "silence in unsigned samples");
+        assert_eq!(out, [0.5, 0.5]);
+        assert_eq!(q.len(), 38);
     }
 
     /// A microphone or speaker the system refuses (privacy settings), that
