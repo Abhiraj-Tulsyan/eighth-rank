@@ -20,6 +20,7 @@ import {
   offerSdp,
   type Relay,
   readStamped,
+  receiptAndFrame,
   resend,
   resume,
   SUBPROTOCOL,
@@ -619,6 +620,47 @@ export const scenarios: Scenario[] = [
       await relay.advance(1000);
       await create(relay, room);
       await (await resume(relay, room, old.tickets.creator)).refused("in-use");
+    },
+  },
+  {
+    name: "both seats send in the same instant: distinct rising stamps, and both sides see the same order",
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      await relay.advance(1000);
+      let last = g.started;
+      for (let seq = 1; seq <= 5; seq++) {
+        // Neither waits for the other (nor for the relay): the same instant on a frozen clock.
+        const a = sealed("creator", 1, seq);
+        const b = sealed("joiner", 1, seq);
+        g.creator.send(a);
+        g.joiner.send(b);
+        const creator = await receiptAndFrame(g.creator);
+        const joiner = await receiptAndFrame(g.joiner);
+        expect(creator.forwarded.frame).toEqual(b);
+        expect(joiner.forwarded.frame).toEqual(a);
+        // Each frame has one stamp: the sender's receipt and the copy forwarded carry the same.
+        const stampA = creator.receipt.stamp as number;
+        const stampB = joiner.receipt.stamp as number;
+        expect(joiner.forwarded.stamp).toBe(stampA);
+        expect(creator.forwarded.stamp).toBe(stampB);
+        // Distinct, and above every stamp before (the clock stood still: the relay counts up by 1).
+        expect(stampA).not.toBe(stampB);
+        expect(Math.min(stampA, stampB)).toBeGreaterThan(last);
+        expect(Math.abs(stampA - stampB)).toBe(1);
+        last = Math.max(stampA, stampB);
+        // The same order on both sides: by stamp (a tie would go to the creator; there is none).
+        const order = (frames: { stamp: number; who: string }[]) =>
+          frames.sort((x, y) => x.stamp - y.stamp).map((f) => f.who);
+        const creatorSide = order([
+          { stamp: stampA, who: "creator" },
+          { stamp: creator.forwarded.stamp, who: "joiner" },
+        ]);
+        const joinerSide = order([
+          { stamp: joiner.forwarded.stamp, who: "creator" },
+          { stamp: stampB, who: "joiner" },
+        ]);
+        expect(creatorSide).toEqual(joinerSide);
+      }
     },
   },
   {

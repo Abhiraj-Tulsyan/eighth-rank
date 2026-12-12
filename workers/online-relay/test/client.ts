@@ -342,6 +342,25 @@ export async function within<T>(ms: number, promise: Promise<T>, what = "an answ
   }
 }
 
+/**
+ * What one seat sees when both seats sent a sealed frame at once: its own
+ * receipt and the other seat's frame, in whichever order they came.
+ */
+export async function receiptAndFrame(app: App) {
+  let receipt: Json | null = null;
+  let forwarded: ReturnType<typeof readStamped> | null = null;
+  while (!receipt || !forwarded) {
+    const event = await app.event();
+    if (event.kind === "binary" && !forwarded) forwarded = readStamped(event.bytes);
+    else if (event.kind === "text" && !receipt) {
+      const value = JSON.parse(event.text) as Json;
+      if (value.type !== "receipt") throw new Error(`expected a receipt, got ${event.text}`);
+      receipt = value;
+    } else throw new Error(`unexpected ${describe(event)}`);
+  }
+  return { receipt, forwarded };
+}
+
 /** Sends a sealed frame and reads its receipt, and (if the other seat is there) the forwarded frame. */
 export async function move(from: App, to: App | null, role: Role, game: number, seq: number) {
   const frame = sealed(role, game, seq);
