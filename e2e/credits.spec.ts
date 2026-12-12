@@ -49,6 +49,18 @@ test.describe("credits", () => {
     ]);
     await expect(page).toHaveURL(/#\/credits$/); // the window itself never navigates away
 
+    // What voice calls are made with, and the service that carries them.
+    const calls = page.getByRole("list", { name: "Voice calls" });
+    await expect(
+      calls
+        .getByRole("listitem")
+        .filter({ hasText: "Opus (libopus 1.6.1)" })
+        .getByRole("link", { name: "BSD-3-Clause" }),
+    ).toHaveAttribute("href", "https://opensource.org/license/bsd-3-clause");
+    await expect(calls.getByRole("listitem").filter({ hasText: "Cloudflare Realtime" })).toContainText(
+      "An online service, not part of the app (Cloudflare's terms)",
+    );
+
     // Every library, with its version and licence, once the list is opened.
     await page.getByTestId("credits-libraries").click();
     const js = page.getByRole("table", { name: "JavaScript packages" });

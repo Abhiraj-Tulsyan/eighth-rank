@@ -3,8 +3,9 @@
  * it comes from and its licence (shown on the Credits page, opened from the
  * status bar). The facts come from the repository: README "Built with",
  * src/features/learn/data/README.md, src/assets/sounds/CREDITS.md,
- * scripts/engines.lock.json, the voice pack (src-tauri/src/voice) and each
- * package's own licence field. Every library, with its version and licence,
+ * scripts/engines.lock.json, the voice pack (src-tauri/src/voice), the voice
+ * calls' crate (src-tauri/crates/talk/Cargo.toml) and each package's own
+ * licence field. Every library, with its version and licence,
  * is also in libraries.json (written by scripts/credits-libraries.mjs).
  */
 
@@ -18,6 +19,7 @@ export const LICENCES = {
   apache2: { name: "Apache-2.0", url: "https://www.apache.org/licenses/LICENSE-2.0" },
   mit: { name: "MIT", url: "https://opensource.org/license/mit" },
   mitOrApache2: { name: "MIT or Apache-2.0", url: "https://opensource.org/license/mit" },
+  bsd3: { name: "BSD-3-Clause", url: "https://opensource.org/license/bsd-3-clause" },
   sqlite: { name: "Public domain", url: "https://sqlite.org/copyright.html" },
 } as const;
 
@@ -152,6 +154,50 @@ export const CREDIT_GROUPS: CreditGroup[] = [
         usedFor: "Running the voice models on your computer",
         source: { label: "onnxruntime.ai", url: "https://onnxruntime.ai" },
         licence: LICENCES.mit,
+      },
+    ],
+  },
+  {
+    title: "Voice calls",
+    about: "Used only in a call during an online game, after your friend accepts it.",
+    credits: [
+      {
+        name: "Opus (libopus 1.6.1)",
+        usedFor: "Compressing the sound of your voice to send it, and opening your friend's",
+        source: { label: "opus-codec.org", url: "https://opus-codec.org" },
+        licence: LICENCES.bsd3,
+        note: "Built from source into the app (through the opusic-sys crate).",
+      },
+      {
+        name: "str0m",
+        usedFor: "The WebRTC connection that carries the call (ICE, DTLS, SRTP, RTP)",
+        source: { label: "github.com/algesten/str0m", url: "https://github.com/algesten/str0m" },
+        licence: LICENCES.mitOrApache2,
+      },
+      {
+        name: "sframe",
+        usedFor: "Encrypting each piece of the call end to end (SFrame, RFC 9605)",
+        source: {
+          label: "github.com/TobTheRock/sframe-rs",
+          url: "https://github.com/TobTheRock/sframe-rs",
+        },
+        licence: LICENCES.mitOrApache2,
+      },
+      {
+        name: "cpal",
+        usedFor: "The microphone and the speaker",
+        source: { label: "github.com/RustAudio/cpal", url: "https://github.com/RustAudio/cpal" },
+        licence: LICENCES.apache2,
+      },
+      {
+        name: "Cloudflare Realtime",
+        usedFor:
+          "The service that passes the call's sound between the two apps; it cannot hear it, as the voice is encrypted end to end",
+        source: {
+          label: "developers.cloudflare.com/realtime",
+          url: "https://developers.cloudflare.com/realtime/",
+        },
+        licence: { name: "An online service, not part of the app (Cloudflare's terms)" },
       },
     ],
   },

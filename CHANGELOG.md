@@ -41,8 +41,8 @@ All notable changes are listed here. The format follows
 - **Credits**, a page opened from the status bar (bottom right): every piece 8th Rank ships that
   others made, what it is used for, where it comes from and its licence (the engine, the board and
   pieces, the rules library, the puzzles, the openings, the championship games, the voice models,
-  the app's libraries and sounds), and the full list of open-source libraries with their versions
-  and licences.
+  what voice calls are made with and the service that carries them, the app's libraries and
+  sounds), and the full list of open-source libraries with their versions and licences.
 - **Request a feature**, at the bottom of the menu under Report an issue: tell us about an idea
   without a GitHub account. Write your idea (up to 100 characters) and what it would help you do
   (up to 2,000), and press Send. It becomes a public issue on GitHub labelled `user report` and

@@ -66,6 +66,20 @@ describe("the credits", () => {
     expect(espeak?.[2]).toBe("GPL-3.0-or-later");
     expect(credit("eSpeak NG (espeak-ng-rs)").licence).toBe(LICENCES.gpl3Later);
 
+    // Voice calls: each crate's own licence field (libraries.json, from Cargo.lock), and the
+    // Opus library itself, built from the source opusic-sys bundles (its COPYING: BSD-3-Clause).
+    const crateLicence = (name: string) => libraries.rust.find(([n]) => n === name)?.[2];
+    expect(crateLicence("opusic-sys")).toBe("BSD-3-Clause");
+    expect(credit("Opus (libopus 1.6.1)").licence).toBe(LICENCES.bsd3);
+    expect(crateLicence("str0m")).toBe("MIT OR Apache-2.0");
+    expect(credit("str0m").licence).toBe(LICENCES.mitOrApache2);
+    expect(crateLicence("sframe")).toBe("MIT/Apache-2.0");
+    expect(credit("sframe").licence).toBe(LICENCES.mitOrApache2);
+    expect(crateLicence("cpal")).toBe("Apache-2.0");
+    expect(credit("cpal").licence).toBe(LICENCES.apache2);
+    // A service the calls pass through: nothing of it is shipped, so no licence text to link.
+    expect(credit("Cloudflare Realtime").licence.url).toBeUndefined();
+
     // The data files (src/features/learn/data/README.md).
     const data = read("src", "features", "learn", "data", "README.md");
     expect(data).toContain("Licence: **CC0 1.0**");
@@ -118,6 +132,7 @@ describe("the list of all libraries (scripts/credits-libraries.mjs)", () => {
       expect(js.get(name)?.version, name).toBe(version);
     expect(js.get("chessops")?.licence).toBe("GPL-3.0-or-later");
     const rust = new Set(libraries.rust.map(([name]) => name));
-    for (const name of ["tauri", "rusqlite", "ort", "espeak-ng"]) expect(rust.has(name), name).toBe(true);
+    for (const name of ["tauri", "rusqlite", "ort", "espeak-ng", "str0m", "sframe", "opus", "cpal"])
+      expect(rust.has(name), name).toBe(true);
   });
 });
