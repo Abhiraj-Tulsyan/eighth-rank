@@ -578,6 +578,7 @@ rate bucket each; allowed only on a seat of a started game, anything else 4400
 | `voice-check` | `call` | could a call start now? (asked before ringing the friend; nothing is reserved) |
 | `voice-open` | `call`, `sdp` (the app's offer: one audio section to publish) | this seat joins the call: publish its microphone |
 | `voice-answer` | `call`, `sdp` (the app's answer) | the answer to the relay's `voice-offer` |
+| `voice-replace` | `call`, `sdp` (a new offer: one audio section to publish) | this seat's voice connection was lost: a new session replaces its old one |
 | `voice-close` | `call` | hang up |
 
 Relay → app (each also has `now`):
@@ -596,15 +597,15 @@ this month."); `off` a voice setting is missing or not valid; `service`
 Cloudflare's API or the Budget object failed; `busy` this seat already opened
 this call (the last three: "Voice is not available right now.").
 
-`why`: `hangup` a seat sent `voice-close`; `left` a seat left the room or lost
-its connection (§10, 23); `max-length` the longest call
+`why`: `hangup` a seat sent `voice-close`; `left` a seat left the room (its app
+closed with 1000, or the relay closed it); `max-length` the longest call
 (`VOICE_MAX_CALL_MINUTES`) was reached; `expired` the call's lease ran out with
 nobody renewing it; `replaced` a new call in the room, or a new connection took
 a seat; `error` Cloudflare refused a subscription or a renegotiation.
 
-A malformed voice message (a `call` that is not a tag; `voice-open` or
-`voice-answer` without an `sdp` string starting `v=0`; an offer whose audio
-section has no `a=mid:`) closes **4400** `bad-json`.
+A malformed voice message (a `call` that is not a tag; `voice-open`,
+`voice-answer` or `voice-replace` without an `sdp` string starting `v=0`; an
+offer whose audio section has no `a=mid:`) closes **4400** `bad-json`.
 
 ### 11.3 What the room does, in order
 
@@ -638,17 +639,44 @@ header `Authorization: Bearer <REALTIME_APP_SECRET>`; a non-2xx answer or an
 3. **`voice-answer`** from X, with a subscription waiting for it:
    `PUT sessions/<X>/renegotiate {"sessionDescription":{"type":"answer","sdp":…}}`
    → `voice-peer on` to X. A failure ends the call (`error`). Late or repeated:
-   dropped quietly.
+   dropped quietly. **One offer at a time per session** (Cloudflare: "Serialize
+   mutations that target the same SFU session", else 406): a subscription that
+   must be made again while X's offer waits for its answer (Y replaced its track
+   meanwhile) is made once this answer came: the old subscription closed
+   (`force: true`), a new one to Y's new track, its offer to X.
+3a. **`voice-replace`** from X (its voice connection was lost: Wi-Fi to a
+   hotspot, a sleep; docs/voice-channel-plan.md §4.6):
+   1. settings not valid → `off`;
+   2. X holds no part of the call: if Y is in it, as `voice-open` (X's part was
+      lost, the lease is found); else `voice-closed hangup` to X only;
+   3. X's old tracks (its publish and its subscription) closed with
+      `force: true`, and Y's subscription to X's old track (now, or once Y's
+      waiting offer is answered);
+   4. `POST sessions/new` and `POST sessions/<X'>/tracks/new` (local, the new
+      offer's mid, the same track name); a failure → `voice-unavailable service`
+      and the call ends (`error`);
+   5. no new lease (the call's goes on: the ledger counts listeners, not
+      sessions); Budget `/voice/sessions` records X's new session in place of
+      the old; `voice-answer` to X; then each is subscribed to the other again
+      as in 2.6. Counted `voice.replaced`.
 4. **`voice-close`**: the call ends (`hangup`). For a call the room no longer
    has: `voice-closed hangup` to the sender only.
 5. **A call ends** (any `why`): for each seat in it,
    `PUT sessions/<S>/tracks/close {"tracks":[{"mid":…}…],"force":true}` (no SDP;
    best effort: a failure changes nothing); both seats' parts are forgotten;
-   Budget `POST /voice/end` (the period keeps what the call used); `voice-closed`
-   to both seats that are still connected.
-6. **A seat leaves** (closed by the app, the network or the relay, or the room's
-   12 hours): its call ends (`left`). A seat taken by a new connection (4001):
-   its call ends (`replaced`), after the new connection's `resumed`.
+   Budget `POST /voice/end {room, call, closed}` (the period keeps what the call
+   used; the Budget closes the tracks of any session not in `closed`, a seat
+   away whose part is only in the ledger); `voice-closed` to both seats that are
+   still connected.
+6. **A seat leaves the room** (its app closes with 1000, or the relay closes it,
+   or the room's 12 hours): its call ends (`left`). A connection that is only
+   **lost** (1006, or the app's 4000 while it reconnects) keeps the call: the
+   media does not go through the relay; the friend hears `peer away` only. The
+   seat's part comes back with its resume: from the old connection if that is
+   still open (4001: its part moves to the new connection), else from the
+   Budget's ledger (`POST /voice/seat {room, seat}`; counted `voice.rebuilt`).
+   A seat that never comes back: the friend's app ends the call (its friend away
+   a minute), or the lease runs out (the Budget's alarm).
 7. **Renewal**: at a message from either seat, when the call's lease has under 5
    minutes left: Budget `POST /voice/renew`. `max-length` or `expired` → the call
    ends with it; unreachable → tried again 30 s later; the call goes on. (The
@@ -702,5 +730,6 @@ refuses new calls before `VOICE_MONTHLY_LIMIT_GB`, from its own estimate:
 
 Budget requests (rooms only): `POST /voice/check`, `/voice/start {room, call}`,
 `/voice/sessions {room, call, seat, session, mids}`, `/voice/renew {room, call}`,
-`/voice/end {room, call}`; answers `{"ok":true}` (`leaseEnd` with start and
-renew) or `{"ok":false,"reason":"off"|"month"|"expired"|"max-length"}`.
+`/voice/end {room, call, closed}`, `/voice/seat {room, seat}`; answers
+`{"ok":true}` (`leaseEnd` with start and renew; `call`, `session`, `mids`,
+`leaseEnd` with seat) or `{"ok":false,"reason":"off"|"month"|"expired"|"max-length"|"none"}`.

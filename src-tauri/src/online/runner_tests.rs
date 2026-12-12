@@ -1175,6 +1175,8 @@ struct ToneMedia {
     hz: f32,
     recordings: Mutex<Vec<talk::audio::Recording>>,
     stats: Arc<Mutex<Vec<talk::Stats>>>,
+    /// Each channel's handle (a test replaces its connection through it).
+    handles: Mutex<Vec<talk::ChannelHandle>>,
 }
 
 struct ToneCall {
@@ -1211,6 +1213,7 @@ impl CallMedia for ToneMedia {
         let audio = talk::TestAudio::tone(self.hz, 0.3);
         self.recordings.lock().unwrap().push(audio.recording());
         let channel = crate::online::media::join_channel(config, sink, Some(Box::new(audio)))?;
+        self.handles.lock().unwrap().push(channel.handle());
         Ok(Box::new(ToneCall {
             channel,
             stats: self.stats.clone(),
@@ -1232,6 +1235,7 @@ async fn a_call_through_the_real_cloudflare_sfu() {
                 hz,
                 recordings: Mutex::default(),
                 stats: Arc::default(),
+                handles: Mutex::default(),
             })
         })
         .collect();
@@ -1262,15 +1266,35 @@ async fn a_call_through_the_real_cloudflare_sfu() {
     }
     // Four seconds of talking each way.
     tokio::time::sleep(Duration::from_secs(4)).await;
-    for (i, media) in medias.iter().enumerate() {
-        let heard = media.recordings.lock().unwrap()[0].last(48_000);
-        let (mine, friends) = (tones[i], tones[1 - i]);
-        let (f, m) = (goertzel(&heard, friends), goertzel(&heard, mine));
-        assert!(
-            f > 20.0 * m.max(1e-6) && f > 1.0,
-            "app {i} hears its friend's {friends} Hz (power {f}) over its own {mine} Hz ({m})"
-        );
+    let hears_friend = |when: &str| {
+        for (i, media) in medias.iter().enumerate() {
+            let heard = media.recordings.lock().unwrap()[0].last(48_000);
+            let (mine, friends) = (tones[i], tones[1 - i]);
+            let (f, m) = (goertzel(&heard, friends), goertzel(&heard, mine));
+            assert!(
+                f > 20.0 * m.max(1e-6) && f > 1.0,
+                "{when}: app {i} hears its friend's {friends} Hz (power {f}) over its own {mine} Hz ({m})"
+            );
+        }
+    };
+    hears_friend("at first");
+    // A's connection is replaced in the middle of the call, as after a lost
+    // network: a new socket, peer connection and Cloudflare session
+    // (voice-replace through the relay); both are heard again on it.
+    let played = |i: usize| medias[i].recordings.lock().unwrap()[0].len();
+    let before = (played(0), played(1));
+    medias[0].handles.lock().unwrap()[0].replace();
+    a.wait_call("reconnecting", |c| c.phase == CallPhase::Reconnecting)
+        .await;
+    for app in [&a, &b] {
+        app.wait_long("back in the call, hearing", 30_000, |e| {
+            last_call(e).is_some_and(|c| c.phase == CallPhase::InCall && c.hearing)
+        })
+        .await;
     }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(played(0) > before.0 + 96_000 && played(1) > before.1 + 96_000);
+    hears_friend("after the replacement");
     a.online.call(CallAction::HangUp).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("the call over", |c| c.phase == CallPhase::Idle)
