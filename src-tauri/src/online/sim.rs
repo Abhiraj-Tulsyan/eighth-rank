@@ -2382,6 +2382,8 @@ impl Net {
                 let c = &mut self.apps[app].call;
                 if self.media_blocked[app] && c.up && c.generation == generation {
                     c.up = false;
+                    // As `talk`: a loss starts hearing again from nothing.
+                    c.hearing = false;
                     c.pending.push_back(super::call::CallInput::Media(
                         super::call::MediaEvent::Reconnecting,
                     ));
@@ -2553,6 +2555,8 @@ impl Net {
                         c.replaces += 1;
                         c.up = false;
                         c.listening_to = None;
+                        // As `talk`: the new connection's first frame is said as heard.
+                        c.hearing = false;
                         let offer = c.offer(app);
                         c.pending.push_back(CallInput::Media(MediaEvent::Signal(
                             MediaSignalOut::Replace {

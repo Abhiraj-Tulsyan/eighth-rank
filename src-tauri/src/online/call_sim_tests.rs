@@ -429,6 +429,38 @@ fn a_friend_whose_voice_does_not_arrive_is_asked_to_reconnect() {
     assert!(!net.apps[1].call.view.as_ref().unwrap().not_arriving);
 }
 
+/// A replacement while everything works (the friend asked, or a forced one
+/// as the live test makes): the call says "Reconnecting voice…", is back in
+/// the call, and hears again (found through Cloudflare: the call stayed "not
+/// arriving" although the sound flowed, because "heard" was never said again).
+#[test]
+fn a_replacement_while_all_is_well_comes_back_hearing() {
+    let mut net = in_call(801);
+    let generation = net.apps[0].call.generation;
+    // As the friend's ask does: A replaces at once.
+    let call = current(&net, 0).unwrap();
+    net.apps[0]
+        .call
+        .pending
+        .push_back(crate::online::call::CallInput::Peer {
+            stamp: u64::MAX / 2,
+            message: crate::online::message::CallMessage::Reconnect { call },
+        });
+    // (A press makes the app take what waits for its call machine now.)
+    net.call_press(0, CallAction::Dismiss).unwrap();
+    net.run_for(300);
+    assert!(net.apps[0].call.generation > generation, "a new connection");
+    net.run_for(5_000);
+    for app in 0..2 {
+        assert_eq!(phase(&net, app), Some(CallPhase::InCall), "{app}");
+        assert!(hearing(&net, app), "app {app} hears again");
+        assert!(!net.apps[app].call.view.as_ref().unwrap().not_arriving);
+    }
+    net.run_for(15_000);
+    assert_eq!(net.apps[0].call.replaces, 1, "no more replacements");
+    assert_eq!(net.apps[1].call.replaces, 0);
+}
+
 /// What the people do: any press, at any time, by either.
 fn press_at_random(net: &mut Net, dice: &mut Dice) {
     let app = dice.between(0, 2) as usize;

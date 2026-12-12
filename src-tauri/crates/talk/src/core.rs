@@ -241,6 +241,10 @@ impl Core {
         self.last_rx = None;
         self.answered_at = None;
         self.rtc_wake = now;
+        // The friend's first frame on the new connection is said as heard
+        // (the owner counted the replacement as not hearing).
+        self.hearing = false;
+        self.last_heard = None;
         if self.was_connected {
             self.replaced = true;
             self.set_state(ChannelState::Reconnecting);
@@ -414,9 +418,12 @@ impl Core {
     }
 
     /// The connection that was up is gone: wait for [`Core::replace`].
+    /// Hearing starts again from nothing: the owner takes a loss as "not
+    /// hearing", so the friend's next frame is said as heard again.
     fn lose(&mut self) {
         if self.state == ChannelState::Connected {
             self.replaced = false;
+            self.hearing = false;
             self.set_state(ChannelState::Reconnecting);
         }
     }

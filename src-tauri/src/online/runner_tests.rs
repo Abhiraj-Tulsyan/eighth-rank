@@ -1182,10 +1182,38 @@ struct ToneMedia {
 struct ToneCall {
     channel: talk::Channel,
     stats: Arc<Mutex<Vec<talk::Stats>>>,
+    hz: f32,
+}
+
+/// An SDP in short, for the live test's log: its ICE ufrag and each
+/// section's mid and direction (no address, no key).
+fn sdp_summary(sdp: &str) -> String {
+    let mut out = Vec::new();
+    for line in sdp.lines().map(str::trim_end) {
+        if let Some(u) = line.strip_prefix("a=ice-ufrag:") {
+            out.push(format!("ufrag {u}"));
+        } else if let Some(m) = line.strip_prefix("a=mid:") {
+            out.push(format!("mid {m}"));
+        } else if matches!(
+            line,
+            "a=sendonly" | "a=recvonly" | "a=sendrecv" | "a=inactive"
+        ) {
+            out.push(line[2..].to_owned());
+        } else if line.starts_with("m=") {
+            out.push(line.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        }
+    }
+    out.join(", ")
 }
 
 impl MediaCall for ToneCall {
     fn signal(&self, signal: crate::online::call::MediaSignalIn) {
+        use crate::online::call::MediaSignalIn as S;
+        let (kind, sdp) = match &signal {
+            S::Answer { sdp } => ("answer", sdp),
+            S::Offer { sdp } => ("offer", sdp),
+        };
+        println!("[live {}] in: {kind}: {}", self.hz, sdp_summary(sdp));
         self.channel.signal(crate::online::media::to_talk(signal));
     }
     fn set_muted(&self, muted: bool) {
@@ -1212,9 +1240,25 @@ impl CallMedia for ToneMedia {
     ) -> Result<Box<dyn MediaCall>, crate::online::call::MediaProblem> {
         let audio = talk::TestAudio::tone(self.hz, 0.3);
         self.recordings.lock().unwrap().push(audio.recording());
-        let channel = crate::online::media::join_channel(config, sink, Some(Box::new(audio)))?;
+        let hz = self.hz;
+        let logged: crate::online::media::MediaSink = Arc::new(move |out: MediaOut| {
+            use crate::online::call::{MediaEvent as E, MediaSignalOut as O};
+            match &out {
+                MediaOut::Event(E::Signal(O::Publish { offer } | O::Replace { offer })) => {
+                    println!("[live {hz}] out: offer: {}", sdp_summary(offer));
+                }
+                MediaOut::Event(E::Signal(O::Answer { sdp })) => {
+                    println!("[live {hz}] out: answer: {}", sdp_summary(sdp));
+                }
+                MediaOut::Event(e) => println!("[live {hz}] event: {e:?}"),
+                _ => {}
+            }
+            sink(out);
+        });
+        let channel = crate::online::media::join_channel(config, logged, Some(Box::new(audio)))?;
         self.handles.lock().unwrap().push(channel.handle());
         Ok(Box::new(ToneCall {
+            hz,
             channel,
             stats: self.stats.clone(),
         }))

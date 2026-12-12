@@ -758,6 +758,51 @@ fn a_blocked_path_is_replaced_and_the_call_is_heard_again_on_new_sessions() {
     b.channel.leave();
 }
 
+/// A replacement made while everything works (the friend's app asked for
+/// it, or Cloudflare's session was replaced in a live test): the old
+/// connection goes at once, so the friend's audio stops for less than the
+/// 3 s that would say "not hearing". The new connection's first frame is
+/// still said as heard: the owner took the replacement as "not hearing".
+/// (Found through Cloudflare's real SFU: the call stayed "not arriving"
+/// although the audio flowed.)
+#[test]
+fn a_replacement_while_all_is_well_says_hearing_again() {
+    let (_sfu, board, a, b) = call();
+    wait("the call", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    let heard = |side: &Side| {
+        side.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| **e == Event::Hearing { ok: true })
+            .count()
+    };
+    let before = heard(&a);
+    a.channel.replace();
+    wait("A's replacement", Duration::from_secs(5), || {
+        board.replaced() == 1
+    });
+    wait(
+        "A hears again, and says so",
+        Duration::from_secs(10),
+        || heard(&a) > before,
+    );
+    let events = a.events.lock().unwrap().clone();
+    let lost = events
+        .iter()
+        .rposition(|e| *e == Event::State(ChannelState::Reconnecting))
+        .unwrap();
+    assert!(events[lost..].contains(&Event::State(ChannelState::Connected)));
+    assert!(events[lost..].contains(&Event::Hearing { ok: true }));
+    wait("both hear", Duration::from_secs(10), || {
+        hears(&b, A_HZ) && hears(&a, B_HZ)
+    });
+    a.channel.leave();
+    b.channel.leave();
+}
+
 /// A network that blocks UDP from the start (some office, college or hotel
 /// Wi-Fi): both sides say `CannotConnect` once, within the connect timeout
 /// (the app's call machine waits 25 s, more than this), and nothing ever
