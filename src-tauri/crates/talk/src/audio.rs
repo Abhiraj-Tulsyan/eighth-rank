@@ -102,6 +102,8 @@ pub struct TestDevices {
     pub lose: Option<Which>,
     /// Opening this side fails, even the default: (which, the error).
     pub failing: Vec<(Which, ChannelError)>,
+    /// Opening a device takes this long (a sound server on a busy computer).
+    pub slow_open: Duration,
 }
 
 /// A microphone that says a tone (or nothing) in real time, and a speaker
@@ -196,7 +198,9 @@ impl AudioIo for TestAudio {
             Which::Microphone => d.microphone = open,
             Which::Speaker => d.speaker = open,
         }
+        let slow = d.slow_open;
         drop(d);
+        std::thread::sleep(slow);
         if which == Which::Microphone {
             self.started = Some(Instant::now());
             self.frames = 0;
