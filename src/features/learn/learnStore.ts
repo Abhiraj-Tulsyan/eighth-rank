@@ -11,6 +11,7 @@ import type { Color, Game, Role, SquareName } from "@/features/game/game";
 import { type EndgameSession, playLearnerMove, startSession } from "./endgameSession";
 import { ENDGAMES, endgameById } from "./endgames";
 import { type Practice, playBookMove, startPractice, tryMove } from "./openingPractice";
+import type { SwissKind } from "./rapidBlitz";
 
 /** The Learn sections, each a page of its own under Learn in the menu (/learn/basics …). */
 export type LearnSection =
@@ -21,6 +22,24 @@ export type LearnSection =
   | "endgames"
   | "draws"
   | "championships";
+
+/** The parts of Championships: the World Championship matches, World Rapid and World Blitz. */
+export type ChampionshipPart = "matches" | SwissKind;
+
+/**
+ * Where a learner is in World Rapid or World Blitz: the section open (its id,
+ * "2025-rapid-open"; null: the list of editions), the round open (its index;
+ * null: the section's rounds), the player filter, and the game shown (its
+ * round and its place in the round).
+ */
+export interface SwissPlace {
+  section: string | null;
+  round: number | null;
+  query: string;
+  game: { round: number; index: number } | null;
+}
+
+export const SWISS_START: SwissPlace = { section: null, round: null, query: "", game: null };
 
 interface LearnState {
   /** The section opened last: Learn in the menu goes back to it. */
@@ -33,9 +52,13 @@ interface LearnState {
   practice: Practice | null;
   /** Endgames: the position being played (null: the list). */
   endgame: EndgameSession | null;
-  /** World Championships: the match (index in the list) and game (index in the match). */
+  /** Championships: the part shown. */
+  championship: ChampionshipPart;
+  /** World Championship matches: the match (index in the list) and game (index in the match). */
   match: number | null;
   game: number | null;
+  /** World Rapid and World Blitz, each where it was left. */
+  swiss: Record<SwissKind, SwissPlace>;
 }
 
 interface LearnActions {
@@ -54,6 +77,8 @@ interface LearnActions {
   endgameMove(from: SquareName, to: SquareName, promotion?: Role): boolean;
   /** Replaces the endgame by `next` if `from` is still the one being played (for the computer's late reply). */
   advanceEndgame(from: EndgameSession, next: EndgameSession): void;
+  /** Moves World Rapid or World Blitz to another place (the fields given change, the others stay). */
+  swissTo(kind: SwissKind, place: Partial<SwissPlace>): void;
 }
 
 export const LEARN_START: LearnState = {
@@ -63,8 +88,10 @@ export const LEARN_START: LearnState = {
   openingId: null,
   practice: null,
   endgame: null,
+  championship: "matches",
   match: null,
   game: null,
+  swiss: { rapid: SWISS_START, blitz: SWISS_START },
 };
 
 export const useLearnStore = create<LearnState & LearnActions>()((set, get) => ({
@@ -116,6 +143,11 @@ export const useLearnStore = create<LearnState & LearnActions>()((set, get) => (
 
   advanceEndgame(from, next) {
     if (get().endgame === from) set({ endgame: next });
+  },
+
+  swissTo(kind, place) {
+    const { swiss } = get();
+    set({ swiss: { ...swiss, [kind]: { ...swiss[kind], ...place } } });
   },
 }));
 

@@ -189,6 +189,21 @@ describe("app start-up", () => {
     expect(screen.getByText(/No moves yet/)).toBeInTheDocument();
   });
 
+  it("opens the Credits page from the status bar", async () => {
+    backend();
+    const { router } = renderApp("/");
+    await userEvent.click(await screen.findByTestId("link-credits"));
+    expect(await screen.findByRole("heading", { name: "Credits" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/credits");
+    // The broadcast games' credit, with their licence (CC BY-SA 4.0 asks for both).
+    const games = screen.getByRole("list", { name: "Games, puzzles and openings" });
+    const broadcasts = within(games).getByText("lichess.org broadcasts").closest("li") as HTMLElement;
+    expect(within(broadcasts).getByRole("link", { name: /CC BY-SA 4\.0/ })).toHaveAttribute(
+      "href",
+      "https://creativecommons.org/licenses/by-sa/4.0/",
+    );
+  });
+
   it("explains a database from a newer version and starts nothing else", async () => {
     const calls = backend({
       appInfo: () => ({
@@ -2288,7 +2303,7 @@ describe("learn page", () => {
       "Openings",
       "Endgames",
       "Theoretical draws",
-      "World Championships",
+      "Championships",
     ];
     // They unfold in the next frames.
     for (const name of sectionLinks)
@@ -2317,12 +2332,12 @@ describe("learn page", () => {
     await userEvent.click(sections().getByRole("link", { name: "Endgames" }));
     const endgames = await screen.findByRole("list", { name: "Endgame positions" });
     expect(within(endgames).getAllByRole("button")).toHaveLength(14);
-    await userEvent.click(sections().getByRole("link", { name: "World Championships" }));
+    await userEvent.click(sections().getByRole("link", { name: "Championships" }));
     const matches = await screen.findByRole("list", { name: "World Championship matches" });
     expect(within(matches).getAllByRole("button")).toHaveLength(55);
     expect(within(matches).getByRole("button", { name: "1886 · Steinitz – Zukertort" })).toBeInTheDocument();
     expect(within(matches).getByRole("button", { name: "2026 · Sindarov – Gukesh" })).toBeInTheDocument();
-    expect(current()).toEqual(["World Championships"]);
+    expect(current()).toEqual(["Championships"]);
 
     // Away and back: Learn opens the section left last.
     await userEvent.click(within(main).getByRole("link", { name: "Play" }));
@@ -2332,7 +2347,7 @@ describe("learn page", () => {
     await userEvent.click(within(main).getByRole("link", { name: "Learn" }));
     expect(await screen.findByRole("list", { name: "World Championship matches" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/learn/championships");
-    await waitFor(() => expect(current()).toEqual(["World Championships"])); // once unfolded
+    await waitFor(() => expect(current()).toEqual(["Championships"])); // once unfolded
   });
 
   it("the address /learn opens Basics", async () => {

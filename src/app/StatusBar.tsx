@@ -1,4 +1,5 @@
-import { Group, Indicator, Text, Tooltip } from "@mantine/core";
+import { Anchor, Group, Indicator, Text, Tooltip } from "@mantine/core";
+import { Link } from "@tanstack/react-router";
 import { engineStatusLabel, useEngineStore } from "@/engine/engineStore";
 import { VoiceDownloadStatus } from "@/features/blindfold/VoiceOffer";
 import { UpdateNotice } from "@/features/updates/UpdateNotice";
@@ -32,10 +33,22 @@ export function StatusBar() {
         <UpdateNotice />
         <VoiceDownloadStatus />
         {info && (
-          <Text size="xs" c="dimmed" data-testid="app-version">
+          <Text size="xs" c="dimmed" data-testid="app-version" style={{ whiteSpace: "nowrap" }}>
             Data schema v{info.database.schemaVersion} · v{info.version}
           </Text>
         )}
+        {/* What the app is built from and ships, with licences (CC BY-SA asks for the credit to be reachable). */}
+        <Anchor
+          component={Link}
+          to="/credits"
+          size="xs"
+          c="dimmed"
+          underline="hover"
+          data-testid="link-credits"
+          style={{ whiteSpace: "nowrap" }}
+        >
+          Credits
+        </Anchor>
       </Group>
     </Group>
   );

@@ -4,11 +4,12 @@
 //! (inputs and expected values alike), never a path joined on this system.
 //!
 //! The pages are the same few as in src/lib/links.ts and the opener's scope
-//! in capabilities/default.json; anything else is refused here too. Two pages
-//! are only here and in links.ts, not in the opener's scope (which the window
-//! never uses directly): GitHub's new-issue forms, filled in with what the
-//! person wrote in "Report an issue" or "Request a feature"
-//! (`is_new_issue_page`).
+//! in capabilities/default.json; anything else is refused here too. Some
+//! pages are only here and in links.ts, not in the opener's scope (which the
+//! window never uses directly): GitHub's new-issue forms, filled in with what
+//! the person wrote in "Report an issue" or "Request a feature"
+//! (`is_new_issue_page`), and the Credits page's sources and licences
+//! (`CREDIT_PAGES`).
 //!
 //! Inside an AppImage, the AppImage's start-up script points many variables
 //! (LD_LIBRARY_PATH, GTK_PATH, GIO_MODULE_DIR, XDG_DATA_DIRS, PATH…) at the
@@ -22,6 +23,38 @@ use crate::error::AppError;
 
 const REPO: &str = "https://github.com/Abhiraj-Tulsyan/eighth-rank";
 const SUPPORT_URL: &str = "https://buymeacoffee.com/abhiraj_tulsyan";
+
+/// The pages the Credits page links to (its sources and licences), exactly:
+/// the same list as CREDIT_PAGES in src/lib/links.ts (a test there compares
+/// them). Not in the opener's scope: the window opens them through
+/// `open_link` only.
+pub const CREDIT_PAGES: [&str; 25] = [
+    "https://creativecommons.org/licenses/by-sa/4.0/",
+    "https://creativecommons.org/publicdomain/zero/1.0/",
+    "https://database.lichess.org/#puzzles",
+    "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/src/assets/sounds/CREDITS.md",
+    "https://github.com/eugenehp/espeak-ng-rs",
+    "https://github.com/lichess-org/chess-openings",
+    "https://github.com/lichess-org/chessground",
+    "https://github.com/lichess-org/lila/blob/master/COPYING.md",
+    "https://github.com/niklasf/chessops",
+    "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX",
+    "https://huggingface.co/hexgrad/Kokoro-82M",
+    "https://lichess.org/broadcast",
+    "https://mantine.dev",
+    "https://onnxruntime.ai",
+    "https://opensource.org/license/mit",
+    "https://react.dev",
+    "https://sqlite.org",
+    "https://sqlite.org/copyright.html",
+    "https://stockfishchess.org",
+    "https://tabler.io/icons",
+    "https://tauri.app",
+    "https://www.apache.org/licenses/LICENSE-2.0",
+    "https://www.gnu.org/licenses/gpl-3.0.html",
+    "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    "https://www.pgnmentor.com/files.html",
+];
 
 fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
@@ -96,10 +129,11 @@ fn is_new_issue_page(url: &str) -> bool {
 }
 
 /// One of the pages 8th Rank opens: the Releases page (and a version's own
-/// page), the Support page, what an error report holds, an issue, and the
-/// new-issue forms filled in by "Report an issue" and "Request a feature".
+/// page), the Support page, what an error report holds, an issue, the
+/// new-issue forms filled in by "Report an issue" and "Request a feature",
+/// and the Credits page's sources and licences.
 pub fn is_allowed_link(url: &str) -> bool {
-    if is_new_issue_page(url) {
+    if is_new_issue_page(url) || CREDIT_PAGES.contains(&url) {
         return true;
     }
     let releases = format!("{REPO}/releases");
@@ -220,6 +254,31 @@ mod tests {
             open("file:///etc/passwd"),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn opens_the_credit_pages_exactly_as_listed() {
+        for url in CREDIT_PAGES {
+            assert!(is_allowed_link(url), "{url}");
+            assert!(url.starts_with("https://"), "{url}");
+        }
+        // Only those exact pages: nothing added before or after, no other page of the same site.
+        for url in [
+            "https://creativecommons.org/licenses/by-sa/4.0/legalcode",
+            "https://creativecommons.org/licenses/by-sa/4.0",
+            "https://creativecommons.org/",
+            "https://lichess.org/broadcast/x",
+            "https://lichess.org/broadcast?x=1",
+            "https://lichess.org",
+            "http://lichess.org/broadcast",
+            "https://stockfishchess.org/../x",
+            "https://stockfishchess.org.evil.example",
+            "https://database.lichess.org/#broadcasts",
+            "https://github.com/lichess-org/chessground/blob/master/x",
+            "https://www.pgnmentor.com/files.html?x",
+        ] {
+            assert!(!is_allowed_link(url), "{url}");
+        }
     }
 
     #[test]

@@ -70,7 +70,9 @@ Each milestone ends with a working app and its own tests.
   passant, promotion, stalemate, draws), every step done on the board and
   every mistake explained with its FIDE article; progress kept in a setting.
   *Done for the next release:* the 2026 World Championship match (Sindarov – Gukesh, 13 games),
-  so the World Championship games now run from 1886 to 2026.
+  so the World Championship games now run from 1886 to 2026; Learn → Championships with World
+  Rapid and World Blitz 2024 and 2025 (every board, each result checked against the official one;
+  2023 and earlier later, see src/features/learn/data/README.md); a Credits page in the status bar.
 - **Safety view and a coach in plain words.** *Shipped in 0.4.0:* a switch next to the
   board marks your pieces that can be taken for free and draws the opponent's threats; after an
   inaccuracy or worse, one sentence says why (mate allowed or missed, a piece left hanging, a

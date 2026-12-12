@@ -16,12 +16,13 @@ export const LEARN_SECTIONS = [
   { id: "openings", to: "/learn/openings", label: "Openings" },
   { id: "endgames", to: "/learn/endgames", label: "Endgames" },
   { id: "draws", to: "/learn/draws", label: "Theoretical draws" },
-  { id: "championships", to: "/learn/championships", label: "World Championships" },
+  { id: "championships", to: "/learn/championships", label: "Championships" },
 ] as const satisfies readonly { id: LearnSection; to: `/learn/${LearnSection}`; label: string }[];
 
 /**
  * One Learn section: the basics, tactics and mates, board vision, openings,
- * endgames, theoretical draws, or World Championship games. It is remembered as the one opened
+ * endgames, theoretical draws, or championship games (the World Championship
+ * matches, World Rapid and World Blitz). It is remembered as the one opened
  * last, so Learn in the menu comes back to it; each keeps its own state in its store.
  */
 export function LearnPage({ section }: { section: LearnSection }) {

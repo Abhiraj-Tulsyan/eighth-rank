@@ -13,6 +13,7 @@
       "!src-tauri",
       "!**/__fixtures__",
       "!src/features/learn/data",
+      "!src/features/credits/libraries.json",
       "!docs",
       "!dist-e2e"
     ]

@@ -13,7 +13,7 @@ import {
 } from "./links";
 
 describe("links that open in the browser", () => {
-  it("are the Releases page, a version's page, the Support page, error-report pages and the filled-in new-issue form, nothing else", () => {
+  it("are the Releases page, a version's page, the Support page, error-report pages, the filled-in new-issue form and the credit pages, nothing else", () => {
     for (const allowed of [
       RELEASES_URL,
       `${RELEASES_URL}/latest`,
@@ -27,6 +27,9 @@ describe("links that open in the browser", () => {
       // (src/features/report/newIssueUrl.test.ts has the rest).
       `${NEW_ISSUE_FORM}&title=Clock&what=Runs%20on&version=0.6.0&os=Linux`,
       `${FEATURE_REQUEST_FORM}&title=Clock&problem=Practise&idea=Clock`,
+      // The Credits page's sources and licences (src/features/credits/credits.test.ts checks them all).
+      "https://creativecommons.org/licenses/by-sa/4.0/",
+      "https://lichess.org/broadcast",
     ]) {
       expect(isAllowedLink(allowed), allowed).toBe(true);
     }
@@ -49,6 +52,11 @@ describe("links that open in the browser", () => {
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12/edit",
       "https://github.com/Abhiraj-Tulsyan/other/issues/12",
       "https://evil.example/",
+      // Only the exact credit pages, no other page of their sites.
+      "https://creativecommons.org/licenses/by-sa/4.0/legalcode",
+      "https://lichess.org/broadcast/x",
+      "https://lichess.org/",
+      "https://stockfishchess.org/../x",
       "javascript:alert(1)",
       "file:///etc/passwd",
     ]) {

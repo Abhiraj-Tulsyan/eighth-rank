@@ -1,11 +1,7 @@
-import { Alert, Badge, Button, ScrollArea, Stack, Text } from "@mantine/core";
-import { IconChartLine } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
-import type { Color } from "@/features/game/game";
-import { MoveList } from "@/features/game/MoveList";
+import { Alert, Badge, ScrollArea, Tabs, Text } from "@mantine/core";
+import { ChampionshipGameView } from "./ChampionshipGameView";
 import {
   type ChampionshipGame,
-  championshipGame,
   isTiebreak,
   loadChampionships,
   type Match,
@@ -13,24 +9,39 @@ import {
   surname,
 } from "./championships";
 import classes from "./LearnPage.module.css";
-import {
-  LearnShell,
-  Loading,
-  PanelHeader,
-  ReplayBoard,
-  START,
-  StepControls,
-  useLoaded,
-  useOpenInAnalysis,
-  useStepKeys,
-} from "./LearnShell";
-import { useLearnStore } from "./learnStore";
-
-/** "1-0", "0-1", "½-½" */
-const score = (result: string) => (result === "1/2-1/2" ? "½-½" : result);
+import { LearnShell, Loading, PanelHeader, ReplayBoard, START, useLoaded } from "./LearnShell";
+import { type ChampionshipPart, useLearnStore } from "./learnStore";
+import { scoreText } from "./rapidBlitz";
+import { SwissPart } from "./SwissSection";
 
 /** "Zukertort – Steinitz" */
 const players = (g: ChampionshipGame) => `${surname(g.white)} – ${surname(g.black)}`;
+
+/** The parts of Championships, as their tabs name them. */
+export const CHAMPIONSHIP_PARTS: { value: ChampionshipPart; label: string }[] = [
+  { value: "matches", label: "Matches" },
+  { value: "rapid", label: "World Rapid" },
+  { value: "blitz", label: "World Blitz" },
+];
+
+/** The tabs over the panel: World Championship matches, World Rapid, World Blitz. */
+function PartTabs() {
+  const part = useLearnStore((s) => s.championship);
+  return (
+    <Tabs
+      value={part}
+      onChange={(value) => value && useLearnStore.setState({ championship: value as ChampionshipPart })}
+    >
+      <Tabs.List aria-label="Championships" grow>
+        {CHAMPIONSHIP_PARTS.map((p) => (
+          <Tabs.Tab key={p.value} value={p.value} className={classes.tab}>
+            {p.label}
+          </Tabs.Tab>
+        ))}
+      </Tabs.List>
+    </Tabs>
+  );
+}
 
 function MatchList({ matches }: { matches: readonly Match[] }) {
   return (
@@ -74,7 +85,7 @@ function GameList({ match }: { match: Match }) {
               <button
                 type="button"
                 className={classes.row}
-                aria-label={`Game ${g.round}: ${players(g)}, ${score(g.result)}${isTiebreak(match, g) ? ", tiebreak" : ""}`}
+                aria-label={`Game ${g.round}: ${players(g)}, ${scoreText(g.result)}${isTiebreak(match, g) ? ", tiebreak" : ""}`}
                 onClick={() => useLearnStore.setState({ game: index })}
               >
                 <span className={classes.round}>{g.round}</span>
@@ -86,7 +97,7 @@ function GameList({ match }: { match: Match }) {
                     </Badge>
                   )}
                 </span>
-                <span className={classes.count}>{score(g.result)}</span>
+                <span className={classes.count}>{scoreText(g.result)}</span>
               </button>
             </li>
           ))}
@@ -96,65 +107,32 @@ function GameList({ match }: { match: Match }) {
   );
 }
 
-function GameView({ game }: { game: ChampionshipGame }) {
-  const moves = useMemo(() => championshipGame(game), [game]);
-  const [ply, setPly] = useState(0);
-  const [orientation, setOrientation] = useState<Color>("white");
-  const openInAnalysis = useOpenInAnalysis();
-  useStepKeys(true, ply, moves.moves.length, setPly);
+/** "2026.11.24" without the unknown parts ("1886.01.??" → "1886.01"). */
+const dateText = (date: string) => date.replace(/\.\?\?/g, "");
 
-  return (
-    <LearnShell
-      board={<ReplayBoard game={moves} ply={ply} orientation={orientation} />}
-      controls={
-        <StepControls
-          ply={ply}
-          total={moves.moves.length}
-          onPly={setPly}
-          onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
-        />
-      }
-    >
-      <PanelHeader
-        title={
-          <Stack gap={0}>
-            <Text size="sm" fw={600} data-testid="wcc-game">
-              {players(game)} · {score(game.result)}
-            </Text>
-            <Text size="xs" c="dimmed">
-              Round {game.round} · {game.event} · {game.site} · {game.date.replace(/\.\?\?/g, "")}
-            </Text>
-          </Stack>
-        }
-        backLabel="Back to the games"
-        onBack={() => useLearnStore.setState({ game: null })}
-      />
-      <MoveList game={moves} shownPly={ply - 1} onSelect={(p) => setPly(p + 1)} />
-      <Stack gap="xs" className={classes.actions}>
-        <Button
-          size="xs"
-          variant="default"
-          leftSection={<IconChartLine size={14} />}
-          onClick={() => openInAnalysis(moves, ply, orientation)}
-        >
-          Analyse
-        </Button>
-      </Stack>
-    </LearnShell>
-  );
-}
-
-/** World Championship games: matches by year, their games, each game move by move. */
-export function ChampionshipsSection() {
+/** The World Championship matches: matches by year, their games, each game move by move. */
+function MatchesPart() {
   const { data: matches, error } = useLoaded(loadChampionships);
   const { match: matchIndex, game: gameIndex } = useLearnStore();
   const match = matchIndex === null ? undefined : matches?.[matchIndex];
   const game = gameIndex === null ? undefined : match?.games[gameIndex];
 
   // Keyed, so another game starts at its first move.
-  if (match && game) return <GameView key={`${matchIndex}/${gameIndex}`} game={game} />;
+  if (match && game) {
+    return (
+      <ChampionshipGameView
+        key={`${matchIndex}/${gameIndex}`}
+        game={game}
+        title={`${players(game)} · ${scoreText(game.result)}`}
+        detail={`Round ${game.round} · ${game.event} · ${game.site} · ${dateText(game.date)}`}
+        backLabel="Back to the games"
+        onBack={() => useLearnStore.setState({ game: null })}
+      />
+    );
+  }
   return (
     <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+      <PartTabs />
       {error && (
         <Alert color="red" variant="light" m="xs">
           The games could not be loaded: {error}
@@ -164,4 +142,14 @@ export function ChampionshipsSection() {
       {matches && (match ? <GameList match={match} /> : <MatchList matches={matches} />)}
     </LearnShell>
   );
+}
+
+/**
+ * Championships: the World Championship matches, World Rapid and World Blitz,
+ * each a tab over the panel, each keeping its place when another is shown.
+ */
+export function ChampionshipsSection() {
+  const part = useLearnStore((s) => s.championship);
+  if (part === "matches") return <MatchesPart />;
+  return <SwissPart key={part} kind={part} tabs={<PartTabs />} />;
 }
