@@ -105,12 +105,10 @@ export function showSolution(s: PuzzleSession): PuzzleSession {
   return { ...s, game, step: s.puzzle.moves.length, status: "failed", missed: true };
 }
 
-/** The square of the piece to move now (the hint). */
-export function hintSquare(s: PuzzleSession): string | null {
-  return expectedMove(s)?.slice(0, 2) ?? null;
-}
-
-/** The hint is shown: remembered, as a puzzle solved with it was not solved at the first try. */
+/**
+ * The hint is shown (either step: the piece, or its move): remembered, as a
+ * puzzle solved with it was not solved at the first try. It is still solved.
+ */
 export function takeHint(s: PuzzleSession): PuzzleSession {
   return expectedMove(s) === null || s.hinted ? s : { ...s, hinted: true };
 }

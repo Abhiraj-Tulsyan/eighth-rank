@@ -9,7 +9,7 @@
  */
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { clickMove, expectMoves, openApp, playMoves } from "./helpers";
+import { boardPlacement, clickMove, expectMoves, greenArrows, openApp, playMoves } from "./helpers";
 
 /** White's queen on d4 is attacked by the pawn on e5 (move 3, White to move). */
 const QUEEN_ATTACKED = "rnbqkbnr/pppp1ppp/8/4p3/3Q4/8/PPP1PPPP/RNB1KBNR w KQkq - 0 3";
@@ -176,6 +176,11 @@ test.describe("your mistakes become your puzzles", () => {
     await expect(page.locator('[data-testid="board"] square.marked').filter({ visible: true })).toHaveCount(
       1,
     );
+    await expect(page.getByTestId("my-puzzle-hint")).toHaveText("Hint: move your knight");
+    // The second step shows the move, as in the other puzzles.
+    await page.getByRole("button", { name: "Show where" }).click();
+    await expect(page.getByTestId("my-puzzle-hint")).toHaveText("Hint: Nc7+");
+    await expect(greenArrows(page)).toHaveCount(1);
     await clickMove(page, "b5", "c7");
     // Wait for the move to be taken first: "Your turn" is still showing from before it.
     await expect(feedback(page)).toHaveText("Correct! Keep going.");
@@ -194,6 +199,16 @@ test.describe("your mistakes become your puzzles", () => {
     await expect(feedback(page)).toHaveText("Your turn: find the win for White.");
     await page.getByRole("button", { name: "Show solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
+    // The board stays at the puzzle's position; → steps through 1.Nc7+ Kd7 2.Nxa8 (by hand).
+    const shown = page.getByRole("list", { name: "Moves" }).locator("[data-current]");
+    await expect(shown).toHaveCount(0);
+    await expect.poll(() => boardPlacement(page)).toBe("r3k3/6pp/8/1N6/8/8/6PP/4K3");
+    await page.keyboard.press("ArrowRight");
+    await expect(shown).toHaveText("Nc7+");
+    await expect.poll(() => boardPlacement(page)).toBe("r3k3/2N3pp/8/8/8/8/6PP/4K3");
+    await page.getByRole("button", { name: "Last move" }).click();
+    await expect(shown).toHaveText("Nxa8");
+    await expect.poll(() => boardPlacement(page)).toBe("N7/3k2pp/8/8/8/8/6PP/4K3");
     await expect(page.getByTestId("my-puzzle-next")).toHaveText("It comes back tomorrow.");
     expect((await tries(page)).map((t) => t.result)).toEqual(["missed"]);
     // A puzzle can be removed for good.

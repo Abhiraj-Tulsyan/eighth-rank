@@ -47,6 +47,7 @@ import { useReviewStore } from "./reviewStore";
 const board = vi.hoisted(() => ({
   onMove: null as null | ((from: string, to: string) => void),
   marked: [] as readonly string[],
+  arrows: [] as readonly { from: string; to: string; brush: string }[],
 }));
 vi.mock("@/features/board/Board", () => ({
   Board: (p: {
@@ -54,12 +55,14 @@ vi.mock("@/features/board/Board", () => ({
     orientation: string;
     onMove(from: string, to: string): void;
     marked?: readonly string[];
+    arrows?: readonly { from: string; to: string; brush: string }[];
     overlay?: ReactNode;
     footer?: ReactNode;
     aside?: ReactNode;
   }) => {
     board.onMove = p.onMove;
     board.marked = p.marked ?? [];
+    board.arrows = p.arrows ?? [];
     return (
       <div data-testid="board" data-orientation={p.orientation} data-fen={p.fen}>
         {p.aside}
@@ -356,6 +359,75 @@ describe("Puzzles → My puzzles", () => {
       "Nc7+ was better: your winning chances went from 81% to 34%.",
     );
     await waitFor(() => expect(screen.queryByTestId("nav-puzzles-due")).toBeNull());
+  });
+
+  it("the hint shows the piece, then the move, on each move to find; the solution shown is stepped through", async () => {
+    const calls = backend([forkPuzzle({ dueOn: today })]);
+    await openMine();
+    await screen.findByTestId("my-puzzle-feedback");
+    const fen = () => screen.getByTestId("board").getAttribute("data-fen")?.split(" ")[0];
+    // 1.Nc7+ forks the king on e8 and the rook on a8.
+    await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(board.marked).toEqual(["b5"]);
+    expect(screen.getByTestId("my-puzzle-hint")).toHaveTextContent("Hint: move your knight");
+    await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+    expect(board.arrows).toContainEqual({ from: "b5", to: "c7", brush: "green" });
+    expect(screen.getByTestId("my-puzzle-hint")).toHaveTextContent("Hint: Nc7+");
+    expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
+    playOnBoard("b5", "c7");
+    expect(board.marked).toEqual([]);
+    expect(screen.queryByTestId("my-puzzle-hint")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Your turn"), {
+      timeout: 2000,
+    });
+    // 1…Kd7, then the next move to find: the hint starts again.
+    await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(board.marked).toEqual(["c7"]);
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    expect(board.marked).toEqual([]);
+    // The board stays where the solution starts (by hand: after 1.Nc7+ Kd7).
+    expect(fen()).toBe("r7/2Nk2pp/8/8/8/8/6PP/4K3");
+    const moves = within(screen.getByRole("list", { name: "Moves" }));
+    expect(moves.getByRole("button", { name: "Kd7" })).toHaveAttribute("data-current");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(fen()).toBe("N7/3k2pp/8/8/8/8/6PP/4K3"); // 2.Nxa8
+    await userEvent.click(screen.getByRole("button", { name: "First move" }));
+    expect(fen()).toBe("r3k3/6pp/8/1N6/8/8/6PP/4K3");
+    await userEvent.click(moves.getByRole("button", { name: "Nc7+" }));
+    expect(fen()).toBe("r3k3/2N3pp/8/8/8/8/6PP/4K3");
+    // The solution shown counts as missed, as before.
+    await waitFor(() =>
+      expect(calls.calls.find((c) => c.command === "myPuzzlesRecord")?.args).toMatchObject({
+        result: "missed",
+      }),
+    );
+  });
+
+  it("solved with the hint, the try is recorded as 'with a hint'", async () => {
+    const calls = backend([forkPuzzle({ dueOn: today })]);
+    await openMine();
+    await screen.findByTestId("my-puzzle-feedback");
+    await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+    playOnBoard("b5", "c7");
+    await waitFor(() => expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Your turn"), {
+      timeout: 2000,
+    });
+    playOnBoard("c7", "a8");
+    expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Solved, with a hint.");
+    await waitFor(() =>
+      expect(calls.calls.find((c) => c.command === "myPuzzlesRecord")?.args).toMatchObject({
+        result: "with_hint",
+      }),
+    );
+    // Solved: the moves stay, the board at the end, a step back shows the move before.
+    const moves = within(screen.getByRole("list", { name: "Moves" }));
+    expect(moves.getByRole("button", { name: "Nxa8" })).toHaveAttribute("data-current");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(moves.getByRole("button", { name: "Kd7" })).toHaveAttribute("data-current");
   });
 
   it("a safe-move puzzle asks the engine about a move off its list", async () => {

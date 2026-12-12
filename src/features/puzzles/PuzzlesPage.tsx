@@ -2,9 +2,10 @@ import { Alert, Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Te
 import { IconBulb, IconChartLine, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import { hintButtonLabel } from "@/features/game/hint";
 import { commands, type LevelStats, type ThemeCount } from "@/lib/bindings";
 import { LEVELS, type LevelName, PHASES, themeLabel } from "./levels";
-import { PuzzleBoard, PuzzleFeedback, usePuzzlePlay } from "./PuzzlePlayer";
+import { PuzzleBoard, PuzzleFeedback, PuzzleSteps, usePuzzlePlay } from "./PuzzlePlayer";
 import classes from "./PuzzlesPage.module.css";
 
 export { lastMoveBy, REPLY_DELAY_MS } from "./PuzzlePlayer";
@@ -149,6 +150,7 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
           {session && (
             <>
               <PuzzleFeedback play={play} />
+              {finished && <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />}
               <Group gap="xs">
                 {finished && (
                   <Badge variant="light" data-testid="puzzle-rating">
@@ -166,10 +168,10 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
                       size="xs"
                       variant="light"
                       leftSection={<IconBulb size={14} />}
-                      disabled={!yourTurn}
+                      disabled={!yourTurn || play.hintStep === 2}
                       onClick={play.showHint}
                     >
-                      Hint
+                      {hintButtonLabel(play.hintStep)}
                     </Button>
                     <Button
                       size="xs"

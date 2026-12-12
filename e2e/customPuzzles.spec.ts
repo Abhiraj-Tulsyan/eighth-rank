@@ -11,7 +11,15 @@
  */
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { clickMove, clickSquare, dragMove, openApp } from "./helpers";
+import {
+  boardPlacement,
+  clickMove,
+  clickSquare,
+  dragMove,
+  greenArrows,
+  openApp,
+  squaresMarked,
+} from "./helpers";
 
 const panel = (page: Page) => page.getByTestId("puzzle-editor");
 const problems = (page: Page) => page.getByTestId("editor-problems");
@@ -230,7 +238,9 @@ test.describe("create your own puzzle", () => {
     await expect(boardFen(page)).toHaveAttribute("data-fen", "8/8/8/8/8/8/8/8");
   });
 
-  test("a puzzle with a reply: your moves are checked and the reply is played for you", async ({ page }) => {
+  test("a puzzle with a reply: your moves are checked, the reply is played for you, the hint helps on each move", async ({
+    page,
+  }) => {
     await openMadeByYou(page, "?madepuzzles=sample");
     await expect(rows(page)).toHaveCount(2);
     await expect(rows(page).first()).toContainText("Back rank");
@@ -239,18 +249,80 @@ test.describe("create your own puzzle", () => {
     // Black solves it, so Black is at the bottom.
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "black");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
+    // The hint: the piece first, then the move as a green arrow.
+    const hint = page.getByTestId("puzzle-hint");
+    await page.getByRole("button", { name: "Hint" }).click();
+    await expect.poll(() => squaresMarked(page, "marked")).toEqual(["d8"]);
+    await expect(hint).toHaveText("Hint: move your rook");
+    await page.getByRole("button", { name: "Show where" }).click();
+    await expect(hint).toHaveText("Hint: Rd1+");
+    await expect(greenArrows(page)).toHaveCount(1);
     await clickMove(page, "d8", "d1");
     // 30…Rd1+: White's only answer is 31.Re1 (FIDE 3.9: the check must be met).
     await expect(page.getByTestId("puzzle-last-move")).toHaveText("White played 31. Re1");
     await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
+    // The next move to find: the hint again, from its first step.
+    await expect(greenArrows(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "Hint" }).click();
+    await expect.poll(() => squaresMarked(page, "marked")).toEqual(["d1"]);
+    await page.getByRole("button", { name: "Show where" }).click();
+    await expect(hint).toHaveText("Hint: Rxe1#");
+    await expect(greenArrows(page)).toHaveCount(1);
     await clickMove(page, "d1", "e1");
     await expect(feedback(page)).toHaveText("Solved!");
+    // Solved: the moves to go back through. By hand: 30…Rd1+ 31.Re1 Rxe1#.
+    const shown = page.getByRole("list", { name: "Moves" }).locator("[data-current]");
+    await expect(shown).toHaveText("Rxe1#");
+    await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/4r1K1");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(shown).toHaveText("Re1");
+    await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/3rR1K1");
+  });
 
-    // The other one: the solution on request.
+  test("Show solution: the board stays at the puzzle's position, and the solution is stepped through", async ({
+    page,
+  }) => {
+    await openMadeByYou(page, "?madepuzzles=sample");
+    await rows(page).first().click();
+    await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
+    const start = "3r2k1/5ppp/8/8/8/4R3/5PPP/6K1"; // BACK_RANK_FEN
+    await expect.poll(() => boardPlacement(page)).toBe(start);
+    await page.getByRole("button", { name: "Show solution" }).click();
+    await expect(feedback(page)).toHaveText("Here is the solution.");
+    const list = page.getByRole("list", { name: "Moves" });
+    const shown = list.locator("[data-current]");
+    await expect(list.locator("[data-ply]")).toHaveText(["Rd1+", "Re1", "Rxe1#"]);
+    await expect(shown).toHaveCount(0); // nothing played yet
+    await expect.poll(() => boardPlacement(page)).toBe(start);
+    await page.getByRole("button", { name: "Forward" }).click();
+    await expect(shown).toHaveText("Rd1+");
+    await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/4R3/5PPP/3r2K1");
+    await expect.poll(() => squaresMarked(page, "check")).toEqual(["g1"]); // White's king in check
+    await page.keyboard.press("ArrowRight");
+    await expect(shown).toHaveText("Re1");
+    await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/3rR1K1");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(shown).toHaveText("Rd1+");
+    await page.keyboard.press("ArrowLeft");
+    await expect(shown).toHaveCount(0);
+    await expect.poll(() => boardPlacement(page)).toBe(start);
+    await list.getByRole("button", { name: "Rxe1#" }).click();
+    await expect(shown).toHaveText("Rxe1#");
+    await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/4r1K1");
+
+    // The other one, a mate in one: the solution on request, one step away.
     await rows(page).nth(1).click();
     await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on f7");
     await page.getByRole("button", { name: "Show solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
+    await expect
+      .poll(() => boardPlacement(page))
+      .toBe("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR");
+    await page.keyboard.press("ArrowRight");
+    await expect(shown).toHaveText("Qxf7#");
+    await expect
+      .poll(() => boardPlacement(page))
+      .toBe("r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR");
   });
 
   test("castling and en passant are offered only where the rules allow them; a FEN loads; Cancel asks first", async ({

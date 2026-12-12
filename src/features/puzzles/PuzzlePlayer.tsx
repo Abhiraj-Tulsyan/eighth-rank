@@ -1,10 +1,13 @@
 /**
- * Playing one lichess puzzle on the board, shared by Puzzles → Lichess
- * puzzles and Learn → Tactics and mates: your moves checked against the
- * solution (puzzleSession.ts), the opponent's replies after a short pause,
- * the hint, the solution, the sounds, and the red tint on a wrong move
- * (wrongMove.ts). The pages around it choose which puzzle comes next and
- * what a finished one counts for.
+ * Playing one puzzle on the board, shared by Puzzles → Lichess puzzles,
+ * Puzzles → Made by you and Learn → Tactics and mates: your moves checked
+ * against the solution (puzzleSession.ts), the opponent's replies after a
+ * short pause, the two-step hint (as against the computer: the piece, then
+ * the move), the solution, the sounds, and the red tint on a wrong move
+ * (wrongMove.ts). Once a puzzle is over, its moves can be gone through one
+ * by one (PuzzleSteps): the solution shown starts where it was asked for.
+ * The pages around it choose which puzzle comes next and what a finished
+ * one counts for.
  */
 import { Text } from "@mantine/core";
 import { parseSquare } from "chessops/util";
@@ -13,18 +16,22 @@ import { Board, type BoardArrow } from "@/features/board/Board";
 import {
   checkedColor,
   currentFen,
+  type Game,
   legalDests,
   newGame,
   positionFromFen,
   type SquareName,
 } from "@/features/game/game";
+import { type HintStep, hintArrows, hintSquares, hintText, nextHintStep } from "@/features/game/hint";
+import { MoveList } from "@/features/game/MoveList";
+import { StepControls, useStepKeys } from "@/features/learn/LearnShell";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import type { Puzzle } from "@/lib/bindings";
+import classes from "./PuzzlePlayer.module.css";
 import {
   expectedMove,
-  hintSquare,
   isYourTurn,
   type PuzzleOpening,
   type PuzzleSession,
@@ -66,12 +73,22 @@ export interface PuzzlePlay {
   yourTurn: boolean;
   /** Solved, or done with a mistake or the solution shown. */
   finished: boolean;
-  /** The hint is on the board now. */
-  hint: boolean;
+  /** The hint on the board now: 0 none, 1 the piece to move marked, 2 its move as an arrow too. */
+  hintStep: HintStep;
+  /**
+   * The moves up to the position the board shows: all of them while the
+   * puzzle is played; once it is over, the learner steps through them.
+   */
+  shown: Game;
+  /** How many of the puzzle's moves the board shows (`shown.moves.length`). */
+  ply: number;
+  /** Once the puzzle is over: shows the position after `ply` of its moves (kept within them). */
+  showPly(ply: number): void;
   /** Starts `puzzle` (null: none shown); "yours" when it opens with your move (a puzzle you made). */
   start(puzzle: Puzzle | null, opening?: PuzzleOpening): void;
   /** Stops a reply that is waiting and takes the hint away (before the next puzzle loads). */
   pause(): void;
+  /** The hint's next step: first the piece to move, then where it goes. */
   showHint(): void;
   revealSolution(): void;
   onMove(from: SquareName, to: SquareName): void;
@@ -85,7 +102,9 @@ export function usePuzzlePlay(): PuzzlePlay {
   const sound = useSettingsStore((s) => s.settings);
   const [session, setSession] = useState<PuzzleSession | null>(null);
   const [feedback, setFeedback] = useState<Feedback>("your-turn");
-  const [hint, setHint] = useState(false);
+  const [hintStep, setHintStep] = useState<HintStep>(0);
+  /** The move count chosen with the step buttons, once the puzzle is over (null: all of them). */
+  const [stepped, setStepped] = useState<number | null>(null);
   const [sync, setSync] = useState(0);
   const [wrongMove, setWrongMove] = useState<WrongMove | null>(null);
   const reply = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,7 +112,7 @@ export function usePuzzlePlay(): PuzzlePlay {
   const pause = useCallback(() => {
     if (reply.current) clearTimeout(reply.current);
     reply.current = null;
-    setHint(false);
+    setHintStep(0);
   }, []);
 
   useEffect(
@@ -107,22 +126,29 @@ export function usePuzzlePlay(): PuzzlePlay {
     (puzzle: Puzzle | null, opening?: PuzzleOpening) => {
       pause();
       setWrongMove(null);
+      setStepped(null);
       setSession(puzzle ? startPuzzle(puzzle, opening) : null);
       setFeedback("your-turn");
     },
     [pause],
   );
 
-  useMoveSounds(session?.game ?? START);
-
   const yourTurn = !!session && session.status === "playing" && isYourTurn(session);
   const finished = session?.status === "solved" || session?.status === "failed";
+  const total = session?.game.moves.length ?? 0;
+  const ply = finished && stepped !== null ? Math.min(stepped, total) : total;
+  const shown = useMemo(() => {
+    const game = session?.game ?? START;
+    return ply >= game.moves.length ? game : { startFen: game.startFen, moves: game.moves.slice(0, ply) };
+  }, [session, ply]);
+  // The moves as the board shows them: a step forward plays its sound, as on the analysis board.
+  useMoveSounds(shown);
 
   const onMove = (from: SquareName, to: SquareName) => {
     if (!session || !yourTurn) return;
     const uci = moveFor(session, from, to);
     const { session: after, result } = playYourMove(session, uci);
-    setHint(false);
+    setHintStep(0);
     setWrongMove(null);
     if (result === "wrong" || result === "illegal") {
       setSession(after);
@@ -153,17 +179,24 @@ export function usePuzzlePlay(): PuzzlePlay {
     feedback,
     yourTurn,
     finished,
-    hint,
+    hintStep,
+    shown,
+    ply,
+    showPly: (to: number) => {
+      if (finished) setStepped(Math.max(0, Math.min(total, to)));
+    },
     start,
     pause,
     showHint: () => {
       if (!session || !yourTurn) return;
       setSession(takeHint(session));
-      setHint(true);
+      setHintStep(nextHintStep);
     },
     revealSolution: () => {
       if (!session) return;
       pause();
+      // The board stays where the solution starts; the learner steps through it.
+      setStepped(session.game.moves.length);
       setSession(showSolution(session));
       setFeedback("solution");
     },
@@ -176,16 +209,24 @@ export function usePuzzlePlay(): PuzzlePlay {
 /** The moment a wrong move belongs to: its tint shows until the puzzle moves on. */
 const momentOf = (s: PuzzleSession) => `${s.puzzle.id}:${s.game.moves.length}:${s.status}`;
 
-/** The puzzle's board: you move when it is your turn; the opponent's last move as an arrow. */
+/**
+ * The puzzle's board: you move when it is your turn; the opponent's last move
+ * as an arrow, and the hint. Once the puzzle is over, the position stepped to.
+ */
 export function PuzzleBoard({ play }: { play: PuzzlePlay }) {
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
-  const { session, yourTurn, hint } = play;
-  const fen = currentFen(session?.game ?? START);
+  const { session, yourTurn, hintStep, shown } = play;
+  const fen = currentFen(shown);
   const pos = useMemo(() => positionFromFen(fen), [fen]);
-  const last = session?.game.moves.at(-1);
+  const last = shown.moves.at(-1);
+  const hint = session && yourTurn ? expectedMove(session) : null;
+  const marked = useMemo(() => hintSquares(hint, hintStep), [hint, hintStep]);
   const arrows = useMemo<BoardArrow[]>(
-    () => (yourTurn && last ? [{ from: last.from, to: last.to, brush: "lastMove" }] : []),
-    [yourTurn, last],
+    () => [
+      ...(yourTurn && last ? [{ from: last.from, to: last.to, brush: "lastMove" as const }] : []),
+      ...hintArrows(hint, hintStep),
+    ],
+    [yourTurn, last, hint, hintStep],
   );
   return (
     <Board
@@ -199,19 +240,23 @@ export function PuzzleBoard({ play }: { play: PuzzlePlay }) {
       interactive={yourTurn}
       syncToken={play.sync}
       onMove={play.onMove}
-      marked={hint && session ? ([hintSquare(session)].filter(Boolean) as SquareName[]) : []}
+      marked={marked}
       arrows={arrows}
       squareSvgs={wrongMoveMarks(play.wrongMove, session ? momentOf(session) : "")}
     />
   );
 }
 
-/** "Black played 24… Bxg3" in large type, then how your move went. */
+/**
+ * "Black played 24… Bxg3" in large type, then how your move went, and the
+ * hint in words. Once the puzzle is over, its move list says where the board is.
+ */
 export function PuzzleFeedback({ play }: { play: PuzzlePlay }) {
-  const { session, feedback } = play;
+  const { session, feedback, hintStep, yourTurn, finished } = play;
   if (!session) return null;
   // The opponent's last move, in words.
-  const theirs = lastMoveBy(session, session.you === "white" ? "black" : "white");
+  const theirs = finished ? null : lastMoveBy(session, session.you === "white" ? "black" : "white");
+  const hint = yourTurn && hintStep > 0 ? expectedMove(session) : null;
   return (
     <>
       {theirs && (
@@ -228,7 +273,30 @@ export function PuzzleFeedback({ play }: { play: PuzzlePlay }) {
       >
         {FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
       </Text>
+      {hint && (
+        <Text size="sm" data-testid="puzzle-hint">
+          {hintText(currentFen(session.game), hint, hintStep)}
+        </Text>
+      )}
     </>
+  );
+}
+
+/**
+ * A finished puzzle's moves, to go through as in Learn's replays: the move
+ * list (click a move), first / back / forward / last, and the arrow keys
+ * (Home and End too). The board shows the position stepped to.
+ */
+export function PuzzleSteps({ game, ply, onPly }: { game: Game; ply: number; onPly(ply: number): void }) {
+  const total = game.moves.length;
+  useStepKeys(true, ply, total, onPly);
+  return (
+    <div className={classes.steps} data-testid="puzzle-steps">
+      <div className={classes.moves}>
+        <MoveList game={game} shownPly={ply - 1} onSelect={(i) => onPly(i + 1)} />
+      </div>
+      <StepControls ply={ply} total={total} onPly={onPly} />
+    </div>
   );
 }
 

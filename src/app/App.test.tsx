@@ -2593,6 +2593,55 @@ describe("puzzles page", () => {
     expect(screen.getByRole("button", { name: "It will come back later" })).toBeDisabled();
   });
 
+  it("the hint shows the piece, then the move; the solution shown starts at the move to find and is stepped through", async () => {
+    puzzleBackend();
+    renderApp("/puzzles");
+    await screen.findByTestId("puzzle-feedback");
+    // Lichess 00008 after 24…Bxg3: 25.Rxe7 is the move to find.
+    await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: move your rook");
+    await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: Rxe7");
+    expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
+    // Not while it is being solved: the list would give the solution away.
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    expect(screen.queryByTestId("puzzle-hint")).toBeNull();
+    const moves = within(screen.getByRole("list", { name: "Moves" }));
+    const current = () =>
+      moves.getAllByRole("button").find((b) => b.hasAttribute("data-current"))?.textContent;
+    expect(moves.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Bxg3",
+      "Rxe7",
+      "Qb1+",
+      "Nc1",
+      "Qxc1+",
+      "Qxc1",
+    ]);
+    expect(current()).toBe("Bxg3");
+    await userEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(current()).toBe("Rxe7");
+    await userEvent.keyboard("{ArrowRight}");
+    expect(current()).toBe("Qb1+");
+    await userEvent.keyboard("{ArrowLeft}");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(current()).toBe("Bxg3");
+    await userEvent.click(moves.getByRole("button", { name: "Nc1" }));
+    expect(current()).toBe("Nc1");
+    await userEvent.keyboard("{End}");
+    expect(current()).toBe("Qxc1");
+    // The next puzzle starts without the list.
+    await userEvent.click(screen.getByRole("button", { name: "Next puzzle" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
+        "Your turn: find the best move for White.",
+      ),
+    );
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
+  });
+
   it("a finished puzzle opens on the analysis board with its whole solution, from your side", async () => {
     puzzleBackend();
     renderApp("/puzzles");

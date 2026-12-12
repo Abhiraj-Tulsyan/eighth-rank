@@ -31,11 +31,10 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
-import { parseSquare } from "chessops";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
-import { addAnalysisViewer, HINT_MIN_DEPTH, lineToSan, useAnalysisStore } from "@/features/analysis/analysis";
+import { addAnalysisViewer, HINT_MIN_DEPTH, useAnalysisStore } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields } from "@/features/analysis/EngineSettings";
 import { EvalBar } from "@/features/analysis/EvalBar";
@@ -78,17 +77,10 @@ import {
   type SquareName,
 } from "./game";
 import { isHumanTurn, useGameStore } from "./gameStore";
+import { hintArrows, hintButtonLabel, hintSquares, hintText } from "./hint";
 import { MoveList } from "./MoveList";
 import classes from "./PlayPage.module.css";
 
-const asSquare = (uci: string) => uci as SquareName;
-
-/** "knight", "pawn"…: the piece standing on the move's start square. */
-function pieceName(fen: string, uci: string): string {
-  const from = parseSquare(uci.slice(0, 2));
-  const piece = from === undefined ? undefined : positionFromFen(fen).board.get(from);
-  return piece?.role ?? "piece";
-}
 const NO_DESTS = new Map<SquareName, SquareName[]>();
 const NO_ARROWS: BoardArrow[] = [];
 const NO_SQUARES: SquareName[] = [];
@@ -244,23 +236,15 @@ export function PlayPage() {
   // A hint has two steps: first the piece to move (marked green), then where it goes (an arrow).
   const hintStep = vsComputer && humanTurn ? analysis.hintStep : 0;
   const hintMove = hintStep > 0 && hintReady ? best?.pv[0] : undefined;
-  const hintFrom = hintMove ? asSquare(hintMove.slice(0, 2)) : undefined;
   const marked = useMemo<SquareName[]>(
-    () => (hintFrom && shown.live ? [hintFrom] : []),
-    [hintFrom, shown.live],
-  );
-  const arrows = useMemo<BoardArrow[]>(
-    () =>
-      hintMove && hintStep === 2 && shown.live
-        ? [{ from: asSquare(hintMove.slice(0, 2)), to: asSquare(hintMove.slice(2, 4)), brush: "green" }]
-        : [],
+    () => (shown.live ? hintSquares(hintMove, hintStep) : []),
     [hintMove, hintStep, shown.live],
   );
-  const hintText = !hintMove
-    ? "Looking for a good move…"
-    : hintStep === 1
-      ? `Hint: move your ${pieceName(live.fen, hintMove)}`
-      : `Hint: ${lineToSan(live.fen, [hintMove])[0] ?? hintMove}`;
+  const arrows = useMemo<BoardArrow[]>(
+    () => (shown.live ? hintArrows(hintMove, hintStep) : []),
+    [hintMove, hintStep, shown.live],
+  );
+  const hintWords = hintMove ? hintText(live.fen, hintMove, hintStep) : "Looking for a good move…";
 
   // Eval bar, engine lines and hints belong to games; the free board stays a plain board.
   const evalBar =
@@ -587,7 +571,7 @@ export function PlayPage() {
                   disabled={!humanTurn || (hintStep === 1 && !hintMove)}
                   onClick={analysis.requestHint}
                 >
-                  {hintStep === 0 ? "Hint" : "Show where"}
+                  {hintButtonLabel(hintStep)}
                 </Button>
               )}
               {(vsComputer || vsFriend) && live.outcome && (
@@ -619,7 +603,7 @@ export function PlayPage() {
             )}
             {hintStep > 0 && (
               <Text size="sm" className={classes.hint} data-testid="hint">
-                {hintText}
+                {hintWords}
               </Text>
             )}
             {engineError && (

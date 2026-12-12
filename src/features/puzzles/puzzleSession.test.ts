@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { currentFen } from "@/features/game/game";
+import { hintSquares } from "@/features/game/hint";
 import type { Puzzle } from "@/lib/bindings";
 import { lastMoveBy } from "./PuzzlesPage";
 import {
   expectedMove,
-  hintSquare,
   isYourTurn,
   playReply,
   playYourMove,
@@ -40,7 +40,7 @@ describe("playing a puzzle", () => {
     expect(s.you).toBe("white");
     expect(isYourTurn(s)).toBe(true);
     expect(expectedMove(s)).toBe("e6e7");
-    expect(hintSquare(s)).toBe("e6");
+    expect(hintSquares(expectedMove(s), 1)).toEqual(["e6"]); // the hint marks the rook
   });
 
   it("plays the whole lichess solution: your moves, then the opponent's replies, until solved", () => {
@@ -94,7 +94,7 @@ describe("playing a puzzle", () => {
     expect(s.status).toBe("failed");
     expect(s.game.moves.map((m) => m.uci)).toEqual(LICHESS_00008.moves);
     expect(expectedMove(s)).toBeNull();
-    expect(hintSquare(s)).toBeNull();
+    expect(hintSquares(expectedMove(s), 1)).toEqual([]); // nothing left to hint
   });
 
   it("refuses a puzzle whose first move is not legal", () => {
@@ -154,7 +154,7 @@ describe("a puzzle that opens with your move (a puzzle you made)", () => {
     expect(s.you).toBe("black");
     expect(isYourTurn(s)).toBe(true);
     expect(expectedMove(s)).toBe("d8d1");
-    expect(hintSquare(s)).toBe("d8");
+    expect(hintSquares(expectedMove(s), 1)).toEqual(["d8"]);
   });
 
   it("checks your moves, plays the reply, and is solved after your last one", () => {

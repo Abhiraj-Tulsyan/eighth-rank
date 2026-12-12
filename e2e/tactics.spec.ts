@@ -9,7 +9,7 @@
 import type { Page } from "@playwright/test";
 import { BACK_RANK_ROUND, MATE_IN_1_ROUND } from "../src/test/e2e/tacticsPuzzles";
 import { expect, test } from "./fixtures";
-import { clickMove, openApp, openLearnSection, panelOverflow } from "./helpers";
+import { boardPlacement, clickMove, openApp, openLearnSection, panelOverflow } from "./helpers";
 
 const feedback = (page: Page) => page.getByTestId("puzzle-feedback");
 const counter = (page: Page) => page.getByTestId("tactics-counter");
@@ -160,8 +160,21 @@ test.describe("learn: tactics and mates", () => {
       "open",
     ]);
     await expect(feedback(page)).toHaveText(/^Your turn/);
+    // Lichess l5ZKO: 21…Nf6, then 22.Qxg7# (by hand from its position).
+    const afterNf6 = "r2q2k1/4b1p1/1n2pn1r/p2p3N/1p1P1PQ1/1P2P3/P2B2PP/R4RK1";
     await page.getByRole("button", { name: "Show solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
+    // The board stays at the move to find; → shows the mate.
+    const shown = page.getByRole("list", { name: "Moves" }).locator("[data-current]");
+    await expect(shown).toHaveText("Nf6");
+    await expect.poll(() => boardPlacement(page)).toBe(afterNf6);
+    await page.keyboard.press("ArrowRight");
+    await expect(shown).toHaveText("Qxg7#");
+    await expect
+      .poll(() => boardPlacement(page))
+      .toBe("r2q2k1/4b1Q1/1n2pn1r/p2p3N/1p1P1P2/1P2P3/P2B2PP/R4RK1");
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.poll(() => boardPlacement(page)).toBe(afterNf6);
     await page.getByRole("button", { name: "Next puzzle" }).click();
     await expect(counter(page)).toHaveText("Puzzle 5 of 10");
     expect((await boxes(page)).slice(0, 5)).toEqual(["right", "right", "missed", "missed", "current"]);
@@ -242,6 +255,8 @@ test.describe("learn: tactics and mates", () => {
       const answer = MATE_IN_1_ROUND[9]?.moves[1] as string;
       await clickMove(page, answer.slice(0, 2), answer.slice(2, 4));
       await expect(feedback(page)).toHaveText("Done, but with a mistake: it does not count as solved.");
+      await expect(page.getByRole("list", { name: "Moves" })).toBeVisible();
+      expect(await panelOverflow(page), "a finished puzzle's moves").toEqual([]);
       await page.getByRole("button", { name: "See your score" }).click();
       await expect(page.getByTestId("tactics-score")).toHaveText("8 of 10 at the first try");
       expect(await panelOverflow(page), "the score").toEqual([]);

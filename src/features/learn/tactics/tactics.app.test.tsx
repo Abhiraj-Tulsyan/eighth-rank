@@ -166,9 +166,15 @@ describe("Learn → Tactics and mates", () => {
         expect(board.squareSvgs[0]?.svg).toContain('data-mark="wrong-move"');
       }
       if (i === 6) {
-        // The hint: still solved, but not at the first try.
+        // The hint, in two steps: still solved, but not at the first try.
+        // Lichess iO4XP: after 25…Nxe8, 26.Rxe8# (the rook on e1 takes the knight).
         await userEvent.click(screen.getByRole("button", { name: "Hint" }));
-        expect(board.marked).toEqual([puzzle.moves[1]?.slice(0, 2)]);
+        expect(board.marked).toEqual(["e1"]);
+        expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: move your rook");
+        await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+        expect(board.arrows).toContainEqual({ from: "e1", to: "e8", brush: "green" });
+        expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: Rxe8#");
+        expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
       }
       playOnBoard(puzzle.moves[1] as string);
       expect(board.squareSvgs).toEqual([]); // the tint goes with the next try
@@ -243,8 +249,20 @@ describe("Learn → Tactics and mates", () => {
     await waitFor(() =>
       expect(screen.getByTestId("puzzle-feedback")).toHaveAttribute("data-feedback", "your-turn"),
     );
+    // Lichess coPpg: 18…Qxb5, then 19.Qxh7# (by hand: the queen from d3 takes on h7).
+    const afterQxb5 = "2b2rk1/1p2nppp/2n1p3/1q1pP3/2rP2P1/P2Q1N2/2B2P1P/R3K2R";
+    expect(board.fen.split(" ")[0]).toBe(afterQxb5);
     await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    // The board stays at the move to find; the solution is a step away.
+    expect(board.fen.split(" ")[0]).toBe(afterQxb5);
+    const moves = within(screen.getByRole("list", { name: "Moves" }));
+    expect(moves.getByRole("button", { name: "Qxb5" })).toHaveAttribute("data-current");
+    await userEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(board.fen.split(" ")[0]).toBe("2b2rk1/1p2nppQ/2n1p3/1q1pP3/2rP2P1/P4N2/2B2P1P/R3K2R");
+    expect(moves.getByRole("button", { name: "Qxh7#" })).toHaveAttribute("data-current");
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(board.fen.split(" ")[0]).toBe(afterQxb5);
     await userEvent.click(await screen.findByRole("button", { name: "Next puzzle" }));
     for (const puzzle of MATE_IN_1_ROUND.slice(8)) {
       await waitFor(() =>

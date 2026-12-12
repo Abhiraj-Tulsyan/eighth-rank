@@ -16,8 +16,9 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import { hintButtonLabel } from "@/features/game/hint";
 import { longDate } from "@/features/myPuzzles/days";
-import { PuzzleBoard, PuzzleFeedback, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
+import { PuzzleBoard, PuzzleFeedback, PuzzleSteps, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import type { Puzzle } from "@/lib/bindings";
 import own from "./CustomPuzzles.module.css";
@@ -132,6 +133,9 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
                 ) : (
                   session && <PuzzleFeedback play={play} />
                 )}
+                {session && finished && (
+                  <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />
+                )}
                 <Group gap="xs">
                   {session && !finished && (
                     <>
@@ -139,10 +143,10 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
                         size="xs"
                         variant="light"
                         leftSection={<IconBulb size={14} />}
-                        disabled={!yourTurn}
+                        disabled={!yourTurn || play.hintStep === 2}
                         onClick={play.showHint}
                       >
-                        Hint
+                        {hintButtonLabel(play.hintStep)}
                       </Button>
                       <Button
                         size="xs"

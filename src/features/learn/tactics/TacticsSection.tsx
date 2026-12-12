@@ -18,7 +18,8 @@ import {
   positionFromFen,
   type SquareName,
 } from "@/features/game/game";
-import { PuzzleBoard, PuzzleFeedback, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
+import { hintButtonLabel } from "@/features/game/hint";
+import { PuzzleBoard, PuzzleFeedback, PuzzleSteps, usePuzzlePlay } from "@/features/puzzles/PuzzlePlayer";
 import { solvedAtFirstTry } from "@/features/puzzles/puzzleSession";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
@@ -323,6 +324,9 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
       <ScrollArea className={learn.scroll} type="auto">
         <Stack gap="sm" p="sm">
           <PuzzleFeedback play={play} />
+          {session && play.finished && (
+            <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />
+          )}
           {hinted && (
             <Text size="sm" c="dimmed" data-testid="tactics-hinted">
               Solved with the hint: only puzzles solved at the first try count here.
@@ -342,10 +346,10 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
               <Button
                 variant="light"
                 leftSection={<IconBulb size={16} />}
-                disabled={!play.yourTurn}
+                disabled={!play.yourTurn || play.hintStep === 2}
                 onClick={play.showHint}
               >
-                Hint
+                {hintButtonLabel(play.hintStep)}
               </Button>
               <Button variant="default" leftSection={<IconEye size={16} />} onClick={play.revealSolution}>
                 Show solution

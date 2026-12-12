@@ -2,8 +2,10 @@
  * Puzzles → My puzzles: the positions where your games turned, to solve
  * again until they are learned. The puzzles due today come one after
  * another; any other can be practised from the list (that try changes
- * nothing). After each one: why it mattered, when it comes back, and the
- * game it came from.
+ * nothing). The hint has two steps (the piece, then the move), as in the
+ * other puzzles. After each one: its moves to go through (the solution shown
+ * starts where it was asked for), why it mattered, when it comes back, and
+ * the game it came from.
  */
 import { Alert, Badge, Button, Group, Paper, Stack, Text, Title } from "@mantine/core";
 import { IconBulb, IconChartLine, IconEye, IconPlayerTrackNext, IconTrash } from "@tabler/icons-react";
@@ -15,12 +17,22 @@ import { Board, type BoardArrow } from "@/features/board/Board";
 import {
   checkedColor,
   currentFen,
+  type Game,
   INITIAL_FEN,
   legalDests,
   positionFromFen,
   type SquareName,
 } from "@/features/game/game";
+import {
+  type HintStep,
+  hintArrows,
+  hintButtonLabel,
+  hintSquares,
+  hintText,
+  nextHintStep,
+} from "@/features/game/hint";
 import { fromRecord } from "@/features/games/savedGames";
+import { PuzzleSteps } from "@/features/puzzles/PuzzlePlayer";
 import { REPLY_DELAY_MS } from "@/features/puzzles/PuzzlesPage";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import { type WrongMove, wrongMoveMarks } from "@/features/puzzles/wrongMove";
@@ -35,7 +47,7 @@ import own from "./MyPuzzles.module.css";
 import { useMyPuzzlesStore } from "./myPuzzlesStore";
 import { checkSafeMove } from "./puzzleBuilder";
 import {
-  hintSquare,
+  hintMove,
   isYourTurn,
   type MySession,
   markWrong,
@@ -120,7 +132,9 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
   const [feedback, setFeedback] = useState<Feedback>("your-turn");
   /** The puzzle as it was recorded after this try (with its next day). */
   const [recorded, setRecorded] = useState<PersonalPuzzle | null>(null);
-  const [hint, setHint] = useState(false);
+  const [hintStep, setHintStep] = useState<HintStep>(0);
+  /** The move count chosen with the step buttons once the puzzle is done (null: all of them). */
+  const [stepped, setStepped] = useState<number | null>(null);
   const [sync, setSync] = useState(0);
   const [wrongMove, setWrongMove] = useState<WrongMove | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -137,7 +151,8 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
     setSession(startSession(p));
     setFeedback("your-turn");
     setRecorded(null);
-    setHint(false);
+    setHintStep(0);
+    setStepped(null);
     setConfirmRemove(false);
     startedAt.current = Date.now();
     setSync((n) => n + 1);
@@ -217,7 +232,7 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
   const onMove = (from: SquareName, to: SquareName) => {
     if (!session) return;
     const uci = moveFor(session, from, to);
-    setHint(false);
+    setHintStep(0);
     setWrongMove(null);
     switch (verdict(session, uci)) {
       case "illegal":
@@ -267,31 +282,43 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
     }
   }
 
-  const fen = session ? currentFen(session.game) : INITIAL_FEN;
+  const done = session?.status === "done";
+  const total = session?.game.moves.length ?? 0;
+  const ply = done && stepped !== null ? Math.min(stepped, total) : total;
+  const shown = useMemo<Game>(() => {
+    const game = session?.game ?? START;
+    return ply >= game.moves.length ? game : { startFen: game.startFen, moves: game.moves.slice(0, ply) };
+  }, [session, ply]);
+  const showPly = (to: number) => setStepped(Math.max(0, Math.min(total, to)));
+  const fen = session ? currentFen(shown) : INITIAL_FEN;
   const pos = useMemo(() => positionFromFen(fen), [fen]);
-  useMoveSounds(session?.game ?? START);
+  // The moves as the board shows them: a step forward plays its sound.
+  useMoveSounds(shown);
   const yourTurn = !!session && isYourTurn(session);
-  const lastPlayed = session?.game.moves.at(-1);
+  const lastPlayed = shown.moves.at(-1);
   const lastMove: [SquareName, SquareName] | undefined = lastPlayed
     ? [lastPlayed.from, lastPlayed.to]
     : session?.puzzle.lastMove
       ? [session.puzzle.lastMove.slice(0, 2) as SquareName, session.puzzle.lastMove.slice(2, 4) as SquareName]
       : undefined;
+  // The hint: the solution's next move, while it is yours to find.
+  const hint = session ? hintMove(session) : null;
+  const marked = useMemo(() => hintSquares(hint, hintStep), [hint, hintStep]);
   const arrows = useMemo<BoardArrow[]>(
-    () =>
-      yourTurn && lastMove && session?.step === 0
-        ? [{ from: lastMove[0], to: lastMove[1], brush: "lastMove" }]
-        : [],
-    [yourTurn, lastMove, session?.step],
+    () => [
+      ...(yourTurn && lastMove && session?.step === 0
+        ? [{ from: lastMove[0], to: lastMove[1], brush: "lastMove" as const }]
+        : []),
+      ...hintArrows(hint, hintStep),
+    ],
+    [yourTurn, lastMove, session?.step, hint, hintStep],
   );
-  const hinted = hint && session ? hintSquare(session) : null;
 
   const due = (puzzles ?? []).filter((p) => isDue(p, today));
   const learned = (puzzles ?? []).filter((p) => p.learned).length;
   const nextDue = due.find((p) => p.id !== session?.puzzle.id);
   const soonest = (puzzles ?? []).find((p) => !p.learned && p.dueOn && !isDue(p, today));
   const practice = session ? !isDue(session.puzzle, today) && recorded === null : false;
-  const done = session?.status === "done";
   const color = session?.you === "black" ? "Black" : "White";
   const title = session ? puzzleTitle(session.puzzle.kind, session.puzzle.theme) : "";
 
@@ -325,7 +352,7 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
             interactive={yourTurn}
             syncToken={sync}
             onMove={onMove}
-            marked={hinted ? [hinted as SquareName] : []}
+            marked={marked}
             arrows={arrows}
             squareSvgs={session ? wrongMoveMarks(wrongMove, momentOf(session)) : []}
           />
@@ -382,6 +409,12 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
                 >
                   {feedbackText[feedback]}
                 </Text>
+                {hint && hintStep > 0 && (
+                  <Text size="sm" data-testid="my-puzzle-hint">
+                    {hintText(currentFen(session.game), hint, hintStep)}
+                  </Text>
+                )}
+                {done && <PuzzleSteps game={session.game} ply={ply} onPly={showPly} />}
 
                 {done && (
                   <>
@@ -410,13 +443,13 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
                         size="xs"
                         variant="light"
                         leftSection={<IconBulb size={14} />}
-                        disabled={!yourTurn}
+                        disabled={!yourTurn || hintStep === 2}
                         onClick={() => {
                           setSession(takeHint(session));
-                          setHint(true);
+                          setHintStep(nextHintStep);
                         }}
                       >
-                        Hint
+                        {hintButtonLabel(hintStep)}
                       </Button>
                       <Button
                         size="xs"
@@ -425,10 +458,12 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
                         disabled={session.status === "checking"}
                         onClick={() => {
                           if (reply.current) clearTimeout(reply.current);
-                          const shown = showSolution(session);
-                          setSession(shown);
-                          setHint(false);
-                          finish(shown);
+                          // The board stays where the solution starts; the learner steps through it.
+                          setStepped(session.game.moves.length);
+                          const solved = showSolution(session);
+                          setSession(solved);
+                          setHintStep(0);
+                          finish(solved);
                         }}
                       >
                         Show solution

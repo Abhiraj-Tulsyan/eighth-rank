@@ -22,6 +22,20 @@ All notable changes are listed here. The format follows
   in the database (a new table; a backup is taken before it is added) in the form live lessons
   will load, and is checked by the rules every time it is saved and opened.
 
+### Changed
+
+- **Puzzles: go through the moves once a puzzle is over, and a hint in two steps.** In Lichess
+  puzzles, My puzzles, Made by you and Learn → Tactics and mates, a finished puzzle now lists
+  its moves under the feedback, with the step buttons (first, back, forward, last), the arrow
+  keys (← → Home End) and a click on a move, as in the Learn replays; the board shows that
+  position. **Show solution** no longer jumps to the end: the board stays where the solution
+  starts, and you step through it one move at a time (it still counts as not solved). After
+  solving, step back through what was played. While a puzzle is being played nothing changes,
+  so the list never gives the answer away. **Hint** now works as against the computer: the
+  first press marks the piece to move, **Show where** draws its move as an arrow, with the hint
+  in words under the feedback, and it starts again on every move you have to find. A puzzle
+  solved with a hint still counts as solved, but not at the first try.
+
 ### Fixed
 
 - **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough

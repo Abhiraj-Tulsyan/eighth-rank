@@ -345,13 +345,49 @@ describe("the puzzles you made", () => {
       "Done, but with a mistake: it does not count as solved.",
     );
     vi.useRealTimers();
+    // Over: its moves to go back through. By hand: 30…Rd1+ 31.Re1 Rxe1#.
+    const moves = () => within(screen.getByRole("list", { name: "Moves" }));
+    expect(screen.getByTestId("board")).toHaveAttribute(
+      "data-fen",
+      expect.stringMatching(/^6k1\/5ppp\/8\/8\/8\/8\/5PPP\/4r1K1 /),
+    );
+    expect(moves().getByRole("button", { name: "Rxe1#" })).toHaveAttribute("data-current");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByTestId("board")).toHaveAttribute(
+      "data-fen",
+      expect.stringMatching(/^6k1\/5ppp\/8\/8\/8\/8\/5PPP\/3rR1K1 /),
+    );
+    expect(moves().getByRole("button", { name: "Re1" })).toHaveAttribute("data-current");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent(
       "Your turn: find the best move for Black.",
     );
+    expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);
+    // The hint: the rook on d8, then its move.
     await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: move your rook");
+    await userEvent.click(screen.getByRole("button", { name: "Show where" }));
+    expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: Rd1+");
     await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
+    // The board stays at the puzzle's position; the solution is stepped through.
+    expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);
+    expect(
+      moves()
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Rd1+", "Re1", "Rxe1#"]);
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByTestId("board")).toHaveAttribute(
+      "data-fen",
+      expect.stringMatching(/^6k1\/5ppp\/8\/8\/8\/4R3\/5PPP\/3r2K1 /),
+    );
+    await userEvent.click(moves().getByRole("button", { name: "Rxe1#" }));
+    expect(screen.getByTestId("board")).toHaveAttribute(
+      "data-fen",
+      expect.stringMatching(/^6k1\/5ppp\/8\/8\/8\/8\/5PPP\/4r1K1 /),
+    );
   });
 
   it("are changed and deleted (after asking)", async () => {
