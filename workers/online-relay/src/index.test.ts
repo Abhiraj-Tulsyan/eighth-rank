@@ -6,9 +6,10 @@
 
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { App, create, HttpRefusal, join, newRoom, startGame } from "../test/client";
+import { App, create, HttpRefusal, join, move, newRoom, startGame } from "../test/client";
 import { counted, IP, setUp, tearDown } from "../test/fakes";
 import { SALT } from "../test/runtime";
+import type { Env } from "./env";
 import * as entry from "./index";
 
 afterEach(tearDown);
@@ -72,56 +73,75 @@ describe("versions and subprotocols", () => {
     await app.json("created");
   });
 
-  test("a version's path with another version's subprotocol is a 400", async () => {
+  test("protocol 2's path with another version's subprotocol is a 400", async () => {
     const relay = setUp();
-    for (const [path, protocol] of [
-      ["/v2/create/ABCDE", "eighth-rank.1"],
-      ["/v1/create/ABCDE", "eighth-rank.2"],
-    ] as const) {
-      await expect(relay.open(path, { protocols: [protocol] })).rejects.toMatchObject({ status: 400 });
+    for (const protocol of ["eighth-rank.1", "eighth-rank.3"]) {
+      await expect(relay.open("/v2/create/ABCDE", { protocols: [protocol] })).rejects.toMatchObject({
+        status: 400,
+      });
     }
   });
 });
 
-describe("protocol 1 (0.6.0, no board check) until PROTOCOL_1_UNTIL", () => {
-  const T = Date.parse("2026-12-20T12:00:00Z");
-  const v1 = async (relay: ReturnType<typeof setUp>) =>
-    new App(await relay.open(`/v1/create/${newRoom()}`, { protocols: ["eighth-rank.1"] }));
-
-  test("without the setting protocol 1 is still served, and counted (deploying the relay first breaks nobody)", async () => {
-    const relay = setUp();
-    const app = await v1(relay);
-    expect(app.link.protocol).toBe("eighth-rank.1");
-    await app.json("created");
-  });
-
-  test("before the setting's time protocol 1 is served; from it on, the version refusal 0.6.0 shows as 'Update'", async () => {
-    const relay = setUp({ env: { PROTOCOL_1_UNTIL: "2026-12-20T12:00:00Z" } });
-    await relay.setTime(T - 1);
-    await (await v1(relay)).json("created");
-    await relay.setTime(T);
-    const app = await v1(relay);
-    // 0.6.0 offered eighth-rank.1: it reads the error and the close code 4426.
-    expect(app.link.protocol).toBe("eighth-rank.1");
-    await app.refused("version");
-    expect(relay.runtime.worker.waiting()).toMatchObject({ "versions.refused": 1, "closes.4426": 1 });
-    // Protocol 2 goes on as ever.
-    await new App(await relay.open(`/v2/create/${newRoom()}`)).json("created");
-  });
-
-  test.each(["soon", "2026-13-45", "tomorrow 5 pm"])(
-    "a setting that is not a time (%s) counts as passed: protocol 1 is refused, and the setting is flagged",
-    async (until) => {
-      const relay = setUp({ env: { PROTOCOL_1_UNTIL: until } });
-      await (await v1(relay)).refused("version");
-      expect(relay.runtime.worker.waiting()).toMatchObject({ "errors.badSetting": 1, "versions.refused": 1 });
-      await new App(await relay.open(`/v2/create/${newRoom()}`)).json("created");
+describe("protocol 1 (0.6.0, no board check) is refused, always", () => {
+  test.each(["create", "join", "resume"])(
+    "/v1/%s gets the version refusal 0.6.0 shows as 'Update to play online', and is counted as 0.6.0",
+    async (what) => {
+      const relay = setUp();
+      const app = new App(await relay.open(`/v1/${what}/${newRoom()}`, { protocols: ["eighth-rank.1"] }));
+      // 0.6.0 offered eighth-rank.1: it reads the error and the close code 4426.
+      expect(app.link.protocol).toBe("eighth-rank.1");
+      await app.refused("version");
+      expect(relay.runtime.worker.waiting()).toEqual({
+        "versions.refused": 1,
+        "versions.old": 1,
+        "closes.4426": 1,
+      });
+      // No room was asked: the Worker refused it.
+      expect(relay.runtime.rooms.size).toBe(0);
     },
   );
 
-  test("an empty setting is the same as none", async () => {
-    const relay = setUp({ env: { PROTOCOL_1_UNTIL: " " } });
-    await (await v1(relay)).json("created");
+  test("whatever the time, and with a setting of the old relay left behind", async () => {
+    const relay = setUp({ env: { PROTOCOL_1_UNTIL: "2099-01-01T00:00:00Z" } as Partial<Env> });
+    for (const at of [Date.UTC(2026, 11, 11), Date.UTC(2030, 0, 1)]) {
+      await relay.setTime(at);
+      await new App(await relay.open(`/v1/create/${newRoom()}`, { protocols: ["eighth-rank.1"] })).refused(
+        "version",
+      );
+      // Protocol 2 goes on as ever.
+      await new App(await relay.open(`/v2/create/${newRoom()}`)).json("created");
+    }
+  });
+
+  test("a protocol 1 path offered protocol 2's subprotocol is refused 4426 too, never served", async () => {
+    const relay = setUp();
+    const app = new App(await relay.open("/v1/create/ABCDE", { protocols: ["eighth-rank.2"] }));
+    expect(app.link.protocol).toBe("eighth-rank.2");
+    await app.refused("version");
+  });
+
+  test("what a Worker of the relay before (it served protocol 1) hands on, a room refuses as this Worker would", async () => {
+    const relay = setUp();
+    const room = newRoom();
+    const g = await startGame(relay, room);
+    // Old and new code run side by side during a deploy: the old Worker passes /v1 on to a new room.
+    const response = await relay.runtime.env.ROOM.get(relay.runtime.env.ROOM.idFromName(room)).fetch(
+      new Request(`https://relay.8thrank.app/v1/join/${room}`, {
+        headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.1" },
+      }),
+    );
+    expect(response.status).toBe(101);
+    expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("eighth-rank.1");
+    // The game in the room goes on, and the refusal is counted with the room's numbers.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    g.creator.link.close(1000, "bye");
+    g.joiner.link.close(1000, "bye");
+    expect((await relay.budget()).stats).toMatchObject({
+      "versions.refused": 1,
+      "versions.old": 1,
+      "closes.4426": 1,
+    });
   });
 });
 

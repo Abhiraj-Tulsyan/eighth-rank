@@ -19,9 +19,9 @@ import {
 } from "./protocol";
 
 /**
- * A ticket's own format (byte 0). It is not the protocol version: the tickets
- * of protocol 1 and 2 rooms are the same, so a game of 0.6.0 that was going
- * when the relay learned protocol 2 can still be resumed.
+ * A ticket's own format (byte 0). It is not the protocol version: tickets did
+ * not change with protocol 2, and one the relay gave before a deploy must
+ * still read after it.
  */
 export const TICKET_FORMAT = 1;
 

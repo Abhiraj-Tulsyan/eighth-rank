@@ -17,13 +17,12 @@ import {
   hasHeader,
   isVoiceType,
   nextUtcMidnight,
+  OLD_VERSION,
   ROOM_PATTERN,
-  readableUntil,
   readControl,
   readSealed,
   readU64,
   SUBPROTOCOL,
-  servesVersion,
   subprotocolOf,
   toBase64url,
   u64,
@@ -154,35 +153,16 @@ describe("frame headers (§3)", () => {
     expect(handshakeAttempt(handshake(37, [2, 1, 0, 4]), "creator")).toBeNull();
   });
 
-  test("each room reads frames of its own protocol only: 1 (0.6.0) or 2", () => {
+  test("frames of protocol 1 (0.6.0) are not read: only protocol 2's", () => {
+    expect(OLD_VERSION).toBe(1);
     const v1 = handshake(37, [1, 1, 0, 1]);
     expect(handshakeAttempt(v1, "creator")).toBeNull();
-    expect(handshakeAttempt(v1, "creator", 1)).toBe(1);
-    expect(handshakeAttempt(handshake(37), "creator", 1)).toBeNull();
     const frame = new Uint8Array(296);
     frame.set([1, 2, 0, 0, 0, 0, 0, 1]);
     expect(readSealed(frame, "creator")).toBeNull();
-    expect(readSealed(frame, "creator", 1)).toMatchObject({ game: 1, seq: 0 });
     frame[0] = 2;
-    expect(readSealed(frame, "creator", 1)).toBeNull();
     expect(readSealed(frame, "creator")).toMatchObject({ game: 1, seq: 0 });
-    expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner", 1)).toBe(true);
     expect(hasHeader(bytes(1, 2, 1, 0), 2, "joiner")).toBe(false);
-  });
-
-  test("protocol 2 always; protocol 1 until PROTOCOL_1_UNTIL (none: still; not a time: passed)", () => {
-    const at = Date.parse("2026-12-20T12:00:00Z");
-    expect(servesVersion(2, undefined, at)).toBe(true);
-    expect(servesVersion(2, "2000-01-01T00:00:00Z", at)).toBe(true);
-    expect(servesVersion(1, undefined, at)).toBe(true);
-    expect(servesVersion(1, "", at)).toBe(true);
-    expect(servesVersion(1, "2026-12-20T12:00:00Z", at - 1)).toBe(true);
-    expect(servesVersion(1, "2026-12-20T12:00:00Z", at)).toBe(false);
-    expect(servesVersion(1, "not a time", at)).toBe(false);
-    expect(readableUntil("not a time")).toBe(false);
-    expect(readableUntil("2026-12-20T12:00:00Z")).toBe(true);
-    expect(readableUntil(undefined)).toBe(true);
-    for (const v of [0, 3, 10]) expect(servesVersion(v, undefined, at)).toBe(false);
     expect(subprotocolOf(1)).toBe("eighth-rank.1");
     expect(SUBPROTOCOL).toBe("eighth-rank.2");
   });
