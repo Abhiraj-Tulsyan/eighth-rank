@@ -133,8 +133,6 @@ export function endMessage(end: OnlineEnd, inGame: boolean): string {
       return `Online play is full for today. It opens again at 00:00 UTC (${timeUntil(end.opensAt, end.now)}).`;
     case "updateNeeded":
       return "Update to play online: both of you need the newest version of 8th Rank.";
-    case "friendUpdateNeeded":
-      return "This code was made by an older 8th Rank. Ask your friend to update, then make a new code.";
     case "rateLimited":
       return "Too many attempts from your network. Try again in a minute.";
     case "relayError":

@@ -70,7 +70,7 @@ number it keeps, how they are counted, and how to read them.
 | `resumes.ok`, `resumes.expired`, `resumes.invalid`, `resumes.inUse`, `resumes.notYet` | resumes that worked; refused as expired (4410), as not valid (4403, or no ticket first), as another session (4409), or told to come again because the room was empty after a restart (4408 `not-yet`) |
 | `resumes.replaced` | old connections replaced by a resume (4001) |
 | `closes.1000`, `closes.1001`, `closes.1005`, `closes.1006`, `closes.other` | sockets closed by the app or the network, by code (1000 also when the relay closes after `cancel` or `failed`) |
-| `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4427`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
+| `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
 | **Frames** | |
 | `frames.handshake` | handshake frames forwarded |
 | `frames.late` | a creator's handshake frames, `start` or `failed` for a join attempt that had just ended (dropped quietly) |
@@ -83,9 +83,8 @@ number it keeps, how they are counted, and how to read them.
 | `frames.rejected.size`, `frames.rejected.version`, `frames.rejected.kind`, `frames.rejected.sender` | binary frames refused (4400): wrong size, protocol version, kind (or reserved byte) for the moment, or sender byte |
 | `frames.rejected.json`, `frames.rejected.notAllowed`, `frames.rejected.first` | text refused (4400): not a control message, one not allowed at that moment, or a first message on /resume that is not `resume` |
 | **Versions** | |
-| `versions.refused` | connections refused for an unknown protocol version, or for protocol 1 after `PROTOCOL_1_UNTIL` (4426): how many old apps still try |
-| `versions.mixed` | a join or resume into a room of the other protocol (4426 or 4427) |
-| `versions.old` | connections of protocol 1 (0.6.0) still served: how many old apps are left before the cutoff |
+| `versions.refused` | connections refused for a protocol version other than 2 (4426): how many old apps still try |
+| `versions.old` | of those, the connections of protocol 1: how many 0.6.0 apps still try to play online |
 | **Budget** | |
 | `budget.refusedCap`, `budget.refusedRequests` | new games refused because the day was full (at create or at start) |
 | **Voice calls** ([online-relay-protocol.md](online-relay-protocol.md) §11) | |
@@ -104,7 +103,7 @@ number it keeps, how they are counted, and how to read them.
 | `errors.budgetTimeout` | a room's call to the Budget object that gave up after 3 s (counted apart from `errors.budget`) |
 | `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
 | `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused the question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s: the meter alone decides until a fresh measure |
-| `errors.badSetting` | `PROTOCOL_1_UNTIL` is set but is not a time (it counts as passed: protocol 1 is refused); or only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
+| `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
 
 ## Reading them
 

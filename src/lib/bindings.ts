@@ -1039,9 +1039,7 @@ export type NewPersonalPuzzle_Serialize = {
 /**  Why online play in this room is over. */
 export type OnlineEnd = { kind: "left" } | { kind: "friendLeft" } | { kind: "codeExpired" } | { kind: "wrongCode" } | { kind: "notFound" } | { kind: "busy" } | { kind: "alreadyStarted" } | { kind: "creatorAway" } | { kind: "connectionLost" } | 
 /**  The relay could not be reached (three tries) before the game began. */
-{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | 
-/**  The code's room was made by an app of an older protocol: the friend must update. */
-{ kind: "friendUpdateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
+{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;

@@ -118,6 +118,12 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   run side by side for a while (Cloudflare rolls code out gradually), so what
   the Worker, the rooms and the Budget send each other must stay readable by
   both versions across one deploy.
+- **Protocol versions.** The relay serves protocol 2 only (0.7.0 and later):
+  any other version, 0.6.0's protocol 1 too, is refused with 4426, which 0.6.0
+  shows as "Update to play online" (counted as `versions.refused`, 0.6.0's alone
+  as `versions.old`). There is no setting for it; a `PROTOCOL_1_UNTIL` left on
+  Cloudflare from an earlier plan does nothing (delete it). 0.6.0 games still
+  running at the first deploy of this relay end with that message.
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.
