@@ -16,6 +16,7 @@ import {
   type ClockEstimate,
   type ClockPair,
   chatLines,
+  clickStill,
   clickTestId,
   clockChanges,
   clockEstimate,
@@ -473,7 +474,12 @@ async function findGameExpectingEnd(seat: Online["B"], code: string): Promise<vo
     await clickButtonIn(app, "Enter another code", "Try again");
   } else {
     await openOnline(app);
-    await (await app.$('//*[@aria-label="Create or join"]//label[normalize-space(.)="Join a game"]')).click();
+    // Once it stops moving: a click while the dialog still opens can miss (it did, 2026-12-12).
+    await clickStill(
+      app,
+      '//*[@aria-label="Create or join"]//label[normalize-space(.)="Join a game"]',
+      "Join a game",
+    );
   }
   const input = await app.$('[data-testid="online-code-input"]');
   await input.waitForDisplayed({ timeout: 10_000 });

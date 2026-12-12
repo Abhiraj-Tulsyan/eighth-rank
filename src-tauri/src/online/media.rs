@@ -175,6 +175,67 @@ pub fn join_channel(
 mod tests {
     use super::*;
 
+    /// A real `talk` channel on test audio (no device): it publishes at
+    /// once, takes mute, reports an answer it cannot use, and leaves.
+    #[test]
+    fn a_talk_channel_publishes_takes_signals_and_leaves() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let sink: MediaSink = Arc::new(move |out| {
+            let _ = tx.lock().unwrap().send(out);
+        });
+        let config = MediaConfig {
+            me: 0,
+            send: [1; 32],
+            receive: [2; 32],
+        };
+        let audio: Box<dyn talk::AudioIo> = Box::new(talk::TestAudio::silence());
+        let call = match join_talk(config, sink, Some(audio)) {
+            Ok(call) => call,
+            // No network route on this computer: the channel cannot bind.
+            Err(problem) => {
+                assert_eq!(problem, MediaProblem::CannotConnect);
+                return;
+            }
+        };
+        let first = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the offer to publish");
+        let MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Publish { offer })) = first else {
+            panic!("expected the publish offer, got {first:?}");
+        };
+        assert!(offer.starts_with("v=0"));
+        assert!(!offer.contains("a=candidate"), "no address leaves the app");
+        call.set_muted(true);
+        call.signal(MediaSignalIn::Answer {
+            sdp: "not an answer".into(),
+        });
+        let failed =
+            std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(10)).ok())
+                .find(|o| matches!(o, MediaOut::Event(MediaEvent::Failed(_))));
+        assert_eq!(
+            failed,
+            Some(MediaOut::Event(MediaEvent::Failed(MediaProblem::Other)))
+        );
+        call.leave();
+        // A failing microphone is told as such when joining.
+        let audio: Box<dyn talk::AudioIo> =
+            Box::new(talk::TestAudio::failing(talk::ChannelError::NoMicrophone));
+        let config = MediaConfig {
+            me: 1,
+            send: [1; 32],
+            receive: [2; 32],
+        };
+        assert_eq!(
+            join_talk(config, Arc::new(|_| {}), Some(audio)).err(),
+            Some(MediaProblem::NoMicrophone)
+        );
+        assert_eq!(
+            to_talk(MediaSignalIn::Offer { sdp: "o".into() }),
+            talk::SignalIn::Offer { sdp: "o".into() }
+        );
+    }
+
     #[test]
     fn talk_events_become_the_calls_inputs() {
         assert_eq!(
