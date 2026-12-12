@@ -37,7 +37,7 @@ async function startGame(page: Page) {
   await expect(page.getByTestId("online-call-talk")).toBeVisible();
 }
 
-/** Where the in-call row and its buttons are, rounded to the pixel. */
+/** Where the in-call row and its buttons (Microphone and speaker, Mute, Hang up) are, rounded to the pixel. */
 async function rowLayout(page: Page) {
   const box = async (id: string) => {
     const b = await page.getByTestId(id).boundingBox();
@@ -45,6 +45,7 @@ async function rowLayout(page: Page) {
   };
   return {
     row: await box("online-call-row"),
+    devices: await box("online-call-devices"),
     mute: await box("online-call-mute"),
     hangUp: await box("online-call-hang-up"),
   };
@@ -92,12 +93,26 @@ test.describe("voice calls", () => {
     test(`Mute and Unmute keep the in-call row as it was at ${width}×${height}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await startGame(page);
+      // Before a call: Invite to talk and the microphone and speaker button on one line.
+      const talkBox = await page.getByTestId("online-call-talk").boundingBox();
+      const gearBox = await page.getByTestId("online-call-devices").boundingBox();
+      const centre = (b: { y: number; height: number } | null) => (b ? b.y + b.height / 2 : 0);
+      expect(Math.abs(centre(talkBox) - centre(gearBox))).toBeLessThanOrEqual(2);
+      expect(gearBox?.x ?? 0).toBeGreaterThanOrEqual((talkBox?.x ?? 0) + (talkBox?.width ?? 0) - 1);
+      await expect(page.getByTestId("online-call-devices")).toBeInViewport({ ratio: 1 });
       await inCall(page);
       const before = await rowLayout(page);
-      expect(before.row && before.mute && before.hangUp).toBeTruthy();
+      expect(before.row && before.devices && before.mute && before.hangUp).toBeTruthy();
       // One row: Mute and Hang up side by side, level with each other.
       expect(before.mute?.y).toBe(before.hangUp?.y);
       expect(before.hangUp?.x ?? 0).toBeGreaterThan((before.mute?.x ?? 0) + (before.mute?.w ?? 0) - 1);
+      // The microphone and speaker button just before Mute, on the same line (nothing wraps).
+      const middle = (b: { y: number; h: number } | null) => (b ? b.y + b.h / 2 : 0);
+      expect(Math.abs(middle(before.devices) - middle(before.mute))).toBeLessThanOrEqual(2);
+      expect((before.devices?.x ?? 0) + (before.devices?.w ?? 0)).toBeLessThanOrEqual(
+        (before.mute?.x ?? 0) + 1,
+      );
+      expect(before.row?.h ?? 0).toBeLessThan(2 * (before.mute?.h ?? 0));
       await page.getByTestId("online-call-mute").click();
       await expect(page.getByTestId("online-call-mute")).toHaveText("Unmute");
       expect(await rowLayout(page), "muted").toEqual(before);
