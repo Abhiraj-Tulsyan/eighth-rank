@@ -9,6 +9,7 @@ import {
   currentFen,
   currentPosition,
   describeOutcome,
+  exploreDests,
   flag,
   type Game,
   type GameOutcome,
@@ -303,6 +304,31 @@ describe("draws by rule, resignation and take-back", () => {
     expect(outcomeOf(newGame(fen(99)))).toBeNull();
     expect(outcomeOf(play(["a1a2"], newGame(fen(99))))).toEqual({ kind: "fiftyMoveRule" });
     expect(describeOutcome({ kind: "fiftyMoveRule" })).toBe("50-move rule — draw");
+  });
+
+  it('under the "explore" rules a dead position (FIDE 5.2.2) does not end play; checkmate and stalemate still do', () => {
+    // White: Ke3, Ng1; Black: Ke6: no mate by any series of legal moves.
+    const dead = newGame("8/8/4k3/8/8/4K3/8/6N1 w - - 0 1");
+    expect(outcomeOf(dead)).toEqual({ kind: "insufficientMaterial" });
+    expect(outcomeOf(dead, "record")).toEqual({ kind: "insufficientMaterial" });
+    expect(outcomeOf(dead, "explore")).toBeNull();
+    expect(playMove(dead, "g1", "f3", undefined, "record")).toBeNull();
+    const after = playMove(dead, "g1", "f3", undefined, "explore");
+    expect(after?.moves.map((m) => m.san)).toEqual(["Nf3"]);
+    expect(legalDests(currentPosition(dead)).size).toBe(0);
+    expect(exploreDests(currentPosition(dead)).get("g1")).toEqual(["e2", "f3", "h3"]);
+    // Stalemate (5.2.1) and checkmate (5.1.1) end it under every rule.
+    const stalemate = newGame("4k3/4P3/4K3/8/8/8/8/8 b - - 0 1");
+    expect(outcomeOf(stalemate, "explore")).toEqual({ kind: "stalemate" });
+    expect(exploreDests(currentPosition(stalemate)).size).toBe(0);
+    const mated = play(["a1a8"], newGame("4k3/8/4K3/8/8/8/8/R7 w - - 0 1"));
+    expect(outcomeOf(mated, "explore")).toEqual({ kind: "checkmate", winner: "white" });
+    // Repetition never ends it, as with "record".
+    const lap = ["e3d3", "e6d6", "d3e3", "d6e6"];
+    let g = dead;
+    for (const uci of [...lap, ...lap]) g = playUci(g, uci, "explore") ?? g;
+    expect(g.moves).toHaveLength(8);
+    expect(outcomeOf(g, "explore")).toBeNull();
   });
 
   it("checkmate on the 100th half-move is still checkmate", () => {

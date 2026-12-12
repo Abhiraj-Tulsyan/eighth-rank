@@ -4,6 +4,19 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- **Theoretical draws: the pieces move on a dead position too.** On the questions of "Not enough
+  to mate" with a king and a bishop or a knight against a king, the board did not move at all,
+  with no word why: the position is a draw by the rules already (FIDE Laws 5.2.2), and the app
+  treated it as a finished game. The pieces now move for both sides, so you can chase the king
+  and see for yourself that no mate comes. Once you try a move, a line says why: "Dead position:
+  whatever either side plays, nobody can ever checkmate." No move gets a mark there, as none is
+  better than another. On the stalemate question, where Black has no legal move at all, the box
+  now says so instead of being missing.
+
 ## [0.6.0] — 2026-12-12
 
 ### Added

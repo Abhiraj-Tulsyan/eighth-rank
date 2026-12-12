@@ -65,8 +65,11 @@ export type GameOutcome =
  *   draws of 9.6 came with the 2014 Laws; older games sometimes went on past a
  *   fifth repetition (players repeated moves to reach the time control), and
  *   the record says what was played.
+ * - "explore": trying moves on a lesson's position: as "record", and a dead
+ *   position (5.2.2) does not end it either, so a learner can play on and see
+ *   for themselves that no mate can come. Only checkmate and stalemate do.
  */
-export type DrawRules = "play" | "fide" | "record";
+export type DrawRules = "play" | "fide" | "record" | "explore";
 
 export class InvalidPositionError extends Error {
   override name = "InvalidPositionError";
@@ -126,6 +129,14 @@ export function currentPosition(game: Game): Chess {
 /** Legal destinations per square, in chessground's format (empty once the game is over). */
 export function legalDests(pos: Chess): Map<SquareName, SquareName[]> {
   return pos.isEnd() ? new Map() : chessgroundDests(pos);
+}
+
+/**
+ * Legal destinations where a dead position does not end play (the "explore"
+ * rules): empty only at checkmate or stalemate.
+ */
+export function exploreDests(pos: Chess): Map<SquareName, SquareName[]> {
+  return pos.isCheckmate() || pos.isStalemate() ? new Map() : chessgroundDests(pos);
 }
 
 /** True if moving from→to is a legal pawn move onto the last rank. */
@@ -230,8 +241,8 @@ export function outcomeOf(game: Game, rules: DrawRules = "play"): GameOutcome | 
       : { kind: "timeout", winner: opponent };
   }
   const byPosition = gameOutcome(pos);
-  if (byPosition) return byPosition;
-  if (rules === "record") return null;
+  if (byPosition && !(rules === "explore" && byPosition.kind === "insufficientMaterial")) return byPosition;
+  if (rules === "record" || rules === "explore") return null;
   const key = repetitionKey(currentFen(game));
   let seen = repetitionKey(game.startFen) === key ? 1 : 0;
   for (const move of game.moves) if (repetitionKey(move.fenAfter) === key) seen++;

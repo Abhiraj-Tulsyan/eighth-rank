@@ -289,15 +289,18 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   search that judged the learner's move. After a losing move it is played and the game stops, to
   be taken back. A draw by the rules or the step's number of moves without a losing one is held.
 - **Trying moves on a question** (`tryMoves.ts`): while a question is open (and after it is
-  answered) the board is free for both sides in turn: legal moves only, the game ending by the
-  position alone (checkmate, stalemate, a dead position; not repetition, as on the analysis
-  board). Each position the line reaches is searched as the verdicts are (depth 16, a fresh
+  answered) the board is free for both sides in turn: legal moves only, the line ending only
+  at checkmate or stalemate (the `explore` rules of `game.ts`: neither repetition nor a dead
+  position ends it). Each position the line reaches is searched as the verdicts are (depth 16, a fresh
   start, one position at a time, in the order played), and each move gets the move-feedback
   mark through `moveQuality.ts`'s `newJudgements`, the engine's line counting the material it
   wins. Stockfish's answers are kept per position, so going back and trying the same move marks
   it at once. The evaluation is never shown: a 0.0 would give the answer away. Answering puts
-  the board back on the lesson's position, which the explanation is about. A question whose
-  position is already over by the rules (a dead position, stalemate) has nothing to try.
+  the board back on the lesson's position, which the explanation is about. In a dead position
+  (FIDE 5.2.2: king and bishop or knight against king) the pieces move all the same, so a
+  learner can see that mate never comes; no move is marked (none is better than another), and
+  once a move is tried a line says it is a dead position, never before, as that is the answer.
+  A question whose side to move has no legal move (stalemate) says so and has nothing to try.
 - **Progress** is one setting, `learn.draws`, the same shape as Basics' (no migration).
 
 ## Learn: Board vision

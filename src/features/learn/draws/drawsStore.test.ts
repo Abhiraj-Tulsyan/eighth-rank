@@ -423,13 +423,16 @@ describe("trying moves on a question step", () => {
     expect(tried()).toEqual(["Kg8", "d1=Q"]);
   });
 
-  it("read, hold and practice steps have no free board; a position over by the rules takes no move", () => {
+  it("read, hold and practice steps have no free board; a dead position is played on, a stalemate takes no move", () => {
     backend();
     engine();
     draws().openLesson("not-enough");
     expect(draws().trial).toBeNull(); // a read step
-    draws().goToStep(1); // king and bishop against king: a dead position, drawn at once
+    draws().goToStep(1); // king and bishop against king: a dead position (5.2.2), played on all the same
     move("e3d3");
+    expect(tried()).toEqual(["Kd3"]);
+    draws().openLesson("tricks"); // Black to move is stalemated (5.2.1): no legal move at all
+    move("e8d7");
     expect(tried()).toEqual([]);
     draws().openLesson("king-pawn");
     draws().goToStep(3);

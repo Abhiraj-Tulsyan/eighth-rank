@@ -343,11 +343,27 @@ describe("trying moves on a question (Learn → Theoretical draws)", () => {
     expect(screen.queryByTestId("draws-try-over")).not.toBeInTheDocument();
   });
 
-  it("the answer before any move works as before; a position over by the rules has nothing to try", async () => {
+  it("a dead position can be played on: no marks, and once a move is tried it says why; the answer works as before", async () => {
     backend();
     await openLesson("Not enough to mate");
-    await userEvent.click(screen.getByRole("button", { name: "Step 2" })); // king and bishop: a dead position
-    expect(screen.queryByTestId("draws-try")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Step 3" })); // king and knight: a dead position (5.2.2)
+    const part = screen.getByTestId("draws-try");
+    expect(part).toHaveTextContent("Test your idea");
+    // Not said before a move is tried: it would answer the question.
+    expect(screen.queryByTestId("draws-try-dead")).not.toBeInTheDocument();
+    move("g1f3");
+    expect(await screen.findByTestId("draws-try-dead")).toHaveTextContent(
+      "Dead position: whatever either side plays, nobody can ever checkmate. It stays a draw, so no move is better than another.",
+    );
+    move("e6d5");
+    const rows = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["1.Nf3Kd5"]);
+    expect(screen.queryByText("Stockfish is marking the move…")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("draws-try-mark")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("draws-try-over")).not.toBeInTheDocument();
+    await userEvent.click(within(part).getByRole("button", { name: "Back to the position" }));
+    expect(draws().trial?.game.moves).toEqual([]);
+    expect(screen.queryByTestId("draws-try-dead")).not.toBeInTheDocument();
     await userEvent.keyboard("2");
     expect(verdict()).toHaveAttribute("data-kind", "right");
     await userEvent.click(screen.getByRole("button", { name: "Step 4" })); // two bishops: a mate exists
@@ -355,6 +371,19 @@ describe("trying moves on a question (Learn → Theoretical draws)", () => {
     await userEvent.keyboard("1");
     expect(verdict()).toHaveAttribute("data-kind", "right");
     expect(screen.getByTestId("draws-try")).toBeInTheDocument();
+  });
+
+  it("a stalemate has no move to try, and says so; the answer works as before", async () => {
+    backend();
+    await openLesson("Stalemate and perpetual check");
+    expect(screen.getByTestId("draws-try-none")).toHaveTextContent(
+      "Black has no legal move here, so there is nothing to try.",
+    );
+    expect(screen.queryByRole("button", { name: "Back to the position" })).not.toBeInTheDocument();
+    move("e8d7"); // no legal move: nothing happens
+    expect(draws().trial?.game.moves).toEqual([]);
+    await userEvent.keyboard("2");
+    expect(verdict()).toHaveAttribute("data-kind", "right");
   });
 
   it("says when Stockfish cannot mark a move, and stops saying it is marking", async () => {
