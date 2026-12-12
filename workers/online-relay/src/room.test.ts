@@ -834,7 +834,7 @@ describe("health numbers: each counter moves on its event", () => {
     await g.creator.refused("relay-error");
     expect((await g.joiner.json("peer")).state).toBe("away");
     relay.runtime.env.RELAY_SECRET = SECRET;
-    expect(await counted(relay)).toMatchObject({ "errors.exception": 1, "closes.4500": 1 });
+    expect(await counted(relay)).toMatchObject({ "errors.exception.message": 1, "closes.4500": 1 });
   });
 });
 
@@ -953,7 +953,7 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
       headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "eighth-rank.2", "CF-Connecting-IP": IP },
     });
     expect(response.status).toBe(101);
-    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception": 1, "closes.4500": 1 });
+    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception.connect": 1, "closes.4500": 1 });
   });
 
   test("in a close: nothing more happens, and the room goes on", async () => {
@@ -964,6 +964,29 @@ describe("the safety nets: an unexpected error never reaches the runtime", () =>
     await relay.settle();
     expect(closed).toHaveBeenCalled();
     await move(g.creator, null, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.close": 1 });
+  });
+
+  test("on the side lane: a voice request that fails unexpectedly ends with a definite answer, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    vi.spyOn(room, "voiceCheck").mockRejectedValueOnce(new Error("boom"));
+    g.creator.sendJson({ type: "voice-check", call: "call0001xxxxxxxxxxxxxx" });
+    expect(await g.creator.json("voice-unavailable")).toMatchObject({ reason: "service" });
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.voice": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
+  });
+
+  test("on the side lane: a report that fails unexpectedly is counted, and the game goes on", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE);
+    vi.spyOn(room, "report").mockRejectedValueOnce(new Error("boom"));
+    await move(g.creator, g.joiner, "creator", 1, 1);
+    await move(g.joiner, g.creator, "joiner", 1, 1);
+    expect(await counted(relay)).toMatchObject({ "errors.exception.budget": 1 });
+    expect(relay.runtime.uncaught).toEqual([]);
   });
 
   test("even when closing after the error fails too", async () => {

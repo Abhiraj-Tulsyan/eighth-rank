@@ -147,7 +147,8 @@ describe("settings", () => {
     });
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "the relay failed" });
-    expect(relay.runtime.worker.waiting()).toMatchObject({ "errors.exception": 1 });
+    // Counted by where it happened (the Worker), never with the error itself.
+    expect(relay.runtime.worker.waiting()).toEqual({ "errors.exception.worker": 1 });
   });
 });
 

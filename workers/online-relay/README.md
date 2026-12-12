@@ -72,8 +72,10 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   `not-configured`).
 - `deploy` makes the Custom Domain `relay.8thrank.app` (its DNS record and
   certificate) and leaves `workers.dev` and preview URLs off (`wrangler.toml`).
-- Keep `STATS_TOKEN` in the password manager; read the numbers with
-  `curl -H "Authorization: Bearer <token>" "https://relay.8thrank.app/v1/stats?from=YYYY-MM-DD&to=YYYY-MM-DD"`.
+- Keep `STATS_TOKEN` (the relay's stats key: maintainer only) in the password
+  manager and in a file only you can read, `~/.secrets/eighth-rank/online-relay-stats-token`;
+  read the numbers with `pnpm relay:stats` (`scripts/relay-stats.mjs`; `--help`).
+  Without the key the relay answers "not found" (404), as for any unknown address.
 - Firewall (design §5.5, by hand in the dashboard, zone `8thrank.app` → Security):
   a custom rule that blocks requests to `relay.8thrank.app` that are not `GET`
   or whose path does not start with `/v` (keep `/v1/stats` reachable), and one

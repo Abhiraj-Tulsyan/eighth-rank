@@ -288,7 +288,7 @@ export class Room {
     return this.run(
       async () => this.carryOut(await this.connect(request)),
       () => {
-        this.count("errors.exception");
+        this.count("errors.exception.connect");
         this.count(closeKey(CLOSE_CODES["relay-error"]));
         return this.carryOut(refusal("relay-error", {}, subprotocolOf(this.answering)));
       },
@@ -304,7 +304,7 @@ export class Room {
         this.flush();
       },
       async () => {
-        this.count("errors.exception");
+        this.count("errors.exception.message");
         const s = this.socket(ws);
         if (s) await this.close([{ s, code: "relay-error" }]);
         else sayError(ws, "relay-error");
@@ -319,7 +319,7 @@ export class Room {
         await this.closed(ws, code);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
   }
 
@@ -329,8 +329,14 @@ export class Room {
         await this.closed(ws, 1006);
         this.flush();
       },
-      () => undefined,
+      () => this.failedClose(),
     );
+  }
+
+  /** A close the room failed to handle: nothing more can be done for it but count it. */
+  private failedClose(): void {
+    this.count("errors.exception.close");
+    this.flush();
   }
 
   /**
@@ -361,16 +367,17 @@ export class Room {
 
   /**
    * Runs `task` on the side lane, after the side work before it, without
-   * holding up the room's events. Never throws: an unexpected error is counted.
-   * At its end, the seats' parts of a call and the counts go into attachments
-   * (the object may hibernate next).
+   * holding up the room's events. Never throws: an unexpected error is counted
+   * by what the task was (`voice`: a voice request or a call's end; `budget`: a
+   * report or a renewal). At its end, the seats' parts of a call and the counts
+   * go into attachments (the object may hibernate next).
    */
-  private later(task: () => Promise<void>): void {
+  private later(kind: "voice" | "budget", task: () => Promise<void>): void {
     const done = this.side.then(async () => {
       try {
         await task();
       } catch {
-        this.count("errors.exception");
+        this.count(kind === "voice" ? "errors.exception.voice" : "errors.exception.budget");
       }
       try {
         for (const m of this.members()) if (m.f.voice) this.save(m);
@@ -626,7 +633,7 @@ export class Room {
     const all = leaving.map(([x]) => x);
     for (const [s, how] of leaving) {
       if (!how.byRelay && how.code !== CLOSE_DONE) continue;
-      this.later(async () => {
+      this.later("voice", async () => {
         const call = s.f.voice?.call;
         if (call) await this.endCall(call, "left", all);
       });
@@ -645,7 +652,7 @@ export class Room {
       merge(used.stats, s.f.stats);
     }
     const end = !!ended;
-    this.later(async () => {
+    this.later("budget", async () => {
       merge(used.stats, this.takeTallies()); // what the side work before counted (a call ended above)
       const counts = used.connections + used.messages > 0 || Object.keys(used.stats).length > 0;
       if (counts || end) await this.report({ ...used, end });
@@ -940,12 +947,12 @@ export class Room {
         }
       }
       const used = this.takeCounts();
-      this.later(() => this.report({ ...used, end: false }));
+      this.later("budget", () => this.report({ ...used, end: false }));
     }
     const due = this.members().some((m) => m.f.kind === "seat" && m.f.voice && m.f.voice.renewAt <= now);
     if (due && !this.renewing) {
       this.renewing = true;
-      this.later(async () => {
+      this.later("budget", async () => {
         try {
           await this.renewCall(Date.now());
         } finally {
@@ -1277,7 +1284,7 @@ export class Room {
     // The seat's part of a call goes on with this connection (§11.3, 6), or
     // comes from the Budget's ledger. On the side lane, after the voice
     // requests of the old connection still on their way there.
-    this.later(async () => {
+    this.later("voice", async () => {
       if (s.f.voice) return;
       if (old?.f.voice) {
         s.f.voice = old.f.voice;
@@ -1419,7 +1426,7 @@ export class Room {
     // A request sent before the seat left is carried out all the same, as if
     // the events were handled one after the other: a call it sets up is then
     // ended by the leaving (queued after it).
-    this.later(async () => {
+    this.later("voice", async () => {
       try {
         await carryOut();
       } catch (error) {

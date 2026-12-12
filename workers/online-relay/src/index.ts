@@ -173,7 +173,7 @@ export function createRelay() {
         if (url.pathname === "/v1/stats") return await stats(request, env, url);
         return await connect(request, env, url);
       } catch {
-        add(waiting, "errors.exception");
+        add(waiting, "errors.exception.worker");
         return answer(500, { error: "the relay failed" });
       }
     },
