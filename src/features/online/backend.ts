@@ -16,6 +16,11 @@ import {
   type CallNotice,
   type CallPhase,
   type CallView_Serialize,
+  type ChatAction,
+  type ChatAvailability,
+  type ChatNotice,
+  type ChatPhase,
+  type ChatView_Serialize,
   type ColorChoice,
   type ConnectionState,
   commands,
@@ -41,6 +46,10 @@ export type {
   CallAvailability,
   CallNotice,
   CallPhase,
+  ChatAction,
+  ChatAvailability,
+  ChatNotice,
+  ChatPhase,
   ColorChoice,
   ConnectionState,
   OnlineEnd,
@@ -55,6 +64,8 @@ export type {
 export type RoomSetup = GameSetup;
 /** The voice call as Rust sees it (docs/voice-channel-plan.md). */
 export type CallView = CallView_Serialize;
+/** Chat's consent as Rust sees it (chat asks first; src-tauri/src/online/chat.rs). */
+export type ChatView = ChatView_Serialize;
 /** The version gate (online-play.md §11). */
 export type OnlineGate = OnlineGate_Serialize;
 export type OnlineLogEntry = OnlineLogEntry_Serialize;
@@ -74,6 +85,8 @@ export interface OnlineBackend {
   send(message: OnlineMessage): Promise<SentMessage>;
   /** A press on the call bar (Talk, Accept, Decline, Hang up, Mute, Unmute, Dismiss). */
   call(action: CallAction): Promise<void>;
+  /** A press on the chat's header (Invite to chat, Accept, Decline, Cancel, End chat, Dismiss). */
+  chat(action: ChatAction): Promise<void>;
   leave(): Promise<void>;
   saved(): Promise<SavedOnline | null>;
   resume(onEvent: (event: OnlineEvent) => void): Promise<void>;
@@ -103,6 +116,7 @@ export const nativeOnline: OnlineBackend = {
   accept: async () => void (await commands.onlineAccept()),
   send: (message) => commands.onlineSend(message),
   call: async (action) => void (await commands.onlineCall(action)),
+  chat: async (action) => void (await commands.onlineChat(action)),
   leave: async () => void (await commands.onlineLeave()),
   saved: () => commands.onlineSaved(),
   resume: async (onEvent) => void (await commands.onlineResume(channel(onEvent))),

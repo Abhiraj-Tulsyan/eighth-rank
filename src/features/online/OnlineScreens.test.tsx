@@ -603,6 +603,114 @@ describe("the chat", () => {
   const messages = () =>
     screen.queryAllByTestId("online-chat-message").map((m) => `${m.dataset.from}: ${m.textContent}`);
   const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
+  /** Invite to chat, and the friend accepts: the box is there. */
+  const openChat = async () => {
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersChat(true));
+    await screen.findByTestId("online-chat-input");
+  };
+
+  it("asks first: Invite to chat, waiting with Cancel, a decline, no answer; then accepted, and End chat", async () => {
+    await openApp();
+    await startGame();
+    // Idle: only the header and its button; no box to type in.
+    expect(chat().dataset.phase).toBe("idle");
+    expect(screen.queryByTestId("online-chat-input")).toBeNull();
+    expect(screen.getByTestId("online-chat-invite")).toHaveTextContent("Invite to chat");
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    expect(screen.getByTestId("online-chat-waiting")).toHaveTextContent("Waiting for your friend…");
+    expect(screen.queryByTestId("online-chat-invite")).toBeNull();
+    fireEvent.click(screen.getByTestId("online-chat-cancel"));
+    await settle();
+    expect(chat().dataset.phase).toBe("idle");
+    // Declined, then no answer: each said, and closed with ×.
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersChat(false));
+    expect(screen.getByTestId("online-chat-notice")).toHaveTextContent("Your friend declined.");
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    await friendDoes(() => hooks.chatTimesOut());
+    expect(screen.getByTestId("online-chat-notice")).toHaveTextContent("No answer.");
+    fireEvent.click(screen.getByTestId("online-chat-dismiss"));
+    await settle();
+    expect(screen.queryByTestId("online-chat-notice")).toBeNull();
+    // Accepted: the box; End chat ends it for both.
+    await openChat();
+    expect(within(chat()).getByText("Say hello. Chat is not saved: it goes when you leave.")).toBeVisible();
+    fireEvent.click(screen.getByTestId("online-chat-end"));
+    await settle();
+    expect(screen.getByTestId("online-chat-notice")).toHaveTextContent("Chat ended.");
+    expect(screen.queryByTestId("online-chat-input")).toBeNull();
+    expect(screen.getByTestId("online-chat-invite")).toBeVisible();
+    expect(hooks.chatPresses()).toEqual(["invite", "cancel", "invite", "invite", "dismiss", "invite", "end"]);
+    expect(hooks.sent()).toEqual([]);
+  });
+
+  it("the friend invites: Accept opens chat, Decline does not; a missed invitation and an end are said", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.friendInvitesChat());
+    const invited = screen.getByTestId("online-chat-invited");
+    expect(invited).toHaveTextContent("Your friend wants to chat.");
+    expect(invited).toHaveAttribute("role", "alertdialog");
+    fireEvent.click(within(invited).getByTestId("online-chat-decline"));
+    await settle();
+    expect(screen.queryByTestId("online-chat-invited")).toBeNull();
+    expect(screen.queryByTestId("online-chat-input")).toBeNull();
+    // Shown even when folded: an invitation is never missed for that.
+    fireEvent.click(screen.getByTestId("online-chat-toggle"));
+    await friendDoes(() => hooks.friendInvitesChat());
+    expect(screen.getByTestId("online-chat-invited")).toBeVisible();
+    await friendDoes(() => hooks.friendEndsChat());
+    expect(screen.getByTestId("online-chat-notice")).toHaveTextContent("You missed an invitation to chat.");
+    await friendDoes(() => hooks.friendInvitesChat());
+    fireEvent.click(screen.getByTestId("online-chat-accept"));
+    await settle();
+    // Open: unfolded for typing, the friend's messages shown, until the friend ends it.
+    expect(screen.getByTestId("online-chat-toggle")).toHaveAttribute("aria-expanded", "true");
+    await friendDoes(() => hooks.friendChats("hi!"));
+    expect(messages()).toEqual(["friend: Friendhi!"]);
+    await friendDoes(() => hooks.friendEndsChat());
+    expect(screen.getByTestId("online-chat-notice")).toHaveTextContent("Chat ended.");
+    // The conversation stays in view; nothing new comes while closed.
+    expect(messages()).toEqual(["friend: Friendhi!"]);
+    await friendDoes(() => hooks.friendChats("after the end"));
+    expect(messages()).toEqual(["friend: Friendhi!"]);
+    expect(hooks.chatPresses()).toEqual(["decline", "accept"]);
+  });
+
+  it("with an older friend's app chat is open without asking, with a line that says so", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.chatAvailable("friendOld"));
+    expect(screen.getByTestId("online-chat-older")).toHaveTextContent(
+      "Your friend's app is older, so chat is open without asking.",
+    );
+    expect(screen.getByTestId("online-chat-input")).toBeEnabled();
+    expect(screen.queryByTestId("online-chat-invite")).toBeNull();
+    expect(screen.queryByTestId("online-chat-end")).toBeNull();
+    await friendDoes(() => hooks.friendChats("from 0.6.0"));
+    expect(messages()).toEqual(["friend: Friendfrom 0.6.0"]);
+  });
+
+  it("a press Rust refuses is said; a room that ends takes chat's buttons away", async () => {
+    await openApp();
+    await startGame();
+    setOnlineBackend({
+      ...backend,
+      chat: () => Promise.reject({ kind: "online", message: "Chat is not available now." }),
+    });
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    expect(screen.getByTestId("online-chat-press-error")).toHaveTextContent("Chat is not available now.");
+    setOnlineBackend(backend);
+    await friendDoes(() => hooks.end({ kind: "friendLeft" }));
+    expect(screen.queryByTestId("online-chat-invite")).toBeNull();
+    expect(screen.queryByTestId("online-chat-input")).toBeNull();
+  });
 
   it("sends with Enter or Send, shows You and Friend as plain text, and counts what is left", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -611,6 +719,7 @@ describe("the chat", () => {
     try {
       await openApp();
       await startGame();
+      await openChat();
       expect(within(chat()).getByText("Say hello. Chat is not saved: it goes when you leave.")).toBeVisible();
       expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("100");
       expect(screen.getByTestId("online-chat-send")).toBeDisabled();
@@ -648,6 +757,7 @@ describe("the chat", () => {
   it("stops the box at 100 characters or 200 bytes, whichever comes first", async () => {
     await openApp();
     await startGame();
+    await openChat();
     type("a".repeat(130));
     expect(input().value).toBe("a".repeat(100));
     expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("0");
@@ -673,14 +783,17 @@ describe("the chat", () => {
     expect(input().value).toBe("line one line two");
   });
 
-  it("folds away with a count of what came meanwhile; Mute hides the friend's messages and is not told", async () => {
+  it("folds away with a count of what came meanwhile", async () => {
     await openApp();
     await startGame();
+    await openChat();
     const toggle = screen.getByTestId("online-chat-toggle");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("online-chat-input")).toBeNull();
+    // Folded, End chat stays at hand.
+    expect(screen.getByTestId("online-chat-end")).toBeVisible();
     await friendDoes(() => hooks.friendChats("one"));
     await friendDoes(() => hooks.friendChats("two"));
     expect(screen.getByTestId("online-chat-unread")).toHaveTextContent("2");
@@ -688,28 +801,15 @@ describe("the chat", () => {
     fireEvent.click(toggle);
     expect(screen.queryByTestId("online-chat-unread")).toBeNull();
     expect(messages()).toEqual(["friend: Friendone", "friend: Friendtwo"]);
-    const mute = screen.getByTestId("online-chat-mute");
-    expect(mute).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(mute);
-    expect(mute).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("online-chat-muted")).toHaveTextContent(
-      "Chat is muted: your friend's messages are not shown. Your friend is not told.",
-    );
-    expect(input()).toBeDisabled();
-    await friendDoes(() => hooks.friendChats("while muted"));
-    fireEvent.click(toggle);
-    await friendDoes(() => hooks.friendChats("still muted"));
-    expect(screen.queryByTestId("online-chat-unread")).toBeNull();
-    fireEvent.click(toggle);
-    fireEvent.click(mute);
-    await friendDoes(() => hooks.friendChats("back"));
-    expect(messages()).toEqual(["friend: Friendone", "friend: Friendtwo", "friend: Friendback"]);
+    // There is no Mute any more: End chat is the way out.
+    expect(screen.queryByTestId("online-chat-mute")).toBeNull();
     expect(hooks.sent()).toEqual([]);
   });
 
   it("tells you on the way back to the game that your friend wrote while you were away from it", async () => {
     await openApp();
     await startGame();
+    await openChat();
     await move("e2", "e4");
     fireEvent.click(screen.getByTestId("online-leave"));
     fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
@@ -727,6 +827,7 @@ describe("the chat", () => {
   it("puts the words of a message that could not go back in the box, and says why", async () => {
     await openApp();
     await startGame();
+    await openChat();
     setOnlineBackend({
       ...backend,
       send: () => Promise.reject({ kind: "online", message: "No online game is running." }),
@@ -742,6 +843,25 @@ describe("the chat", () => {
 describe("the voice call", () => {
   const callBar = () => screen.getByTestId("online-call");
   const notice = () => screen.getByTestId("online-call-notice").textContent;
+
+  it("Talk is its own section directly below Chat, above the game's buttons", async () => {
+    await openApp();
+    await startGame();
+    const talk = callBar();
+    expect(talk.tagName).toBe("SECTION");
+    expect(talk).toHaveAccessibleName("Talk");
+    expect(within(talk).getByText("Talk")).toBeVisible();
+    expect(screen.getByTestId("online-call-talk")).toHaveTextContent("Invite to talk");
+    const chatSection = screen.getByTestId("online-chat");
+    // In the document: the move list (no moves yet), Chat, Talk, then the buttons (Offer draw…).
+    expect(chatSection.nextElementSibling).toBe(talk);
+    const follows = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(screen.getByTestId("no-moves"), chatSection)).toBe(true);
+    expect(follows(talk, screen.getByTestId("online-offer-draw"))).toBe(true);
+    // Not in the status area at the top any more.
+    expect(within(screen.getByTestId("game-status")).queryByTestId("online-call")).toBeNull();
+  });
 
   it("Talk rings the friend; the friend accepts; who speaks, Mute, Hang up", async () => {
     await openApp();

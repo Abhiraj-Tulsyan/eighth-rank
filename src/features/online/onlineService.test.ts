@@ -258,7 +258,11 @@ describe("saving", () => {
       }),
     );
     await createdGame();
-    store().sendChat("Secret plan: castle long");
+    // Chat asks first: open it (both agreed) before anything is said.
+    await store().pressChat("invite");
+    hooks.friendAnswersChat(true);
+    await settle();
+    expect(store().sendChat("Secret plan: castle long")).toBe(true);
     await settle();
     hooks.friendChats("नमस्ते, <b>good luck</b> 👋");
     await play(["e2e4", "e7e5"]);

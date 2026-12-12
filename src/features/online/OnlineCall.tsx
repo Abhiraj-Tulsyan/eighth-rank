@@ -21,21 +21,19 @@ function Speaker({ who, level, muted }: { who: "You" | "Friend"; level: Level; m
         style={{ "--level": String(muted ? 0 : level.level / 100) } as CSSProperties}
       />
       {who}
-      {muted && (
-        <Text span size="xs" c="dimmed">
-          (muted)
-        </Text>
-      )}
+      {/* Always there, seen only when muted: the row never changes width. */}
+      <IconMicrophoneOff size={12} className={classes.mutedMark} data-on={muted || undefined} aria-hidden />
     </span>
   );
 }
 
 /**
  * The voice call of an online game (docs/voice-channel-plan.md, owner's
- * decisions 2026-12-12): **Talk** asks the friend; the friend sees "Your
- * friend wants to talk." with Accept and Decline; nothing opens a microphone
- * before that. In a call: who is speaking, **Mute** and **Hang up**. Rust
- * decides everything; this shows it and passes the presses on.
+ * decisions 2026-12-12), in its own section below the chat: **Invite to
+ * talk** asks the friend; the friend sees "Your friend wants to talk." with
+ * Accept and Decline; nothing opens a microphone before that. In a call: who
+ * is speaking, **Mute** and **Hang up**, on one row that keeps its layout
+ * muted or not. Rust decides everything; this shows it and passes the presses on.
  */
 export function OnlineCall({ ended }: { ended: boolean }) {
   const view = useCallStore((s) => s.view);
@@ -50,7 +48,11 @@ export function OnlineCall({ ended }: { ended: boolean }) {
   const live = phase === "connecting" || phase === "inCall";
 
   const noticeLine = notice && (
-    <div className={classes.callNotice} data-testid="online-call-notice" role="status">
+    <div
+      className={`${classes.callNotice} ${classes.sectionNotice}`}
+      data-testid="online-call-notice"
+      role="status"
+    >
       <Text size="xs">{notice}</Text>
       <ActionIcon
         size="sm"
@@ -65,19 +67,50 @@ export function OnlineCall({ ended }: { ended: boolean }) {
     </div>
   );
   const errorLine = error && (
-    <Text size="xs" c="orange" role="alert" data-testid="online-call-error">
+    <Text size="xs" c="orange" px="sm" role="alert" data-testid="online-call-error">
       {error}
     </Text>
   );
 
-  if (phase === "ringing") {
-    return (
-      <div className={classes.call} data-testid="online-call" data-phase={phase}>
+  // Not in a call: Invite to talk when calls are possible, a word when the friend's app cannot.
+  const idle = phase === "idle";
+  const talk =
+    idle && !ended && view.available === "yes" ? (
+      <Tooltip label="Talk to your friend. Use headphones: there is no echo cancelling yet." openDelay={400}>
+        <Button
+          size="compact-sm"
+          variant="default"
+          leftSection={<IconMicrophone size={14} />}
+          onClick={() => void press("talk")}
+          disabled={busy}
+          data-testid="online-call-talk"
+        >
+          Invite to talk
+        </Button>
+      </Tooltip>
+    ) : null;
+  const tooOld =
+    idle && !ended && view.available === "friendTooOld" ? (
+      <Text size="xs" c="dimmed" px="sm" data-testid="online-call-too-old">
+        {FRIEND_TOO_OLD}
+      </Text>
+    ) : null;
+  if (idle && !talk && !tooOld && !noticeLine && !errorLine) return null;
+
+  return (
+    <section className={classes.talk} data-testid="online-call" data-phase={phase} aria-label="Talk">
+      <div className={classes.chatHeader}>
+        <span className={classes.sectionTitle}>Talk</span>
+        {talk}
+      </div>
+      {tooOld}
+      {phase === "ringing" && (
         <div
-          className={classes.question}
+          className={`${classes.question} ${classes.sectionQuestion}`}
           data-testid="online-call-ringing"
           role="alertdialog"
           aria-live="assertive"
+          aria-label="Your friend wants to talk."
         >
           <Text size="sm" fw={600}>
             Your friend wants to talk.
@@ -103,30 +136,40 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             </Button>
           </Group>
         </div>
-        {errorLine}
-      </div>
-    );
-  }
-
-  if (live) {
-    return (
-      <div className={classes.call} data-testid="online-call" data-phase={phase}>
-        <div className={classes.callBar}>
+      )}
+      {(phase === "checking" || phase === "calling") && (
+        <div className={classes.sectionRow}>
+          <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-call-calling">
+            {phase === "checking" ? "Getting voice ready…" : "Calling your friend…"}
+          </Text>
+          <Button
+            size="compact-sm"
+            variant="default"
+            onClick={() => void press("hangUp")}
+            data-testid="online-call-cancel"
+          >
+            Cancel
+          </Button>
+        </div>
+      )}
+      {live && (
+        <div className={classes.callRow} data-testid="online-call-row">
           {phase === "connecting" ? (
-            <Text size="xs" c="dimmed" data-testid="online-call-connecting">
+            <Text size="xs" c="dimmed" className={classes.callWho} data-testid="online-call-connecting">
               Connecting voice…
             </Text>
           ) : (
-            <Group gap="sm" wrap="nowrap" data-testid="online-call-on">
+            <Group gap="sm" wrap="nowrap" className={classes.callWho} data-testid="online-call-on">
               <Speaker who="You" level={me} muted={view.muted} />
               <Speaker who="Friend" level={friend} muted={view.friendMuted} />
             </Group>
           )}
-          <Group gap={6} wrap="nowrap">
+          <Group gap={6} wrap="nowrap" className={classes.callButtons}>
             <Button
               size="compact-sm"
               variant={view.muted ? "filled" : "default"}
               color={view.muted ? "orange" : undefined}
+              className={classes.muteButton}
               leftSection={view.muted ? <IconMicrophoneOff size={14} /> : <IconMicrophone size={14} />}
               onClick={() => void press(view.muted ? "unmute" : "mute")}
               aria-pressed={view.muted}
@@ -145,65 +188,14 @@ export function OnlineCall({ ended }: { ended: boolean }) {
             </Button>
           </Group>
         </div>
-        {phase === "inCall" && !view.hearing && !view.friendMuted && (
-          <Text size="xs" c="dimmed" data-testid="online-call-not-hearing">
-            Your friend's voice is not arriving yet.
-          </Text>
-        )}
-        {errorLine}
-      </div>
-    );
-  }
-
-  if (phase === "checking" || phase === "calling") {
-    return (
-      <div className={classes.call} data-testid="online-call" data-phase={phase}>
-        <div className={classes.callBar}>
-          <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-call-calling">
-            {phase === "checking" ? "Getting voice ready…" : "Calling your friend…"}
-          </Text>
-          <Button
-            size="compact-sm"
-            variant="default"
-            onClick={() => void press("hangUp")}
-            data-testid="online-call-cancel"
-          >
-            Cancel
-          </Button>
-        </div>
-        {errorLine}
-      </div>
-    );
-  }
-
-  // Not in a call: Talk when calls are possible, a word when the friend's app cannot.
-  const talk =
-    !ended && view.available === "yes" ? (
-      <Tooltip label="Talk to your friend. Use headphones: there is no echo cancelling yet." openDelay={400}>
-        <Button
-          size="compact-sm"
-          variant="default"
-          leftSection={<IconMicrophone size={14} />}
-          onClick={() => void press("talk")}
-          disabled={busy}
-          data-testid="online-call-talk"
-        >
-          Talk
-        </Button>
-      </Tooltip>
-    ) : null;
-  const tooOld =
-    !ended && view.available === "friendTooOld" ? (
-      <Text size="xs" c="dimmed" data-testid="online-call-too-old">
-        {FRIEND_TOO_OLD}
-      </Text>
-    ) : null;
-  if (!talk && !tooOld && !noticeLine && !errorLine) return null;
-  return (
-    <div className={classes.call} data-testid="online-call" data-phase={phase}>
-      {(talk || tooOld) && <div className={classes.callBar}>{talk ?? tooOld}</div>}
+      )}
+      {phase === "inCall" && !view.hearing && !view.friendMuted && (
+        <Text size="xs" c="dimmed" px="sm" data-testid="online-call-not-hearing">
+          Your friend's voice is not arriving yet.
+        </Text>
+      )}
       {noticeLine}
       {errorLine}
-    </div>
+    </section>
   );
 }
