@@ -10,9 +10,9 @@ import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setUpdaterBackend } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
-import { mockCommands } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
+import { mockAppCommands } from "@/test/appCommands";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
@@ -41,7 +41,7 @@ beforeEach(async () => {
     ["blindfold.voiceOffered", "true"],
     ["updates.checkOnStart", "false"],
   ]);
-  mockCommands({
+  mockAppCommands({
     appInfo: () => ({
       version: "0.1.0",
       dataDir: "/data",
@@ -1266,7 +1266,7 @@ describe("Games", () => {
       updatedAt: 1,
       online,
     });
-    mockCommands({
+    mockAppCommands({
       appInfo: () => ({
         version: "0.1.0",
         dataDir: "/data",

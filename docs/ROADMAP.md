@@ -83,6 +83,9 @@ Each milestone ends with a working app and its own tests.
   ONNX Runtime: Kokoro speaks, Cohere Transcribe 2.0 Nano listens, and
   misheard words are matched to the legal moves by sound. Still to come:
   listening on Intel Macs.
+- **Several online games at once.** Planned, after the work on making online play robust: up
+  to five live games at a time, a **Live games** list showing for each game whose move it is
+  and both clocks, display names sent inside the encryption, and one voice call at a time.
 - **Android.** Stockfish runs as a native library or WASM, behind the same
   engine interface.
 - **Public website.** Next.js. It can reuse the app's design.

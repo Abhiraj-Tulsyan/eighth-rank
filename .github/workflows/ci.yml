@@ -72,9 +72,15 @@ jobs:
           path: src-tauri/binaries
           key: engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/engines.lock.json') }}
       - name: Download and verify engines
+        id: setup
         run: pnpm fetch-engines
 
+      # From here on, each check runs once the setup above has succeeded, even
+      # if an earlier check failed, so one run reports every failing layer
+      # (the job still ends red). A step that needs another (the smoke test
+      # needs the build) waits for that one only.
       - name: Frozen migrations are unchanged
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -92,28 +98,31 @@ jobs:
           fi
 
       - name: Types, lint, formatting, clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm check
 
       - name: Frontend tests (with coverage thresholds)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm test:coverage
 
       # The online-play relay in workerd (Miniflare), and its coverage. Its Node
       # tests also run in the step above, on every system.
       - name: Online relay tests (workerd)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
         run: pnpm relay:test
 
       # On Linux the coverage step below runs every Rust test (with the voice
-      # models), so they are not run twice there.
+      # models), so they are not run twice there. --no-fail-fast: a failing
+      # test target (the app, the talk crate) does not stop the others.
       - name: Rust tests (database, upgrades, engines, IPC commands, bindings)
-        if: runner.os != 'Linux'
-        run: pnpm test:rust
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Linux' }}
+        run: pnpm test:rust --no-fail-fast
 
       # Intel Macs get a build without the speech engine (ONNX Runtime has no
       # prebuilt library for them): make sure that build still compiles.
       # The build needs that Mac's own Stockfish (the runner's is Apple silicon).
       - name: Intel Mac build compiles (no speech engine there)
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'macOS' }}
         run: |
           rustup target add x86_64-apple-darwin
           pnpm fetch-engines --target x86_64-apple-darwin
@@ -124,7 +133,7 @@ jobs:
       # src-tauri/voice-pack.lock, so it is downloaded again only when a pin
       # changes; saved at once, so a later failing step does not lose it.
       - name: Voice pack from the cache
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         id: voice-pack
         uses: actions/cache/restore@v6
         with:
@@ -132,11 +141,12 @@ jobs:
           key: voice-pack-${{ hashFiles('src-tauri/voice-pack.lock') }}
 
       - name: Download the voice pack (checked against its pins)
-        if: runner.os == 'Linux' && steps.voice-pack.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.voice-pack.outcome == 'success' && steps.voice-pack.outputs.cache-hit != 'true' }}
+        id: voice-pack-download
         run: EIGHTH_RANK_VOICE_PACK="$HOME/.cache/eighth-rank-voice-pack" pnpm voice-pack
 
       - name: Cache the voice pack
-        if: runner.os == 'Linux' && steps.voice-pack.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.voice-pack-download.outcome == 'success' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/eighth-rank-voice-pack
@@ -144,18 +154,20 @@ jobs:
 
       # Every Rust test again, now with the models and a virtual microphone and
       # speaker (a private PipeWire with null devices only): the voice code
-      # counts like the rest.
+      # counts like the rest. It needs the voice pack (from the cache, or
+      # downloaded above). --no-fail-fast: every test target runs even when
+      # one fails (the step still fails then).
       - name: Rust coverage (at least 90% of lines, voice included)
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' && steps.voice-pack.outcome == 'success' && steps.voice-pack-download.outcome != 'failure' }}
         run: |
           rustup component add llvm-tools-preview
           cargo install cargo-llvm-cov --locked
           export EIGHTH_RANK_COHERE_DATA="$HOME/.cache/eighth-rank-voice-pack"
           export EIGHTH_RANK_TTS_DATA="$HOME/.cache/eighth-rank-voice-pack"
-          pnpm virtual-audio pnpm coverage:rust
+          pnpm virtual-audio pnpm coverage:rust --no-fail-fast
 
       - name: Build the app (debug, no installer)
-        if: runner.os != 'Linux'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Linux' }}
         id: build
         run: pnpm tauri build --debug --no-bundle
 

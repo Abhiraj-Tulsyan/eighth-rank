@@ -14,7 +14,8 @@ import { setTransportFactory } from "@/engine/engineStore";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { longDate } from "@/features/myPuzzles/days";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
-import { type CustomPuzzle_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
+import type { CustomPuzzle_Serialize, MockCommandHandlers } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { MaterialEngineTransport } from "@/test/e2e/materialEngine";
 import {
   BACK_RANK_FEN,
@@ -108,7 +109,7 @@ function backend(puzzles: CustomPuzzle_Serialize[] = [], overrides: Partial<Mock
     made.set(id, p);
     return p;
   };
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => ({
       version: "0.1.0",
       dataDir: "/data/org.eighthrank.chess",

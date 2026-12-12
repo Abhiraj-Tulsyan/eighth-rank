@@ -13,7 +13,8 @@ import { setTransportFactory } from "@/engine/engineStore";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
-import { type AppInfo_Serialize, mockCommands } from "@/lib/bindings";
+import type { AppInfo_Serialize } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useLearnStore } from "./learnStore";
 
@@ -31,7 +32,7 @@ const HEALTHY: AppInfo_Serialize = {
 };
 
 function backend() {
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [],
     settingsSet: () => null,

@@ -16,7 +16,7 @@ import type { BoardBadge } from "@/features/board/Board";
 import { resetLearnStore } from "@/features/learn/learnStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
-import { mockCommands } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useDrawsStore } from "./drawsStore";
 
@@ -65,7 +65,7 @@ beforeEach(async () => {
   resetLearnStore();
   setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
   setAudioBackend({ play: async () => undefined });
-  mockCommands({
+  mockAppCommands({
     appInfo: () => ({
       version: "0.1.0",
       dataDir: "/data/org.eighthrank.chess",

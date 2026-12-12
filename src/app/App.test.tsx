@@ -43,16 +43,16 @@ import {
   type UpdateCheck,
 } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
-import {
-  type AppInfo_Serialize,
-  type GameInput,
-  type MockCommandHandlers,
-  mockCommands,
-  type VisionAnswer,
-  type VisionSessionInput_Deserialize,
-  type VisionSessionSummary_Serialize,
+import type {
+  AppInfo_Serialize,
+  GameInput,
+  MockCommandHandlers,
+  VisionAnswer,
+  VisionSessionInput_Deserialize,
+  VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
 import { RELEASES_URL, SUPPORT_URL, setLinkOpener } from "@/lib/links";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { resetAppStore } from "./appStore";
 
@@ -64,7 +64,7 @@ const HEALTHY: AppInfo_Serialize = {
 
 function backend(overrides: Partial<MockCommandHandlers> = {}) {
   const stored = new Map<string, string>();
-  return mockCommands({
+  return mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
     settingsSet: ({ key, valueJson }) => {

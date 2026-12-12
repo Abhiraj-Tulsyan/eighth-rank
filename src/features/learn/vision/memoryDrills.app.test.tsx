@@ -12,13 +12,13 @@ import { setTransportFactory } from "@/engine/engineStore";
 import { ScriptedTransport, scriptFromHandshake } from "@/engine/testing/scriptedTransport";
 import type { SquareName } from "@/features/game/game";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
-import {
-  type AppInfo_Serialize,
-  mockCommands,
-  type VisionAnswer,
-  type VisionSessionInput_Deserialize,
-  type VisionSessionSummary_Serialize,
+import type {
+  AppInfo_Serialize,
+  VisionAnswer,
+  VisionSessionInput_Deserialize,
+  VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
+import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { currentRound, type MemorySession } from "./memorySession";
 import { useMemoryStore } from "./memoryStore";
@@ -71,7 +71,7 @@ const HEALTHY: AppInfo_Serialize = {
 function backend() {
   const sessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
   const saved: VisionSessionInput_Deserialize[] = [];
-  mockCommands({
+  mockAppCommands({
     appInfo: () => HEALTHY,
     settingsGetAll: () => [],
     settingsSet: () => null,
