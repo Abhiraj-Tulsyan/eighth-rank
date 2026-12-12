@@ -216,7 +216,9 @@ Voice is a 1-to-1 call inside an online game, for the owner's first test on one 
    first (chat invitations `0x61–0x64`). Each is checked on its own; a version too long for
    both marks within hello's 32 bytes carries neither. Apps of 0.6.0 read the friend's version
    and ignore it, and they refuse unknown message types, so no call or chat invitation is ever
-   sent to an app whose hello lacks the mark.
+   sent to an app whose hello lacks the mark. Since protocol 2 (0.7.0's board check, which
+   0.6.0 cannot speak) an old friend can never connect at all, so the marks only matter
+   between protocol 2 apps of different builds.
    The relay says `"voice": true` in `ticket` and `resumed`; no `voice-*` goes to a relay that did
    not. Talk shows only when both apps and the relay can; with an old friend's app the bar says
    "Your friend's app is too old for calls."

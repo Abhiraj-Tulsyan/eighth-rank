@@ -16,8 +16,14 @@ import {
   SEALED_SIZE,
   TICKET_SIZE,
   u64,
-  VERSION,
 } from "./protocol";
+
+/**
+ * A ticket's own format (byte 0). It is not the protocol version: the tickets
+ * of protocol 1 and 2 rooms are the same, so a game of 0.6.0 that was going
+ * when the relay learned protocol 2 can still be resumed.
+ */
+export const TICKET_FORMAT = 1;
 
 const ascii = (text: string) => new TextEncoder().encode(text);
 const RECEIPT_LABEL = ascii("eighth-rank receipt 1");
@@ -119,7 +125,7 @@ export interface Ticket {
 }
 
 function ticketHead(ticket: Ticket): Bytes {
-  return concat(new Uint8Array([VERSION, ticket.kind, roleIndex(ticket.role), 0]), u64(ticket.issued));
+  return concat(new Uint8Array([TICKET_FORMAT, ticket.kind, roleIndex(ticket.role), 0]), u64(ticket.issued));
 }
 
 export async function signTicket(secret: string, room: string, ticket: Ticket): Promise<Bytes> {
@@ -131,7 +137,12 @@ export async function signTicket(secret: string, room: string, ticket: Ticket): 
 export async function readTicket(secrets: string[], room: string, bytes: Bytes): Promise<Ticket | null> {
   if (bytes.byteLength !== TICKET_SIZE) return null;
   const [version, kind, role, reserved] = bytes;
-  if (version !== VERSION || (kind !== 1 && kind !== 2) || (role !== 0 && role !== 1) || reserved !== 0) {
+  if (
+    version !== TICKET_FORMAT ||
+    (kind !== 1 && kind !== 2) ||
+    (role !== 0 && role !== 1) ||
+    reserved !== 0
+  ) {
     return null;
   }
   const issued = readU64(bytes, 4);

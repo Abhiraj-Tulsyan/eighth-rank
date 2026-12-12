@@ -37,4 +37,6 @@ export function startRelay(options: {
   connectionsPerMinute?: number;
   readyMs?: number;
   voice?: VoiceSettings | null;
+  /** PROTOCOL_1_UNTIL for this relay (an ISO time): until when 0.6.0's protocol 1 is served. */
+  protocol1Until?: string | null;
 }): Promise<LocalRelay>;

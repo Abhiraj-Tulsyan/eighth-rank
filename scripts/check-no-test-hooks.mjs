@@ -16,6 +16,7 @@ export const FORBIDDEN = [
   "EIGHTH_RANK_WINDOW_LABEL",
   "EIGHTH_RANK_WINDOW_GEOMETRY",
   "online_test_log",
+  "online_test_corrupt_board",
 ];
 
 /** Release programs (`eighth-rank`, `eighth-rank.exe`) under `dir`. */

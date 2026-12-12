@@ -496,6 +496,7 @@ mod tests {
             ply: 4,
             uci: "g1f3".into(),
             think_ms: 2500,
+            board: crate::online::message::TEST_BOARD.into(),
         })
     }
 
@@ -509,7 +510,8 @@ mod tests {
         };
         let f = seal_with_nonce(&[1; 32], &room(), header, &plaintext(&mv()));
         assert_eq!(f.len(), 296);
-        assert_eq!(&f[..4], &[1, 2, 1, 0]);
+        // Protocol 2: every move and sync carries the board's fingerprint.
+        assert_eq!(&f[..4], &[2, 2, 1, 0]);
         assert_eq!(&f[4..8], &[1, 2, 3, 4]);
         assert_eq!(&f[8..16], &[0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11]);
         assert_eq!(&f[16..40], &[0x55; 24]);
@@ -595,7 +597,8 @@ mod tests {
             g[at] = v;
             Header::read(&g)
         };
-        assert_eq!(with(0, 2), Err(FrameError::Version(2)));
+        assert_eq!(with(0, 1), Err(FrameError::Version(1)));
+        assert_eq!(with(0, 3), Err(FrameError::Version(3)));
         assert_eq!(with(1, 1), Err(FrameError::Kind(1)));
         assert_eq!(with(2, 2), Err(FrameError::Sender(2)));
         assert_eq!(with(3, 1), Err(FrameError::Reserved));
@@ -616,7 +619,7 @@ mod tests {
         let f = handshake(Role::Creator, 2, &pake);
         assert_eq!(f.len(), 38);
         // Byte 3 is the join attempt (contract §3.1, item 16).
-        assert_eq!(&f[..5], &[1, 1, 0, 2, 1]);
+        assert_eq!(&f[..5], &[2, 1, 0, 2, 1]);
         assert_eq!(read_handshake(&f).unwrap(), (Role::Creator, 2, pake));
         let confirm = Handshake::Confirm(vec![7; 32]);
         let f = handshake(Role::Joiner, 1, &confirm);
@@ -632,27 +635,32 @@ mod tests {
         assert_eq!(read_handshake(&[1, 1, 0, 1]), Err(FrameError::WrongSize(4)));
         assert_eq!(read_handshake(&[1; 65]), Err(FrameError::WrongSize(65)));
         assert_eq!(
-            read_handshake(&[1, 1, 0, 1, 9, 1]),
+            read_handshake(&[2, 1, 0, 1, 9, 1]),
             Err(FrameError::Step(9))
         );
         assert_eq!(
-            read_handshake(&[1, 2, 0, 1, 1, 1]),
+            read_handshake(&[2, 2, 0, 1, 1, 1]),
             Err(FrameError::Kind(2))
         );
+        // A protocol 1 handshake (0.6.0) is not read.
         assert_eq!(
-            read_handshake(&[2, 1, 0, 1, 1, 1]),
-            Err(FrameError::Version(2))
+            read_handshake(&[1, 1, 0, 1, 1, 1]),
+            Err(FrameError::Version(1))
         );
         assert_eq!(
-            read_handshake(&[1, 1, 3, 1, 1, 1]),
+            read_handshake(&[3, 1, 0, 1, 1, 1]),
+            Err(FrameError::Version(3))
+        );
+        assert_eq!(
+            read_handshake(&[2, 1, 3, 1, 1, 1]),
             Err(FrameError::Sender(3))
         );
         assert_eq!(
-            read_handshake(&[1, 1, 0, 0, 1, 1]),
+            read_handshake(&[2, 1, 0, 0, 1, 1]),
             Err(FrameError::Attempt(0))
         );
         assert_eq!(
-            read_handshake(&[1, 1, 0, 4, 1, 1]),
+            read_handshake(&[2, 1, 0, 4, 1, 1]),
             Err(FrameError::Attempt(4))
         );
     }
@@ -709,7 +717,7 @@ mod tests {
             joiner in any::<bool>(),
         ) {
             let role = if joiner { Role::Joiner } else { Role::Creator };
-            let m = Message::Game(OnlineMessage::Move { ply, uci: "e7e8q".into(), think_ms: think });
+            let m = Message::Game(OnlineMessage::Move { ply, uci: "e7e8q".into(), think_ms: think, board: crate::online::message::TEST_BOARD.into() });
             let p = Plaintext::new(&m, 0, ack, plies, hash).unwrap();
             let f = seal(&key, &room(), role, game, seq, &p);
             let (h, back) = open(&key, &room(), &f).unwrap();

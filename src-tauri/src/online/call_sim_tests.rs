@@ -73,6 +73,7 @@ fn a_call_through_the_simulated_relay_connects_and_hangs_up() {
             ply: 0,
             uci: "e2e4".into(),
             think_ms: 10,
+            board: sim_board(&["e2e4".into()]),
         },
     )
     .unwrap();
@@ -172,6 +173,7 @@ fn game_goes_on(net: &mut Net) {
             ply: 0,
             uci: "e2e4".into(),
             think_ms: 10,
+            board: sim_board(&["e2e4".into()]),
         },
     )
     .unwrap();

@@ -292,7 +292,15 @@ test.describe("joining a game", () => {
     await friend(page, "friendMove", "e2e4", 2_000);
     await expect(status(page)).toContainText("Your move");
     await play(page, "e7", "e5");
-    expect(await sent(page)).toEqual([{ type: "move", ply: 1, uci: "e7e5", thinkMs: expect.any(Number) }]);
+    expect(await sent(page)).toEqual([
+      {
+        type: "move",
+        ply: 1,
+        uci: "e7e5",
+        thinkMs: expect.any(Number),
+        board: expect.stringMatching(/^[0-9a-f]{16}$/),
+      },
+    ]);
   });
 
   test("every message when a code cannot be used (§10)", async ({ page }) => {
@@ -365,7 +373,14 @@ test.describe("the online game", () => {
     await expect(time(page, "Your clock")).toHaveText("4:55");
     // Your think time goes with your move (White's first is not on the clock).
     expect((await sent(page)).map((m) => (m.type === "move" ? m.uci : m.type))).toEqual(["e2e4", "g1f3"]);
-    expect((await sent(page))[1]).toEqual({ type: "move", ply: 2, uci: "g1f3", thinkMs: 10_001 });
+    expect((await sent(page))[1]).toEqual({
+      type: "move",
+      ply: 2,
+      uci: "g1f3",
+      thinkMs: 10_001,
+      // The board after 1. e4 e5 2. Nf3: SHA-256 of the FEN's first four fields, 8 bytes.
+      board: "a8d5998865a9743f",
+    });
 
     await friend(page, "latency", 950);
     await expect(line(page)).toHaveText("Slow connection · 950 ms");
@@ -795,7 +810,7 @@ test.describe("debugging and the rest of the app", () => {
     await page.getByRole("menuitem", { name: "Copy diagnostics" }).click();
     await expect(page.getByTestId("online-diagnostics-copied")).toHaveText("Diagnostics copied.");
     const [text] = await copied(page);
-    expect(text).toContain("online protocol 1");
+    expect(text).toContain("online protocol 2");
     expect(text).toContain("Connection: connected");
     expect(text).toMatch(/Latency: median \d+ ms, 90th percentile \d+ ms/);
     expect(text).toMatch(/Reconnects: \d+ · Resends: \d+ · Gaps: \d+/);
@@ -1141,6 +1156,61 @@ test.describe("chat (owner, 2026-12-12)", () => {
     await expect(page.getByTestId("game-over")).toHaveCount(0);
     await friend(page, "friendChats", "again, with Black");
     await expect(lines(page)).toHaveText(["Youare you there?", "Friendyes!", "Friendagain, with Black"]);
+  });
+});
+
+test.describe("the board check (protocol 2: every move and sync carries the board)", () => {
+  const stop = (page: Page) => page.getByTestId("online-mismatch");
+
+  test("a friend's move claiming another board stops the game: said plainly, diagnostics at hand, no rematch", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendMove", "e7e5");
+    await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
+    await expect(stop(page)).toHaveCount(0);
+    await play(page, "g1", "f3");
+    await friend(page, "friendWrongBoard");
+    await friend(page, "friendMove", "b8c6");
+    await expect(stop(page)).toContainText("Your boards don't match: the game stops.");
+    await expect(stop(page)).toContainText("This app found a different position after 4 moves.");
+    await expect(stop(page).getByRole("button", { name: /Copy diagnostics/ })).toBeVisible();
+    await expect(page.getByTestId("game-over")).toContainText("Your boards don't match: the game stops.");
+    await expect(page.getByTestId("online-card-rematch")).toHaveCount(0);
+    // The friend's app is told, once.
+    expect((await sent(page)).filter((m) => m.type === "boardMismatch")).toEqual([
+      { type: "boardMismatch", ply: 4, on: "move" },
+    ]);
+    // Every move this app sent carried its board.
+    for (const m of (await sent(page)).filter((x) => x.type === "move")) {
+      expect(m.type === "move" && /^[0-9a-f]{16}$/.test(m.board)).toBe(true);
+    }
+  });
+
+  test("a sync stating another board stops it too; the friend's app finding it stops it here", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendSyncs", 1);
+    await page.waitForTimeout(100);
+    await expect(stop(page)).toHaveCount(0);
+    await friend(page, "friendSyncs", 1, "0000000000000000");
+    await expect(stop(page)).toContainText(
+      "This app found a different position when the two apps compared the whole board after 1 move.",
+    );
+  });
+
+  test("the friend's app found the boards differ: the game stops here as well", async ({ page }) => {
+    await openApp(page);
+    await createAndStart(page);
+    await play(page, "e2", "e4");
+    await friend(page, "friendFindsMismatch", "move");
+    await expect(stop(page)).toContainText("Your friend's app found a different position after 1 move.");
+    expect((await sent(page)).some((m) => m.type === "boardMismatch")).toBe(false);
   });
 });
 

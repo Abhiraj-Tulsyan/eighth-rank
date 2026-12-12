@@ -1,4 +1,4 @@
-# Online play: the app ↔ relay contract (protocol 1)
+# Online play: the app ↔ relay contract (protocol 2; protocol 1 until `PROTOCOL_1_UNTIL`)
 
 The exact wire contract between 8th Rank and the online-play relay
 (`workers/online-relay/`). The design and its reasons are in
@@ -22,13 +22,46 @@ Conventions:
 ## 1. Addresses
 
 ```
-wss://relay.8thrank.app/v1/create/<room>
-wss://relay.8thrank.app/v1/join/<room>
-wss://relay.8thrank.app/v1/resume/<room>
+wss://relay.8thrank.app/v2/create/<room>
+wss://relay.8thrank.app/v2/join/<room>
+wss://relay.8thrank.app/v2/resume/<room>
 ```
 
-- Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.1`**
+- Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.2`**
   (`Sec-WebSocket-Protocol`). The relay answers with that subprotocol.
+
+**Versions (0.7.0, owner 2026-12-12).** Protocol 2 is protocol 1 with the board
+check: every move and every sync carries the fingerprint of the board
+([online-play.md](online-play.md) §7, "The board check"). It lives entirely
+inside the sealed frames, which the relay never reads, so for the relay the two
+differ only in the version byte of every frame (§3) and the subprotocol. The
+check is **compulsory**, not an optional mark an app could leave out by saying
+it is old: a protocol 2 app never speaks protocol 1, and the relay serves
+protocol 1 (0.6.0, at `/v1/…` with `eighth-rank.1`) only **until the time in
+the Worker setting `PROTOCOL_1_UNTIL`** (an ISO 8601 time, e.g.
+`2026-12-20T12:00:00Z`):
+
+- No setting: protocol 1 is still served (the relay can be deployed before the
+  release; nobody's game breaks). At the 0.7.0 release the setting is the
+  release time plus 12 hours (the longest a 0.6.0 game can still be running).
+- From that time on, protocol 1 gets the version refusal (4426), which 0.6.0
+  shows as "Update to play online: both of you need the newest version of 8th
+  Rank." (`OnlineEnd::UpdateNeeded`; checked with a real 0.6.0 build,
+  e2e-app/onlineVersions.test.ts). 0.6.0's own version gate (GitHub's latest
+  release, asked before Create and Join) already says the same once 0.7.0 is out.
+- A setting that does not read as a time counts as passed (counted as
+  `errors.badSetting`): the check is compulsory, and a typo must not keep the old
+  protocol alive.
+- **A room keeps the protocol it was made with.** A join or resume of the other
+  protocol is refused and changes nothing in the room: a protocol 1 app (0.6.0)
+  gets 4426 (`version`: it shows its update message), a protocol 2 app gets 4427
+  (`friend-version`: "This code was made by an older 8th Rank. Ask your friend to
+  update, then make a new code."). Counted as `versions.mixed`. Each socket's
+  protocol is in its attachment (`p`; one written before protocol 2 has none and
+  is protocol 1), and the room checks every frame's version byte against it.
+- Tickets (§3.5) and receipts are the same in both protocols (a ticket's byte 0
+  is the ticket format, `1`, not the protocol), so a 0.6.0 game that was going
+  when the relay learned protocol 2 can still be resumed until the cutoff.
 - The relay is only on `relay.8thrank.app` (custom domain; `workers.dev` is off).
   Tests use a local address; the app must take the base URL from one constant.
 - No query string is needed; one is ignored.
@@ -43,19 +76,21 @@ wss://relay.8thrank.app/v1/resume/<room>
 
 | Status | When |
 |---|---|
-| 404 | path is not `/v<n>/…`, or for `v1`: endpoint not `create`/`join`/`resume`, or room not 5 canonical characters |
+| 404 | path is not `/v<n>/…`, or for a served version: endpoint not `create`/`join`/`resume`, or room not 5 canonical characters |
 | 405 | method is not `GET` (`Allow: GET`) |
 | 426 | not a WebSocket upgrade (`Upgrade: websocket` missing) |
-| 400 | `v1` path without the subprotocol `eighth-rank.1` offered |
+| 400 | a `v2` path without the subprotocol `eighth-rank.2` offered (a served `v1` path without `eighth-rank.1`) |
 
 Everything else gets a WebSocket, and a refusal is a WebSocket close with a code
 from [§7](#7-close-codes-and-errors).
 
 **Order of checks** (the first that fails decides): path shape → method → upgrade →
-**per-address limit** (4429) → **version** (any `/v<n>/` with `n ≠ 1`: close
-4426; the relay echoes an offered `eighth-rank.<n>` subprotocol so the client's
-handshake completes and it can read the close code) → subprotocol (400) → endpoint
-and room (404) → relay configured (4500) → the room.
+**per-address limit** (4429) → **version** (any `/v<n>/` other than `v2`, and `v1`
+after `PROTOCOL_1_UNTIL`: close 4426; the relay echoes an offered
+`eighth-rank.<n>` subprotocol so the client's handshake completes and it can
+read the close code) → subprotocol (400) → endpoint and room (404) → relay
+configured (4500) → the room (which refuses a join or resume of the other
+protocol: 4426 or 4427).
 
 **Per-address limit:** 30 new connections a minute per address, counted by
 Cloudflare's Rate Limiting binding under a salted SHA-256 of the address (as the
@@ -102,7 +137,7 @@ at most 4 a second, so it never reaches the limit.
 
 | Bytes | Field |
 |---|---|
-| 0 | protocol version: `1` |
+| 0 | protocol version: `2` (`1` in a room of protocol 1) |
 | 1 | kind: `1` (handshake) |
 | 2 | sender: `0` creator, `1` joiner (must be the socket's own role) |
 | 3 | the join attempt it belongs to: `1`–`3` (from `joined` / `peer joining`) |
@@ -119,10 +154,10 @@ frame must name its own attempt. (Byte 3 of a sealed frame stays `0`.)
 
 ### 3.2 Sealed frame (app → relay)
 
-The 296-byte frame of design §7: version `1`, kind `2`, sender, reserved `0`,
-game (`u32`, bytes 4–7), sequence (`u64`, bytes 8–15), nonce (16–39),
-ciphertext and tag (40–295). The relay checks bytes 0–3 (version 1, kind 2, the
-socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
+The 296-byte frame of design §7: version `2` (`1` in a room of protocol 1),
+kind `2`, sender, reserved `0`, game (`u32`, bytes 4–7), sequence (`u64`, bytes
+8–15), nonce (16–39), ciphertext and tag (40–295). The relay checks bytes 0–3
+(the room's version, kind 2, the socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
 a JSON number), reads game and sequence for the receipt, and never looks at the
 rest. Allowed only after the game started (the tickets were given).
 
@@ -189,7 +224,7 @@ valid receipt keeps its original `T` and does not move `last`.
 
 | Bytes | Field |
 |---|---|
-| 0 | version: `1` |
+| 0 | ticket format: `1` (the same in both protocols) |
 | 1 | kind: `1` code ticket (before the game starts), `2` seat ticket |
 | 2 | role: `0` creator, `1` joiner |
 | 3 | reserved: `0` |
@@ -280,7 +315,7 @@ Examples:
 
 ### 5.1 Create
 
-1. The creator connects to `/v1/create/<room>`. It sends nothing first.
+1. The creator connects to `/v2/create/<room>`. It sends nothing first.
 2. If any connection holds a seat in the room (a waiting creator or a game): close
    **4409** `in-use`; the app draws another code (silently).
 3. The relay asks the budget whether a game could start today. No: `error full`,
@@ -299,7 +334,7 @@ Examples:
 
 ### 5.2 Join and the handshake
 
-1. The joiner connects to `/v1/join/<room>`. It sends nothing first.
+1. The joiner connects to `/v2/join/<room>`. It sends nothing first.
 2. Refusals: no creator waiting → **4404** `not-found`; the game already started
    → **4424** `started`; the code is older than 30 minutes → **4410** `expired`
    (the creator is closed 4410 `expired` too); another join in progress and less
@@ -344,7 +379,7 @@ Examples:
 
 ### 5.4 Resume
 
-1. Connect to `/v1/resume/<room>`, then send
+1. Connect to `/v2/resume/<room>`, then send
    `{"type":"resume","ticket":"…","floor":"…"}` (`floor` optional, §4.1) as the
    first message within 10 s (else **4408** `timeout`, checked when the next
    event reaches the room). Any other first message: **4400**.
@@ -422,7 +457,8 @@ without a close is `rate` (§2).
 | 4410 | `expired`, `used-up`, `cancelled` | a code past 30 min; the third attempt used; the creator cancelled; a room past 12 h; an expired ticket | joiner: "This code is not in use. Ask your friend for a new one."; creator: make a new code; seat: the room's 12 hours are over |
 | 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
 | 4424 | `started` | `/join` after the game started | "This game has already started." |
-| 4426 | `version` | any `/v<n>/` other than `v1` | "Update to play online" |
+| 4426 | `version` | any `/v<n>/` other than `v2`, and `v1` after `PROTOCOL_1_UNTIL`; a `v1` join or resume into a `v2` room | "Update to play online" |
+| 4427 | `friend-version` | a `v2` join or resume into a room an app of protocol 1 made | "This code was made by an older 8th Rank. Ask your friend to update, then make a new code." |
 | 4429 | `rate-limited` | more than 30 new connections a minute from the address | "Too many attempts from your network. Try again in a minute." |
 | 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes |
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |

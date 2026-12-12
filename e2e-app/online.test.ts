@@ -25,6 +25,7 @@ import {
   exists,
   expectSameGame,
   findGame,
+  invoke,
   type Online,
   openChat,
   openOnline,
@@ -474,6 +475,30 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     // Each message once, on both apps (kept in view after the end).
     expect(await chatLines(A.app)).toHaveLength(3);
     expect(await chatLines(B.app)).toHaveLength(3);
+  }, 180_000);
+
+  it("the board check: one app's move with a wrong board stops the game on both apps, saying why", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    await startGame(online);
+    await playLine(online, RUY_LOPEZ.slice(0, 2));
+    // A test-only switch (the online-test build; never in a release, see
+    // scripts/check-no-test-hooks.mjs): A's next move claims a wrong board,
+    // as a broken or changed app's would.
+    expect(await invoke(A.app, "online_test_corrupt_board")).toBeNull();
+    await playLine(online, RUY_LOPEZ.slice(2, 3));
+    const title = "Your boards don't match: the game stops.";
+    await waitForText(B.app, "online-mismatch", title, 30_000);
+    await waitForText(B.app, "online-mismatch", "This app found a different position after 3 moves.");
+    await waitForText(A.app, "online-mismatch", title, 30_000);
+    await waitForText(
+      A.app,
+      "online-mismatch",
+      "Your friend's app found a different position after 3 moves.",
+    );
+    // No more moves on either board, no rematch; both logs agree, stop included.
+    for (const app of [A.app, B.app]) expect(await exists(app, "online-card-rematch")).toBe(false);
+    expect(await expectSameGame(online)).toEqual(RUY_LOPEZ_SAN.slice(0, 3));
   }, 180_000);
 
   it("a wrong code and a code nobody uses give the right messages", async () => {

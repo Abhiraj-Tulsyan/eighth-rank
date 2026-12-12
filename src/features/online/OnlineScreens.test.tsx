@@ -574,6 +574,35 @@ describe("the online game", () => {
     expect(hooks.sent().at(-1)).toMatchObject({ type: "move", uci: "a7b8q" });
   });
 
+  it("the boards differ: the game stops with why, diagnostics at hand, no rematch", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendWrongBoard());
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    const alert = await screen.findByTestId("online-mismatch");
+    expect(alert).toHaveTextContent("Your boards don't match: the game stops.");
+    expect(alert).toHaveTextContent(
+      "This app found a different position after 2 moves. The game is kept unfinished, with no winner.",
+    );
+    expect(within(alert).getByRole("button", { name: /Copy diagnostics/ })).toBeInTheDocument();
+    const card = await screen.findByTestId("game-over");
+    expect(card).toHaveTextContent("Your boards don't match: the game stops.");
+    expect(within(card).queryByTestId("online-card-rematch")).toBeNull();
+    expect(hooks.sent().at(-1)).toEqual({ type: "boardMismatch", ply: 2, on: "move" });
+  });
+
+  it("the friend's app found the boards differ: the same here", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendFindsMismatch("sync"));
+    const alert = await screen.findByTestId("online-mismatch");
+    expect(alert).toHaveTextContent(
+      "Your friend's app found a different position when the two apps compared the whole board after 1 move.",
+    );
+  });
+
   it("Copy diagnostics from the menu and from a failure; flip the board", async () => {
     await openApp();
     await startGame();
@@ -599,7 +628,7 @@ describe("the online game", () => {
     await menu();
     fireEvent.click(await screen.findByTestId("online-copy-diagnostics"));
     expect(await screen.findByTestId("online-diagnostics-copied")).toHaveTextContent("Diagnostics copied.");
-    expect(copied[0]).toContain("online protocol 1");
+    expect(copied[0]).toContain("online protocol 2");
     setOnlineBackend({ ...backend, diagnostics: () => Promise.reject(new Error("no session")) });
     await menu();
     fireEvent.click(await screen.findByTestId("online-copy-diagnostics"));

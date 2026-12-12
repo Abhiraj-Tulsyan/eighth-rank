@@ -6,6 +6,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { type GameInput, mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { setOnlineBackend } from "./backend";
+import { boardOfFen } from "./board";
 import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
 import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
@@ -91,7 +92,7 @@ describe("the Games row (§12)", () => {
       opponent: "online",
       timeControl: { minutes: 5, increment: 3 },
       color: "black",
-      protocol: 1,
+      protocol: 2,
     });
     expect(input.pgn).toContain('[TimeControl "300+3"]');
     expect(input.pgn).toContain('[White "Friend"]');
@@ -154,6 +155,22 @@ describe("the Games row (§12)", () => {
     });
   });
 
+  it("keeps a game stopped by different boards unfinished (abandoned, no result), saying why", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5", "g1f3"]);
+    hooks.friendWrongBoard();
+    hooks.friendMove("b8c6");
+    await settle();
+    const input = onlineGameInput(session());
+    expect(input).toMatchObject({
+      status: "in_progress",
+      result: "*",
+      termination: "Stopped: the two apps' boards did not match",
+      plyCount: 4,
+    });
+    expect(input?.pgn).toContain('[Termination "abandoned"]');
+  });
+
   it("names its own illegal move when this app sent it", async () => {
     await createdGame();
     await play(["e2e4", "e7e5"]);
@@ -162,23 +179,30 @@ describe("the Games row (§12)", () => {
         type: "log",
         game: 1,
         entries: [
-          ...stampedState(session()).game.moves.map((_, i) => ({
+          ...stampedState(session()).game.moves.map((m, i) => ({
             mine: i % 2 === 0,
             seq: Math.floor(i / 2) + 1,
             stamp: 10 + i,
             delivered: true,
-            message: { type: "move" as const, ply: i, uci: i === 0 ? "e2e4" : "e7e5", thinkMs: 0 },
+            message: {
+              type: "move" as const,
+              ply: i,
+              uci: i === 0 ? "e2e4" : "e7e5",
+              thinkMs: 0,
+              board: boardOfFen(m.fenAfter),
+            },
           })),
           {
             mine: true,
             seq: 2,
             stamp: 20,
             delivered: true,
-            message: { type: "move", ply: 2, uci: "a1a8", thinkMs: 0 },
+            message: { type: "move", ply: 2, uci: "a1a8", thinkMs: 0, board: "0000000000000000" },
           },
         ],
         settled: true,
         horizon: 21,
+        friendBoard: null,
       },
       store().flow,
     );

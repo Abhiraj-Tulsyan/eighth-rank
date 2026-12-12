@@ -1295,6 +1295,19 @@ pub async fn online_test_log(
     state.online.test_log().await.map_err(online_error)
 }
 
+/// Online-test builds only: the next move this app sends carries a wrong
+/// board fingerprint, as a modified app's would (the real-app test of the
+/// board check). Never in a release: scripts/check-no-test-hooks.mjs.
+#[cfg(feature = "online-test")]
+#[tauri::command]
+pub async fn online_test_corrupt_board(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state
+        .online
+        .test_corrupt_board()
+        .await
+        .map_err(online_error)
+}
+
 /// Directory of the running executable (where bundled engines live).
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()
@@ -2642,9 +2655,18 @@ mod ipc_tests {
         let bad = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1 } }),
+            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
         )
         .unwrap_err();
         assert_eq!(bad["kind"], "online");
+        // Protocol 2: a move without the board after it is not a move at all.
+        assert!(
+            invoke(
+                &app,
+                "online_send",
+                json!({ "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
+            )
+            .is_err()
+        );
     }
 }

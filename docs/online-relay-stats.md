@@ -70,7 +70,7 @@ number it keeps, how they are counted, and how to read them.
 | `resumes.ok`, `resumes.expired`, `resumes.invalid`, `resumes.inUse`, `resumes.notYet` | resumes that worked; refused as expired (4410), as not valid (4403, or no ticket first), as another session (4409), or told to come again because the room was empty after a restart (4408 `not-yet`) |
 | `resumes.replaced` | old connections replaced by a resume (4001) |
 | `closes.1000`, `closes.1001`, `closes.1005`, `closes.1006`, `closes.other` | sockets closed by the app or the network, by code (1000 also when the relay closes after `cancel` or `failed`) |
-| `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
+| `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4427`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
 | **Frames** | |
 | `frames.handshake` | handshake frames forwarded |
 | `frames.late` | a creator's handshake frames, `start` or `failed` for a join attempt that had just ended (dropped quietly) |
@@ -83,7 +83,9 @@ number it keeps, how they are counted, and how to read them.
 | `frames.rejected.size`, `frames.rejected.version`, `frames.rejected.kind`, `frames.rejected.sender` | binary frames refused (4400): wrong size, protocol version, kind (or reserved byte) for the moment, or sender byte |
 | `frames.rejected.json`, `frames.rejected.notAllowed`, `frames.rejected.first` | text refused (4400): not a control message, one not allowed at that moment, or a first message on /resume that is not `resume` |
 | **Versions** | |
-| `versions.refused` | connections refused for an unknown protocol version (4426): how many old apps still try |
+| `versions.refused` | connections refused for an unknown protocol version, or for protocol 1 after `PROTOCOL_1_UNTIL` (4426): how many old apps still try |
+| `versions.mixed` | a join or resume into a room of the other protocol (4426 or 4427) |
+| `versions.old` | connections of protocol 1 (0.6.0) still served: how many old apps are left before the cutoff |
 | **Budget** | |
 | `budget.refusedCap`, `budget.refusedRequests` | new games refused because the day was full (at create or at start) |
 | **Voice calls** ([online-relay-protocol.md](online-relay-protocol.md) §11) | |
@@ -96,6 +98,7 @@ number it keeps, how they are counted, and how to read them.
 | `voice.listenerMinutes` | minutes of calls, counted once per listener (a 1-to-1 call of 10 minutes adds 20) |
 | **Errors** | |
 | `errors.exception`, `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: an unexpected error, the Budget object unreachable, a missing setting. Never with data. |
+| `errors.badSetting` | `PROTOCOL_1_UNTIL` is set but is not a time (it counts as passed: protocol 1 is refused) |
 
 ## Reading them
 

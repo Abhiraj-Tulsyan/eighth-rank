@@ -6,6 +6,17 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Critical
+
+- **Online games check the whole board after every move.** Each move now carries a short
+  fingerprint of the board it makes, and each app compares it with its own board; the apps also
+  compare their whole positions now and then while you play. If the two boards ever differ, the
+  game stops on both sides at once ("Your boards don't match: the game stops."), is kept in Games
+  unfinished with no winner, and the app offers to send us a report, so a bug can never quietly
+  give the two of you different games. This is a new version of the online protocol: **both of
+  you need 8th Rank 0.7.0 to play online**; 0.6.0 is told to update (12 hours after the release,
+  when its last games have ended).
+
 ### Added
 
 - **Create your own puzzle** (Puzzles → Made by you). Press **New puzzle** and set up the

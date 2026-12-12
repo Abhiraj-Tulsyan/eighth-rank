@@ -299,7 +299,8 @@ mod tests {
         let room = Room::parse("7KQ2M").unwrap();
         let t = transcript(&room, &[1; 33], &[2; 33]);
         let mut want = b"8th Rank online 1".to_vec();
-        want.push(1);
+        // The protocol version (2: boards in every move and sync).
+        want.push(2);
         want.extend_from_slice(b"7KQ2M");
         want.extend([1; 33]);
         want.extend([2; 33]);

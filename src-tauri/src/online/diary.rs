@@ -143,6 +143,8 @@ pub enum Kind {
     Leave,
     /// A chat message (its words are never noted).
     Chat,
+    /// A board mismatch (protocol 2): the game stopped.
+    BoardMismatch,
     /// A call's request, answer, end or mute (which call is never noted).
     Call,
     /// A chat invitation, its answer or a chat's end (which chat is never noted).
@@ -171,6 +173,7 @@ impl Kind {
                 M::RematchDecline => Kind::RematchDecline,
                 M::Leave => Kind::Leave,
                 M::Chat { .. } => Kind::Chat,
+                M::BoardMismatch { .. } => Kind::BoardMismatch,
             },
             Message::Call(_) => Kind::Call,
             Message::ChatSignal(_) => Kind::ChatSignal,
@@ -202,6 +205,8 @@ pub enum Problem {
     RelayError,
     /// The saved session could not be read.
     SavedDamaged,
+    /// The two apps' boards differed (a fingerprint did not match): the game stopped.
+    BoardMismatch,
 }
 
 impl Problem {
@@ -216,6 +221,7 @@ impl Problem {
             Problem::UnexpectedClose => "unexpected-close",
             Problem::RelayError => "relay-error",
             Problem::SavedDamaged => "session-file-damaged",
+            Problem::BoardMismatch => "board-mismatch",
         }
     }
 }
@@ -236,6 +242,7 @@ pub enum EndLabel {
     Unreachable,
     Full,
     UpdateNeeded,
+    FriendUpdateNeeded,
     RateLimited,
     RelayError,
     Replaced,
