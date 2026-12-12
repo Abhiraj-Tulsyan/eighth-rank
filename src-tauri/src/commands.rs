@@ -2374,9 +2374,18 @@ mod ipc_tests {
         let bad = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1 } }),
+            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
         )
         .unwrap_err();
         assert_eq!(bad["kind"], "online");
+        // Protocol 2: a move without the board after it is not a move at all.
+        assert!(
+            invoke(
+                &app,
+                "online_send",
+                json!({ "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
+            )
+            .is_err()
+        );
     }
 }
