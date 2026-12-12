@@ -58,6 +58,12 @@ question to the settings portal otherwise waits 25 s for a keyring at every
 app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints
 how long each part of starting and stopping the app took.
 
+One failure does not hide the next: once a job's setup (checkout, tools,
+`pnpm install`, Stockfish) has succeeded, each check in it runs even if an
+earlier one failed (`if: ${{ !cancelled() }}` with the steps it really needs,
+such as the smoke test needing the build), and the Rust tests run with
+`--no-fail-fast`, so every test target reports. The job still ends red.
+
 When a test fails, CI keeps the Playwright report and traces, and the
 real-app tests' data folders (app database and logs, and a screenshot of the
 app as the failed test left it, `failed-<test name>.png`), as artefacts of the run.
