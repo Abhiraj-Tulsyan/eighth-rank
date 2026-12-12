@@ -1017,6 +1017,48 @@ fn a_300_ms_burst_of_loss_and_the_friend_is_back_at_once() {
     }
 }
 
+/// ±40 ms of jitter for 6 s (40 to 120 ms each way, so packets also come
+/// out of order), then a calm network: the friend is heard all along, the
+/// delay grows only as much as the jitter needs, and comes back down once
+/// the network is calm. (Before, it kept the delay the jitter had needed for
+/// the rest of the call: 240 ms instead of 140.)
+#[test]
+fn jitter_of_40_ms_then_a_calm_network_brings_the_delay_back_down() {
+    let jittery = Link {
+        jitter_ms: 80,
+        ..plain(40)
+    };
+    for seed in seeds(700, 4) {
+        let mut sim = Sim::new(
+            seed,
+            scenario("jitter then calm", jittery, (1_500, 7_500), 16_000),
+        );
+        sim.run();
+        sim.check();
+        for m in 0..2 {
+            let h = sim.listen(m);
+            let ctx = format!("seed {seed}, member {m}");
+            let level = quietest(&h, 1_500, 16_000);
+            assert!(level >= 0.2, "{ctx}: a half second at {level:.3}");
+            // The buffer grows a frame for each late packet: the first big
+            // delays cost a few frames in a row (at most 160 ms in 24 seeds).
+            let gap = longest_gap(&h, 1_500, 16_000);
+            assert!(gap <= 200, "{ctx}: {gap} ms with nothing of the friend's");
+            let usual = delay(&h, 500, 1_500);
+            let during = delay(&h, 4_500, 7_500);
+            assert!(
+                during <= usual + 140,
+                "{ctx}: {during} ms with jitter (usually {usual})"
+            );
+            let calm = delay(&h, 12_000, 16_000);
+            assert!(
+                calm <= usual + 40,
+                "{ctx}: {calm} ms once calm again (usually {usual})"
+            );
+        }
+    }
+}
+
 /// Packets out of order (up to 30 ms apart, more than a frame) and one in
 /// five twice, nothing lost: every frame is played, once, in order.
 #[test]
