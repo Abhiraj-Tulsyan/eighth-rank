@@ -108,6 +108,16 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   npx wrangler@4.172.1 secret put CF_ANALYTICS_TOKEN  < ~/.secrets/eighth-rank/cf-analytics-token
   pnpm relay:usage-live   # the same question once, read-only, from those files: totals only, never the token
   ```
+- **Deploys and running games.** Durable Objects take new code with the default
+  *deferred* update: an object that hibernates (a room between moves) picks it
+  up at its next event and its WebSockets stay open; one still busy after 5
+  minutes is updated then, which closes its sockets. Keep that default (no
+  `immediate` code-update strategy, no `--durable-objects-code-update-mode`):
+  apps treat any close code they do not know (Cloudflare documents none for
+  this) as a lost connection and resume with their tickets. Old and new code
+  run side by side for a while (Cloudflare rolls code out gradually), so what
+  the Worker, the rooms and the Budget send each other must stay readable by
+  both versions across one deploy.
 - Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.

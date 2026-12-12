@@ -80,6 +80,11 @@ describe("wrangler.toml", () => {
     expect(rateLimit.namespace).not.toBe(errorNamespace);
   });
 
+  // A room busy past the deferred update's 5 minutes is the only one a deploy disconnects (README, "Deploys").
+  test("deploys keep Durable Objects' default deferred code update (no immediate strategy, no shorter delay)", () => {
+    expect(toml).not.toMatch(/code_update|immediate|max_delay/i);
+  });
+
   test("no account id in the file (wrangler takes it from CLOUDFLARE_ACCOUNT_ID)", () => {
     expect(settings).not.toMatch(/account_id/);
   });

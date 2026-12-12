@@ -469,7 +469,11 @@ without a close is `rate` (§2).
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
 
 Codes the runtime may give: 1001 (going away: the relay was updated or restarted;
-resume), 1006 (connection lost; resume).
+resume), 1006 (connection lost; resume). **Any close code the app does not know
+means "resume"** (with its ticket, after its backoff). Cloudflare documents no
+close code for a deploy that has to close a room's sockets (a room still busy
+when the deferred update's 5 minutes run out) or for a restart of its servers:
+the app must not count on 1001.
 
 ## 8. Pings
 
@@ -574,9 +578,16 @@ resume), 1006 (connection lost; resume).
     only after its own person pressed Talk or Accept).
 22. One call per room; a `voice-open` of another call ends the one still on
     (`replaced`). A seat's second `voice-open` of the same call: `busy`.
-23. **A relay connection that drops ends the call** (milestone 1): any seat that
-    leaves, is replaced (4001) or is closed ends its call (`left`/`replaced`). The
-    app ends it on its side too. Surviving relay blips is for later.
+23. **A relay connection that drops keeps the call** (since voice reconnect;
+    milestone 1 ended it): the media does not pass the relay, so a seat whose
+    connection is only **lost** (1006, or the app's 4000 while it reconnects)
+    keeps its part of the call, which waits in the Budget's ledger; the friend
+    hears `peer away` only. Back with its ticket, the seat gets its part again
+    (from the old connection if it is still open, 4001, else from the ledger:
+    `voice.rebuilt`). A seat that **leaves** (its app closes with 1000) or that
+    the relay closes ends its call (`left`); a seat that never comes back ends it
+    when its friend's app gives up, or when the lease runs out (the Budget's
+    alarm). §11.3 step 6.
 24. Late voice messages (`voice-answer` of a call that ended, or said twice) are
     dropped quietly; `voice-close` of a call the room no longer has is answered
     `voice-closed hangup` to its sender only. Malformed ones close 4400 `bad-json`.
