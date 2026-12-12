@@ -121,4 +121,22 @@ describe("the endgame engine", () => {
     await new LearnEngine(source()).stop();
     await new LearnEngine(source()).close();
   });
+
+  it("a stop that comes while the engine is still starting ends the search as soon as it starts (a slow computer)", async () => {
+    const engine10s = new FakeEngineTransport({ thinkMs: 10_000 });
+    const start = engine10s.start.bind(engine10s);
+    engine10s.start = async (handlers) => {
+      await new Promise((r) => setTimeout(r, 100)); // the program takes its time to open
+      return start(handlers);
+    };
+    const engine = new LearnEngine({ engine: () => ({ id: 7 }), createTransport: () => engine10s });
+    const move = engine.bestMove(search);
+    await new Promise((r) => setTimeout(r, 20));
+    await engine.stop();
+    const started = Date.now();
+    expect(await move).toBe("a2a3");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(engine10s.sent.slice(-2)).toEqual(["go movetime 300", "stop"]);
+    await engine.close();
+  });
 });

@@ -99,6 +99,38 @@ describe("playing with an engine", () => {
     expect(engine.sent).toContain("stop");
   });
 
+  it("stop() while the search's position is still on its way stops it as soon as it starts (a slow engine or computer)", async () => {
+    // The position takes its time to reach the engine (a slow Windows runner
+    // starting the process): stop() comes after the search began and before its `go`.
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const engine = new FakeEngineTransport({ thinkMs: 60_000 });
+    const send = engine.send.bind(engine);
+    engine.send = async (line: string) => {
+      if (line.startsWith("position")) await gate;
+      return send(line);
+    };
+    const conn = await EngineConnection.connect(engine);
+    const search = conn.bestMove({ startFen: START, moves: [], limits: { movetime: 60_000 } });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(conn.searching).toBe(false);
+    await conn.stop();
+    release();
+    const started = Date.now();
+    expect(await search).toBe("a2a3");
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(engine.sent.slice(-2)).toEqual(["go movetime 60000", "stop"]);
+    // The next search is not stopped by it: it runs until it is stopped itself.
+    const next = conn.bestMove({ startFen: START, moves: [], limits: { movetime: 60_000 } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(conn.searching).toBe(true);
+    expect(engine.sent.slice(-2)).toEqual(["position startpos", "go movetime 60000"]);
+    await conn.stop();
+    expect(await next).toBe("a2a3");
+  });
+
   it("stop() does nothing when no search is running", async () => {
     const { engine, conn } = await connect();
     await conn.stop();

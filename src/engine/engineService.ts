@@ -229,6 +229,10 @@ export class EngineConnection {
   /** Searches queued or running; `stop()` cancels the ones not started yet. */
   #pendingSearches = 0;
   #cancelPending = false;
+  /** A search has begun (its position is on the way) but its `go` is not sent yet. */
+  #starting = false;
+  /** stop() came in that moment: the search is stopped as soon as it starts. */
+  #stopOnStart = false;
   /** Requests run one at a time, in order. */
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -338,7 +342,13 @@ export class EngineConnection {
       this.#checkOpen();
       const start = position.startFen === INITIAL_FEN ? "startpos" : `fen ${position.startFen}`;
       const moves = position.moves.length > 0 ? ` moves ${position.moves.join(" ")}` : "";
-      await this.uci.execute(`position ${start}${moves}`);
+      this.#starting = true;
+      this.#stopOnStart = false;
+      try {
+        await this.uci.execute(`position ${start}${moves}`);
+      } finally {
+        this.#starting = false;
+      }
       const answer = this.uci.once("bestmove");
       const limit =
         timeLimitMs === null ? null : deadline(timeLimitMs, "the engine did not answer the search");
@@ -351,6 +361,11 @@ export class EngineConnection {
       this.#searching = true;
       try {
         await this.uci.execute(go);
+        // stop() came while the position was on its way: stop now, with the move so far.
+        if (this.#stopOnStart) {
+          this.#stopOnStart = false;
+          await this.uci.execute("stop");
+        }
         const { move } = await Promise.race(
           limit ? [answer, this.exited, limit.promise] : [answer, this.exited],
         );
@@ -370,6 +385,8 @@ export class EngineConnection {
    */
   async stop(): Promise<void> {
     if (this.#pendingSearches > 0) this.#cancelPending = true;
+    // A search that has begun but has not sent `go` yet stops right after it.
+    if (this.#starting) this.#stopOnStart = true;
     if (this.#searching && !this.#closed) await this.uci.execute("stop");
   }
 
