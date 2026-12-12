@@ -861,13 +861,18 @@ export const voiceScenarios: Scenario[] = [
     async run(relay) {
       const g = await startGame(relay, newRoom());
       await relay.advance(4000); // the bucket full again after the handshake's messages
+      const before = (await relay.budget()).calls;
       for (let i = 0; i < 200; i++) g.creator.sendJson({ type: "voice-check", call: callTag(90) });
       const { types, close } = await drain(g.creator);
       expect(close).toEqual({ code: 4400, reason: "too-fast" });
-      expect(types.filter((t) => t === "voice-ready")).toHaveLength(20);
+      // The checks wait on the Budget on the room's side lane: the answers that
+      // come after the close are not read. All 20 the rate let in are asked.
+      const ready = types.filter((t) => t === "voice-ready").length;
+      expect(ready).toBeLessThanOrEqual(20);
       expect(types.filter((t) => t === "error rate")).toHaveLength(49);
       expect(types.at(-1)).toBe("error too-fast");
-      expect(types).toHaveLength(70);
+      expect(types).toHaveLength(50 + ready);
+      await expect.poll(async () => (await relay.budget()).calls, { timeout: 20_000 }).toBe(before + 20);
       expect(relay.realtime.requests).toEqual([]);
     },
   },
@@ -888,10 +893,11 @@ export const voiceScenarios: Scenario[] = [
       expect(same.types.filter((t) => t === "voice-answer").length).toBeLessThanOrEqual(1);
       expect(same.types.filter((t) => t === "voice-unavailable busy").length).toBeLessThanOrEqual(19);
       expect(same.types.filter((t) => t === "error rate")).toHaveLength(49);
-      expect(api.count(/sessions\/new/)).toBe(1);
-      expect(api.count(/tracks\/new/)).toBe(1);
+      // The leaving ends the call after the 20 opens were carried out (one session).
       expect((await g.joiner.json("peer")).state).toBe("away");
       expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "left" });
+      expect(api.count(/sessions\/new/)).toBe(1);
+      expect(api.count(/tracks\/new/)).toBe(1);
       expect(api.count(/tracks\/close/)).toBe(1);
       expect(api.openTracks()).toEqual([]);
 
@@ -914,7 +920,11 @@ export const voiceScenarios: Scenario[] = [
       expect(lines().filter((l) => l === "POST sessions/new")).toHaveLength(accepted);
       expect(lines().filter((l) => l.endsWith("tracks/new"))).toHaveLength(accepted);
       expect(api.openTracks()).toEqual([]);
-      expect((await relay.budget()).voice).toMatchObject({ leases: 0, reserved: 0 });
+      // The last call's lease is given back right after its tracks close.
+      await expect.poll(async () => (await relay.budget()).voice, { timeout: 20_000 }).toMatchObject({
+        leases: 0,
+        reserved: 0,
+      });
     },
   },
 ];
