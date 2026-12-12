@@ -323,6 +323,8 @@ export class Runtime {
   budgetCalls: { path: string; body: unknown }[] = [];
   /** Makes the budget fail (as if unreachable), when it returns true. */
   budgetFails: (path: string) => boolean = () => false;
+  /** Makes the budget slow: a call to this path answers only when the promise settles. */
+  budgetWaits: (path: string) => Promise<void> | null = () => null;
   readonly storageTouches: string[] = [];
   readonly closeEventsForServerCloses: boolean;
   private inflight = new Set<Promise<unknown>>();
@@ -356,6 +358,8 @@ export class Runtime {
                   .catch(() => null)
               : null;
           this.budgetCalls.push({ path, body });
+          const slow = this.budgetWaits(path);
+          if (slow) await slow;
           if (this.budgetFails(path)) throw new Error("budget unreachable");
           return this.budget().fetch(request);
         },

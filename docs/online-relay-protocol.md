@@ -190,8 +190,13 @@ then receipt (a resend, §3.2); **the relay forwards** receipt then frame.
 An app tells the two binary kinds it receives apart by size: 320 bytes is stamped
 and sealed, 5–64 bytes is a handshake frame.
 
-**Stamps:** `T = max(Date.now(), last + 1)`, where `last` is the highest stamp or
-session time this room has given or been shown in a valid ticket or stamp floor.
+**Stamps:** `T = max(arrival, last + 1)`, where `arrival` is the relay's time when
+the frame reached the room (`Date.now()` as its message event starts), and `last`
+is the highest stamp or session time this room has given or been shown in a valid
+ticket or stamp floor. A frame is stamped with its arrival and forwarded at once:
+nothing the room is waiting for (the Budget object, Cloudflare's Realtime API)
+delays it, because those calls wait on a lane of their own (§10, item 27); a delay
+would otherwise be charged to the mover's clock.
 Stamps are strictly increasing within one life of the room's object, also across
 hibernation (`last` is kept in the sockets' attachments). After a restart (or
 when both seats were gone, so nothing was left to rebuild from), every new stamp
@@ -580,9 +585,19 @@ resume), 1006 (connection lost; resume).
     call, leases of 10 minutes renewed at messages, an alarm for leases nobody
     renews. Every voice setting is a Worker secret; missing or not valid turns
     voice off, never unlimited.
-26. Every Realtime API call gives up after 5 s (the room handles one event at a
-    time, so a slow call delays the game's frames by as much); its timer is
-    cleared as soon as the answer is read, so the room can hibernate.
+26. Every Realtime API call gives up after 3 s; its timer is cleared as soon as
+    the answer is read, so the room can hibernate.
+27. **Frames never wait** (2026-12-13, after the edge-case review): the room
+    handles its events one at a time, in order, but nothing there waits on the
+    network once a game runs. Calls to the Budget object and to Cloudflare's
+    Realtime API (the 30-minute report, a call's lease renewal, every voice
+    request, a call ended by a seat's leaving, a seat's part of a call after a
+    resume) run on a second lane, one at a time and in the order they were
+    asked for; a frame is stamped with its arrival and forwarded at once, and
+    the report and the renewal come after it. A voice request is carried out as
+    of when it arrived, even if its seat has left since (the leaving's end of the
+    call comes after it). Every call to the Budget object gives up after 3 s
+    (`errors.budgetTimeout`); `create` and `start` then refuse 4500 as before.
 
 ## 11. Voice (calls)
 
@@ -645,11 +660,13 @@ offer whose audio section has no `a=mid:`) closes **4400** `bad-json`.
 
 ### 11.3 What the room does, in order
 
-The room handles one event at a time (§9), so the calls to Cloudflare for one
-session never overlap (Cloudflare: "Serialize mutations that target the same SFU
-session"). Base `https://rtc.live.cloudflare.com/v1/apps/<REALTIME_APP_ID>/`,
+The room carries out voice requests one at a time, in order, on its side lane
+(§10, item 27), so the calls to Cloudflare for one session never overlap
+(Cloudflare: "Serialize mutations that target the same SFU session"), and they
+never delay a game's frames. Base `https://rtc.live.cloudflare.com/v1/apps/<REALTIME_APP_ID>/`,
 header `Authorization: Bearer <REALTIME_APP_SECRET>`; a non-2xx answer or an
-`errorCode` (top level or on a track) is a failure; each call gives up after 5 s.
+`errorCode` (top level or on a track) is a failure (`errors.realtime`); each call
+gives up after 3 s (`errors.realtimeTimeout`).
 
 1. **`voice-check`**: settings not valid → `voice-unavailable off`. Budget
    `POST /voice/check`: `month` → `voice-unavailable month`; unreachable →

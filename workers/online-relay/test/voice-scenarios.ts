@@ -36,8 +36,8 @@ const HOUR = 60 * MINUTE;
 const LIMIT = 2e9;
 /** One lease: 10 minutes × 2 listeners × 10,000 bytes a second (80 kbit/s). */
 const LEASE = 12_000_000;
-/** A little more than the relay waits for Cloudflare (5 s). */
-const PAST_TIMEOUT_MS = 5_500;
+/** A little more than the relay waits for Cloudflare (3 s). */
+const PAST_TIMEOUT_MS = 3_500;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The newest SFU session the fake made. */
@@ -252,12 +252,13 @@ export const voiceScenarios: Scenario[] = [
       expect(await relay.alarm({ force: true })).toBe(true);
       expect(relay.realtime.requests).toHaveLength(requests);
       // The room still thinks the call is on, until a message: its renewal finds the lease gone.
+      // The frame goes first (stamped and forwarded); the renewal comes after it.
       const frame = sealed("joiner", 1, 1);
       g.joiner.send(frame);
-      expect(await g.creator.json("voice-closed")).toMatchObject({ call, why: "expired" });
-      expect(await g.joiner.json("voice-closed")).toMatchObject({ call, why: "expired" });
       expect(await g.joiner.json("receipt")).toMatchObject({ seq: 1, peer: "here" });
       expect(readStamped(await g.creator.binary()).frame).toEqual(frame);
+      expect(await g.creator.json("voice-closed")).toMatchObject({ call, why: "expired" });
+      expect(await g.joiner.json("voice-closed")).toMatchObject({ call, why: "expired" });
     },
   },
   {
@@ -428,10 +429,11 @@ export const voiceScenarios: Scenario[] = [
       await relay.advance(5 * MINUTE);
       const frame = sealed("creator", 1, ++seq);
       g.creator.send(frame);
-      expect(await g.creator.json("voice-closed")).toMatchObject({ call, why: "max-length" });
-      expect(await g.joiner.json("voice-closed")).toMatchObject({ call, why: "max-length" });
+      // The frame first; then the renewal says max-length.
       expect(await g.creator.json("receipt")).toMatchObject({ seq });
       expect(readStamped(await g.joiner.binary()).frame).toEqual(frame);
+      expect(await g.creator.json("voice-closed")).toMatchObject({ call, why: "max-length" });
+      expect(await g.joiner.json("voice-closed")).toMatchObject({ call, why: "max-length" });
       await expectClosedOnce(relay.realtime, [sessions.creator, sessions.joiner]);
       // The call used 2 hours × 2 listeners × 10,000 bytes a second.
       expect((await relay.budget()).voice).toMatchObject({
@@ -452,8 +454,10 @@ export const voiceScenarios: Scenario[] = [
       await expectClosedOnce(relay.realtime, [sessions.creator, sessions.joiner]);
       expect((await relay.budget()).voice).toMatchObject({ leases: 0, reserved: 0, ended: 600 * 2 * 10_000 });
       expect((await relay.budget()).stats).toMatchObject({ "voice.ended.expired": 1 });
-      // The seats learn it at their next message (the tracks are not closed again).
+      // The seats learn it at their next message, after its frame (the tracks are not closed again).
       g.creator.send(sealed("creator", 1, 1));
+      expect(await g.creator.json("receipt")).toMatchObject({ seq: 1 });
+      await g.joiner.binary();
       expect(await g.creator.json("voice-closed")).toMatchObject({ why: "expired" });
       expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "expired" });
       expect(relay.realtime.count(/tracks\/close/)).toBe(4);
@@ -583,7 +587,7 @@ export const voiceScenarios: Scenario[] = [
     },
   },
   {
-    name: "voice: no answer from Cloudflare within 5 s: the relay gives up once (service, or voice-closed error mid-call)",
+    name: "voice: no answer from Cloudflare within 3 s: the relay gives up once (service, or voice-closed error mid-call)",
     timeout: 30_000,
     async run(relay) {
       const api = relay.realtime;
@@ -878,8 +882,11 @@ export const voiceScenarios: Scenario[] = [
         g.creator.sendJson({ type: "voice-open", call: callTag(91), sdp: offerSdp("0") });
       const same = await drain(g.creator);
       expect(same.close).toEqual({ code: 4400, reason: "too-fast" });
-      expect(same.types.filter((t) => t === "voice-answer")).toHaveLength(1);
-      expect(same.types.filter((t) => t === "voice-unavailable busy")).toHaveLength(19);
+      // The voice requests are carried out on the room's side lane, so some of
+      // the answers come after the close (the app no longer reads them); the
+      // 20 the rate let in are carried out all the same, in order.
+      expect(same.types.filter((t) => t === "voice-answer").length).toBeLessThanOrEqual(1);
+      expect(same.types.filter((t) => t === "voice-unavailable busy").length).toBeLessThanOrEqual(19);
       expect(same.types.filter((t) => t === "error rate")).toHaveLength(49);
       expect(api.count(/sessions\/new/)).toBe(1);
       expect(api.count(/tracks\/new/)).toBe(1);
@@ -896,13 +903,16 @@ export const voiceScenarios: Scenario[] = [
         h.creator.sendJson({ type: "voice-open", call: callTag(100 + i), sdp: offerSdp("0") });
       const many = await drain(h.creator);
       expect(many.close).toEqual({ code: 4400, reason: "too-fast" });
-      const accepted = many.types.filter((t) => t === "voice-answer").length;
-      expect(accepted).toBe(20);
-      expect(many.types.filter((t) => t === "voice-closed")).toHaveLength(19);
-      const lines = api.lines().slice(before);
-      expect(lines.filter((l) => l === "POST sessions/new")).toHaveLength(accepted);
-      expect(lines.filter((l) => l.endsWith("tracks/new"))).toHaveLength(accepted);
-      expect(lines.filter((l) => l.endsWith("tracks/close"))).toHaveLength(accepted); // 19 replaced + 1 left
+      // The 20 opens the rate let in, each carried out (some answers after the close, unread).
+      const accepted = 20;
+      expect(many.types.filter((t) => t === "voice-answer").length).toBeLessThanOrEqual(accepted);
+      const lines = () => api.lines().slice(before);
+      // 19 replaced + 1 left: every track closed once the side lane has worked through them.
+      await expect
+        .poll(() => lines().filter((l) => l.endsWith("tracks/close")).length, { timeout: 20_000 })
+        .toBe(accepted);
+      expect(lines().filter((l) => l === "POST sessions/new")).toHaveLength(accepted);
+      expect(lines().filter((l) => l.endsWith("tracks/new"))).toHaveLength(accepted);
       expect(api.openTracks()).toEqual([]);
       expect((await relay.budget()).voice).toMatchObject({ leases: 0, reserved: 0 });
     },

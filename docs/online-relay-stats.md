@@ -98,6 +98,8 @@ number it keeps, how they are counted, and how to read them.
 | `voice.listenerMinutes` | minutes of calls, counted once per listener (a 1-to-1 call of 10 minutes adds 20) |
 | **Errors** | |
 | `errors.exception`, `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: an unexpected error, the Budget object unreachable, a missing setting. Never with data. |
+| `errors.budgetTimeout` | a room's call to the Budget object that gave up after 3 s (counted apart from `errors.budget`) |
+| `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
 | `errors.badSetting` | `PROTOCOL_1_UNTIL` is set but is not a time (it counts as passed: protocol 1 is refused) |
 
 ## Reading them

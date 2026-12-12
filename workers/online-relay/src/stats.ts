@@ -118,6 +118,10 @@ export const STAT_KEYS = [
   "errors.exception",
   "errors.budget",
   "errors.notConfigured",
+  // Calls that gave up after 3 s (the Budget object, Cloudflare's Realtime API), and the API's other failures.
+  "errors.budgetTimeout",
+  "errors.realtime",
+  "errors.realtimeTimeout",
   // PROTOCOL_1_UNTIL is set but is not a time (it counts as passed).
   "errors.badSetting",
 ] as const;

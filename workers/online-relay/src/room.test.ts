@@ -24,11 +24,12 @@ import {
   sealed,
   speak,
   startGame,
+  within,
 } from "../test/client";
 import { counted, IP, type ModelRelay, setUp, T0, tearDown } from "../test/fakes";
 import { SECRET } from "../test/runtime";
 import { MINUTE } from "./protocol";
-import { type Facts, Room } from "./room";
+import { BUDGET_TIMEOUT_MS, type Facts, Room } from "./room";
 
 afterEach(tearDown);
 
@@ -222,9 +223,40 @@ describe("the budget's accounting (design §14)", () => {
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start"]);
     await relay.setTime(g.started + 30 * MINUTE);
     await move(g.creator, g.joiner, "creator", 1, 3);
+    // After the frame (forwarded first), on the room's side lane: the report includes it.
+    await relay.settle();
     expect(relay.runtime.budgetCalls.map((c) => c.path)).toEqual(["/check", "/start", "/report"]);
     expect(relay.runtime.budgetCalls[2]?.body).toMatchObject({ messages: 3, end: false });
-    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 2 });
+    expect((await relay.budget()).stats).toMatchObject({ "frames.forwarded": 3 });
+  });
+
+  test("a Budget that does not answer never delays a move; after 3 s the room gives up on it, counted", async () => {
+    const relay = setUp();
+    const g = await startGame(relay, newRoom());
+    await relay.setTime(g.started + 30 * MINUTE); // the room's report is due at the next message
+    let answer: () => void = () => undefined;
+    relay.runtime.budgetWaits = (path) =>
+      path === "/report"
+        ? new Promise<void>((resolve) => {
+            answer = resolve;
+          })
+        : null;
+    try {
+      const arrival = Date.now();
+      const frame = sealed("creator", 1, 1);
+      g.creator.send(frame);
+      const receipt = await within(1_500, g.creator.json("receipt"), "the receipt, while the Budget is slow");
+      expect(receipt.stamp).toBe(arrival);
+      expect(readStamped(await within(1_500, g.joiner.binary(), "the forwarded frame")).frame).toEqual(frame);
+      // The room's report waits on the side; after 3 s (real time) the room gives up on it.
+      await new Promise((resolve) => setTimeout(resolve, BUDGET_TIMEOUT_MS + 300));
+      expect(await counted(relay)).toMatchObject({ "errors.budgetTimeout": 1 });
+      expect(await counted(relay)).not.toHaveProperty("errors.budget");
+      // The game goes on, with the next frame at once.
+      await move(g.joiner, g.creator, "joiner", 1, 1);
+    } finally {
+      answer();
+    }
   });
 
   test("a refused connection is counted on a socket that stays", async () => {

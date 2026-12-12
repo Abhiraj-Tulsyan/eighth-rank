@@ -128,6 +128,17 @@ describe("refusals", () => {
     expect(await open(g.creator)).toMatchObject({ type: "voice-answer", call: CALL });
   });
 
+  test("Cloudflare failing, or not answering within 3 s, is counted by kind (never with its text)", async () => {
+    const { relay, g } = await game();
+    relay.realtime.fail(/sessions\/new/, 503, { errorCode: "temporarily_unavailable_error" });
+    expect(await open(g.creator)).toMatchObject({ type: "voice-unavailable", reason: "service" });
+    relay.realtime.failWith(/sessions\/new/, { hang: true });
+    expect(await open(g.creator, OTHER)).toMatchObject({ type: "voice-unavailable", reason: "service" });
+    expect(await counted(relay)).toMatchObject({ "errors.realtime": 1, "errors.realtimeTimeout": 1 });
+    // The game went on all along.
+    await move(g.creator, g.joiner, "creator", 1, 1);
+  });
+
   test("Cloudflare fails for the second seat after the first published: the call ends for both (error)", async () => {
     const { relay, g } = await game();
     await open(g.creator);
@@ -221,6 +232,7 @@ describe("one call per room, one part per seat", () => {
     expect(relay.realtime.openTracks()).toHaveLength(4);
     const back = await resume(relay, g.room, g.tickets.joiner);
     expect(await back.json("resumed")).toMatchObject({ voice: true, peer: "here" });
+    await relay.settle(); // the part comes from the ledger on the room's side lane
     const rebuilt = attachments(relay).find((f) => !f.gone && f.role === "joiner")?.voice;
     expect(rebuilt).toMatchObject({ call: CALL, mid: "a1", track: "s1", listening: true });
     expect(await counted(relay)).toMatchObject({ "voice.rebuilt": 1 });
@@ -274,15 +286,19 @@ describe("the lease: renewed at messages, up to the longest call", () => {
   test("renewed when 5 minutes are left, at a message of either seat; once a lease, not at every message", async () => {
     const { relay, g } = await game();
     await startCall(g, CALL);
-    const renewals = () => relay.runtime.budgetCalls.filter((c) => c.path === "/voice/renew").length;
+    // Renewals go out on the room's side lane, after the frame: counted once it is quiet.
+    const renewals = async () => {
+      await relay.settle();
+      return relay.runtime.budgetCalls.filter((c) => c.path === "/voice/renew").length;
+    };
     await relay.advance(4 * MINUTE);
     await move(g.creator, g.joiner, "creator", 1, 1);
-    expect(renewals()).toBe(0);
+    expect(await renewals()).toBe(0);
     await relay.advance(MINUTE);
     await move(g.joiner, g.creator, "joiner", 1, 1);
-    expect(renewals()).toBe(1);
+    expect(await renewals()).toBe(1);
     await move(g.creator, g.joiner, "creator", 1, 2);
-    expect(renewals()).toBe(1);
+    expect(await renewals()).toBe(1);
     expect((await relay.budget()).voice).toMatchObject({ leases: 1 });
     // The alarm, due at the old lease's end, finds the renewed lease alive.
     await relay.advance(5 * MINUTE);
@@ -296,9 +312,11 @@ describe("the lease: renewed at messages, up to the longest call", () => {
     await relay.advance(5 * MINUTE);
     const frame = sealed("creator", 1, 1);
     g.creator.send(frame);
+    // The frame first (receipt, forwarded); then the renewal ends the call.
+    expect(await g.creator.json("receipt")).toMatchObject({ seq: 1 });
+    await g.joiner.binary();
     expect(await g.creator.json("voice-closed")).toMatchObject({ why: "max-length" });
     expect(await g.joiner.json("voice-closed")).toMatchObject({ why: "max-length" });
-    expect(await g.creator.json("receipt")).toMatchObject({ seq: 1 });
     expect(relay.realtime.openTracks()).toEqual([]);
     expect(await counted(relay)).toMatchObject({ "voice.ended.maxLength": 1 });
   });
@@ -310,12 +328,15 @@ describe("the lease: renewed at messages, up to the longest call", () => {
     relay.runtime.budgetFails = (path) => path === "/voice/renew";
     await move(g.creator, g.joiner, "creator", 1, 1);
     await move(g.creator, g.joiner, "creator", 1, 2);
-    const renewals = () => relay.runtime.budgetCalls.filter((c) => c.path === "/voice/renew").length;
-    expect(renewals()).toBe(1);
+    const renewals = async () => {
+      await relay.settle();
+      return relay.runtime.budgetCalls.filter((c) => c.path === "/voice/renew").length;
+    };
+    expect(await renewals()).toBe(1);
     relay.runtime.budgetFails = () => false;
     await relay.advance(30_000);
     await move(g.joiner, g.creator, "joiner", 1, 1);
-    expect(renewals()).toBe(2);
+    expect(await renewals()).toBe(2);
     expect(relay.realtime.openTracks()).toHaveLength(4);
   });
 });

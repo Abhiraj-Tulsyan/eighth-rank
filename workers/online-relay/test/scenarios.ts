@@ -9,6 +9,7 @@ import { expect } from "vitest";
 import { MINUTE } from "../src/protocol";
 import {
   App,
+  callTag,
   create,
   floor,
   HttpRefusal,
@@ -16,6 +17,7 @@ import {
   join,
   move,
   newRoom,
+  offerSdp,
   type Relay,
   readStamped,
   resend,
@@ -24,6 +26,7 @@ import {
   sealed,
   startGame,
   upToStart,
+  within,
 } from "./client";
 import { voiceScenarios } from "./voice-scenarios";
 
@@ -616,6 +619,35 @@ export const scenarios: Scenario[] = [
       await relay.advance(1000);
       await create(relay, room);
       await (await resume(relay, room, old.tickets.creator)).refused("in-use");
+    },
+  },
+  {
+    name: "a slow Cloudflare API never delays a move: the frame is stamped when it arrives and forwarded at once",
+    timeout: 30_000,
+    async run(relay) {
+      const g = await startGame(relay, newRoom());
+      // The creator starts a call; Cloudflare takes its time to make the session.
+      const release = relay.realtime.hold(/sessions\/new/);
+      g.creator.sendJson({ type: "voice-open", call: callTag(300), sdp: offerSdp("0") });
+      await expect.poll(() => relay.realtime.holding, { timeout: 10_000 }).toBe(1);
+      // Meanwhile the joiner moves (the relay's clock, frozen: a minute after the start):
+      // stamped with the time it arrived, forwarded at once.
+      const arrival = g.started + 60_000;
+      await relay.setTime(arrival);
+      const frame = sealed("joiner", 1, 1);
+      g.joiner.send(frame);
+      const receipt = await within(1_500, g.joiner.json("receipt"), "the receipt, while Cloudflare is slow");
+      expect(receipt.stamp).toBe(arrival);
+      const forwarded = readStamped(await within(1_500, g.creator.binary(), "the forwarded frame"));
+      expect(forwarded).toMatchObject({ stamp: arrival, frame });
+      expect(relay.realtime.holding).toBe(1); // Cloudflare still has not answered
+      // Then Cloudflare answers, and the call goes on.
+      await relay.advance(2_000);
+      release();
+      expect(await g.creator.json("voice-answer")).toMatchObject({ call: callTag(300) });
+      // The next move is stamped at its own arrival, above the first.
+      const next = await move(g.creator, g.joiner, "creator", 1, 1);
+      expect(next.stamp).toBe(arrival + 2_000);
     },
   },
   ...voiceScenarios,

@@ -329,6 +329,19 @@ export async function startGame(relay: Relay, room: string, countries: [string?,
   };
 }
 
+/** `promise`, or an error if it does not settle within `ms` (real time). */
+export async function within<T>(ms: number, promise: Promise<T>, what = "an answer"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not come within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Sends a sealed frame and reads its receipt, and (if the other seat is there) the forwarded frame. */
 export async function move(from: App, to: App | null, role: Role, game: number, seq: number) {
   const frame = sealed(role, game, seq);
