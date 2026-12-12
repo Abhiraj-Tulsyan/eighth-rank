@@ -234,7 +234,7 @@ fn mute_keeps_the_track_with_small_packets_and_unmute_is_heard_at_once() {
 /// After leave nothing more goes out; the friend notices the silence.
 #[test]
 fn leave_stops_every_packet_and_the_friend_hears_it_stop() {
-    let (sfu, _board, a, b) = call();
+    let (sfu, board, a, b) = call();
     wait("both tones", Duration::from_secs(10), || {
         hears(&a, B_HZ) && hears(&b, A_HZ)
     });
@@ -252,10 +252,14 @@ fn leave_stops_every_packet_and_the_friend_hears_it_stop() {
     });
     // At most what was already on its way.
     assert!(b.channel.stats().packets_received <= after_leave + 3);
-    let forwarded = sfu.forwarded();
+    // Nothing of A's is forwarded any more (B's frames still are, to A's
+    // dead session: how many depends on the computer's speed, so they are
+    // not counted).
+    let a_session = board.session(0).unwrap();
+    let from_a = sfu.forwarded_from(&a_session);
     std::thread::sleep(Duration::from_millis(300));
-    // Only B's frames are still forwarded (to nobody listening but A's dead session).
-    assert!(sfu.forwarded() - forwarded <= 20);
+    assert_eq!(sfu.forwarded_from(&a_session), from_a);
+    assert!(sfu.forwarded_from(&board.session(1).unwrap()) > 0);
     b.channel.leave();
 }
 

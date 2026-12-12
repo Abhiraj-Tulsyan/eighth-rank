@@ -66,6 +66,8 @@ pub struct SfuCore {
     sessions: BTreeMap<String, Session>,
     next: u64,
     forwarded: u64,
+    /// Frames forwarded, by the session that published them.
+    forwarded_from: BTreeMap<String, u64>,
     out: VecDeque<(SocketAddr, Vec<u8>)>,
     /// A faulty (or hostile) SFU: every frame forwarded twice, in new packets.
     replay: bool,
@@ -113,6 +115,7 @@ impl SfuCore {
             sessions: BTreeMap::new(),
             next: 1,
             forwarded: 0,
+            forwarded_from: BTreeMap::new(),
             out: VecDeque::new(),
             replay: false,
         }
@@ -131,6 +134,11 @@ impl SfuCore {
     /// Opus frames forwarded from a publisher to a listener so far.
     pub fn forwarded(&self) -> u64 {
         self.forwarded
+    }
+
+    /// Of those, the frames session `id` published.
+    pub fn forwarded_from(&self, id: &str) -> u64 {
+        self.forwarded_from.get(id).copied().unwrap_or(0)
     }
 
     pub fn has_session(&self, id: &str) -> bool {
@@ -400,6 +408,7 @@ impl SfuCore {
                             .is_ok()
                     {
                         self.forwarded += 1;
+                        *self.forwarded_from.entry(id.to_owned()).or_default() += 1;
                     }
                 }
                 self.drain(&lid, now);
@@ -448,6 +457,11 @@ impl StandInSfu {
 
     pub fn forwarded(&self) -> u64 {
         self.lock().forwarded()
+    }
+
+    /// Frames forwarded that session `id` published.
+    pub fn forwarded_from(&self, id: &str) -> u64 {
+        self.lock().forwarded_from(id)
     }
 
     /// Drops every datagram both ways (a network where UDP is blocked).
@@ -638,6 +652,7 @@ mod tests {
         sfu.close_session(&a).unwrap();
         assert!(sfu.close_session(&a).is_err());
         assert_eq!(sfu.forwarded(), 0);
+        assert_eq!(sfu.forwarded_from(&a), 0);
         assert!(sfu.poll_transmit().is_none());
         assert_eq!(
             ApiError::new(401, "unauthorized", "x").to_string(),
