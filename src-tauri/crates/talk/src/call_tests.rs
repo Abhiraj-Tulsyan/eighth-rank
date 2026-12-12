@@ -615,12 +615,18 @@ fn a_call_through_the_real_microphone_and_speaker() {
     if let Some(p) = playing {
         let _ = p.wait_with_output();
     }
+    // Noise suppression takes a steady tone for noise and turns it down over
+    // the first seconds (its gain moving spreads the tone a little): each
+    // side's tone is still what is heard, far above the other's.
+    let heard_tone = |x: &[f32], hz: f32, other: f32| {
+        let loud = loudest(x);
+        let (mine, theirs) = (tone_share(loud, hz), tone_share(loud, other));
+        println!("{hz} Hz: share {mine}, the other tone {theirs}");
+        mine > 0.3 && mine > 1_000.0 * theirs
+    };
+    assert!(heard_tone(&speaker, B_HZ, A_HZ), "A's speaker played B");
     assert!(
-        tone_share(loudest(&speaker), B_HZ) > 0.8,
-        "A's speaker played B"
-    );
-    assert!(
-        tone_share(loudest(&b.heard.samples()), A_HZ) > 0.8,
+        heard_tone(&b.heard.samples(), A_HZ, B_HZ),
         "B heard A's microphone"
     );
     a.leave();
