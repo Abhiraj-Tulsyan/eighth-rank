@@ -42,6 +42,12 @@ async function goToStep(page: Page, n: number) {
 }
 
 const verdict = (page: Page) => page.getByTestId("draws-verdict");
+const tryPart = (page: Page) => page.getByTestId("draws-try");
+const tryMark = (page: Page) => page.getByTestId("draws-try-mark");
+/** The mark drawn on the board, on the square the last move went to. */
+const badge = (page: Page) => page.locator('[data-testid="board"] svg.cg-custom-svgs [data-quality]');
+/** A score as the eval bar writes one: "+0.4", "-1.2", "0.0", "#3", "#-2". */
+const SCORE = /[+-]\d+\.\d|(^|[^\d.])0\.0($|[^\d.])|#-?\d/;
 const explanation = (page: Page) => page.getByTestId("draws-explanation");
 const redArrows = (page: Page) => page.locator('[data-testid="board"] svg.cg-shapes line[stroke="#882020"]');
 
@@ -90,6 +96,61 @@ test.describe("learn: theoretical draws", () => {
     await expect(list.getByRole("button", { name: "Not enough to mate", exact: true })).toContainText("2/7");
     await list.getByRole("button", { name: "Not enough to mate", exact: true }).click();
     await expect(page.getByTestId("draws-counter")).toHaveText("Step 3 / 7"); // where it was left
+  });
+
+  test("a question: moves tried for both sides are marked, no score is shown; back to the position; the answer", async ({
+    page,
+  }) => {
+    await openLesson(page, "Queen against a pawn on the seventh");
+    await goToStep(page, 2); // White: Kh8, Qh1; Black: Ke2, Pd2. Can White win?
+    const back = tryPart(page).getByRole("button", { name: "Back to the position" });
+    await expect(back).toBeDisabled();
+
+    // 1.Qe1+ leaves the queen where the pawn takes it. The test engine (material after its first
+    // legal move) agrees: +8 before, −9 after …dxe1=Q, 17 pawns lost: a blunder.
+    await dragMove(page, "h1", "e1");
+    await expect(tryMark(page)).toHaveText("Qe1+: Blunder");
+    await expect(badge(page)).toHaveAttribute("data-quality", "blunder");
+    await expect(badge(page)).toHaveAttribute("data-square", "e1");
+    // Black's move now: the pawn takes, and becomes the piece picked. The test engine's own choice: best.
+    await dragMove(page, "d2", "e1");
+    await page.getByRole("button", { name: "Promote to queen" }).click();
+    await expect(page.getByRole("button", { name: "Promote to queen" })).toBeHidden();
+    await expect(tryMark(page)).toHaveText("dxe1=Q: Best move");
+    await expectMoves(page, ["Qe1+", "dxe1=Q"]);
+    const marks = tryPart(page).getByTestId("move-quality");
+    await expect(marks).toHaveCount(2);
+    await expect(marks.nth(0)).toHaveText("??");
+    await expect(marks.nth(1)).toHaveText("★");
+    await expect(badge(page)).toHaveAttribute("data-quality", "best");
+    await expect.poll(() => pieceOn(page, "e1")).toBe("black queen");
+    // No evaluation anywhere: no eval bar, no score as the eval bar writes one.
+    await expect(page.getByTestId("eval-bar")).toHaveCount(0);
+    expect(await page.locator("body").textContent()).not.toMatch(SCORE);
+
+    await back.click();
+    await expectMoves(page, []);
+    await expect.poll(() => pieceOn(page, "h1")).toBe("white queen");
+    await expect.poll(() => pieceOn(page, "d2")).toBe("black pawn");
+    await expect.poll(() => pieceOn(page, "e1")).toBeNull();
+    await expect(badge(page)).toHaveCount(0);
+    await expect(back).toBeDisabled();
+
+    // A wrong answer with a move on the board: explained, and the board back on the lesson's position.
+    await clickMove(page, "h8", "g8");
+    await expectMoves(page, ["Kg8"]);
+    await page.keyboard.press("2");
+    await expect(verdict(page)).toHaveAttribute("data-kind", "wrong");
+    await expectMoves(page, []);
+    await expect.poll(() => pieceOn(page, "h8")).toBe("white king");
+    await page.keyboard.press("1");
+    await expect(verdict(page)).toHaveAttribute("data-kind", "right");
+    await expect(explanation(page)).toContainText("the queen forces the king in front of its pawn");
+    // The board stays free, to follow the explanation.
+    await clickMove(page, "h8", "g8");
+    await expectMoves(page, ["Kg8"]);
+    await expect(tryMark(page)).toHaveText(/^Kg8: /);
+    expect(await page.locator("body").textContent()).not.toMatch(SCORE);
   });
 
   test("a hold step: a losing move is put back and refuted, with the reply drawn; the holding move", async ({
@@ -175,6 +236,11 @@ test.describe("learn: theoretical draws", () => {
     await page.getByRole("button", { name: "Rook against bishop", exact: true }).click();
     await goToStep(page, 2);
     await page.keyboard.press("2"); // a wrong answer: the reason is shown too
+    await clickMove(page, "c4", "d5"); // a move tried: its list and Back to the position
+    await expect(tryMark(page)).toHaveText(/^Bd5: /);
+    const question = await controlSizes(page, '[data-testid="learn-panel"] button');
+    expect(question.length).toBeGreaterThanOrEqual(2 + 1 + 1); // the answers, Back, the move
+    for (const size of question) expect(size).toBeGreaterThanOrEqual(24);
     await goToStep(page, 4);
     // Each move is answered before the next: chessground reports a move a moment after the
     // click, and a click in that moment finds the piece not yet put back.
@@ -213,6 +279,17 @@ test.describe("learn: theoretical draws", () => {
       await page.keyboard.press("2");
       await expect(verdict(page)).toBeVisible();
       expect(await panelOverflow(page), "a question and its reason").toEqual([]);
+      for (const [from, to] of [
+        ["h1", "e1"],
+        ["e2", "e1"],
+        ["h8", "g8"],
+      ] as const) {
+        const before = (await tryPart(page).locator("[data-ply]").count()) + 1;
+        await clickMove(page, from, to);
+        await expect(tryPart(page).locator("[data-ply]")).toHaveCount(before);
+      }
+      await expect(tryMark(page)).toHaveText(/^Kg8: /);
+      expect(await panelOverflow(page), "a question with moves tried and marked").toEqual([]);
       await goToStep(page, 4);
       await clickMove(page, "b2", "c1");
       await expect(explanation(page)).toContainText("Try another move.");

@@ -4,7 +4,7 @@
 //! error with every personal detail removed ([`scrub`]), the app's version,
 //! system and install kind, and a fingerprint that is the same for the same
 //! error on any computer. The person sees exactly that report and chooses to
-//! send it; [`send`] posts it, unchanged, to the relay, which files it as an
+//! send it; [`send_to`] posts it, unchanged, to the relay, which files it as an
 //! issue in the repository. A Rust panic is written to the `pending` folder by
 //! the panic hook ([`install_panic_hook`]) and offered the same way, also on
 //! the next start if the panic ended the app.
@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 use crate::updates::InstallKind;
+
+pub mod user_reports;
 
 /// Where reports go: the relay (workers/error-reports/), a Cloudflare Worker.
 /// Public on purpose: the only secret, the GitHub App's key, is in the relay.
@@ -60,6 +62,9 @@ pub enum ReportKind {
     Render,
     /// A Rust panic.
     Panic,
+    /// A failure in online play (docs/online-bindings.md, "Error reports"):
+    /// the message names it, the stack is the connection diary.
+    Online,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -320,22 +325,30 @@ pub fn prepare(
     }
 }
 
-/// This computer's system as a report gives it.
-pub fn app_info(version: &str, install_kind: InstallKind) -> ReportApp {
-    let os = match std::env::consts::OS {
+/// This computer's system as a report names it: `windows`, `macos` or `linux`.
+pub fn os_name() -> &'static str {
+    match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "windows",
         _ => "linux",
-    };
-    let arch = match std::env::consts::ARCH {
+    }
+}
+
+/// This computer's processor type as a report names it: `x86_64` or `aarch64`.
+pub fn arch_name() -> &'static str {
+    match std::env::consts::ARCH {
         "aarch64" => "aarch64",
         _ => "x86_64",
-    };
+    }
+}
+
+/// This computer's system as a report gives it.
+pub fn app_info(version: &str, install_kind: InstallKind) -> ReportApp {
     ReportApp {
         version: version.to_owned(),
-        os: os.into(),
+        os: os_name().into(),
         os_version: os_version(),
-        arch: arch.into(),
+        arch: arch_name().into(),
         install_kind,
     }
 }
@@ -410,7 +423,8 @@ pub fn test_mode() -> bool {
     std::env::var_os(TEST_ENV).is_some_and(|v| !v.is_empty())
 }
 
-fn relay_url() -> String {
+/// The relay's `/report`: RELAY_URL, or EIGHTH_RANK_ERROR_REPORTS_URL when set.
+pub fn relay_url() -> String {
     std::env::var(RELAY_URL_ENV)
         .ok()
         .filter(|u| !u.is_empty())
@@ -430,23 +444,26 @@ struct RelayError {
     error: String,
 }
 
-/// Posts `report` to the relay, exactly as it is (nothing is added: the only
-/// header that says anything is `User-Agent: 8th-Rank/<version>`).
-pub fn send(report: &Report) -> AppResult<ReportSent> {
-    send_to(&relay_url(), report)
-}
-
-pub fn send_to(url: &str, report: &Report) -> AppResult<ReportSent> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(SEND_TIMEOUT))
+/// The HTTP client for the relay: the whole answer within `timeout`, every
+/// status as an answer, and `User-Agent: 8th-Rank/<version>` as the only
+/// header that says anything.
+pub(crate) fn relay_agent(version: &str, timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
         // Split across the relay's addresses: one that does not answer from
         // this network is left for the next (as for updates: CONNECT_TIMEOUT).
         .timeout_connect(Some(crate::updates::CONNECT_TIMEOUT))
         .http_status_as_error(false)
-        .user_agent(format!("8th-Rank/{}", report.app.version))
+        .user_agent(format!("8th-Rank/{version}"))
         .build()
-        .into();
-    let mut response = agent
+        .into()
+}
+
+/// Posts `report` to the relay at `url` (AppState's `report_relay`), exactly
+/// as it is (nothing is added: the only header that says anything is
+/// `User-Agent: 8th-Rank/<version>`).
+pub fn send_to(url: &str, report: &Report) -> AppResult<ReportSent> {
+    let mut response = relay_agent(&report.app.version, SEND_TIMEOUT)
         .post(url)
         .header("Content-Type", "application/json")
         .send(to_json(report)?)
@@ -604,6 +621,28 @@ pub fn install_panic_hook(
     }));
 }
 
+thread_local! {
+    /// Lines a part of the app adds to a panic's report while it runs on this
+    /// thread (online play's connection diary: labels and numbers only).
+    static PANIC_CONTEXT: std::cell::RefCell<Option<std::sync::Arc<Vec<String>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `lines` added to the report of a panic inside it.
+pub fn with_panic_context<T>(lines: std::sync::Arc<Vec<String>>, f: impl FnOnce() -> T) -> T {
+    let before = PANIC_CONTEXT.with(|c| c.replace(Some(lines)));
+    let result = f();
+    PANIC_CONTEXT.with(|c| *c.borrow_mut() = before);
+    result
+}
+
+fn panic_context() -> Option<std::sync::Arc<Vec<String>>> {
+    PANIC_CONTEXT
+        .try_with(|c| c.try_borrow().ok().and_then(|c| c.clone()))
+        .ok()
+        .flatten()
+}
+
 /// The report of a panic: its message, where it happened, and the frames of
 /// the backtrace that are this app's own functions.
 pub fn panic_report(
@@ -619,7 +658,7 @@ pub fn panic_report(
         .map(|(file, line, column)| format!("at {file}:{line}:{column}"))
         .unwrap_or_default();
     let stack = format!("{at}\n{}", rust_frames(backtrace));
-    prepare(
+    let mut report = prepare(
         app,
         ReportKind::Panic,
         &module,
@@ -627,7 +666,24 @@ pub fn panic_report(
         &stack,
         personal,
         test,
-    )
+    );
+    // After the frames, and after the fingerprint was taken, so the same
+    // panic still groups as one issue.
+    if let Some(lines) = panic_context() {
+        let used = report.error.stack.lines().count();
+        let room = MAX_STACK_LINES.saturating_sub(used + 1);
+        if room > 0 {
+            let mut extra = String::from("\ncontext (newest last):");
+            for line in lines.iter().rev().take(room).rev() {
+                extra.push('\n');
+                extra.push_str(line);
+            }
+            if report.error.stack.len() + extra.len() <= MAX_STACK {
+                report.error.stack.push_str(&extra);
+            }
+        }
+    }
+    report
 }
 
 /// "src/updates.rs" → "updates"; "src/engine/mod.rs" → "engine".
@@ -651,4 +707,4 @@ fn rust_frames(backtrace: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,0 +1,114 @@
+name: Real app (macOS)
+
+# The built macOS app (8th Rank.app: its WKWebView, the bundled Stockfish, a
+# real database in a temporary folder) driven with real clicks and keys
+# through Appium's Mac2 driver, which uses Apple's XCTest (e2e-mac/). What it
+# covers and why Appium: docs/testing.md, "Real app on macOS".
+#
+# Runs on pushes to release branches and by hand (Actions → Real app (macOS)
+# → Run workflow; only once this file is on the default branch).
+on:
+  push:
+    branches:
+      - "release/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-app-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true"
+  # Pinned. Appium 3 with the last Mac2 driver for it (4.6.1, Nov 2026): it
+  # finds web content in WKWebView (4.2.0) and has the Xcode 27.2 fix (4.6.1).
+  # Mac2 5.x needs Appium 4, out since Nov 2026: move to both together later.
+  APPIUM_VERSION: "3.9.1"
+  MAC2_DRIVER_VERSION: "4.6.1"
+
+jobs:
+  real-app:
+    name: Real app (macos-latest, Appium Mac2)
+    runs-on: macos-latest
+    # A Rust build, Mac2's XCTest runner build, then six tests of a few minutes each at most.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: real-app-macos
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+      # Stockfish, pinned with its checksum in scripts/engines.lock.json (the
+      # same cache as the CI workflow's).
+      - name: Engines from the cache
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/engines.lock.json') }}
+      - name: Download and verify engines
+        run: pnpm fetch-engines
+
+      - name: Build the app (debug, the .app bundle)
+        run: pnpm tauri build --debug --bundles app
+
+      - name: Appium and its Mac2 driver (pinned)
+        run: |
+          xcodebuild -version
+          npm install --global "appium@$APPIUM_VERSION"
+          appium driver install "mac2@$MAC2_DRIVER_VERSION"
+          appium --version
+          appium driver list --installed
+          appium driver doctor mac2
+
+      # XCTest drives other apps only in automation mode; GitHub's images allow
+      # it without a password already (Mac2's own CI sets it again, as here).
+      - name: Automation mode without a password
+        run: |
+          sudo automationmodetool enable-automationmode-without-authentication ||
+            echo "::warning::automationmodetool failed; the tests rely on the image's own setting"
+
+      # Mac2's XCTest runner (WebDriverAgentRunner-Runner.app), built now by the
+      # driver's own script exactly as the first session would build it, so a
+      # build failure shows here and the first test starts sooner. (The script
+      # is named for the Accessibility permission, which the tests do not need;
+      # --no-open skips that part.)
+      - name: Mac2's XCTest runner
+        run: appium driver run mac2 setup-accessibility --no-open
+
+      - name: Real-app tests (WKWebView, through Appium Mac2)
+        timeout-minutes: 45
+        env:
+          # The tests' data folders (app database and logs), screenshots and
+          # accessibility trees of failed tests, and the Appium log go here.
+          E2E_MAC_TMP: ${{ runner.temp }}/e2e-mac
+        run: pnpm e2e:mac --no-build
+
+      - name: The whole screen at the end (on failure)
+        if: failure()
+        continue-on-error: true
+        run: screencapture -x "$RUNNER_TEMP/e2e-mac/screen-at-the-end.png"
+
+      - name: Upload the Appium log, screenshots, accessibility trees and the app's data and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-app-macos
+          path: |
+            ${{ runner.temp }}/e2e-mac
+            !${{ runner.temp }}/e2e-mac/**/puzzles.db*
+          if-no-files-found: ignore
+          retention-days: 14

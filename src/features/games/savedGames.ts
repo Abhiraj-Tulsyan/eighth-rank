@@ -84,6 +84,7 @@ export function fromRecord(record: GameRecord): LoadedGame {
       ? computerLevel(setup.level).level
       : DEFAULT_LEVEL;
   const friendGame = record.mode === "two_player" && setup.opponent === "friend";
+  // An online game (`{"opponent":"online",…}`) opens as its moves, like an older version opens it.
   return {
     id: record.id,
     game: gameFromPgn(record.pgn),

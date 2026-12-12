@@ -1,0 +1,629 @@
+/**
+ * Two real apps playing each other online on one computer
+ * (docs/online-testing.md §6.5): a relay in `wrangler dev --local`, one chaos
+ * proxy per app, and two apps of the `online-test` build, each driven by a
+ * tauri-driver of its own (A on 4460/4461, B on 4462/4463) with its own data
+ * folder. Everything is new for each test and stopped by process id after it;
+ * the stop checks that no app or Stockfish of these builds is left running.
+ */
+import { join } from "node:path";
+import { expect } from "vitest";
+import { ONLINE_APP_BINARY, onlineEngineOf } from "../scripts/online/build.mjs";
+
+export { wrongCodeFor } from "../scripts/online/codes.mjs";
+
+import { type ChaosProxy, startChaosProxy } from "../scripts/online/chaos-proxy.mjs";
+import { processesOf } from "../scripts/online/processes.mjs";
+import { type LocalRelay, startRelay } from "../scripts/online/relay.mjs";
+import { type App, AppDriver, freshDataHome, moves, playMove, text, waitUntilStill } from "./driver";
+
+export type Label = "A" | "B";
+
+/** The two drivers' ports, off the main tests' 4444/4445 (E3 in docs/online-testing.md). */
+export const SEAT_PORTS: Record<Label, { port: number; nativePort: number }> = {
+  A: { port: 4460, nativePort: 4461 },
+  B: { port: 4462, nativePort: 4463 },
+};
+
+/** One app: its driver, its proxy (between it and the relay), its window and its data. */
+export interface Seat {
+  label: Label;
+  driver: AppDriver;
+  proxy: ChaosProxy;
+  app: App;
+  home: string;
+  binary: string;
+}
+
+export interface Online {
+  relay: LocalRelay;
+  A: Seat;
+  B: Seat;
+  /** Stops both apps, the proxies and the relay; fails if an app or engine of these builds is left. */
+  stop(): Promise<void>;
+}
+
+/** The environment an online-test app gets: its proxy as the relay, no version check (agreed hooks). */
+export function onlineEnv(label: Label, proxyPort: number): Record<string, string> {
+  return {
+    EIGHTH_RANK_ONLINE_RELAY: `ws://127.0.0.1:${proxyPort}`,
+    EIGHTH_RANK_ONLINE_SKIP_GATE: "1",
+    EIGHTH_RANK_WINDOW_LABEL: label,
+  };
+}
+
+/** Starts a relay, two proxies and two apps (by default both the online-test build). */
+export async function startOnline(
+  options: { binaryA?: string; binaryB?: string; connectionsPerMinute?: number; seed?: number } = {},
+): Promise<Online> {
+  const binaries: Record<Label, string> = {
+    A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
+    B: options.binaryB ?? process.env.ONLINE_APP_B ?? ONLINE_APP_BINARY,
+  };
+  const stops: (() => Promise<void>)[] = [];
+  const stopAll = async () => {
+    for (const stop of stops.splice(0).reverse()) await stop();
+  };
+  try {
+    const relay = await startRelay({
+      runDir: join(freshDataHome(), "relay"),
+      connectionsPerMinute: options.connectionsPerMinute,
+    });
+    stops.push(() => relay.stop());
+    const target = { host: "127.0.0.1", port: relay.port };
+    const seed = options.seed ?? 1;
+    const proxies = {
+      A: await startChaosProxy({ target, name: "A", seed }),
+      B: await startChaosProxy({ target, name: "B", seed: seed + 1 }),
+    };
+    stops.push(
+      () => proxies.A.close(),
+      () => proxies.B.close(),
+    );
+    const drivers = {
+      A: new AppDriver(SEAT_PORTS.A, binaries.A),
+      B: new AppDriver(SEAT_PORTS.B, binaries.B),
+    };
+    const homes = { A: freshDataHome(), B: freshDataHome() };
+    const seats = {} as Record<Label, Seat>;
+    stops.push(async () => {
+      await Promise.all((["A", "B"] as const).map((l) => drivers[l].closeApp(seats[l]?.app)));
+      await expectNothingLeft(Object.values(binaries));
+    });
+    const [appA, appB] = await Promise.all([
+      drivers.A.launchApp(homes.A, true, onlineEnv("A", proxies.A.port)),
+      drivers.B.launchApp(homes.B, true, onlineEnv("B", proxies.B.port)),
+    ]);
+    seats.A = {
+      label: "A",
+      driver: drivers.A,
+      proxy: proxies.A,
+      app: appA,
+      home: homes.A,
+      binary: binaries.A,
+    };
+    seats.B = {
+      label: "B",
+      driver: drivers.B,
+      proxy: proxies.B,
+      app: appB,
+      home: homes.B,
+      binary: binaries.B,
+    };
+    return { relay, A: seats.A, B: seats.B, stop: stopAll };
+  } catch (err) {
+    await stopAll().catch(() => undefined);
+    throw err;
+  }
+}
+
+/** No app of these builds, and none of their Stockfish, is still running (Linux; checked by program path). */
+export async function expectNothingLeft(binaries: string[]): Promise<void> {
+  const programs = [...new Set(binaries.flatMap((b) => [b, onlineEngineOf(b)]))];
+  const start = Date.now();
+  while (processesOf(programs).length > 0 && Date.now() - start < 10_000)
+    await new Promise((r) => setTimeout(r, 200));
+  expect(processesOf(programs), "apps or engines left running").toEqual([]);
+}
+
+/** Closes the app and opens it again on the same data folder and settings. */
+export async function restart(seat: Seat): Promise<void> {
+  seat.app = await seat.driver.restartApp(seat.app);
+}
+
+// ------------------------------------------------------------------ the page
+
+const byTestId = (id: string) => `[data-testid="${id}"]`;
+
+/** Waits until the element is still (an opening dialog moves its buttons), then clicks it. */
+export async function clickTestId(app: App, id: string, timeout = 15_000): Promise<void> {
+  await clickStill(app, byTestId(id), id, timeout);
+}
+
+/** Clicks the element (a selector, or one already found) once it is clickable and has stopped moving. */
+export async function clickStill(
+  app: App,
+  target: string | ChainablePromiseElementLike,
+  what = String(target),
+  timeout = 15_000,
+): Promise<void> {
+  const element = typeof target === "string" ? await app.$(target) : target;
+  await element.waitForClickable({ timeout, timeoutMsg: `${what} was not there to click` });
+  await waitUntilStill(app, element as unknown as WebdriverIO.Element, what);
+  await element.click();
+}
+
+type ChainablePromiseElementLike = Awaited<ReturnType<App["$"]>>;
+
+export async function exists(app: App, id: string): Promise<boolean> {
+  return app.$(byTestId(id)).isExisting();
+}
+
+/** Waits until the element with `id` exists; says what the page showed if it never does. */
+export async function waitForTestId(app: App, id: string, timeout = 20_000): Promise<void> {
+  try {
+    await app.waitUntil(() => exists(app, id), { timeout });
+  } catch {
+    throw new Error(`${id} never appeared; the page said: ${(await text(app, "body")).slice(0, 600)}`);
+  }
+}
+
+/** Waits until the text of `id` contains `part` (a string or a pattern). */
+export async function waitForText(
+  app: App,
+  id: string,
+  part: string | RegExp,
+  timeout = 20_000,
+): Promise<string> {
+  let last = "";
+  try {
+    await app.waitUntil(
+      async () => {
+        last = await text(app, byTestId(id));
+        return typeof part === "string" ? last.includes(part) : part.test(last);
+      },
+      { timeout },
+    );
+  } catch {
+    throw new Error(`${id} never said ${part}; it said "${last}"`);
+  }
+  return last;
+}
+
+/** Play → "Play a friend online", once the version gate has let it open. */
+export async function openOnline(app: App): Promise<void> {
+  const button = await app.$(byTestId("online-open"));
+  if (!(await button.isExisting()))
+    throw new Error(
+      "this build offers no online play (online-open is missing): it needs the online-test build with the Rust commands (ONLINE_COMMANDS_READY)",
+    );
+  await clickStill(app, button, "Play a friend online");
+  await waitForTestId(app, "online-dialog");
+  await app.waitUntil(() => app.$('[aria-label="Create or join"]').isExisting(), {
+    timeout: 20_000,
+    timeoutMsg: "the online dialog never opened Create / Join (the version gate?)",
+  });
+}
+
+/** The time control as the tiles name it ("3+2"), or a custom one. */
+export type TimeChoice = string | { minutes: number; increment: number };
+
+/** A creates a game and returns the code its window shows. */
+export async function createGame(
+  app: App,
+  { time = "10+0", color = "white" }: { time?: TimeChoice; color?: "white" | "black" | "random" } = {},
+): Promise<string> {
+  await openOnline(app);
+  await chooseSegment(app, "Create or join", "Create a game");
+  if (typeof time === "string") await clickStill(app, await radioTile(app, time), `the ${time} tile`);
+  else {
+    await clickStill(app, await radioTile(app, "Custom"), "the Custom tile");
+    await setNumber(app, "Minutes", time.minutes);
+    await setNumber(app, "Seconds per move", time.increment);
+  }
+  const colourName = { white: "White", black: "Black", random: "Random" }[color];
+  await clickStill(
+    app,
+    await app.$(`//*[@aria-labelledby="online-color-label"]//label[normalize-space(.)="${colourName}"]`),
+    `the colour ${colourName}`,
+  );
+  await clickTestId(app, "online-create");
+  await waitForTestId(app, "online-code-text", 30_000);
+  return (await text(app, byTestId("online-code-text"))).trim();
+}
+
+async function radioTile(app: App, name: string) {
+  return app.$(`//button[@role="radio"][.//*[normalize-space(.)="${name}"]]`);
+}
+
+async function chooseSegment(app: App, group: string, label: string) {
+  await clickStill(
+    app,
+    await app.$(`//*[@aria-label="${group}"]//label[normalize-space(.)="${label}"]`),
+    label,
+  );
+}
+
+async function setNumber(app: App, label: string, value: number) {
+  const input = await app.$(`//label[normalize-space(.)="${label}"]/following::input[1]`);
+  await input.waitForDisplayed({ timeout: 10_000 });
+  await input.clearValue();
+  await input.setValue(String(value));
+}
+
+/** B types the code and finds the game; returns the invitation ("10+0, you play Black"). */
+export async function findGame(app: App, code: string): Promise<string> {
+  await openOnline(app);
+  await chooseSegment(app, "Create or join", "Join a game");
+  const input = await app.$(byTestId("online-code-input"));
+  await input.waitForDisplayed({ timeout: 10_000 });
+  await input.setValue(code);
+  await clickTestId(app, "online-find");
+  await waitForTestId(app, "online-invitation", 30_000);
+  return (await text(app, byTestId("online-invitation"))).trim();
+}
+
+/** A creates (White by default), B joins: both are in the game. */
+export async function startGame(
+  online: Online,
+  options: { time?: TimeChoice; color?: "white" | "black" } = {},
+): Promise<string> {
+  const code = await createGame(online.A.app, options);
+  await findGame(online.B.app, code);
+  await clickTestId(online.B.app, "online-join");
+  await Promise.all([
+    waitForTestId(online.A.app, "online-game", 30_000),
+    waitForTestId(online.B.app, "online-game", 30_000),
+  ]);
+  return code;
+}
+
+/** The side to move, from the number of moves played. */
+const toMove = (plies: number) => (plies % 2 === 0 ? "white" : "black");
+
+/**
+ * Plays `line` (from-to squares) from the current position: each move by the
+ * app whose turn it is, then waits until the other app shows it too.
+ */
+export async function playLine(online: Online, line: [string, string][], white: Label = "A"): Promise<void> {
+  for (const [from, to] of line) {
+    const plies = (await moves(online.A.app)).length;
+    const mover = toMove(plies) === "white" ? online[white] : online[white === "A" ? "B" : "A"];
+    const other = mover === online.A ? online.B : online.A;
+    await playMove(mover.app, from, to);
+    await waitForMoves(other.app, plies + 1);
+  }
+}
+
+/** Waits until the app's move list has `count` moves. */
+export async function waitForMoves(app: App, count: number, timeout = 30_000): Promise<void> {
+  let last: string[] = [];
+  try {
+    await app.waitUntil(
+      async () => {
+        last = await moves(app);
+        return last.length >= count;
+      },
+      { timeout },
+    );
+  } catch {
+    throw new Error(`expected ${count} moves, the app shows ${last.length}: ${last.join(" ")}`);
+  }
+}
+
+/** The connection line under the board ("Connected · 3 ms", "Reconnecting…", "Your friend is away (0:12)"). */
+export const connectionLine = (app: App) => text(app, byTestId("online-connection"));
+
+/** Types a chat message and sends it with Send (the app allows one a second). */
+export async function sayInChat(app: App, words: string): Promise<void> {
+  const input = await app.$(byTestId("online-chat-input"));
+  await input.waitForEnabled({ timeout: 10_000 });
+  await typeInto(app, input, words);
+  await clickTestId(app, "online-chat-send");
+  await app.waitUntil(async () => (await input.getValue()) === "", {
+    timeout: 10_000,
+    timeoutMsg: `the chat message "${words}" did not go`,
+  });
+}
+
+/** Characters outside the Basic Multilingual Plane (emoji and the like). */
+const ASTRAL = /[\u{10000}-\u{10FFFF}]/u;
+
+/**
+ * Types `words` into a text field as a person would. WebKitGTK's WebDriver
+ * drops characters outside the Basic Multilingual Plane from what it types
+ * (an emoji: checked 2026-12-12, "नमस्ते 👋" arrived as "नमस्ते "), so those go
+ * in through the page's own text insertion at the caret, as an input method
+ * (the emoji picker) puts them in. Fails if the field does not hold `words`.
+ */
+export async function typeInto(app: App, input: Awaited<ReturnType<App["$"]>>, words: string): Promise<void> {
+  await input.clearValue();
+  for (const run of words.match(/[\u{10000}-\u{10FFFF}]+|[^\u{10000}-\u{10FFFF}]+/gu) ?? []) {
+    if (ASTRAL.test(run)) {
+      await app.execute(
+        (field: HTMLInputElement, text: string) => {
+          field.focus();
+          document.execCommand("insertText", false, text);
+        },
+        input as unknown as HTMLInputElement,
+        run,
+      );
+    } else await input.addValue(run);
+  }
+  const typed = String(await input.getValue());
+  if (typed !== words)
+    throw new Error(`the field holds ${JSON.stringify(typed)}, not ${JSON.stringify(words)}`);
+}
+
+/** The chat as shown, oldest first: "You: …" or "Friend: …" (read in the page). */
+export async function chatLines(app: App): Promise<string[]> {
+  return app.execute(() =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid="online-chat-message"]')].map(
+      (m) =>
+        `${m.dataset.from === "you" ? "You" : "Friend"}: ${m.querySelector('[dir="auto"]')?.textContent ?? ""}`,
+    ),
+  );
+}
+
+/** Waits until the chat shows exactly `lines`. */
+export async function waitForChat(app: App, lines: string[], timeout = 30_000): Promise<void> {
+  let last: string[] = [];
+  try {
+    await app.waitUntil(
+      async () => {
+        last = await chatLines(app);
+        return JSON.stringify(last) === JSON.stringify(lines);
+      },
+      { timeout },
+    );
+  } catch {
+    throw new Error(`the chat never showed ${JSON.stringify(lines)}; it showed ${JSON.stringify(last)}`);
+  }
+}
+
+/** A Tauri command called from the page, as the app's own code calls it; null when this build has no such command. */
+export async function invoke<T>(
+  app: App,
+  command: string,
+  args: Record<string, unknown> = {},
+): Promise<T | null> {
+  // Not { error }: WebDriver reads a returned object with an `error` key as its own error.
+  const answer = (await app.execute(
+    async (cmd: string, a: Record<string, unknown>) => {
+      const internals = (
+        window as unknown as { __TAURI_INTERNALS__?: { invoke(c: string, a: unknown): Promise<unknown> } }
+      ).__TAURI_INTERNALS__;
+      if (!internals) return { failed: "no Tauri here" };
+      try {
+        return { ok: await internals.invoke(cmd, a) };
+      } catch (err) {
+        return { failed: typeof err === "string" ? err : JSON.stringify(err) };
+      }
+    },
+    command,
+    args,
+  )) as { ok: unknown } | { failed: string };
+  if ("ok" in answer) return answer.ok as T;
+  if (/not found|unknown command|not allowed/i.test(answer.failed)) return null;
+  throw new Error(`${command} failed: ${answer.failed}`);
+}
+
+/** One entry of the online log, as both apps hold it: who sent it, its number, stamp and message. */
+export interface SharedEntry {
+  by: "creator" | "joiner";
+  seq: number;
+  stamp: number | null;
+  message: unknown;
+}
+
+/** What `online_test_log` returns (online-test builds only; docs/online-bindings.md, "Test builds"). */
+export interface TestLog {
+  game: number;
+  role: "creator" | "joiner";
+  entries: SharedEntry[];
+  mine: { sent: number; acknowledged: number };
+  friend: { received: number; acknowledged: number };
+  settled: boolean;
+  horizon: number | null;
+  /** SHA-256 of `entries`: equal on both apps when they agree. */
+  hash: string;
+}
+
+/** The app's online log; null when the build has no test log (or no game is open). */
+export async function testLog(seat: Seat): Promise<TestLog | null> {
+  return invoke<TestLog | null>(seat.app, "online_test_log");
+}
+
+/**
+ * Both apps show the same game: the same moves, and (where the build has the
+ * test log) the same settled log, entry for entry. Waits for them to agree,
+ * since the last message may still be on its way.
+ */
+export async function expectSameGame(online: Online, timeout = 30_000): Promise<string[]> {
+  const { A, B } = online;
+  let a: string[] = [];
+  let b: string[] = [];
+  try {
+    await A.app.waitUntil(
+      async () => {
+        [a, b] = await Promise.all([moves(A.app), moves(B.app)]);
+        return JSON.stringify(a) === JSON.stringify(b);
+      },
+      { timeout },
+    );
+  } catch {
+    expect(b, "B's moves").toEqual(a);
+  }
+  let logs: [TestLog | null, TestLog | null] = [null, null];
+  await A.app
+    .waitUntil(
+      async () => {
+        logs = await Promise.all([testLog(A), testLog(B)]);
+        const [la, lb] = logs;
+        if (!la || !lb) return true; // a build without the test log: the moves above are all there is
+        // Settled on both, and everything each sent is acknowledged by the other.
+        return (
+          la.settled &&
+          lb.settled &&
+          la.hash === lb.hash &&
+          la.mine.acknowledged === la.mine.sent &&
+          lb.mine.acknowledged === lb.mine.sent
+        );
+      },
+      { timeout, timeoutMsg: "the two apps' logs never settled into the same log" },
+    )
+    .catch(() => undefined);
+  const [la, lb] = logs;
+  if (la && lb) {
+    expect(lb.game, "the same game number").toBe(la.game);
+    expect(lb.entries, "B's log").toEqual(la.entries);
+    expect(lb.hash, "the logs' hashes").toBe(la.hash);
+    expect(la.settled && lb.settled, "both logs settled").toBe(true);
+    expect(la.mine.acknowledged, "everything A sent reached B").toBe(la.mine.sent);
+    expect(lb.mine.acknowledged, "everything B sent reached A").toBe(lb.mine.sent);
+  }
+  return a;
+}
+
+// ------------------------------------------------------------------ the clocks
+
+/** One change of a clock bar's text, as the page drew it. */
+export interface ClockChange {
+  color: "white" | "black";
+  /** What the bar shows ("8:02"). */
+  text: string;
+  /** When it changed, in the page's `Date.now()` (the same clock for both apps on this computer). */
+  at: number;
+  /** The bar's clock runs. */
+  running: boolean;
+  /** Moves in the move list then (with this app's own move not stamped yet). */
+  plies: number;
+  /** This app's own latest move: "sending" (no stamp yet), "sent", "delivered", or "" (none). */
+  sending: string;
+}
+
+/**
+ * Starts recording, in the page, every change of the two clock bars' text
+ * with the time it was drawn, so two apps' clocks can be compared to the
+ * millisecond, not only to the second they show.
+ */
+export async function recordClocks(app: App): Promise<void> {
+  await app.execute(() => {
+    type Change = {
+      color: "white" | "black";
+      text: string;
+      at: number;
+      running: boolean;
+      plies: number;
+      sending: string;
+    };
+    const page = window as unknown as { __clockChanges?: Change[]; __clockObserver?: MutationObserver };
+    if (page.__clockObserver) return;
+    const changes: Change[] = [];
+    page.__clockChanges = changes;
+    const last: Record<string, string> = {};
+    const look = () => {
+      const at = Date.now();
+      const plies = document.querySelectorAll('[aria-label="Moves"] [data-ply]').length;
+      const sending =
+        document.querySelector('[data-testid="online-connection"]')?.getAttribute("data-move") ?? "";
+      for (const color of ["white", "black"] as const) {
+        const bar = document.querySelector(`[data-testid="clock-${color}"]`);
+        const text = bar?.querySelector('[role="timer"]')?.textContent ?? "";
+        const running = bar?.hasAttribute("data-running") ?? false;
+        const key = `${text}|${running}|${plies}`;
+        if (key === last[color]) continue;
+        last[color] = key;
+        changes.push({ color, text, at, running, plies, sending });
+      }
+    };
+    const observer = new MutationObserver(look);
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["data-running", "data-move"],
+    });
+    page.__clockObserver = observer;
+    look();
+  });
+}
+
+/** The clock changes recorded so far (see `recordClocks`). */
+export async function clockChanges(app: App): Promise<ClockChange[]> {
+  return app.execute(
+    () => (window as unknown as { __clockChanges?: ClockChange[] }).__clockChanges ?? [],
+  ) as Promise<ClockChange[]>;
+}
+
+/** Rust's relay-time estimate and round trips, from the online-test build's test log. */
+export interface ClockEstimate {
+  /** Relay time − the app's clock (Rust's monotonic one, which starts at the wall clock). */
+  offsetMs: number | null;
+  rttMs: number | null;
+  upMs: number | null;
+  /** What the connection line shows. */
+  latencyMs: number | null;
+  /** The latest receipts: when sent, stamped, received; whether they measured the relay's time. */
+  trace: {
+    seq: number;
+    sent: number;
+    stamp: number;
+    received: number;
+    clean: boolean;
+    offset: number | null;
+    up: number | null;
+  }[];
+}
+
+/** The app's relay-time estimate now (null when the build's test log has none). */
+export async function clockEstimate(seat: Seat): Promise<ClockEstimate | null> {
+  const log = (await testLog(seat)) as (TestLog & { clock?: ClockEstimate }) | null;
+  return log?.clock ?? null;
+}
+
+/** Two apps' drawings of the same second of the same clock: how far apart in time they were. */
+export interface ClockPair {
+  color: "white" | "black";
+  text: string;
+  plies: number;
+  /** A's drawing time − B's (ms): positive when A's clock shows more time than B's. */
+  diff: number;
+  /** When B drew it. */
+  at: number;
+}
+
+/**
+ * Pairs the seconds both apps counted down on a running clock: the same
+ * clock, the same text, at the same move. Only ticks count (the clock ran
+ * on, nothing else changed): not the moment a clock starts or stops, which
+ * each app sees when its own messages arrive, nor a second drawn while a move
+ * of this app's was not stamped yet (it counts from the local move then).
+ */
+export function pairClockTicks(a: ClockChange[], b: ClockChange[]): ClockPair[] {
+  const ticks = (changes: ClockChange[]) => {
+    const out = new Map<string, ClockChange>();
+    const previous: Partial<Record<ClockChange["color"], ClockChange>> = {};
+    for (const c of changes) {
+      const p = previous[c.color];
+      previous[c.color] = c;
+      const tick =
+        p !== undefined &&
+        c.running &&
+        p.running &&
+        p.plies === c.plies &&
+        p.sending === c.sending &&
+        c.sending !== "sending";
+      if (tick) out.set(`${c.color}|${c.plies}|${c.text}`, c);
+    }
+    return out;
+  };
+  const fromA = ticks(a);
+  const pairs: ClockPair[] = [];
+  for (const [key, cb] of ticks(b)) {
+    const ca = fromA.get(key);
+    if (ca) pairs.push({ color: cb.color, text: cb.text, plies: cb.plies, diff: ca.at - cb.at, at: cb.at });
+  }
+  return pairs.sort((x, y) => x.at - y.at);
+}

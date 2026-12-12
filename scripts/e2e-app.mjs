@@ -6,6 +6,7 @@
  *
  *   pnpm e2e:app            build, then test
  *   pnpm e2e:app --no-build test the existing build
+ *   pnpm e2e:app --no-build e2e-app/online.test.ts   only these files (passed to Vitest)
  */
 import { spawnSync } from "node:child_process";
 
@@ -17,7 +18,14 @@ const has = (cmd) => spawnSync(process.platform === "win32" ? "where" : "which",
 
 if (!process.argv.includes("--no-build")) run("pnpm", ["tauri", "build", "--debug", "--no-bundle"]);
 
-const vitest = ["exec", "vitest", "run", "-c", "vitest.app.config.ts"];
+const vitest = [
+  "exec",
+  "vitest",
+  "run",
+  "-c",
+  "vitest.app.config.ts",
+  ...process.argv.slice(2).filter((a) => a !== "--no-build"),
+];
 // E2E_APP_TIMINGS (CI sets it): show the driver's timings, which Vitest would
 // otherwise hide for passing tests (e2e-app/driver.ts).
 if (process.env.E2E_APP_TIMINGS) vitest.push("--silent=false");

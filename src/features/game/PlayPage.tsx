@@ -53,6 +53,7 @@ import { useAutosaveStore } from "@/features/games/savedGames";
 import { GameReview } from "@/features/myPuzzles/GameReview";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
+import { OnlineButton, ReturnToOnlineGame } from "@/features/online/OnlineStart";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
 import { computerLevel } from "@/features/play/levels";
@@ -564,8 +565,10 @@ export function PlayPage() {
               >
                 Play a friend here
               </Button>
+              <OnlineButton />
             </Stack>
           )}
+          <ReturnToOnlineGame />
 
           <div className={classes.status} data-testid="game-status">
             <Group justify="space-between" wrap="nowrap" gap="xs">

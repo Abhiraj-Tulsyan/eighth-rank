@@ -1,0 +1,121 @@
+// The window's side of the Rust commands (docs/online-bindings.md): their names and arguments
+// through Tauri's IPC, the channel's events, and the errors.
+import { emit } from "@tauri-apps/api/event";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { describe, expect, it } from "vitest";
+import {
+  CLOSE_REQUESTED_EVENT,
+  errorOf,
+  nativeOnline,
+  ONLINE_COMMANDS_READY,
+  type OnlineBackend,
+  online,
+  setOnlineBackend,
+} from "./backend";
+
+describe("the commands", () => {
+  it("calls each command by its Rust name with the doc's arguments", async () => {
+    const seen: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      seen.push({ cmd, args });
+      if (cmd === "online_gate") return { kind: "ok", version: "0.6.0" };
+      if (cmd === "online_send") return { game: 1, seq: 4 };
+      if (cmd === "online_diagnostics") return "8th Rank 0.6.0";
+      return null;
+    });
+    const events: unknown[] = [];
+    await expect(nativeOnline.gate()).resolves.toEqual({ kind: "ok", version: "0.6.0" });
+    await nativeOnline.create({ timeControl: { minutes: 5, increment: 3 }, color: "random" }, (e) =>
+      events.push(e),
+    );
+    await nativeOnline.join("03RJ-0XDW-T5HA", (e) => events.push(e));
+    await nativeOnline.accept();
+    await expect(nativeOnline.send({ type: "resign" })).resolves.toEqual({ game: 1, seq: 4 });
+    await nativeOnline.leave();
+    await nativeOnline.resume((e) => events.push(e));
+    await expect(nativeOnline.diagnostics()).resolves.toBe("8th Rank 0.6.0");
+    expect(seen.map((s) => s.cmd)).toEqual([
+      "online_gate",
+      "online_create",
+      "online_join",
+      "online_accept",
+      "online_send",
+      "online_leave",
+      "online_resume",
+      "online_diagnostics",
+    ]);
+    expect(seen[1]?.args).toMatchObject({
+      setup: { timeControl: { minutes: 5, increment: 3 }, color: "random" },
+    });
+    expect(seen[2]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA" });
+    expect(seen[4]?.args).toEqual({ message: { type: "resign" } });
+    // Each session's events come on a channel of its own.
+    for (const i of [1, 2, 6])
+      expect((seen[i]?.args as { onEvent?: unknown } | undefined)?.onEvent).toBeDefined();
+  });
+
+  it("is offered now that the commands are in this build, and asks Rust for a saved game", async () => {
+    expect(ONLINE_COMMANDS_READY).toBe(true);
+    expect(nativeOnline.available).toBe(true);
+    const seen: string[] = [];
+    mockIPC((cmd) => {
+      seen.push(cmd);
+      return null;
+    });
+    await expect(nativeOnline.saved()).resolves.toBeNull();
+    expect(seen).toEqual(["online_saved"]);
+  });
+
+  it("is swapped by tests and put back", () => {
+    const fake = { ...nativeOnline, available: true } as OnlineBackend;
+    setOnlineBackend(fake);
+    expect(online()).toBe(fake);
+    setOnlineBackend(undefined);
+    expect(online()).toBe(nativeOnline);
+  });
+});
+
+describe("closing the window during a game", () => {
+  it("listens for Rust's online-close-requested and asks online_close_window to close", async () => {
+    const seen: string[] = [];
+    mockIPC(
+      (cmd) => {
+        seen.push(cmd);
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+    let asked = 0;
+    const stop = await nativeOnline.onCloseRequested(() => {
+      asked += 1;
+    });
+    await emit(CLOSE_REQUESTED_EVENT);
+    expect(asked).toBe(1);
+    stop();
+    await new Promise((done) => setTimeout(done, 0));
+    await emit(CLOSE_REQUESTED_EVENT);
+    expect(asked).toBe(1);
+    await nativeOnline.closeWindow();
+    expect(seen).toContain("online_close_window");
+    expect(CLOSE_REQUESTED_EVENT).toBe("online-close-requested");
+  });
+
+  it("stops listening quietly where the event system is gone", async () => {
+    mockIPC(() => null); // no event mocking: stopping fails inside Tauri's own code
+    const stop = await nativeOnline.onCloseRequested(() => undefined);
+    expect(() => stop()).not.toThrow();
+    await new Promise((done) => setTimeout(done, 0));
+  });
+});
+
+describe("errors", () => {
+  it("reads a command's error, or anything thrown", () => {
+    expect(errorOf({ kind: "online", message: "online: one game at a time" })).toEqual({
+      kind: "online",
+      message: "online: one game at a time",
+    });
+    expect(errorOf(new Error("boom"))).toEqual({ kind: null, message: "boom" });
+    expect(errorOf({ kind: "invalidInput" })).toEqual({ kind: "invalidInput", message: "[object Object]" });
+    expect(errorOf("plain")).toEqual({ kind: null, message: "plain" });
+  });
+});

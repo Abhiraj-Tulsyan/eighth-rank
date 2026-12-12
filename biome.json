@@ -60,6 +60,16 @@
   },
   "overrides": [
     {
+      "includes": ["workers/online-relay/src/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "error"
+          }
+        }
+      }
+    },
+    {
       "includes": ["scripts/**", "src-tauri/tests/**"],
       "linter": {
         "rules": {

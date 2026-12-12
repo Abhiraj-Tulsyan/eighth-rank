@@ -1,0 +1,1099 @@
+//! What a sealed frame says (docs/online-play.md, §7): its type and body.
+//!
+//! The window sends and receives [`OnlineMessage`]s; Rust adds `hello`, `ready`
+//! and `sync`. Rust does not know the rules of chess: it checks only that a
+//! message is well formed (a move is four or five UCI characters, a time
+//! control is in range), carries it, orders it and delivers it once.
+//!
+//! Each body is written into the plaintext's 220 body bytes, integers
+//! big-endian, and the rest stays zero. Reading is strict: an unknown type, a
+//! value out of range or a non-zero byte after the body is refused, so one
+//! message has exactly one encoding.
+//!
+//! **Chat** (`0x60`, in the range §7 keeps for it): a line of plain text, a
+//! length byte then its UTF-8, at most [`MAX_CHAT_BYTES`] bytes and
+//! [`MAX_CHAT_CHARS`] characters (Unicode scalar values), not blank, with no
+//! control characters. It travels, is sequenced, acknowledged and resent like
+//! a move, but nothing about the game reads it, and its text is never saved
+//! or written to the diary (see `log.rs` and docs/online-play.md §7).
+
+use serde::{Deserialize, Serialize};
+
+pub const BODY_LEN: usize = 220;
+/// Longest app version carried in `hello`.
+pub const MAX_APP_VERSION: usize = 32;
+/// The rules version this app's window applies (see [`Hello::rules`]).
+pub const RULES_VERSION: u8 = 1;
+/// Most stamps one `sync` reports.
+pub const MAX_SYNC_STAMPS: usize = 16;
+/// A chat message: at most this many bytes of UTF-8…
+pub const MAX_CHAT_BYTES: usize = 200;
+/// …and at most this many characters (Unicode scalar values), whichever comes first.
+pub const MAX_CHAT_CHARS: usize = 100;
+/// Time controls, as "Play a friend here" allows them (clock.ts).
+pub const MIN_MINUTES: u32 = 1;
+pub const MAX_MINUTES: u32 = 180;
+pub const MAX_INCREMENT: u32 = 60;
+
+pub mod kind {
+    pub const HELLO: u8 = 0x01;
+    pub const READY: u8 = 0x02;
+    pub const MOVE: u8 = 0x10;
+    pub const SYNC: u8 = 0x11;
+    pub const DRAW_OFFER: u8 = 0x20;
+    pub const DRAW_DECLINE: u8 = 0x21;
+    pub const DRAW_ACCEPT: u8 = 0x22;
+    pub const RESIGN: u8 = 0x23;
+    pub const ABORT: u8 = 0x24;
+    pub const FLAG_CLAIM: u8 = 0x25;
+    pub const REMATCH_OFFER: u8 = 0x30;
+    pub const REMATCH_ACCEPT: u8 = 0x31;
+    pub const REMATCH_DECLINE: u8 = 0x32;
+    pub const LEAVE: u8 = 0x33;
+    /// The first of the range `0x60–0x7F` kept for chat (§7).
+    pub const CHAT: u8 = 0x60;
+}
+
+/// A colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Color {
+    White,
+    Black,
+}
+
+impl Color {
+    pub fn other(self) -> Color {
+        match self {
+            Color::White => Color::Black,
+            Color::Black => Color::White,
+        }
+    }
+}
+
+/// Minutes for each side and seconds added after each move (clock.ts's `TimeControl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeControl {
+    pub minutes: u32,
+    pub increment: u32,
+}
+
+impl TimeControl {
+    pub fn valid(&self) -> bool {
+        (MIN_MINUTES..=MAX_MINUTES).contains(&self.minutes) && self.increment <= MAX_INCREMENT
+    }
+}
+
+/// What the creator chose: the time control and the creator's colour in the
+/// first game (colours swap in each rematch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSetup {
+    pub time_control: TimeControl,
+    pub creator_color: Color,
+}
+
+impl GameSetup {
+    /// The creator's colour in game `game` (1 is the first; colours swap).
+    pub fn creator_color_in(&self, game: u32) -> Color {
+        if game % 2 == 1 {
+            self.creator_color
+        } else {
+            self.creator_color.other()
+        }
+    }
+}
+
+/// A message of the game, from the window or to it. `ply` counts half-moves
+/// from 0 (White's first move is ply 0); an offer is answered by naming the
+/// sequence number of the offer's frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum OnlineMessage {
+    /// A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time.
+    Move {
+        ply: u32,
+        uci: String,
+        #[serde(rename = "thinkMs")]
+        think_ms: u32,
+    },
+    /// A draw offer, made when `ply` half-moves had been played.
+    DrawOffer {
+        ply: u32,
+    },
+    DrawDecline {
+        #[serde(rename = "offerSeq")]
+        offer_seq: u64,
+    },
+    DrawAccept {
+        #[serde(rename = "offerSeq")]
+        offer_seq: u64,
+    },
+    Resign,
+    Abort,
+    /// The sender's opponent's flag has fallen (§6).
+    FlagClaim,
+    RematchOffer,
+    RematchAccept,
+    RematchDecline,
+    /// The sender left the room: no rematch, nothing more from them.
+    Leave,
+    /// A chat message: plain text, one line (see [`chat_ok`]). Not part of
+    /// the game. A chat restored from the session file has an empty text:
+    /// the file keeps its place in the log, never its words.
+    Chat {
+        text: String,
+    },
+}
+
+impl OnlineMessage {
+    pub fn kind(&self) -> u8 {
+        match self {
+            OnlineMessage::Move { .. } => kind::MOVE,
+            OnlineMessage::DrawOffer { .. } => kind::DRAW_OFFER,
+            OnlineMessage::DrawDecline { .. } => kind::DRAW_DECLINE,
+            OnlineMessage::DrawAccept { .. } => kind::DRAW_ACCEPT,
+            OnlineMessage::Resign => kind::RESIGN,
+            OnlineMessage::Abort => kind::ABORT,
+            OnlineMessage::FlagClaim => kind::FLAG_CLAIM,
+            OnlineMessage::RematchOffer => kind::REMATCH_OFFER,
+            OnlineMessage::RematchAccept => kind::REMATCH_ACCEPT,
+            OnlineMessage::RematchDecline => kind::REMATCH_DECLINE,
+            OnlineMessage::Leave => kind::LEAVE,
+            OnlineMessage::Chat { .. } => kind::CHAT,
+        }
+    }
+
+    /// Whether it is a chat message.
+    pub fn is_chat(&self) -> bool {
+        matches!(self, OnlineMessage::Chat { .. })
+    }
+
+    /// Whether it is well formed (not whether it is legal in the game).
+    pub fn check(&self) -> Result<(), MessageError> {
+        match self {
+            OnlineMessage::Move { ply, uci, .. } => {
+                if *ply > u32::from(u16::MAX) {
+                    return Err(MessageError::BadBody("ply out of range"));
+                }
+                if !uci_ok(uci.as_bytes()) {
+                    return Err(MessageError::BadBody("not a UCI move"));
+                }
+                Ok(())
+            }
+            OnlineMessage::DrawOffer { ply } if *ply > u32::from(u16::MAX) => {
+                Err(MessageError::BadBody("ply out of range"))
+            }
+            OnlineMessage::DrawDecline { offer_seq } | OnlineMessage::DrawAccept { offer_seq }
+                if *offer_seq == 0 || *offer_seq >= super::MAX_SEQ =>
+            {
+                Err(MessageError::BadBody("offer out of range"))
+            }
+            OnlineMessage::Chat { text } => chat_ok(text),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A chat text that can be sent: not blank, at most [`MAX_CHAT_BYTES`] bytes
+/// of UTF-8 and [`MAX_CHAT_CHARS`] characters, and no control characters (one
+/// line of plain text; the window never renders it as anything else).
+pub fn chat_ok(text: &str) -> Result<(), MessageError> {
+    if text.trim().is_empty() {
+        return Err(MessageError::BadBody("an empty chat message"));
+    }
+    if text.len() > MAX_CHAT_BYTES {
+        return Err(MessageError::BadBody("a chat message over 200 bytes"));
+    }
+    if text.chars().count() > MAX_CHAT_CHARS {
+        return Err(MessageError::BadBody("a chat message over 100 characters"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(MessageError::BadBody(
+            "a control character in a chat message",
+        ));
+    }
+    Ok(())
+}
+
+/// `e2e4` or `e7e8q`: squares a1–h8, an optional promotion piece.
+fn uci_ok(u: &[u8]) -> bool {
+    let square = |f: u8, r: u8| (b'a'..=b'h').contains(&f) && (b'1'..=b'8').contains(&r);
+    match u {
+        [a, b, c, d] => square(*a, *b) && square(*c, *d),
+        [a, b, c, d, p] => square(*a, *b) && square(*c, *d) && b"qrbn".contains(p),
+        _ => false,
+    }
+}
+
+/// The first message each side sends in the room's first game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hello {
+    pub protocol: u8,
+    /// The version of the game rules the window applies to the log (`log.ts`):
+    /// both apps must compute the same game from the same log.
+    pub rules: u8,
+    pub app_version: String,
+    /// The creator's choice; `None` from the joiner.
+    pub setup: Option<GameSetup>,
+}
+
+/// Agreement data, sent when a side has been quiet for 15–30 s, after a
+/// reconnect, and when asked (§8). Not part of the game's log.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sync {
+    /// The highest sequence number the sender has sent in this game.
+    pub sent_hi: u64,
+    /// The sender's own frames covered by the header's log hash: 1..=own_upto
+    /// (those the receiver has acknowledged; the receiver's covered frames
+    /// are 1..=the header's `ack`).
+    pub own_upto: u64,
+    /// "Tell me the stamps you hold for my frames from this one" (0: no).
+    pub want_from: u64,
+    /// The stamps the sender holds for the receiver's frames, from
+    /// `stamps_from` on (0 where it has none).
+    pub stamps_from: u64,
+    pub stamps: Vec<u64>,
+}
+
+/// Everything a sealed frame can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Hello(Hello),
+    Ready,
+    Sync(Sync),
+    Game(OnlineMessage),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MessageError {
+    #[error("unknown message type {0:#04x}")]
+    UnknownType(u8),
+    #[error("malformed message: {0}")]
+    BadBody(&'static str),
+}
+
+impl Message {
+    pub fn kind(&self) -> u8 {
+        match self {
+            Message::Hello(_) => kind::HELLO,
+            Message::Ready => kind::READY,
+            Message::Sync(_) => kind::SYNC,
+            Message::Game(g) => g.kind(),
+        }
+    }
+
+    /// Whether it goes in the game's log (with a sequence number): all but `sync`.
+    pub fn logged(&self) -> bool {
+        !matches!(self, Message::Sync(_))
+    }
+
+    /// What the log hash covers of it (`log.rs`): its body, except that a
+    /// chat message counts by its place only (zeros), so the hash never
+    /// depends on words the session file does not keep.
+    pub fn log_body(&self) -> [u8; BODY_LEN] {
+        match self {
+            Message::Game(OnlineMessage::Chat { .. }) => [0; BODY_LEN],
+            // Logged messages always encode (they were read or written as such).
+            m => m.encode_body().unwrap_or([0; BODY_LEN]),
+        }
+    }
+
+    /// Its body bytes (always [`BODY_LEN`]).
+    pub fn encode_body(&self) -> Result<[u8; BODY_LEN], MessageError> {
+        let mut w = Writer::default();
+        match self {
+            Message::Hello(h) => {
+                let v = h.app_version.as_bytes();
+                if v.len() > MAX_APP_VERSION {
+                    return Err(MessageError::BadBody("app version too long"));
+                }
+                w.u8(h.protocol);
+                w.u8(h.rules);
+                w.u8(v.len() as u8);
+                w.bytes(v);
+                match &h.setup {
+                    None => w.u8(0),
+                    Some(s) => {
+                        if !s.time_control.valid() {
+                            return Err(MessageError::BadBody("time control out of range"));
+                        }
+                        w.u8(1);
+                        w.u16(s.time_control.minutes as u16);
+                        w.u16(s.time_control.increment as u16);
+                        w.u8(match s.creator_color {
+                            Color::White => 0,
+                            Color::Black => 1,
+                        });
+                    }
+                }
+            }
+            Message::Ready => {}
+            Message::Sync(s) => {
+                if s.stamps.len() > MAX_SYNC_STAMPS {
+                    return Err(MessageError::BadBody("too many stamps"));
+                }
+                w.u64(s.sent_hi);
+                w.u64(s.own_upto);
+                w.u64(s.want_from);
+                w.u64(s.stamps_from);
+                w.u8(s.stamps.len() as u8);
+                for &t in &s.stamps {
+                    w.u64(t);
+                }
+            }
+            Message::Game(g) => {
+                g.check()?;
+                match g {
+                    OnlineMessage::Move { ply, uci, think_ms } => {
+                        w.u16(*ply as u16);
+                        w.u8(uci.len() as u8);
+                        w.bytes(uci.as_bytes());
+                        w.u32(*think_ms);
+                    }
+                    OnlineMessage::DrawOffer { ply } => w.u16(*ply as u16),
+                    OnlineMessage::DrawDecline { offer_seq }
+                    | OnlineMessage::DrawAccept { offer_seq } => w.u64(*offer_seq),
+                    OnlineMessage::Chat { text } => {
+                        // At most 200 bytes (checked above): one length byte.
+                        w.u8(text.len() as u8);
+                        w.bytes(text.as_bytes());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(w.finish())
+    }
+
+    /// Reads a message of type `kind` from its body.
+    pub fn decode(kind: u8, body: &[u8; BODY_LEN]) -> Result<Message, MessageError> {
+        let mut r = Reader { b: body, at: 0 };
+        let m = match kind {
+            kind::HELLO => {
+                let protocol = r.u8()?;
+                let rules = r.u8()?;
+                let len = usize::from(r.u8()?);
+                if len > MAX_APP_VERSION {
+                    return Err(MessageError::BadBody("app version too long"));
+                }
+                let app_version = std::str::from_utf8(r.bytes(len)?)
+                    .map_err(|_| MessageError::BadBody("app version is not UTF-8"))?
+                    .to_owned();
+                let setup = match r.u8()? {
+                    0 => None,
+                    1 => {
+                        let time_control = TimeControl {
+                            minutes: u32::from(r.u16()?),
+                            increment: u32::from(r.u16()?),
+                        };
+                        if !time_control.valid() {
+                            return Err(MessageError::BadBody("time control out of range"));
+                        }
+                        let creator_color = match r.u8()? {
+                            0 => Color::White,
+                            1 => Color::Black,
+                            _ => return Err(MessageError::BadBody("not a colour")),
+                        };
+                        Some(GameSetup {
+                            time_control,
+                            creator_color,
+                        })
+                    }
+                    _ => return Err(MessageError::BadBody("bad setup flag")),
+                };
+                Message::Hello(Hello {
+                    protocol,
+                    rules,
+                    app_version,
+                    setup,
+                })
+            }
+            kind::READY => Message::Ready,
+            kind::SYNC => {
+                let sent_hi = r.u64()?;
+                let own_upto = r.u64()?;
+                let want_from = r.u64()?;
+                let stamps_from = r.u64()?;
+                let count = usize::from(r.u8()?);
+                if count > MAX_SYNC_STAMPS {
+                    return Err(MessageError::BadBody("too many stamps"));
+                }
+                let stamps = (0..count).map(|_| r.u64()).collect::<Result<_, _>>()?;
+                Message::Sync(Sync {
+                    sent_hi,
+                    own_upto,
+                    want_from,
+                    stamps_from,
+                    stamps,
+                })
+            }
+            kind::MOVE => {
+                let ply = u32::from(r.u16()?);
+                let len = usize::from(r.u8()?);
+                if !(4..=5).contains(&len) {
+                    return Err(MessageError::BadBody("not a UCI move"));
+                }
+                let uci = String::from_utf8_lossy(r.bytes(len)?).into_owned();
+                let think_ms = r.u32()?;
+                Message::Game(OnlineMessage::Move { ply, uci, think_ms })
+            }
+            kind::DRAW_OFFER => Message::Game(OnlineMessage::DrawOffer {
+                ply: u32::from(r.u16()?),
+            }),
+            kind::DRAW_DECLINE => Message::Game(OnlineMessage::DrawDecline {
+                offer_seq: r.u64()?,
+            }),
+            kind::DRAW_ACCEPT => Message::Game(OnlineMessage::DrawAccept {
+                offer_seq: r.u64()?,
+            }),
+            kind::RESIGN => Message::Game(OnlineMessage::Resign),
+            kind::ABORT => Message::Game(OnlineMessage::Abort),
+            kind::FLAG_CLAIM => Message::Game(OnlineMessage::FlagClaim),
+            kind::REMATCH_OFFER => Message::Game(OnlineMessage::RematchOffer),
+            kind::REMATCH_ACCEPT => Message::Game(OnlineMessage::RematchAccept),
+            kind::REMATCH_DECLINE => Message::Game(OnlineMessage::RematchDecline),
+            kind::LEAVE => Message::Game(OnlineMessage::Leave),
+            kind::CHAT => {
+                let len = usize::from(r.u8()?);
+                if len > MAX_CHAT_BYTES {
+                    return Err(MessageError::BadBody("a chat message over 200 bytes"));
+                }
+                let text = std::str::from_utf8(r.bytes(len)?)
+                    .map_err(|_| MessageError::BadBody("a chat message that is not UTF-8"))?
+                    .to_owned();
+                Message::Game(OnlineMessage::Chat { text })
+            }
+            other => return Err(MessageError::UnknownType(other)),
+        };
+        if body[r.at..].iter().any(|&b| b != 0) {
+            return Err(MessageError::BadBody("bytes after the body"));
+        }
+        if let Message::Game(g) = &m {
+            g.check()?;
+        }
+        Ok(m)
+    }
+}
+
+#[derive(Default)]
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend(v.to_be_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend(v.to_be_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend(v.to_be_bytes());
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
+    }
+    fn finish(self) -> [u8; BODY_LEN] {
+        let mut out = [0u8; BODY_LEN];
+        // Every body above is at most 1 + 1 + 32 + 1 + 5 (hello),
+        // 8 × 4 + 1 + 16 × 8 = 161 (sync) or 1 + 200 (chat) bytes.
+        out[..self.0.len()].copy_from_slice(&self.0);
+        out
+    }
+}
+
+struct Reader<'a> {
+    b: &'a [u8; BODY_LEN],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn bytes(&mut self, n: usize) -> Result<&[u8], MessageError> {
+        let end = self.at + n;
+        if end > BODY_LEN {
+            return Err(MessageError::BadBody("body too short"));
+        }
+        let s = &self.b[self.at..end];
+        self.at = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8, MessageError> {
+        Ok(self.bytes(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, MessageError> {
+        let s = self.bytes(2)?;
+        Ok(u16::from_be_bytes([s[0], s[1]]))
+    }
+    fn u32(&mut self) -> Result<u32, MessageError> {
+        let s = self.bytes(4)?;
+        Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    }
+    fn u64(&mut self) -> Result<u64, MessageError> {
+        let s = self.bytes(8)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(s);
+        Ok(u64::from_be_bytes(a))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn every_message() -> Vec<Message> {
+        let setup = GameSetup {
+            time_control: TimeControl {
+                minutes: 5,
+                increment: 3,
+            },
+            creator_color: Color::Black,
+        };
+        let mut all = vec![
+            Message::Hello(Hello {
+                protocol: 1,
+                rules: 1,
+                app_version: "0.6.0".into(),
+                setup: Some(setup),
+            }),
+            Message::Hello(Hello {
+                protocol: 1,
+                rules: 1,
+                app_version: "0.6.0-rc.1".into(),
+                setup: None,
+            }),
+            Message::Ready,
+            Message::Sync(Sync::default()),
+            Message::Sync(Sync {
+                sent_hi: 11,
+                own_upto: 9,
+                want_from: 3,
+                stamps_from: 2,
+                stamps: (0..16).map(|i| 1_765_400_000_000 + i).collect(),
+            }),
+        ];
+        for g in [
+            OnlineMessage::Move {
+                ply: 0,
+                uci: "e2e4".into(),
+                think_ms: 1234,
+            },
+            OnlineMessage::Move {
+                ply: 65535,
+                uci: "a7a8n".into(),
+                think_ms: u32::MAX,
+            },
+            OnlineMessage::DrawOffer { ply: 17 },
+            OnlineMessage::DrawDecline { offer_seq: 4 },
+            OnlineMessage::DrawAccept { offer_seq: 9 },
+            OnlineMessage::Resign,
+            OnlineMessage::Abort,
+            OnlineMessage::FlagClaim,
+            OnlineMessage::RematchOffer,
+            OnlineMessage::RematchAccept,
+            OnlineMessage::RematchDecline,
+            OnlineMessage::Leave,
+            OnlineMessage::Chat { text: "gg".into() },
+            OnlineMessage::Chat {
+                text: "नमस्ते, good game! 👋".into(),
+            },
+            OnlineMessage::Chat {
+                text: "x".repeat(MAX_CHAT_CHARS),
+            },
+        ] {
+            all.push(Message::Game(g));
+        }
+        all
+    }
+
+    fn chat(text: &str) -> Message {
+        Message::Game(OnlineMessage::Chat { text: text.into() })
+    }
+
+    /// A chat body written by hand: the length byte, then these bytes.
+    fn chat_body(bytes: &[u8]) -> [u8; BODY_LEN] {
+        let mut body = [0u8; BODY_LEN];
+        body[0] = bytes.len() as u8;
+        body[1..=bytes.len()].copy_from_slice(bytes);
+        body
+    }
+
+    #[test]
+    fn every_message_round_trips_through_its_body() {
+        for m in every_message() {
+            let body = m.encode_body().unwrap();
+            assert_eq!(Message::decode(m.kind(), &body).unwrap(), m, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn types_are_in_the_designs_ranges() {
+        // §7: 0x01–0x0F hello/ready, 0x10–0x1F move/sync, 0x20–0x2F offers,
+        // resign, abort, flag claim; 0x30–0x3F rematch and leave; 0x60–0x7F chat.
+        for m in every_message() {
+            let k = m.kind();
+            let range = match &m {
+                Message::Game(OnlineMessage::Chat { .. }) => 0x60..=0x7F,
+                Message::Hello(_) | Message::Ready => 0x01..=0x0F,
+                Message::Sync(_) | Message::Game(OnlineMessage::Move { .. }) => 0x10..=0x1F,
+                Message::Game(
+                    OnlineMessage::RematchOffer
+                    | OnlineMessage::RematchAccept
+                    | OnlineMessage::RematchDecline
+                    | OnlineMessage::Leave,
+                ) => 0x30..=0x3F,
+                Message::Game(_) => 0x20..=0x2F,
+            };
+            assert!(range.contains(&k), "{m:?} is {k:#x}");
+        }
+        assert!(!Message::Sync(Sync::default()).logged());
+        assert!(Message::Ready.logged());
+    }
+
+    /// Hand-written bytes for every message (online-testing.md, 12): a change
+    /// to any encoding, or to the rules version, must show up here.
+    #[test]
+    fn golden_vectors() {
+        let setup = GameSetup {
+            time_control: TimeControl {
+                minutes: 5,
+                increment: 3,
+            },
+            creator_color: Color::Black,
+        };
+        let cases: Vec<(Message, u8, &str)> = vec![
+            (
+                Message::Hello(Hello {
+                    protocol: 1,
+                    rules: RULES_VERSION,
+                    app_version: "0.6.0".into(),
+                    setup: Some(setup),
+                }),
+                0x01,
+                // protocol 1, rules 1, "0.6.0" (5 bytes), setup: 5 min, 3 s, black
+                "01 01 05 302e362e30 01 0005 0003 01",
+            ),
+            (
+                Message::Hello(Hello {
+                    protocol: 1,
+                    rules: RULES_VERSION,
+                    app_version: "1".into(),
+                    setup: None,
+                }),
+                0x01,
+                "01 01 01 31 00",
+            ),
+            (Message::Ready, 0x02, ""),
+            (
+                Message::Game(OnlineMessage::Move {
+                    ply: 3,
+                    uci: "g1f3".into(),
+                    think_ms: 1500,
+                }),
+                0x10,
+                "0003 04 67316633 000005dc",
+            ),
+            (
+                Message::Sync(Sync {
+                    sent_hi: 7,
+                    own_upto: 6,
+                    want_from: 2,
+                    stamps_from: 5,
+                    stamps: vec![0x0102],
+                }),
+                0x11,
+                "0000000000000007 0000000000000006 0000000000000002 0000000000000005 01 0000000000000102",
+            ),
+            (
+                Message::Game(OnlineMessage::DrawOffer { ply: 9 }),
+                0x20,
+                "0009",
+            ),
+            (
+                Message::Game(OnlineMessage::DrawDecline { offer_seq: 4 }),
+                0x21,
+                "0000000000000004",
+            ),
+            (
+                Message::Game(OnlineMessage::DrawAccept { offer_seq: 4 }),
+                0x22,
+                "0000000000000004",
+            ),
+            (Message::Game(OnlineMessage::Resign), 0x23, ""),
+            (Message::Game(OnlineMessage::Abort), 0x24, ""),
+            (Message::Game(OnlineMessage::FlagClaim), 0x25, ""),
+            (Message::Game(OnlineMessage::RematchOffer), 0x30, ""),
+            (Message::Game(OnlineMessage::RematchAccept), 0x31, ""),
+            (Message::Game(OnlineMessage::RematchDecline), 0x32, ""),
+            (Message::Game(OnlineMessage::Leave), 0x33, ""),
+            // Chat: the length, then the UTF-8 ("gg"; "é" is two bytes, "👋" four).
+            (chat("gg"), 0x60, "02 6767"),
+            (chat("é👋"), 0x60, "06 c3a9 f09f918b"),
+        ];
+        assert_eq!(RULES_VERSION, 1);
+        for (m, k, hex_text) in cases {
+            let want = hex::decode(hex_text.replace(' ', "")).unwrap();
+            let body = m.encode_body().unwrap();
+            assert_eq!(m.kind(), k, "{m:?}");
+            assert_eq!(&body[..want.len()], &want[..], "{m:?}");
+            assert!(body[want.len()..].iter().all(|&b| b == 0), "{m:?}");
+            assert_eq!(Message::decode(k, &body).unwrap(), m);
+        }
+    }
+
+    #[test]
+    fn a_move_is_written_as_the_design_says() {
+        let body = Message::Game(OnlineMessage::Move {
+            ply: 0x0102,
+            uci: "e7e8q".into(),
+            think_ms: 0x0A0B0C0D,
+        })
+        .encode_body()
+        .unwrap();
+        assert_eq!(
+            &body[..12],
+            &[
+                0x01, 0x02, 5, b'e', b'7', b'e', b'8', b'q', 0x0A, 0x0B, 0x0C, 0x0D
+            ]
+        );
+        assert!(body[12..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn reserved_and_unknown_types_are_refused() {
+        // Lobby (0x40–0x5F), the rest of chat's range (0x61–0x7F) and
+        // 0x80–0xFF are reserved; so are the unused numbers inside the other ranges.
+        let known = [
+            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x30, 0x31, 0x32, 0x33,
+            0x60,
+        ];
+        for k in 0..=255u8 {
+            if known.contains(&k) {
+                continue;
+            }
+            assert_eq!(
+                Message::decode(k, &[0; BODY_LEN]),
+                Err(MessageError::UnknownType(k))
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_after_the_body_are_refused() {
+        for m in every_message() {
+            let mut body = m.encode_body().unwrap();
+            body[BODY_LEN - 1] = 1;
+            assert!(Message::decode(m.kind(), &body).is_err(), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_moves_and_setups_are_refused() {
+        for uci in ["e2e", "e2e4e5", "i2e4", "e9e4", "e2e4k", "E2E4", "e2e4Q"] {
+            let m = OnlineMessage::Move {
+                ply: 1,
+                uci: uci.into(),
+                think_ms: 0,
+            };
+            assert!(m.check().is_err(), "{uci}");
+            assert!(Message::Game(m).encode_body().is_err());
+        }
+        let m = OnlineMessage::Move {
+            ply: 65536,
+            uci: "e2e4".into(),
+            think_ms: 0,
+        };
+        assert!(m.check().is_err());
+        assert!(OnlineMessage::DrawOffer { ply: 70000 }.check().is_err());
+        assert!(OnlineMessage::DrawAccept { offer_seq: 0 }.check().is_err());
+        assert!(
+            OnlineMessage::DrawDecline {
+                offer_seq: super::super::MAX_SEQ
+            }
+            .check()
+            .is_err()
+        );
+        for (minutes, increment) in [(0, 0), (181, 0), (5, 61)] {
+            let hello = Message::Hello(Hello {
+                protocol: 1,
+                rules: 1,
+                app_version: "x".into(),
+                setup: Some(GameSetup {
+                    time_control: TimeControl { minutes, increment },
+                    creator_color: Color::White,
+                }),
+            });
+            assert!(hello.encode_body().is_err());
+            // And written by hand: refused when read.
+            let mut body = [0u8; BODY_LEN];
+            body[..10].copy_from_slice(&[
+                1,
+                1,
+                1,
+                b'x',
+                1,
+                (minutes >> 8) as u8,
+                minutes as u8,
+                0,
+                increment as u8,
+                0,
+            ]);
+            assert!(Message::decode(kind::HELLO, &body).is_err());
+        }
+        let long = Message::Hello(Hello {
+            protocol: 1,
+            rules: 1,
+            app_version: "x".repeat(33),
+            setup: None,
+        });
+        assert!(long.encode_body().is_err());
+        let mut body = [0u8; BODY_LEN];
+        body[2] = 33;
+        assert!(Message::decode(kind::HELLO, &body).is_err());
+        // A bad colour and a bad setup flag.
+        let mut body = [0u8; BODY_LEN];
+        body[..10].copy_from_slice(&[1, 1, 0, 1, 0, 5, 0, 0, 7, 0]);
+        assert!(Message::decode(kind::HELLO, &body).is_err());
+        body[..4].copy_from_slice(&[1, 1, 0, 2]);
+        assert!(Message::decode(kind::HELLO, &body).is_err());
+        // Invalid UTF-8 in the version.
+        let mut body = [0u8; BODY_LEN];
+        body[..5].copy_from_slice(&[1, 1, 1, 0xFF, 0]);
+        assert!(Message::decode(kind::HELLO, &body).is_err());
+        // A sync claiming 17 stamps.
+        let mut body = [0u8; BODY_LEN];
+        body[32] = 17;
+        assert!(Message::decode(kind::SYNC, &body).is_err());
+        let too_many = Message::Sync(Sync {
+            stamps: vec![1; 17],
+            ..Sync::default()
+        });
+        assert!(too_many.encode_body().is_err());
+    }
+
+    #[test]
+    fn a_chat_of_100_ascii_characters_fits_and_101_does_not() {
+        let hundred = "a".repeat(100);
+        let m = chat(&hundred);
+        let body = m.encode_body().unwrap();
+        assert_eq!(body[0], 100);
+        assert_eq!(&body[1..101], hundred.as_bytes());
+        assert!(body[101..].iter().all(|&b| b == 0));
+        assert_eq!(Message::decode(kind::CHAT, &body).unwrap(), m);
+        let over = "a".repeat(101);
+        assert!(chat(&over).encode_body().is_err());
+        assert!(Message::decode(kind::CHAT, &chat_body(over.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn hindi_fits_by_bytes_66_three_byte_characters_but_not_67() {
+        // "क" (U+0915) is three bytes of UTF-8: 66 of them are 198 bytes and
+        // 66 characters; 67 are 201 bytes, over the 200 bytes, though under 100 characters.
+        let ka = "क";
+        assert_eq!(ka.len(), 3);
+        let fits = ka.repeat(66);
+        assert_eq!((fits.len(), fits.chars().count()), (198, 66));
+        let m = chat(&fits);
+        let body = m.encode_body().unwrap();
+        assert_eq!(body[0], 198);
+        assert_eq!(Message::decode(kind::CHAT, &body).unwrap(), m);
+        let over = ka.repeat(67);
+        assert_eq!((over.len(), over.chars().count()), (201, 67));
+        assert_eq!(
+            chat(&over).encode_body(),
+            Err(MessageError::BadBody("a chat message over 200 bytes"))
+        );
+        // Written by hand, 201 bytes cannot even be stated in its length
+        // byte without going past 200: refused when read.
+        let mut body = [0u8; BODY_LEN];
+        body[0] = 201;
+        body[1..202].copy_from_slice(over.as_bytes());
+        assert!(Message::decode(kind::CHAT, &body).is_err());
+    }
+
+    #[test]
+    fn emoji_count_as_one_character_each_and_four_bytes() {
+        let wave = "👋";
+        assert_eq!((wave.len(), wave.chars().count()), (4, 1));
+        // 50 emoji: 200 bytes, 50 characters: fits exactly.
+        let fifty = wave.repeat(50);
+        let m = chat(&fifty);
+        assert_eq!(
+            Message::decode(kind::CHAT, &m.encode_body().unwrap()).unwrap(),
+            m
+        );
+        assert!(chat(&wave.repeat(51)).encode_body().is_err());
+        // A flag and a family are several characters each (scalar values, as
+        // the window counts them too).
+        let family = "👨‍👩‍👧";
+        assert_eq!(family.chars().count(), 5);
+        let m = chat(family);
+        assert_eq!(
+            Message::decode(kind::CHAT, &m.encode_body().unwrap()).unwrap(),
+            m
+        );
+    }
+
+    #[test]
+    fn a_chat_over_100_characters_is_refused_even_within_200_bytes() {
+        // 101 two-byte characters would be 202 bytes; 99 ASCII + 2 "é" is 101
+        // characters in 103 bytes: refused by its characters.
+        let text = format!("{}éé", "a".repeat(99));
+        assert_eq!((text.len(), text.chars().count()), (103, 101));
+        assert_eq!(
+            chat(&text).encode_body(),
+            Err(MessageError::BadBody("a chat message over 100 characters"))
+        );
+        assert!(Message::decode(kind::CHAT, &chat_body(text.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn invalid_utf8_is_refused_when_read() {
+        for bytes in [
+            &[0xFF][..],
+            &[0xC3][..],                   // a two-byte character cut short
+            &[0xE0, 0x80, 0x80][..],       // an overlong encoding
+            &[0xED, 0xA0, 0x80][..],       // a UTF-16 surrogate
+            &[b'o', b'k', 0xF0, 0x9F][..], // an emoji cut short
+        ] {
+            assert_eq!(
+                Message::decode(kind::CHAT, &chat_body(bytes)),
+                Err(MessageError::BadBody("a chat message that is not UTF-8")),
+                "{bytes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_blank_and_control_characters_are_refused() {
+        for text in [
+            "",
+            " ",
+            "   \u{3000}",
+            "two\nlines",
+            "tab\there",
+            "nul\0",
+            "bell\u{7}",
+            "c1\u{85}",
+        ] {
+            assert!(chat(text).encode_body().is_err(), "{text:?}");
+            assert!(
+                Message::decode(kind::CHAT, &chat_body(text.as_bytes())).is_err(),
+                "{text:?}"
+            );
+        }
+        // A length of zero, read.
+        assert!(Message::decode(kind::CHAT, &[0; BODY_LEN]).is_err());
+        // Markup is just text: it travels as typed, and the window shows it as text.
+        let m = chat("<b>bold</b> <a href=\"https://x\">x</a>");
+        assert_eq!(
+            Message::decode(kind::CHAT, &m.encode_body().unwrap()).unwrap(),
+            m
+        );
+    }
+
+    #[test]
+    fn the_log_hash_counts_a_chat_by_its_place_not_its_words() {
+        assert_eq!(chat("gg").log_body(), [0; BODY_LEN]);
+        assert_eq!(chat("gg").log_body(), chat("well played").log_body());
+        let mv = Message::Game(OnlineMessage::Move {
+            ply: 0,
+            uci: "e2e4".into(),
+            think_ms: 1,
+        });
+        assert_eq!(mv.log_body(), mv.encode_body().unwrap());
+    }
+
+    #[test]
+    fn colours_swap_each_game() {
+        let s = GameSetup {
+            time_control: TimeControl {
+                minutes: 3,
+                increment: 2,
+            },
+            creator_color: Color::White,
+        };
+        assert_eq!(s.creator_color_in(1), Color::White);
+        assert_eq!(s.creator_color_in(2), Color::Black);
+        assert_eq!(s.creator_color_in(3), Color::White);
+        assert_eq!(Color::Black.other(), Color::White);
+    }
+
+    #[test]
+    fn game_messages_are_json_for_the_window() {
+        let m = OnlineMessage::Move {
+            ply: 3,
+            uci: "g1f3".into(),
+            think_ms: 1500,
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"type":"move","ply":3,"uci":"g1f3","thinkMs":1500}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&OnlineMessage::DrawAccept { offer_seq: 4 }).unwrap(),
+            r#"{"type":"drawAccept","offerSeq":4}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&OnlineMessage::FlagClaim).unwrap(),
+            r#"{"type":"flagClaim"}"#
+        );
+        let back: OnlineMessage = serde_json::from_str(r#"{"type":"drawOffer","ply":12}"#).unwrap();
+        assert_eq!(back, OnlineMessage::DrawOffer { ply: 12 });
+        assert_eq!(
+            serde_json::to_string(&OnlineMessage::Chat {
+                text: "<b>hi</b>".into()
+            })
+            .unwrap(),
+            r#"{"type":"chat","text":"<b>hi</b>"}"#
+        );
+    }
+
+    proptest! {
+        /// Any text either goes and comes back unchanged or is refused, by
+        /// the same rule on both ends; nothing panics.
+        #[test]
+        fn any_chat_text_round_trips_or_is_refused(text in "\\PC{0,120}|.{0,80}|[\\x00-\\x7F]{0,210}|\\p{Devanagari}{0,70}") {
+            let m = chat(&text);
+            match m.encode_body() {
+                Ok(body) => {
+                    prop_assert!(chat_ok(&text).is_ok());
+                    prop_assert!(text.len() <= MAX_CHAT_BYTES && text.chars().count() <= MAX_CHAT_CHARS);
+                    prop_assert_eq!(Message::decode(kind::CHAT, &body), Ok(m));
+                }
+                Err(_) => {
+                    prop_assert!(chat_ok(&text).is_err());
+                    let fits = text.len() <= MAX_CHAT_BYTES
+                        && text.chars().count() <= MAX_CHAT_CHARS
+                        && !text.trim().is_empty()
+                        && !text.chars().any(char::is_control);
+                    prop_assert!(!fits, "refused though it fits: {:?}", text);
+                }
+            }
+        }
+
+        /// Any chat body bytes: read, or refused, never a panic; what reads writes back the same.
+        #[test]
+        fn any_chat_body_reads_or_is_refused(len in 0usize..=219, bytes in proptest::collection::vec(any::<u8>(), 219)) {
+            let mut body = [0u8; BODY_LEN];
+            body[0] = len as u8;
+            body[1..=len].copy_from_slice(&bytes[..len]);
+            if let Ok(m) = Message::decode(kind::CHAT, &body) {
+                prop_assert_eq!(m.encode_body().unwrap(), body);
+            }
+        }
+
+        #[test]
+        fn decoding_any_body_never_panics(k in any::<u8>(), bytes in proptest::collection::vec(any::<u8>(), BODY_LEN)) {
+            let mut body = [0u8; BODY_LEN];
+            body.copy_from_slice(&bytes);
+            if let Ok(m) = Message::decode(k, &body) {
+                // Whatever reads must write back to the same bytes.
+                prop_assert_eq!(m.encode_body().unwrap(), body);
+            }
+        }
+    }
+}

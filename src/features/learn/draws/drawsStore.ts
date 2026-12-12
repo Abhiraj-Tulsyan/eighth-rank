@@ -5,8 +5,8 @@
  * to hold at the lessons' depth (checked by realEngineDraws.test.ts), and
  * Stockfish's evaluation, best reply and preferred move come from the
  * evaluator the page gives the store (its own engine process). The practice
- * rules are in practice.ts. Progress is kept in the settings (`learn.draws`),
- * saved as each step is done.
+ * rules are in practice.ts; trying moves on a question step, in tryMoves.ts.
+ * Progress is kept in the settings (`learn.draws`), saved as each step is done.
  */
 import { create } from "zustand";
 import { errorMessage } from "@/engine/engineService";
@@ -35,6 +35,14 @@ import {
   withEvaluation,
   withPreferred,
 } from "./practice";
+import {
+  backToPosition,
+  nextToEvaluate,
+  startTry,
+  type TrySession,
+  tryMove,
+  withEvaluation as withTryEvaluation,
+} from "./tryMoves";
 import type { Evaluation } from "./verdict";
 
 /** Evaluates positions with Stockfish (the page's engine; tests give a fake). */
@@ -94,6 +102,14 @@ interface DrawsState {
   review: MoveReview | null;
   /** Practice steps: the game against the computer. */
   practice: PracticeSession | null;
+  /** Question steps: the moves tried on the free board, and their marks. */
+  trial: TrySession | null;
+  /**
+   * Set while Stockfish is asked about the tried moves, one position at a
+   * time (a token owned by that run; a reset ends the run's right to change
+   * anything).
+   */
+  marking: object | null;
   /** Stockfish could not be asked: why. */
   engineError: string | null;
   /** The page's Stockfish (null while no lesson is on screen). */
@@ -110,8 +126,10 @@ interface DrawsActions {
   /** Opens a lesson at its first step not done yet (null: back to the list). */
   openLesson(id: string | null): void;
   goToStep(index: number): void;
-  /** The learner's move on the board: a hold step or the practice. */
+  /** The learner's move on the board: a hold step, the practice, or a move tried on a question step. */
   move(from: SquareName, to: SquareName, promotion?: Role): void;
+  /** Question steps: the board back to the lesson's position (the moves tried are dropped). */
+  backToPosition(): void;
   /** A move started on the board but not made (the promotion choice cancelled). */
   cancelMove(): void;
   choose(value: string): void;
@@ -131,6 +149,8 @@ export const DRAWS_START: DrawsState = {
   step: null,
   review: null,
   practice: null,
+  trial: null,
+  marking: null,
   engineError: null,
   evaluator: null,
   hint: null,
@@ -193,6 +213,36 @@ export const useDrawsStore = create<DrawsState & DrawsActions>()((set, get) => {
     }
   };
 
+  /**
+   * Asks Stockfish about each position the tried moves reached, in the order
+   * played, until every move can be marked. One run at a time, so each
+   * search starts fresh and alone (the same position always gets the same
+   * mark); a move tried meanwhile is picked up by the same run.
+   */
+  const markTrial = async () => {
+    if (get().marking) return;
+    const run = {};
+    set({ marking: run });
+    try {
+      for (;;) {
+        const trial = get().trial;
+        const next = trial && nextToEvaluate(trial);
+        if (!trial || !next) return;
+        const e = await evaluate(trial.game.startFen, next.moves);
+        if (get().marking !== run) return; // the store was reset
+        const now = get().trial;
+        // Back to the position keeps the start; another step has another one.
+        if (now?.game.startFen === trial.game.startFen) {
+          set({ trial: withTryEvaluation(now, next.key, e), engineError: null });
+        }
+      }
+    } catch (err) {
+      if (get().marking === run && get().trial) set({ engineError: errorMessage(err) });
+    } finally {
+      if (get().marking === run) set({ marking: null });
+    }
+  };
+
   /** Asks Stockfish about a hold step's move: the evaluation after it, and its preferred move if it lost. */
   const reviewHold = async (state: StepState, fen: string, uci: string, held: boolean) => {
     try {
@@ -214,6 +264,7 @@ export const useDrawsStore = create<DrawsState & DrawsActions>()((set, get) => {
       index,
       step: asEngine ? startStep(asEngine) : null,
       practice: step.kind === "practice" ? startPractice(step) : null,
+      trial: step.kind === "question" ? startTry(step.fen) : null,
       review: null,
       engineError: null,
       hint: null,
@@ -230,7 +281,15 @@ export const useDrawsStore = create<DrawsState & DrawsActions>()((set, get) => {
     openLesson(id) {
       const lesson = id === null ? undefined : drawLessonById(id);
       if (!lesson) {
-        set({ lesson: null, step: null, practice: null, review: null, hint: null, ended: false });
+        set({
+          lesson: null,
+          step: null,
+          practice: null,
+          trial: null,
+          review: null,
+          hint: null,
+          ended: false,
+        });
         return;
       }
       show(lesson, firstOpenStep(useSettingsStore.getState().settings.drawsProgress, lesson));
@@ -254,6 +313,17 @@ export const useDrawsStore = create<DrawsState & DrawsActions>()((set, get) => {
         }
         updatePractice(next);
         void judgePractice(next);
+        return;
+      }
+      if (c.step.kind === "question") {
+        const trial = get().trial;
+        const next = trial && tryMove(trial, from, to, promotion);
+        if (!next) {
+          set({ sync: get().sync + 1 });
+          return;
+        }
+        set({ trial: next });
+        void markTrial();
         return;
       }
       const state = get().step;
@@ -288,8 +358,15 @@ export const useDrawsStore = create<DrawsState & DrawsActions>()((set, get) => {
       if (c?.step.kind !== "question" || !state) return;
       const after = choose(questionAsChoiceStep(c.step), state, value);
       if (after === state) return;
-      set({ step: after });
+      // The explanation is about the lesson's position (and quotes lines from it): the board goes back there.
+      const trial = get().trial;
+      set({ step: after, trial: trial && backToPosition(trial) });
       if (after.status === "done") void record(c.lesson, c.step.id);
+    },
+
+    backToPosition() {
+      const trial = get().trial;
+      if (trial) set({ trial: backToPosition(trial) });
     },
 
     showHint() {

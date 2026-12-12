@@ -100,60 +100,77 @@ export function GamesPage() {
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {games.map((g) => (
-                <Table.Tr key={g.id}>
-                  <Table.Td>{when(g.updatedAt)}</Table.Td>
-                  <Table.Td>{g.white}</Table.Td>
-                  <Table.Td>{g.black}</Table.Td>
-                  <Table.Td title={g.termination ?? undefined}>
-                    {g.status === "in_progress" ? (
-                      <Badge variant="light">In progress</Badge>
-                    ) : (
-                      <Text size="sm">{g.result}</Text>
-                    )}
-                  </Table.Td>
-                  <Table.Td>{Math.ceil(g.plyCount / 2)}</Table.Td>
-                  <Table.Td>
-                    <Group gap={6} justify="flex-end" wrap="nowrap">
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        leftSection={<IconPlayerPlay size={12} />}
-                        onClick={() => void open(g)}
-                      >
-                        {g.status === "in_progress" ? "Continue" : "Open"}
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="default"
-                        leftSection={<IconChartLine size={12} />}
-                        onClick={() => void navigate({ to: "/analysis", search: { game: g.id } })}
-                        aria-label={`Analyse the game ${g.white} vs ${g.black}`}
-                      >
-                        Analyse
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="default"
-                        leftSection={<IconCopy size={12} />}
-                        onClick={() => void copyPgn(g)}
-                        aria-label={`Copy PGN of the game ${g.white} vs ${g.black}`}
-                      >
-                        PGN
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        color="red"
-                        onClick={() => setToDelete(g)}
-                        aria-label={`Delete the game ${g.white} vs ${g.black}`}
-                      >
-                        <IconTrash size={14} />
-                      </Button>
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
+              {games.map((g) => {
+                // Rust reads it from the setup ({"opponent":"online",…}).
+                const onlineGame = g.online;
+                return (
+                  <Table.Tr key={g.id} data-online={onlineGame || undefined}>
+                    <Table.Td>
+                      {when(g.updatedAt)}
+                      {onlineGame && (
+                        <Badge size="xs" variant="light" color="blue" ml={6} data-testid="games-online">
+                          Online
+                        </Badge>
+                      )}
+                    </Table.Td>
+                    <Table.Td>{g.white}</Table.Td>
+                    <Table.Td>{g.black}</Table.Td>
+                    <Table.Td title={g.termination ?? undefined}>
+                      {g.status === "in_progress" ? (
+                        // An online game that stopped before its end can no longer be continued here.
+                        <Badge variant="light" color={onlineGame && g.termination ? "gray" : undefined}>
+                          {onlineGame && g.termination ? "Unfinished" : "In progress"}
+                        </Badge>
+                      ) : (
+                        <Text size="sm">{g.result}</Text>
+                      )}
+                    </Table.Td>
+                    <Table.Td>{Math.ceil(g.plyCount / 2)}</Table.Td>
+                    <Table.Td>
+                      <Group gap={6} justify="flex-end" wrap="nowrap">
+                        {/* An online game is played from Play (Return to your online game); here it can be analysed. */}
+                        {!onlineGame && (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            leftSection={<IconPlayerPlay size={12} />}
+                            onClick={() => void open(g)}
+                          >
+                            {g.status === "in_progress" ? "Continue" : "Open"}
+                          </Button>
+                        )}
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          leftSection={<IconChartLine size={12} />}
+                          onClick={() => void navigate({ to: "/analysis", search: { game: g.id } })}
+                          aria-label={`Analyse the game ${g.white} vs ${g.black}`}
+                        >
+                          Analyse
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          leftSection={<IconCopy size={12} />}
+                          onClick={() => void copyPgn(g)}
+                          aria-label={`Copy PGN of the game ${g.white} vs ${g.black}`}
+                        >
+                          PGN
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          color="red"
+                          onClick={() => setToDelete(g)}
+                          aria-label={`Delete the game ${g.white} vs ${g.black}`}
+                        >
+                          <IconTrash size={14} />
+                        </Button>
+                      </Group>
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
             </Table.Tbody>
           </Table>
         )}

@@ -46,7 +46,18 @@ export interface PgnClock {
   history?: readonly (number | null)[];
 }
 
-export function gameToPgn(game: Game, players: PgnPlayers, at: Date = new Date(), clock?: PgnClock): string {
+/**
+ * The game as PGN. `unfinished`: a game that stopped before its end (an online
+ * game whose friend left, or whose friend's app sent a move that is not
+ * legal): Termination "abandoned" (§9.8.1), the result "*".
+ */
+export function gameToPgn(
+  game: Game,
+  players: PgnPlayers,
+  at: Date = new Date(),
+  clock?: PgnClock,
+  unfinished = false,
+): string {
   const pgn = defaultGame<PgnNodeData>();
   const outcome = outcomeOf(game);
   pgn.headers.set("Event", "8th Rank game");
@@ -66,6 +77,8 @@ export function gameToPgn(game: Game, players: PgnPlayers, at: Date = new Date()
   if (outcome) {
     const onTime = outcome.kind === "timeout" || outcome.kind === "timeoutDraw";
     pgn.headers.set("Termination", onTime ? "time forfeit" : "normal");
+  } else if (unfinished) {
+    pgn.headers.set("Termination", "abandoned");
   }
 
   let node = pgn.moves;

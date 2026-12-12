@@ -59,4 +59,49 @@ describe("ClockBar", () => {
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
     expect(screen.getByRole("timer")).toHaveTextContent("4:30");
   });
+
+  it("names the players when asked (an online game: you and your friend)", () => {
+    const clock = newClock({ minutes: 5, increment: 3 });
+    renderWithMantine(
+      <ClockBar
+        color="black"
+        clock={clock}
+        toMove={false}
+        onFlag={vi.fn()}
+        name="Friend"
+        timerLabel="Your friend's clock"
+      />,
+    );
+    expect(screen.getByTestId("clock-black")).toHaveTextContent("Friend");
+    expect(screen.getByRole("timer", { name: "Your friend's clock" })).toHaveTextContent("5:00");
+  });
+
+  it("reports a clock at zero once, however often the page around it is drawn again", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(61_000);
+    const onFlag = vi.fn();
+    const clock = pressClock(newClock({ minutes: 1, increment: 0 }), "white", 0); // Black's ran out at 60 s
+    const { rerender } = renderWithMantine(<ClockBar color="black" clock={clock} toMove onFlag={onFlag} />);
+    expect(onFlag).toHaveBeenCalledTimes(1);
+    // The page is drawn again (another clock, a store) while the game waits for the flag to be settled.
+    for (const toMove of [false, true, true]) {
+      rerender(<ClockBar color="black" clock={clock} toMove={toMove} onFlag={onFlag} />);
+    }
+    expect(onFlag).toHaveBeenCalledTimes(1);
+    // The same clock run, as a new object with the same values: still once.
+    rerender(
+      <ClockBar
+        color="black"
+        clock={{ ...clock, running: clock.running && { ...clock.running } }}
+        toMove
+        onFlag={onFlag}
+      />,
+    );
+    expect(onFlag).toHaveBeenCalledTimes(1);
+    // A new run of that clock that runs out again is reported again.
+    const again = pressClock(pressClock(clock, "black", 61_000), "white", 62_000);
+    vi.setSystemTime(200_000);
+    rerender(<ClockBar color="black" clock={again} toMove onFlag={onFlag} />);
+    expect(onFlag).toHaveBeenCalledTimes(2);
+  });
 });

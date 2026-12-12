@@ -1,0 +1,179 @@
+/**
+ * What online play says, in plain words (docs/online-play.md §10, §11;
+ * docs/online-bindings.md). Pure functions: the time is passed in.
+ */
+import type { OnlineEnd, OnlineGate } from "./backend";
+import type { CodeReading } from "./code";
+
+/** "in 3 h 12 min", "in 12 min", "in less than a minute": until `at`, rounded up to the minute. */
+export function timeUntil(at: number, now: number): string {
+  const minutes = Math.ceil(Math.max(0, at - now) / 60_000);
+  if (minutes < 1) return "in less than a minute";
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `in ${m} min`;
+  return m === 0 ? `in ${h} h` : `in ${h} h ${m} min`;
+}
+
+/** How long the friend has been away: "0:23", "1:23", "1:02:03". */
+export function formatAway(ms: number): string {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  const ss = String(seconds % 60).padStart(2, "0");
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}:${ss}`;
+  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${ss}`;
+}
+
+/** How long a waiting code still works, in started minutes: "30 min" (29:59 left), "1 min", "less than a minute". */
+export function codeLife(expiresAt: number, now: number): string {
+  const left = Math.max(0, expiresAt - now);
+  return left < 60_000 ? "less than a minute" : `${Math.ceil(left / 60_000)} min`;
+}
+
+/** Above this round trip the connection line warns: "Slow connection · 950 ms". */
+export const SLOW_MS = 800;
+
+/**
+ * The connection line under the board (§10): reconnecting, the friend away
+ * (the relay says so), the friend's connection seeming lost (nothing from
+ * them for 45 s though the relay says they are here; online-testing.md item
+ * 10), or connected and how fast.
+ */
+export function connectionLine(
+  state: "connecting" | "connected" | "reconnecting",
+  latencyMs: number | null,
+  friendAwayMs: number | null,
+  friendLostMs: number | null = null,
+): { text: string; tone: "ok" | "slow" | "waiting" | "away" } {
+  if (state !== "connected") return { text: "Reconnecting…", tone: "waiting" };
+  if (friendAwayMs !== null)
+    return { text: `Your friend is away (${formatAway(friendAwayMs)})`, tone: "away" };
+  if (friendLostMs !== null) {
+    return {
+      text: `Your friend's connection seems lost (${formatAway(friendLostMs)}) — waiting for them to come back`,
+      tone: "away",
+    };
+  }
+  if (latencyMs === null) return { text: "Connected", tone: "ok" };
+  const ms = Math.round(latencyMs);
+  return ms > SLOW_MS
+    ? { text: `Slow connection · ${ms} ms`, tone: "slow" }
+    : { text: `Connected · ${ms} ms`, tone: "ok" };
+}
+
+/** "Sending your move…" waits this long first, so a quick receipt shows nothing. */
+export const SENDING_AFTER_MS = 300;
+/** Without a receipt this long, the line says the connection is slow. */
+export const SLOW_SEND_MS = 5_000;
+
+/**
+ * How far your latest move got (online-testing.md §4.7), under the board while
+ * it is the last move: sending, sent, or with your friend's app.
+ */
+export function sendingLine(
+  move: { state: "sending" | "sent" | "delivered"; since: number },
+  connected: boolean,
+  friendHere: boolean,
+  now: number,
+): string | null {
+  switch (move.state) {
+    case "sending":
+      if (!connected) return "Reconnecting… Your move will be sent.";
+      if (now - move.since < SENDING_AFTER_MS) return null;
+      return now - move.since >= SLOW_SEND_MS ? "Sending your move… (slow connection)" : "Sending your move…";
+    case "sent":
+      return friendHere ? "Sent" : "Sent. Your friend is away; their app will get it when they are back.";
+    case "delivered":
+      return "Your friend's app has your move";
+  }
+}
+
+/** Why the gate refuses (§11), or null when online play is open. */
+export function gateMessage(gate: OnlineGate): string | null {
+  switch (gate.kind) {
+    case "ok":
+      return null;
+    case "updateNeeded":
+      return `Online play needs the newest 8th Rank (${gate.update.version}). You have ${gate.update.currentVersion}.`;
+    case "unreachable":
+      return "Online play needs to check for the newest version first. Check your connection and try again.";
+    case "checkFailed":
+      return `Online play needs to check for the newest version first, and the check failed: ${gate.reason}`;
+  }
+}
+
+/** When Create or Join could not reach the relay (three tries). */
+export const UNREACHABLE =
+  "Cannot reach the online play server. Check your connection. On a network that allows only a web proxy, online play cannot work yet.";
+
+/** Why online play in the room ended (§10), for the screen it ended on. */
+export function endMessage(end: OnlineEnd, inGame: boolean): string {
+  switch (end.kind) {
+    case "left":
+      return "You left the game.";
+    case "friendLeft":
+      return inGame ? "Your friend left the game. It is saved in Games, unfinished." : "Your friend left.";
+    case "codeExpired":
+      return "This code is no longer in use: its 30 minutes are over, or it was tried too often.";
+    case "wrongCode":
+      return "That code did not work. Your friend's app now shows a new code: ask for it.";
+    case "notFound":
+      return "This code is not in use. Ask your friend for a new one.";
+    case "busy":
+      return "Someone is joining this game right now.";
+    case "alreadyStarted":
+      return "This game has already started. If it is your game, open it with Return to your online game.";
+    case "creatorAway":
+      return "Your friend's connection dropped. Try again.";
+    case "connectionLost":
+      return "The connection was lost before the game started. Try again.";
+    case "unreachable":
+      return UNREACHABLE;
+    case "full":
+      return `Online play is full for today. It opens again at 00:00 UTC (${timeUntil(end.opensAt, end.now)}).`;
+    case "updateNeeded":
+      return "Update to play online: both of you need the newest version of 8th Rank.";
+    case "rateLimited":
+      return "Too many attempts from your network. Try again in a minute.";
+    case "relayError":
+      return inGame
+        ? "The online play server had a problem. You can return to this game later."
+        : "The online play server had a problem. Try again later.";
+    case "replaced":
+      return "This game was opened in another copy of 8th Rank, so it stopped here.";
+    case "cannotResume":
+      return "This game can no longer be returned to. It is saved in Games, unfinished.";
+    case "roomExpired":
+      return "This game's 12 hours are over. It is saved in Games, unfinished.";
+    case "protocolError":
+      return `Online play stopped: your friend's app or the server sent something it should not have (${end.detail}).`;
+  }
+}
+
+/** Whether starting again can help (a Try again button). */
+export function canTryAgain(end: OnlineEnd): boolean {
+  return [
+    "creatorAway",
+    "connectionLost",
+    "busy",
+    "rateLimited",
+    "relayError",
+    "wrongCode",
+    "codeExpired",
+    "unreachable",
+  ].includes(end.kind);
+}
+
+/** What the Join box says about the code typed so far (null: nothing to say). */
+export function codeHint(reading: CodeReading): string | null {
+  switch (reading.kind) {
+    case "badCharacter":
+      return `"${reading.character}" is not in game codes. Codes use the digits and the letters A–Z without I, L, O and U.`;
+    case "tooLong":
+      return "That is too long: a code has 12 characters.";
+    case "typo":
+      return "There is a typing mistake in this code. Check it with your friend.";
+    default:
+      return null;
+  }
+}

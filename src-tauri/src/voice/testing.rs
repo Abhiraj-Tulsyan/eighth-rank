@@ -122,10 +122,15 @@ pub fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
 
+/// The frames `loud_span` measures in: 30 ms.
+fn frame_len(rate: u32) -> usize {
+    rate as usize * 30 / 1000
+}
+
 /// Where the sound is: the first and last 30 ms frame louder than `level`
 /// (RMS), as sample positions (start of the first, end of the last).
 pub fn loud_span(samples: &[f32], rate: u32, level: f32) -> Option<(usize, usize)> {
-    let frame = rate as usize * 30 / 1000;
+    let frame = frame_len(rate);
     let loud: Vec<usize> = samples
         .chunks(frame)
         .enumerate()
@@ -391,6 +396,30 @@ mod virtual_audio {
     }
 
     impl Recording {
+        /// Waits until the speaker has played `seconds` of sound louder than
+        /// `level` (as `loud_span` measures it), read from the recording as
+        /// it grows. Sound comes out a while after it is asked for: the
+        /// speaker opens first (later on a busy computer), and the app's
+        /// voice starts with a third of a second of silence. A test that
+        /// stops a sound waits for this, never for a fixed time.
+        pub fn wait_until_heard(&self, level: f32, seconds: f32, limit: Duration) {
+            let heard = || {
+                let mut so_far = read_f32_wav(&self.file, 2);
+                // Whole frames only, as the finished recording will have
+                // them: what is heard here is then heard there too.
+                let frame = super::frame_len(RECORDING_RATE);
+                so_far.truncate(so_far.len() / frame * frame);
+                super::loud_span(&so_far, RECORDING_RATE, level).is_some_and(|(start, end)| {
+                    (end - start) as f32 / RECORDING_RATE as f32 >= seconds
+                })
+            };
+            wait_until(
+                &format!("{seconds} s of sound from the speaker"),
+                heard,
+                limit,
+            );
+        }
+
         /// Stops recording after `after` (for the last sound to arrive) and
         /// returns what was heard: mono (the channels averaged), at RECORDING_RATE.
         pub fn stop(mut self, after: Duration) -> Vec<f32> {

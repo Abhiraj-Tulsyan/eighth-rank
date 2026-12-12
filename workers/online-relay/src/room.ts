@@ -1,0 +1,1088 @@
+/**
+ * The Room object (design §5; docs/online-relay-protocol.md §5): one per room,
+ * at most two seats, creator and joiner.
+ *
+ * It keeps nothing in storage and sets no alarms, so it can hibernate between
+ * events. Everything it knows about a connection lives in that WebSocket's
+ * attachment (`Facts`), and the room's state is read back from the attachments
+ * at every event: a Room built again after hibernation, or a second instance,
+ * sees the same room. What the apps carry (tickets, receipts) rebuilds the rest
+ * after Cloudflare restarts the object. Every rule with a time limit is checked
+ * when an event arrives.
+ *
+ * Events are handled one at a time, in the order they arrive (`queue`), so a
+ * call to the budget cannot interleave with another message of the same room.
+ * While the room is awake, `known` holds the same facts as the attachments
+ * (every change is written through at once), so that every part of an event
+ * works on one copy.
+ *
+ * Health numbers (src/stats.ts): an event's counts (`tallies`) go, at its end,
+ * into the attachment of a socket that stays, and from there into the next
+ * report to the budget (at the start, every 30 minutes, when the last socket
+ * leaves). With no socket to keep them, a refused connection's counts go back
+ * to the Worker in a response header. A restart of the object loses only what
+ * was not reported yet.
+ */
+
+import type { Env, RelaySocket, RoomState } from "./env";
+import {
+  attemptOf,
+  BUCKET_PER_SECOND,
+  BUCKET_SIZE,
+  type Bytes,
+  CLOSE_CODES,
+  CLOSE_DONE,
+  CODE_LIFE_MS,
+  concat,
+  type ErrorCode,
+  fromBase64url,
+  HEADER_SIZE,
+  handshakeAttempt,
+  JOIN_ATTEMPTS,
+  JOIN_STALE_MS,
+  KIND_HANDSHAKE,
+  KIND_SEALED,
+  MAX_DROPPED,
+  message,
+  OPEN,
+  otherRole,
+  REPORT_EVERY_MS,
+  RESUME_WITHIN_MS,
+  ROOM_LIFE_MS,
+  ROOM_PATTERN,
+  type Role,
+  readControl,
+  readSealed,
+  refusal,
+  roleIndex,
+  SEAT_WAIT_MS,
+  SUBPROTOCOL,
+  sayError,
+  toBase64url,
+  tryClose,
+  trySend,
+  VERSION,
+} from "./protocol";
+import { readFloor, readReceipt, readTicket, signReceipt, signTicket, type Ticket } from "./signing";
+import {
+  add,
+  CARRY_HEADER,
+  COUNTRY_HEADER,
+  type Countries,
+  closeKey,
+  countryOf,
+  durationKey,
+  merge,
+  readStats,
+  reconnectKey,
+  type StatKey,
+  type Stats,
+} from "./stats";
+
+/**
+ * pending: a /resume socket that has not sent its ticket yet;
+ * waiting: the creator, no join in progress; joining: creator or joiner during a join;
+ * seat: a player of the started game.
+ */
+type Kind = "pending" | "waiting" | "joining" | "seat";
+
+/** What the room knows about one connection: its WebSocket attachment (well under 16 KB). */
+export interface Facts {
+  v: 1;
+  room: string;
+  kind: Kind;
+  role: Role | null;
+  /** When the socket was accepted. */
+  opened: number;
+  /** The waiting session: the creator's code ticket's `issued` (0 if unknown). */
+  created: number;
+  /** The join attempt that is (or became) the game: the joiner's code ticket's `issued` (0 if unknown). */
+  joined: number;
+  /**
+   * The seat session (0 before the start): the seat tickets' `issued`, which is
+   * the join attempt that became the game (its `joined`), so the joiner's code
+   * ticket names the game exactly, even in a room rebuilt after a restart.
+   */
+  started: number;
+  /** The creator: join attempts used on this code (the last is the current one). The joiner: its attempt. */
+  attempts: number;
+  /** Messages dropped in a row for going over the rate. */
+  dropped: number;
+  /** Rate bucket: tokens left, and when it was last filled. */
+  tokens: number;
+  filled: number;
+  /** The last stamp this room gave, so stamps keep rising after the room wakes up. */
+  last: number;
+  /** The highest game number seen in the room (rematches). */
+  game: number;
+  /** How many times the game's seats came back after a lost connection. */
+  resumes: number;
+  /** The connection's country (Cloudflare's 2-letter code, XX if unknown): counted at the start only. */
+  country: string;
+  /** Requests this socket caused that the budget has not been told of. */
+  connections: number;
+  messages: number;
+  /** Health numbers not reported yet. */
+  stats: Stats;
+  /** A seat: when the room last reported to the budget. */
+  reported: number;
+  /** The relay has closed or dropped it: it no longer counts. */
+  gone: boolean;
+}
+
+interface Socket {
+  ws: RelaySocket;
+  f: Facts;
+}
+
+/** The room as the attachments describe it. */
+interface View {
+  creator?: Socket;
+  joiner?: Socket;
+  pending: Socket[];
+}
+
+/** How a socket left: the close code, and whether the relay closed it. */
+interface How {
+  code: number;
+  byRelay: boolean;
+}
+
+type Control = ({ type: string } & Record<string, unknown>) | null;
+
+function readFacts(ws: RelaySocket): Facts | null {
+  const value = ws.deserializeAttachment() as Partial<Facts> | null;
+  return value && value.v === 1 && typeof value.room === "string" ? (value as Facts) : null;
+}
+
+const seatOf = (view: View, role: Role) => (role === "creator" ? view.creator : view.joiner);
+
+/** What is wrong with a binary frame the room did not accept. */
+function frameProblem(bytes: Bytes, role: Role | null, kind: number): StatKey {
+  if (bytes.byteLength < HEADER_SIZE) return "frames.rejected.size";
+  if (bytes[0] !== VERSION) return "frames.rejected.version";
+  const attemptByte = bytes[3] ?? 0;
+  const byte3 = kind === KIND_SEALED ? attemptByte === 0 : attemptByte >= 1 && attemptByte <= JOIN_ATTEMPTS;
+  if (bytes[1] !== kind || !byte3) return "frames.rejected.kind";
+  if (role === null || bytes[2] !== roleIndex(role)) return "frames.rejected.sender";
+  return "frames.rejected.size";
+}
+
+export class Room {
+  /** The last stamp (or session time) given, in memory; also in every attachment saved. */
+  private last = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+  /** The attachments as read or written during this life of the object. */
+  private readonly known = new WeakMap<RelaySocket, Facts>();
+  /** This event's counts, until they find a socket to stay in (or a report). */
+  private tallies: Stats = {};
+
+  constructor(
+    private readonly ctx: RoomState,
+    private readonly env: Env,
+  ) {
+    // A text "ping" is answered by the runtime itself, without waking the room (§8).
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    for (const ws of ctx.getWebSockets()) this.last = Math.max(this.last, readFacts(ws)?.last ?? 0);
+  }
+
+  // ------------------------------------------------------------ the runtime's entry points
+
+  fetch(request: Request): Promise<Response> {
+    return this.run(
+      async () => this.carryOut(await this.connect(request)),
+      () => {
+        this.count("errors.exception");
+        this.count(closeKey(CLOSE_CODES["relay-error"]));
+        return this.carryOut(refusal("relay-error", {}, SUBPROTOCOL));
+      },
+    );
+  }
+
+  webSocketMessage(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+    return this.run(
+      async () => {
+        await this.receive(ws, data);
+        this.flush();
+      },
+      async () => {
+        this.count("errors.exception");
+        const s = this.socket(ws);
+        if (s) await this.close([{ s, code: "relay-error" }]);
+        else sayError(ws, "relay-error");
+        this.flush();
+      },
+    );
+  }
+
+  webSocketClose(ws: RelaySocket, code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    return this.run(
+      async () => {
+        await this.closed(ws, code);
+        this.flush();
+      },
+      () => undefined,
+    );
+  }
+
+  webSocketError(ws: RelaySocket, _error: unknown): Promise<void> {
+    return this.run(
+      async () => {
+        await this.closed(ws, 1006);
+        this.flush();
+      },
+      () => undefined,
+    );
+  }
+
+  /** Runs `task` after the events before it; on an unexpected error, `failed` instead. */
+  private run<T>(task: () => Promise<T>, failed: () => T | Promise<T>): Promise<T> {
+    const result = this.queue.then(task).catch(async () => {
+      try {
+        return await failed();
+      } catch {
+        return undefined as T; // nothing more can be done for this event
+      }
+    });
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  // ------------------------------------------------------------ reading and writing the room
+
+  private save(s: Socket): void {
+    s.f.last = this.last;
+    this.known.set(s.ws, s.f);
+    s.ws.serializeAttachment(s.f);
+  }
+
+  private socket(ws: RelaySocket): Socket | null {
+    const f = this.known.get(ws) ?? readFacts(ws);
+    if (f) this.known.set(ws, f);
+    return f ? { ws, f } : null;
+  }
+
+  private view(): View {
+    const view: View = { pending: [] };
+    for (const ws of this.ctx.getWebSockets()) {
+      const s = this.socket(ws);
+      if (!s || s.f.gone || ws.readyState !== OPEN) continue;
+      if (s.f.kind === "pending" || s.f.role === null) view.pending.push(s);
+      else if (s.f.role === "creator") view.creator = s;
+      else view.joiner = s;
+    }
+    return view;
+  }
+
+  /** A time for a stamp or a session: now, but always above the last one this room gave. */
+  private tick(): number {
+    this.last = Math.max(Date.now(), this.last + 1);
+    return this.last;
+  }
+
+  private secrets(): string[] {
+    return [this.env.RELAY_SECRET, this.env.RELAY_SECRET_OLD].filter((s): s is string => !!s);
+  }
+
+  private secret(): string {
+    const secret = this.env.RELAY_SECRET;
+    if (!secret) throw new Error("RELAY_SECRET is not set");
+    return secret;
+  }
+
+  private facts(room: string, kind: Kind, role: Role | null, now: number, country: string): Facts {
+    return {
+      v: 1,
+      room,
+      kind,
+      role,
+      opened: now,
+      created: 0,
+      joined: 0,
+      started: 0,
+      attempts: 0,
+      dropped: 0,
+      tokens: BUCKET_SIZE,
+      filled: now,
+      last: this.last,
+      game: 0,
+      resumes: 0,
+      country,
+      connections: 1,
+      messages: 0,
+      stats: {},
+      reported: now,
+      gone: false,
+    };
+  }
+
+  private accept(f: Facts): { response: Response; s: Socket } {
+    const pair = new WebSocketPair();
+    const s = { ws: pair[1], f };
+    this.ctx.acceptWebSocket(s.ws);
+    this.save(s);
+    return {
+      s,
+      response: new Response(null, {
+        status: 101,
+        webSocket: pair[0],
+        headers: { "Sec-WebSocket-Protocol": SUBPROTOCOL },
+      }),
+    };
+  }
+
+  /** A refusal of a new connection; its request is counted on a socket that stays, if any. */
+  private refuse(code: ErrorCode, extra: Record<string, unknown> = {}): Response {
+    this.count(closeKey(CLOSE_CODES[code]));
+    const keeper = this.keeper();
+    if (keeper) {
+      keeper.f.connections += 1;
+      this.save(keeper);
+    }
+    return refusal(code, extra, SUBPROTOCOL);
+  }
+
+  /**
+   * The room's sockets that have not left yet, open or not: a socket the app
+   * closed a moment ago is still here until the room handles its close event.
+   */
+  private members(): Socket[] {
+    return this.ctx
+      .getWebSockets()
+      .map((ws) => this.socket(ws))
+      .filter((s): s is Socket => !!s && !s.f.gone);
+  }
+
+  /** A socket of the room that has not left (to carry counts), if any; its own leaving reports them. */
+  private keeper(except: Socket[] = []): Socket | undefined {
+    return this.members().find((s) => !except.some((e) => e.ws === s.ws));
+  }
+
+  private send(s: Socket | undefined, type: string, fields: Record<string, unknown> = {}): void {
+    if (s) trySend(s.ws, message(type, { ...fields, now: Date.now() }));
+  }
+
+  // ------------------------------------------------------------ health numbers
+
+  private count(key: StatKey, n = 1): void {
+    add(this.tallies, key, n);
+  }
+
+  /** Moves `from`'s unreported counts onto `into`. */
+  private absorb(into: Socket, from: Facts): void {
+    into.f.connections += from.connections;
+    into.f.messages += from.messages;
+    merge(into.f.stats, from.stats);
+    from.connections = 0;
+    from.messages = 0;
+    from.stats = {};
+  }
+
+  /** At the end of an event: its counts go into a socket that stays. */
+  private flush(): void {
+    if (Object.keys(this.tallies).length === 0) return;
+    const keeper = this.keeper();
+    if (!keeper) return; // kept in memory: the next report, or the carry header, takes them
+    merge(keeper.f.stats, this.tallies);
+    this.tallies = {};
+    this.save(keeper);
+  }
+
+  /** A new connection's answer: counts with no socket to stay in go back to the Worker. */
+  private carryOut(response: Response): Response {
+    this.flush();
+    if (Object.keys(this.tallies).length > 0) {
+      response.headers.set(CARRY_HEADER, JSON.stringify(this.tallies));
+      this.tallies = {};
+    }
+    return response;
+  }
+
+  // ------------------------------------------------------------ closing
+
+  /**
+   * Closes these sockets (with an `error` first, or 1000 `done`), then does
+   * what their leaving means for the room, once for all of them.
+   */
+  private async close(list: { s: Socket | null | undefined; code: ErrorCode | "done"; extra?: object }[]) {
+    const leaving: [Socket, How][] = [];
+    for (const { s, code, extra } of list) {
+      if (!s || s.f.gone) continue;
+      s.f.gone = true;
+      this.save(s);
+      const number = code === "done" ? CLOSE_DONE : CLOSE_CODES[code];
+      leaving.push([s, { code: number, byRelay: true }]);
+      this.count(closeKey(number));
+      if (code === "done") tryClose(s.ws, CLOSE_DONE, "done");
+      else sayError(s.ws, code, { ...extra });
+    }
+    await this.left(leaving);
+  }
+
+  /** A socket closed by the app or the network. */
+  private async closed(ws: RelaySocket, code: number): Promise<void> {
+    const s = this.socket(ws);
+    tryClose(ws, CLOSE_DONE, "done"); // completes the closing handshake if the runtime has not
+    if (!s || s.f.gone) return;
+    s.f.gone = true;
+    this.save(s);
+    this.count(closeKey(code));
+    await this.left([[s, { code, byRelay: false }]]);
+  }
+
+  /** What the room does when these sockets have left (they are already marked gone). */
+  private async left(leaving: [Socket, How][]): Promise<void> {
+    if (leaving.length === 0) return;
+    let view = this.view();
+    let ended: [Socket, How] | null = null;
+    for (const [s, how] of leaving) {
+      const creatorJoining = view.creator?.f.kind === "joining" ? view.creator : undefined;
+      const joinerJoining = view.joiner?.f.kind === "joining" ? view.joiner : undefined;
+      if (s.f.kind === "joining" && s.f.role === "joiner" && creatorJoining?.f.joined === s.f.joined) {
+        // The join attempt is over; the code waits again, or is used up.
+        const creator = creatorJoining;
+        creator.f.kind = "waiting";
+        this.save(creator);
+        this.send(creator, "peer", { state: "left", attempts: creator.f.attempts });
+        if (creator.f.attempts >= JOIN_ATTEMPTS) {
+          this.count("codes.usedUp");
+          await this.close([{ s: creator, code: "used-up" }]);
+          view = this.view();
+        }
+      } else if (
+        s.f.kind === "joining" &&
+        s.f.role === "creator" &&
+        joinerJoining?.f.created === s.f.created
+      ) {
+        await this.close([{ s: joinerJoining, code: "creator-away" }]);
+        view = this.view();
+      } else if (s.f.kind === "seat" && s.f.role) {
+        const role = otherRole(s.f.role);
+        // The other seat, even if its own close is still to be handled (that close ends the game then).
+        const other = this.members().find(
+          (m) => m.f.role === role && m.f.kind === "seat" && m.f.started === s.f.started,
+        );
+        if (!other)
+          ended = [s, how]; // no seat left
+        else if (other.ws.readyState === OPEN) this.send(other, "peer", { state: "away" });
+      }
+    }
+    if (ended) this.gameOver(...ended);
+    // Their requests and counts go to a socket that stays, or to the budget now.
+    const keeper = this.keeper(leaving.map(([s]) => s));
+    if (keeper && !ended) {
+      for (const [s] of leaving) this.absorb(keeper, s.f);
+      this.save(keeper);
+      return;
+    }
+    const used = { connections: 0, messages: 0, stats: this.takeTallies() };
+    for (const [s] of leaving) {
+      used.connections += s.f.connections;
+      used.messages += s.f.messages;
+      merge(used.stats, s.f.stats);
+    }
+    if (used.connections + used.messages > 0 || ended) await this.report({ ...used, end: !!ended });
+  }
+
+  /**
+   * The last seat left. A close by the app (1000) or by the relay ends the
+   * game; a lost connection only suspends it (a seat may still come back).
+   */
+  private gameOver(s: Socket, how: How): void {
+    let key: StatKey;
+    if (!how.byRelay) key = how.code === CLOSE_DONE ? "games.ended.left" : "games.suspended";
+    else key = how.code === CLOSE_CODES.expired ? "games.ended.expired" : "games.ended.error";
+    this.count(key);
+    if (key === "games.suspended") return;
+    this.count(durationKey(Date.now() - s.f.started));
+    this.count(reconnectKey(s.f.resumes));
+  }
+
+  // ------------------------------------------------------------ the budget
+
+  private async budget(path: "check" | "start" | "report", body: object) {
+    const stub = this.env.BUDGET.get(this.env.BUDGET.idFromName("budget"));
+    const response = await stub.fetch(`https://budget/${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`the budget answered ${response.status}`);
+    return (await response.json()) as { ok: boolean; reason?: string; opensAt?: number };
+  }
+
+  /** Best effort: a lost report only makes the day's numbers a little low. */
+  private async report(used: { connections: number; messages: number; stats: Stats; end: boolean }) {
+    try {
+      await this.budget("report", used);
+    } catch {
+      // The budget is unreachable; the game itself goes on.
+    }
+  }
+
+  private takeTallies(): Stats {
+    const tallies = this.tallies;
+    this.tallies = {};
+    return tallies;
+  }
+
+  /** Takes every open socket's unreported counts, and this event's (they are about to be reported). */
+  private takeCounts(): { connections: number; messages: number; stats: Stats } {
+    const used = { connections: 0, messages: 0, stats: this.takeTallies() };
+    const view = this.view();
+    for (const s of [...view.pending, view.creator, view.joiner]) {
+      if (!s) continue;
+      used.connections += s.f.connections;
+      used.messages += s.f.messages;
+      merge(used.stats, s.f.stats);
+      s.f.connections = 0;
+      s.f.messages = 0;
+      s.f.stats = {};
+      this.save(s);
+    }
+    return used;
+  }
+
+  // ------------------------------------------------------------ time limits, checked at every event
+
+  /** Closes what is past its time; true if a waiting code just expired. */
+  private async sweep(now: number): Promise<boolean> {
+    const view = this.view();
+    const stale = view.pending.filter((s) => now - s.f.opened >= RESUME_WITHIN_MS);
+    await this.close(stale.map((s) => ({ s, code: "timeout" as const })));
+    const { creator, joiner } = this.view();
+    let codeExpired = false;
+    if (creator && creator.f.kind !== "seat" && now >= creator.f.created + CODE_LIFE_MS) {
+      codeExpired = true;
+      this.count("codes.expired");
+      await this.close([
+        { s: joiner, code: "expired" },
+        { s: creator, code: "expired" },
+      ]);
+    }
+    const seats = [creator, joiner].filter((s): s is Socket => s?.f.kind === "seat");
+    if (seats.some((s) => now >= s.f.started + ROOM_LIFE_MS)) {
+      await this.close(seats.map((s) => ({ s, code: "expired" as const })));
+    }
+    return codeExpired;
+  }
+
+  // ------------------------------------------------------------ new connections
+
+  private async connect(request: Request): Promise<Response> {
+    // Counts the Worker hands on (its own refusals), to report with the room's.
+    try {
+      merge(this.tallies, readStats(JSON.parse(request.headers.get(CARRY_HEADER) ?? "{}")));
+    } catch {
+      // Not JSON: nothing to add.
+    }
+    const match = /^\/v1\/(create|join|resume)\/([^/]+)$/.exec(new URL(request.url).pathname);
+    const room = match?.[2] ?? "";
+    if (!match || !ROOM_PATTERN.test(room)) return new Response("not found", { status: 404 });
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("expected a WebSocket", { status: 426 });
+    }
+    if (!this.env.RELAY_SECRET) {
+      this.count("errors.notConfigured");
+      return this.refuse("not-configured");
+    }
+    const now = Date.now();
+    const country = countryOf(request.headers.get(COUNTRY_HEADER));
+    if ((await this.sweep(now)) && match[1] === "join") return this.refuse("expired");
+    if (match[1] === "create") return this.create(room, country);
+    if (match[1] === "join") return this.join(room, now, country);
+    return this.accept(this.facts(room, "pending", null, now, country)).response;
+  }
+
+  private async create(room: string, country: string): Promise<Response> {
+    const view = this.view();
+    if (view.creator || view.joiner) return this.refuse("in-use");
+    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    try {
+      verdict = await this.budget("check", {});
+    } catch {
+      this.count("errors.budget");
+      return this.refuse("relay-error");
+    }
+    if (!verdict.ok) return this.refuse("full", { reason: verdict.reason, opensAt: verdict.opensAt });
+    const created = this.tick();
+    const f = { ...this.facts(room, "waiting", "creator", Date.now(), country), created };
+    const { response, s } = this.accept(f);
+    this.count("codes.created");
+    const ticket = await signTicket(this.secret(), room, { kind: 1, role: "creator", issued: created });
+    this.send(s, "created", { ticket: toBase64url(ticket), expires: created + CODE_LIFE_MS });
+    return response;
+  }
+
+  private async join(room: string, now: number, country: string): Promise<Response> {
+    const view = this.view();
+    const creator = view.creator;
+    if (creator?.f.kind === "seat" || view.joiner?.f.kind === "seat") {
+      this.count("joins.thirdSeat");
+      return this.refuse("started");
+    }
+    if (!creator) {
+      this.count("joins.notFound");
+      return this.refuse("not-found");
+    }
+    if (creator.f.kind === "joining") {
+      const current = view.joiner;
+      if (current && now - current.f.joined < JOIN_STALE_MS) {
+        this.count("joins.thirdSeat");
+        return this.refuse("busy");
+      }
+      // An attempt nobody finished gives way (it still counts as an attempt).
+      if (current) await this.close([{ s: current, code: "timeout" }]);
+      creator.f.kind = "waiting";
+      this.save(creator);
+      if (creator.f.gone) {
+        this.count("joins.overLimit");
+        return this.refuse("used-up");
+      }
+    }
+    if (creator.f.attempts >= JOIN_ATTEMPTS) {
+      this.count("joins.overLimit");
+      this.count("codes.usedUp");
+      await this.close([{ s: creator, code: "used-up" }]);
+      return this.refuse("used-up");
+    }
+    const joined = this.tick();
+    creator.f.kind = "joining";
+    creator.f.attempts += 1;
+    creator.f.joined = joined;
+    this.save(creator);
+    const attempt = creator.f.attempts;
+    const f = {
+      ...this.facts(room, "joining", "joiner", now, country),
+      created: creator.f.created,
+      joined,
+      attempts: attempt,
+    };
+    const { response, s } = this.accept(f);
+    this.count("joins.accepted");
+    const ticket = await signTicket(this.secret(), room, { kind: 1, role: "joiner", issued: joined });
+    this.send(s, "joined", { ticket: toBase64url(ticket), expires: joined + CODE_LIFE_MS, attempt });
+    this.send(creator, "peer", { state: "joining", attempt });
+    return response;
+  }
+
+  // ------------------------------------------------------------ messages
+
+  private async receive(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+    const s = this.socket(ws);
+    if (!s || s.f.gone) return;
+    const now = Date.now();
+
+    // Every message is a request for the budget, even one that is dropped.
+    s.f.messages += 1;
+    // A clock that went back (another machine after a restart) refills nothing, and takes nothing.
+    const elapsed = Math.max(0, now - s.f.filled);
+    s.f.tokens = Math.min(BUCKET_SIZE, s.f.tokens + (elapsed * BUCKET_PER_SECOND) / 1000);
+    s.f.filled = Math.max(now, s.f.filled);
+    const bytes = typeof data === "string" ? null : new Uint8Array(data);
+    if (s.f.tokens < 1) {
+      // Over the rate: dropped, and the app is told which frame to send again later.
+      s.f.dropped += 1;
+      this.save(s);
+      if (s.f.dropped >= MAX_DROPPED) {
+        this.count("frames.tooFast");
+        return this.close([{ s, code: "too-fast" }]);
+      }
+      this.count("frames.rateDropped");
+      const frame = bytes && s.f.role ? readSealed(bytes, s.f.role) : null;
+      this.send(s, "error", { code: "rate", ...(frame ? { game: frame.game, seq: frame.seq } : {}) });
+      return;
+    }
+    s.f.tokens -= 1;
+    s.f.dropped = 0;
+    this.save(s);
+
+    await this.sweep(now);
+    const me = this.socket(ws);
+    if (!me || me.f.gone) return;
+
+    if (me.f.kind === "seat" && now - me.f.reported >= REPORT_EVERY_MS) {
+      const view = this.view();
+      for (const seat of [view.creator, view.joiner]) {
+        if (seat) {
+          seat.f.reported = now;
+          this.save(seat);
+        }
+      }
+      await this.report({ ...this.takeCounts(), end: false });
+    }
+
+    const control = typeof data === "string" ? readControl(data) : null;
+    switch (me.f.kind) {
+      case "pending":
+        return this.resume(me, control, now);
+      case "waiting":
+        return this.whileWaiting(me, bytes, control);
+      case "joining":
+        return me.f.role === "creator"
+          ? this.creatorJoining(me, bytes, control)
+          : this.joinerJoining(me, bytes, control);
+      case "seat":
+        return this.sealed(me, bytes, control);
+    }
+  }
+
+  private protocolError(s: Socket, bytes: Bytes | null, control: Control) {
+    let code: ErrorCode;
+    if (bytes) {
+      code = "bad-frame";
+      this.count(frameProblem(bytes, s.f.role, s.f.kind === "seat" ? KIND_SEALED : KIND_HANDSHAKE));
+    } else if (control) {
+      code = "not-allowed";
+      this.count("frames.rejected.notAllowed");
+    } else {
+      code = "bad-json";
+      this.count("frames.rejected.json");
+    }
+    return this.close([{ s, code }]);
+  }
+
+  private async whileWaiting(s: Socket, bytes: Bytes | null, control: Control) {
+    if (control?.type === "cancel") {
+      this.count("codes.cancelled");
+      return this.close([{ s, code: "done" }]);
+    }
+    // A join that has just ended: the creator's messages for it were on their way.
+    if (this.attemptOfCreator(bytes, control) === "late") return;
+    return this.protocolError(s, bytes, control);
+  }
+
+  /**
+   * Which join attempt a creator's handshake frame, `start` or `failed` is for:
+   * the current one, a "late" one (an attempt that has ended: its messages were
+   * sent before the creator heard so, and are dropped quietly), or "bad" (a
+   * breach of the contract).
+   */
+  private attemptOfCreator(bytes: Bytes | null, control: Control): "current" | "late" | "bad" {
+    const s = this.view().creator;
+    const used = s?.f.attempts ?? 0;
+    const current = s?.f.kind === "joining" ? used : 0;
+    let attempt: number | null = null;
+    if (bytes) attempt = handshakeAttempt(bytes, "creator");
+    else if (control?.type === "start" || control?.type === "failed") attempt = attemptOf(control);
+    if (attempt === null || attempt < 1 || attempt > used) return "bad";
+    if (attempt === current) return "current";
+    this.count("frames.late");
+    return "late";
+  }
+
+  private async creatorJoining(s: Socket, bytes: Bytes | null, control: Control) {
+    const joiner = this.view().joiner;
+    if (control?.type === "cancel") {
+      this.count("codes.cancelled");
+      return this.close([
+        { s: joiner, code: "cancelled" },
+        { s, code: "done" },
+      ]);
+    }
+    const which = this.attemptOfCreator(bytes, control);
+    if (which === "late") return;
+    if (which === "bad") return this.protocolError(s, bytes, control);
+    if (bytes) {
+      if (joiner && trySend(joiner.ws, bytes)) this.count("frames.handshake");
+      return;
+    }
+    switch (control?.type) {
+      case "failed":
+        this.count("codes.burned");
+        return this.close([
+          { s: joiner, code: "wrong-code" },
+          { s, code: "done" },
+        ]);
+      case "start":
+        return this.start(s);
+    }
+    return this.protocolError(s, bytes, control);
+  }
+
+  private async joinerJoining(s: Socket, bytes: Bytes | null, control: Control) {
+    if (bytes && handshakeAttempt(bytes, "joiner") === s.f.attempts) {
+      const creator = this.view().creator;
+      if (creator && trySend(creator.ws, bytes)) this.count("frames.handshake");
+      return;
+    }
+    return this.protocolError(s, bytes, control);
+  }
+
+  /** The creator confirmed the handshake: count the game, give both their seat tickets. */
+  private async start(creator: Socket): Promise<void> {
+    const joiner = this.view().joiner;
+    // Games per country: each country of the two seats once ("games with a player from XX").
+    const countries: Countries = {};
+    for (const s of [creator, joiner]) if (s) countries[s.f.country] = 1;
+    let verdict: Awaited<ReturnType<Room["budget"]>>;
+    const used = this.takeCounts();
+    try {
+      verdict = await this.budget("start", { ...used, countries });
+    } catch {
+      // Not counted there: the counts stay here, to go with the room's last report.
+      merge(this.tallies, used.stats);
+      creator.f.connections += used.connections;
+      creator.f.messages += used.messages;
+      this.save(creator);
+      this.count("errors.budget");
+      return this.close([
+        { s: joiner, code: "relay-error" },
+        { s: creator, code: "relay-error" },
+      ]);
+    }
+    if (!verdict.ok) {
+      const extra = { reason: verdict.reason, opensAt: verdict.opensAt };
+      return this.close([
+        { s: joiner, code: "full", extra },
+        { s: creator, code: "full", extra },
+      ]);
+    }
+    // The game's session is the join attempt that became it (see Facts.started).
+    const started = creator.f.joined || this.tick();
+    const seats = [this.socket(creator.ws), joiner ? this.socket(joiner.ws) : null].filter(
+      (s): s is Socket => !!s && !s.f.gone,
+    );
+    for (const s of seats) {
+      s.f.kind = "seat";
+      s.f.started = started;
+      s.f.joined = creator.f.joined;
+      s.f.reported = started;
+      this.save(s);
+      await this.giveSeat(s);
+    }
+    // A seat whose socket was lost before the start takes it later with its code ticket.
+    if (seats.length === 1) this.send(seats[0], "peer", { state: "away" });
+  }
+
+  /** Sends a seat its seat ticket. */
+  private async giveSeat(s: Socket): Promise<void> {
+    if (!s.f.role) return;
+    const ticket = await signTicket(this.secret(), s.f.room, {
+      kind: 2,
+      role: s.f.role,
+      issued: s.f.started,
+    });
+    this.send(s, "ticket", {
+      role: s.f.role,
+      ticket: toBase64url(ticket),
+      started: s.f.started,
+      expires: s.f.started + ROOM_LIFE_MS,
+    });
+  }
+
+  private async sealed(s: Socket, bytes: Bytes | null, control: Control): Promise<void> {
+    const role = s.f.role;
+    const frame = bytes && role ? readSealed(bytes, role) : null;
+    if (!frame || !role) return this.protocolError(s, bytes, control);
+    // A resend keeps the stamp of its receipt, if the receipt is the relay's for this frame.
+    const kept = frame.receipt
+      ? await readReceipt(this.secrets(), s.f.room, s.f.started, frame.frame, frame.receipt)
+      : null;
+    if (frame.receipt) this.count(kept === null ? "frames.restamped" : "frames.resent");
+    if (frame.seq === 0) this.count("frames.syncs");
+    const stamp = kept ?? this.tick();
+    const view = this.view();
+    const other = seatOf(view, otherRole(role));
+    const sameGame = other?.f.kind === "seat" && other.f.started === s.f.started ? other : undefined;
+    // A higher game number than the room has seen: a rematch.
+    const top = Math.max(s.f.game, sameGame?.f.game ?? 0);
+    if (frame.game > top) {
+      if (top >= 1) this.count("games.rematches");
+      s.f.game = frame.game;
+      if (sameGame) {
+        sameGame.f.game = frame.game;
+        this.save(sameGame);
+      }
+    }
+    this.save(s);
+    const receipt = await signReceipt(this.secret(), s.f.room, s.f.started, stamp, frame.frame);
+    // The other seat gets the receipt too, so it holds stamps the relay can check (a floor on resume).
+    const delivered = !!sameGame && trySend(sameGame.ws, concat(receipt, frame.frame));
+    this.count(delivered ? "frames.forwarded" : "frames.peerAway");
+    this.send(s, "receipt", {
+      game: frame.game,
+      seq: frame.seq,
+      stamp,
+      peer: delivered ? "here" : "away",
+      receipt: toBase64url(receipt),
+    });
+  }
+
+  // ------------------------------------------------------------ resume
+
+  private async resume(s: Socket, control: Control, now: number) {
+    if (control?.type !== "resume" || typeof control.ticket !== "string") {
+      this.count("resumes.invalid");
+      this.count("frames.rejected.first");
+      return this.close([{ s, code: "bad-first" }]);
+    }
+    const bytes = fromBase64url(control.ticket);
+    const ticket = bytes && (await readTicket(this.secrets(), s.f.room, bytes));
+    if (!ticket) {
+      this.count("resumes.invalid");
+      return this.close([{ s, code: "bad-ticket" }]);
+    }
+    if (now >= ticket.issued + (ticket.kind === 1 ? CODE_LIFE_MS : ROOM_LIFE_MS)) {
+      this.count("resumes.expired");
+      return this.close([{ s, code: "expired" }]);
+    }
+    // A refused resume changes nothing in the room: only the new socket is closed.
+    const view = this.view();
+    const seats = [view.creator, view.joiner].filter((x): x is Socket => x?.f.kind === "seat");
+    const waiting = [view.creator, view.joiner].find((x) => x && x.f.kind !== "seat");
+    const inUse = () => {
+      this.count("resumes.inUse");
+      return this.close([{ s, code: "in-use" }]);
+    };
+    const expired = () => {
+      this.count("resumes.expired");
+      return this.close([{ s, code: "expired" }]);
+    };
+    /** Whether a game that started at `started` is one of the code created at `created` (it began within its 30 minutes). */
+    const ofCode = (created: number, started: number) =>
+      created < started && started <= created + CODE_LIFE_MS;
+
+    const floor = typeof control.floor === "string" ? fromBase64url(control.floor) : null;
+    if (ticket.kind === 2) {
+      if (seats.some((x) => x.f.started !== ticket.issued)) return inUse();
+      if (waiting) {
+        // After a restart the creator came back first, with its code ticket, and waits; the joiner
+        // brings the seat ticket of the game that code started: the creator takes its seat too.
+        const creator = view.creator;
+        const ours =
+          ticket.role === "joiner" &&
+          !view.joiner &&
+          creator?.f.kind === "waiting" &&
+          ofCode(creator.f.created, ticket.issued);
+        if (!ours || !creator) return inUse();
+        await this.promote(creator, ticket.issued);
+        return this.takeSeat(s, ticket, ticket.issued, creator, false, floor);
+      }
+      return this.takeSeat(s, ticket, ticket.issued, seats[0], false, floor);
+    }
+    // A code ticket: into the game it became, if it did.
+    const game = seats[0];
+    if (game) {
+      const started = game.f.started;
+      // The joiner's attempt is the game's session; the creator's code started it within its 30
+      // minutes (in a room rebuilt from the joiner's seat ticket, `created` is not known).
+      const mine =
+        ticket.role === "joiner"
+          ? ticket.issued === started
+          : game.f.created
+            ? ticket.issued === game.f.created
+            : ofCode(ticket.issued, started);
+      if (mine) return this.takeSeat(s, ticket, started, game, true, floor);
+      return ticket.role === "creator" ? inUse() : expired();
+    }
+    if (ticket.role === "joiner") {
+      // A join attempt cannot be resumed before the start. With nobody in the room, though, the
+      // object may have restarted after the start: the creator is not back yet.
+      if (view.creator || now >= ticket.issued + SEAT_WAIT_MS) return expired();
+      this.count("resumes.notYet");
+      return this.close([{ s, code: "not-yet" }]);
+    }
+    return this.backToWaiting(s, ticket, view, inUse);
+  }
+
+  /** The waiting creator takes its seat in the game its code started (it gets its seat ticket). */
+  private async promote(creator: Socket, started: number): Promise<void> {
+    creator.f.kind = "seat";
+    creator.f.started = started;
+    creator.f.joined = started;
+    creator.f.reported = Date.now();
+    this.last = Math.max(this.last, started);
+    this.save(creator);
+    await this.giveSeat(creator);
+  }
+
+  /** Closes `old` (4001): the new socket has taken its place, and its counts. */
+  private replace(s: Socket, old: Socket): void {
+    this.absorb(s, old.f);
+    old.f.gone = true;
+    this.save(old);
+    this.count("resumes.replaced");
+    this.count(closeKey(CLOSE_CODES.replaced));
+    sayError(old.ws, "replaced");
+  }
+
+  /**
+   * The socket takes the ticket's seat in the game that started at `started`.
+   * A valid stamp floor (a stamp this room gave, with its frame's hash) keeps
+   * new stamps above every stamp of this game, even in a new instance of the
+   * object on a machine whose clock is behind.
+   */
+  private async takeSeat(
+    s: Socket,
+    ticket: Ticket,
+    started: number,
+    game: Socket | undefined,
+    giveTicket: boolean,
+    floor: Bytes | null,
+  ) {
+    const role = ticket.role;
+    const floorStamp = floor ? await readFloor(this.secrets(), s.f.room, started, floor) : null;
+    this.last = Math.max(this.last, started, floorStamp ?? 0);
+    const old = seatOf(this.view(), role);
+    s.f.kind = "seat";
+    s.f.role = role;
+    s.f.started = started;
+    // What the room knows of the session; a creator's code ticket also tells which code it was.
+    s.f.created = game?.f.created || (ticket.kind === 1 && role === "creator" ? ticket.issued : 0);
+    s.f.joined = started;
+    s.f.game = game?.f.game ?? 0;
+    s.f.resumes = (game?.f.resumes ?? 0) + 1;
+    s.f.reported = Date.now();
+    if (old) this.replace(s, old);
+    this.save(s);
+    this.count("resumes.ok");
+    const other = seatOf(this.view(), otherRole(role));
+    const here = other?.f.kind === "seat" && other.f.started === started ? other : undefined;
+    if (here) {
+      here.f.resumes = s.f.resumes;
+      this.save(here);
+    }
+    if (giveTicket) await this.giveSeat(s);
+    this.send(s, "resumed", {
+      role,
+      state: "started",
+      peer: here ? "here" : "away",
+      expires: started + ROOM_LIFE_MS,
+    });
+    if (here && !old) this.send(here, "peer", { state: "here" });
+  }
+
+  /** The creator comes back to its waiting room (or the room starts again from its code ticket). */
+  private async backToWaiting(s: Socket, ticket: Ticket, view: View, inUse: () => Promise<void>) {
+    const old = view.creator;
+    if (old && old.f.created !== ticket.issued) return inUse();
+    this.last = Math.max(this.last, ticket.issued);
+    s.f.kind = "waiting";
+    s.f.role = "creator";
+    s.f.created = ticket.issued;
+    s.f.attempts = old?.f.attempts ?? 0;
+    if (old) {
+      this.replace(s, old);
+      // A join in progress cannot go on without the creator's handshake state.
+      if (view.joiner) {
+        this.absorb(s, view.joiner.f);
+        view.joiner.f.gone = true;
+        this.save(view.joiner);
+        this.count(closeKey(CLOSE_CODES["creator-away"]));
+        sayError(view.joiner.ws, "creator-away");
+      }
+    }
+    this.save(s);
+    this.count("resumes.ok");
+    if (s.f.attempts >= JOIN_ATTEMPTS) {
+      this.count("codes.usedUp");
+      return this.close([{ s, code: "used-up" }]);
+    }
+    this.send(s, "resumed", {
+      role: "creator",
+      state: "waiting",
+      peer: "none",
+      expires: s.f.created + CODE_LIFE_MS,
+    });
+  }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "eighth-rank"
-version = "0.5.0"
+version = "0.6.0"
 description = "Open-source, offline chess learning app"
 authors = ["8th Rank contributors"]
 license = "GPL-3.0-or-later"
@@ -26,6 +26,14 @@ dev-tools = []
 # EIGHTH_RANK_UPDATE_TEST_DIR and follows the instructions it finds there
 # (check, install, report), so an update runs without a person.
 update-test = []
+# TEST ONLY, never in a release: online play against a local relay and two
+# windows side by side (docs/online-bindings.md, "Test builds"). With it, and
+# only with it: the relay address from EIGHTH_RANK_ONLINE_RELAY (plain ws://
+# to this computer allowed), the version gate skipped with
+# EIGHTH_RANK_ONLINE_SKIP_GATE=1, the window title's label from
+# EIGHTH_RANK_WINDOW_LABEL, and the command online_test_log. The release
+# workflow checks that its programs contain none of these names.
+online-test = []
 
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
@@ -37,7 +45,7 @@ log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "macros", "time", "net"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
 uuid = { version = "1.29.3", features = ["v7"] }
@@ -63,6 +71,26 @@ tauri-plugin-updater = "=2.14.1"
 tauri-plugin-process = "=2.4.0"
 tauri-plugin-opener = "=2.7.3"
 
+# Online play with a friend (src/online/, docs/online-play.md): the key
+# exchange (SPAKE2, RustCrypto, behind our own `Pake` interface in
+# online/pake.rs), key derivation (HKDF-SHA256), key confirmation (HMAC-SHA256)
+# and sealing each frame (XChaCha20-Poly1305). Pre-1.0: pinned to exact versions.
+spake2 = "=0.4.0"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
+# Random nonces, codes and secrets from the operating system.
+getrandom = "=0.4.4"
+# The relay's receipts and tickets travel as base64url (docs/online-relay-protocol.md).
+base64 = "=0.23.1"
+# The connection to the relay (online/transport.rs): a WebSocket over TLS,
+# with the rustls (aws-lc-rs) already in the build and Mozilla's root
+# certificates. Pre-1.0: pinned.
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+webpki-roots = "1.0.12"
+
 # Speaking with a natural voice (prototype, voice/tts.rs): eSpeak NG's text to
 # phonemes (a pure-Rust port, GPL-3.0-or-later; its English data is compiled
 # in) and ONNX Runtime for the Piper and Kokoro voices. `ort` downloads a
@@ -78,16 +106,29 @@ espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled
 tauri = { version = "2.13.0", features = ["test"] }
 tempfile = "3.27.0"
 hex = "0.4.3"
-tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "rt-multi-thread", "macros", "time", "net", "test-util"] }
 hound = "3"
 # Signs fake updates with a throwaway key in the update tests (updates.rs).
 minisign = "=0.10.0"
-base64 = "=0.23.1"
 # The opener plugin's URL scope matching (capabilities/default.json tests).
 glob = "=0.3.4"
+# Property tests of online play: frames, codes and the session against any bytes.
+proptest = "=1.12.0"
 
 # Likewise eSpeak NG's text to phonemes (about 1 ms a phrase optimised).
 [profile.dev.package.espeak-ng]
+opt-level = 3
+
+# Online play's cryptography, optimised in debug builds too: the simulated
+# network seals, opens and hashes every frame of thousands of games per test
+# run (src/online/sim.rs).
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
 opt-level = 3
 
 [profile.release]

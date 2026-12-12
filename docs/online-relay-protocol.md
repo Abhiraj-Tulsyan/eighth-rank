@@ -1,0 +1,510 @@
+# Online play: the app ↔ relay contract (protocol 1)
+
+The exact wire contract between 8th Rank and the online-play relay
+(`workers/online-relay/`). The design and its reasons are in
+[online-play.md](online-play.md) (§3 codes, §4 handshake, §5 relay, §7 frames,
+§14 budget). Where the design left a detail open, the decision is marked
+**Decided:** here.
+
+Conventions:
+
+- All integers on the wire are **big-endian** (network order). **Decided:** this
+  includes the sealed frame header of §7 (game `u32`, sequence `u64`).
+- Times are **relay time**: milliseconds since the Unix epoch (UTC), from the
+  relay's `Date.now()`. Every relay message that carries `now` gives the relay's
+  time when it was sent, so the app can estimate relay time.
+- `base64url` means RFC 4648 §5 without padding.
+- Roles: `creator` = 0, `joiner` = 1 (the same numbers as the frame's sender byte).
+- A room is the first 5 characters of the game code, **uppercase canonical
+  Crockford base32** (`0-9 A-H J K M N P-T V-Z`; the app normalises before
+  connecting). The relay refuses anything else.
+
+## 1. Addresses
+
+```
+wss://relay.8thrank.app/v1/create/<room>
+wss://relay.8thrank.app/v1/join/<room>
+wss://relay.8thrank.app/v1/resume/<room>
+```
+
+- Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.1`**
+  (`Sec-WebSocket-Protocol`). The relay answers with that subprotocol.
+- The relay is only on `relay.8thrank.app` (custom domain; `workers.dev` is off).
+  Tests use a local address; the app must take the base URL from one constant.
+- No query string is needed; one is ignored.
+- `GET /v1/stats` is the owner's read of the daily health numbers
+  ([online-relay-stats.md](online-relay-stats.md)); the app never calls it.
+- The headers `x-relay-carry` and `x-relay-country` are the relay's own (the
+  Worker sets them for the room); whatever an app sends under those names is
+  replaced.
+
+**Answers before any WebSocket exists** (plain HTTP, JSON body
+`{"error":"<text>"}`; these mean "not our app" or a bug):
+
+| Status | When |
+|---|---|
+| 404 | path is not `/v<n>/…`, or for `v1`: endpoint not `create`/`join`/`resume`, or room not 5 canonical characters |
+| 405 | method is not `GET` (`Allow: GET`) |
+| 426 | not a WebSocket upgrade (`Upgrade: websocket` missing) |
+| 400 | `v1` path without the subprotocol `eighth-rank.1` offered |
+
+Everything else gets a WebSocket, and a refusal is a WebSocket close with a code
+from [§7](#7-close-codes-and-errors).
+
+**Order of checks** (the first that fails decides): path shape → method → upgrade →
+**per-address limit** (4429) → **version** (any `/v<n>/` with `n ≠ 1`: close
+4426; the relay echoes an offered `eighth-rank.<n>` subprotocol so the client's
+handshake completes and it can read the close code) → subprotocol (400) → endpoint
+and room (404) → relay configured (4500) → the room.
+
+**Per-address limit:** 30 new connections a minute per address, counted by
+Cloudflare's Rate Limiting binding under a salted SHA-256 of the address (as the
+error relay does). Counts are per Cloudflare location and approximate.
+
+## 2. Messages on a socket
+
+| Direction | WebSocket frame | What |
+|---|---|---|
+| app → relay | binary | a handshake frame (5–64 bytes) or a sealed frame (296 or 320 bytes) |
+| app → relay | text | a control message: UTF-8 JSON object, **at most 256 bytes**, with a string `type` |
+| app → relay | text `ping` | answered `pong` by the runtime itself (see [§8](#8-pings)) |
+| relay → app | binary | a forwarded handshake frame (5–64 bytes, unchanged) or a stamped sealed frame (320 bytes: receipt, then frame) |
+| relay → app | text | a control message (JSON, `type` first) or `pong` |
+
+Anything else (an empty frame, a binary frame of another size, a text frame over
+256 bytes, text that is not a JSON object with a known `type`, a known message in
+the wrong state) closes the socket with **4400**. Exception, the **late
+messages of a join**: a creator's handshake frame, `start` or `failed` for a
+join attempt that has already ended (its attempt number is below the current
+one, or no join is in progress and it names an attempt that was used) is dropped
+quietly, with no answer: the creator sent it before it heard `peer left`. An
+attempt that never began is still a breach (4400).
+
+The app must ignore unknown fields in relay messages, and ignore relay messages of
+an unknown `type` (later relays may add some). The relay ignores unknown fields in
+app messages.
+
+**Rate per connection:** a token bucket of 20, refilled at 5 a second: every
+message from the app (binary or text, but not protocol pings or the text `ping`)
+takes one. A message that finds the bucket empty is **dropped** (not forwarded,
+not acted on) and the relay answers
+`{"type":"error","code":"rate","game":g,"seq":s,"now":…}` (`game` and `seq` only
+when the dropped message was a sealed frame). **The socket stays open**: `rate`
+is the only `error` that is not followed by a close. The app sends that frame
+again later. **50 drops in a row** (no accepted message between them) close the
+socket with 4400 `too-fast`. The app keeps at most 16 frames pending and resends
+at most 4 a second, so it never reaches the limit.
+
+## 3. Frames
+
+### 3.1 Handshake frame (app → relay → other app, unchanged)
+
+| Bytes | Field |
+|---|---|
+| 0 | protocol version: `1` |
+| 1 | kind: `1` (handshake) |
+| 2 | sender: `0` creator, `1` joiner (must be the socket's own role) |
+| 3 | the join attempt it belongs to: `1`–`3` (from `joined` / `peer joining`) |
+| 4–… | payload, 1–60 bytes (a SPAKE2 message, 33 bytes; a confirmation MAC, 32 bytes) |
+
+Total 5–64 bytes. Allowed **only while a join is in progress** (after `joined` /
+`peer joining`, before the tickets). The relay checks bytes 0–3 and the size,
+then forwards the frame unchanged to the other seat. No stamp, no receipt.
+**Decided (2026-12-12):** byte 3 is the join attempt, so a creator's frame that
+was on its way when its attempt ended is never forwarded to the next joiner:
+the relay forwards a creator's frame only if it names the current attempt, drops
+one of an earlier attempt quietly, and closes 4400 for any other. A joiner's
+frame must name its own attempt. (Byte 3 of a sealed frame stays `0`.)
+
+### 3.2 Sealed frame (app → relay)
+
+The 296-byte frame of design §7: version `1`, kind `2`, sender, reserved `0`,
+game (`u32`, bytes 4–7), sequence (`u64`, bytes 8–15), nonce (16–39),
+ciphertext and tag (40–295). The relay checks bytes 0–3 (version 1, kind 2, the
+socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
+a JSON number), reads game and sequence for the receipt, and never looks at the
+rest. Allowed only after the game started (the tickets were given).
+
+**Sequence 0 is an unsequenced sync** (it is never acknowledged or resent by the
+apps). The relay treats it like any other sealed frame: it is valid, stamped,
+forwarded, and **gets a receipt** (`seq: 0`), which gives the sender a fresh
+relay time and the friend's here/away state. The relay checks no order of
+sequence numbers at all.
+
+- **296 bytes:** a new frame. The relay stamps it.
+- **320 bytes:** the 296-byte frame followed by its 24-byte **receipt** (a
+  resend). If the receipt is valid for this frame, room and session (under
+  `RELAY_SECRET` or `RELAY_SECRET_OLD`), the frame is forwarded with the
+  receipt's original stamp. **Decided:** if the receipt is not valid (forged,
+  another room or session, a secret changed twice since), the frame is treated
+  as new: stamped now, with a new receipt. It is not a protocol error.
+
+### 3.3 Stamped frame (relay → other app), 320 bytes
+
+| Bytes | Field |
+|---|---|
+| 0–7 | stamp `T`: `u64`, relay time in ms |
+| 8–23 | the receipt's MAC (16 bytes): bytes 0–23 are the frame's whole receipt ([§3.4](#34-receipt-24-bytes)) |
+| 24–319 | the 296-byte sealed frame, unchanged |
+
+So the receiver holds, for every frame, a stamp the relay can check (a stamp
+floor on resume, [§5.4](#54-resume)). Note the order: **the app sends** frame
+then receipt (a resend, §3.2); **the relay forwards** receipt then frame.
+
+An app tells the two binary kinds it receives apart by size: 320 bytes is stamped
+and sealed, 5–64 bytes is a handshake frame.
+
+**Stamps:** `T = max(Date.now(), last + 1)`, where `last` is the highest stamp or
+session time this room has given or been shown in a valid ticket or stamp floor.
+Stamps are strictly increasing within one life of the room's object, also across
+hibernation (`last` is kept in the sockets' attachments). After a restart (or
+when both seats were gone, so nothing was left to rebuild from), every new stamp
+is above the ticket's `issued` and every floor shown since; it can **equal** a
+stamp given before the restart to a frame the resuming app never saw (the relay
+keeps nothing). So two frames of **different senders** may share a stamp; the
+apps' order `(stamp, sender, seq)` stays total and the same on both sides. A
+sender's own frames never share a stamp (its floor covers them). A resend with a
+valid receipt keeps its original `T` and does not move `last`.
+
+### 3.4 Receipt, 24 bytes
+
+| Bytes | Field |
+|---|---|
+| 0–7 | stamp `T` (`u64`, ms) |
+| 8–23 | MAC: the first 16 bytes of `HMAC-SHA256(key, "eighth-rank receipt 1" ‖ room ‖ u64(session) ‖ u64(T) ‖ SHA-256(frame))` |
+
+- `"eighth-rank receipt 1"`: those 21 ASCII bytes; `room`: the 5 ASCII bytes;
+  `session`: the seat session's start time (the `started` of the tickets), 8
+  bytes; `T`: 8 bytes; `SHA-256(frame)`: 32 bytes, over the 296-byte frame.
+- Because the frame's header is hashed, a receipt is bound to the sender, game and
+  sequence; because `session` is in it, a receipt from an earlier room with the same
+  5 characters does not work.
+- To the app a receipt is opaque: it keeps the 24 bytes with the frame, appends
+  them when it sends the frame again, and can show it (with the frame's SHA-256)
+  as a stamp floor. A receipt the app received with a forwarded frame works the
+  same way: the MAC covers the frame, not who sent it.
+
+### 3.5 Tickets, 28 bytes
+
+| Bytes | Field |
+|---|---|
+| 0 | version: `1` |
+| 1 | kind: `1` code ticket (before the game starts), `2` seat ticket |
+| 2 | role: `0` creator, `1` joiner |
+| 3 | reserved: `0` |
+| 4–11 | `issued`: `u64`, relay ms |
+| 12–27 | MAC: the first 16 bytes of `HMAC-SHA256(key, "eighth-rank ticket 1" ‖ room ‖ bytes 0–11)` |
+
+- `"eighth-rank ticket 1"`: those 20 ASCII bytes; `room`: 5 ASCII bytes.
+- **Code ticket** (kind 1): given to the creator in `created` (`issued` = the
+  room's creation time) and to the joiner in `joined` (`issued` = the start of
+  that join attempt). Valid **30 minutes** from `issued`. It lets the creator get
+  back to a waiting room, and lets either side take its seat if its connection
+  dropped between `start` and its `ticket` (**Decided**, so that race cannot lose
+  a game).
+- **Seat ticket** (kind 2): given to both at `start`. Its `issued` is the game's
+  **session**: **the `issued` of the joiner's code ticket of the attempt that
+  became the game** (the moment that join began; **Decided 2026-12-12**, so a
+  joiner's code ticket names its game exactly, even in a room rebuilt after a
+  restart). Valid **12 hours** from `issued`.
+- On the wire, in JSON: base64url, 38 characters. The app stores it as given and
+  sends it back in `resume`.
+
+### 3.6 The key
+
+`key` is the UTF-8 bytes of the secret `RELAY_SECRET`. The relay signs with
+`RELAY_SECRET` and accepts a MAC under `RELAY_SECRET` or, if set,
+`RELAY_SECRET_OLD` (for changing the secret without breaking running games). The
+app never needs the key.
+
+## 4. Control messages
+
+All JSON. Times are relay ms. `ticket` and `receipt` values are base64url.
+
+### 4.1 App → relay
+
+| `type` | Fields | Who, when | Effect |
+|---|---|---|---|
+| `resume` | `ticket`: string; `floor`: string, optional (a stamp floor, below) | the **first** message on `/resume`, within 10 s | takes the seat the ticket names ([§5.4](#54-resume)) |
+| `start` | `attempt`: number (the join attempt, from `peer joining`) | creator, during a join, **after** it sent its confirmation frame | the relay counts the game and gives both seats a seat ticket, or refuses with `full`; for an attempt that has ended: dropped quietly (§2) |
+| `failed` | `attempt`: number | creator, during a join, when the joiner's confirmation was wrong | the joiner is closed 4401; the creator is closed 1000 (the code is burned); for an attempt that has ended: dropped quietly |
+| `cancel` | – | creator, while waiting or during a join | any joiner is closed 4410 (`cancelled`); the creator is closed 1000 |
+
+**Stamp floor** (`floor` in `resume`): base64url (75 characters) of 56 bytes, the
+24-byte receipt of a frame of this game followed by the 32-byte SHA-256 of that
+296-byte frame. The app sends the one with the **highest stamp** it holds, from a
+frame it sent (its `receipt`) or received (bytes 0–23 of the stamped frame). The
+relay checks it exactly as it checks a receipt (§3.4) for the seat's session; if
+it is valid, every stamp the room gives from then on is above it. A floor that
+does not verify is ignored (the resume goes on). The ticket's own `issued` is
+always a floor too. With a code ticket into a waiting room, `floor` is ignored.
+
+### 4.2 Relay → app
+
+| `type` | Fields | When |
+|---|---|---|
+| `created` | `ticket` (code ticket), `expires` (issued + 30 min), `now` | first message on `/create` |
+| `joined` | `ticket` (code ticket), `expires`, `attempt` (this join attempt, 1–3), `now` | first message on `/join` |
+| `peer` | `state`, `now`; with `state` `joining`: also `attempt` (1–3); with `left`: also `attempts` (join attempts used, 1–3) | see below |
+| `ticket` | `role` (`"creator"`/`"joiner"`), `ticket` (seat ticket), `started` (the session), `expires` (started + 12 h), `now` | to both seats when the game starts; again after a code-ticket resume into a started game |
+| `receipt` | `game`, `seq` (numbers, from the frame), `stamp` (T), `peer` (`"here"`/`"away"`), `receipt` (24 bytes, base64url) | to the sender, for every sealed frame |
+| `resumed` | `role`, `state` (`"waiting"`/`"started"`), `peer` (`"here"`/`"away"`; `"none"` while waiting), `expires`, `now` | after a valid `resume` |
+| `error` | `code` (string, [§7](#7-close-codes-and-errors)), `now`; with `full`: also `reason` (`"cap"`/`"requests"`) and `opensAt`; with `rate`: also `game` and `seq` of the dropped sealed frame | just before the relay closes a socket with a 4xxx code; or, with `code` `"rate"`, when a message over the rate was dropped (**no close**, §2) |
+
+`peer` states:
+
+| `state` | To | When |
+|---|---|---|
+| `joining` | creator | a joiner connected; the creator starts its SPAKE2 |
+| `left` | creator | the joiner's socket closed before `start`; the room waits again (or, after the third attempt, is closed 4410 `used-up`) |
+| `here` | a seat | the other seat came back (`resume`) |
+| `away` | a seat | the other seat's socket closed |
+
+`receipt.peer` is `here` when the frame was forwarded to the other seat and `away`
+when the other seat had no socket: then the frame was **not delivered** (the relay
+keeps nothing), and the app sends it again (with its receipt) when `peer here`
+arrives.
+
+Examples:
+
+```json
+{"type":"created","ticket":"<38 base64url characters>","expires":1765401800000,"now":1765400000000}
+{"type":"receipt","game":1,"seq":7,"stamp":1765400012345,"peer":"here","receipt":"<32 base64url characters>"}
+{"type":"error","code":"full","reason":"cap","opensAt":1765411200000,"now":1765400000000}
+```
+
+## 5. The flows
+
+### 5.1 Create
+
+1. The creator connects to `/v1/create/<room>`. It sends nothing first.
+2. If any connection holds a seat in the room (a waiting creator or a game): close
+   **4409** `in-use`; the app draws another code (silently).
+3. The relay asks the budget whether a game could start today. No: `error full`,
+   close **4503**.
+4. Otherwise `created` with the code ticket. The room waits for 30 minutes.
+5. While waiting the creator may send only `cancel`. Protocol pings keep the
+   socket alive. If its connection drops, it comes back with `resume` and its
+   code ticket. The room keeps the code's 30 minutes and its join attempts while
+   the relay still holds the old connection (even a half-open one it has not
+   noticed yet): if those attempts are **all used** (joins the creator never saw
+   counted too), the resume gets `error` `used-up` and close **4410**, as when the
+   third attempt's joiner leaves, and the app ends the code (offering a new one).
+   Once the relay has closed or dropped the old connection, the room is empty and
+   **keeps nothing** (no storage): the resume starts the code again from its
+   ticket, with no attempts used and the same 30 minutes.
+
+### 5.2 Join and the handshake
+
+1. The joiner connects to `/v1/join/<room>`. It sends nothing first.
+2. Refusals: no creator waiting → **4404** `not-found`; the game already started
+   → **4424** `started`; the code is older than 30 minutes → **4410** `expired`
+   (the creator is closed 4410 `expired` too); another join in progress and less
+   than 60 s old → **4423** `busy` (an older one is closed 4408 `timeout` and
+   this join goes on); 3 attempts already used → **4410** `used-up`.
+3. Otherwise the attempt counts (1 of 3): the joiner gets `joined` (with its code
+   ticket and the attempt number), the creator gets `peer joining` (with the same
+   number).
+4. Handshake frames flow both ways, forwarded unchanged, each with the attempt in
+   byte 3: each SPAKE2 message, then the joiner's confirmation.
+5. The creator checks the joiner's confirmation.
+   - **Wrong:** the creator sends `failed` (with the attempt). The joiner is closed **4401**
+     `wrong-code`, the creator **1000**. The code is dead; the creator makes a new
+     one.
+   - **Right:** the creator sends its own confirmation **as a handshake frame
+     first**, then `start` (with the attempt).
+6. On `start` the relay asks the budget to count the game. Refused: both get
+   `error full` and are closed **4503**. Counted: both get `ticket` (their seat
+   ticket; the same `started`), and from now on only sealed frames are allowed.
+   Handshake frames after `start` close the socket 4400. If one side's socket was
+   already lost, the other gets `peer away` right after its `ticket`; the lost
+   side takes its seat later with its code ticket (§5.4).
+7. Between `start` and `ticket` neither app sends anything.
+8. If the joiner's socket closes during the join, the creator gets `peer left`
+   and the room waits again; after the third attempt the creator gets
+   `error used-up` and is closed **4410**. If the creator's socket closes during a
+   join, the joiner is closed **4402** `creator-away` (the attempt is used).
+
+### 5.3 The game
+
+- Each seat sends sealed frames. For each one the relay replies to the sender with
+  `receipt` and forwards the stamped frame to the other seat if it is there.
+- A seat whose socket closes: the other gets `peer away`. A seat that resumes: the
+  other gets `peer here`.
+- The room lives **12 hours** from `started`. After that any message closes both
+  sockets **4410** `expired`, and seat tickets no longer work.
+- **Leaving:** when the app leaves the room for good (the game is over and the
+  player leaves, or no rematch), it closes the socket with **1000**. Any other
+  close (or none) is a lost connection: the other seat sees `peer away` either
+  way, but the relay's numbers count only a 1000 close of the last seat as a game
+  that ended normally.
+
+### 5.4 Resume
+
+1. Connect to `/v1/resume/<room>`, then send
+   `{"type":"resume","ticket":"…","floor":"…"}` (`floor` optional, §4.1) as the
+   first message within 10 s (else **4408** `timeout`, checked when the next
+   event reaches the room). Any other first message: **4400**.
+2. A ticket that does not decode to 28 bytes, has a wrong version, kind, role or
+   reserved byte, or a MAC that fails under both secrets: **4403** `bad-ticket`.
+   One older than its life (30 min code / 12 h seat): **4410** `expired`.
+3. **Seat ticket:** if the room holds a game with another session: **4409**
+   `in-use`. Otherwise the socket takes the seat; any older socket on that seat
+   is closed **4001** `replaced`; the app gets `resumed` (`state: "started"`),
+   the other seat gets `peer here`. This also works when the room's object was
+   restarted and is empty: the ticket alone rebuilds the seat. If the room holds
+   a waiting creator (it came back first after a restart, with its code ticket)
+   and a **joiner's** seat ticket arrives for a game that began within that code's
+   30 minutes, the waiting creator takes its seat too: it gets `ticket` (its seat
+   ticket), then `peer here`. Any other waiting session: **4409**.
+4. **Code ticket, creator:** if the creator is waiting in this same room session
+   (or the room is empty), the socket becomes the waiting creator (`resumed`,
+   `state: "waiting"`, `peer: "none"`); an older creator socket is closed 4001,
+   and a join in progress is closed 4402. If the game already started from this
+   code, the socket takes the creator's seat and gets `ticket`, then `resumed`.
+   In a room rebuilt from the joiner's seat ticket (the relay no longer knows the
+   code), "from this code" means the game began within the code's 30 minutes
+   (after its `issued`). Otherwise **4409**.
+5. **Code ticket, joiner:** if the room's game has the session equal to the
+   ticket's `issued` (that very join attempt became the game), the socket takes
+   the joiner's seat (`ticket`, then `resumed`), also in a room rebuilt from the
+   creator's seat ticket after a restart. A join attempt cannot be resumed before
+   `start`: with a creator waiting, or another game, **4410** `expired` (join
+   again). With **nobody** in the room (the object may have restarted before the
+   creator came back): **4408** `not-yet`: resume again with the usual backoff;
+   after 5 minutes from the ticket's `issued` the answer becomes 4410.
+6. **A refused resume changes nothing**: only the new socket is closed; the room
+   (its seats, its waiting creator, its stamps) is as before.
+7. The app then sends its pending frames again, each with its receipt if it has
+   one (at most 16 pending, at most 4 a second).
+
+## 6. The budget
+
+Before `created` and at `start` the room asks the Budget object. A new game is
+refused when either:
+
+- **cap:** games started today (UTC) ≥ `DAILY_GAME_CAP` (5,000), or
+- **requests:** measured Durable Object requests today + the estimate for the games
+  still running and for this new game ≥ 70% of `DAILY_REQUEST_ALLOWANCE`
+  (100,000).
+
+The refusal is `{"type":"error","code":"full","reason":"cap"|"requests","opensAt":<next 00:00 UTC in ms>,"now":…}`
+and close **4503**. Running games are never stopped by the budget. Details and
+numbers: `workers/online-relay/src/budget.ts`.
+
+## 7. Close codes and errors
+
+**The app acts on the `error` message.** The close frame follows at once, but a
+runtime may complete the closing handshake (and the TCP connection) later: in
+workerd, a hibernatable socket that never sent a message is torn down about 10 s
+after the close frame. The close frame itself arrives at once (tungstenite yields
+it as it comes).
+
+Before every close with a 4xxx code the relay sends `{"type":"error","code":…}`;
+the close reason is the same `code` string (for 4400 that is the detail:
+`bad-frame`, `bad-json`, …). The **close code** is authoritative. The one `error`
+without a close is `rate` (§2).
+
+| Close | `code` | To whom, when | What the app does / says |
+|---|---|---|---|
+| 1000 | `done` | the creator, after its `cancel` or `failed` | nothing; the room is gone |
+| 4001 | `replaced` | a seat, when a newer connection took it with a ticket | stop using this connection; do not reconnect (the newer one is the app's own) |
+| 4400 | `bad-frame`, `bad-json`, `not-allowed`, `bad-first`, `too-fast` | anyone who broke this contract (`too-fast`: 50 messages in a row dropped for the rate) | a bug: "Something went wrong with the online game"; may resume once with the ticket |
+| 4401 | `wrong-code` | the joiner, after the creator's `failed` | "That code did not work." |
+| 4402 | `creator-away` | the joiner, when the creator's socket closed during the join | "Your friend's connection dropped. Try again." (join again) |
+| 4403 | `bad-ticket` | `/resume` with a ticket that is not valid | the game cannot be resumed; save it unfinished |
+| 4404 | `not-found` | `/join` when no creator is waiting | "This code is not in use. Ask your friend for a new one." |
+| 4408 | `timeout`, `not-yet` | `/resume` without `resume` in 10 s; a join idle for 60 s that a newer join replaced; a joiner's code ticket into an empty room (§5.4) | reconnect / join again; `not-yet`: resume again with backoff |
+| 4409 | `in-use` | `/create` on a room in use; a resume into another session | create: draw another code; resume: the game cannot be resumed |
+| 4410 | `expired`, `used-up`, `cancelled` | a code past 30 min; the third attempt used; the creator cancelled; a room past 12 h; an expired ticket | joiner: "This code is not in use. Ask your friend for a new one."; creator: make a new code; seat: the room's 12 hours are over |
+| 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
+| 4424 | `started` | `/join` after the game started | "This game has already started." |
+| 4426 | `version` | any `/v<n>/` other than `v1` | "Update to play online" |
+| 4429 | `rate-limited` | more than 30 new connections a minute from the address | "Too many attempts from your network. Try again in a minute." |
+| 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes |
+| 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
+
+Codes the runtime may give: 1001 (going away: the relay was updated or restarted;
+resume), 1006 (connection lost; resume).
+
+## 8. Pings
+
+- The app sends a WebSocket **protocol ping every 25 s**. The runtime answers with
+  a pong without waking the room, and pings are not billed.
+- **Decided:** a text frame that is exactly `ping` is answered with the text `pong`
+  by the runtime's auto-response (`setWebSocketAutoResponse`), also without
+  waking the room or using the rate bucket. The app may use it if a proxy hides
+  protocol pongs.
+- No pong within 10 s: the app treats the connection as lost and resumes.
+
+## 9. What the relay keeps
+
+- Per socket, in its WebSocket attachment (lost when the socket closes): room,
+  role, kind (waiting / joining / seat), the session times, join attempts, the
+  rate bucket, the last stamp, and request counts not yet reported to the budget.
+- Per socket also: the connection's country (2 letters, for the daily count of
+  games per country) and counts not yet reported; all gone with the socket.
+- Nothing in Room storage, no alarms, no logs. The Budget object keeps one row per
+  UTC day for 90 days: the budget's numbers and the health numbers, totals only
+  ([online-relay-stats.md](online-relay-stats.md)).
+
+## 10. Decisions taken here (not in the design)
+
+1. Big-endian integers everywhere, including the sealed header.
+2. A handshake frame has the same 4-byte header as a sealed frame (kind 1; byte 3
+   the join attempt since item 16) and
+   1–60 payload bytes.
+3. The creator sends its confirmation **before** `start`; handshake frames are
+   only allowed until the tickets are given.
+4. Code tickets (kind 1) for both sides, valid 30 min, so a socket lost between
+   `start` and `ticket` can still take its seat; the creator also uses its code
+   ticket to come back to a waiting room.
+5. MACs are HMAC-SHA256 truncated to 16 bytes; the receipt also binds the session
+   start, so a room name used again later cannot reuse old receipts or tickets.
+6. A resend with a receipt that does not verify is stamped as a new frame, not
+   refused.
+7. Refusals after the upgrade are close codes (with an `error` message first), so
+   the app reads one thing; only non-app requests get HTTP errors.
+8. A join in progress expires after 60 s if another joiner arrives; a resume
+   socket must send `resume` within 10 s. Both are checked when an event
+   arrives (no alarms).
+9. The budget is asked at `create` (no count) and counts at `start`. Rematches
+   in the same room are not new games for the cap; their requests are measured.
+10. Text `ping` → `pong` by auto-response, besides protocol pings.
+11. Sequence numbers must be below 2^53, so they fit in JSON.
+
+**Changed on 2026-12-12** (after the reliability research, `docs/online-testing.md`):
+
+12. The relay forwards each sealed frame with its whole receipt: 320 bytes
+    (stamp 8, MAC 16, frame 296) instead of 304, so receivers hold checkable
+    stamps.
+13. `resume` takes an optional stamp `floor` (a receipt plus its frame's
+    SHA-256); a valid one keeps the room's new stamps above it, even after the
+    object was restarted elsewhere. The ticket's `issued` is a floor as well.
+14. Sequence 0 marks an unsequenced sync: stamped, forwarded and given a
+    receipt like any sealed frame.
+15. Over the rate, a message is dropped with `error` `rate` (and the frame's
+    `game` and `seq`), and the socket stays open; only 50 drops in a row close
+    it (4400 `too-fast`).
+16. **Join attempts are numbered** (2026-12-12, after the Rust helper's
+    simulation found an honest creator closed 4400): `joined` and `peer joining`
+    carry `attempt` (1–3); byte 3 of every handshake frame and the `attempt`
+    field of `start` and `failed` name it. A creator's message for an attempt
+    that has ended is dropped quietly (not answered, not forwarded), whether the
+    room is waiting again or a newer join has begun.
+17. **Resuming into a room rebuilt after a restart** (2026-12-12, after the Rust
+    helper's soak lost a game when the object restarted between `start` and the
+    joiner's `ticket`): the game's session is the joiner's attempt (`started` =
+    the joiner's code ticket's `issued`), so the joiner's code ticket is checked
+    exactly, with no time window (a window would also admit an earlier failed
+    attempt's ticket). A joiner's code ticket into an empty room gets 4408
+    `not-yet` (resume again) for 5 minutes; a creator's code ticket into a game
+    rebuilt without its code is accepted if the game began within the code's 30
+    minutes; a joiner's seat ticket brings a creator that came back first with its
+    code ticket into the game. A refused resume never leaves anything behind.
+18. **A code's join attempts and the creator's resume** (2026-12-12, after the
+    soak): a creator's code-ticket resume into a room whose join attempts are all
+    used gets `used-up` 4410. The relay can only know the count while it still
+    holds the creator's old connection; once the room is empty, a code-ticket
+    resume starts the code again (the relay keeps nothing). A conformance model
+    must forget a room's attempts when its last connection is gone.

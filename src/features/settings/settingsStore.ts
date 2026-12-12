@@ -26,6 +26,16 @@ export interface Settings {
   friendTimeControl: TimeControl | null;
   /** …and whether the board turns for each player. */
   friendTurnBoard: boolean;
+  /** The last choices for a game made in "Play a friend online": the time control (always one)… */
+  onlineTimeControl: TimeControl;
+  /** …and the colour asked for. */
+  onlineColor: "white" | "black" | "random";
+  /**
+   * The Games row of the online game going on, so a game returned to after a
+   * restart keeps its row: the game's start (ms) and number in its room, and
+   * the row's id. Null when none.
+   */
+  onlineSavedGame: { startedAt: number; game: number; id: string } | null;
   /** Display only: shown or hidden at any time, never part of a game. */
   showEvalBar: boolean;
   showEngineLines: boolean;
@@ -75,6 +85,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   newGameLevel: 3,
   friendTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
   friendTurnBoard: false,
+  onlineTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
+  onlineColor: "random",
+  onlineSavedGame: null,
   showEvalBar: true,
   showEngineLines: false,
   engineLineCount: 3,
@@ -139,6 +152,18 @@ export const SETTING_DEFINITIONS: Definitions = {
   friendTurnBoard: {
     key: "play.friend.turnBoard",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
+  },
+  onlineTimeControl: {
+    key: "play.online.timeControl",
+    parse: (v) => parseTimeControl(v) ?? undefined,
+  },
+  onlineColor: {
+    key: "play.online.color",
+    parse: (v) => (v === "white" || v === "black" || v === "random" ? v : undefined),
+  },
+  onlineSavedGame: {
+    key: "play.online.savedGame",
+    parse: parseOnlineSavedGame,
   },
   // Retired keys must never be reused (an old stored value would be misread):
   // "play.opponent".
@@ -211,6 +236,16 @@ export const SETTING_DEFINITIONS: Definitions = {
     parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };
+
+function parseOnlineSavedGame(v: unknown): Settings["onlineSavedGame"] | undefined {
+  if (v === null) return null;
+  if (typeof v !== "object") return undefined;
+  const { startedAt, game, id } = v as Record<string, unknown>;
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return undefined;
+  if (typeof game !== "number" || !Number.isInteger(game) || game < 1) return undefined;
+  if (typeof id !== "string" || id === "" || id.length > 64) return undefined;
+  return { startedAt, game, id };
+}
 
 /**
  * Builds settings from stored entries. Unknown keys are ignored (they may come

@@ -56,3 +56,6 @@ CLAUDE.local.md
 *.key
 *.p12
 *.pfx
+
+# pnpm online:local's run folders (relay secrets, app data, logs); removed when it stops
+/.online-local/

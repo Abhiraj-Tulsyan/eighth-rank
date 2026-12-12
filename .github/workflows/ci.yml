@@ -15,11 +15,14 @@ concurrency:
 
 # Three kinds of job run at the same time; a run takes as long as the longest:
 #   test      on Linux, Windows and macOS: types, lint, unit tests, Rust tests
-#             (on Linux: Rust coverage with the voice models), a debug build
-#             (Windows and macOS; Linux builds in real-app);
+#             (on Linux: Rust coverage with the voice models); on Windows and
+#             macOS also a debug build and the smoke test (Linux does both in
+#             real-app);
 #   real-app  on Linux: the built app in WebKitGTK through tauri-driver, and
 #             the smoke test;
 #   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust).
+# The same real-app tests on Windows (WebView2) are slow, so they run in their
+# own workflow, real-app-windows.yml: on release branches and by hand.
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -51,9 +54,9 @@ jobs:
 
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      # Also keeps the tools installed with `cargo install` below (tauri-driver,
-      # msedgedriver-tool, cargo-llvm-cov) in ~/.cargo/bin between runs. Saved
-      # even when a test fails, so one red run does not mean rebuilding them all.
+      # Also keeps the tools installed with `cargo install` below (cargo-llvm-cov)
+      # in ~/.cargo/bin between runs. Saved even when a test fails, so one red
+      # run does not mean rebuilding them all.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -92,6 +95,12 @@ jobs:
 
       - name: Frontend tests (with coverage thresholds)
         run: pnpm test:coverage
+
+      # The online-play relay in workerd (Miniflare), and its coverage. Its Node
+      # tests also run in the step above, on every system.
+      - name: Online relay tests (workerd)
+        if: runner.os == 'Linux'
+        run: pnpm relay:test
 
       # On Linux the coverage step below runs every Rust test (with the voice
       # models), so they are not run twice there.
@@ -149,50 +158,18 @@ jobs:
         id: build
         run: pnpm tauri build --debug --no-bundle
 
-      # Windows real-app tests are skipped until Microsoft fixes WebView2 automation
-      # (MicrosoftEdge/WebView2Feedback#5415). To try again, set the
-      # repository variable WINDOWS_REAL_APP_TESTS to "true"; no code change needed.
-      - name: Real-app test tools (tauri-driver)
-        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
-        shell: bash
-        run: |
-          cargo install tauri-driver --locked # does nothing when the cached copy is the latest
-          # The tests' temporary data folders (app database and logs) go here, to upload on failure.
-          node -e "require('node:fs').mkdirSync(require('node:path').join(process.env.RUNNER_TEMP, 'e2e-app'), { recursive: true })"
-
-      - name: Microsoft Edge WebDriver matching the installed WebView2 (Windows)
-        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
-        shell: pwsh
-        run: |
-          cargo install msedgedriver-tool --locked --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dir = Join-Path $env:RUNNER_TEMP msedgedriver
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Set-Location $dir
-          msedgedriver-tool # downloads msedgedriver.exe into the current folder
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Content -Path $env:GITHUB_PATH -Value $dir
-
-      - name: Real-app tests (Windows, WebView2)
-        if: runner.os == 'Windows' && vars.WINDOWS_REAL_APP_TESTS == 'true' && !cancelled() && steps.build.outcome == 'success'
-        timeout-minutes: 15
-        env:
-          # Not TEMP: msedgedriver keeps its own profile there (see e2e-app/driver.ts).
-          E2E_APP_TMP: ${{ runner.temp }}/e2e-app
-        run: pnpm e2e:app --no-build
-
-      - name: Upload real-app test data (app database and logs)
-        if: failure() && runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: real-app-test-data-Windows
-          path: ${{ runner.temp }}/e2e-app
-          if-no-files-found: ignore
-          retention-days: 14
+      # Starts the built app for real (scripts/smoke-test.mjs): database
+      # created, engine handshake done in the window, no Stockfish left after
+      # a crash or a quit, a second start changes nothing. Linux runs it in
+      # the real-app job.
+      - name: Smoke test the built app (starts it for real)
+        if: ${{ runner.os != 'Linux' && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: pnpm smoke src-tauri/target/debug/eighth-rank
 
   # The built app in its real webview (WebKitGTK) through tauri-driver, then
   # the smoke test. macOS has no WebDriver for its webview, so there are none
-  # there; Windows' are in the test job, switched off for now (see above).
+  # there; Windows' run in real-app-windows.yml (release branches, by hand).
   real-app:
     name: Real app (ubuntu-24.04)
     runs-on: ubuntu-24.04
@@ -258,6 +235,22 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: dbus-run-session --config-file e2e-app/dbus-session.conf -- xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank
+
+      # Online play: the relay in workerd (wrangler dev, local only, random secrets) with
+      # the chaos proxies, first with scripted apps, then two real apps playing each other
+      # (an online-test build in its own target folder; tauri-driver on 4460-4463).
+      - name: Online play, relay and proxies with scripted apps
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: pnpm online:integration
+
+      - name: Online play, two real apps through the local relay
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          TMPDIR: ${{ runner.temp }}/e2e-app
+          E2E_APP_TIMINGS: "1"
+        run: pnpm e2e:online
 
       - name: Upload real-app test data (app database and logs)
         if: failure()

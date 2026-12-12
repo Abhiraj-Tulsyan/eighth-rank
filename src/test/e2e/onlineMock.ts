@@ -1,0 +1,640 @@
+/**
+ * The browser test build's stand-in for the Rust side of online play
+ * (docs/online-bindings.md: the same commands, events, ordering, `settled` and
+ * `horizon`). The relay's clock is the page's `Date.now()` (Playwright's
+ * fake clock moves it) plus a skew a test can set.
+ *
+ * The friend is played by the test through hooks
+ * (`window.__eighthRankE2e.online`): join the code, move, offer, answer,
+ * resign, chat, go away, leave. A chat message from the window is checked as
+ * Rust checks it (one line, 100 characters, 200 bytes, one a second). The network is played through hooks too: drop the
+ * connection and reconnect, slow it down, hold the horizon (a flag then waits
+ * for confirmation), deliver a resent move with its old stamp.
+ *
+ * URL switches (before the #):
+ *   ?onlineGate=update|manual|unreachable|failed   what the version gate says (default ok)
+ *   ?online=saved      a game is saved to return to: 5+3, you White, 1. e4 e5 played, your move
+ */
+import { opposite } from "chessops/util";
+import type { Color } from "@/features/game/game";
+import type {
+  ConnectionState,
+  OnlineBackend,
+  OnlineEnd,
+  OnlineEvent,
+  OnlineGate,
+  OnlineLogEntry,
+  OnlineMessage,
+  RoomSetup,
+  SavedOnline,
+} from "@/features/online/backend";
+import { CHAT_GAP_MS, chatFits } from "@/features/online/chat";
+import { makeCode } from "@/features/online/code";
+import type { Seat } from "@/features/online/log";
+import type { AvailableUpdate } from "@/features/updates/updater";
+
+export type CreateOutcome = "waiting" | OnlineEnd["kind"];
+export type JoinOutcome = "invitation" | OnlineEnd["kind"];
+
+export interface OnlineHooks {
+  /** What the next `online_create` does (default: a code). */
+  nextCreate(outcome: CreateOutcome): void;
+  /** What the next `online_join` does (default: the invitation). */
+  nextJoin(outcome: JoinOutcome): void;
+  /** The setup the next invitation shows (default 5+3, you Black). */
+  invite(minutes: number, increment: number, you: Color): void;
+  /** The colour "random" gives the creator (default White). */
+  randomGives(color: Color): void;
+  /** The window is closed during the game: Rust holds it and asks the window (online-close-requested). */
+  requestClose(): void;
+  /** How often the window was really closed (online_close_window). */
+  windowsClosed(): number;
+  /** Creator: someone is entering the code. */
+  friendEntering(): void;
+  /** Creator: the friend joined; the game starts. */
+  friendJoins(): void;
+  /** Creator: someone entered a wrong code; a new code replaces it. */
+  wrongCodeTried(): void;
+  /** Creator: the joiner left before the game started; the same code works again. */
+  friendLeftBeforeStart(): void;
+  /** The friend's app sends a message, stamped now (or at `stamp`: a resend with its receipt). */
+  friendSends(message: OnlineMessage, stamp?: number): void;
+  friendMove(uci: string, thinkMs?: number, stamp?: number): void;
+  friendOffersDraw(): void;
+  friendAnswersDraw(accept: boolean): void;
+  friendResigns(): void;
+  /** The friend's app sends a chat message. */
+  friendChats(text: string): void;
+  friendAborts(): void;
+  friendOffersRematch(): void;
+  friendAnswersRematch(accept: boolean): void;
+  /** The friend's app leaves the room. */
+  friendLeaves(): void;
+  friendAway(): void;
+  friendBack(): void;
+  /** The relay says the friend is here, but nothing has come from them for 45 s. */
+  friendSilent(): void;
+  /** The relay's receipts wait: what we send stays unstamped (connected) until released. */
+  holdReceipts(): void;
+  releaseReceipts(): void;
+  /** Our connection drops: what we send waits, unstamped, until `reconnect`. */
+  drop(): void;
+  reconnect(): void;
+  /** The round trip: shown on the connection line, and Rust's estimate for the clocks (half of it each way). */
+  latency(ms: number): void;
+  /** Relay time = Date.now() + skew; told to the app (a `clock` event) unless `tell` is false. */
+  skew(ms: number, tell?: boolean): void;
+  /** The horizon stays where it is (a flag waits for confirmation) until released. */
+  holdHorizon(): void;
+  releaseHorizon(): void;
+  /** Online play in the room ends (the relay's problem, another copy took the seat…). */
+  end(reason: OnlineEnd): void;
+  /** What this app sent, in order. */
+  sent(): OnlineMessage[];
+  /** How often each command was called. */
+  calls(): Record<string, number>;
+}
+
+const SETUP_5_3: RoomSetup = { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" };
+
+const OFFERED: AvailableUpdate = {
+  currentVersion: "0.1.0",
+  version: "0.3.1",
+  notes: "### Added\n\n- Online play.",
+  critical: false,
+  date: "2026-12-20T10:00:00Z",
+  releaseUrl: "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1",
+  install: { kind: "appImage", canInstall: true, reason: null },
+};
+
+interface Entry {
+  sender: Seat;
+  seq: number;
+  stamp: number | null;
+  delivered: boolean;
+  message: OnlineMessage;
+}
+
+interface Room {
+  role: Seat;
+  setup: RoomSetup;
+  game: number;
+  startedAt: number;
+  entries: Entry[];
+  seq: Record<Seat, number>;
+}
+
+export function installOnlineMock(params: URLSearchParams): { backend: OnlineBackend; hooks: OnlineHooks } {
+  let onEvent: ((e: OnlineEvent) => void) | null = null;
+  let room: Room | null = null;
+  let saved: Room | null = null;
+  let createOutcome: CreateOutcome = "waiting";
+  let joinOutcome: JoinOutcome = "invitation";
+  let invitation: { setup: RoomSetup; you: Color } = { setup: SETUP_5_3, you: "black" };
+  let randomColor: Color = "white";
+  let chosen: { setup: RoomSetup; creatorColor: Color } | null = null;
+  let waitingCode: string | null = null;
+  let connection: ConnectionState = "connecting";
+  let latencyMs = 120;
+  const latencies: number[] = [];
+  let skewMs = 0;
+  let friendHere = true;
+  let receiptsHeld = false;
+  const closeHandlers = new Set<() => void>();
+  let windowsClosed = 0;
+  let lastFromFriend = Date.now();
+  let lastStamp = 0;
+  let heldHorizon: number | null | undefined; // undefined: not held
+  let reconnects = 0;
+  let resends = 0;
+  let lastChat: number | null = null;
+  const connectionLog: string[] = [];
+  const sent: OnlineMessage[] = [];
+  const calls: Record<string, number> = {};
+  const count = (name: string) => {
+    calls[name] = (calls[name] ?? 0) + 1;
+  };
+  let codeSeed = 7;
+  const nextCode = () =>
+    makeCode(() => {
+      codeSeed = (codeSeed * 9301 + 49297) % 233280;
+      return codeSeed / 233280;
+    });
+
+  const relayNow = () => Date.now() + skewMs;
+  /** The relay's stamps only go up (online-play.md §5.3). */
+  const stamp = () => {
+    lastStamp = Math.max(lastStamp + 1, relayNow());
+    return lastStamp;
+  };
+  const emit = (event: OnlineEvent) => {
+    const target = onEvent;
+    // Rust's events come on a channel: never inside the command's own call (and with no timer,
+    // so a test's stopped clock does not hold them).
+    if (target) queueMicrotask(() => target(event));
+  };
+  const note = (what: string) => {
+    connectionLog.push(`${new Date().toISOString().slice(11, 19)} ${what}`);
+    if (connectionLog.length > 20) connectionLog.shift();
+  };
+  const setConnection = (state: ConnectionState, retryAt: number | null = null) => {
+    connection = state;
+    note(state);
+    if (state === "connected") latencies.push(latencyMs);
+    emit({ type: "connection", state, retryAt, latencyMs: state === "connected" ? latencyMs : null });
+  };
+  const you = (r: Room): Color => {
+    const creator = r.game % 2 === 1 ? r.setup.creatorColor : opposite(r.setup.creatorColor);
+    return r.role === "creator" ? creator : opposite(creator);
+  };
+
+  /** The log as Rust sends it (online-bindings.md, "The log"). */
+  const emitLog = () => {
+    const r = room;
+    if (!r) return;
+    const order = { creator: 0, joiner: 1 };
+    const stamped = r.entries
+      .filter((e) => e.stamp !== null)
+      .sort((a, b) => (a.stamp ?? 0) - (b.stamp ?? 0) || order[a.sender] - order[b.sender] || a.seq - b.seq);
+    const unstamped = r.entries.filter((e) => e.stamp === null);
+    const entries: OnlineLogEntry[] = [...stamped, ...unstamped].map((e) => ({
+      mine: e.sender === r.role,
+      seq: e.seq,
+      stamp: e.stamp,
+      delivered: e.delivered,
+      message: e.message,
+    }));
+    // The friend's messages arrive at once here, so everything up to now is known.
+    const horizon = heldHorizon === undefined ? relayNow() : heldHorizon;
+    emit({ type: "log", game: r.game, entries, settled: unstamped.length === 0, horizon });
+  };
+  /** Like the relay's next message: the horizon moves past what was just stamped. */
+  const emitLogSoon = () => {
+    emitLog();
+    setTimeout(emitLog, 5);
+  };
+
+  const startGame = (r: Room) => {
+    room = r;
+    saved = r;
+    emit({
+      type: "started",
+      game: r.game,
+      role: r.role,
+      you: you(r),
+      setup: r.setup,
+      startedAt: r.startedAt,
+    });
+    emitLog();
+  };
+
+  const friendSends = (message: OnlineMessage, at?: number) => {
+    const r = room;
+    if (!r) throw new Error("no online game in the mock");
+    const friend = r.role === "creator" ? "joiner" : "creator";
+    lastFromFriend = Date.now();
+    r.seq[friend] += 1;
+    r.entries.push({ sender: friend, seq: r.seq[friend], stamp: at ?? stamp(), delivered: true, message });
+    emitLogSoon();
+    // Both agreed to a rematch (an accept, or two offers that crossed): the next game starts.
+    if (message.type === "rematchAccept" || (message.type === "rematchOffer" && standingOffer(r, r.role))) {
+      nextGame(r);
+    }
+  };
+
+  /** `seat`'s rematch offer stands: made, and not declined since (the entries are in arrival order). */
+  const standingOffer = (r: Room, seat: Seat) => {
+    const at = r.entries.findLastIndex((e) => e.sender === seat && e.message.type === "rematchOffer");
+    return (
+      at >= 0 && !r.entries.slice(at).some((e) => e.sender !== seat && e.message.type === "rematchDecline")
+    );
+  };
+
+  const nextGame = (r: Room) => {
+    startGame({ ...r, game: r.game + 1, entries: [], seq: { creator: 0, joiner: 0 } });
+  };
+
+  const lastOf = (sender: Seat, type: OnlineMessage["type"]) =>
+    room?.entries.filter((e) => e.sender === sender && e.message.type === type).at(-1);
+
+  /** What waited is sent (again) now; it is stamped as it reaches the relay. */
+  const stampWaiting = () => {
+    const r = room;
+    if (!r) return;
+    for (const e of r.entries) {
+      if (e.stamp === null) {
+        resends += 1;
+        e.stamp = stamp();
+        e.delivered = friendHere;
+      }
+    }
+    emitLogSoon();
+  };
+
+  const endRoom = (reason: OnlineEnd) => {
+    emit({ type: "ended", reason });
+    if (reason.kind !== "relayError") saved = null;
+    room = null;
+  };
+
+  // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
+  if (params.get("online") === "saved") {
+    const start = Date.now() - 60_000;
+    saved = {
+      role: "creator",
+      setup: SETUP_5_3,
+      game: 1,
+      startedAt: start,
+      entries: [
+        {
+          sender: "creator",
+          seq: 1,
+          stamp: start + 1_000,
+          delivered: true,
+          message: { type: "move", ply: 0, uci: "e2e4", thinkMs: 2_000 },
+        },
+        {
+          sender: "joiner",
+          seq: 1,
+          stamp: start + 4_000,
+          delivered: true,
+          message: { type: "move", ply: 1, uci: "e7e5", thinkMs: 2_800 },
+        },
+      ],
+      seq: { creator: 1, joiner: 1 },
+    };
+    lastStamp = start + 4_000;
+  }
+
+  const gateMode = params.get("onlineGate");
+  const backend: OnlineBackend = {
+    available: true,
+
+    async gate(): Promise<OnlineGate> {
+      count("gate");
+      await new Promise((done) => setTimeout(done, 30));
+      switch (gateMode) {
+        case "update":
+          return { kind: "updateNeeded", update: OFFERED };
+        case "manual":
+          return {
+            kind: "updateNeeded",
+            update: {
+              ...OFFERED,
+              install: {
+                kind: "deb",
+                canInstall: false,
+                reason:
+                  "8th Rank was installed from its .deb package, which only your system's package manager can update. Download the new .deb from the release page and open it.",
+              },
+            },
+          };
+        case "unreachable":
+          return { kind: "unreachable", reason: "error sending request: dns error" };
+        case "failed":
+          return { kind: "checkFailed", reason: "no build of 0.3.1 for this kind of computer" };
+        default:
+          return { kind: "ok", version: "0.1.0" };
+      }
+    },
+
+    async create(setup, listener) {
+      count("create");
+      if (room || saved) throw { kind: "online", message: "online: one game at a time" };
+      onEvent = listener;
+      chosen = {
+        setup: {
+          timeControl: setup.timeControl,
+          creatorColor: setup.color === "random" ? randomColor : setup.color,
+        },
+        creatorColor: setup.color === "random" ? randomColor : setup.color,
+      };
+      if (createOutcome === "unreachable") {
+        // Three tries, then online play in this room is over (Rust: OnlineEnd "unreachable").
+        setConnection("connecting", Date.now() + 1_000);
+        emit({ type: "ended", reason: { kind: "unreachable" } });
+        return;
+      }
+      if (createOutcome !== "waiting") {
+        const now = relayNow();
+        emit({
+          type: "ended",
+          reason:
+            createOutcome === "full"
+              ? { kind: "full", opensAt: now + (3 * 60 + 12) * 60_000, now }
+              : createOutcome === "protocolError"
+                ? { kind: "protocolError", detail: "test" }
+                : ({ kind: createOutcome } as OnlineEnd),
+        });
+        return;
+      }
+      setConnection("connected");
+      waitingCode = nextCode();
+      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "new" });
+    },
+
+    async join(code, listener) {
+      count("join");
+      if (room || saved) throw { kind: "online", message: "online: one game at a time" };
+      onEvent = listener;
+      if (joinOutcome === "unreachable") {
+        setConnection("connecting", Date.now() + 1_000);
+        emit({ type: "ended", reason: { kind: "unreachable" } });
+        return;
+      }
+      if (joinOutcome !== "invitation") {
+        const now = relayNow();
+        emit({
+          type: "ended",
+          reason:
+            joinOutcome === "full"
+              ? { kind: "full", opensAt: now + (3 * 60 + 12) * 60_000, now }
+              : joinOutcome === "protocolError"
+                ? { kind: "protocolError", detail: "test" }
+                : ({ kind: joinOutcome } as OnlineEnd),
+        });
+        return;
+      }
+      void code;
+      setConnection("connected");
+      emit({ type: "invitation", setup: invitation.setup, you: invitation.you });
+    },
+
+    async accept() {
+      count("accept");
+      const creatorColor = opposite(invitation.you);
+      startGame({
+        role: "joiner",
+        setup: { ...invitation.setup, creatorColor },
+        game: 1,
+        startedAt: relayNow(),
+        entries: [],
+        seq: { creator: 0, joiner: 0 },
+      });
+      emit({ type: "friend", here: true, lost: false, since: Date.now() });
+      emit({ type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+    },
+
+    async send(message) {
+      count("send");
+      const r = room;
+      if (!r) throw { kind: "online", message: "online: no game is running" };
+      if (message.type === "move" && !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(message.uci)) {
+        throw { kind: "online", message: "online: a move must be UCI" };
+      }
+      if (message.type === "chat") {
+        // As Rust (message.rs `chat_ok`, session.rs): one line of text within both limits, one a second.
+        if (message.text.trim() === "" || !chatFits(message.text) || /\p{Cc}/u.test(message.text)) {
+          throw { kind: "online", message: "malformed message: a chat message out of bounds" };
+        }
+        if (lastChat !== null && Date.now() - lastChat < CHAT_GAP_MS) {
+          throw { kind: "online", message: "Wait a second between chat messages." };
+        }
+        lastChat = Date.now();
+      }
+      const friend = r.role === "creator" ? "joiner" : "creator";
+      const friendOffer = lastOf(friend, "rematchOffer");
+      if (message.type === "rematchAccept" && !friendOffer) {
+        throw { kind: "online", message: "online: no rematch offer to accept" };
+      }
+      sent.push(message);
+      r.seq[r.role] += 1;
+      const seq = r.seq[r.role];
+      const waits = connection !== "connected" || receiptsHeld;
+      r.entries.push({
+        sender: r.role,
+        seq,
+        stamp: waits ? null : stamp(),
+        delivered: friendHere && !waits,
+        message,
+      });
+      emitLogSoon();
+      if (message.type === "rematchAccept" || (message.type === "rematchOffer" && standingOffer(r, friend))) {
+        nextGame(r);
+      }
+      return { game: r.game, seq };
+    },
+
+    async leave() {
+      count("leave");
+      saved = null;
+      if (room || waitingCode || onEvent) {
+        emit({ type: "ended", reason: { kind: "left" } });
+      }
+      room = null;
+      waitingCode = null;
+    },
+
+    async saved(): Promise<SavedOnline | null> {
+      count("saved");
+      const r = room ?? saved;
+      return r ? { role: r.role, game: r.game, setup: r.setup, you: you(r), startedAt: r.startedAt } : null;
+    },
+
+    async resume(listener) {
+      count("resume");
+      if (!saved) throw { kind: "online", message: "online: nothing is saved" };
+      onEvent = listener;
+      startGame(saved);
+      setConnection("connecting");
+      setTimeout(() => {
+        setConnection("connected");
+        emit({ type: "friend", here: friendHere, lost: false, since: Date.now() });
+        emitLogSoon();
+      }, 20);
+    },
+
+    async onCloseRequested(handler) {
+      closeHandlers.add(handler);
+      return () => void closeHandlers.delete(handler);
+    },
+
+    async closeWindow() {
+      count("closeWindow");
+      windowsClosed += 1;
+    },
+
+    async diagnostics() {
+      count("diagnostics");
+      const sorted = [...latencies].sort((a, b) => a - b);
+      const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
+      return [
+        "8th Rank 0.1.0 (online protocol 1)",
+        "System: browser test build",
+        `Connection: ${connection}`,
+        `Latency: median ${at(0.5)} ms, 90th percentile ${at(0.9)} ms`,
+        `Reconnects: ${reconnects} · Resends: ${resends} · Gaps: 0`,
+        "Last connection events:",
+        ...connectionLog.map((line) => `  ${line}`),
+      ].join("\n");
+    },
+  };
+
+  const hooks: OnlineHooks = {
+    nextCreate(outcome) {
+      createOutcome = outcome;
+    },
+    nextJoin(outcome) {
+      joinOutcome = outcome;
+    },
+    invite(minutes, increment, color) {
+      invitation = {
+        setup: { timeControl: { minutes, increment }, creatorColor: opposite(color) },
+        you: color,
+      };
+    },
+    randomGives(color) {
+      randomColor = color;
+    },
+    requestClose() {
+      // Rust holds the close only while a session runs; otherwise the window just closes.
+      if (room) for (const handler of closeHandlers) handler();
+      else windowsClosed += 1;
+    },
+    windowsClosed: () => windowsClosed,
+    friendEntering() {
+      emit({ type: "joining" });
+    },
+    friendJoins() {
+      if (!chosen) throw new Error("no code is waiting in the mock");
+      waitingCode = null;
+      startGame({
+        role: "creator",
+        setup: chosen.setup,
+        game: 1,
+        startedAt: relayNow(),
+        entries: [],
+        seq: { creator: 0, joiner: 0 },
+      });
+      emit({ type: "friend", here: true, lost: false, since: Date.now() });
+      emit({ type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+    },
+    wrongCodeTried() {
+      waitingCode = nextCode();
+      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "wrongCode" });
+    },
+    friendLeftBeforeStart() {
+      if (!waitingCode) return;
+      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 25 * 60_000, reason: "friendLeft" });
+    },
+    friendSends: (message, at) => friendSends(message, at),
+    friendMove(uci, thinkMs = 1_000, at) {
+      const r = room;
+      if (!r) throw new Error("no online game in the mock");
+      const plies = r.entries.filter((e) => e.message.type === "move").length;
+      friendSends({ type: "move", ply: plies, uci, thinkMs }, at);
+    },
+    friendOffersDraw() {
+      const plies = room?.entries.filter((e) => e.message.type === "move").length ?? 0;
+      friendSends({ type: "drawOffer", ply: plies });
+    },
+    friendAnswersDraw(accept) {
+      const r = room;
+      const offer = r && lastOf(r.role, "drawOffer");
+      if (!offer) throw new Error("no draw offer of ours in the mock");
+      friendSends(
+        accept ? { type: "drawAccept", offerSeq: offer.seq } : { type: "drawDecline", offerSeq: offer.seq },
+      );
+    },
+    friendResigns: () => friendSends({ type: "resign" }),
+    friendChats: (text) => friendSends({ type: "chat", text }),
+    friendAborts: () => friendSends({ type: "abort" }),
+    friendOffersRematch: () => friendSends({ type: "rematchOffer" }),
+    friendAnswersRematch: (accept) =>
+      friendSends(accept ? { type: "rematchAccept" } : { type: "rematchDecline" }),
+    friendLeaves() {
+      if (room) friendSends({ type: "leave" });
+      setTimeout(() => endRoom({ kind: "friendLeft" }), 10);
+    },
+    friendAway() {
+      friendHere = false;
+      emit({ type: "friend", here: false, lost: false, since: Date.now() });
+    },
+    friendBack() {
+      friendHere = true;
+      emit({ type: "friend", here: true, lost: false, since: Date.now() });
+      if (room) for (const e of room.entries) e.delivered = true;
+      emitLog();
+    },
+    friendSilent() {
+      emit({ type: "friend", here: true, lost: true, since: lastFromFriend });
+    },
+    holdReceipts() {
+      receiptsHeld = true;
+    },
+    releaseReceipts() {
+      receiptsHeld = false;
+      stampWaiting();
+    },
+    drop() {
+      setConnection("reconnecting", Date.now() + 1_000);
+    },
+    reconnect() {
+      reconnects += 1;
+      setConnection("connected");
+      stampWaiting();
+    },
+    latency(ms) {
+      latencyMs = ms;
+      if (connection === "connected") setConnection("connected");
+      // Rust's estimate of the relay's clock comes from the same round trips.
+      emit({ type: "clock", offsetMs: skewMs, rttMs: ms, upMs: ms / 2 });
+    },
+    skew(ms, tell = true) {
+      skewMs = ms;
+      if (tell) emit({ type: "clock", offsetMs: ms, rttMs: latencyMs, upMs: latencyMs / 2 });
+    },
+    holdHorizon() {
+      heldHorizon = lastStamp;
+    },
+    releaseHorizon() {
+      heldHorizon = undefined;
+      emitLog();
+    },
+    end: (reason) => endRoom(reason),
+    sent: () => [...sent],
+    calls: () => ({ ...calls }),
+  };
+
+  return { backend, hooks };
+}

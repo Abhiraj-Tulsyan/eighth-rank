@@ -82,6 +82,9 @@ export default defineConfig({
     globals: false,
     setupFiles: ["src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}", "scripts/**/*.test.ts", "workers/**/*.test.ts"],
+    // The online relay in workerd runs in `pnpm relay:test` (its own config); its Node tests run here too.
+    // The online-play integration tests start a relay each (`pnpm online:integration`).
+    exclude: ["**/node_modules/**", "workers/online-relay/test/workerd/**", "**/*.integration.test.ts"],
     restoreMocks: true,
     coverage: {
       provider: "v8",
@@ -106,6 +109,8 @@ export default defineConfig({
         "src/features/learn/draws/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
         // The coach and the safety view: every sentence must be true.
         "src/features/coach/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
+        // Online play: the game from its log, the clocks, the codes, the store and the screens (design §15).
+        "src/features/online/**": { lines: 95, functions: 95, statements: 95, branches: 90 },
       },
     },
   },

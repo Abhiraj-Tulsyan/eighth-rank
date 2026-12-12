@@ -117,6 +117,12 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
+      # The test-only cargo features (online play and update tests) add switches
+      # (environment variables, a command) a release must never have.
+      - name: The release program has no test-only switches
+        shell: bash
+        run: node scripts/check-no-test-hooks.mjs src-tauri/target
+
       - name: The macOS app is signed (ad-hoc) and its signature is intact
         if: runner.os == 'macOS'
         run: codesign --verify --deep --strict --verbose=2 "src-tauri/target/${{ matrix.target }}/release/bundle/macos/8th Rank.app"

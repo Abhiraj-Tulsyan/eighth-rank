@@ -20,6 +20,7 @@ import {
   IconWifiOff,
 } from "@tabler/icons-react";
 import { ExternalLink } from "@/app/ExternalLink";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { RELEASES_URL } from "@/lib/links";
 import { noteLines } from "./notes";
@@ -77,6 +78,8 @@ function Available({
   failure?: Extract<UpdateStatus, { kind: "installFailed" }>;
 }) {
   const install = useUpdateStore((s) => s.install);
+  // Installing restarts the app: it waits until an online game is over (online-play.md §10).
+  const onlineGame = useOnlineStore(onlineGameInProgress);
   const backupFailed = failure?.backupFailed ?? false;
   return (
     <Paper withBorder p="sm" data-testid="update-available">
@@ -131,15 +134,24 @@ function Available({
       {update.install.canInstall ? (
         <Stack gap={4} mt="sm">
           <Group>
-            <Button leftSection={<IconDownload size={16} />} onClick={() => void install()}>
+            <Button
+              leftSection={<IconDownload size={16} />}
+              onClick={() => void install()}
+              disabled={onlineGame}
+            >
               {failure ? "Try again" : "Download and install"}
             </Button>
             {backupFailed && (
-              <Button variant="light" color="orange" onClick={() => void install(true)}>
+              <Button variant="light" color="orange" onClick={() => void install(true)} disabled={onlineGame}>
                 Install without a backup
               </Button>
             )}
           </Group>
+          {onlineGame && (
+            <Text size="sm" data-testid="update-waits-for-online-game">
+              Installing waits until your online game is over.
+            </Text>
+          )}
           <Text size="xs" c="dimmed" data-testid="update-safety">
             {backupFailed
               ? "Either way, the download is checked against 8th Rank's signature before anything is installed."

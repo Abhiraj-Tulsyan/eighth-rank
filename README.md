@@ -72,6 +72,12 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Play a friend here:** two people on one computer with a chess clock (3+2 to 30+0, your own
   time, or none), draws offered and accepted on the same screen, resign, loss on time (a draw when
   the other side cannot mate). No engine help; analyse the game afterwards.
+- **Play a friend online** (Beta): make a game, send your friend its code, and play with
+  a clock. Moves are encrypted on your computer and opened only on your friend's; the small relay
+  that passes them along keeps the time and stores nothing about you. Draw offers, resign,
+  rematch, a chat (encrypted, never saved, with Mute), and a line that says how the connection is
+  doing. Your friend never sees your IP address. Both of you need the newest version. What happens
+  to your data: [docs/online-privacy.md](docs/online-privacy.md).
 - **A free board** for trying ideas: move any piece for either side.
 - **Analysis board:** move both sides, see the engine's lines, keep side lines, load a FEN or PGN,
   or open a saved game.
@@ -186,6 +192,15 @@ never your name, games, files or address, and no tracking of any kind. You see e
 is sent before it goes. [What a report holds and how it travels](docs/error-reports.md); the
 relay that files it is open source too ([`workers/error-reports`](workers/error-reports)).
 
+To tell us about a problem yourself, press **Report an issue** at the bottom of the menu: write
+a title and what happened, and press Send. No GitHub account is needed. It becomes a public
+[issue labelled `user report`](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues?q=label%3A%22user+report%22)
+holding your words, the app's version, your system and its processor type, nothing else (so
+please write no personal details). Your address is never stored: to allow 3 reports a day from
+one computer, the relay keeps a one-way code made from it for two days. To add screenshots,
+**Open it on GitHub instead** opens GitHub's form with your words filled in (this needs a GitHub
+account). [Details](docs/error-reports.md#report-an-issue).
+
 ## Support 8th Rank
 
 8th Rank is free and open source, with no ads and no tracking. If it helps you, you can
@@ -242,7 +257,7 @@ All data lives in one SQLite file in your user folder. Updates never lose it:
 ### If a new version gives you trouble
 
 Only the latest version is offered for download. If it gives you trouble, send an error report
-from the app or [open an issue](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues): a fix
+or **Report an issue** from the app, or [open an issue](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues): a fix
 comes as an update. Your data is safe either way: a verified backup is taken before every update,
 in the `backups` folder of your data folder (shown in **Settings → About**), named
 `pre-update-<old>-to-<new>-<time>.db`. Every earlier version can still be built from its tag

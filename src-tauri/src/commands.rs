@@ -36,6 +36,11 @@ pub struct AppState {
     pub version: String,
     /// The update found by the last check, and whether one is being installed.
     pub updates: crate::updates::UpdateState,
+    /// Online play with a friend: the running session, if any.
+    pub online: crate::online::runner::Online,
+    /// Where error reports go (the relay's `/report`; "Report an issue" uses
+    /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
+    pub report_relay: String,
 }
 
 impl AppState {
@@ -43,6 +48,12 @@ impl AppState {
     /// version from tauri.conf.json; the crate version until then).
     pub fn with_version(mut self, version: String) -> AppState {
         self.version = version;
+        self
+    }
+
+    /// Sends error reports and user reports to the relay at `url` (tests: a local server).
+    pub fn with_report_relay(mut self, url: String) -> AppState {
+        self.report_relay = url;
         self
     }
 
@@ -100,6 +111,8 @@ impl AppState {
             voice: crate::voice::VoiceState::default(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             updates: crate::updates::UpdateState::default(),
+            online: crate::online::runner::Online::default(),
+            report_relay: crate::error_reports::relay_url(),
         }
     }
 
@@ -805,13 +818,51 @@ pub async fn error_report_send(
 ) -> Result<crate::error_reports::ReportSent, CommandError> {
     use crate::error_reports as reports;
     let to_send = report.clone();
-    let sent = tauri::async_runtime::spawn_blocking(move || reports::send(&to_send))
+    let relay = state.report_relay.clone();
+    let sent = tauri::async_runtime::spawn_blocking(move || reports::send_to(&relay, &to_send))
         .await
         .map_err(|e| crate::error::AppError::ErrorReport(e.to_string()))??;
     reports::mark_sent(&state.data_dir, &report)?;
     reports::forget(&state.data_dir, &report.error.fingerprint)?;
     log::info!("error report sent: issue {}", sent.issue);
     Ok(sent)
+}
+
+/// What "Report an issue" adds to the person's words (docs/error-reports.md):
+/// the app's version, the system and the processor type.
+#[tauri::command]
+pub fn user_report_about(
+    state: State<'_, AppState>,
+) -> crate::error_reports::user_reports::UserReportApp {
+    crate::error_reports::user_reports::about(&state.version)
+}
+
+/// "Report an issue": sends the title and description, with only what
+/// `user_report_about` gives, to the relay, which files a public issue.
+/// Refused (invalidInput) when a text is empty or too long.
+#[tauri::command]
+pub async fn user_report_send(
+    state: State<'_, AppState>,
+    title: String,
+    description: String,
+) -> Result<crate::error_reports::user_reports::UserReportOutcome, CommandError> {
+    use crate::error_reports::user_reports as reports;
+    let report = reports::prepare(
+        reports::about(&state.version),
+        &title,
+        &description,
+        crate::error_reports::test_mode(),
+    )?;
+    let relay = reports::issue_url(&state.report_relay);
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        reports::send_to(&relay, &report, crate::error_reports::SEND_TIMEOUT)
+    })
+    .await
+    .map_err(|e| crate::error::AppError::ErrorReport(e.to_string()))?;
+    if let reports::UserReportOutcome::Sent { issue, .. } = &outcome {
+        log::info!("user report sent: issue {issue}");
+    }
+    Ok(outcome)
 }
 
 /// Opens one of 8th Rank's pages in the browser (src/links.rs: from an
@@ -854,6 +905,251 @@ pub fn error_report_test_panic() -> Result<(), CommandError> {
     }
     std::thread::spawn(|| panic!("a test panic (EIGHTH_RANK_TEST_ERRORS)"));
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Online play with a friend (docs/online-bindings.md)
+// ---------------------------------------------------------------------------
+
+/// The online-test build's switch to pass the gate without asking GitHub.
+#[cfg(feature = "online-test")]
+fn gate_skipped() -> bool {
+    std::env::var_os("EIGHTH_RANK_ONLINE_SKIP_GATE").is_some_and(|v| v == "1")
+}
+
+#[cfg(not(feature = "online-test"))]
+fn gate_skipped() -> bool {
+    false
+}
+
+/// The relay's address: fixed, or in the online-test build the one in
+/// EIGHTH_RANK_ONLINE_RELAY.
+#[cfg(feature = "online-test")]
+fn relay_base() -> String {
+    std::env::var("EIGHTH_RANK_ONLINE_RELAY")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .map_or_else(
+            || crate::online::relay::RELAY_BASE.to_owned(),
+            |u| u.trim_end_matches('/').to_owned(),
+        )
+}
+
+#[cfg(not(feature = "online-test"))]
+fn relay_base() -> String {
+    crate::online::relay::RELAY_BASE.to_owned()
+}
+
+/// Runs the version gate (or reuses a pass from the last 10 minutes).
+async fn online_gate_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    reuse: bool,
+) -> crate::online::gate::OnlineGate {
+    use crate::online::gate::{self, OnlineGate};
+    let now = std::time::Instant::now();
+    if gate_skipped() || (reuse && state.online.gate.fresh(now)) {
+        return OnlineGate::Ok {
+            version: state.version.clone(),
+        };
+    }
+    let found = gate::decide(crate::updates::check(app, &state.updates).await);
+    state.online.gate.remember(&found, now);
+    found
+}
+
+/// The pieces a running session needs from the app.
+fn online_env<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    on_event: Channel<crate::online::events::OnlineEvent>,
+) -> crate::online::runner::Env {
+    use crate::error_reports as reports;
+    let data_dir = state.data_dir.clone();
+    let version = state.version.clone();
+    let handle = app.clone();
+    crate::online::runner::Env {
+        data_dir: state.data_dir.clone(),
+        version: state.version.clone(),
+        relay_base: relay_base(),
+        connector: Arc::new(crate::online::transport::WsConnector::new(&state.version)),
+        events: Arc::new(move |event| {
+            let _ = on_event.send(event);
+        }),
+        report: Arc::new(move |problem, diary| {
+            let report = crate::online::report(
+                reports::app_info(&version, crate::updates::InstallKind::current()),
+                problem,
+                &diary,
+                reports::test_mode(),
+            );
+            if reports::was_sent(&data_dir, &report) {
+                return;
+            }
+            if reports::keep_pending(&data_dir, &report).is_ok() {
+                use tauri::Emitter;
+                let _ = handle.emit(reports::PENDING_EVENT, report.error.fingerprint.clone());
+            }
+        }),
+    }
+}
+
+fn online_error(message: String) -> CommandError {
+    crate::error::AppError::Online(message).into()
+}
+
+/// The version gate: online play only with the newest version (GitHub's
+/// latest.json); refused when GitHub cannot be reached.
+#[tauri::command]
+pub async fn online_gate<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<crate::online::gate::OnlineGate, CommandError> {
+    Ok(online_gate_for(&app, &state, false).await)
+}
+
+/// Makes a code and waits for the friend; events follow on `on_event`.
+#[tauri::command]
+pub async fn online_create<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    setup: crate::online::events::OnlineSetup,
+    on_event: Channel<crate::online::events::OnlineEvent>,
+) -> Result<(), CommandError> {
+    let gate = online_gate_for(&app, &state, true).await;
+    crate::online::gate::require(&gate)?;
+    let env = online_env(&app, &state, on_event);
+    state
+        .online
+        .start(env, crate::online::runner::Start::Create(setup))
+        .map_err(online_error)
+}
+
+/// Joins with a typed code (a typing mistake fails at once).
+#[tauri::command]
+pub async fn online_join<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    code: String,
+    on_event: Channel<crate::online::events::OnlineEvent>,
+) -> Result<(), CommandError> {
+    let code = crate::online::code::GameCode::parse(&code)
+        .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()))?;
+    let gate = online_gate_for(&app, &state, true).await;
+    crate::online::gate::require(&gate)?;
+    let env = online_env(&app, &state, on_event);
+    state
+        .online
+        .start(env, crate::online::runner::Start::Join(code))
+        .map_err(online_error)
+}
+
+/// The joiner pressed Join.
+#[tauri::command]
+pub async fn online_accept(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state.online.accept().await.map_err(online_error)
+}
+
+/// Sends one message of the current game.
+#[tauri::command]
+pub async fn online_send(
+    state: State<'_, AppState>,
+    message: crate::online::message::OnlineMessage,
+) -> Result<crate::online::events::SentMessage, CommandError> {
+    state.online.send(message).await.map_err(online_error)
+}
+
+/// Leaves the room (cancel, decline or leave); with no session running but
+/// one saved, comes back to it only to tell the friend, then forgets it.
+#[tauri::command]
+pub async fn online_leave<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    if state.online.leave().await {
+        return Ok(());
+    }
+    if crate::online::saved::load(&state.data_dir)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return Ok(());
+    }
+    let env = online_env(&app, &state, Channel::new(|_| Ok(())));
+    if state
+        .online
+        .start(env, crate::online::runner::Start::Leave)
+        .is_err()
+    {
+        crate::online::saved::delete(&state.data_dir).map_err(|e| online_error(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The online game that can be returned to after a restart, if any.
+#[tauri::command]
+pub async fn online_saved<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<Option<crate::online::events::SavedOnline>, CommandError> {
+    crate::online::runner::saved_summary(&state.data_dir).map_err(|e| {
+        let env = online_env(&app, &state, Channel::new(|_| Ok(())));
+        (env.report)(crate::online::diary::Problem::SavedDamaged, Vec::new());
+        online_error(e)
+    })
+}
+
+/// Back to the saved online game; events follow on `on_event`.
+#[tauri::command]
+pub async fn online_resume<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    on_event: Channel<crate::online::events::OnlineEvent>,
+) -> Result<(), CommandError> {
+    let env = online_env(&app, &state, on_event);
+    state
+        .online
+        .start(env, crate::online::runner::Start::Resume)
+        .map_err(online_error)
+}
+
+/// The person confirmed closing the window during an online game ("Leave
+/// the game? Your clock keeps running."): the window closes; the game stays
+/// saved, and the next start offers to return to it.
+#[tauri::command]
+pub async fn online_close_window<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    state.online.allow_close();
+    window
+        .close()
+        .map_err(|e| crate::error::AppError::Online(e.to_string()).into())
+}
+
+/// "Copy diagnostics": the connection's summary and diary, as text.
+#[tauri::command]
+pub async fn online_diagnostics(state: State<'_, AppState>) -> Result<String, CommandError> {
+    if let Some(text) = state.online.diagnostics().await {
+        return Ok(text);
+    }
+    let saved = crate::online::saved::load(&state.data_dir).ok().flatten();
+    Ok(crate::online::runner::diagnostics_text(
+        &state.version,
+        None,
+        saved.as_ref(),
+    ))
+}
+
+/// Online-test builds only: the current game's ordered log, for comparing
+/// two apps (docs/online-bindings.md, "Test builds").
+#[cfg(feature = "online-test")]
+#[tauri::command]
+pub async fn online_test_log(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, CommandError> {
+    state.online.test_log().await.map_err(online_error)
 }
 
 /// Directory of the running executable (where bundled engines live).
@@ -957,11 +1253,21 @@ mod ipc_tests {
     }
 
     fn start(prepare: impl FnOnce(&Path)) -> TestApp {
+        start_with(prepare, |state| state)
+    }
+
+    /// `start`, with the app's state changed by `adjust` before the app is built.
+    fn start_with(
+        prepare: impl FnOnce(&Path),
+        adjust: impl FnOnce(AppState) -> AppState,
+    ) -> TestApp {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         prepare(&data);
-        let state = AppState::open(data, dir.path().join("bin"), NOW).with_puzzles_source(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/puzzles.tsv.gz"),
+        let state = adjust(
+            AppState::open(data, dir.path().join("bin"), NOW).with_puzzles_source(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/puzzles.tsv.gz"),
+            ),
         );
         let app = mock_builder()
             .invoke_handler(crate::specta_builder::<MockRuntime>().invoke_handler())
@@ -1154,6 +1460,81 @@ mod ipc_tests {
         );
         let err = invoke(&app, "error_report_test_panic", json!({})).unwrap_err();
         assert_eq!(err["kind"], "invalidInput");
+    }
+
+    #[test]
+    fn reports_go_to_the_relay_the_app_was_started_with_through_ipc() {
+        let (url, relay) = crate::error_reports::tests::relay_at(
+            "/report",
+            201,
+            r#"{"issue":12,"url":"https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12"}"#,
+        );
+        let app = start_with(|_| {}, |state| state.with_report_relay(url.clone()));
+        let state = tauri::Manager::state::<AppState>(&app.window);
+        assert_eq!(state.report_relay, url);
+
+        // Report an issue: to the relay's /issue, with the person's words and the app's version.
+        let outcome = invoke(
+            &app,
+            "user_report_send",
+            json!({ "title": " The clock runs on ", "description": "After the mate.\r\n" }),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            json!({ "kind": "sent", "issue": 12, "url": "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12" })
+        );
+        let request = relay.join().unwrap();
+        assert!(request.starts_with("POST /issue HTTP/1.1"), "{request}");
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["title"], "The clock runs on");
+        assert_eq!(body["description"], "After the mate.");
+        assert_eq!(body["app"]["version"], state.version.as_str());
+        assert_eq!(body["test"], crate::error_reports::test_mode());
+
+        // An error report: to the relay's /report; then it is not offered again in this version.
+        let (url, relay) = crate::error_reports::tests::relay_at(
+            "/report",
+            201,
+            r#"{"issue":13,"url":"https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/13","repeat":false}"#,
+        );
+        let app = start_with(|_| {}, |state| state.with_report_relay(url));
+        let args = json!({ "kind": "js", "module": "play", "message": "boom", "stack": "" });
+        let report = invoke(&app, "error_report_prepare", args.clone()).unwrap();
+        let sent = invoke(&app, "error_report_send", json!({ "report": report })).unwrap();
+        assert_eq!(sent["issue"], 13);
+        assert!(relay.join().unwrap().starts_with("POST /report HTTP/1.1"));
+        assert_eq!(
+            invoke(&app, "error_report_prepare", args).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn report_an_issue_says_what_it_adds_and_refuses_empty_or_long_text_through_ipc() {
+        let app = app();
+        let state = tauri::Manager::state::<AppState>(&app.window);
+        let about = invoke(&app, "user_report_about", json!({})).unwrap();
+        assert_eq!(about["version"], state.version.as_str());
+        assert_eq!(about["os"], crate::error_reports::os_name());
+        assert_eq!(about["arch"], crate::error_reports::arch_name());
+        assert_eq!(about.as_object().unwrap().len(), 3, "{about}");
+
+        // Refused before anything is sent.
+        for (title, description) in [
+            (" ".to_owned(), "what happened".to_owned()),
+            ("A title".to_owned(), "\n\t".to_owned()),
+            ("x".repeat(101), "what happened".to_owned()),
+            ("A title".to_owned(), "x".repeat(2001)),
+        ] {
+            let err = invoke(
+                &app,
+                "user_report_send",
+                json!({ "title": title, "description": description }),
+            )
+            .unwrap_err();
+            assert_eq!(err["kind"], "invalidInput", "{title:?}");
+        }
     }
 
     #[test]
@@ -1766,9 +2147,13 @@ mod ipc_tests {
         use crate::voice::testing::{self, RECORDING_RATE, virtual_audio};
         use std::time::Duration;
 
+        /// A 30 ms frame louder than this (RMS) is voice: the virtual speaker
+        /// is silent otherwise.
+        const VOICE: f32 = 0.01;
+
         /// Seconds of voice in a recording of the speaker.
         fn voice_heard(recorded: &[f32]) -> f32 {
-            testing::loud_span(recorded, RECORDING_RATE, 0.01).map_or(0.0, |(start, end)| {
+            testing::loud_span(recorded, RECORDING_RATE, VOICE).map_or(0.0, |(start, end)| {
                 (end - start) as f32 / RECORDING_RATE as f32
             })
         }
@@ -1790,8 +2175,14 @@ mod ipc_tests {
 
         /// With the voice downloaded the app speaks in its own voice, and
         /// speech_stop cuts it off: "Which one: knight b d 2 or knight f d 2?"
-        /// takes about three seconds to say; stopped after half a second,
-        /// far less of it is heard.
+        /// is about two and a half seconds of voice; stopped once 0.3 s of it
+        /// has been heard, far less of it is heard.
+        ///
+        /// The test waits for the voice itself to come out of the speaker,
+        /// never for a fixed time after speech_say: the voice starts with a
+        /// third of a second of silence and the speaker opens late on a busy
+        /// computer, so half a second after speech_say once left 0.09 s of
+        /// voice before the stop (CI's coverage run).
         #[test]
         fn the_app_speaks_in_its_own_voice_and_stops_when_asked() {
             let Some(audio) = virtual_audio() else {
@@ -1806,6 +2197,8 @@ mod ipc_tests {
                 invoke(&app, "speech_say", json!({ "text": "short castle" })).unwrap(),
                 Value::Null
             );
+            // Its 0.7 s of voice is over well within 2 s of the first sound.
+            recording.wait_until_heard(VOICE, 0.1, Duration::from_secs(10));
             let castle = voice_heard(&recording.stop(Duration::from_millis(2_000)));
             assert!(
                 (0.4..2.0).contains(&castle),
@@ -1815,10 +2208,11 @@ mod ipc_tests {
             let recording = audio.record_speaker();
             let question = "Which one: knight b d 2 or knight f d 2?";
             invoke(&app, "speech_say", json!({ "text": question })).unwrap();
-            std::thread::sleep(Duration::from_millis(500));
+            recording.wait_until_heard(VOICE, 0.3, Duration::from_secs(10));
             assert_eq!(invoke(&app, "speech_stop", json!({})).unwrap(), Value::Null);
             let cut = voice_heard(&recording.stop(Duration::from_millis(2_500)));
-            assert!(cut > 0.1 && cut < 1.2, "{cut} s of the question heard");
+            println!("heard {castle} s of \"short castle\", {cut} s of the question");
+            assert!((0.3..1.2).contains(&cut), "{cut} s of the question heard");
         }
 
         /// A steady tone of amplitude 0.1 in the room measures 0.1/√2.
@@ -1900,5 +2294,50 @@ mod ipc_tests {
             );
             assert_eq!(listen.join().unwrap().unwrap(), json!(""));
         }
+    }
+
+    /// Online play's commands with nothing running: plain answers, the
+    /// error kinds the window branches on, and no network at all.
+    #[test]
+    fn online_commands_without_a_game() {
+        let app = app();
+        let err = invoke(
+            &app,
+            "online_send",
+            json!({ "message": { "type": "resign" } }),
+        )
+        .unwrap_err();
+        assert_eq!(err["kind"], "online");
+        assert_eq!(
+            invoke(&app, "online_accept", json!({})).unwrap_err()["kind"],
+            "online"
+        );
+        assert_eq!(
+            invoke(&app, "online_saved", json!({})).unwrap(),
+            json!(null)
+        );
+        assert_eq!(
+            invoke(&app, "online_leave", json!({})).unwrap(),
+            json!(null)
+        );
+        let text = invoke(&app, "online_diagnostics", json!({})).unwrap();
+        assert!(text.as_str().unwrap().contains("no online game"));
+        // A typing mistake is caught before anything else.
+        let typo = invoke(
+            &app,
+            "online_join",
+            json!({ "code": "7KQ2-M9XA-3FDR", "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert_eq!(typo["kind"], "invalidInput");
+        assert!(typo["message"].as_str().unwrap().contains("typing mistake"));
+        // A message that is not well formed is refused by its shape.
+        let bad = invoke(
+            &app,
+            "online_send",
+            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1 } }),
+        )
+        .unwrap_err();
+        assert_eq!(bad["kind"], "online");
     }
 }

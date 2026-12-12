@@ -239,6 +239,9 @@ describe("the start-up dialog", () => {
     // The game review or an error report open: after it closes.
     expect(at({ otherDialog: true })).toBe("wait");
     expect(at({ pathname: "/puzzles", otherDialog: true })).toBe("wait");
+    // An online game going on: installing waits until it is over, on every page (online-play.md §10).
+    expect(at({ onlineGame: true })).toBe("wait");
+    expect(at({ pathname: "/games", onlineGame: true })).toBe("wait");
     // Settings → Updates shows the same update: no dialog needed.
     expect(at({ pathname: "/settings", hash: "updates" })).toBe("seen");
     expect(at({ pathname: "/settings", hash: "updates", otherDialog: true })).toBe("seen");
@@ -246,6 +249,21 @@ describe("the start-up dialog", () => {
 });
 
 describe("installing", () => {
+  it("installs a version another check found (online play's gate) as if found here", async () => {
+    const counts = fake({});
+    store().offerFound(OFFERED);
+    expect(store().status).toEqual({ kind: "available", update: OFFERED });
+    expect(store().notice).toBe("0.3.1");
+    await store().install();
+    expect(counts.installs).toBe(1);
+    expect(counts.checks).toBe(0);
+    expect(store().status).toEqual({ kind: "installed", result: INSTALLED });
+    // Nothing changes during an install or a check.
+    useUpdateStore.setState({ status: { kind: "checking" } });
+    store().offerFound(OFFERED);
+    expect(store().status).toEqual({ kind: "checking" });
+  });
+
   it("follows the steps and ends ready to restart, with the notice gone", async () => {
     const seen: string[] = [];
     fake({

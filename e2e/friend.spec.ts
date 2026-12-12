@@ -73,6 +73,8 @@ async function startFriendGame(
   }
   const turn = dialog.getByRole("switch", { name: /^Turn the board for each player/ });
   if ((await turn.isChecked()) !== turnBoard) await turn.click({ force: true }); // Mantine hides the real input
+  // The click must really have set it (a click during the dialog's opening animation can miss).
+  await expect(turn).toBeChecked({ checked: turnBoard });
   await dialog.getByRole("button", { name: "Start game" }).click();
   await expect(dialog).toBeHidden();
 }

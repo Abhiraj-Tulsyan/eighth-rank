@@ -22,11 +22,17 @@
  *   ?mypuzzles=sample  your puzzles start with three: the knight fork (due
  *                   today, solved twice before), a mate in one (due in 3 days)
  *                   and a learned one
+ *   ?onlineGate=…, ?online=saved  online play (onlineMock.ts: the Rust side
+ *                   stood in for; the friend and the network are played by the
+ *                   test through window.__eighthRankE2e.online)
  *   ?errorReport=…  error reports (the relay is faked; the hooks on
  *                   window.__eighthRankTestErrors cause errors): sent (default:
  *                   a new issue #123), repeat (a known one, #45), fail (the relay
  *                   cannot be reached), panic (a Rust panic's report is waiting
  *                   at start)
+ *   ?userReport=…   Report an issue (the relay is faked): sent (default: issue
+ *                   #321), offline, too-many-now, too-many-you, too-many-today,
+ *                   refused, unavailable, fail-then-send (offline once, then sent)
  *
  * Settings survive a reload of the page, as they survive a restart of the
  * app: they are kept in the tab's sessionStorage (each test has its own).
@@ -49,6 +55,8 @@ import { newGame } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
 import { localDay } from "@/features/myPuzzles/days";
+import { setOnlineBackend } from "@/features/online/backend";
+import { setUserReportBackend, type UserReportOutcome } from "@/features/report/userReports";
 import { setAudioBackend } from "@/features/sound/player";
 import { setStartDecoder } from "@/features/sound/soundCheck";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
@@ -62,9 +70,11 @@ import {
   type VisionAnswer,
   type VisionSessionSummary_Serialize,
 } from "@/lib/bindings";
+import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
+import { installOnlineMock, type OnlineHooks } from "./onlineMock";
 import { TEST_PUZZLES } from "./puzzleFixtures";
 import { roundFrom, TACTICS_TEST_PUZZLES } from "./tacticsPuzzles";
 
@@ -101,9 +111,15 @@ declare global {
       releaseInstall(): void;
       /** Every error report sent to the (fake) relay, and every waiting one declined. */
       sentReports(): ErrorReport[];
+      /** Every "Report an issue" report the (fake) relay was asked to file, in order. */
+      sentUserReports(): { title: string; description: string }[];
       forgottenReports(): string[];
       /** Every try at one of your puzzles the app recorded, in order. */
       myPuzzleTries(): { id: string; result: ReviewResult; today: string }[];
+      /** Online play: the friend and the network, played by the test (onlineMock.ts). */
+      online: OnlineHooks;
+      /** Everything the app copied to the clipboard, in order. */
+      copied(): string[];
     };
   }
 }
@@ -260,6 +276,14 @@ export function installE2eMocks(): void {
           plyCount: g.plyCount,
           createdAt: g.createdAt,
           updatedAt: g.updatedAt,
+          // As Rust reads it: a setup saying {"opponent":"online", …}.
+          online: (() => {
+            try {
+              return JSON.parse(g.engineSetupJson ?? "null")?.opponent === "online";
+            } catch {
+              return false;
+            }
+          })(),
         })),
     gamesGet: ({ id }) => {
       const game = games.get(id);
@@ -594,6 +618,16 @@ setLinkOpener(async (url) => {
   openedUrls.push(url);
 });
 
+// The clipboard: what is copied is recorded (both browsers, no permissions needed).
+const copied: string[] = [];
+setClipboardWriter(async (text) => {
+  copied.push(text);
+});
+
+// Online play: Rust's side stood in for (onlineMock.ts).
+const onlineMock = installOnlineMock(new URLSearchParams(window.location.search));
+setOnlineBackend(onlineMock.backend);
+
 // Error reports: Rust's part (scrubbing, fingerprint) is tested in Rust; here
 // a report is built the same shape, and the relay is faked.
 const errorReportMode = new URLSearchParams(window.location.search).get("errorReport") ?? "sent";
@@ -685,7 +719,39 @@ setErrorReportBackend({
   },
 });
 
+// Report an issue: the relay is faked; what Rust adds is fixed.
+const userReportMode = new URLSearchParams(window.location.search).get("userReport") ?? "sent";
+const sentUserReports: { title: string; description: string }[] = [];
+let userReportTries = 0;
+const USER_REPORT_FAILURES: Record<string, UserReportOutcome> = {
+  offline: { kind: "offline" },
+  "too-many-now": { kind: "tooMany", limit: "now" },
+  "too-many-you": { kind: "tooMany", limit: "you" },
+  "too-many-today": { kind: "tooMany", limit: "today" },
+  refused: { kind: "refused", reason: "title is not valid" },
+  unavailable: { kind: "unavailable" },
+};
+setUserReportBackend({
+  about: async () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
+  async send(title, description) {
+    await pause(150);
+    userReportTries += 1;
+    const failure =
+      userReportMode === "fail-then-send"
+        ? userReportTries === 1
+          ? USER_REPORT_FAILURES.offline
+          : undefined
+        : USER_REPORT_FAILURES[userReportMode];
+    if (failure) return failure;
+    sentUserReports.push({ title, description });
+    return { kind: "sent", issue: 321, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/321" };
+  },
+});
+
 window.__eighthRankE2e = {
+  online: onlineMock.hooks,
+  sentUserReports: () => [...sentUserReports],
+  copied: () => [...copied],
   myPuzzleTries: () => testHooks.myPuzzleTries(),
   sentReports: () => [...sentReports],
   forgottenReports: () => [...forgottenReports],

@@ -16,9 +16,12 @@ export interface RateLimit {
 }
 
 export interface Env {
-  /** "fp:<fingerprint>" → the issue of that error; "day:<YYYY-MM-DD>" → new issues that day (UTC). */
+  /**
+   * "fp:<fingerprint>" → the issue of that error; "day:<YYYY-MM-DD>" → new issues that day (UTC);
+   * "user-day:<YYYY-MM-DD>" and "user-sender:<YYYY-MM-DD>:<salted hash>" → user reports that day.
+   */
   REPORTS: KvNamespace;
-  /** Reports per sender per minute. */
+  /** Reports (of either kind) per sender per minute. */
   RATE_LIMITER: RateLimit;
   /** Secret: mixed into the hash of the sender's address, which is the rate limit's key. */
   RATE_SALT?: string;

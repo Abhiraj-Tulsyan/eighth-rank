@@ -6,11 +6,12 @@ import { DatabaseErrorScreen, LoadingScreen, StartupErrorScreen } from "@/app/Er
 import { createTransport, engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { analysisEngine, startAnalysis } from "@/features/analysis/analysis";
 import { startAutosave } from "@/features/games/savedGames";
+import { startOnlineService } from "@/features/online/onlineService";
 import { startComputerOpponent } from "@/features/play/computerOpponent";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { checkSoundAtStart } from "@/features/sound/soundCheck";
 
-/** Background services: the computer's moves, automatic saving and live analysis. */
+/** Background services: the computer's moves, automatic saving, live analysis and online play. */
 function GameServices() {
   useEffect(() => {
     const stopComputer = startComputerOpponent({
@@ -46,10 +47,13 @@ function GameServices() {
       },
       threads: Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))),
     });
+    // Online play: flag claims, saving its games, the game saved to return to.
+    const stopOnline = startOnlineService();
     return () => {
       stopComputer();
       stopAutosave();
       stopAnalysis();
+      stopOnline();
     };
   }, []);
   return null;

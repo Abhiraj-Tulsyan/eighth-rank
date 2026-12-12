@@ -68,6 +68,12 @@ interface UpdateStore {
   updateNow(): Promise<void>;
   /** The update is on screen in Settings → Updates already: no dialog for it in this start. */
   dialogSeen(): void;
+  /**
+   * A newer version found by another check (online play's version gate): it
+   * is offered as Settings → Updates offers it, so "Download and install"
+   * installs it. Nothing changes while a check or an install is running.
+   */
+  offerFound(update: AvailableUpdate): void;
 }
 
 function errorMessage(err: unknown): string {
@@ -191,5 +197,10 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
 
   dialogSeen() {
     set({ dialog: null });
+  },
+
+  offerFound(update) {
+    if (busy(get().status)) return;
+    set({ status: { kind: "available", update }, notice: update.version });
   },
 }));

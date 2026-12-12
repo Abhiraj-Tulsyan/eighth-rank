@@ -4,6 +4,81 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.6.0] — 2026-12-12
+
+### Added
+
+- **Play a friend online** (Play → Play a friend online), marked **Beta**. One of you
+  makes a game: the time (the same choices as Play a friend here, always with a clock) and your
+  colour (White, Black or random). The app shows a code such as `03RJ-0XDW-T5HA` with a Copy
+  button: "Send this code to your friend. It works once, for 30 minutes." Your friend types it
+  in: a typing mistake is caught before anything is sent, then they see "5+3, you play Black" and
+  press Join. Moves are encrypted on your computer and opened only on your friend's; a small relay
+  on Cloudflare passes them along and keeps the time, and stores nothing about you
+  (docs/online-play.md).
+  - **The game:** the board, both clocks (yours never shows more time than the relay will
+    grant), the move list and a line about the connection: "Connected · 120 ms", "Slow
+    connection", "Reconnecting…", "Your friend is away (0:23)" or "Your friend's connection seems
+    lost". Under your last move it says whether it is being sent, was sent, or your friend's app
+    has it.
+  - Resign, offer a draw (it stands until your friend answers or moves), abort while one of you
+    has not moved yet, and after the game **Rematch** (colours swap) or **Leave**. If your friend
+    is away, the game waits for them: their clock keeps running and a flag falls as in any game.
+    A flag decided while the relay could not yet confirm says "Waiting for their app to confirm".
+  - **Leave** in the middle of a game only closes the view; the game goes on, your clock keeps
+    running, and **Return to your online game** brings it back (also after a restart). Closing
+    the window during a game asks first ("Leave the game? Your clock keeps running."); the game
+    stays saved and your friend sees you away.
+  - When the online play server cannot be reached, it says so, with **Retry**.
+  - Every game is saved in Games as You against Friend, marked **Online**, and can be analysed
+    there. No database change.
+  - Online play needs the newest version: before a game, the app checks GitHub, and asks you to
+    update (or says it cannot check: "Online play needs to check for the newest version first",
+    with Retry). An update waits until your online game is over.
+  - **Copy diagnostics** (in the game's menu, and wherever something went wrong) copies what the
+    app knows about the connection, never your moves or the code.
+  - **Chat** under the move list: "You" and "Friend", plain text only (markup and links stay
+    words), up to 100 characters or 200 bytes (whichever comes first; a small counter shows what
+    is left), Enter or Send, at most one message a second. Encrypted and delivered like moves
+    (each message once, in order, sent again until your friend's app has it), and never part of
+    the game: it moves no clock and decides nothing. It folds away with a count of new messages;
+    **Mute** hides your friend's messages (they are not told). Chat is **not saved**: not in
+    Games, not in the PGN, not in diagnostics or error reports, and the session file keeps only
+    its place in the log, never its words. The conversation goes on in a rematch and is gone
+    when you leave.
+- **Try moves on a question** (Learn → Theoretical draws). While a question such as "Can White
+  win?" is open, the board is free: move pieces for both sides to test your idea. Stockfish marks
+  each move as in games (★ best, ! excellent, ✓ good, ?! inaccuracy, ? mistake, ?? blunder), on
+  the board and in the list of moves, but shows no score, which would give the answer away.
+  **Back to the position** puts the board back. Answering puts it back too, so the explanation
+  sits next to the position it is about; the board stays free to play through it.
+- **Report an issue**, at the bottom of the menu under Settings: tell us about a problem without
+  a GitHub account. Write a title (up to 100 characters) and what happened (up to 2,000; a small
+  counter shows near the limit), and press Send. It becomes a public issue on GitHub, labelled
+  `user report`, holding your words and only the app's version, your system and its processor
+  type (the dialog shows exactly that line). Your words are shown there as plain text: no
+  pictures, links, mentions or formatting come through. If it cannot be sent (offline, too many
+  reports today, the service not working), it says so in plain words, keeps what you wrote, and
+  offers **Try again** and **Open on GitHub**. To add screenshots, **Open it on GitHub instead**
+  opens GitHub's bug-report form with your words filled in (needs a GitHub account; a very long
+  text is cut to fit). At most 3 reports a day from one computer and 50 from everyone; your
+  address is never stored (the relay keeps a one-way code made from it for two days to count).
+
+### Changed
+
+- The clock bars report a clock that reached zero once per run, however often the page around
+  them is drawn again.
+
+### Fixed
+
+- **The window opens wholly on small screens.** It used to open at 1280×820, centred, on any
+  screen: on a Mac narrower than 1280 points (GitHub's 1024×768 Macs, a MacBook on "Larger
+  Text") it hung off the left edge with the sidebar cut off, and on a 1366×768 laptop its bottom
+  went under the taskbar. It now fits the screen it opens on, without the menu bar, Dock or
+  taskbar: the usual size where it fits with a small margin, otherwise smaller but not below
+  900×600, centred. Only a screen smaller than that gets the whole free area. The window is sized
+  before it appears, so it never jumps.
+
 ## [0.5.0] — 2026-12-11
 
 ### Added

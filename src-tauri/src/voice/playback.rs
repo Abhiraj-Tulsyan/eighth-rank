@@ -309,12 +309,13 @@ mod tests {
             let recording = audio.record_speaker();
             let player = Player::default();
             player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
-            std::thread::sleep(Duration::from_millis(600));
+            // Once some of it has come out (the speaker may open late).
+            recording.wait_until_heard(LOUD, 0.3, Duration::from_secs(10));
             player.stop();
             let recorded = recording.stop(Duration::from_millis(1_000));
             let (seconds, _) = heard(&recorded);
             println!("heard {seconds} s");
-            assert!((0.2..1.2).contains(&seconds), "{seconds} s of 3 s heard");
+            assert!((0.3..1.2).contains(&seconds), "{seconds} s of 3 s heard");
         }
 
         /// A new phrase cuts off the one playing: the first (440 Hz) stops,
@@ -327,7 +328,7 @@ mod tests {
             let recording = audio.record_speaker();
             let player = Player::default();
             player.play(Arc::new(tone(440.0, 0.5, 3.0, RATE)), RATE);
-            std::thread::sleep(Duration::from_millis(600));
+            recording.wait_until_heard(LOUD, 0.3, Duration::from_secs(10));
             player.play(Arc::new(tone(880.0, 0.5, 0.5, RATE)), RATE);
             let recorded = recording.stop(Duration::from_millis(1_500));
             let (seconds, sound) = heard(&recorded);

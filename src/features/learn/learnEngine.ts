@@ -61,16 +61,20 @@ export class LearnEngine implements MoveFinder {
    * The engine's evaluation of a position, searched to `request.depth` from a
    * fresh start (no memory of earlier searches, so the same position always
    * gets the same answer): the score of its best line, from the side to
-   * move's point of view, and its best move (null when the game is over).
+   * move's point of view, its best move (null when the game is over) and
+   * that line's moves (UCI; empty without one).
    */
-  async evaluate(request: AnalysisRequest): Promise<{ score: Score | null; best: string | null }> {
+  async evaluate(
+    request: AnalysisRequest,
+  ): Promise<{ score: Score | null; best: string | null; line: string[] }> {
     const connection = await this.#connect();
     await connection.newGame();
     let last: InfoLine | null = null;
     const best = await connection.analyse(request, (info) => {
       if (info.multipv === 1 && info.bound === null) last = info;
     });
-    return { score: (last as InfoLine | null)?.score ?? null, best };
+    const scored = last as InfoLine | null;
+    return { score: scored?.score ?? null, best, line: scored ? [...scored.pv] : [] };
   }
 
   /** Ends the search in progress early (its answer is then ignored by the caller). */

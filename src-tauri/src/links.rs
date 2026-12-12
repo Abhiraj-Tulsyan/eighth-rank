@@ -4,7 +4,10 @@
 //! (inputs and expected values alike), never a path joined on this system.
 //!
 //! The pages are the same few as in src/lib/links.ts and the opener's scope
-//! in capabilities/default.json; anything else is refused here too.
+//! in capabilities/default.json; anything else is refused here too. One page
+//! is only here and in links.ts, not in the opener's scope (which the window
+//! never uses directly): GitHub's new-issue form, filled in with what the
+//! person wrote in "Report an issue" (`is_new_issue_page`).
 //!
 //! Inside an AppImage, the AppImage's start-up script points many variables
 //! (LD_LIBRARY_PATH, GTK_PATH, GIO_MODULE_DIR, XDG_DATA_DIRS, PATH…) at the
@@ -39,9 +42,56 @@ fn is_version(s: &str) -> bool {
         })
 }
 
+/// The longest new-issue address 8th Rank opens: GitHub answers a longer
+/// one with "414 URI Too Long" (its limit is not published; this stays well
+/// under the 8 KB many servers allow). The window shortens the text to fit.
+pub const MAX_NEW_ISSUE_URL: usize = 6_000;
+
+/// Text as a query value carries it: only letters, digits, `-._~` and `%XX`.
+fn is_encoded(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => i += 1,
+            b'%' if bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit) =>
+            {
+                i += 3
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// GitHub's bug-report form (.github/ISSUE_TEMPLATE/bug_report.yml) filled in
+/// with a title, what happened, the version and the system, exactly these
+/// fields in this order (src/features/report/newIssueUrl.ts).
+fn is_new_issue_page(url: &str) -> bool {
+    let Some(query) = url.strip_prefix(&format!("{REPO}/issues/new?template=bug_report.yml&"))
+    else {
+        return false;
+    };
+    let fields: Vec<&str> = query.split('&').collect();
+    let names = ["title", "what", "version", "os"];
+    url.len() <= MAX_NEW_ISSUE_URL
+        && fields.len() == names.len()
+        && fields.iter().zip(names).all(|(field, name)| {
+            field
+                .strip_prefix(name)
+                .and_then(|f| f.strip_prefix('='))
+                .is_some_and(is_encoded)
+        })
+}
+
 /// One of the pages 8th Rank opens: the Releases page (and a version's own
-/// page), the Support page, what an error report holds, and an issue.
+/// page), the Support page, what an error report holds, an issue, and the
+/// new-issue form filled in by "Report an issue".
 pub fn is_allowed_link(url: &str) -> bool {
+    if is_new_issue_page(url) {
+        return true;
+    }
     let releases = format!("{REPO}/releases");
     if url == releases
         || url == format!("{releases}/latest")
@@ -160,6 +210,42 @@ mod tests {
             open("file:///etc/passwd"),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn opens_the_new_issue_form_only_filled_in_as_report_an_issue_fills_it() {
+        let form = format!("{REPO}/issues/new?template=bug_report.yml&");
+        let filled = |title: &str, what: &str| {
+            format!("{form}title={title}&what={what}&version=0.6.0&os=Windows")
+        };
+        // As src/features/report/newIssueUrl.ts writes it: `encodeURIComponent`, and `!'()*` too.
+        let ok = filled(
+            "Clock%20runs%20on",
+            "%E0%A4%B6%E0%A4%A4%20%F0%9F%99%82%0A%28x%29%21-._~%E2%80%A6",
+        );
+        assert!(is_allowed_link(&ok), "{ok}");
+        let longest = filled("t", &"a".repeat(MAX_NEW_ISSUE_URL - filled("t", "").len()));
+        assert_eq!(longest.len(), MAX_NEW_ISSUE_URL);
+        assert!(is_allowed_link(&longest));
+
+        for url in [
+            format!("{longest}a"),                              // too long for GitHub
+            filled("a b", "x"),                                 // not encoded
+            filled("a", "x&labels=bug"),                        // another field
+            filled("a", "x#top"),                               // a fragment
+            filled("a", "%2"),                                  // a broken escape
+            filled("a", "%zz"),
+            filled("a", "(x)"),                                 // characters encoded by the app
+            filled("a", "x/../../settings"),
+            format!("{form}title=a&what=x&version=0.6.0"),      // a field missing
+            format!("{form}what=x&title=a&version=0.6.0&os=Windows"), // another order
+            format!("{REPO}/issues/new?title=a&what=x&version=0.6.0&os=Windows"),
+            format!("{REPO}/issues/new?template=other.yml&title=a&what=x&version=0.6.0&os=Windows"),
+            format!("{REPO}/issues/new"),
+            "https://github.com/someone/else/issues/new?template=bug_report.yml&title=a&what=x&version=0.6.0&os=Windows".to_owned(),
+        ] {
+            assert!(!is_allowed_link(&url), "{url}");
+        }
     }
 
     /// What the 0.4.0 AppImage's start-up script hands to xdg-open (recorded).

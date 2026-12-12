@@ -62,12 +62,18 @@ export interface MoveListProps {
   onSelect?: (ply: number) => void;
   /** How good each move was, by index (move feedback). */
   qualities?: readonly (MoveQuality | null)[];
+  /**
+   * Say what each row's mark means, in words, at the end of the row (default).
+   * Only for lists where one side's moves are judged: with both sides' moves
+   * judged a row has two marks, so each mark keeps only its symbol.
+   */
+  words?: boolean;
   /** The coach's reason for one move (by index), shown under that move's row. */
   coach?: { ply: number; text: string; key: string };
 }
 
 /** The game's moves in standard notation: "1. e4 e5 2. Nf3". Click a move to see its position. */
-export function MoveList({ game, shownPly, onSelect, qualities, coach }: MoveListProps) {
+export function MoveList({ game, shownPly, onSelect, qualities, words = true, coach }: MoveListProps) {
   const rows = moveRows(game);
   const lastPly = shownPly ?? game.moves.length - 1;
   const viewport = useRef<HTMLDivElement>(null);
@@ -92,7 +98,11 @@ export function MoveList({ game, shownPly, onSelect, qualities, coach }: MoveLis
     <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
       <ol className={classes.list} aria-label="Moves">
         {rows.map((row) => (
-          <li key={row.number} className={classes.row} data-with-quality={qualities ? "" : undefined}>
+          <li
+            key={row.number}
+            className={classes.row}
+            data-with-quality={qualities && words ? "" : undefined}
+          >
             <span className={classes.number}>{row.number}.</span>
             <Cell
               cell={row.white}
@@ -106,7 +116,7 @@ export function MoveList({ game, shownPly, onSelect, qualities, coach }: MoveLis
               quality={row.black ? qualities?.[row.black.ply] : null}
               onSelect={onSelect}
             />
-            {qualities && <RowQuality quality={rowQuality(row, qualities)} />}
+            {qualities && words && <RowQuality quality={rowQuality(row, qualities)} />}
             {coach && (coach.ply === row.white?.ply || coach.ply === row.black?.ply) && (
               <p className={classes.coach} data-testid="coach" data-key={coach.key}>
                 {coach.text}

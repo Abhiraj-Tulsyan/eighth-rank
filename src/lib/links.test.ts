@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ERROR_REPORTS_DOC_URL,
   isAllowedLink,
+  NEW_ISSUE_FORM,
   openLink,
   RELEASES_URL,
   releasePage,
@@ -11,7 +12,7 @@ import {
 } from "./links";
 
 describe("links that open in the browser", () => {
-  it("are the Releases page, a version's page, the Support page and error-report pages, nothing else", () => {
+  it("are the Releases page, a version's page, the Support page, error-report pages and the filled-in new-issue form, nothing else", () => {
     for (const allowed of [
       RELEASES_URL,
       `${RELEASES_URL}/latest`,
@@ -21,6 +22,8 @@ describe("links that open in the browser", () => {
       SUPPORT_URL,
       ERROR_REPORTS_DOC_URL,
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/123",
+      // Report an issue → "Open it on GitHub instead" (src/features/report/newIssueUrl.test.ts has the rest).
+      `${NEW_ISSUE_FORM}&title=Clock&what=Runs%20on&version=0.6.0&os=Linux`,
     ]) {
       expect(isAllowedLink(allowed), allowed).toBe(true);
     }

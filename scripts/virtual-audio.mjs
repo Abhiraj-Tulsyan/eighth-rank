@@ -17,12 +17,19 @@
  * - "8th Rank test microphone" (eighth-rank-test-microphone): the default
  *   input, a loopback of the feed: what is played into the feed, the app hears.
  *
+ * When pipewire-pulse is installed, it also starts a private PulseAudio
+ * server on that PipeWire (its socket in the same folder), as desktops run
+ * one: WebKitGTK plays the app's own sounds through GStreamer, which picks
+ * PulseAudio first. Without it GStreamer falls back to ALSA, a path few
+ * people's computers take, where the first sound after start was lost
+ * (e2e-app/sound.test.ts needs the server and says so).
+ *
  * The command runs with XDG_RUNTIME_DIR and PIPEWIRE_RUNTIME_DIR set to that
  * folder, so everything it plays or records stays inside the private
  * PipeWire; the computer's own sound server, devices and settings are never
  * touched. EIGHTH_RANK_VIRTUAL_AUDIO tells the tests where the folder is, and
  * the system voice (spd-say) is replaced by a stand-in that says nothing.
- * Afterwards both programs are stopped by their process ids and the folder is
+ * Afterwards every program is stopped by its process id and the folder is
  * removed. Needs WirePlumber 0.4 (Ubuntu 24.04).
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -222,7 +229,7 @@ chmodSync(join(bin, "spd-say"), 0o755);
 const audioEnv = {
   XDG_RUNTIME_DIR: runtime,
   PIPEWIRE_RUNTIME_DIR: runtime,
-  // Clients that speak PulseAudio find no server rather than the computer's own.
+  // Clients that speak PulseAudio find the private server (or none), never the computer's own.
   PULSE_RUNTIME_PATH: join(runtime, "pulse"),
   PULSE_SERVER: `unix:${join(runtime, "pulse", "native")}`,
 };
@@ -328,6 +335,15 @@ try {
     "the virtual devices becoming the defaults",
     () => nodeName("@DEFAULT_AUDIO_SINK@") === SPEAKER && nodeName("@DEFAULT_AUDIO_SOURCE@") === MICROPHONE,
   );
+  if (has("pipewire-pulse")) {
+    startDaemon("pipewire-pulse", []);
+    await until("the private PulseAudio server starting", () => existsSync(join(runtime, "pulse", "native")));
+  } else {
+    console.error(
+      "virtual audio: pipewire-pulse is not installed, so programs that use PulseAudio find no server" +
+        " (e2e-app/sound.test.ts needs one: sudo apt install pipewire-pulse)",
+    );
+  }
   if (interrupted) throw new Error("virtual audio: interrupted");
   console.error(`virtual audio: private PipeWire ready in ${runtime}`);
   const child = spawn(command[0], command.slice(1), { env: commandEnv, stdio: "inherit" });

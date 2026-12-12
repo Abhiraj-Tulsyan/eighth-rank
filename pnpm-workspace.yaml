@@ -3,3 +3,10 @@
 allowBuilds:
   edgedriver: false
   geckodriver: false
+  # workerd's install script only checks the binary its platform package
+  # already brings, or downloads it if missing (Miniflare, the online relay's
+  # tests). pnpm installs that package itself.
+  workerd: false
+  # esbuild's install script likewise only checks the binary of its platform
+  # package (wrangler bundles the relay with it for `wrangler dev`).
+  esbuild: false

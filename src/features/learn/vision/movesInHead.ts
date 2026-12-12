@@ -22,6 +22,7 @@ import { kingCastlesTo, makeSquare, opposite, parseSquare } from "chessops/util"
 import type { BoardArrow, SquareSvg } from "@/features/board/Board";
 import { withTurn } from "@/features/coach/threats";
 import { type Color, INITIAL_FEN, positionFromFen, type SquareName } from "@/features/game/game";
+import { onTestReset } from "@/lib/resettable";
 import type { Opening } from "../openings";
 import type { Choice } from "./drills";
 import { reach, type VisionPiece } from "./geometry";
@@ -113,9 +114,26 @@ export function openingSans(opening: Pick<Opening, "pgn">): string[] {
   return opening.pgn.split(/\s+/).filter((token) => token !== "" && !/^\d+\.+$/.test(token));
 }
 
+// Each list's openings as moves, split once: a question is picked from the whole list (about
+// 3,900 openings) every time, and splitting them all again each time is most of its cost. The
+// list is loaded once and never changed.
+let openingMoves = new WeakMap<readonly Opening[], string[][]>();
+onTestReset(() => {
+  openingMoves = new WeakMap();
+});
+
+function movesOf(openings: readonly Opening[]): string[][] {
+  let moves = openingMoves.get(openings);
+  if (!moves) {
+    moves = openings.map(openingSans);
+    openingMoves.set(openings, moves);
+  }
+  return moves;
+}
+
 /** The first `plies` moves of an opening with at least that many, picked at random. */
 export function pickLine(rng: Rng, openings: readonly Opening[], plies: number): Line {
-  const long = openings.map(openingSans).filter((sans) => sans.length >= plies);
+  const long = movesOf(openings).filter((sans) => sans.length >= plies);
   return lineFromSans(rng.pick(long).slice(0, plies));
 }
 

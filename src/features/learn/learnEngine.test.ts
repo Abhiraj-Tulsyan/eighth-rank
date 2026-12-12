@@ -81,13 +81,15 @@ describe("the endgame engine", () => {
     await crashing.close();
   });
 
-  it("evaluates a position from a fresh start: the best line's score and the best move", async () => {
+  it("evaluates a position from a fresh start: the best line's score, its first move and the line", async () => {
     const s = source();
     const engine = new LearnEngine(s);
-    // The test engine scores its first legal move by material for the side to move: level here.
+    // The test engine scores its first legal move by material for the side to move (level here),
+    // and its line is that move and the first legal reply in UCI order (a7a5 comes before a7a6).
     expect(await engine.evaluate({ startFen: INITIAL_FEN, moves: [], depth: 16 })).toEqual({
       score: { kind: "cp", value: 0 },
       best: "a2a3",
+      line: ["a2a3", "a7a5"],
     });
     const after = await engine.evaluate({ startFen: INITIAL_FEN, moves: ["e2e4"], depth: 16 });
     expect(after.best).toBe("a7a5");
@@ -103,6 +105,7 @@ describe("the endgame engine", () => {
     expect(await engine.evaluate({ startFen: mated, moves: [], depth: 16 })).toEqual({
       score: null,
       best: null,
+      line: [],
     });
     await engine.close();
   });

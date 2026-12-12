@@ -1,0 +1,85 @@
+# Online-play relay
+
+A Cloudflare Worker that passes sealed messages between two copies of 8th Rank
+playing each other online, stamps each one with the relay's time and signs a
+receipt for it, so both apps keep the same clocks. It cannot read the moves:
+they are encrypted end to end. The design is
+[docs/online-play.md](../../docs/online-play.md) §5; the exact contract with the
+app is [docs/online-relay-protocol.md](../../docs/online-relay-protocol.md); the
+daily health numbers it keeps are in
+[docs/online-relay-stats.md](../../docs/online-relay-stats.md).
+
+- `src/index.ts`: the Worker: checks each connection (path, method, upgrade,
+  per-address limit, protocol version, subprotocol), `GET /v1/stats`.
+- `src/room.ts`: the `Room` Durable Object, one per room: seats, code life, join
+  attempts, frame sizes and rate, stamps, receipts, tickets, resume. No storage,
+  no alarms: everything lives in the WebSockets' attachments (hibernation API).
+- `src/budget.ts`: the `Budget` Durable Object: one row per UTC day (games, the
+  measured request budget, the health numbers), kept 90 days.
+- `src/signing.ts`: receipts, tickets and stamp floors (HMAC-SHA256).
+- `src/stats.ts`: the names of the health numbers (nothing else can be stored).
+
+## Test
+
+```sh
+pnpm relay:test        # everything below, with coverage of src/ (also in pnpm verify and CI on Linux)
+pnpm exec vitest run workers/online-relay   # the Node tests only (they are also part of pnpm test)
+pnpm check:relay       # types: the Worker (Web APIs only) and its tests
+pnpm exec biome check workers
+```
+
+- **On a Node model of the runtime** (`test/runtime.ts`, `test/fakes.ts`): every
+  room rule, the Worker, the budget on real SQLite (`node:sqlite`), the health
+  numbers, hibernation after every event, restarts, and property tests
+  (`test/properties.test.ts`). A Room that touches storage, a console call, or an
+  error thrown to the runtime fails the test.
+- **In workerd**, the runtime Cloudflare runs, through Miniflare 5.20261207.1 (the
+  version wrangler 4.172.1 itself uses), started by the tests on a free port with
+  the settings of `wrangler.toml` (`test/workerd/`). The same conformance
+  scenarios run on both (`test/scenarios.ts`), so the model cannot drift from the
+  runtime; workerd also shows real hibernation (an idle object is rebuilt after
+  about 10 s), the Rate Limiting binding and SQLite. Nothing reaches Cloudflare.
+- `test/client.ts` is a small fake app that speaks the contract; the Rust client
+  can be checked against the same scenarios.
+
+Why Miniflare and not `@cloudflare/vitest-pool-workers`: the pool's newest version
+(0.23.0) needs Vitest 4, while this repository runs Vitest 5, and it bundles an
+older Miniflare. Miniflare is driven from the repository's own Vitest instead.
+
+## Deploy (owner)
+
+Needs: the `8thrank.app` zone in the same Cloudflare account (it is), and the
+account's `wrangler login` on this computer (done for the error relay). Wrangler
+is run through `npx` at a fixed version, as for the error relay (it is not a
+dependency of the project):
+
+```sh
+cd workers/online-relay
+export CLOUDFLARE_ACCOUNT_ID=<the account id>
+WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy --dry-run   # bundles only, to check
+openssl rand -hex 32 | npx wrangler@4.172.1 secret put RELAY_SECRET
+openssl rand -hex 32 | npx wrangler@4.172.1 secret put RATE_SALT
+openssl rand -hex 32 | npx wrangler@4.172.1 secret put STATS_TOKEN
+WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
+```
+
+- The first `secret put` creates the Worker if it does not exist yet; or deploy
+  first, then put the secrets (until then the relay refuses everything with 4500
+  `not-configured`).
+- `deploy` makes the Custom Domain `relay.8thrank.app` (its DNS record and
+  certificate) and leaves `workers.dev` and preview URLs off (`wrangler.toml`).
+- Keep `STATS_TOKEN` in the password manager; read the numbers with
+  `curl -H "Authorization: Bearer <token>" "https://relay.8thrank.app/v1/stats?from=YYYY-MM-DD&to=YYYY-MM-DD"`.
+- Firewall (design §5.5, by hand in the dashboard, zone `8thrank.app` → Security):
+  a custom rule that blocks requests to `relay.8thrank.app` that are not `GET`
+  or whose path does not start with `/v` (keep `/v1/stats` reachable), and one
+  rate rule per IP (10 s period, generous: many people share an address).
+- Changing `RELAY_SECRET`: put the old value as `RELAY_SECRET_OLD` first, then a
+  new `RELAY_SECRET`; after 12 hours (the longest room life) delete
+  `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.
+- A new `RATE_SALT` only restarts the per-address counts.
+- Limits: `DAILY_GAME_CAP` and the request budget are `[vars]` in `wrangler.toml`.
+  When Cloudflare confirms that 20 incoming WebSocket messages count as one
+  request on the free plan (design decision 7), set `MESSAGES_PER_REQUEST = "20"`
+  and `GAME_REQUEST_ESTIMATE` to the measured requests per game.
+- Then set the relay's address in the app (the Rust client's base URL).

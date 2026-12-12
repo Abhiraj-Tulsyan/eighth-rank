@@ -271,6 +271,24 @@ describe("what is refused", () => {
     expect(kv.entries.size).toBe(0);
   });
 
+  test("an online report (kind online, the connection diary in the stack) is accepted and titled", async () => {
+    const { send, github } = setUp();
+    const diary = [
+      "online decrypt-failed",
+      ...Array.from({ length: 35 }, (_, i) => `${i * 1000} ms receipt seq ${i} peer here`),
+    ].join("\n");
+    const online = report((r) =>
+      Object.assign(r.error, {
+        kind: "online",
+        module: "online",
+        message: "online decrypt-failed: frame 12",
+        stack: diary,
+      }),
+    );
+    expect(await send(post(online))).toMatchObject({ status: 201 });
+    expect(JSON.stringify(github.calls)).toContain("online in online: online decrypt-failed: frame 12");
+  });
+
   test("a report at every limit is accepted", async () => {
     const { send } = setUp();
     const stack = [...Array(39).fill("y".repeat(199)), "y".repeat(200)].join("\n"); // 40 lines, 8,000 characters

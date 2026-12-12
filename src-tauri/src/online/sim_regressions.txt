@@ -1,0 +1,24 @@
+# Seeds that once failed in the simulated network (src/online/sim.rs), each
+# replayed by `simulated_regressions` with rough faults and three games.
+# Add every failing seed found by the soak here, with what it found.
+102   # the simulator lost a close: a session thought it was connected
+108   # a crash between seal and save: the window's state was not reset
+1018  # a game that ended by a rematch left its last frame unacknowledged
+1086  # the joiner, confirmed, dropped before its ticket: ended instead of resuming
+1125  # the joiner got its ticket before the creator's confirmation (late frame)
+1129  # the joiner's line died after its confirmation; the game had started
+1150  # a confirmed joiner saved as playing: restored without hello or ready
+1151  # a stamp report refused by a lower bound after a relay restart
+1251  # the joiner crashed during the join; the game started without it
+1279  # a send interrupted by a crash was counted as sent
+1294  # leaving while disconnected never told the friend
+1296  # a wake-up time in the past was never acted on
+1438  # a creator's handshake frame crossed the joiner leaving (4400)
+10030  # an old session's last actions wiped the creator's new one (new code)
+10209  # a joiner gave up retrying while the creator's line was half-open
+11359  # the joiner's confirmation arrived before its SPAKE2 message: code burned
+11721  # a creator back with its code ticket left a join hanging (relay model)
+106270 # a relay restart during the join; the simulator was not deterministic
+107055 # a refused resume left an empty room behind (relay model)
+114065 # join attempts used up while the creator's line was dead
+125174 # a stale handshake frame of an ended attempt started a phantom exchange

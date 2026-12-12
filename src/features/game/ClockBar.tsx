@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import classes from "./ClockBar.module.css";
 import { type Clock, formatClock, msToNextChange, timeLeft } from "./clock";
 import type { Color } from "./game";
@@ -10,25 +10,36 @@ export interface ClockBarProps {
   toMove: boolean;
   /** Called when this side's running clock reaches zero. */
   onFlag(): void;
+  /** Who plays this side ("You", "Friend"); the colour's name by default. */
+  name?: string;
+  /** The clock's name for screen readers ("Your clock"); "White's clock" by default. */
+  timerLabel?: string;
 }
 
 /**
  * One player's bar next to the board: the side and its clock. Only the
  * running clock redraws, each time what it shows changes (every second, every
- * tenth under ten seconds), and calls `onFlag` when it reaches zero. Timers
+ * tenth under ten seconds), and calls `onFlag` when it reaches zero: once for
+ * each run of the clock, however often the page is drawn again meanwhile. Timers
  * wait while the window is hidden, so the clock is redrawn when it comes back:
  * the time is always worked out from when the clock started, never counted.
  */
-export function ClockBar({ color, clock, toMove, onFlag }: ClockBarProps) {
+export function ClockBar({ color, clock, toMove, onFlag, name, timerLabel }: ClockBarProps) {
   const [, redraw] = useState(0);
   const now = Date.now();
   const left = timeLeft(clock, color, now);
   const running = clock.running?.color === color;
+  // The run of this clock already reported as out of time (by its values: a new object of the same run is the same run).
+  const reported = useRef<string | null>(null);
+  const run = running ? `${clock.running?.since}:${clock.left[color]}` : null;
 
   useEffect(() => {
     if (!running) return;
     if (left <= 0) {
-      onFlag();
+      if (reported.current !== run) {
+        reported.current = run;
+        onFlag();
+      }
       return;
     }
     const timer = setTimeout(() => redraw((n) => n + 1), msToNextChange(left));
@@ -42,7 +53,7 @@ export function ClockBar({ color, clock, toMove, onFlag }: ClockBarProps) {
     return () => document.removeEventListener("visibilitychange", show);
   }, [running]);
 
-  const name = color === "white" ? "White" : "Black";
+  const side = color === "white" ? "White" : "Black";
   return (
     <div
       className={classes.bar}
@@ -54,9 +65,9 @@ export function ClockBar({ color, clock, toMove, onFlag }: ClockBarProps) {
     >
       <span className={classes.side}>
         <span className={classes.dot} data-color={color} aria-hidden />
-        {name}
+        {name ?? side}
       </span>
-      <span className={classes.time} role="timer" aria-label={`${name}'s clock`}>
+      <span className={classes.time} role="timer" aria-label={timerLabel ?? `${side}'s clock`}>
         {formatClock(left)}
       </span>
     </div>

@@ -9,35 +9,38 @@
  * the books): a position shown as a draw reads as one, a question's answer
  * is Stockfish's too, a hold step accepts exactly the moves Stockfish judges
  * to hold (the instructive move among them, the instructive mistakes not),
- * and every line quoted ends as the text says.
+ * and every line quoted ends as the text says. Moves tried on a question's
+ * board get the marks the rules of the ending call for.
  */
 import { describe, expect, it } from "vitest";
-import type { Color } from "@/features/game/game";
+import type { MoveQuality } from "@/features/analysis/moveQuality";
+import type { Color, Role, SquareName } from "@/features/game/game";
 import { positionFromFen } from "@/features/game/game";
 import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
 import { LearnEngine } from "../learnEngine";
 import { DRAW_LESSONS } from "./lessons";
+import { marksOf, nextToEvaluate, startTry, tryMove, withEvaluation } from "./tryMoves";
 import { DRAWS_DEPTH, type Evaluation, evalText, holds } from "./verdict";
 
 const other = (c: Color): Color => (c === "white" ? "black" : "white");
 
-describe.skipIf(!stockfishAvailable)("the lessons, judged by the real Stockfish 19", () => {
-  /** Evaluates as the app does; a new engine per lesson, closed afterwards. */
-  async function withEngine(
-    run: (evaluate: (fen: string, moves?: string[]) => Promise<Evaluation>) => Promise<void>,
-  ) {
-    const engine = new LearnEngine({ engine: () => ({ id: 1 }), createTransport: () => new NodeTransport() });
-    try {
-      await run(async (fen, moves = []) => {
-        const result = await engine.evaluate({ startFen: fen, moves, depth: DRAWS_DEPTH });
-        const first = positionFromFen(fen).turn;
-        return { ...result, turn: moves.length % 2 === 0 ? first : other(first) };
-      });
-    } finally {
-      await engine.close();
-    }
-  }
+type Evaluate = (fen: string, moves?: string[]) => Promise<Evaluation>;
 
+/** Evaluates as the app does; a new engine per test, closed afterwards. */
+async function withEngine(run: (evaluate: Evaluate) => Promise<void>) {
+  const engine = new LearnEngine({ engine: () => ({ id: 1 }), createTransport: () => new NodeTransport() });
+  try {
+    await run(async (fen, moves = []) => {
+      const result = await engine.evaluate({ startFen: fen, moves, depth: DRAWS_DEPTH });
+      const first = positionFromFen(fen).turn;
+      return { ...result, turn: moves.length % 2 === 0 ? first : other(first) };
+    });
+  } finally {
+    await engine.close();
+  }
+}
+
+describe.skipIf(!stockfishAvailable)("the lessons, judged by the real Stockfish 19", () => {
   /** A draw for both sides: neither is more than the margin ahead, and no mate. */
   const drawn = (e: Evaluation) => holds(e, "white") === true && holds(e, "black") === true;
 
@@ -111,3 +114,54 @@ function name(square: number): string {
 function sq(name: string): number {
   return name.charCodeAt(0) - 97 + (Number(name[1]) - 1) * 8;
 }
+
+describe.skipIf(!stockfishAvailable)(
+  "moves tried on a question's board, marked by the real Stockfish 19",
+  () => {
+    /** Plays `moves` (UCI) from `fen` on the try board and marks them as the page does: each position asked in turn. */
+    async function marks(evaluate: Evaluate, fen: string, moves: string[]): Promise<(MoveQuality | null)[]> {
+      const roles: Record<string, Role> = { q: "queen", r: "rook", b: "bishop", n: "knight" };
+      let session = startTry(fen);
+      for (const uci of moves) {
+        const next = tryMove(
+          session,
+          uci.slice(0, 2) as SquareName,
+          uci.slice(2, 4) as SquareName,
+          uci[4] ? roles[uci[4]] : undefined,
+        );
+        if (!next) throw new Error(`not legal: ${uci}`);
+        session = next;
+      }
+      for (let next = nextToEvaluate(session); next; next = nextToEvaluate(session)) {
+        session = withEvaluation(session, next.key, await evaluate(fen, next.moves));
+      }
+      return marksOf(session);
+    }
+
+    const keeps: (MoveQuality | null)[] = ["best", "excellent"];
+
+    it("king and pawn: a move that keeps the opposition keeps the draw; one that lets the king through is a blunder", async () => {
+      // White: Ke5, Pe4; Black: Ke7, White to move: Black has the opposition, a draw (FCE, king and pawn).
+      const fen = "8/4k3/8/4K3/4P3/8/8/8 w - - 0 1";
+      await withEngine(async (evaluate) => {
+        // 1.Kd5 Kd7: Black takes the opposition again. Nothing is lost on either side.
+        const [kd5, kd7] = await marks(evaluate, fen, ["e5d5", "e7d7"]);
+        expect(keeps).toContain(kd5);
+        expect(keeps).toContain(kd7);
+        // 1.Kd5 Kf6?? 2.Kd6: White's king reaches d6, a key square of the e4-pawn, and wins.
+        const [, kf6] = await marks(evaluate, fen, ["e5d5", "e7f6"]);
+        expect(kf6).toBe("blunder");
+      });
+    }, 60_000);
+
+    it("queen against a pawn: a queen left where the pawn takes it is a blunder, and so is not taking it", async () => {
+      // White: Kh8, Qh1; Black: Ke2, Pd2. 1.Qe1+?? dxe1=Q: Black has the only queen.
+      const fen = "7K/8/8/8/8/8/3pk3/7Q w - - 0 1";
+      await withEngine(async (evaluate) => {
+        expect(await marks(evaluate, fen, ["h1e1"])).toEqual(["blunder"]);
+        // 1…Kf3?? steps away instead of taking: 2.Qxd2, and a king and queen mate a lone king.
+        expect(await marks(evaluate, fen, ["h1e1", "e2f3"])).toEqual(["blunder", "blunder"]);
+      });
+    }, 60_000);
+  },
+);

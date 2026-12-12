@@ -1504,3 +1504,74 @@ fn test_tags_are_always_pre_releases_so_installed_copies_never_get_them() {
         ["prerelease: ${{ contains(github.ref_name, '-') }}"]
     );
 }
+
+// ---------------------------------------------------------------------------
+// The online play version gate (docs/online-play.md §11), through real checks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn online_play_needs_the_newest_version_and_github_to_answer() {
+    use crate::online::gate::{OnlineGate, decide};
+    let key = Key::new();
+    // A newer version is published: refused, with the update to offer.
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    match decide(app.check()) {
+        OnlineGate::UpdateNeeded { update } => {
+            assert_eq!(update.version, "0.2.0");
+            assert_eq!(update.current_version, "0.1.0");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Through the command, as the window calls it.
+    let answer = app.invoke("online_gate", json!({})).unwrap();
+    assert_eq!(answer["kind"], "updateNeeded");
+    assert_eq!(answer["update"]["version"], "0.2.0");
+    // The same version: allowed.
+    let same = Server::start();
+    same.route(
+        "/latest.json",
+        200,
+        manifest("0.1.0", &same.url("/x"), &key.sign(b"x", "0.1.0")),
+    );
+    let app = app_checking(&same.url("/latest.json"), &key);
+    assert_eq!(
+        decide(app.check()),
+        OnlineGate::Ok {
+            version: "0.1.0".into()
+        }
+    );
+    assert_eq!(app.invoke("online_gate", json!({})).unwrap()["kind"], "ok");
+    // GitHub cannot be reached: refused (the owner's decision 3).
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let app = app_checking(&format!("http://127.0.0.1:{port}/latest.json"), &Key::new());
+    let gate = decide(app.check());
+    assert!(matches!(gate, OnlineGate::Unreachable { .. }), "{gate:?}");
+    assert!(crate::online::gate::require(&gate).is_err());
+    assert_eq!(
+        app.invoke("online_gate", json!({})).unwrap()["kind"],
+        "unreachable"
+    );
+    // Create refuses before connecting anywhere.
+    let refused = app
+        .invoke(
+            "online_create",
+            json!({
+                "setup": {"timeControl": {"minutes": 5, "increment": 3}, "color": "white"},
+                "onEvent": "__CHANNEL__:1"
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(refused["kind"], "online");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("check for the newest version"),
+        "{refused}"
+    );
+}

@@ -274,3 +274,104 @@ describe("theoretical draws (Learn)", () => {
     );
   });
 });
+
+/** A score as the eval bar writes one: "+0.4", "-1.2", "0.0", "#3", "#-2". */
+const SCORE = /[+-]\d+\.\d|(^|[^\d.])0\.0($|[^\d.])|#-?\d/;
+
+describe("trying moves on a question (Learn → Theoretical draws)", () => {
+  it("both sides' moves get their marks and never a score; back to the position; an answer puts the board back", async () => {
+    backend();
+    await openLesson("Queen against a pawn on the seventh");
+    await userEvent.click(screen.getByRole("button", { name: "Step 2" }));
+    const part = screen.getByTestId("draws-try");
+    const back = within(part).getByRole("button", { name: "Back to the position" });
+    expect(back).toBeDisabled();
+    expect(part).toHaveTextContent("Stockfish marks each move, without a score");
+
+    // 1.Qe1+ leaves the queen to the pawn (…dxe1=Q). The test engine scores material after its first
+    // legal move: +8 before (Qa1, a queen against a pawn), −9 after (…dxe1=Q, its only legal move):
+    // 17 pawns lost, a blunder. Black's dxe1=Q is that engine's own choice: best.
+    move("h1e1");
+    expect(await screen.findByText("Stockfish is marking the move…")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("draws-try-mark")).toHaveTextContent("Qe1+: Blunder"));
+    act(() => draws().move("d2", "e1", "queen"));
+    await waitFor(() => expect(screen.getByTestId("draws-try-mark")).toHaveTextContent("dxe1=Q: Best move"));
+    const rows = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["1.Qe1+??dxe1=Q★"]);
+    expect(screen.queryByTestId("move-quality-word")).not.toBeInTheDocument();
+    // No score anywhere: no eval bar, no number as the eval bar writes one.
+    expect(screen.queryByTestId("eval-bar")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(SCORE);
+    // The positions were asked about in the order played, each from a fresh start.
+    const sent = engines.flatMap((e) => e.sent).filter((l) => l.startsWith("position"));
+    expect(sent).toEqual([
+      "position fen 7K/8/8/8/8/8/3pk3/7Q w - - 0 1",
+      "position fen 7K/8/8/8/8/8/3pk3/7Q w - - 0 1 moves h1e1",
+      "position fen 7K/8/8/8/8/8/3pk3/7Q w - - 0 1 moves h1e1 d2e1q",
+    ]);
+
+    await userEvent.click(back);
+    expect(draws().trial?.game.moves).toEqual([]);
+    expect(screen.queryByRole("list", { name: "Moves" })).not.toBeInTheDocument();
+    expect(back).toBeDisabled();
+
+    // The answer, with a move on the board: right, explained, and the board back on the lesson's position.
+    move("h1h2");
+    expect(draws().trial?.game.moves).toHaveLength(1);
+    await userEvent.keyboard("1");
+    expect(verdict()).toHaveAttribute("data-kind", "right");
+    expect(explanation()).toHaveTextContent("the queen forces the king in front of its pawn");
+    expect(draws().trial?.game.moves).toEqual([]);
+    // Still free afterwards.
+    move("h1h2");
+    expect(draws().trial?.game.moves.map((m) => m.san)).toEqual(["Qh2+"]); // along the second rank
+    expect(back).toBeEnabled();
+  });
+
+  it("a line that ends by the rules says so and takes no more moves", async () => {
+    backend();
+    await openLesson("The rook pawn");
+    await userEvent.click(screen.getByRole("button", { name: "Step 2" })); // White: Kb6, Pa6; Black: Ka8
+    // 1.a7: Black's king has no square and is not in check: stalemate (FIDE 5.2.1).
+    move("a6a7");
+    expect(screen.getByTestId("draws-try-over")).toHaveTextContent("Stalemate — draw");
+    // The test engine's own choice (its first legal move in UCI order): best.
+    await waitFor(() => expect(screen.getByTestId("draws-try-mark")).toHaveTextContent("a7: Best move"));
+    move("a8b8");
+    expect(draws().trial?.game.moves.map((m) => m.san)).toEqual(["a7"]);
+    await userEvent.click(screen.getByRole("button", { name: "Back to the position" }));
+    expect(screen.queryByTestId("draws-try-over")).not.toBeInTheDocument();
+  });
+
+  it("the answer before any move works as before; a position over by the rules has nothing to try", async () => {
+    backend();
+    await openLesson("Not enough to mate");
+    await userEvent.click(screen.getByRole("button", { name: "Step 2" })); // king and bishop: a dead position
+    expect(screen.queryByTestId("draws-try")).not.toBeInTheDocument();
+    await userEvent.keyboard("2");
+    expect(verdict()).toHaveAttribute("data-kind", "right");
+    await userEvent.click(screen.getByRole("button", { name: "Step 4" })); // two bishops: a mate exists
+    expect(screen.getByTestId("draws-try")).toBeInTheDocument();
+    await userEvent.keyboard("1");
+    expect(verdict()).toHaveAttribute("data-kind", "right");
+    expect(screen.getByTestId("draws-try")).toBeInTheDocument();
+  });
+
+  it("says when Stockfish cannot mark a move, and stops saying it is marking", async () => {
+    backend();
+    setTransportFactory(() => ({
+      start: () => Promise.reject(new Error("engine program not found: /opt/8th-rank/stockfish")),
+      send: () => Promise.resolve(),
+      stop: () => Promise.resolve(),
+    }));
+    await openLesson("King and pawn against king");
+    await userEvent.click(screen.getByRole("button", { name: "Step 2" }));
+    move("e5d5");
+    expect(await screen.findByTestId("draws-engine-error")).toHaveTextContent(
+      "Stockfish could not judge the move: could not start the engine",
+    );
+    expect(screen.queryByText("Stockfish is marking the move…")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("draws-try-mark")).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Moves" })).toHaveTextContent("Kd5");
+  });
+});

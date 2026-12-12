@@ -1,0 +1,892 @@
+// The online screens in the whole app (the real routes, stores and components), with Rust's side
+// stood in for by the browser tests' mock (src/test/e2e/onlineMock.ts). Moves are made through the
+// store (jsdom cannot drag pieces); the browser tests (e2e/online.spec.ts) play them on the board.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAppStore } from "@/app/appStore";
+import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { useGameStore } from "@/features/game/gameStore";
+import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
+import { setUpdaterBackend } from "@/features/updates/updater";
+import { mockCommands } from "@/lib/bindings";
+import { setClipboardWriter } from "@/lib/clipboard";
+import { setLinkOpener } from "@/lib/links";
+import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { renderApp } from "@/test/render";
+import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
+import { setMonotonicClock, useOnlineStore } from "./onlineStore";
+
+let hooks: OnlineHooks;
+let backend: OnlineBackend;
+let copied: string[];
+let opened: string[];
+let installs: number;
+
+function install(params = ""): void {
+  const mock = installOnlineMock(new URLSearchParams(params));
+  hooks = mock.hooks;
+  backend = mock.backend;
+  setOnlineBackend(backend);
+}
+
+beforeEach(async () => {
+  resetAppStore();
+  await useEngineStore.getState().stop();
+  useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS }, loaded: false, saveError: null });
+  useGameStore.getState().newBoard();
+  const stored = new Map<string, string>([
+    ["blindfold.voiceOffered", "true"],
+    ["updates.checkOnStart", "false"],
+  ]);
+  mockCommands({
+    appInfo: () => ({
+      version: "0.1.0",
+      dataDir: "/data",
+      database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+    }),
+    settingsGetAll: () => [...stored].map(([key, valueJson]) => ({ key, valueJson })),
+    settingsSet: ({ key, valueJson }) => {
+      stored.set(key, valueJson);
+      return null;
+    },
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesLatestUnfinished: () => null,
+    gamesSave: () => "row-1",
+    gamesList: () => [],
+    myPuzzlesDueCount: () => 0,
+    errorReportsPending: () => [],
+  });
+  setTransportFactory(() => new FakeEngineTransport({ name: "Stockfish 19", thinkMs: 1 }));
+  installs = 0;
+  setUpdaterBackend({
+    check: async () => ({ kind: "upToDate", current: "0.1.0" }),
+    install: async () => {
+      installs += 1;
+      return { version: "0.3.1", previousVersion: "0.1.0", backupPath: null, previousReleaseUrl: "" };
+    },
+    restart: async () => undefined,
+  });
+  copied = [];
+  setClipboardWriter(async (text) => void copied.push(text));
+  opened = [];
+  setLinkOpener(async (url) => void opened.push(url));
+  install();
+});
+
+afterEach(() => {
+  resetTransportFactory();
+});
+
+const settle = (ms = 20) => act(() => new Promise((done) => setTimeout(done, ms)));
+const store = () => useOnlineStore.getState();
+
+async function openApp(params = "") {
+  if (params) install(params);
+  const app = renderApp("/");
+  await screen.findByText("Stockfish 19 ready", {}, { timeout: 3000 });
+  return app;
+}
+
+async function openDialog() {
+  fireEvent.click(await screen.findByRole("button", { name: /^Play a friend online/ }));
+  const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+  return dialog;
+}
+
+async function startGame(color: "white" | "black" = "white") {
+  const dialog = await openDialog();
+  await within(dialog).findByText("Create a game");
+  fireEvent.click(within(dialog).getByText(color === "white" ? "White" : "Black"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+  await within(dialog).findByTestId("online-code-text");
+  await act(async () => hooks.friendJoins());
+  await screen.findByTestId("online-game");
+}
+
+const move = async (from: string, to: string) => {
+  await act(async () => void store().tryMove(from as never, to as never));
+  await settle();
+};
+const friendDoes = async (action: () => void) => {
+  await act(async () => action());
+  await settle();
+};
+
+describe("the Play page", () => {
+  it("offers Play a friend online, marked Beta, only where this build can play online", async () => {
+    // A build without the online commands does not offer it.
+    setOnlineBackend({ ...nativeOnline, available: false });
+    const first = renderApp("/");
+    await screen.findByText("Stockfish 19 ready", {}, { timeout: 3000 });
+    expect(screen.queryByRole("button", { name: /^Play a friend online/ })).toBeNull();
+    first.unmount();
+    // This build has them (the Rust commands are registered), so it does.
+    setOnlineBackend(nativeOnline);
+    renderApp("/");
+    const button = await screen.findByRole("button", { name: /^Play a friend online/ }, { timeout: 3000 });
+    expect(within(button).getByText("Beta")).toBeInTheDocument();
+  });
+
+  it("opens the dialog: the gate, then Create and Join", async () => {
+    await openApp();
+    let answer: () => void = () => undefined;
+    setOnlineBackend({
+      ...backend,
+      gate: () =>
+        new Promise((done) => {
+          answer = () => done({ kind: "ok", version: "0.1.0" });
+        }),
+    });
+    const button = await screen.findByRole("button", { name: /^Play a friend online/ });
+    expect(within(button).getByText("Beta")).toBeInTheDocument();
+    const dialog = await openDialog();
+    expect(within(dialog).getByTestId("online-gate-checking")).toHaveTextContent(
+      "Checking that this is the newest 8th Rank…",
+    );
+    expect(within(dialog).queryByText("Create a game")).toBeNull();
+    await act(async () => answer());
+    await within(dialog).findByText("Create a game");
+    fireEvent.click(within(dialog).getByText("Join a game"));
+    expect(within(dialog).getByRole("textbox", { name: /Game code/ })).toBeInTheDocument();
+  });
+});
+
+describe("the version gate", () => {
+  it("Update installs the newer version from Settings → Updates", async () => {
+    const { router } = await openApp("onlineGate=update");
+    const dialog = await openDialog();
+    expect(await within(dialog).findByTestId("online-gate")).toHaveTextContent(
+      "Online play needs the newest 8th Rank (0.3.1). You have 0.1.0.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+    await waitFor(() => expect(router.state.location.hash).toBe("updates"));
+    await waitFor(() => expect(installs).toBe(1));
+    expect(store().dialogOpen).toBe(false);
+  });
+
+  it("a .deb install gets the release page; Close closes", async () => {
+    await openApp("onlineGate=manual");
+    const dialog = await openDialog();
+    const link = await within(dialog).findByRole("link", { name: "Open the page of version 0.3.1" });
+    fireEvent.click(link);
+    await waitFor(() =>
+      expect(opened).toEqual(["https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.3.1"]),
+    );
+    expect(within(dialog).queryByRole("button", { name: "Update" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(store().dialogOpen).toBe(false));
+  });
+
+  it("GitHub unreachable, or the gate failing: Retry asks again", async () => {
+    await openApp("onlineGate=unreachable");
+    const dialog = await openDialog();
+    expect(await within(dialog).findByTestId("online-gate")).toHaveTextContent(
+      "Online play needs to check for the newest version first.",
+    );
+    setOnlineBackend({
+      ...backend,
+      gate: () => Promise.reject({ kind: "online", message: "online: broken" }),
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByText("The check did not work: online: broken")).toBeInTheDocument();
+  });
+});
+
+describe("Create a game", () => {
+  it("the tiles, a custom time, the colour; the code with Copy; the friend's arrival; a wrong code; leaving", async () => {
+    await openApp();
+    const dialog = await openDialog();
+    await within(dialog).findByText("Create a game");
+    expect(within(dialog).queryByRole("radio", { name: /^No clock/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: /^Custom/ }));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Minutes" }), { target: { value: "" } });
+    expect(within(dialog).getByRole("button", { name: "Create game" })).toBeDisabled();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Minutes" }), { target: { value: "7" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Seconds per move" }), {
+      target: { value: "2" },
+    });
+    fireEvent.click(within(dialog).getByText("Random"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+    const code = await within(dialog).findByTestId("online-code-text");
+    expect(within(dialog).getByTestId("online-code-life")).toHaveTextContent(
+      "7+2, you play a colour drawn at random. The code works for 30 min more.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy" }));
+    await within(dialog).findByRole("button", { name: "Copied" });
+    expect(copied).toEqual([code.textContent]);
+    await friendDoes(() => hooks.friendEntering());
+    expect(within(dialog).getByTestId("online-waiting")).toHaveTextContent(
+      "Your friend is entering the code…",
+    );
+    await friendDoes(() => hooks.wrongCodeTried());
+    expect(within(dialog).getByTestId("online-new-code")).toHaveTextContent(
+      "Someone entered a wrong code. Here is a new one.",
+    );
+    await friendDoes(() => hooks.friendLeftBeforeStart());
+    expect(within(dialog).getByText(/Your friend left before the game started/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(store().dialogOpen).toBe(false));
+    expect(hooks.calls().leave).toBe(1);
+  });
+
+  it("a code that cannot be copied says so", async () => {
+    setClipboardWriter(() => Promise.reject(new Error("denied")));
+    await openApp();
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Copy" }));
+    expect(
+      await within(dialog).findByText("The code could not be copied. Select it and copy it by hand."),
+    ).toBeInTheDocument();
+  });
+
+  it("the relay unreachable, then Retry gives a code; a code that ran out; one that could not be made", async () => {
+    await openApp();
+    hooks.nextCreate("unreachable");
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    expect(await within(dialog).findByTestId("online-create-ended")).toHaveTextContent(
+      /^Cannot reach the online play server/,
+    );
+    // Back goes to the choices; Retry makes the same game again.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    await within(dialog).findByTestId("online-retry");
+    hooks.nextCreate("waiting");
+    fireEvent.click(within(dialog).getByTestId("online-retry"));
+    await within(dialog).findByTestId("online-code-text");
+    await friendDoes(() => hooks.end({ kind: "codeExpired" }));
+    expect(within(dialog).getByTestId("online-create-ended")).toHaveTextContent(/30 minutes are over/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make a new code" }));
+    setOnlineBackend({
+      ...backend,
+      create: () => Promise.reject({ kind: "online", message: "online: one game at a time" }),
+    });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    expect(await within(dialog).findByTestId("online-create-ended")).toHaveTextContent(
+      "The game could not be made: online: one game at a time",
+    );
+  });
+});
+
+describe("Join a game", () => {
+  it("catches typing mistakes, then shows the invitation; Join starts the game", async () => {
+    await openApp();
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    const box = within(dialog).getByRole("textbox", { name: /Game code/ });
+    fireEvent.change(box, { target: { value: "03rj0xdwt5hb" } });
+    expect(box).toHaveValue("03RJ-0XDW-T5HB");
+    expect(
+      within(dialog).getByText("There is a typing mistake in this code. Check it with your friend."),
+    ).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "03RJ-0XDW-T5HA-00" } });
+    expect(within(dialog).getByText("That is too long: a code has 12 characters.")).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "03RJ-0XDW-T5HA" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(await within(dialog).findByTestId("online-invitation")).toHaveTextContent("5+3, you play Black");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Join" }));
+    await screen.findByTestId("online-game");
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Your friend's move");
+  });
+
+  it("says why a code cannot be used, and goes back to the box", async () => {
+    await openApp();
+    hooks.nextJoin("notFound");
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.submit(
+      within(dialog)
+        .getByRole("textbox", { name: /Game code/ })
+        .closest("form") as HTMLFormElement,
+    );
+    expect(await within(dialog).findByTestId("online-join-ended")).toHaveTextContent(
+      "This code is not in use. Ask your friend for a new one.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enter another code" }));
+    hooks.nextJoin("creatorAway");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    await within(dialog).findByTestId("online-join-ended");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    setOnlineBackend({
+      ...backend,
+      join: () => Promise.reject({ kind: "online", message: "online: one game at a time" }),
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(await within(dialog).findByTestId("online-join-ended")).toHaveTextContent(
+      "Joining did not work: online: one game at a time",
+    );
+  });
+
+  it("the relay unreachable: Retry tries the same code again; Cancel while finding goes back", async () => {
+    await openApp();
+    hooks.nextJoin("unreachable");
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(await within(dialog).findByTestId("online-join-ended")).toHaveTextContent(
+      /^Cannot reach the online play server/,
+    );
+    hooks.nextJoin("invitation");
+    fireEvent.click(within(dialog).getByTestId("online-retry"));
+    expect(await within(dialog).findByTestId("online-invitation")).toHaveTextContent("5+3, you play Black");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    // While a code is being looked up, Cancel goes back to the box.
+    let found: () => void = () => undefined;
+    setOnlineBackend({ ...backend, join: () => new Promise((done) => (found = () => done())) });
+    fireEvent.change(await within(dialog).findByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(
+      await within(dialog).findByText("Finding your friend's game (03RJ-0XDW-T5HA)…"),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await within(dialog).findByRole("textbox", { name: /Game code/ })).toBeInTheDocument();
+    await act(async () => found());
+    // Unreachable from Join, then Enter another code.
+    setOnlineBackend(backend);
+    hooks.nextJoin("unreachable");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    await within(dialog).findByTestId("online-retry");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enter another code" }));
+    expect(await within(dialog).findByRole("textbox", { name: /Game code/ })).toBeInTheDocument();
+  });
+});
+
+describe("the online game", () => {
+  it("shows whose move it is, the connection, how far your move got, and the friend away or lost", async () => {
+    await openApp();
+    await startGame();
+    expect(screen.getByTestId("players")).toHaveTextContent("You");
+    expect(screen.getByTestId("time-control")).toHaveTextContent("10+0"); // the remembered choice
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Your move");
+    expect(screen.getByTestId("game-status")).toHaveTextContent("The clocks start after White's first move.");
+    expect(screen.getByTestId("online-connection")).toHaveTextContent("Connected · 120 ms");
+    await move("e2", "e4");
+    await waitFor(() =>
+      expect(screen.getByTestId("online-sending")).toHaveTextContent("Your friend's app has your move"),
+    );
+    expect(screen.getByTestId("game-status")).toHaveTextContent("Your friend's move");
+    await friendDoes(() => hooks.friendAway());
+    expect(screen.getByTestId("online-connection")).toHaveTextContent(/^Your friend is away \(0:0\d\)$/);
+    await friendDoes(() => hooks.friendBack());
+    await friendDoes(() => hooks.friendSilent());
+    expect(screen.getByTestId("online-connection")).toHaveTextContent(/seems lost/);
+    // A message from them: not lost after all.
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    expect(screen.getByTestId("online-connection")).toHaveTextContent("Connected · 120 ms");
+    await friendDoes(() => hooks.drop());
+    expect(screen.getByTestId("online-connection")).toHaveTextContent("Reconnecting…");
+    await friendDoes(() => hooks.reconnect());
+    await friendDoes(() => hooks.latency(950));
+    expect(screen.getByTestId("online-connection")).toHaveTextContent("Slow connection · 950 ms");
+  });
+
+  it("draw offers: yours, the friend's answered, accepted", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    fireEvent.click(screen.getByTestId("online-offer-draw"));
+    await settle();
+    expect(screen.getByTestId("online-your-offer")).toHaveTextContent("You offered a draw.");
+    await friendDoes(() => hooks.friendAnswersDraw(false));
+    expect(screen.getByTestId("online-offer-draw")).toBeDisabled();
+    await move("g1", "f3");
+    await friendDoes(() => hooks.friendOffersDraw());
+    expect(screen.getByTestId("online-offer-draw")).toHaveTextContent("Accept draw");
+    fireEvent.click(screen.getByTestId("online-draw-decline"));
+    await settle();
+    expect(screen.queryByTestId("online-draw-offer")).toBeNull();
+    await friendDoes(() => hooks.friendMove("b8c6"));
+    await move("f1", "b5");
+    await friendDoes(() => hooks.friendOffersDraw());
+    fireEvent.click(screen.getByTestId("online-draw-accept"));
+    await settle();
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("Draw");
+  });
+
+  it("abort, then rematch from the card; the friend declines, then leaves", async () => {
+    await openApp();
+    await startGame();
+    fireEvent.click(screen.getByTestId("online-abort"));
+    await settle();
+    const card = await screen.findByTestId("game-over");
+    expect(card).toHaveTextContent("Game aborted");
+    expect(card).toHaveTextContent("You aborted the game");
+    fireEvent.click(within(card).getByTestId("online-card-rematch"));
+    await settle();
+    expect(card).toHaveTextContent("Rematch offered. Waiting for your friend…");
+    await friendDoes(() => hooks.friendAnswersRematch(false));
+    expect(card).toHaveTextContent("Your friend declined the rematch.");
+    // Closed, the card's buttons are in the panel.
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("online-rematch")).toHaveTextContent("Rematch");
+    await friendDoes(() => hooks.friendLeaves());
+    expect(screen.getByTestId("online-ended")).toHaveTextContent("Your friend left.");
+    expect(screen.queryByTestId("online-rematch")).toBeNull();
+  });
+
+  it("resign from the menu; the friend's rematch accepted from the panel; colours swap", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    fireEvent.click(screen.getByTestId("online-resign"));
+    fireEvent.click(await screen.findByTestId("online-resign-confirm"));
+    await settle();
+    const card = await screen.findByTestId("game-over");
+    expect(card).toHaveTextContent("Your friend won");
+    expect(card).toHaveTextContent("You resigned · 0-1");
+    await friendDoes(() => hooks.friendOffersRematch());
+    expect(within(card).getByTestId("online-rematch-offer")).toHaveTextContent(
+      "Your friend wants a rematch.",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByTestId("online-rematch"));
+    await settle();
+    expect(store().session?.you).toBe("black");
+    expect(screen.queryByTestId("game-over")).toBeNull();
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    await friendDoes(() => hooks.friendResigns());
+    expect(await screen.findByTestId("game-over")).toHaveTextContent("You won!");
+    await friendDoes(() => hooks.friendOffersRematch());
+    fireEvent.click(screen.getByTestId("online-rematch-decline"));
+    await settle();
+    expect(hooks.sent().at(-1)).toEqual({ type: "rematchDecline" });
+  });
+
+  it("a flag waiting for confirmation, then cancelled; a move that is not legal; a message not sent", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    try {
+      await openApp();
+      await startGame();
+      await move("e2", "e4");
+      const e4 = useOnlineStore.getState().session?.log.at(-1)?.stamp ?? 0;
+      hooks.holdHorizon();
+      vi.setSystemTime(e4 + 601_000); // 10+0: Black's deadline is 600.5 s after e4
+      await act(async () => store().claimFlag());
+      await settle();
+      expect(screen.getByTestId("online-pending")).toHaveTextContent(
+        "Your friend ran out of time. Waiting for their app to confirm.",
+      );
+      await friendDoes(() => hooks.friendMove("e7e5", 590_000, e4 + 600_000));
+      expect(screen.getByTestId("online-flag-cancelled")).toHaveTextContent(/reached the server in time/);
+      fireEvent.click(within(screen.getByTestId("online-flag-cancelled")).getByRole("button"));
+      expect(screen.queryByTestId("online-flag-cancelled")).toBeNull();
+      hooks.releaseHorizon();
+      setOnlineBackend({
+        ...backend,
+        send: () => Promise.reject({ kind: "online", message: "online: 16 wait" }),
+      });
+      await move("g1", "f3");
+      expect(screen.getByText("That could not be sent: online: 16 wait")).toBeInTheDocument();
+      setOnlineBackend(backend);
+      await move("g1", "f3");
+      await friendDoes(() => hooks.friendMove("e8e6"));
+      expect(await screen.findByTestId("game-over")).toHaveTextContent(
+        "Your friend's app sent a move that is not legal",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for the piece of a promotion", async () => {
+    await openApp();
+    await startGame();
+    for (const [mine, theirs] of [
+      [["b2", "b4"], "a7a5"],
+      [["b4", "a5"], "b7b6"],
+      [["a5", "b6"], "a8a7"],
+      [["b6", "a7"], "h7h6"],
+    ] as const) {
+      await move(mine[0], mine[1]);
+      await friendDoes(() => hooks.friendMove(theirs));
+    }
+    await move("a7", "b8");
+    const picker = await screen.findByRole("dialog", { name: /promot/i });
+    fireEvent.click(within(picker).getByRole("button", { name: /queen/i }));
+    await settle();
+    expect(hooks.sent().at(-1)).toMatchObject({ type: "move", uci: "a7b8q" });
+  });
+
+  it("Copy diagnostics from the menu and from a failure; flip the board", async () => {
+    await openApp();
+    await startGame();
+    const menu = async () => {
+      // Closed (it closes after a choice), then opened again.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Online game menu" })).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Online game menu" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Online game menu" })).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        ),
+      );
+    };
+    await menu();
+    fireEvent.click(await screen.findByTestId("online-flip-board"));
+    await waitFor(() => expect(screen.getByTestId("board")).toHaveAttribute("data-orientation", "black"));
+    await menu();
+    fireEvent.click(await screen.findByTestId("online-copy-diagnostics"));
+    expect(await screen.findByTestId("online-diagnostics-copied")).toHaveTextContent("Diagnostics copied.");
+    expect(copied[0]).toContain("online protocol 1");
+    setOnlineBackend({ ...backend, diagnostics: () => Promise.reject(new Error("no session")) });
+    await menu();
+    fireEvent.click(await screen.findByTestId("online-copy-diagnostics"));
+    expect(await screen.findByText("The diagnostics could not be copied: no session")).toBeInTheDocument();
+    setOnlineBackend(backend);
+    await friendDoes(() => hooks.end({ kind: "relayError" }));
+    const ended = screen.getByTestId("online-ended");
+    expect(ended).toHaveTextContent(
+      "The online play server had a problem. You can return to this game later.",
+    );
+    fireEvent.click(within(ended).getByTestId("online-copy-diagnostics"));
+    expect(await within(ended).findByRole("status")).toHaveTextContent("Diagnostics copied.");
+    setOnlineBackend({ ...backend, diagnostics: () => Promise.reject(new Error("gone")) });
+    fireEvent.click(within(ended).getByTestId("online-copy-diagnostics"));
+    expect(await within(ended).findByText("The diagnostics could not be copied: gone")).toBeInTheDocument();
+  });
+
+  it("Leave mid-game asks first; Return to your online game; after a server problem it can be returned to later", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    const confirm = await screen.findByRole("dialog", { name: "Leave the game? Your clock keeps running." });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Stay" }));
+    await waitFor(() => expect(store().confirmLeave).toBe(false));
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await waitFor(() => expect(screen.queryByTestId("online-game")).toBeNull());
+    const back = await screen.findByTestId("online-return");
+    expect(within(back).queryByRole("button", { name: "Leave it" })).toBeNull(); // still open in this start
+    fireEvent.click(screen.getByTestId("online-return-button"));
+    await screen.findByTestId("online-game");
+    await friendDoes(() => hooks.end({ kind: "relayError" }));
+    fireEvent.click(screen.getByTestId("online-leave"));
+    await waitFor(() => expect(screen.queryByTestId("online-game")).toBeNull());
+    expect(await screen.findByTestId("online-return")).toHaveTextContent("Your online game is still going");
+  });
+});
+
+describe("the chat", () => {
+  const chat = () => screen.getByTestId("online-chat");
+  const input = () => screen.getByTestId("online-chat-input") as HTMLInputElement;
+  const messages = () =>
+    screen.queryAllByTestId("online-chat-message").map((m) => `${m.dataset.from}: ${m.textContent}`);
+  const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
+
+  it("sends with Enter or Send, shows You and Friend as plain text, and counts what is left", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    setMonotonicClock(() => Date.now());
+    try {
+      await openApp();
+      await startGame();
+      expect(within(chat()).getByText("Say hello. Chat is not saved: it goes when you leave.")).toBeVisible();
+      expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("100");
+      expect(screen.getByTestId("online-chat-send")).toBeDisabled();
+      type("<b>hello</b> https://example.org");
+      expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("68");
+      fireEvent.submit(input().closest("form") as HTMLFormElement);
+      await settle();
+      expect(input().value).toBe("");
+      expect(hooks.sent()).toEqual([{ type: "chat", text: "<b>hello</b> https://example.org" }]);
+      await friendDoes(() => hooks.friendChats("<i>नमस्ते</i> 👋"));
+      expect(messages()).toEqual([
+        "you: You<b>hello</b> https://example.org",
+        "friend: Friend<i>नमस्ते</i> 👋",
+      ]);
+      // Markup stays words, and an address is not a link.
+      expect(chat().querySelector("b, i, a")).toBeNull();
+      // Too soon after the last: said, and the words stay in the box.
+      type("again");
+      fireEvent.submit(input().closest("form") as HTMLFormElement);
+      expect(screen.getByTestId("online-chat-error")).toHaveTextContent(
+        "Wait a second between chat messages.",
+      );
+      expect(input().value).toBe("again");
+      vi.setSystemTime(Date.now() + 1_000);
+      fireEvent.click(screen.getByTestId("online-chat-send"));
+      await settle();
+      expect(input().value).toBe("");
+      expect(screen.queryByTestId("online-chat-error")).toBeNull();
+      expect(hooks.sent().at(-1)).toEqual({ type: "chat", text: "again" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the box at 100 characters or 200 bytes, whichever comes first", async () => {
+    await openApp();
+    await startGame();
+    type("a".repeat(130));
+    expect(input().value).toBe("a".repeat(100));
+    expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("0");
+    expect(screen.getByTestId("online-chat-counter")).toHaveAttribute("data-low");
+    type("क".repeat(70));
+    expect(input().value).toBe("क".repeat(66));
+    expect(screen.getByTestId("online-chat-counter")).toHaveTextContent("1");
+    // Enter that ends an input method's composition (typing Hindi, say) sends nothing.
+    type("नमस्ते");
+    const composing = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    input().dispatchEvent(composing);
+    expect(composing.defaultPrevented).toBe(true);
+    const plain = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    input().dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+    // A pasted tab (a control character) becomes a space; the box is one line.
+    type("line one\tline two");
+    expect(input().value).toBe("line one line two");
+  });
+
+  it("folds away with a count of what came meanwhile; Mute hides the friend's messages and is not told", async () => {
+    await openApp();
+    await startGame();
+    const toggle = screen.getByTestId("online-chat-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("online-chat-input")).toBeNull();
+    await friendDoes(() => hooks.friendChats("one"));
+    await friendDoes(() => hooks.friendChats("two"));
+    expect(screen.getByTestId("online-chat-unread")).toHaveTextContent("2");
+    expect(screen.getByTestId("online-chat-unread")).toHaveAccessibleName("2 new messages");
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("online-chat-unread")).toBeNull();
+    expect(messages()).toEqual(["friend: Friendone", "friend: Friendtwo"]);
+    const mute = screen.getByTestId("online-chat-mute");
+    expect(mute).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(mute);
+    expect(mute).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("online-chat-muted")).toHaveTextContent(
+      "Chat is muted: your friend's messages are not shown. Your friend is not told.",
+    );
+    expect(input()).toBeDisabled();
+    await friendDoes(() => hooks.friendChats("while muted"));
+    fireEvent.click(toggle);
+    await friendDoes(() => hooks.friendChats("still muted"));
+    expect(screen.queryByTestId("online-chat-unread")).toBeNull();
+    fireEvent.click(toggle);
+    fireEvent.click(mute);
+    await friendDoes(() => hooks.friendChats("back"));
+    expect(messages()).toEqual(["friend: Friendone", "friend: Friendtwo", "friend: Friendback"]);
+    expect(hooks.sent()).toEqual([]);
+  });
+
+  it("tells you on the way back to the game that your friend wrote while you were away from it", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await screen.findByTestId("online-return");
+    await friendDoes(() => hooks.friendChats("where did you go?"));
+    expect(screen.getByTestId("online-return-unread")).toHaveTextContent("Your friend sent a chat message.");
+    await friendDoes(() => hooks.friendChats("hello?"));
+    expect(screen.getByTestId("online-return-unread")).toHaveTextContent("Your friend sent 2 chat messages.");
+    fireEvent.click(screen.getByTestId("online-return-button"));
+    await screen.findByTestId("online-game");
+    expect(screen.queryByTestId("online-chat-unread")).toBeNull();
+    expect(messages()).toEqual(["friend: Friendwhere did you go?", "friend: Friendhello?"]);
+  });
+
+  it("puts the words of a message that could not go back in the box, and says why", async () => {
+    await openApp();
+    await startGame();
+    setOnlineBackend({
+      ...backend,
+      send: () => Promise.reject({ kind: "online", message: "No online game is running." }),
+    });
+    type("lost words");
+    fireEvent.submit(input().closest("form") as HTMLFormElement);
+    await settle();
+    expect(screen.getByTestId("online-chat-error")).toHaveTextContent("Not sent: No online game is running.");
+    expect(input().value).toBe("lost words");
+  });
+});
+
+describe("more of the game screen", () => {
+  it("steps back through the moves, analyses the finished game, cancels a promotion", async () => {
+    const { router } = await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forward" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Last move" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled());
+    fireEvent.click(within(screen.getByRole("list", { name: "Moves" })).getByText("e4"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forward" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "First move" }));
+    // A new move brings the board back to the game.
+    for (const [mine, theirs] of [
+      [["b2", "b4"], "a7a6"],
+      [["b4", "b5"], "h7h6"],
+      [["b5", "a6"], "h6h5"],
+      [["a6", "b7"], "h5h4"],
+    ] as const) {
+      await move(mine[0], mine[1]);
+      await friendDoes(() => hooks.friendMove(theirs));
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled());
+    await move("b7", "a8");
+    const picker = await screen.findByRole("dialog", { name: /promot/i });
+    fireEvent.keyDown(picker, { key: "Escape" });
+    await waitFor(() => expect(store().session?.promotion).toBeNull());
+    await friendDoes(() => hooks.friendResigns());
+    const card = await screen.findByTestId("game-over");
+    fireEvent.click(within(card).getByRole("button", { name: "Analyse" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/analysis"));
+  });
+
+  it("your own flag waiting for confirmation, and your time up on this computer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    try {
+      await openApp();
+      await startGame();
+      await move("e2", "e4");
+      await friendDoes(() => hooks.friendMove("e7e5", 1_000));
+      // Past your 10:00 on this computer: your move would not count.
+      vi.setSystemTime(Date.now() + 601_000);
+      await friendDoes(() => hooks.friendAway());
+      expect(screen.getByTestId("game-status")).toHaveTextContent("Your time is up.");
+      // Your friend's app claims it while a message of yours waits unstamped: not settled yet.
+      hooks.holdReceipts();
+      fireEvent.click(screen.getByTestId("online-offer-draw"));
+      await settle();
+      await friendDoes(() => hooks.friendSends({ type: "flagClaim" }));
+      expect(screen.getByTestId("online-pending")).toHaveTextContent(
+        "You ran out of time. Waiting for the server to confirm.",
+      );
+      await friendDoes(() => hooks.releaseReceipts());
+      expect(await screen.findByTestId("game-over")).toHaveTextContent("Your friend won");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("closing the window during a game", () => {
+  it("asks first: Stay keeps the window, Close 8th Rank closes it and keeps the game saved", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.requestClose());
+    const confirm = await screen.findByRole("dialog", { name: "Leave the game? Your clock keeps running." });
+    expect(confirm).toHaveTextContent("your friend sees you away, and your clock runs as in any game");
+    fireEvent.click(within(confirm).getByTestId("online-close-stay"));
+    await waitFor(() => expect(store().confirmClose).toBe(false));
+    expect(hooks.windowsClosed()).toBe(0);
+    await friendDoes(() => hooks.requestClose());
+    fireEvent.click(await screen.findByTestId("online-close-confirm-button"));
+    await waitFor(() => expect(hooks.windowsClosed()).toBe(1));
+    expect(hooks.calls().leave).toBeUndefined();
+  });
+
+  it("after the game, on another page too, it asks without the clock", async () => {
+    const { router } = await openApp();
+    await startGame();
+    await friendDoes(() => hooks.friendResigns());
+    await act(async () => void router.navigate({ to: "/games" }));
+    await friendDoes(() => hooks.requestClose());
+    expect(await screen.findByRole("dialog", { name: "Close 8th Rank?" })).toHaveTextContent(
+      "Your friend sees you away.",
+    );
+  });
+});
+
+describe("Games", () => {
+  it("marks the rows Rust says are online games, and opens them only in Analysis", async () => {
+    const row = (id: string, online: boolean) => ({
+      id,
+      status: "finished",
+      mode: "two_player",
+      white: "You",
+      black: "Friend",
+      result: "1-0",
+      termination: null,
+      plyCount: 20,
+      createdAt: 1,
+      updatedAt: 1,
+      online,
+    });
+    mockCommands({
+      appInfo: () => ({
+        version: "0.1.0",
+        dataDir: "/data",
+        database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+      }),
+      settingsGetAll: () => [{ key: "updates.checkOnStart", valueJson: "false" }],
+      enginesList: () => [],
+      gamesLatestUnfinished: () => null,
+      gamesList: () => [row("a", true), row("b", false)],
+      myPuzzlesDueCount: () => 0,
+      errorReportsPending: () => [],
+    });
+    renderApp("/games");
+    const rows = await screen.findAllByRole("row");
+    const [online, local] = [rows[1] as HTMLElement, rows[2] as HTMLElement];
+    expect(within(online).getByTestId("games-online")).toHaveTextContent("Online");
+    expect(within(online).queryByRole("button", { name: /^(Open|Continue)$/ })).toBeNull();
+    // The same names, but not an online game (Rust says): nothing marked, Open offered.
+    expect(within(local).queryByTestId("games-online")).toBeNull();
+    expect(within(local).getByRole("button", { name: "Open" })).toBeInTheDocument();
+  });
+});
+
+describe("a game saved to return to", () => {
+  it("Return resumes it; Leave it asks, then gives it up; an error is shown", async () => {
+    await openApp("online=saved");
+    const back = await screen.findByTestId("online-return");
+    expect(screen.getByRole("button", { name: /^Play a friend online/ })).toBeDisabled();
+    fireEvent.click(within(back).getByRole("button", { name: "Leave it" }));
+    const confirm = await screen.findByRole("dialog", { name: "Leave your online game?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Keep it" }));
+    setOnlineBackend({ ...backend, leave: () => Promise.reject({ kind: "online", message: "online: no" }) });
+    fireEvent.click(within(back).getByRole("button", { name: "Leave it" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Leave your online game?" })).getByRole("button", {
+        name: "Leave it",
+      }),
+    );
+    expect(await screen.findByText("The online game could not be left: online: no")).toBeInTheDocument();
+    setOnlineBackend(backend);
+    fireEvent.click(screen.getByTestId("online-return-button"));
+    await screen.findByTestId("online-game");
+    await waitFor(() => expect(screen.getByTestId("game-status")).toHaveTextContent("Your move"));
+  });
+});

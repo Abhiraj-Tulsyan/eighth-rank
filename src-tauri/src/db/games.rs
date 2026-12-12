@@ -69,6 +69,9 @@ pub struct GameSummary {
     pub ply_count: u32,
     pub created_at: i64,
     pub updated_at: i64,
+    /// A game with a friend online (its setup says `"opponent":"online"`,
+    /// docs/online-play.md §12; no migration).
+    pub online: bool,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -187,7 +190,8 @@ pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
 pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSummary>> {
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
-        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at
+        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at,
+                coalesce(json_valid(engine_setup) AND json_extract(engine_setup, '$.opponent') = 'online', 0)
          FROM games ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
     )?;
     let rows = stmt.query_map([limit, offset], |r| {
@@ -202,6 +206,7 @@ pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSum
             ply_count: r.get(7)?,
             created_at: r.get(8)?,
             updated_at: r.get(9)?,
+            online: r.get::<_, i64>(10)? != 0,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -367,6 +372,32 @@ mod tests {
         assert_eq!(order, expected);
         assert_eq!(page1[0].white, "You");
         assert_eq!(list(&conn, 0, 0).unwrap().len(), 1, "limit is at least 1");
+    }
+
+    #[test]
+    fn online_games_are_marked_by_their_setup() {
+        let conn = migrated_memory_db();
+        let mut online = input("in_progress", "*");
+        online.mode = "two_player".into();
+        online.white = "You".into();
+        online.black = "Friend".into();
+        online.engine_setup_json = Some(
+            r#"{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":1}"#.into(),
+        );
+        save(&conn, &online, NOW).unwrap();
+        let mut friend_here = online.clone();
+        friend_here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());
+        save(&conn, &friend_here, NOW + 1).unwrap();
+        let mut no_setup = online.clone();
+        no_setup.engine_setup_json = None;
+        save(&conn, &no_setup, NOW + 2).unwrap();
+        save(&conn, &input("finished", "1-0"), NOW + 3).unwrap();
+        let marks: Vec<bool> = list(&conn, 10, 0)
+            .unwrap()
+            .iter()
+            .map(|g| g.online)
+            .collect();
+        assert_eq!(marks, vec![false, false, false, true]);
     }
 
     #[test]

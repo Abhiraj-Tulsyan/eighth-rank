@@ -102,6 +102,8 @@ mod tests {
         let recording = audio.record_speaker();
         assert!(speaker.say(data.path(), "knight f 3").unwrap());
         let said = speaker.speech(data.path(), "knight f 3").unwrap();
+        // Timed from its first sound (the speaker may open late): over within its length.
+        recording.wait_until_heard(0.01, 0.1, std::time::Duration::from_secs(10));
         let recorded = recording.stop(std::time::Duration::from_secs_f32(said.seconds() + 0.8));
         let (start, end) = testing::loud_span(&recorded, RECORDING_RATE, 0.01).expect("speech");
         let (s_start, s_end) = testing::loud_span(&said.samples, said.sample_rate, 0.01).unwrap();

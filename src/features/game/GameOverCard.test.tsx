@@ -71,4 +71,32 @@ describe("the card's buttons", () => {
     expect(screen.queryByRole("button", { name: "Review this game" })).toBeNull();
     expect(screen.getByRole("button", { name: "Analyse" })).toBeInTheDocument();
   });
+
+  it("online: Rematch and Leave, what follows under the reason, and no Reset board when no rematch can be offered", async () => {
+    const onPlayAgain = vi.fn();
+    const onLeave = vi.fn();
+    const { unmount } = renderWithMantine(
+      <GameOverCard
+        text={text}
+        onPlayAgain={onPlayAgain}
+        playAgainLabel="Rematch"
+        onLeave={onLeave}
+        onAnalyse={vi.fn()}
+        onClose={vi.fn()}
+        testIds={{ playAgain: "rematch", leave: "leave" }}
+      >
+        <span>Your friend wants a rematch.</span>
+      </GameOverCard>,
+    );
+    await userEvent.click(screen.getByTestId("rematch"));
+    await userEvent.click(screen.getByTestId("leave"));
+    expect(onPlayAgain).toHaveBeenCalledOnce();
+    expect(onLeave).toHaveBeenCalledOnce();
+    expect(screen.getByText("Your friend wants a rematch.")).toBeInTheDocument();
+    unmount();
+    renderWithMantine(<GameOverCard text={text} onAnalyse={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Reset board" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Leave" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Analyse" })).toBeInTheDocument();
+  });
 });

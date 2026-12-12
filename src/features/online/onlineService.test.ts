@@ -1,0 +1,382 @@
+// What runs in the background (online-play.md §6, §12): the Games row of an online game, the
+// saving, and the flag claims. Rows are checked against §12; times against the §6 deadline.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { gameFromPgn } from "@/features/game/pgn";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { type GameInput, mockCommands } from "@/lib/bindings";
+import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { setOnlineBackend } from "./backend";
+import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
+import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
+
+const store = () => useOnlineStore.getState();
+const session = (): Session => {
+  const s = store().session;
+  if (!s) throw new Error("no session");
+  return s;
+};
+/** Lets the stand-in's events and short timers through (by fake time where a test fakes timers). */
+let faked = false;
+const settle = (ms = 10): Promise<unknown> =>
+  faked ? vi.advanceTimersByTimeAsync(ms) : new Promise((done) => setTimeout(done, ms));
+const fakeTimers = () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(1_000_000);
+  faked = true;
+};
+
+let hooks: OnlineHooks;
+let stops: (() => void)[] = [];
+
+beforeEach(() => {
+  mockCommands({ settingsSet: () => null });
+  setMonotonicClock(() => 0);
+  const mock = installOnlineMock(new URLSearchParams());
+  hooks = mock.hooks;
+  setOnlineBackend(mock.backend);
+});
+
+afterEach(() => {
+  for (const stop of stops) stop();
+  stops = [];
+  faked = false;
+  vi.useRealTimers();
+});
+
+async function createdGame(color: "white" | "black" = "white"): Promise<void> {
+  await store().createGame({ timeControl: { minutes: 5, increment: 3 }, color });
+  await settle();
+  hooks.friendJoins();
+  await settle();
+}
+
+/** Plays moves alternately, yours first when it is your turn, each answered at once. */
+async function play(ucis: string[]): Promise<void> {
+  for (const uci of ucis) {
+    const s = session();
+    const turn = stampedState(s).game.moves.length % 2 === 0 ? "white" : "black";
+    if (turn === s.you) store().tryMove(uci.slice(0, 2) as never, uci.slice(2, 4) as never);
+    else hooks.friendMove(uci);
+    await settle();
+  }
+}
+
+describe("the Games row (§12)", () => {
+  it("is not kept before both have moved, nor for an aborted game", async () => {
+    await createdGame();
+    expect(onlineGameInput(session())).toBeNull();
+    await play(["e2e4"]);
+    expect(onlineGameInput(session())).toBeNull();
+    store().abort();
+    await settle();
+    expect(onlineGameInput(session())).toBeNull();
+  });
+
+  it("is a two_player game, You against Friend, with the online setup, TimeControl and the clocks", async () => {
+    await createdGame("black");
+    await play(["e2e4", "e7e5"]);
+    const input = onlineGameInput(session()) as GameInput;
+    expect(input).toMatchObject({
+      id: null,
+      status: "in_progress",
+      mode: "two_player",
+      white: ONLINE_PLAYERS.friend,
+      black: ONLINE_PLAYERS.you,
+      startFen: null,
+      result: "*",
+      termination: null,
+      plyCount: 2,
+    });
+    expect(JSON.parse(input.engineSetupJson ?? "")).toEqual({
+      opponent: "online",
+      timeControl: { minutes: 5, increment: 3 },
+      color: "black",
+      protocol: 1,
+    });
+    expect(input.pgn).toContain('[TimeControl "300+3"]');
+    expect(input.pgn).toContain('[White "Friend"]');
+    expect(input.pgn).toMatch(/\[%clk 0:05:03\]/); // White's first move: +3 s, nothing charged
+    expect(gameFromPgn(input.pgn).moves.map((m) => m.san)).toEqual(["e4", "e5"]);
+  });
+
+  it("is finished with the result once the end is final", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    store().resign();
+    await settle();
+    expect(onlineGameInput(session())).toMatchObject({
+      status: "finished",
+      result: "0-1",
+      termination: "White resigned — Black wins",
+    });
+  });
+
+  it("stays in progress while a flag waits for confirmation", async () => {
+    fakeTimers();
+    await createdGame();
+    await play(["e2e4", "e7e5", "g1f3"]);
+    // Black's time runs out, but what is known of their messages stops before the deadline.
+    hooks.holdHorizon();
+    vi.setSystemTime(Date.now() + 400_000);
+    store().claimFlag();
+    await settle();
+    expect(stampedState(session()).end).toMatchObject({ kind: "over" });
+    const input = onlineGameInput(session()) as GameInput;
+    expect(input.status).toBe("in_progress");
+    expect(input.result).toBe("*");
+    expect(input.pgn).not.toContain("time forfeit");
+  });
+
+  it("is kept unfinished, marked abandoned, after a move that is not legal or when the room ended", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    hooks.friendMove("e8e6"); // White's turn: the friend moved out of turn and wrongly
+    await settle();
+    let input = onlineGameInput(session()) as GameInput;
+    expect(input).toMatchObject({ status: "in_progress", result: "*" });
+    expect(input.termination).toBe("Your friend's app sent a move that is not legal");
+    expect(input.pgn).toContain('[Termination "abandoned"]');
+
+    hooks.end({ kind: "friendLeft" });
+    await settle();
+    input = onlineGameInput(session()) as GameInput;
+    expect(input.termination).toBe("Your friend's app sent a move that is not legal");
+  });
+
+  it("says when the room ended mid-game", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    hooks.end({ kind: "roomExpired" });
+    await settle();
+    expect(onlineGameInput(session())).toMatchObject({
+      status: "in_progress",
+      termination: "This game's 12 hours are over. It is saved in Games, unfinished.",
+    });
+  });
+
+  it("names its own illegal move when this app sent it", async () => {
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await store().handle(
+      {
+        type: "log",
+        game: 1,
+        entries: [
+          ...stampedState(session()).game.moves.map((_, i) => ({
+            mine: i % 2 === 0,
+            seq: Math.floor(i / 2) + 1,
+            stamp: 10 + i,
+            delivered: true,
+            message: { type: "move" as const, ply: i, uci: i === 0 ? "e2e4" : "e7e5", thinkMs: 0 },
+          })),
+          {
+            mine: true,
+            seq: 2,
+            stamp: 20,
+            delivered: true,
+            message: { type: "move", ply: 2, uci: "a1a8", thinkMs: 0 },
+          },
+        ],
+        settled: true,
+        horizon: 21,
+      },
+      store().flow,
+    );
+    expect(onlineGameInput(session())?.termination).toBe("This app sent a move that is not legal");
+  });
+});
+
+describe("saving", () => {
+  it("saves from the second move, keeps the row and names it for a return after a restart", async () => {
+    const saved: GameInput[] = [];
+    const save = async (input: GameInput) => {
+      saved.push(input);
+      return "row-1";
+    };
+    stops.push(startOnlineService({ save }));
+    await createdGame();
+    await play(["e2e4"]);
+    expect(saved).toEqual([]);
+    await play(["e7e5"]);
+    await settle();
+    expect(saved).toHaveLength(1);
+    expect(session().savedId).toBe("row-1");
+    expect(useSettingsStore.getState().settings.onlineSavedGame).toEqual({
+      startedAt: session().roomStartedAt,
+      game: 1,
+      id: "row-1",
+    });
+    await play(["g1f3"]);
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ id: "row-1", plyCount: 3 });
+    // Nothing changed in the game: not saved again.
+    hooks.latency(300);
+    hooks.friendAway();
+    await settle();
+    expect(saved).toHaveLength(2);
+  });
+
+  it("saves one at a time; what changed meanwhile is saved right after", async () => {
+    const saved: GameInput[] = [];
+    let release: () => void = () => undefined;
+    const save = (input: GameInput) =>
+      new Promise<string>((done) => {
+        saved.push(input);
+        release = () => done("row-1");
+      });
+    stops.push(startOnlineService({ save }));
+    await createdGame();
+    await play(["e2e4", "e7e5", "g1f3"]);
+    expect(saved).toHaveLength(1);
+    release();
+    await settle();
+    expect(saved).toHaveLength(2);
+    expect(saved[1]?.plyCount).toBe(3);
+    release();
+  });
+
+  it("keeps going when a save fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    stops.push(startOnlineService({ save: () => Promise.reject(new Error("disk full")) }));
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(warn).toHaveBeenCalledWith("the online game could not be saved:", expect.any(Error));
+    expect(session().savedId).toBeNull();
+  });
+
+  it("never saves chat: not in the Games row or its PGN, and a chat message alone saves nothing", async () => {
+    fakeTimers();
+    setMonotonicClock(() => Date.now());
+    const saved: GameInput[] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input) => {
+          saved.push(input);
+          return "row-1";
+        },
+      }),
+    );
+    await createdGame();
+    store().sendChat("Secret plan: castle long");
+    await settle();
+    hooks.friendChats("नमस्ते, <b>good luck</b> 👋");
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(store().sendChat("gg so far")).toBe(true);
+    hooks.friendChats("thanks");
+    await settle();
+    expect(saved).toHaveLength(1);
+    store().resign();
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ status: "finished", plyCount: 2 });
+    const everything = JSON.stringify(saved);
+    for (const words of ["Secret plan", "castle long", "नमस्ते", "good luck", "gg so far", "thanks"]) {
+      expect(everything).not.toContain(words);
+    }
+    const pgn = saved.at(-1)?.pgn ?? "";
+    expect(gameFromPgn(pgn).moves.map((m) => m.san)).toEqual(["e4", "e5"]);
+    expect(pgn).not.toMatch(/\{[^}]*(plan|good|thanks)/);
+  });
+
+  it("asks at start whether a game is saved to return to", async () => {
+    const mock = installOnlineMock(new URLSearchParams("online=saved"));
+    setOnlineBackend(mock.backend);
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await settle();
+    expect(store().saved).toMatchObject({ role: "creator", game: 1 });
+  });
+});
+
+describe("closing the window", () => {
+  it("listens for Rust holding the close during a game, and stops listening when stopped", async () => {
+    const stop = startOnlineService({ save: async () => "row" });
+    await createdGame();
+    hooks.requestClose();
+    expect(store().confirmClose).toBe(true);
+    store().cancelClose();
+    stop();
+    hooks.requestClose();
+    expect(store().confirmClose).toBe(false);
+  });
+
+  it("stops a listener that came after the service was stopped, and survives one that fails", async () => {
+    let stopped = 0;
+    let answer: (stop: () => void) => void = () => undefined;
+    const mock = installOnlineMock(new URLSearchParams());
+    setOnlineBackend({
+      ...mock.backend,
+      onCloseRequested: () =>
+        new Promise((done) => {
+          answer = done;
+        }),
+    });
+    const stop = startOnlineService({ save: async () => "row" });
+    stop();
+    answer(() => {
+      stopped += 1;
+    });
+    await settle();
+    expect(stopped).toBe(1);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setOnlineBackend({ ...mock.backend, onCloseRequested: () => Promise.reject(new Error("no events")) });
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await settle();
+    expect(warn).toHaveBeenCalledWith("could not listen for the window closing:", expect.any(Error));
+  });
+});
+
+describe("flag claims (§6)", () => {
+  it("claims the friend's flag when relay time passes the deadline, and again a second later if too early", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(10);
+    const since = stampedState(session()).clock.since ?? 0;
+    // Black's deadline: since + 300 s + 0.5 s.
+    await vi.advanceTimersByTimeAsync(since + 300_499 - Date.now());
+    expect(hooks.sent().filter((m) => m.type === "flagClaim")).toHaveLength(0);
+    // The relay's clock is 1.5 s behind this computer, and the app's estimate does not know it yet:
+    // the claims at the deadline and a second later are stamped too early; the third counts.
+    hooks.skew(-1_500, false);
+    const claims = () => hooks.sent().filter((m) => m.type === "flagClaim").length;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(claims()).toBe(1);
+    expect(stampedState(session()).end).toBeNull();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(claims()).toBe(1); // one a second at most
+    await vi.advanceTimersByTimeAsync(1);
+    expect(claims()).toBe(2);
+    expect(stampedState(session()).end).toBeNull();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(claims()).toBe(3);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "timeout", winner: "white" },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(claims()).toBe(3);
+  });
+
+  it("claims nothing while disconnected or on your own turn", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(10);
+    hooks.friendMove("e7e5");
+    await vi.advanceTimersByTimeAsync(10);
+    // Your own turn: your friend's app claims your flag, not yours.
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(hooks.sent().filter((m) => m.type === "flagClaim")).toHaveLength(0);
+    store().tryMove("g1", "f3");
+    await vi.advanceTimersByTimeAsync(10);
+    hooks.drop();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(hooks.sent().filter((m) => m.type === "flagClaim")).toHaveLength(0);
+  });
+});

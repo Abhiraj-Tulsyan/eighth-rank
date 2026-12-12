@@ -272,7 +272,7 @@ describe("app start-up", () => {
 });
 
 describe("navigation", () => {
-  it("has Play, Games, Analysis, Puzzles, Learn, Engines and Settings, nothing coming soon", async () => {
+  it("has Play, Games, Analysis, Puzzles, Learn, Engines, Settings and Report an issue, nothing coming soon", async () => {
     backend();
     renderApp("/");
     await screen.findByTestId("board");
@@ -281,10 +281,49 @@ describe("navigation", () => {
     expect(within(main).getByText("Play")).toBeInTheDocument();
     expect(within(main).getByText("Puzzles").closest("[data-disabled]")).toBeNull();
     expect(within(main).getByText("Learn").closest("[data-disabled]")).toBeNull();
+    const app = screen.getByRole("navigation", { name: "App" });
+    expect(within(app).getByRole("link", { name: "Engines" })).toBeInTheDocument();
+    expect(within(app).getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    expect(within(app).getByRole("button", { name: "Report an issue" })).toBeInTheDocument();
 
     await userEvent.click(within(main).getByText("Analysis"));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     expect(screen.getByText(/Move any piece to start/)).toBeInTheDocument();
+  });
+
+  it("Report an issue sits under Settings and opens a dialog over the page, which sends through Rust", async () => {
+    const sent: { title: string; description: string }[] = [];
+    backend({
+      settingsGetAll: () => [VOICE_OFFERED],
+      userReportAbout: () => ({ version: "0.1.0", os: "linux", arch: "x86_64" }),
+      userReportSend: (args) => {
+        sent.push(args);
+        return { kind: "sent", issue: 9, url: "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/9" };
+      },
+    });
+    const { router } = renderApp("/analysis");
+    await screen.findByRole("heading", { name: "Analysis" });
+
+    const app = screen.getByRole("navigation", { name: "App" });
+    expect([...app.children].map((item) => item.textContent)).toEqual([
+      "Engines",
+      "Settings",
+      "Report an issue",
+    ]);
+    const item = within(app).getByRole("button", { name: "Report an issue" });
+    expect(item).toHaveAttribute("aria-haspopup", "dialog");
+    await userEvent.click(item);
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Report an issue" }));
+    expect(router.state.location.pathname).toBe("/analysis"); // not a page: the page stays
+    expect(await dialog.findByTestId("report-issue-about")).toHaveTextContent(
+      "Also sent: 8th Rank 0.1.0 · Linux · x86_64",
+    );
+    await userEvent.type(dialog.getByRole("textbox", { name: "Title" }), "The clock runs on");
+    await userEvent.type(dialog.getByRole("textbox", { name: "Description" }), "After the mate.");
+    await userEvent.click(dialog.getByRole("button", { name: "Send" }));
+    expect(await screen.findByTestId("report-issue-sent")).toHaveTextContent("Your report is now issue #9");
+    expect(sent).toEqual([{ title: "The clock runs on", description: "After the mate." }]);
   });
 
   it("Engines page lists the engine's real options and the log", async () => {

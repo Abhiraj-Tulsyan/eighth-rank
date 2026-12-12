@@ -10,7 +10,15 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { type App, appDataDir, closeApp, freshDataHome, launchApp, restartApp } from "./driver";
+import {
+  type App,
+  appDataDir,
+  closeApp,
+  freshDataHome,
+  launchApp,
+  restartApp,
+  waitUntilStill,
+} from "./driver";
 
 type Report = {
   schema: number;
@@ -76,15 +84,7 @@ const dialogText = (a: App) => a.execute(() => document.querySelector('[role="di
 async function clickInDialog(a: App, name: string): Promise<void> {
   const button = await a.$(`//*[@role="dialog"]//button[normalize-space(.)="${name}"]`);
   await button.waitForClickable({ timeout: 10_000 });
-  const where = async () => JSON.stringify(await button.getLocation());
-  await a.waitUntil(
-    async () => {
-      const before = await where();
-      await new Promise((r) => setTimeout(r, 150));
-      return before === (await where());
-    },
-    { timeout: 10_000, timeoutMsg: `the "${name}" button kept moving` },
-  );
+  await waitUntilStill(a, button, `the "${name}" button`);
   await button.click();
 }
 
@@ -132,10 +132,15 @@ describe("error reports in the real app", () => {
     expect(sent.error.module).toBe("play");
     expect(sent.error.message).toContain("a real-app test error");
     expect(sent.error.fingerprint).toMatch(/^[0-9a-f]{16}$/);
-    // Nothing of this computer's folders, only the app's own files.
+    // Nothing of this computer's folders, only the app's own files. Searched in
+    // every value as sent, not only in the JSON: JSON doubles each "\" of a Windows path.
     const home = process.env.HOME ?? process.env.USERPROFILE ?? "/nowhere";
-    expect(JSON.stringify(sent)).not.toContain(home);
-    expect(JSON.stringify(sent)).not.toContain(appDataDir());
+    const values = (v: unknown): string[] =>
+      typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(values) : [];
+    for (const text of [JSON.stringify(sent), values(sent).join("\n")]) {
+      expect(text).not.toContain(home);
+      expect(text).not.toContain(appDataDir());
+    }
   });
 
   it("a Rust panic is kept: offered at once, and gone for good after Don't send", async () => {

@@ -1,7 +1,7 @@
 {
   "name": "eighth-rank",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Open-source, offline chess learning app: play, analyse and learn with any UCI engine.",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -20,12 +20,15 @@
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "e2e": "playwright test",
     "e2e:app": "node scripts/e2e-app.mjs",
+    "e2e:mac": "node scripts/e2e-mac.mjs",
     "screenshots": "SCREENSHOTS=1 playwright test zz-screenshots --project=webkit",
-    "verify": "pnpm check && pnpm test:coverage && pnpm test:rust && pnpm e2e && pnpm e2e:app",
+    "verify": "pnpm check && pnpm test:coverage && pnpm relay:test && pnpm test:rust && pnpm e2e && pnpm e2e:app",
     "verify:docker": "node scripts/verify-docker.mjs",
     "check": "tsc --noEmit && pnpm check:relay && node scripts/check-paths.mjs && biome check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features dev-tools -- -D warnings",
     "error-report:live": "node scripts/error-report-live-test.mjs",
-    "check:relay": "tsc -p workers/error-reports && tsc -p workers/error-reports/tsconfig.test.json",
+    "user-report:live": "node scripts/user-report-live-test.mjs",
+    "check:relay": "tsc -p workers/error-reports && tsc -p workers/error-reports/tsconfig.test.json && tsc -p workers/online-relay && tsc -p workers/online-relay/tsconfig.test.json",
+    "relay:test": "vitest run --config workers/online-relay/vitest.config.ts --coverage",
     "format": "biome check --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "fetch-engines": "node scripts/fetch-engines.mjs",
     "migrations:lock": "node scripts/migrations-lock.mjs",
@@ -34,6 +37,12 @@
     "check:published": "node scripts/check-published-update.mjs",
     "coverage:rust": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 90",
     "virtual-audio": "node scripts/virtual-audio.mjs",
+    "online:local": "node scripts/online-local.mjs",
+    "online:chaos": "node scripts/online/chaos.mjs",
+    "online:soak": "node scripts/online/soak.mjs",
+    "online:build": "node scripts/online/build.mjs",
+    "online:integration": "vitest run -c scripts/online/vitest.config.ts",
+    "e2e:online": "node scripts/online/e2e.mjs",
     "voice-pack": "cargo test --manifest-path src-tauri/Cargo.toml --features dev-tools --lib -- --ignored --exact --nocapture voice::pack::tools::download_voice_pack"
   },
   "dependencies": {
@@ -65,10 +74,12 @@
     "@types/pngjs": "6.0.5",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@types/ws": "8.5.10",
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/coverage-v8": "5.1.2",
     "fast-check": "4.11.0",
     "jsdom": "31.0.1",
+    "miniflare": "5.20261207.1",
     "pngjs": "7.0.0",
     "postcss": "8.5.34",
     "postcss-preset-mantine": "1.18.0",
@@ -76,6 +87,8 @@
     "typescript": "7.0.2",
     "vite": "8.4.2",
     "vitest": "5.1.2",
-    "webdriverio": "10.2.0"
+    "webdriverio": "10.2.0",
+    "wrangler": "4.172.1",
+    "ws": "8.23.1"
   }
 }

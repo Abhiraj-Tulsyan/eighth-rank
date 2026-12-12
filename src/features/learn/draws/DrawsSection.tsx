@@ -13,12 +13,16 @@ import {
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { createTransport } from "@/engine/engineStore";
-import { Board, type BoardArrow } from "@/features/board/Board";
+import { QUALITY_LABEL } from "@/features/analysis/moveQuality";
+import { Board, type BoardArrow, type BoardBadge } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import {
   type Color,
   checkedColor,
   currentFen,
+  currentPosition,
+  describeOutcome,
+  gameOutcome,
   legalDests,
   needsPromotion,
   outcomeReason,
@@ -45,10 +49,12 @@ import learn from "../LearnPage.module.css";
 import { LearnShell, PanelHeader, ReplayBoard, START } from "../LearnShell";
 import { bundledEngine, LearnEngine } from "../learnEngine";
 import vision from "../vision/BoardVision.module.css";
+import css from "./Draws.module.css";
 import { type Evaluator, engineStep, holdAsPlayStep, useDrawsStore } from "./drawsStore";
 import { sideName } from "./explain";
 import { DRAW_LESSONS, type DrawLesson, type DrawStep, type PracticeStep } from "./lessons";
 import { learnerMoves, learnerToMove, type PracticeSession } from "./practice";
+import { marksOf, nextToEvaluate, positionOver, type TrySession } from "./tryMoves";
 import { DRAWS_DEPTH } from "./verdict";
 
 const draws = useDrawsStore.getState;
@@ -498,6 +504,121 @@ function PracticeBoard({ session }: { session: PracticeSession }) {
   );
 }
 
+/**
+ * A question step's board while the question is open (and after): free for
+ * both sides in turn, the last move's mark on its square, as in games.
+ */
+function TryBoard({ trial, orientation }: { trial: TrySession; orientation: Color }) {
+  const sync = useDrawsStore((s) => s.sync);
+  const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
+  const fen = currentFen(trial.game);
+  const pos = positionFromFen(fen);
+  const last = trial.game.moves.at(-1);
+  const mark = marksOf(trial).at(-1);
+  const badges: BoardBadge[] =
+    last && mark
+      ? [{ square: last.to, text: QUALITY_LABEL[mark].symbol, color: QUALITY_LABEL[mark].color, name: mark }]
+      : [];
+  return (
+    <div className={vision.board}>
+      <Board
+        fen={fen}
+        orientation={orientation}
+        turnColor={pos.turn}
+        dests={legalDests(pos)}
+        lastMove={last ? [last.from, last.to] : undefined}
+        check={checkedColor(pos)}
+        coordinates
+        interactive={!promotion}
+        syncToken={sync}
+        badges={badges}
+        onMove={(from, to) => {
+          if (needsPromotion(pos, from, to)) setPromotion({ from, to });
+          else draws().move(from, to);
+        }}
+        footer={<div className={vision.sideStrip} data-side={orientation} aria-hidden />}
+      />
+      <PromotionDialog
+        opened={promotion !== null}
+        color={pos.turn}
+        onChoose={(role) => {
+          if (promotion) draws().move(promotion.from, promotion.to, role);
+          setPromotion(null);
+        }}
+        onCancel={() => {
+          setPromotion(null);
+          draws().cancelMove();
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * The moves tried on a question step, each with its mark; never Stockfish's
+ * evaluation (a 0.0 would give the answer away). Back to the position resets
+ * the board.
+ */
+function TryMoves({ trial }: { trial: TrySession }) {
+  const engineError = useDrawsStore((s) => s.engineError);
+  useMoveSounds(trial.game);
+  const marks = marksOf(trial);
+  const tried = trial.game.moves.length > 0;
+  const last = trial.game.moves.at(-1);
+  const lastMark = marks.at(-1);
+  const marking = nextToEvaluate(trial) !== null && !engineError;
+  const over = gameOutcome(currentPosition(trial.game));
+  return (
+    <div className={css.try} data-testid="draws-try">
+      <Group gap="xs" justify="space-between">
+        <Text size="sm" fw={600}>
+          Try moves
+        </Text>
+        <Button
+          size="xs"
+          variant="default"
+          leftSection={<IconArrowBack size={16} />}
+          disabled={!tried}
+          onClick={() => draws().backToPosition()}
+        >
+          Back to the position
+        </Button>
+      </Group>
+      <Text size="sm" c="dimmed">
+        Test your idea: move pieces for either side. Stockfish marks each move, without a score, so the answer
+        stays yours to find.
+      </Text>
+      {tried && (
+        <div className={css.tryMoves}>
+          <MoveList game={trial.game} qualities={marks} words={false} />
+        </div>
+      )}
+      <div role="status" aria-live="polite" data-testid="draws-try-status">
+        {marking ? (
+          <Group gap="xs" wrap="nowrap">
+            <Loader size="xs" />
+            <Text size="sm" c="dimmed">
+              Stockfish is marking the move…
+            </Text>
+          </Group>
+        ) : (
+          last &&
+          lastMark && (
+            <Text size="sm" data-testid="draws-try-mark" data-quality={lastMark}>
+              {last.san}: {QUALITY_LABEL[lastMark].name}
+            </Text>
+          )
+        )}
+        {over && (
+          <Text size="sm" fw={600} data-testid="draws-try-over">
+            {describeOutcome(over)}
+          </Text>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function PracticePanel({
   step,
   session,
@@ -583,6 +704,7 @@ function PracticePanel({
 function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number; step: DrawStep }) {
   const state = useDrawsStore((s) => s.step);
   const practice = useDrawsStore((s) => s.practice);
+  const trial = useDrawsStore((s) => s.trial);
   const last = index === lesson.steps.length - 1;
   const done = step.kind === "read" || state?.status === "done";
   const side = learnerOf(step.fen);
@@ -629,6 +751,7 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
             )}
           </Group>
         )}
+        {step.kind === "question" && trial && !positionOver(step.fen) && <TryMoves trial={trial} />}
       </div>
     </ScrollArea>
   );
@@ -721,6 +844,7 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
   const index = useDrawsStore((s) => s.index);
   const state = useDrawsStore((s) => s.step);
   const practice = useDrawsStore((s) => s.practice);
+  const trial = useDrawsStore((s) => s.trial);
   const ended = useDrawsStore((s) => s.ended);
   useDrawsKeys();
   useLessonEngine();
@@ -730,6 +854,8 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
   const board =
     step.kind === "practice" && practice ? (
       <PracticeBoard session={practice} />
+    ) : step.kind === "question" && trial && !positionOver(step.fen) ? (
+      <TryBoard trial={trial} orientation={learnerOf(step.fen)} />
     ) : (
       <StepBoard step={step} state={state} />
     );

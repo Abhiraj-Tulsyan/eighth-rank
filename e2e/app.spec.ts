@@ -14,6 +14,8 @@ test.describe("playing on the board", () => {
   test("starts with a ready engine and an empty game", async ({ page }) => {
     await openApp(page);
     await expect(page.getByTestId("board")).toBeVisible();
+    // Named for assistive technology: the macOS real-app tests (e2e-mac/) find the board by it.
+    await expect(page.getByRole("group", { name: "Chess board" })).toBeVisible();
     await expect(page.getByTestId("game-status")).toHaveText("White to move");
     await expect(page.getByText("No moves yet")).toBeVisible();
     await expect(page.getByTestId("app-version")).toHaveText("Data schema v1 · v0.1.0");

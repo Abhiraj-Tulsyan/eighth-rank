@@ -1,34 +1,42 @@
 #!/usr/bin/env node
 // Smoke test for a BUILT app: starts the real binary and checks the whole chain
 // works end to end, then checks that a second start changes nothing and that
-// a crash leaves no engine running. Linux only (it redirects the data folder
-// with XDG_DATA_HOME); needs a display, e.g. `xvfb-run -a`.
+// a crash or a quit leaves no engine running. Linux, Windows and macOS (what
+// differs per system is in scripts/lib/smoke.mjs). Needs a display: on Linux
+// e.g. `xvfb-run -a`. Run it with no other copy of this build open: it looks
+// for Stockfish by its path.
 //
 //   node scripts/smoke-test.mjs [path/to/eighth-rank]   (default: release build)
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  appBinary,
+  appEnvironment,
+  bundledEngine,
+  isListed,
+  processListCommand,
+  quitCommand,
+} from "./lib/smoke.mjs";
 
+const platform = process.platform;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const app = resolve(process.argv[2] ?? join(root, "src-tauri", "target", "release", "eighth-rank"));
-const engine = join(dirname(app), "stockfish");
+const app = appBinary(process.argv[2], root, platform);
+const engine = bundledEngine(app, platform);
 const TIMEOUT_MS = 90_000;
 /** The schema a new database reaches: one version per migration file. */
 const SCHEMA = readdirSync(join(root, "src-tauri", "migrations")).filter((f) =>
   /^\d{4}_.*\.sql$/.test(f),
 ).length;
 
-if (process.platform !== "linux") {
-  console.log("smoke test: Linux only, skipped");
-  process.exit(0);
-}
 if (!existsSync(app)) fail(`app binary not found: ${app} (build it first)`);
 if (!existsSync(engine)) fail(`bundled engine not found next to the app: ${engine}`);
 
-const data = mkdtempSync(join(tmpdir(), "eighth-rank-smoke-"));
+const scratch = mkdtempSync(join(tmpdir(), "eighth-rank-smoke-"));
+const { env: appEnv, database } = appEnvironment(scratch, platform);
 let failed = false;
 
 function fail(message) {
@@ -37,35 +45,39 @@ function fail(message) {
 }
 
 function engineRunning() {
-  const ps = spawnSync("ps", ["-eo", "args"], { encoding: "utf8" });
-  return ps.stdout.split("\n").some((line) => line.startsWith(engine));
+  const { command, args } = processListCommand(platform);
+  const list = spawnSync(command, args, { encoding: "utf8" });
+  if (list.status !== 0) throw new Error(`${command} failed (${list.status}): ${list.stderr}`);
+  return isListed(list.stdout, engine, platform);
 }
 
-/** Starts the app and resolves once every pattern has appeared in its output. */
+/**
+ * Starts the app and resolves once every pattern has appeared in its output,
+ * with when each part came (`took`), to see where a slow start spends its time.
+ */
 function run(patterns) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(app, [], {
-      // EIGHTH_RANK_NO_UPDATE_CHECK: never ask GitHub for updates from a test.
-      env: {
-        ...process.env,
-        XDG_DATA_HOME: data,
-        WEBKIT_DISABLE_DMABUF_RENDERER: "1",
-        EIGHTH_RANK_NO_UPDATE_CHECK: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const started = Date.now();
+    const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)} s`;
+    const child = spawn(app, [], { env: { ...process.env, ...appEnv }, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
+    const took = [];
     const pending = new Set(patterns);
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error(`timed out waiting for: ${[...pending].join(" | ")}\n--- app output ---\n${output}`));
     }, TIMEOUT_MS);
     const onData = (chunk) => {
+      if (!output) took.push(`first output ${seconds()}`);
       output += chunk;
-      for (const p of [...pending]) if (output.includes(p)) pending.delete(p);
+      for (const p of [...pending]) {
+        if (!output.includes(p)) continue;
+        pending.delete(p);
+        took.push(`"${p.split(":")[0]}" ${seconds()}`);
+      }
       if (pending.size === 0) {
         clearTimeout(timer);
-        resolvePromise({ child, output });
+        resolvePromise({ child, output, took: took.join(", ") });
       }
     };
     child.stdout.on("data", onData);
@@ -79,9 +91,49 @@ function run(patterns) {
   });
 }
 
-async function stop(child, signal) {
-  child.kill(signal);
-  await new Promise((r) => child.once("exit", r));
+/** Whether `check` comes true within `ms` (asked every 250 ms). */
+async function within(ms, check) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (check()) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+const exited = (child) =>
+  child.exitCode !== null || child.signalCode !== null
+    ? Promise.resolve()
+    : new Promise((r) => child.once("exit", r));
+
+/** Kills the app at once, as a crash would, and waits until it has gone. */
+async function crash(child) {
+  const gone = exited(child);
+  child.kill("SIGKILL");
+  await gone;
+  await new Promise((r) => setTimeout(r, 2000));
+}
+
+/** Asks the app to quit normally (scripts/lib/smoke.mjs, quitCommand) and waits until it has gone. */
+async function quit(child) {
+  const gone = exited(child);
+  const how = quitCommand(child.pid, platform);
+  // The child has not exited (Node still holds its handle), so its process id is still ours.
+  let asked = `${how.signal ?? how.command}`;
+  if (how.signal) child.kill(how.signal);
+  else {
+    const r = spawnSync(how.command, how.args, { encoding: "utf8" });
+    asked += ` (exit ${r.status}): ${`${r.stdout ?? ""}${r.stderr ?? ""}`.trim()}`;
+  }
+  const closed = await Promise.race([
+    gone.then(() => true),
+    new Promise((r) => setTimeout(r, 30_000, false)),
+  ]);
+  if (!closed) {
+    child.kill("SIGKILL");
+    await gone;
+    throw new Error(`the app did not quit within 30 s when asked to with ${asked}; it was then killed`);
+  }
   await new Promise((r) => setTimeout(r, 2000));
 }
 
@@ -94,13 +146,18 @@ try {
     "starting engine 1:",
     "engine ready: Stockfish 19",
   ]);
-  if (!existsSync(join(data, "org.eighthrank.chess", "eighth-rank.db")))
-    throw new Error("eighth-rank.db was not created");
+  if (!existsSync(database)) throw new Error(`eighth-rank.db was not created (${database})`);
   console.log("✔ first start: database created and migrated, Stockfish 19 handshake completed in the UI");
+  console.log(`  (${first.took})`);
+  // The checks below must be able to see the engine, or "no engine left" would prove nothing.
+  if (!(await within(5_000, engineRunning)))
+    throw new Error(`the running engine was not found among the processes: ${engine}`);
+  console.log("✔ the running engine is found by its path");
 
-  // 2. A crash (SIGKILL) must not leave the engine running.
-  await stop(first.child, "SIGKILL");
-  if (engineRunning()) throw new Error("the engine kept running after the app was killed");
+  // 2. A crash (killed at once) must not leave the engine running.
+  await crash(first.child);
+  if (!(await within(10_000, () => !engineRunning())))
+    throw new Error("the engine kept running after the app was killed");
   console.log("✔ force-killed app: the engine exited by itself");
 
   // 3. Second start: nothing to migrate, no backup, engine ready again.
@@ -109,13 +166,20 @@ try {
     "engine ready: Stockfish 19",
   ]);
   console.log("✔ second start: database reopened unchanged");
-  await stop(second.child, "SIGTERM");
-  if (engineRunning()) throw new Error("the engine kept running after the app quit");
+  console.log(`  (${second.took})`);
+  await quit(second.child);
+  if (!(await within(10_000, () => !engineRunning())))
+    throw new Error("the engine kept running after the app quit");
   console.log("✔ normal quit: the engine stopped");
 } catch (err) {
   failed = true;
   console.error(`✖ ${err.message}`);
 } finally {
-  rmSync(data, { recursive: true, force: true });
+  // Windows can hold a file a moment after its program ended: retry, and never fail the test on it.
+  try {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (err) {
+    console.warn(`(could not remove ${scratch}: ${err.message})`);
+  }
 }
 process.exit(failed ? 1 : 0);

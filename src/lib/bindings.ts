@@ -156,6 +156,47 @@ export const commands = {
 	 * the panic hook keeps as a waiting report.
 	 */
 	errorReportTestPanic: (options?: InvokeOptions) => __TAURI_INVOKE<null>("error_report_test_panic", undefined, options),
+	/**
+	 * What "Report an issue" adds to the person's words (docs/error-reports.md):
+	 * the app's version, the system and the processor type.
+	 */
+	userReportAbout: (options?: InvokeOptions) => __TAURI_INVOKE<UserReportApp>("user_report_about", undefined, options),
+	/**
+	 * "Report an issue": sends the title and description, with only what
+	 * `user_report_about` gives, to the relay, which files a public issue.
+	 * Refused (invalidInput) when a text is empty or too long.
+	 */
+	userReportSend: (title: string, description: string, options?: InvokeOptions) => __TAURI_INVOKE<UserReportOutcome>("user_report_send", { title, description }, options),
+	/**
+	 * The version gate: online play only with the newest version (GitHub's
+	 * latest.json); refused when GitHub cannot be reached.
+	 */
+	onlineGate: (options?: InvokeOptions) => __TAURI_INVOKE<OnlineGate_Serialize>("online_gate", undefined, options),
+	/** Makes a code and waits for the friend; events follow on `on_event`. */
+	onlineCreate: (setup: OnlineSetup, onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_create", { setup, onEvent }, options),
+	/** Joins with a typed code (a typing mistake fails at once). */
+	onlineJoin: (code: string, onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_join", { code, onEvent }, options),
+	/** The joiner pressed Join. */
+	onlineAccept: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_accept", undefined, options),
+	/** Sends one message of the current game. */
+	onlineSend: (message: OnlineMessage, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("online_send", { message }, options),
+	/**
+	 * Leaves the room (cancel, decline or leave); with no session running but
+	 * one saved, comes back to it only to tell the friend, then forgets it.
+	 */
+	onlineLeave: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_leave", undefined, options),
+	/** The online game that can be returned to after a restart, if any. */
+	onlineSaved: (options?: InvokeOptions) => __TAURI_INVOKE<SavedOnline | null>("online_saved", undefined, options),
+	/** Back to the saved online game; events follow on `on_event`. */
+	onlineResume: (onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_resume", { onEvent }, options),
+	/** "Copy diagnostics": the connection's summary and diary, as text. */
+	onlineDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<string>("online_diagnostics", undefined, options),
+	/**
+	 * The person confirmed closing the window during an online game ("Leave
+	 * the game? Your clock keeps running."): the window closes; the game stays
+	 * saved, and the next start offers to return to it.
+	 */
+	onlineCloseWindow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_close_window", undefined, options),
 };
 
 /** Built-in Tauri events */
@@ -264,11 +305,19 @@ export type AvailableUpdate_Serialize = {
 	critical: boolean,
 };
 
+/**  A colour. */
+export type Color = "white" | "black";
+
+/**  The creator's colour choice. */
+export type ColorChoice = "white" | "black" | "random";
+
 /**  The error shape every command returns to the frontend. */
 export type CommandError = {
 	kind: ErrorKind,
 	message: string,
 };
+
+export type ConnectionState = "connecting" | "connected" | "reconnecting";
 
 export type DatabaseStatus = DatabaseStatus_Serialize | DatabaseStatus_Deserialize;
 
@@ -323,7 +372,7 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport" | "online";
 
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
@@ -405,6 +454,15 @@ export type GameRecord_Serialize = {
 	updatedAt: number,
 };
 
+/**
+ *  What the creator chose: the time control and the creator's colour in the
+ *  first game (colours swap in each rematch).
+ */
+export type GameSetup = {
+	timeControl: TimeControl,
+	creatorColor: Color,
+};
+
 /**  A row of the games list (no moves). */
 export type GameSummary = GameSummary_Serialize | GameSummary_Deserialize;
 
@@ -420,6 +478,11 @@ export type GameSummary_Deserialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
+	/**
+	 *  A game with a friend online (its setup says `"opponent":"online"`,
+	 *  docs/online-play.md §12; no migration).
+	 */
+	online: boolean,
 };
 
 /**  A row of the games list (no moves). */
@@ -434,6 +497,11 @@ export type GameSummary_Serialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
+	/**
+	 *  A game with a friend online (its setup says `"opponent":"online"`,
+	 *  docs/online-play.md §12; no migration).
+	 */
+	online: boolean,
 };
 
 /**
@@ -614,6 +682,135 @@ export type NewPersonalPuzzle_Serialize = {
 	depth: number,
 };
 
+/**  Why online play in this room is over. */
+export type OnlineEnd = { kind: "left" } | { kind: "friendLeft" } | { kind: "codeExpired" } | { kind: "wrongCode" } | { kind: "notFound" } | { kind: "busy" } | { kind: "alreadyStarted" } | { kind: "creatorAway" } | { kind: "connectionLost" } | 
+/**  The relay could not be reached (three tries) before the game began. */
+{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
+
+/**  Everything Rust tells the window about online play. */
+export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
+
+/**  Everything Rust tells the window about online play. */
+export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
+/**
+ *  Relay ms when the room's first game started (the same on both
+ *  apps; keys the Games row).
+ */
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null } | { type: "connection"; state: ConnectionState; retryAt?: number | null; 
+/**
+ *  The median round trip to the relay (send to receipt) over the
+ *  last 32 frames, for "Connected · 120 ms".
+ */
+latencyMs?: number | null } | { type: "friend"; here: boolean; 
+/**
+ *  The relay says the friend's app is connected, but nothing has come
+ *  from it for 45 s: it seems lost (a sleeping laptop, a dead line).
+ */
+lost: boolean; since: number } | 
+/**
+ *  Relay time ≈ the window's `Date.now()` + `offsetMs`; `rttMs`: the round
+ *  trip now; `upMs`: how long a message takes to reach the relay now
+ *  (docs/online-play.md §6).
+ */
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+
+/**  Everything Rust tells the window about online play. */
+export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
+/**
+ *  Relay ms when the room's first game started (the same on both
+ *  apps; keys the Games row).
+ */
+startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null } | { type: "connection"; state: ConnectionState; retryAt: number | null; 
+/**
+ *  The median round trip to the relay (send to receipt) over the
+ *  last 32 frames, for "Connected · 120 ms".
+ */
+latencyMs: number | null } | { type: "friend"; here: boolean; 
+/**
+ *  The relay says the friend's app is connected, but nothing has come
+ *  from it for 45 s: it seems lost (a sleeping laptop, a dead line).
+ */
+lost: boolean; since: number } | 
+/**
+ *  Relay time ≈ the window's `Date.now()` + `offsetMs`; `rttMs`: the round
+ *  trip now; `upMs`: how long a message takes to reach the relay now
+ *  (docs/online-play.md §6).
+ */
+{ type: "clock"; offsetMs: number; rttMs: number; upMs: number } | { type: "ended"; reason: OnlineEnd };
+
+/**  What the gate says. */
+export type OnlineGate = OnlineGate_Serialize | OnlineGate_Deserialize;
+
+/**  What the gate says. */
+export type OnlineGate_Deserialize = 
+/**  This is the newest version: online play is open. */
+{ kind: "ok"; version: string } | 
+/**  A newer version is published: update first. */
+{ kind: "updateNeeded"; update: AvailableUpdate_Deserialize } | 
+/**  GitHub could not be reached: refused until a check succeeds. */
+{ kind: "unreachable"; reason: string } | 
+/**  The check failed otherwise: refused. */
+{ kind: "checkFailed"; reason: string };
+
+/**  What the gate says. */
+export type OnlineGate_Serialize = 
+/**  This is the newest version: online play is open. */
+{ kind: "ok"; version: string } | 
+/**  A newer version is published: update first. */
+{ kind: "updateNeeded"; update: AvailableUpdate_Serialize } | 
+/**  GitHub could not be reached: refused until a check succeeds. */
+{ kind: "unreachable"; reason: string } | 
+/**  The check failed otherwise: refused. */
+{ kind: "checkFailed"; reason: string };
+
+/**  One message in a game's ordered log. */
+export type OnlineLogEntry = OnlineLogEntry_Serialize | OnlineLogEntry_Deserialize;
+
+/**  One message in a game's ordered log. */
+export type OnlineLogEntry_Deserialize = {
+	mine: boolean,
+	seq: number,
+	stamp?: number | null,
+	delivered: boolean,
+	message: OnlineMessage,
+};
+
+/**  One message in a game's ordered log. */
+export type OnlineLogEntry_Serialize = {
+	mine: boolean,
+	seq: number,
+	stamp: number | null,
+	delivered: boolean,
+	message: OnlineMessage,
+};
+
+/**
+ *  A message of the game, from the window or to it. `ply` counts half-moves
+ *  from 0 (White's first move is ply 0); an offer is answered by naming the
+ *  sequence number of the offer's frame.
+ */
+export type OnlineMessage = 
+/**  A move in UCI (`e2e4`, `e7e8q`), with the mover's own think time. */
+{ type: "move"; ply: number; uci: string; thinkMs: number } | 
+/**  A draw offer, made when `ply` half-moves had been played. */
+{ type: "drawOffer"; ply: number } | { type: "drawDecline"; offerSeq: number } | { type: "drawAccept"; offerSeq: number } | { type: "resign" } | { type: "abort" } | 
+/**  The sender's opponent's flag has fallen (§6). */
+{ type: "flagClaim" } | { type: "rematchOffer" } | { type: "rematchAccept" } | { type: "rematchDecline" } | 
+/**  The sender left the room: no rematch, nothing more from them. */
+{ type: "leave" } | 
+/**
+ *  A chat message: plain text, one line (see [`chat_ok`]). Not part of
+ *  the game. A chat restored from the session file has an empty text:
+ *  the file keeps its place in the log, never its words.
+ */
+{ type: "chat"; text: string };
+
+/**  What the creator chose on the Create screen. */
+export type OnlineSetup = {
+	timeControl: TimeControl,
+	color: ColorChoice,
+};
+
 export type PartStatus = {
 	installed: boolean,
 	/**  What is still to download, in megabytes (0 when installed). */
@@ -772,7 +969,21 @@ export type ReportKind =
 /**  A screen that could not be drawn. */
 "render" | 
 /**  A Rust panic. */
-"panic";
+"panic" | 
+/**
+ *  A failure in online play (docs/online-bindings.md, "Error reports"):
+ *  the message names it, the stack is the connection diary.
+ */
+"online";
+
+/**  Which limit a report met. */
+export type ReportLimit = 
+/**  Several reports from this computer in the last minute. */
+"now" | 
+/**  This computer's reports for today (UTC). */
+"you" | 
+/**  Everyone's reports for today (UTC). */
+"today";
 
 /**  What the relay answered. */
 export type ReportSent = {
@@ -806,6 +1017,9 @@ export type Report_Serialize = {
  */
 export type ReviewResult = "first_try" | "with_hint" | "missed";
 
+/**  Which seat: the one who made the code, or the one who typed it. */
+export type Role = "creator" | "joiner";
+
 /**  Learn → Tactics and mates: one round of a step's puzzles, easiest first. */
 export type RoundFilter = {
 	/**  Every one of these themes (lichess names, e.g. "fork"). */
@@ -828,6 +1042,21 @@ export type SaveReport = {
 	again: number,
 };
 
+/**  A game that can be returned to after a restart. */
+export type SavedOnline = {
+	role: Role,
+	game: number,
+	setup: GameSetup,
+	you: Color,
+	startedAt: number,
+};
+
+/**  Where a sent message went. */
+export type SentMessage = {
+	game: number,
+	seq: number,
+};
+
 export type SettingEntry = {
 	key: string,
 	/**  The value as JSON text. */
@@ -837,6 +1066,12 @@ export type SettingEntry = {
 export type ThemeCount = {
 	theme: string,
 	count: number,
+};
+
+/**  Minutes for each side and seconds added after each move (clock.ts's `TimeControl`). */
+export type TimeControl = {
+	minutes: number,
+	increment: number,
 };
 
 /**  What a check found. */
@@ -869,6 +1104,28 @@ export type UpdateCheck_Serialize =
  *  nothing was checked. Not an error: the app works the same offline.
  */
 ({ kind: "unreachable"; reason: string }) & { current?: never };
+
+/**  What the app adds to the person's words: nothing else about the computer. */
+export type UserReportApp = {
+	version: string,
+	/**  `windows`, `macos` or `linux`. */
+	os: string,
+	/**  `x86_64` or `aarch64`. */
+	arch: string,
+};
+
+/**  How sending went. */
+export type UserReportOutcome = 
+/**  It became this issue. */
+{ kind: "sent"; issue: number; url: string } | 
+/**  The relay could not be reached (no internet, or it did not answer). */
+{ kind: "offline" } | 
+/**  Too many reports: try later. */
+{ kind: "tooMany"; limit: ReportLimit } | 
+/**  The relay did not accept it (it says why). */
+{ kind: "refused"; reason: string } | 
+/**  The relay answered, but could not file it just now (GitHub, say). */
+{ kind: "unavailable" };
 
 /**  One saved answer, with the side the board was seen from for it. */
 export type VisionAnswer = {
@@ -1015,6 +1272,8 @@ export type VoiceStatus_Serialize = {
 	speaking: PartStatus | null,
 };
 
+export type WaitingReason = "new" | "wrongCode" | "friendLeft";
+
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
 
@@ -1091,6 +1350,18 @@ export type MockCommandHandlers = {
     errorReportForget: (args: { fingerprint: string }) => null | Promise<null>,
     errorReportsTestMode: () => boolean | Promise<boolean>,
     errorReportTestPanic: () => null | Promise<null>,
+    userReportAbout: () => UserReportApp | Promise<UserReportApp>,
+    userReportSend: (args: { title: string; description: string }) => UserReportOutcome | Promise<UserReportOutcome>,
+    onlineGate: () => OnlineGate_Serialize | Promise<OnlineGate_Serialize>,
+    onlineCreate: (args: { setup: OnlineSetup; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
+    onlineJoin: (args: { code: string; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
+    onlineAccept: () => null | Promise<null>,
+    onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
+    onlineLeave: () => null | Promise<null>,
+    onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
+    onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
+    onlineDiagnostics: () => string | Promise<string>,
+    onlineCloseWindow: () => null | Promise<null>,
 };
 
 /**
@@ -1221,6 +1492,18 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "error_report_forget": calls.push({ command: "errorReportForget", args }); return mockCommandHandler(mockHandlers.errorReportForget, "error_report_forget", args);
             case "error_reports_test_mode": calls.push({ command: "errorReportsTestMode", args }); return mockCommandHandler(mockHandlers.errorReportsTestMode, "error_reports_test_mode", args);
             case "error_report_test_panic": calls.push({ command: "errorReportTestPanic", args }); return mockCommandHandler(mockHandlers.errorReportTestPanic, "error_report_test_panic", args);
+            case "user_report_about": calls.push({ command: "userReportAbout", args }); return mockCommandHandler(mockHandlers.userReportAbout, "user_report_about", args);
+            case "user_report_send": calls.push({ command: "userReportSend", args }); return mockCommandHandler(mockHandlers.userReportSend, "user_report_send", args);
+            case "online_gate": calls.push({ command: "onlineGate", args }); return mockCommandHandler(mockHandlers.onlineGate, "online_gate", args);
+            case "online_create": calls.push({ command: "onlineCreate", args }); return mockCommandHandler(mockHandlers.onlineCreate, "online_create", args);
+            case "online_join": calls.push({ command: "onlineJoin", args }); return mockCommandHandler(mockHandlers.onlineJoin, "online_join", args);
+            case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);
+            case "online_send": calls.push({ command: "onlineSend", args }); return mockCommandHandler(mockHandlers.onlineSend, "online_send", args);
+            case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
+            case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
+            case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);
+            case "online_diagnostics": calls.push({ command: "onlineDiagnostics", args }); return mockCommandHandler(mockHandlers.onlineDiagnostics, "online_diagnostics", args);
+            case "online_close_window": calls.push({ command: "onlineCloseWindow", args }); return mockCommandHandler(mockHandlers.onlineCloseWindow, "online_close_window", args);
             default:
                 calls.push({ command: cmd, args });
                 throw new Error(`No mock handler registered for command '${cmd}'`);

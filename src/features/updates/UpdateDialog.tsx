@@ -8,7 +8,8 @@
  *
  * It never interrupts: it waits while a game against the computer is being
  * played on the Play page (it comes when the game is over, or when another
- * page is opened), and while a dialog the app also opens by itself is open
+ * page is opened), while an online game goes on (on any page: installing
+ * waits until the game is over), and while a dialog the app also opens by itself is open
  * (the game review, an error report, the first start's voice offer). On
  * Settings → Updates it is not needed:
  * the same update is on screen there.
@@ -23,6 +24,7 @@ import { useErrorReportStore } from "@/features/errors/errorReportStore";
 import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { INSTALL_SAFETY, ReleaseNotes } from "./UpdateSection";
 import { useUpdateStore } from "./updateStore";
 
@@ -34,6 +36,8 @@ export interface DialogMoment {
   gameInProgress: boolean;
   /** Another dialog the app opened by itself is open (the game review, an error report, the voice offer). */
   otherDialog: boolean;
+  /** An online game goes on (online-play.md §10: installing waits until it is over). */
+  onlineGame?: boolean;
 }
 
 /**
@@ -42,7 +46,7 @@ export interface DialogMoment {
  */
 export function dialogMoment(moment: DialogMoment): "show" | "wait" | "seen" {
   if (moment.pathname === "/settings" && moment.hash === "updates") return "seen";
-  if (moment.otherDialog) return "wait";
+  if (moment.otherDialog || moment.onlineGame) return "wait";
   if (moment.pathname === "/" && moment.gameInProgress) return "wait";
   return "show";
 }
@@ -60,6 +64,7 @@ export function UpdateDialog() {
   const reviewOpen = useReviewStore((s) => s.phase !== "closed");
   const reportOpen = useErrorReportStore((s) => s.status.kind !== "idle");
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
+  const onlineGame = useOnlineStore(onlineGameInProgress);
   const navigate = useNavigate();
 
   const moment = dialogMoment({
@@ -67,6 +72,7 @@ export function UpdateDialog() {
     hash,
     gameInProgress,
     otherDialog: reviewOpen || reportOpen || voiceOfferOpen,
+    onlineGame,
   });
   useEffect(() => {
     if (dialog && moment === "seen") dialogSeen();

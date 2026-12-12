@@ -14,9 +14,18 @@
  * server: adding and removing a speaker there made the real speakers thump
  * while the tests ran. Skipped otherwise, and where `pw-cli` and `pw-record`
  * are missing.
+ *
+ * The app plays where any program would: the default output, which there is
+ * the private PipeWire's silent "8th Rank test speaker", through the private
+ * PulseAudio server (pipewire-pulse), as on a desktop. It is recorded from
+ * that speaker. (From 0.4.0 to 0.6.0 this test made a speaker of its own and
+ * chose it with PULSE_SINK, but the private PipeWire had no PulseAudio server
+ * then: WebKitGTK's GStreamer played through ALSA to the default speaker, the
+ * recording stayed silent, and over ALSA the first sound after start was
+ * lost as well.)
  */
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,7 +40,8 @@ const canRecord =
   has("pw-record") &&
   soundServer();
 
-const SINK = `eighth-rank-test-${process.pid}`;
+/** The private PipeWire's default output (SPEAKER in scripts/virtual-audio.mjs). */
+const SPEAKER = "eighth-rank-test-speaker";
 const dir = mkdtempSync(join(tmpdir(), "eighth-rank-sound-"));
 let recording = "";
 
@@ -163,47 +173,17 @@ async function stopRecorder(signal: NodeJS.Signals): Promise<void> {
   await exited;
 }
 
-/**
- * The PipeWire ids of this test's silent speakers. `pw-cli create-node` prints
- * the id of its own proxy, not the node's global id, so destroying that id
- * left one speaker behind per run (they pile up in the system's sound
- * settings); look the node up by name instead. `pw-cli ls Node` lists each
- * node as "id N, type …" with its properties below; pw-dump was used before,
- * but while a node is being removed it prints the change after the dump, which
- * is then no longer one JSON document.
- */
-function testSinkIds(name: string): string[] {
-  const ids: string[] = [];
-  let id = "";
-  for (const line of execFileSync("pw-cli", ["ls", "Node"]).toString().split("\n")) {
-    const node = /^\s*id (\d+), type /.exec(line);
-    if (node?.[1]) id = node[1];
-    else if (line.trim() === `node.name = "${name}"`) ids.push(id);
-  }
-  return ids;
-}
-
-/** Removes this test's silent speakers and waits until PipeWire no longer lists them. */
-async function removeTestSinks(): Promise<void> {
-  for (const id of testSinkIds(SINK)) spawnSync("pw-cli", ["destroy", id]);
-  for (let i = 0; i < 20 && testSinkIds(SINK).length > 0; i++) await new Promise((r) => setTimeout(r, 100));
-}
-
 describe.skipIf(!canRecord)("the sounds, recorded from the real app", () => {
   beforeEach(async () => {
+    const pulse = join(process.env.EIGHTH_RANK_VIRTUAL_AUDIO ?? "", "pulse", "native");
+    expect(existsSync(pulse), "no private PulseAudio server: sudo apt install pipewire-pulse").toBe(true);
     recording = join(mkdtempSync(join(dir, "run-")), "out.wav");
-    execFileSync("pw-cli", [
-      "create-node",
-      "adapter",
-      `{ factory.name=support.null-audio-sink node.name=${SINK} media.class=Audio/Sink audio.position=[FL FR] object.linger=true }`,
-    ]);
-    process.env.PULSE_SINK = SINK; // the app's sound goes to the silent speaker
     app = await launchApp();
     recorder = spawn("pw-record", [
       "-P",
       "{ stream.capture.sink=true }",
       "--target",
-      SINK,
+      SPEAKER,
       "--rate",
       "44100",
       "--channels",
@@ -216,10 +196,8 @@ describe.skipIf(!canRecord)("the sounds, recorded from the real app", () => {
   });
 
   afterEach(async () => {
-    await stopRecorder("SIGTERM"); // let go of the speaker before removing it
+    await stopRecorder("SIGTERM");
     await closeApp(app);
-    await removeTestSinks();
-    expect(testSinkIds(SINK)).toEqual([]); // nothing left behind
   });
 
   /** Stops recording and reads what was recorded. */
@@ -275,7 +253,18 @@ describe.skipIf(!canRecord)("the sounds, recorded from the real app", () => {
       });
       await new Promise((r) => setTimeout(r, pause));
       await clickButton(app, "Resign");
+      // The review of the game opens by itself when it ends ("Offer this after
+      // every game against the computer", on unless turned off): closed, as a
+      // player would, to reach the game-over card's Play again.
+      const review = await app.$('[data-testid="game-review"]');
+      await review.waitForExist({ timeout: 10_000, timeoutMsg: "the game review did not open" });
       await new Promise((r) => setTimeout(r, 800));
+      await app.keys("Escape");
+      await review.waitForExist({
+        reverse: true,
+        timeout: 10_000,
+        timeoutMsg: "the game review did not close",
+      });
     }
     const rec = await recorded();
     const file = samples(join(process.cwd(), "src/assets/sounds/game_over.wav"));

@@ -1,0 +1,7 @@
+{
+  // The tests, which also use Node.js (node:crypto, node:sqlite), Vitest and Miniflare.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["node"], "lib": ["ES2023", "DOM"] },
+  "include": ["src", "test", "vitest.config.ts"],
+  "exclude": []
+}

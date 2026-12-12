@@ -1,5 +1,12 @@
 import { Button, CloseButton, Group, Paper, Text, Title } from "@mantine/core";
-import { IconChartLine, IconListSearch, IconPlayerPlay, IconRefresh } from "@tabler/icons-react";
+import {
+  IconChartLine,
+  IconDoorExit,
+  IconListSearch,
+  IconPlayerPlay,
+  IconRefresh,
+} from "@tabler/icons-react";
+import type { ReactNode } from "react";
 import classes from "./GameOverCard.module.css";
 import { type Color, type GameOutcome, outcomeReason, resultOf, winnerOf } from "./game";
 
@@ -33,8 +40,11 @@ export function gameOverText(
 
 export interface GameOverCardProps {
   text: GameOverText;
-  /** On the free board: back to the start (Reset board). Against the computer, Play again takes its place. */
-  onNewGame(): void;
+  /**
+   * On the free board: back to the start (Reset board). Against the computer, Play again takes
+   * its place. Online, where neither makes sense when no rematch can be offered, it is left out.
+   */
+  onNewGame?: () => void;
   /** Only against the computer: a new game with the same choices, at once. */
   onPlayAgain?: () => void;
   /** The finished game on the analysis board. */
@@ -42,6 +52,14 @@ export interface GameOverCardProps {
   /** Only after a game against the computer: its turning points, which can become puzzles. */
   onReview?: () => void;
   onClose(): void;
+  /** What Play again is called ("Rematch" online). */
+  playAgainLabel?: string;
+  /** Online: leave the room (no rematch). */
+  onLeave?: () => void;
+  /** Shown under the reason (a rematch offered, the friend left…). */
+  children?: ReactNode;
+  /** Stable names for tests that drive two apps (online play). */
+  testIds?: { playAgain?: string; leave?: string };
 }
 
 /** Shown over the board when the game ends: play again (or a new game), analyse it, or review it. */
@@ -52,6 +70,10 @@ export function GameOverCard({
   onAnalyse,
   onReview,
   onClose,
+  playAgainLabel = "Play again",
+  onLeave,
+  children,
+  testIds,
 }: GameOverCardProps) {
   return (
     <Paper
@@ -73,18 +95,35 @@ export function GameOverCard({
       </Text>
       <Group justify="center" mt="lg" gap="sm">
         {onPlayAgain ? (
-          <Button leftSection={<IconPlayerPlay size={16} />} onClick={onPlayAgain}>
-            Play again
+          <Button
+            leftSection={<IconPlayerPlay size={16} />}
+            onClick={onPlayAgain}
+            data-testid={testIds?.playAgain}
+          >
+            {playAgainLabel}
           </Button>
         ) : (
-          <Button leftSection={<IconRefresh size={16} />} onClick={onNewGame}>
-            Reset board
-          </Button>
+          onNewGame && (
+            <Button leftSection={<IconRefresh size={16} />} onClick={onNewGame}>
+              Reset board
+            </Button>
+          )
         )}
         <Button variant="default" leftSection={<IconChartLine size={16} />} onClick={onAnalyse}>
           Analyse
         </Button>
+        {onLeave && (
+          <Button
+            variant="default"
+            leftSection={<IconDoorExit size={16} />}
+            onClick={onLeave}
+            data-testid={testIds?.leave}
+          >
+            Leave
+          </Button>
+        )}
       </Group>
+      {children}
       {onReview && (
         <Button
           fullWidth

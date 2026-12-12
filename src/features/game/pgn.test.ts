@@ -228,6 +228,27 @@ describe("games with a clock (two people on this computer)", () => {
     expect(outcomeOf(gameFromPgn(gameToPgn(repeated, players, at)))).toEqual({ kind: "threefoldRepetition" });
   });
 
+  it("marks a game that stopped before its end as abandoned (PGN §9.8.1), its result open", () => {
+    const stopped = gameToPgn(
+      play(["e2e4", "e7e5"]),
+      people,
+      at,
+      { control: { minutes: 5, increment: 3 } },
+      true,
+    );
+    expect(stopped).toContain('[Result "*"]');
+    expect(stopped).toContain('[Termination "abandoned"]');
+    const back = gameFromPgn(stopped);
+    expect(back.moves).toHaveLength(2);
+    expect(outcomeOf(back)).toBeNull();
+    // A game that did end says how, whatever was asked.
+    expect(gameToPgn(resign(play(["e2e4"]), "black"), people, at, undefined, true)).toContain(
+      '[Termination "normal"]',
+    );
+    // A game still going has no Termination.
+    expect(gameToPgn(play(["e2e4"]), people, at)).not.toContain("Termination");
+  });
+
   it("reads no clocks from a game without them, or from no game", () => {
     expect(clocksFromPgn("1. e4 { a comment } e5 *")).toEqual([null, null]);
     expect(clocksFromPgn("")).toEqual([]);

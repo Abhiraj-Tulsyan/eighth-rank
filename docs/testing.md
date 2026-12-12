@@ -12,16 +12,18 @@ runs what).
 | App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
-| Built app | `scripts/smoke-test.mjs` (Linux, needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, a crash leaves no engine running, a second start changes nothing | `pnpm smoke` |
-| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. macOS has no WebDriver for its webview. | `pnpm e2e:app` |
+| Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
+| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
+| Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
 | Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
+| Online-play relay | Vitest on a Node model of the Workers runtime, and the same scenarios in workerd through Miniflare | Every room rule, signing, the budget, the health numbers, hibernation and restarts, property tests; no Room may touch storage or write to the console. See `workers/online-relay/README.md`. | `pnpm relay:test` (its Node tests also in `pnpm test`) |
 | Static checks | `tsc`, Biome, `cargo clippy -D warnings`, `cargo fmt --check` | Types, lint and formatting | `pnpm check` |
 | Generated files | Tests | `src/lib/bindings.ts` matches the Rust commands; every `.wav` equals what `synth.ts` produces | `pnpm test:rust`, `pnpm test` |
 
 ## Running the tests
 
-`pnpm verify` runs the static checks, unit tests with coverage, Rust tests,
-Playwright and the real-app tests. There are two ways to run it:
+`pnpm verify` runs the static checks, unit tests with coverage, the online
+relay's tests (also in workerd), Rust tests, Playwright and the real-app tests. There are two ways to run it:
 
 - **On your machine:** install the system packages listed in
   [CONTRIBUTING.md](../CONTRIBUTING.md#running-the-tests), then `pnpm verify`.
@@ -35,10 +37,13 @@ CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 | | Linux | Windows | macOS |
 |---|---|---|---|
 | Migrations guard, `pnpm check`, `pnpm test:coverage` | yes | yes | yes |
+| Online relay in workerd (`pnpm relay:test`) | yes | | |
 | Rust tests | in the coverage run | yes | yes |
 | Rust coverage (with the voice pack and a virtual microphone and speaker) | yes | | |
 | App build (debug) | in the real-app job | yes | yes |
-| Real-app tests (`pnpm e2e:app`) and the smoke test | WebKitGTK | WebView2 (switched off: see CLAUDE.md) | not possible |
+| Smoke test (`pnpm smoke`) | in the real-app job | yes | yes |
+| Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2, in its own workflow (`.github/workflows/real-app-windows.yml`: pushes to `release/**`, and by hand) | Appium Mac2 instead (next row) |
+| Real-app tests on macOS (`.github/workflows/real-app-macos.yml`: pushes to `release/**`, and by hand) | | | WKWebView, `pnpm e2e:mac` |
 | Playwright (Chromium and WebKit) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
@@ -54,7 +59,93 @@ app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints
 how long each part of starting and stopping the app took.
 
 When a test fails, CI keeps the Playwright report and traces, and the
-real-app tests' data folders (app database and logs), as artefacts of the run.
+real-app tests' data folders (app database and logs, and a screenshot of the
+app as the failed test left it, `failed-<test name>.png`), as artefacts of the run.
+
+### Smoke test
+
+`pnpm smoke <app>` starts the built app twice on a new folder, then removes
+it. Linux keeps the data under `XDG_DATA_HOME`, so the app's normal way of
+finding its folder is tested too; Windows and macOS use the app's own switch
+`EIGHTH_RANK_DATA_DIR` (Windows finds its folder through a system call that
+ignores `APPDATA`), and on Windows `WEBVIEW2_USER_DATA_FOLDER` moves WebView2's
+own files into the test folder too (WebView2 ignores it when the app runs as
+administrator, as on CI). A crash is a kill; a quit is SIGTERM on Linux and
+macOS, and on Windows `taskkill` without `/F`, which closes the window as its
+close button does. Stockfish left running is looked for by its path: `ps` on
+Linux and macOS, `Get-CimInstance Win32_Process` on Windows. Run it with no
+other copy of the same build open. The per-system parts are in
+`scripts/lib/smoke.mjs`, with their tests next to it.
+
+### Real app on Windows
+
+The real-app tests run on Windows in `.github/workflows/real-app-windows.yml`,
+not on every push: a debug build from scratch and one app per test take long,
+and releases are rare. It runs on pushes to `release/**` branches and by hand
+(Actions → Real app (Windows) → Run workflow). Tests that cannot apply on
+Windows skip themselves and say why (`appimage.test.ts`: the Linux AppImage;
+`sound.test.ts`: records through PipeWire).
+
+The tests must run **without administrator rights**. msedgedriver starts the
+app with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which carries its debugging
+port, and since WebView2 Runtime 150 an app running elevated ignores every
+`WEBVIEW2_*` variable (Microsoft's
+[WebView2 security guidance](https://learn.microsoft.com/microsoft-edge/webview2/concepts/security)):
+the debugging port never opens and the session times out
+([tauri-apps/wry#1782](https://github.com/tauri-apps/wry/issues/1782)). GitHub's Windows
+runners run as administrator, so the workflow runs the tests through
+`gsudo --integrity Medium` (as WebdriverIO's own CI does) and the app itself is
+unchanged. On your own Windows machine, run `pnpm e2e:app` from a terminal that
+is not elevated; if a session fails in an elevated one, the driver says so.
+
+## Real app on macOS
+
+`e2e-mac/` drives the bundled `8th Rank.app` (debug build) on macOS: its
+WKWebView, the bundled Stockfish and a real database in a temporary folder.
+tauri-driver has no macOS support and Apple ships no WebDriver for an app's
+WKWebView, so it uses [Appium](https://appium.io)'s Mac2 driver, which works
+through Apple's XCTest: the clicks and keys are real macOS events on the real
+app, unchanged.
+
+- **What it covers** (`e2e-mac/app.test.ts`): the app opens (window, sidebar,
+  engine ready, version); a game against the computer at level 1, a move made
+  with two clicks and Stockfish's answer read from the move list (checked as
+  legal with chessops); a bundled lichess puzzle solved with its first move
+  (read from the puzzle set by the id the app shows); Learn → Basics, the first
+  step done on the board; Settings and its tabs (About shows the test's own
+  data folder); ⌘Q quits the app and its Stockfish stops with it.
+- **How it reads the app:** WebKit shows web content to XCTest only through
+  macOS's accessibility tree, without ids. The tests read that tree whole (the
+  page source) and find elements by the names a person sees or a screen reader
+  says (`e2e-mac/screen.ts`): button and link texts, and `aria-label`s such as
+  the navigation's "Main" and the board's "Chess board". A click goes to the
+  element's centre on the screen. WebKit builds the tree lazily, so every step
+  waits for what it expects, with a time limit and the screen's text in the
+  failure message.
+- **Every test stands alone:** each launches the app on a new, empty data folder
+  (`EIGHTH_RANK_DATA_DIR` and `EIGHTH_RANK_NO_UPDATE_CHECK` through XCTest's
+  launch environment), quits it afterwards, and fails if the app or its
+  Stockfish is still running then (found by path with `ps`). WebKit's own
+  caches in `~/Library` are shared; the app keeps nothing there.
+- **Running it:** on a Mac with Xcode, install the versions CI pins (Appium
+  3.9.1 and Mac2 4.6.1, in the workflow:
+  `npm install --global appium@3.9.1 && appium driver install mac2@4.6.1`),
+  then `pnpm e2e:mac` (it builds the `.app`, starts Appium and runs the tests;
+  `--no-build` uses the last build). The first run may ask for your password
+  to allow UI automation.
+- **The window on small screens:** GitHub's macOS machines have a 1024×768
+  screen. The "opens" test checks that the window opens wholly on it (a click
+  off the screen reaches nothing, and the 1280-wide window used to open
+  there 128 points off the left edge).
+- **In CI:** `.github/workflows/real-app-macos.yml` on `macos-latest`, on
+  pushes to release branches and by hand. It builds Mac2's XCTest runner
+  first. The tests need no Accessibility permission (they never look elements
+  up by DOM id or move windows). When a test fails, the run keeps the Appium
+  log, a screenshot and the accessibility tree of the failed test, the whole
+  screen, and the tests' data folders (database and app logs).
+- **Versions:** Appium 3 with Mac2 4.6.1, the last driver for Appium 3: it finds
+  WKWebView content (4.2.0) and works with Xcode 27.2 (4.6.1). Mac2 5.x needs
+  Appium 4 (November 2026); move to both together once Appium 4 has settled.
 
 ## Every test stands alone
 
@@ -85,6 +176,9 @@ left to each test file:
   empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
   test that needs a game plays one itself; `restartApp()` restarts on the same
   folder within one test.
+- **Real-app tests on macOS (`e2e-mac/`):** likewise, a new app on a new data
+  folder per test (`launchApp()`, `closeApp()`), and the test fails if the app
+  or its Stockfish is still running after it is closed.
 - **Rust tests:** each uses its own temporary folder or in-memory database and
   never changes process-wide state (no `std::env::set_var`). The voice tests
   that play or record share the private sound server, so they take turns:
@@ -104,7 +198,11 @@ bug in the test setup: fix the isolation, never the order.
   `fastForward`, so every clock shows exactly what the rules say).
 - **End-to-end tests act like a person.** Use `playMoves` for move sequences:
   it waits until each move is recorded before making the next.
-  chessground reports moves about 1 ms after the mouse is released.
+  chessground reports moves about 1 ms after the mouse is released. In the
+  real app, a dialog slides in and fades out (200 ms), and WebView2's driver is
+  fast enough to click meanwhile: use a dialog only once it is still
+  (`waitUntilStill`), and the real-app `playMove` first waits until a click on
+  its squares reaches the board, not a closing dialog's overlay.
 - **Coverage gates (enforced in CI):**
   - the frontend engine layer (`src/engine/**`) stays at 100% of lines,
     functions and statements, and 95% of branches (`pnpm test:coverage`);
@@ -153,7 +251,9 @@ Blindfold voice is tested with the real models and real sound, in Rust
   sets `EIGHTH_RANK_VIRTUAL_AUDIO`; a test plays or records only when that
   is set and its checks pass (this process talks to the private folder only,
   and the defaults there are the virtual devices). It needs `pipewire`,
-  `pipewire-bin`, `pipewire-alsa` and `wireplumber`.
+  `pipewire-bin`, `pipewire-alsa` and `wireplumber`; with `pipewire-pulse`
+  installed it also starts a private PulseAudio server there, as desktops
+  have, which the app's own sounds use (see below).
 - **What is checked**, with expected values from what was said or played:
   the committed recording of "knight f three" played into the microphone is
   recorded from just before the speech to the quiet that ends it and heard as
@@ -163,11 +263,24 @@ Blindfold voice is tested with the real models and real sound, in Rust
   24 kHz for as long as the words take, at a woman's pitch, with the accent
   its language setting asks for, and Cohere hears what it says; the voice
   commands do the same through IPC.
+- **Timed from the sound, never from the request.** A test that stops or
+  cuts off a sound, or times how long it lasts, first waits until the
+  recording of the speaker holds some of it (`Recording::wait_until_heard`).
+  The speaker opens a moment after it is asked to play, later on a busy
+  computer, and the app's voice starts with a third of a second of silence:
+  stopping the voice half a second after asking once left only 0.09 s of it
+  heard (CI's coverage run).
 - **The app's own sounds** (move, game over) are recorded from the real app
   by `e2e-app/sound.test.ts`, which checks that no sound loses its start. It
   too runs only inside the private PipeWire (`pnpm virtual-audio pnpm
   e2e:app`), never against the computer's own sound server: adding a speaker
-  there made the real speakers thump while the tests ran.
+  there made the real speakers thump while the tests ran. The app plays to
+  the default output (the virtual speaker) through the private PulseAudio
+  server, as WebKitGTK does on a desktop, and the test records that speaker;
+  it fails when `pipewire-pulse` is missing. (Without a PulseAudio server
+  GStreamer plays through ALSA, where the first sound after start was lost.)
+  CI's real-app job does not run it yet: it runs `pnpm e2e:app` without the
+  virtual audio.
 - Without the models or the virtual audio (other systems, `pnpm test:rust`)
   these tests return early. When a variable is set but its setup is broken,
   they fail instead, so a broken CI setup cannot pass as skipped tests.
@@ -188,10 +301,178 @@ for the side trying to win, and no forced mate, is still a draw). Its tests:
   has it): every lesson judged exactly as the app judges (`LearnEngine.evaluate` at the same
   depth, a fresh start each time, one thread, so the result is the same on every run): positions
   shown as draws read as draws, each question's answer is Stockfish's, each hold step lists
-  exactly the moves Stockfish judges to hold, and each quoted line ends as the text says.
-- **The verdict, the wording and the practice rules** with made-up evaluations (`verdict.test.ts`,
-  `explain.test.ts`, `practice.test.ts`, `drawsStore.test.ts`), and **the page** with the test
-  engine (`DrawsSection.test.tsx`, `e2e/draws.spec.ts`): what is asked, shown and played.
+  exactly the moves Stockfish judges to hold, and each quoted line ends as the text says. Moves
+  tried on a question get the marks the theory calls for: 1.Kd5 Kd7 keeps the opposition and
+  loses nothing, 1…Kf6 lets White's king reach a key square (a blunder), 1.Qe1+ gives the queen
+  to the pawn (a blunder).
+- **The verdict, the wording, the practice rules and the marks of moves tried** with made-up
+  evaluations (`verdict.test.ts`, `explain.test.ts`, `practice.test.ts`, `tryMoves.test.ts`,
+  `drawsStore.test.ts`; each mark from the move-feedback thresholds), and **the page** with the
+  test engine (`DrawsSection.test.tsx`, `e2e/draws.spec.ts`): what is asked, shown and played,
+  and that no score is ever shown on a question. The real app marks moves tried with the real
+  Stockfish (`e2e-app/app.test.ts`).
+
+## Online play
+
+Online play (`src/features/online/`, Beta) is tested in the window as follows; the Rust
+side, the relay and the two-app real tests are described in
+[online-testing.md](online-testing.md).
+
+- **The game from its log** (`log.test.ts`, `onlineClock.test.ts`, `code.test.ts`): table tests
+  from the FIDE Laws (6.9 at a flag, 9.1.2 offers) and from the clock formula worked out by
+  hand; the flaky-connection cases (a move resent without its receipt and stamped after the
+  friend's reply, a flag waiting for confirmation then cancelled or final, a stamp corrected by
+  the friend's sync, equal stamps from the two senders, a negative elapsed time); every single
+  typing mistake in a code, and the Rust side's fixture codes.
+- **Properties** (`log.property.test.ts`, fast-check): any order of arrival, repeats and second
+  stamps give the same game, clocks and result; two apps holding their own copies converge; no
+  legal game is ever called illegal at any moment; an honest player is charged exactly their
+  think time; a modified app gains at most 0.5 s a move and never changes the other clock.
+- **Store, service and screens** (`onlineStore.test.ts`, `onlineService.test.ts`,
+  `OnlineScreens.test.tsx`) drive the code through the browser build's stand-in for Rust
+  (`src/test/e2e/onlineMock.ts`), which follows docs/online-bindings.md: the commands, the
+  whole-log events, `settled` and `horizon`. Fake time for the flag claims.
+- **Browser** (`e2e/online.spec.ts`, Chromium and WebKit): every screen and every message of
+  online-play.md §10, the friend and the network played by the test through
+  `window.__eighthRankE2e.online` (join, move, offer, resign, go away or quiet, drop and
+  reconnect, slow receipts, a held horizon, a resent move with its first stamp, the relay not
+  reached and Retry, the window closed mid-game), the clocks with `page.clock`, Games, updates
+  waiting, the error-report window over the dialog, and the layout
+  at 900×600 and with text ×1.3. `?onlineGate=update|manual|unreachable|failed` sets the version
+  gate; `?online=saved` starts with a game to return to. Stable `data-testid`s (`online-…`) are
+  kept for the two-app real tests.
+- Coverage: `src/features/online/**` stays at 95% of lines, functions and statements, and 90% of
+  branches (`pnpm test:coverage`).
+
+The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
+
+- **Published vectors:** HKDF-SHA256 (RFC 5869 A.1–A.3), HMAC-SHA256 (RFC 4231 case 2),
+  XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03 A.3.1), Luhn (the published mod-10 example);
+  hand-written golden bytes for every message (`message.rs`); SPAKE2 round trips, a wrong code,
+  a man in the middle with one guess.
+- **Properties** (proptest): any bytes read as a frame, a body or a code never panic; seal and
+  open round-trip; any bit flipped is refused; every code reads back; all 12 × 31 single typos
+  are caught.
+- **The simulated network** (`sim.rs`): a model of the relay as its contract says (seats, join
+  attempts, stamps and floors, signed receipts and tickets, the rate bucket, its close codes) and
+  seeded faults: cut and half-open lines, relay restarts with the clock set back, apps that crash
+  mid-way (between sealing and saving too), sleep, duplicates and late frames. After every room
+  both logs are equal, nothing is lost or doubled, stamps keep each sender's order, moves
+  alternate, nothing was sent before it was saved, no honest app was rate-dropped or closed 4400,
+  no error report was filed, and the diary holds no move, code, key or ticket.
+  `simulated_rooms_*` plays 10,002 games (3,334 rooms of three games) on fixed seeds in ten
+  tests side by side: about 23 s on 24 threads, 40 s on 4, 140 s on one. The players chat in
+  them too (about 4 messages a game: ASCII, Hindi, emoji, markup, the longest allowed); each
+  app's window records the friend's chat as shown, and after the room every message sent must
+  have been shown to the friend once with its words, in order, and no diary or session file may
+  hold any of them. Every seed that ever failed is replayed from `sim_regressions.txt` (without
+  chat, so it keeps its story); a seed replays exactly
+  (`SIM_SEED=<n> [SIM_CHAT=1] cargo test --lib online::session::tests::replay_one_seed -- --ignored --nocapture`).
+  A soak on fresh seeds runs by hand, e.g. 102,000 games in about 3 minutes:
+  `SIM_FROM=100000 SIM_COUNT=34000 cargo test --release --lib online::session::tests::soak -- --ignored --nocapture`;
+  add each failing seed to `sim_regressions.txt`.
+- **Scenarios** from the reliability research, one test each: a lost sync, a flag after a sleep,
+  a resend storm, two copies on one seat, a crash between sealing and saving, a half-open line,
+  a late handshake frame of an ended join, equal stamps from both sides.
+- **The clocks both windows draw** (docs/online-play.md §6): the relay-time estimate
+  (`relay_clock.rs`: symmetric and lopsided links, a link turning slow or fast, a stall, the
+  drift, a relay restarted behind, a sleep) and two simulated games where A's link changes
+  speed mid-game (5 ms, 800 ms and 3 s each way, with resends and overlapping syncs) or is
+  lopsided (1.5 s up, 0.1 s back). A model of the window (`Net::shown_clock`) draws both
+  running clocks every 50 ms: your friend's clock agrees within 50 ms (half the asymmetry on
+  a lopsided link), your own is what the relay will charge.
+- **Transport** against a local WebSocket server (frames, close codes, unanswered pings, 1000 vs
+  4000, an address that does not answer), **runner** with two runners through the relay model
+  (a game, a restart and resume, the lock), the session file (atomic, 0600, a crash before the
+  rename), and the version gate against a local `latest.json`.
+
+### Two real apps on one computer
+
+The pieces in `scripts/online/` put the whole of online play on this computer: the real relay,
+two real apps of the `online-test` build, and a chaos proxy between each app and the relay.
+Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare login.
+
+| Piece | What it is | Command |
+|---|---|---|
+| **The online-test app** | A debug build with the test-only feature `online-test` (docs/online-bindings.md, "Test builds"), in a target folder of its own (`src-tauri/target/online-test`), so the normal debug build never has it | `pnpm online:build` |
+| **The relay** | `workers/online-relay` in `wrangler dev --local` (wrangler 4.172.1, a pinned devDependency: the Miniflare and workerd the relay tests use). Each relay gets random secrets in a `.dev.vars` (mode 600) next to a copy of `wrangler.toml` whose only change is an absolute `main`, in a folder of its own; wrangler runs with its own `HOME` and `XDG_CONFIG_HOME` and no `CLOUDFLARE_*` variables, so it never sees a `wrangler login` (`scripts/online/relay.mjs`) | started by the commands below |
+| **The chaos proxy** | A Node TCP proxy, no dependencies (`scripts/online/chaos-proxy.mjs`): delay and jitter, bandwidth, loss (as TCP's late retransmissions), slices, drop (reset or close), a one-way blackhole, half-open, stall, random drops, offline for N seconds (reset, or silent), and a cut just after or just before the app's next sealed frame (it follows the WebSocket frames, never their contents). A connection that lost bytes stays broken, as a real one does. Control API on 127.0.0.1 | `pnpm online:chaos` |
+| **A fake app** | Speaks the relay contract with filler frames (`scripts/online/fake-app.mjs`), to test the relay and the proxies without the apps | `pnpm online:integration` |
+
+**Tests:**
+
+- `pnpm test` runs the proxy's unit tests, one per fault (`chaos-proxy.test.ts`, real sockets on
+  127.0.0.1, times checked from below), and the harness's pure parts (`harness.test.ts`: the
+  codes, the chaos command line, the launcher's settings and window placement, and that wrangler
+  never gets the owner's Cloudflare settings).
+- `pnpm online:integration`: the real relay, two proxies and two fake apps (a game through both
+  proxies with receipts and stamps, a receipt lost with its connection, offline and back with
+  the original stamp, half-open, a relay restart, codes not found and busy). Each test starts its
+  own relay on a free port.
+- `pnpm e2e:online` builds the online-test app and runs `e2e-app/online.test.ts` headless (Xvfb in
+  the private D-Bus session, through `scripts/e2e-app.mjs`): two apps, each driven by its own
+  `tauri-driver` on ports **4460/4461 (A) and 4462/4463 (B)**, never the main tests' 4444/4445
+  (`e2e-app/online.ts`; `AppDriver` in `driver.ts`). Each test gets a new relay, proxies, apps and
+  data folders. The flows: create, join and play ten moves; A cut just after and just before the
+  relay has its move; A offline for 30 s on B's move; B closed and opened again ("Return to your
+  online game"); B's window closed with its close button mid-game (Linux: the X11 message the
+  button sends, `scripts/online/x11.mjs`), which asks first, Stay, then Leave and reopen; a draw offered and accepted, a rematch with the colours swapped, a resignation;
+  a flag on a slow link; A's link slowed to 800 ms and then 3 s each way and back to normal
+  in a 10+5 game, where both pages record when they draw each second of the clocks (to the
+  millisecond) and the two apps must draw your friend's clock within 0.5 s of each other,
+  your own clock as the relay will charge it (H16), and the connection line must follow
+  the link (`ONLINE_CLOCK_REPORT=<file>` keeps everything drawn and measured as JSON); A and
+  B chatting during the game through a cut line and with Mute on B (each message once, in
+  order, plain text, the game untouched; WebKitGTK's WebDriver drops emoji and other
+  characters outside the Basic Multilingual Plane from what it types, so `typeInto` puts
+  those in through the page's own text insertion, as an emoji picker does); a wrong code and
+  a code nobody uses. After every flow both apps must
+  show the same moves and the same `online_test_log` (entries and hash, settled, everything
+  acknowledged), and no app or Stockfish of the build may be left running (checked by program
+  path in `/proc`). `pnpm e2e:app` skips this file (it needs `E2E_APP_ONLINE=1`).
+- `pnpm online:soak [--minutes 10] [--seed N] [--app-a <binary> --app-b <binary>]`: two apps play
+  random legal games for the given time while the proxies break their connections at random
+  (seeded); after each game and at the end both apps must agree. A and B can be two different
+  builds (an older and a newer protocol). Not in CI.
+
+Only one of `pnpm e2e:online` and `pnpm online:soak` may run at a time (they share 4460–4463;
+both refuse to start when a port is taken). `pnpm online:local` uses 8799 (relay), 8801 and 8802
+(proxies) and 8810 (its control API), so it can run beside them.
+
+### Try online play on this computer
+
+For trying it by hand (the owner's morning test):
+
+```sh
+pnpm online:local            # builds the online-test app (once), starts the relay, two proxies and two windows
+```
+
+It prints a short guide. Create a game in window A (Play → Play a friend online → Create), copy
+the code, then in window B: Join → paste → Join (each new window first offers the voice
+download: Not now). On X11, A takes the left half of the main screen and B the right half
+(`--screen 1920x1080+1920+0` picks another monitor, as `xrandr` names it); elsewhere, drag B
+aside if they open on top of each other. Each
+window has its own data folder in `.online-local/` (ignored by git), so your own games are never
+touched.
+
+While you play, break a connection from another terminal in the same folder:
+
+```sh
+pnpm online:chaos A drop          # cut A's connection now; it reconnects
+pnpm online:chaos A offline 20    # A has no network for 20 s
+pnpm online:chaos A slow 800      # A's messages take 800 ms longer each way
+pnpm online:chaos A halfopen      # A's connection goes silent without closing
+pnpm online:chaos A cut-after-send   # A's next move reaches the relay, its receipt is lost
+pnpm online:chaos B kill          # B crashes; then: pnpm online:chaos B reopen
+pnpm online:chaos both clear      # back to normal
+pnpm online:chaos help            # every command
+```
+
+Ctrl-C in the first terminal stops everything it started (by process id) and removes its folder
+(`--keep` keeps the logs and data). `--no-build` reuses the last build; `--app <binary>` and
+`--app-b <binary>` open other builds, for example an older version as B. The relay keeps its
+real limit of 30 new connections a minute per address; after many `drop`s in a row it answers
+"Too many attempts"; `--connections-per-minute 300` raises it for a session.
 
 ## Update test
 

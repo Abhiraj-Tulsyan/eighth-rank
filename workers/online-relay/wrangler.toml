@@ -1,0 +1,59 @@
+# The online-play relay (docs/online-play.md §5; the contract:
+# docs/online-relay-protocol.md). How to deploy: README.md.
+# No account_id here: wrangler takes it from CLOUDFLARE_ACCOUNT_ID.
+name = "online-relay"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Only on relay.8thrank.app (a Custom Domain: Cloudflare makes its DNS record
+# and certificate). workers.dev and preview URLs are off, so every request goes
+# through the 8thrank.app zone's firewall rules (design §5.5).
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "relay.8thrank.app", custom_domain = true }]
+
+# The relay keeps no logs of requests (they would hold players' addresses).
+[observability]
+enabled = false
+
+# Not secrets. The secrets (`wrangler secret put`, never in this file):
+#   RELAY_SECRET      signs receipts and tickets (openssl rand -hex 32)
+#   RELAY_SECRET_OLD  optional: the previous RELAY_SECRET while it is changed
+#   RATE_SALT         mixed into the hash of the address for the per-address limit
+#   STATS_TOKEN       the bearer token for GET /v1/stats (docs/online-relay-stats.md)
+[vars]
+# Games that may start in one UTC day (owner, 2026-12-11).
+DAILY_GAME_CAP = "5000"
+# Durable Object requests a day on the free plan (Cloudflare's pricing page).
+DAILY_REQUEST_ALLOWANCE = "100000"
+# Requests one 15-minute game uses: 2 connections + ~130 messages + budget calls
+# at 1:1 (design §14). About 10 if 20:1 applies on the free plan.
+GAME_REQUEST_ESTIMATE = "135"
+# Incoming WebSocket messages per request: 1 until Cloudflare confirms 20:1 for
+# the free plan (decision 7), then "20".
+MESSAGES_PER_REQUEST = "1"
+
+# One Room object per room (5 characters of the game code); one Budget object.
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "BUDGET"
+class_name = "Budget"
+
+# SQLite-backed classes, the only kind the free plan allows. Room never uses
+# its storage; Budget keeps one row per UTC day.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room", "Budget"]
+
+# 30 new connections a minute from one address, keyed by a salted hash of it.
+[[ratelimits]]
+name = "RATE_LIMITER"
+# Any number not used by another rate limit in the account (the error relay uses 1001).
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 60

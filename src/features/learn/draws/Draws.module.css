@@ -1,0 +1,15 @@
+/* Trying moves on a question step: its own part of the panel, under the question. */
+.try {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--mantine-spacing-sm);
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+/* A long line scrolls inside its list (to the newest move) rather than pushing the panel down. */
+.tryMoves {
+  display: flex;
+  flex-direction: column;
+  max-height: 12rem;
+}

@@ -42,6 +42,10 @@ pub enum AppError {
 
     #[error("error report: {0}")]
     ErrorReport(String),
+
+    /// Online play refused or failed; the text is for the person.
+    #[error("{0}")]
+    Online(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -60,6 +64,7 @@ pub enum ErrorKind {
     Speech,
     Update,
     ErrorReport,
+    Online,
 }
 
 /// The error shape every command returns to the frontend.
@@ -84,6 +89,7 @@ impl From<AppError> for CommandError {
             AppError::Speech(_) => ErrorKind::Speech,
             AppError::Update(_) => ErrorKind::Update,
             AppError::ErrorReport(_) => ErrorKind::ErrorReport,
+            AppError::Online(_) => ErrorKind::Online,
         };
         CommandError {
             kind,
@@ -128,6 +134,7 @@ mod tests {
             (AppError::Speech("x".into()), ErrorKind::Speech),
             (AppError::Update("x".into()), ErrorKind::Update),
             (AppError::ErrorReport("x".into()), ErrorKind::ErrorReport),
+            (AppError::Online("x".into()), ErrorKind::Online),
         ];
         for (err, kind) in cases {
             let message = err.to_string();

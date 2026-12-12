@@ -4,6 +4,8 @@ When something goes wrong, 8th Rank offers to send an error report. A report
 becomes an issue in this repository, labelled `error report`, so the people
 who work on 8th Rank can find and fix the problem. Nothing is sent unless the
 person agrees (each time, or once with "Send error reports automatically").
+People can also write about a problem themselves with **Report an issue**
+(below): it becomes an issue labelled `user report`.
 
 ## What a report holds, and what it never holds
 
@@ -14,6 +16,8 @@ A report holds only:
 - the part of the app (`analysis`, `play`, `updates`, …);
 - the error: its kind, its message and the stack trace, with every file path
   cut down to the app's own files (`src/features/analysis/EvalBar.tsx:42`);
+  a panic in online play also carries the connection diary's newest lines
+  after its frames (labels and numbers only);
 - a fingerprint of the error (the same error on any computer has the same
   fingerprint), so repeats are counted in one issue.
 
@@ -75,7 +79,7 @@ in memory to limit how many reports one sender can make per minute.
 | `app.osVersion` | 1 to 40 characters: digits, letters, `.`, `-`, `_`, space |
 | `app.arch` | `x86_64` or `aarch64` |
 | `app.installKind` | `windowsSetup`, `windowsMsi`, `macApp`, `appImage`, `deb`, `rpm` or `other` |
-| `error.kind` | `js` (a script error), `render` (a screen that could not be drawn), `panic` (a Rust panic) or `crash` (the app closed unexpectedly last time) |
+| `error.kind` | `js` (a script error), `render` (a screen that could not be drawn), `panic` (a Rust panic), `crash` (the app closed unexpectedly last time) or `online` (online play failed in a way that is not normal network trouble: a frame that cannot be opened, a protocol error, logs that still disagree after a sync, an unexpected close, a damaged session file; the stack then holds fixed lines for the failure and the last connection events, never moves, codes, keys or addresses) |
 | `error.module` | 1 to 40 characters: lowercase letters, digits and `-` |
 | `error.message` | at most 500 characters, one line (may be empty) |
 | `error.stack` | at most 8,000 characters; at most 40 lines (may be empty) |
@@ -103,6 +107,90 @@ nobody is notified for repeats; at most 50 rows, then one "other" row). The fing
 (`<!-- fingerprint: 3f9a1c0b7d2e4a68 -->`). If the issue was closed (fixed)
 and the error comes again, the relay opens a new issue that links the old one.
 
+## Report an issue
+
+"Report an issue", at the bottom of the menu (under Settings), lets anyone
+tell the people who work on 8th Rank about a problem, without a GitHub
+account. The person writes a **title** (1 to 100 characters) and a
+**description** (1 to 2,000 characters; characters are Unicode code points,
+so 🙂 is one) and presses Send. The dialog shows what else is sent ("Also
+sent: 8th Rank 0.6.0 · Windows · x86_64") and says: "This becomes a public
+issue on GitHub. Please don't write personal details." Nothing is sent until
+Send is pressed; what was written stays in the dialog (in memory only) until
+it is sent.
+
+What is sent: the title, the description, the app's version, the system
+(`windows`, `macos` or `linux`) and the processor type. Nothing else: no name,
+e-mail address, games, settings, files, paths or device names. There are no
+screenshots: to add pictures, **Open it on GitHub instead** opens GitHub's
+bug-report form in the browser, filled in with the same words (this needs a
+GitHub account; the address is at most 6,000 characters, so a long
+description is cut with "…" and the dialog says so).
+
+The relay never stores or forwards the sender's IP address. It uses it in
+memory for the per-minute limit, as for error reports; for the daily limit
+it keeps, for two days, a salted hash of the address and the day (a one-way
+code that cannot be turned back into the address, and is different every
+day), then Cloudflare deletes it.
+
+### The report (`POST /issue`)
+
+`Content-Type: application/json`, at most 16 KB:
+
+```json
+{
+  "schema": 1,
+  "app": { "version": "0.6.0", "os": "windows", "arch": "x86_64" },
+  "title": "The clock keeps running after checkmate",
+  "description": "I played a friend here. After the mate the clock kept running.",
+  "test": false
+}
+```
+
+| Field | Rule |
+|---|---|
+| `schema` | `1` |
+| `app.version`, `app.os`, `app.arch` | as in an error report |
+| `title` | 1 to 100 characters, not only spaces, one line; no control characters and no direction overrides or isolates (U+202A–U+202E, U+2066–U+2069) |
+| `description` | 1 to 2,000 characters, not only spaces; tabs and line breaks allowed, other control characters, direction overrides and isolates not |
+| `test` | optional, `true` only for the live test (label `test`) |
+
+Any other field, at any level, is refused. The app removes hidden characters
+and outer spaces before sending.
+
+| Status | Body | Meaning |
+|---|---|---|
+| `201` | `{ "issue": 123, "url": "https://github.com/…/issues/123" }` | the issue was opened |
+| `400` | `{ "error": "<why>" }` | not a valid report (nothing filed) |
+| `413` | `{ "error": "too large" }` | over 16 KB |
+| `429` | `{ "error": "too many reports", "limit": "minute" }` | more than 5 reports (of either kind) a minute from this sender |
+| `429` | `{ "error": "too many reports from you today", "limit": "sender" }` | 3 reports a day (UTC) from this sender |
+| `429` | `{ "error": "too many reports today", "limit": "day" }` | 50 reports a day (UTC) from everyone |
+| `503` | `{ "error": "<why>" }` | GitHub could not be reached, or the relay is not set up |
+
+The app puts each answer in plain words, keeps what was written, and offers
+**Try again** and **Open on GitHub**.
+
+### The issue
+
+Title: the person's title. Labels: `user report` (and `test` for the live
+test). Body: the description, then a table with the version, system and
+processor type and the line "Sent from 8th Rank's **Report an issue** button".
+The words are the person's, in a public issue posted by the relay's bot, so
+they are shown as plain text only:
+
+- e-mail addresses, home-folder paths and key-like codes are replaced, as in
+  error reports (`<e-mail>`, `<path>`, `<token>`);
+- `@name`, `#123` and `GH-123` get a zero-width joiner, so nobody is pinged and
+  no issue is linked (also in the title);
+- `://` and `www.` get one too: no address becomes a link, and no bare
+  `user-attachments` address becomes a picture or video;
+- every ASCII punctuation character is escaped with a backslash (CommonMark:
+  an escaped punctuation character is an ordinary character), so no picture
+  (`![…](…)`, `<img>`, reference-style), link, raw HTML, entity, table, list,
+  task list, heading, quote, code, maths or emphasis comes through;
+- indentation becomes no-break spaces, so no line turns into a code block.
+
 ## Where it runs, and how it is tested
 
 The relay is a Cloudflare Worker named `error-reports`, at
@@ -120,3 +208,13 @@ on Cloudflare. How to deploy it: `workers/error-reports/README.md`.
   relay, checks the issue (labels `error report` and `test`, no IP address,
   filed by the app), sends it again (its count goes up, no new issue, no
   comment) and closes it.
+- Report an issue: Rust tests (`src-tauri/src/error_reports/user_reports/tests.rs`:
+  the report's shape, hidden characters, limits in characters, every answer
+  of the relay, a relay that does not answer), unit tests
+  (`src/features/report/`), browser tests (`e2e/reportIssue.spec.ts`), a
+  real-app test (`e2e-app/reportIssue.test.ts`, to a local relay), the relay's
+  tests (`workers/error-reports/src/userRelay.test.ts`, `plain.test.ts`), and
+  live, by hand, `pnpm user-report:live`: a test report becomes a real issue
+  (labels `user report` and `test`), GitHub's own rendering of it is checked
+  (no picture, link, mention or HTML), and the issue is closed. It uses one of
+  this computer's three reports for the day.

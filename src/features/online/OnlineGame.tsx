@@ -1,0 +1,619 @@
+import { ActionIcon, Alert, Button, Group, Menu, Modal, Paper, Stack, Text, Tooltip } from "@mantine/core";
+import {
+  IconArrowsUpDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconChevronsLeft,
+  IconChevronsRight,
+  IconDoorExit,
+  IconDots,
+  IconFlag,
+  IconStethoscope,
+  IconX,
+} from "@tabler/icons-react";
+import { opposite } from "chessops/util";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import { Board } from "@/features/board/Board";
+import { PromotionDialog } from "@/features/board/PromotionDialog";
+import { type Step, shownPosition, stepsAvailable, stepView, useBoardView } from "@/features/game/boardView";
+import { ClockBar } from "@/features/game/ClockBar";
+import { timeControlName } from "@/features/game/clock";
+import { GameOverCard, type GameOverText } from "@/features/game/GameOverCard";
+import {
+  type Color,
+  checkedColor,
+  currentFen,
+  legalDests,
+  outcomeReason,
+  positionFromFen,
+  resultOf,
+  type SquareName,
+  winnerOf,
+} from "@/features/game/game";
+import { MoveList } from "@/features/game/MoveList";
+import playClasses from "@/features/game/PlayPage.module.css";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useGameEndSound } from "@/features/sound/useGameEndSound";
+import { useMoveSounds } from "@/features/sound/useMoveSounds";
+import { copyText } from "@/lib/clipboard";
+import { online } from "./backend";
+import { useTick } from "./CreateGame";
+import { canAbort, type OnlineGameState } from "./log";
+import { connectionLine, endMessage, SENDING_AFTER_MS, SLOW_SEND_MS, sendingLine } from "./messages";
+import classes from "./Online.module.css";
+import { OnlineChat } from "./OnlineChat";
+import { Beta } from "./OnlineDialog";
+import {
+  clockShown,
+  isFinal,
+  type Session,
+  shownState,
+  stampedState,
+  useOnlineStore,
+  yourTimeLeft,
+} from "./onlineStore";
+
+const NO_DESTS = new Map<SquareName, SquareName[]>();
+const side = (c: Color) => (c === "white" ? "White" : "Black");
+
+/** Who won and why, as you read it (only once the end is final). */
+export function onlineOverText(state: OnlineGameState, session: Session): GameOverText | null {
+  const end = state.end;
+  if (!end) return null;
+  if (end.kind === "aborted") {
+    return {
+      title: "Game aborted",
+      reason: end.by === session.role ? "You aborted the game" : "Your friend aborted the game",
+      tone: "neutral",
+    };
+  }
+  if (end.kind === "illegal") {
+    return {
+      title: "Game stopped",
+      reason:
+        end.by === session.role
+          ? "This app sent a move that is not legal"
+          : "Your friend's app sent a move that is not legal",
+      tone: "neutral",
+    };
+  }
+  const outcome = end.outcome;
+  const you = session.you;
+  const winner = winnerOf(outcome);
+  const result = resultOf(outcome).replace("1/2-1/2", "½-½");
+  const who = (c: Color) => (c === you ? "You" : "Your friend");
+  const reason =
+    outcome.kind === "resignation"
+      ? `${who(opposite(outcome.winner))} resigned`
+      : outcome.kind === "timeout"
+        ? `${who(opposite(outcome.winner))} ran out of time`
+        : outcome.kind === "timeoutDraw"
+          ? `${who(outcome.flagged)} ran out of time, but ${who(opposite(outcome.flagged)).toLowerCase()} cannot checkmate`
+          : outcomeReason(outcome);
+  if (winner === null) return { title: "Draw", reason: `${reason} · ${result}`, tone: "neutral" };
+  return winner === you
+    ? { title: "You won!", reason: `${reason} · ${result}`, tone: "win" }
+    : { title: "Your friend won", reason: `${reason} · ${result}`, tone: "loss" };
+}
+
+/** What waits for a confirmation (a flag, an abort decided from a message not coming). */
+function pendingText(state: OnlineGameState, session: Session): string | null {
+  const end = state.end;
+  if (!end || isFinal(session)) return null;
+  if (end.kind === "aborted") return "The game is being aborted. Waiting for your friend's app to confirm.";
+  if (end.kind === "over" && (end.outcome.kind === "timeout" || end.outcome.kind === "timeoutDraw")) {
+    const flagged = end.outcome.kind === "timeout" ? opposite(end.outcome.winner) : end.outcome.flagged;
+    return flagged === session.you
+      ? "You ran out of time. Waiting for the server to confirm."
+      : "Your friend ran out of time. Waiting for their app to confirm.";
+  }
+  return null;
+}
+
+/** "Copy diagnostics": what Rust knows about the connection (never moves, the code or keys). */
+export function CopyDiagnostics() {
+  const [done, setDone] = useState<string | null>(null);
+  const copy = async () => {
+    try {
+      await copyText(await online().diagnostics());
+      setDone("Diagnostics copied. Paste them into a message or an issue.");
+    } catch (err) {
+      const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+      setDone(`The diagnostics could not be copied: ${message}`);
+    }
+  };
+  return (
+    <Stack gap={4}>
+      <div>
+        <Button
+          size="compact-sm"
+          variant="default"
+          leftSection={<IconStethoscope size={14} />}
+          onClick={() => void copy()}
+          data-testid="online-copy-diagnostics"
+        >
+          Copy diagnostics
+        </Button>
+      </div>
+      {done && (
+        <Text size="xs" c="dimmed" role="status">
+          {done}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+/** The game's menu: diagnostics (with its confirmation below the status) and flipping the board. */
+function GameMenu({ onFlip }: { onFlip(): void }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = async () => {
+    try {
+      await copyText(await online().diagnostics());
+      setCopied("Diagnostics copied.");
+    } catch (err) {
+      const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+      setCopied(`The diagnostics could not be copied: ${message}`);
+    }
+  };
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 4_000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <Group gap={6} wrap="nowrap">
+      {copied && (
+        <Text size="xs" c="dimmed" role="status" data-testid="online-diagnostics-copied">
+          {copied}
+        </Text>
+      )}
+      <Menu position="bottom-end" shadow="md" withArrow>
+        <Menu.Target>
+          <ActionIcon variant="subtle" color="gray" aria-label="Online game menu">
+            <IconDots size={18} />
+          </ActionIcon>
+        </Menu.Target>
+        <Menu.Dropdown>
+          <Menu.Item
+            leftSection={<IconStethoscope size={14} />}
+            onClick={() => void copy()}
+            data-testid="online-copy-diagnostics"
+          >
+            Copy diagnostics
+          </Menu.Item>
+          <Menu.Item
+            leftSection={<IconArrowsUpDown size={14} />}
+            onClick={onFlip}
+            data-testid="online-flip-board"
+          >
+            Flip board
+          </Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
+    </Group>
+  );
+}
+
+/**
+ * The connection line: connected (and how fast), reconnecting, how long your
+ * friend has been away, or that their connection seems lost; and under it how
+ * far your latest move got (only while it is the last move).
+ */
+function ConnectionLine({ session, lastPly }: { session: Session; lastPly: number }) {
+  const connection = useOnlineStore((s) => s.connection);
+  const now = useTick(1_000);
+  const [, redraw] = useState(0);
+  const move = session.lastMove;
+  // A move being sent: its line changes 0.3 s and 5 s after it was made.
+  useEffect(() => {
+    if (move?.state !== "sending") return;
+    const timers = [SENDING_AFTER_MS, SLOW_SEND_MS].map((after) =>
+      setTimeout(() => redraw((n) => n + 1), Math.max(0, move.since + after - Date.now())),
+    );
+    return () => {
+      for (const t of timers) clearTimeout(t);
+    };
+  }, [move?.state, move?.since]);
+  if (session.ended) return null;
+  const away = !session.friendHere && session.friendSince !== null ? now - session.friendSince : null;
+  const lost = session.friendLostSince !== null ? now - session.friendLostSince : null;
+  const line = connectionLine(connection.state, connection.latencyMs, away, lost);
+  const sending =
+    move && move.ply === lastPly
+      ? sendingLine(move, connection.state === "connected", session.friendHere, Math.max(now, Date.now()))
+      : null;
+  return (
+    <>
+      <div
+        className={classes.connection}
+        data-tone={line.tone}
+        data-move={move && move.ply === lastPly ? move.state : undefined}
+        data-testid="online-connection"
+        aria-live="polite"
+      >
+        {line.text}
+      </div>
+      {sending && (
+        <Text size="xs" c="dimmed" data-testid="online-sending" data-state={move?.state} aria-live="polite">
+          {sending}
+        </Text>
+      )}
+    </>
+  );
+}
+
+/**
+ * An online game: the board with both clocks, the move list, a line about the
+ * connection, the chat, and what can be done (offer a draw, resign or abort,
+ * answer the friend, rematch, leave). Everything shown comes from the log
+ * (`log.ts`); the chat is beside the game, never part of it.
+ */
+export function OnlineGame() {
+  const session = useOnlineStore((s) => s.session) as Session;
+  const store = useOnlineStore();
+  const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
+  const view = useBoardView();
+  const [orientation, setOrientation] = useState<Color>(session.you);
+  const [closedCardFor, setClosedCardFor] = useState<number | null>(null);
+  // A clock reached zero: drawn again once for it (the clock bar reports it after every drawing,
+  // and the same value set twice draws nothing), so "Your time is up." shows.
+  const [, setZeroSeen] = useState("");
+  useEffect(() => setOrientation(session.you), [session.you]);
+
+  const state = useMemo(() => shownState(session), [session]);
+  const stamped = useMemo(() => stampedState(session), [session]);
+  const final = isFinal(session);
+  const game = state.game;
+  // Any new move brings the board back to the live position.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset whenever the game changes
+  useEffect(() => useBoardView.getState().reset(), [game.moves.length, session.game]);
+  useMoveSounds(game);
+  useGameEndSound(game, final && state.end?.kind === "over" ? state.end.outcome : null, session.game);
+  const openInAnalysis = useOpenInAnalysis();
+
+  const pos = useMemo(() => positionFromFen(currentFen(game)), [game]);
+  const shown = useMemo(() => shownPosition(game, view), [game, view]);
+  const shownPos = useMemo(() => positionFromFen(shown.fen), [shown.fen]);
+  const steps = stepsAvailable(game, view);
+  const you = session.you;
+  const friend = opposite(you);
+  const clock = clockShown(session);
+  const yourTimeUp = (yourTimeLeft(session, Date.now()) ?? 1) <= 0;
+  const yourTurn = !state.end && !session.ended && pos.turn === you;
+  const canMove = yourTurn && !yourTimeUp && shown.live && !session.promotion;
+  const pending = pendingText(stamped, session);
+  const over = final ? onlineOverText(stamped, session) : null;
+  const offer = state.drawOffer;
+  const friendOffers = offer !== null && offer.by !== session.role;
+  const youOffered = offer !== null && offer.by === session.role;
+  const rematch = state.rematch;
+
+  const clockBar = (color: Color) => (
+    <ClockBar
+      color={color}
+      clock={clock}
+      toMove={!state.end && !session.ended && pos.turn === color}
+      onFlag={() => setZeroSeen(`${session.game}:${game.moves.length}:${color}`)}
+      name={color === you ? "You" : "Friend"}
+      timerLabel={color === you ? "Your clock" : "Your friend's clock"}
+    />
+  );
+
+  const stepButton = (step: Step, label: string, icon: ReactNode) => (
+    <Tooltip label={label} openDelay={400}>
+      <ActionIcon
+        variant="default"
+        size="lg"
+        aria-label={label}
+        disabled={!steps[step]}
+        onClick={() => stepView(game, step)}
+      >
+        {icon}
+      </ActionIcon>
+    </Tooltip>
+  );
+
+  const rematchLine = (() => {
+    if (!final || !state.end || state.end.kind === "illegal") return null;
+    if (rematch.left === session.role) return null;
+    if (rematch.left) return <Text size="sm">Your friend left.</Text>;
+    if (rematch.offer?.by === session.role)
+      return <Text size="sm">Rematch offered. Waiting for your friend…</Text>;
+    if (rematch.offer) {
+      return (
+        <div className={classes.question} data-testid="online-rematch-offer">
+          <Text size="sm" fw={600}>
+            Your friend wants a rematch.
+          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Button
+              size="compact-sm"
+              onClick={() => store.answerRematch(true)}
+              data-testid="online-rematch-accept"
+            >
+              Accept
+            </Button>
+            <Button
+              size="compact-sm"
+              variant="default"
+              onClick={() => store.answerRematch(false)}
+              data-testid="online-rematch-decline"
+            >
+              Decline
+            </Button>
+          </Group>
+        </div>
+      );
+    }
+    if (rematch.declinedBy && rematch.declinedBy !== session.role) {
+      return <Text size="sm">Your friend declined the rematch.</Text>;
+    }
+    return null;
+  })();
+  const canRematch =
+    final &&
+    state.end !== null &&
+    state.end.kind !== "illegal" &&
+    !session.ended &&
+    !rematch.left &&
+    !rematch.agreed &&
+    rematch.offer?.by !== session.role;
+
+  const card =
+    over && shown.live && closedCardFor !== game.moves.length ? (
+      <GameOverCard
+        text={over}
+        onPlayAgain={canRematch ? store.offerRematch : undefined}
+        playAgainLabel={rematch.offer && rematch.offer.by !== session.role ? "Accept rematch" : "Rematch"}
+        onAnalyse={() => openInAnalysis(stamped.game, stamped.game.moves.length, orientation)}
+        onLeave={() => void store.askLeave()}
+        onClose={() => setClosedCardFor(game.moves.length)}
+        testIds={{ playAgain: "online-card-rematch", leave: "online-card-leave" }}
+      >
+        {rematchLine && (
+          <Stack gap={4} mt="sm" align="center">
+            {rematchLine}
+          </Stack>
+        )}
+      </GameOverCard>
+    ) : undefined;
+
+  const statusText = over ? (
+    <Text size="sm" fw={600} data-testid="online-result">
+      {over.title}: {over.reason}
+    </Text>
+  ) : pending ? (
+    <Text size="sm" fw={600} data-testid="online-pending">
+      {pending}
+    </Text>
+  ) : session.ended ? null : yourTimeUp ? (
+    <Text size="sm" fw={600}>
+      Your time is up.
+    </Text>
+  ) : (
+    <Text size="sm" c="dimmed">
+      {pos.turn === you ? "Your move" : "Your friend's move"}
+      {checkedColor(pos) ? " — check!" : ""}
+    </Text>
+  );
+
+  return (
+    <div className={playClasses.page} data-testid="online-game">
+      <div className={playClasses.boardArea}>
+        <div className={playClasses.boardFrame}>
+          <Board
+            fen={shown.fen}
+            orientation={orientation}
+            turnColor={shownPos.turn}
+            dests={canMove ? legalDests(pos) : NO_DESTS}
+            lastMove={shown.lastMove}
+            check={checkedColor(shownPos)}
+            coordinates={coordinates}
+            interactive={canMove}
+            syncToken={session.boardSync}
+            onMove={store.tryMove}
+            above={clockBar(opposite(orientation))}
+            below={clockBar(orientation)}
+            overlay={card}
+            footer={
+              <div className={playClasses.controls}>
+                <Group gap={6} wrap="nowrap" className={playClasses.steps}>
+                  {stepButton("first", "First move", <IconChevronsLeft size={18} />)}
+                  {stepButton("back", "Back", <IconChevronLeft size={18} />)}
+                  {stepButton("forward", "Forward", <IconChevronRight size={18} />)}
+                  {stepButton("last", "Last move", <IconChevronsRight size={18} />)}
+                </Group>
+              </div>
+            }
+          />
+        </div>
+      </div>
+
+      <Paper className={playClasses.panel} withBorder radius={0} data-testid="play-panel">
+        <Stack gap={0} h="100%">
+          <Group justify="space-between" wrap="nowrap" className={playClasses.header}>
+            <div className={classes.players} data-testid="players">
+              <span className={playClasses.side}>
+                <span className={playClasses.dot} data-color={you} role="img" aria-label={side(you)} />
+                You
+              </span>
+              <span className={playClasses.vs}>vs</span>
+              <span className={playClasses.side}>
+                <span className={playClasses.dot} data-color={friend} role="img" aria-label={side(friend)} />
+                Friend
+              </span>
+              <span className={playClasses.timeControl} data-testid="time-control">
+                {timeControlName(session.setup.timeControl)}
+              </span>
+              <Beta />
+            </div>
+            <GameMenu onFlip={() => setOrientation((o) => opposite(o))} />
+          </Group>
+
+          <div className={playClasses.status} data-testid="game-status">
+            {statusText}
+            {!state.end && !session.ended && game.moves.length === 0 && (
+              <Text size="xs" c="dimmed" mt={2}>
+                The clocks start after White's first move.
+              </Text>
+            )}
+            {!state.end && <ConnectionLine session={session} lastPly={game.moves.length - 1} />}
+            {friendOffers && !state.end && (
+              <div className={classes.question} data-testid="online-draw-offer">
+                <Text size="sm" fw={600}>
+                  Your friend offers a draw.
+                </Text>
+                <Group gap={6} wrap="nowrap">
+                  <Button
+                    size="compact-sm"
+                    onClick={() => store.answerDraw(true)}
+                    data-testid="online-draw-accept"
+                  >
+                    Accept draw
+                  </Button>
+                  <Button
+                    size="compact-sm"
+                    variant="default"
+                    onClick={() => store.answerDraw(false)}
+                    data-testid="online-draw-decline"
+                  >
+                    Decline
+                  </Button>
+                </Group>
+              </div>
+            )}
+            {youOffered && !state.end && (
+              <Text size="sm" c="dimmed" mt={4} data-testid="online-your-offer">
+                You offered a draw. It stands until your friend answers or moves.
+              </Text>
+            )}
+            {!card && rematchLine && <div style={{ marginTop: 4 }}>{rematchLine}</div>}
+            {session.flagCancelled && (
+              <Alert
+                mt="xs"
+                py="xs"
+                color="gray"
+                variant="light"
+                withCloseButton
+                onClose={store.dismissFlagCancelled}
+                data-testid="online-flag-cancelled"
+              >
+                Your friend's move had reached the server in time, so the game goes on.
+              </Alert>
+            )}
+            {session.sendError && (
+              <Alert mt="xs" py="xs" color="orange" variant="light">
+                {session.sendError}
+              </Alert>
+            )}
+            {session.ended && (
+              <Alert mt="xs" py="xs" color="yellow" variant="light" data-testid="online-ended">
+                <Stack gap="xs">
+                  <Text size="sm">{endMessage(session.ended, !final)}</Text>
+                  {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
+                    <CopyDiagnostics />
+                  )}
+                </Stack>
+              </Alert>
+            )}
+          </div>
+
+          <MoveList game={game} shownPly={shown.ply - 1} onSelect={(i) => view.showPly(i + 1)} />
+
+          <OnlineChat session={session} />
+
+          <Group gap="xs" p="sm" justify="space-between" className={playClasses.actions}>
+            <Group gap="xs" wrap="nowrap">
+              {!state.end && !session.ended && (
+                <>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    disabled={youOffered || state.drawBlocked[session.role]}
+                    onClick={store.offerDraw}
+                    data-testid="online-offer-draw"
+                  >
+                    {friendOffers ? "Accept draw" : "Offer draw"}
+                  </Button>
+                  {canAbort(state) ? (
+                    <Button
+                      size="xs"
+                      variant="default"
+                      leftSection={<IconX size={14} />}
+                      onClick={store.abort}
+                      data-testid="online-abort"
+                    >
+                      Abort
+                    </Button>
+                  ) : (
+                    <Menu position="top-start" shadow="md" withArrow>
+                      <Menu.Target>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          leftSection={<IconFlag size={14} />}
+                          data-testid="online-resign"
+                        >
+                          Resign
+                        </Button>
+                      </Menu.Target>
+                      <Menu.Dropdown>
+                        <Menu.Label>Resign this game?</Menu.Label>
+                        <Menu.Item color="red" onClick={store.resign} data-testid="online-resign-confirm">
+                          Resign
+                        </Menu.Item>
+                      </Menu.Dropdown>
+                    </Menu>
+                  )}
+                </>
+              )}
+              {canRematch && !card && (
+                <Button size="xs" onClick={store.offerRematch} data-testid="online-rematch">
+                  {rematch.offer ? "Accept rematch" : "Rematch"}
+                </Button>
+              )}
+            </Group>
+            <Button
+              size="xs"
+              variant="default"
+              leftSection={<IconDoorExit size={14} />}
+              onClick={store.askLeave}
+              data-testid="online-leave"
+            >
+              Leave
+            </Button>
+          </Group>
+        </Stack>
+      </Paper>
+
+      <PromotionDialog
+        opened={session.promotion !== null}
+        color={you}
+        onChoose={(role) => store.promote(role)}
+        onCancel={store.cancelPromotion}
+      />
+      <Modal
+        opened={store.confirmLeave}
+        onClose={store.cancelLeave}
+        title="Leave the game? Your clock keeps running."
+        centered
+        data-testid="online-leave-confirm"
+      >
+        <Text size="sm" mb="md">
+          The game goes on while you are away: your friend can still move, and your clock runs as in any game.
+          You can come back to it from Play with Return to your online game.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={store.cancelLeave}>
+            Stay
+          </Button>
+          <Button color="red" onClick={() => void store.leave()} data-testid="online-leave-confirm-button">
+            Leave
+          </Button>
+        </Group>
+      </Modal>
+    </div>
+  );
+}

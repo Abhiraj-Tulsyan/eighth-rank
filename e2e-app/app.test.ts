@@ -20,6 +20,7 @@ import {
   restartApp,
   text,
   treeMoves,
+  waitUntilStill,
 } from "./driver";
 
 let app: App;
@@ -46,11 +47,25 @@ async function startComputerGame(): Promise<void> {
   await clickButton(app, "Play the computer");
   const dialog = await app.$('[role="dialog"]');
   await dialog.waitForDisplayed();
+  // It slides in: a click sent meanwhile lands beside the control it was meant for.
+  await waitUntilStill(app, dialog, "the new game dialog");
   await (await dialog.$('//label[normalize-space(.)="White"]')).click();
-  const slider = await dialog.$('[role="slider"]');
-  await slider.click();
-  await app.keys("Home"); // level 1: fast
+  // Level 1 (fast): the slider dragged all the way left, past its start. (In
+  // WebKitGTK the Home key once pressed here after clicking the slider's thumb
+  // did nothing, so these games were played at the default level 3.)
+  const thumb = await dialog.$('[role="slider"]');
+  const [at, size, edge] = [await thumb.getLocation(), await thumb.getSize(), await dialog.getLocation()];
+  await thumb.dragAndDrop({ x: Math.round(edge.x + 4 - (at.x + size.width / 2)), y: 0 });
+  await app.waitUntil(async () => (await text(app, '[data-testid="level-description"]')).startsWith("1 ·"), {
+    timeout: 5_000,
+    timeoutMsg: "level 1 was not chosen",
+  });
   await clickButton(app, "Start game");
+  // It fades out over the board: wait until it has gone.
+  await app.waitUntil(async () => !(await app.$('[role="dialog"]').isExisting()), {
+    timeout: 5_000,
+    timeoutMsg: "the new game dialog did not close",
+  });
 }
 
 /** Opens Settings, then one of its tabs (General, Voice, Updates, Error reports, About). */
@@ -171,7 +186,7 @@ describe("the real app", () => {
       /^(king|queen|rook|bishop|knight|[a-h] takes|[a-h][1-8]|short|long)/,
     );
 
-    // The Linux speech command is there (blank text is refused before anything is said).
+    // The speech command is there (blank text is refused before anything is said).
     const answer = await app.execute(() =>
       (
         window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: object) => Promise<unknown> } }
@@ -198,7 +213,7 @@ describe("the real app", () => {
         ),
       ]);
     });
-    // Linux builds have the app's own voice (Kokoro): 1106 MB to listen (Cohere Nano), 93 MB to speak.
+    // Linux and Windows builds have the app's own voice (Kokoro): 1106 MB to listen (Cohere Nano), 93 MB to speak.
     expect(listen[0]).toBe(
       '{"listening":{"installed":false,"downloadMb":1106},"speaking":{"installed":false,"downloadMb":93}}',
     );
@@ -272,30 +287,44 @@ describe("the real app", () => {
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Analysis"]')).click();
     await (await app.$('//h4[normalize-space(.)="Analysis"]')).waitForDisplayed();
     await clickButton(app, "New board");
+    // A move is judged once both its positions are searched to depth 14, and the analysis
+    // searches the position on the board: so each move must be judged before the next is
+    // played, or the position in between may never be searched deep enough (a fixed wait
+    // of 1.5 s was not enough on a busy Windows runner: Nc6 and Qxf7+ stayed unjudged).
+    const mark = async (node: string) =>
+      app.execute(
+        (n) =>
+          document
+            .querySelector(`[aria-label="Moves"] [data-node="${n}"] + [data-testid="move-quality"]`)
+            ?.getAttribute("data-quality") ?? "",
+        node,
+      );
+    // The first move needs the starting position searched to depth 14 as well.
+    const depth = async () =>
+      app.execute(() =>
+        Number(document.querySelector('[data-testid="engine-depth"]')?.textContent?.replace(/\D/g, "") || 0),
+      );
+    await app.waitUntil(async () => (await depth()) >= 14, {
+      timeout: 20_000,
+      timeoutMsg: "the starting position was never searched to depth 14",
+    });
+    const played: string[] = [];
     for (const [from, to] of [
       ["e2", "e4"],
       ["e7", "e5"],
       ["d1", "h5"],
       ["b8", "c6"],
+      ["h5", "f7"],
     ] as const) {
       await playMove(app, from, to, treeMoves);
-      await new Promise((r) => setTimeout(r, 1500)); // time for the real Stockfish to judge
+      played.push(`${from}${to}`);
+      const node = played.join(" ");
+      await app.waitUntil(async () => (await mark(node)) !== "", {
+        timeout: 20_000,
+        timeoutMsg: `${node} was never judged`,
+      });
     }
-    await playMove(app, "h5", "f7", treeMoves);
-    const mark = async () =>
-      app.execute(
-        () =>
-          document
-            .querySelector(
-              '[aria-label="Moves"] [data-node="e2e4 e7e5 d1h5 b8c6 h5f7"] + [data-testid="move-quality"]',
-            )
-            ?.getAttribute("data-quality") ?? "",
-      );
-    await app.waitUntil(async () => (await mark()) !== "", {
-      timeout: 20_000,
-      timeoutMsg: "Qxf7+ was never judged",
-    });
-    expect(await mark()).toBe("blunder");
+    expect(await mark("e2e4 e7e5 d1h5 b8c6 h5f7")).toBe("blunder");
     // The board draws its shapes on the next frame; until then the previous
     // move's badge (on c6) is still shown, so wait for the one on f7.
     const badge = async () =>
@@ -463,5 +492,70 @@ describe("board vision (Learn)", () => {
       timeoutMsg: "the heat map does not show the ten squares answered",
     });
     expect(await heat()).toBe(10);
+  });
+});
+
+describe("theoretical draws (Learn)", () => {
+  /** A score as the eval bar writes one: "+0.4", "-1.2", "0.0", "#3", "#-2". */
+  const SCORE = /[+-]\d+\.\d|(^|[^\d.])0\.0($|[^\d.])|#-?\d/;
+
+  it("moves tried on a question are marked by the real Stockfish, with no score shown", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Learn"]')).click();
+    const section = await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Theoretical draws"]');
+    await section.waitForClickable({ timeout: 10_000 });
+    await section.click();
+    const lesson = await app.$('//button[@aria-label="Queen against a pawn on the seventh"]');
+    await lesson.waitForClickable({ timeout: 10_000 });
+    await lesson.click();
+    const step = await app.$('//ol[@aria-label="Steps"]//button[@aria-label="Step 2"]');
+    await step.waitForClickable({ timeout: 10_000 });
+    await step.click();
+    await app.waitUntil(async () => (await text(app, '[data-testid="draws-counter"]')) === "Step 2 / 5", {
+      timeout: 5_000,
+      timeoutMsg: "the question did not open",
+    });
+
+    // White: Kh8, Qh1; Black: Ke2, Pd2. 1.Qe1+ leaves the queen where the pawn takes it
+    // (…dxe1=Q): a queen given away for nothing is a blunder (moveQuality.ts).
+    await playMove(app, "h1", "e1");
+    await app.waitUntil(async () => (await text(app, '[data-testid="draws-try-mark"]')) === "Qe1+: Blunder", {
+      timeout: 30_000,
+      timeoutMsg: "Stockfish did not mark 1.Qe1+ a blunder",
+    });
+    const badge = () =>
+      app.execute(
+        () =>
+          document
+            .querySelector('[data-testid="board"] svg.cg-custom-svgs [data-quality]')
+            ?.getAttribute("data-quality") ?? null,
+      );
+    await app.waitUntil(async () => (await badge()) === "blunder", {
+      timeout: 5_000,
+      timeoutMsg: "the mark is not on the board",
+    });
+    // Black's move next, on the same board. 1…Kf3 steps away instead of taking: White's queen takes the
+    // pawn (2.Qxd2), and a king and queen mate a lone king. A win thrown into a loss: a blunder.
+    await playMove(app, "e2", "f3");
+    await app.waitUntil(async () => (await text(app, '[data-testid="draws-try-mark"]')) === "Kf3: Blunder", {
+      timeout: 30_000,
+      timeoutMsg: "Stockfish did not mark 1…Kf3 a blunder",
+    });
+    expect(await moves(app)).toEqual(["Qe1+", "Kf3"]);
+    expect(await app.execute(() => document.querySelector('[data-testid="eval-bar"]') === null)).toBe(true);
+    expect(await text(app, "body")).not.toMatch(SCORE);
+
+    await clickButton(app, "Back to the position");
+    await app.waitUntil(async () => (await moves(app)).length === 0, {
+      timeout: 5_000,
+      timeoutMsg: "the board did not go back to the position",
+    });
+    await app.keys("1"); // Yes: White wins
+    await app.waitUntil(
+      async () =>
+        (await app.execute(
+          () => document.querySelector('[data-testid="draws-verdict"]')?.getAttribute("data-kind") ?? "",
+        )) === "right",
+      { timeout: 5_000, timeoutMsg: "the answer was not taken as right" },
+    );
   });
 });

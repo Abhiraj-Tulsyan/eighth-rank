@@ -4,6 +4,7 @@ pub mod engine;
 pub mod error;
 pub mod error_reports;
 pub mod links;
+pub mod online;
 pub mod puzzles;
 pub mod speech;
 pub mod startup_env;
@@ -11,6 +12,7 @@ pub mod startup_env;
 pub mod update_test;
 pub mod updates;
 pub mod voice;
+pub mod window_fit;
 
 use std::path::Path;
 
@@ -81,11 +83,60 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::error_report_forget,
             commands::error_reports_test_mode,
             commands::error_report_test_panic,
+            commands::user_report_about,
+            commands::user_report_send,
+            commands::online_gate::<R>,
+            commands::online_create::<R>,
+            commands::online_join::<R>,
+            commands::online_accept,
+            commands::online_send,
+            commands::online_leave::<R>,
+            commands::online_saved::<R>,
+            commands::online_resume::<R>,
+            commands::online_diagnostics,
+            commands::online_close_window::<R>,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
         .dangerously_cast_bigints_to_number()
         // Typed `mockCommands` helper for frontend tests.
         .mocks()
+}
+
+/// The commands' handler: tauri-specta's, plus in online-test builds the
+/// test-only `online_test_log` (kept out of the generated bindings).
+pub fn with_test_commands<R, F>(
+    specta: F,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static
+where
+    R: tauri::Runtime,
+    F: Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+{
+    #[cfg(feature = "online-test")]
+    {
+        let extra: Box<dyn Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync> =
+            Box::new(tauri::generate_handler![commands::online_test_log]);
+        move |invoke: tauri::ipc::Invoke<R>| {
+            if invoke.message.command() == "online_test_log" {
+                extra(invoke)
+            } else {
+                specta(invoke)
+            }
+        }
+    }
+    #[cfg(not(feature = "online-test"))]
+    specta
+}
+
+/// A window's place as "x,y,width,height" (physical pixels; the online-test
+/// build's window placement). `None` unless all four parse and the size is
+/// not zero.
+pub fn window_geometry(text: &str) -> Option<(i32, i32, u32, u32)> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let [x, y, w, h] = parts.as_slice() else {
+        return None;
+    };
+    let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
+    (w > 0 && h > 0).then_some((x.parse().ok()?, y.parse().ok()?, w, h))
 }
 
 pub fn typescript_exporter() -> specta_typescript::Typescript {
@@ -159,8 +210,22 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         // Only the Releases and Support pages (capabilities/default.json).
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(builder.invoke_handler())
+        .invoke_handler(with_test_commands(builder.invoke_handler()))
+        // Closing the window during an online game asks first (the window
+        // confirms, then calls online_close_window).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && let Some(state) = window.try_state::<AppState>()
+                && state.online.close_needs_confirming()
+            {
+                use tauri::Emitter;
+                api.prevent_close();
+                let _ = window.emit(online::runner::CLOSE_REQUESTED_EVENT, ());
+            }
+        })
         .setup(move |app| {
+            // First: the window was made hidden; fit it to its screen and show it.
+            window_fit::show_main(app);
             let data_dir = match data_dir_override {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
@@ -191,6 +256,28 @@ pub fn run() {
             );
             #[cfg(feature = "update-test")]
             update_test::start(app.handle().clone());
+            // Online-test builds: "8th Rank — A" and "8th Rank — B" side by side.
+            #[cfg(feature = "online-test")]
+            if let Ok(label) = std::env::var("EIGHTH_RANK_WINDOW_LABEL")
+                && !label.is_empty()
+            {
+                for window in app.webview_windows().values() {
+                    let _ = window.set_title(&format!("8th Rank — {label}"));
+                }
+            }
+            // Online-test builds: placed where the launcher says, after any
+            // start-up sizing, so this wins ("x,y,width,height", physical px).
+            #[cfg(feature = "online-test")]
+            if let Some((x, y, w, h)) = std::env::var("EIGHTH_RANK_WINDOW_GEOMETRY")
+                .ok()
+                .as_deref()
+                .and_then(window_geometry)
+            {
+                for window in app.webview_windows().values() {
+                    let _ = window.set_size(tauri::PhysicalSize::new(w, h));
+                    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+                }
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -217,6 +304,26 @@ mod tests {
             data_dir_from(Some("/tmp/e2e-data".into())),
             Some(std::path::PathBuf::from("/tmp/e2e-data"))
         );
+    }
+
+    #[test]
+    fn window_geometry_reads_x_y_width_height() {
+        assert_eq!(window_geometry("0,0,800,600"), Some((0, 0, 800, 600)));
+        assert_eq!(
+            window_geometry(" 960 , -20 ,960,1040"),
+            Some((960, -20, 960, 1040))
+        );
+        for bad in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "a,0,800,600",
+            "0,0,0,600",
+            "0,0,-1,600",
+            "0,0,800,x",
+        ] {
+            assert_eq!(window_geometry(bad), None, "{bad}");
+        }
     }
 
     #[test]

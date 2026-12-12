@@ -17,7 +17,9 @@ GITHUB_APP_ID = "6161500"
 GITHUB_INSTALLATION_ID = "191514428"
 GITHUB_REPO = "Abhiraj-Tulsyan/eighth-rank"
 
-# "fp:<fingerprint>" → its issue; "day:<YYYY-MM-DD>" → new issues that day.
+# "fp:<fingerprint>" → its issue; "day:<YYYY-MM-DD>" → new issues that day;
+# "user-day:<YYYY-MM-DD>" and "user-sender:<YYYY-MM-DD>:<salted hash>" → user
+# reports that day, in all and from one sender (each kept two days).
 [[kv_namespaces]]
 binding = "REPORTS"
 # Made with `wrangler kv namespace create REPORTS` (an id, not a secret).

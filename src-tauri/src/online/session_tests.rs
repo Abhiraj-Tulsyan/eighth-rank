@@ -1,0 +1,1483 @@
+//! Session tests: single flows by hand through the relay model, and whole
+//! rooms through the simulated network (`sim.rs`) with seeded faults.
+//!
+//! The CI simulation (`simulated_rooms_*`) plays 10,002 games: 3,334 rooms
+//! of three games each (two rematches), on fixed seeds, spread over ten tests
+//! so they run side by side; the players chat in them too. Every seed that
+//! ever failed is replayed from `sim_regressions.txt` (without chat, so each
+//! keeps the story it failed with). A soak on fresh seeds runs by hand:
+//! `SIM_FROM=100000 SIM_COUNT=34000 cargo test --release --lib online::session::tests::soak -- --ignored --nocapture`.
+
+use super::*;
+use crate::online::diary::{DiaryEvent, Problem};
+use crate::online::events::{OnlineEnd, OnlineEvent};
+use crate::online::message::OnlineMessage;
+use crate::online::relay::Endpoint;
+use crate::online::sim::{self, Faults, Net, play_room, play_room_with};
+
+/// The fault mix of a seed: mostly rough, some calm, some with one kind of
+/// trouble only, so every path is taken alone and in company.
+fn faults_for(seed: u64) -> Faults {
+    match seed % 8 {
+        0 => Faults::CALM,
+        1 => Faults {
+            cut: 30,
+            notice_max: 40_000,
+            ..Faults::CALM
+        },
+        2 => Faults {
+            restart: 15,
+            skew_back: 700,
+            ..Faults::CALM
+        },
+        3 => Faults {
+            crash: 15,
+            ..Faults::CALM
+        },
+        4 => Faults {
+            duplicate: 60,
+            late: 60,
+            latency: (5, 900),
+            ..Faults::CALM
+        },
+        5 => Faults {
+            sleep: 25,
+            ..Faults::CALM
+        },
+        _ => Faults::ROUGH,
+    }
+}
+
+const ROOMS_PER_TEST: u64 = 334;
+const GAMES_PER_ROOM: u32 = 3;
+
+fn rooms(first: u64, count: u64) -> sim::Outcome {
+    let mut total = sim::Outcome::default();
+    for seed in first..first + count {
+        let o = play_room_with(seed, faults_for(seed), GAMES_PER_ROOM, true);
+        total.games += o.games;
+        total.plies += o.plies;
+        total.messages += o.messages;
+        total.chats += o.chats;
+        total.frames += o.frames;
+        total.resends_with_receipt += o.resends_with_receipt;
+        total.rate_drops += o.rate_drops;
+        total.quiet_drops += o.quiet_drops;
+        total.restarts += o.restarts;
+        total.crashes += o.crashes;
+        total.reconnects += o.reconnects;
+        total.gaps += o.gaps;
+        total.resends += o.resends;
+    }
+    println!("rooms {first}..{}: {total:?}", first + count);
+    total
+}
+
+macro_rules! simulated_rooms {
+    ($($name:ident: $block:expr),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            let o = rooms(10_000 + $block * ROOMS_PER_TEST, ROOMS_PER_TEST);
+            assert_eq!(o.games, ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
+            assert_eq!(o.rate_drops, 0, "an honest app never goes over the relay's rate");
+            assert!(o.chats > ROOMS_PER_TEST as usize, "the players chatted: {o:?}");
+        }
+    )*};
+}
+
+simulated_rooms! {
+    simulated_rooms_0: 0,
+    simulated_rooms_1: 1,
+    simulated_rooms_2: 2,
+    simulated_rooms_3: 3,
+    simulated_rooms_4: 4,
+    simulated_rooms_5: 5,
+    simulated_rooms_6: 6,
+    simulated_rooms_7: 7,
+    simulated_rooms_8: 8,
+    simulated_rooms_9: 9,
+}
+
+/// Every seed that once failed, replayed with today's code.
+#[test]
+fn simulated_regressions() {
+    let seeds: Vec<u64> = include_str!("sim_regressions.txt")
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| l.parse().expect("a seed"))
+        .collect();
+    assert!(seeds.len() >= 10);
+    for seed in seeds {
+        play_room(seed, Faults::ROUGH, GAMES_PER_ROOM);
+    }
+}
+
+/// Fresh seeds by hand (`SIM_FROM`, `SIM_COUNT`); add each failing seed to
+/// `sim_regressions.txt`.
+#[test]
+#[ignore]
+fn soak() {
+    let from = std::env::var("SIM_FROM")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100_000);
+    let count = std::env::var("SIM_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1000);
+    let o = rooms(from, count);
+    println!("{} games, {} plies", o.games, o.plies);
+}
+
+/// Replays one seed (`SIM_SEED`) with its whole story.
+#[test]
+#[ignore]
+fn replay_one_seed() {
+    let seed = std::env::var("SIM_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let chat = std::env::var("SIM_CHAT").is_ok_and(|v| v == "1");
+    let o = play_room_with(seed, faults_for(seed), GAMES_PER_ROOM, chat);
+    println!("{o:?}");
+}
+
+#[test]
+fn a_calm_room_plays_three_games_and_both_logs_agree() {
+    let o = play_room(8, Faults::CALM, 3);
+    assert_eq!(o.games, 3);
+    assert!(o.plies >= 18, "{o:?}");
+    assert_eq!(
+        o.restarts + u64::from(o.crashes) + u64::from(o.reconnects),
+        0
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Research findings (docs/online-testing.md), one scenario each
+// ---------------------------------------------------------------------------
+
+fn mv(ply: u32) -> OnlineMessage {
+    OnlineMessage::Move {
+        ply,
+        uci: ["e2e4", "e7e5", "g1f3", "b8c6"][ply as usize % 4].into(),
+        think_ms: 1000,
+    }
+}
+
+fn agree(net: &Net, game: u32) {
+    let a = net.view(0, game).unwrap();
+    let b = net.view(1, game).unwrap();
+    assert_eq!(a, b, "seed {}", net.seed);
+}
+
+#[test]
+fn a_lost_sync_leaves_no_gap_and_nothing_waits() {
+    // Syncs are unsequenced: losing them loses nothing.
+    let mut net = Net::started(11, (30, 30));
+    net.relay.drop_syncs = 50;
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(60_000); // a long think: only syncs travel, and are lost
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(5_000);
+    for app in 0..2 {
+        let log = net.apps[app].session.as_ref().unwrap().log(1).unwrap();
+        assert!(log.buffered.is_empty());
+    }
+    net.relay.drop_syncs = 0;
+    net.run_for(40_000);
+    agree(&net, 1);
+    for app in 0..2 {
+        let log = net.apps[app].session.as_ref().unwrap().log(1).unwrap();
+        assert_eq!(log.unacked_count(), 0);
+    }
+}
+
+#[test]
+fn after_a_sleep_a_flag_waits_for_proof_that_nothing_was_missed() {
+    // A (creator, White) moves; A's laptop sleeps; B moves into A's dead line
+    // (the relay still thinks A is there). A wakes much later and asks at
+    // once: its horizon must stay below B's move until B's move is held, so
+    // A cannot see a flag fall that did not.
+    let mut net = Net::started(12, (40, 40));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(2_000);
+    net.send_now(0, mv(2)).unwrap();
+    net.run_for(2_000);
+    net.sleep_now(0, 180_000);
+    net.relay.void = Some(0);
+    net.run_for(10_000);
+    let b_move = net.send_now(1, mv(3)).unwrap();
+    let b_sent_at = sim::EPOCH + net.now;
+    net.run_for(1_000);
+    net.cut_now(0, 60_000, 171_000);
+    net.relay.void = None;
+    net.run_for(171_000);
+    let claim = net.send_now(0, OnlineMessage::FlagClaim).unwrap();
+    assert_eq!(claim.seq, 0, "a claim is an asking sync, not logged");
+    let mut passed_without_move = false;
+    for _ in 0..600 {
+        net.run_for(100);
+        let s = net.apps[0].session.as_ref().unwrap();
+        let held = s.log(1).unwrap().recv_upto() >= b_move.seq;
+        if !held && s.horizon(1).is_some_and(|h| h >= b_sent_at) {
+            passed_without_move = true;
+        }
+        if held {
+            break;
+        }
+    }
+    assert!(
+        !passed_without_move,
+        "the horizon passed B's move before A held it"
+    );
+    net.run_for(60_000);
+    agree(&net, 1);
+    let view = net.view(0, 1).unwrap();
+    let b = view
+        .iter()
+        .find(|e| e.0 == crate::online::Role::Joiner && e.1 == b_move.seq)
+        .unwrap();
+    assert!(
+        b.2.unwrap() < b_sent_at + 1_000,
+        "B's move keeps the stamp of when it was made"
+    );
+}
+
+#[test]
+fn a_long_absence_never_sends_a_resend_storm() {
+    // B is away; A sends until 16 messages wait; then B comes back: the
+    // resends go out at most 4 a second and the relay never drops one.
+    let mut net = Net::started(13, (30, 30));
+    net.cut_now(1, 100, 100);
+    net.run_for(150);
+    net.sleep_now(1, 600_000);
+    net.run_for(1_000);
+    let mut sent = 0;
+    for i in 0..40 {
+        if net.send_now(0, OnlineMessage::DrawOffer { ply: i }).is_ok() {
+            sent += 1;
+        }
+        net.run_for(500);
+    }
+    assert_eq!(sent, MAX_PENDING, "at most 16 waiting");
+    net.heal();
+    net.run_for(120_000);
+    assert_eq!(net.relay.stats.rate_drops, 0);
+    let diary = net.apps[0].session.as_ref().unwrap().diary();
+    let times: Vec<i64> = diary
+        .entries
+        .iter()
+        .filter(|e| matches!(e.event, DiaryEvent::Resent { .. }))
+        .map(|e| e.at)
+        .collect();
+    assert!(!times.is_empty());
+    for (i, t) in times.iter().enumerate() {
+        let in_second = times[i..].iter().take_while(|u| **u < t + 1000).count();
+        assert!(in_second <= 4, "{in_second} resends within a second");
+    }
+    agree(&net, 1);
+}
+
+#[test]
+fn two_copies_on_one_seat_do_not_fight() {
+    // A second copy of the joiner's app resumes the same saved session: the
+    // first is replaced (4001) and stops for good; it never reconnects.
+    let mut net = Net::started(14, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    let saved = net.apps[1].saved.clone().unwrap();
+    let (copy, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 99).unwrap();
+    let mut first = net.apps[1].session.replace(copy).unwrap();
+    net.run_actions_for(1, actions);
+    net.run_for(3_000);
+    let out = first.handle(
+        net.now,
+        Input::Text(r#"{"type":"error","code":"replaced","now":1}"#.into()),
+    );
+    assert!(out.contains(&Action::Emit(OnlineEvent::Ended {
+        reason: OnlineEnd::Replaced
+    })));
+    assert!(
+        !out.iter().any(|a| matches!(a, Action::Connect { .. })),
+        "never reconnects"
+    );
+    assert!(out.contains(&Action::Finished));
+    assert!(
+        !out.contains(&Action::DeleteSaved),
+        "the other copy runs the file"
+    );
+    assert!(first.handle(net.now + 60_000, Input::Tick).is_empty());
+    net.send_now(1, mv(1)).unwrap();
+    net.run_for(5_000);
+    agree(&net, 1);
+}
+
+#[test]
+fn a_crash_between_sealing_and_saving_never_reuses_a_sequence_number_on_the_wire() {
+    let mut net = Net::started(15, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    let saved = net.apps[1].saved.clone().unwrap();
+    let now = net.now;
+    let s = net.apps[1].session.as_mut().unwrap();
+    let (sent, actions) = s.send(now, mv(1)).unwrap();
+    let save_at = actions
+        .iter()
+        .position(|a| matches!(a, Action::Save(_)))
+        .unwrap();
+    let first_send = actions
+        .iter()
+        .position(
+            |a| matches!(a, Action::SendBinary(b) if b.len() == crate::online::frame::FRAME_LEN),
+        )
+        .unwrap();
+    assert!(save_at < first_send, "saved before it is sent");
+    // The app dies before the save is done: nothing was sent.
+    net.apps[1].session = None;
+    let (s, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 7).unwrap();
+    net.apps[1].session = Some(s);
+    net.run_actions_for(1, actions);
+    net.run_for(3_000);
+    let other = OnlineMessage::Move {
+        ply: 1,
+        uci: "c7c5".into(),
+        think_ms: 1,
+    };
+    let again = net.send_now(1, other.clone()).unwrap();
+    assert_eq!(again.seq, sent.seq, "the seq that never left is used again");
+    net.run_for(5_000);
+    agree(&net, 1);
+    let view = net.view(0, 1).unwrap();
+    assert!(view.iter().any(|e| e.3 == other));
+    assert!(!view.iter().any(|e| e.3 == mv(1)));
+}
+
+#[test]
+fn a_half_open_line_is_found_and_nothing_sent_into_it_is_lost() {
+    let mut net = Net::started(16, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    // A's line dies silently: the relay forwards into it for 30 s; A finds
+    // out by its ping (here after 40 s).
+    net.relay.void = Some(0);
+    net.cut_now(0, 30_000, 40_000);
+    let b = net.send_now(1, mv(1)).unwrap();
+    net.run_for(1_000);
+    net.relay.void = None;
+    net.run_for(90_000);
+    agree(&net, 1);
+    let log = net.apps[0].session.as_ref().unwrap().log(1).unwrap();
+    assert!(
+        log.recv_upto() >= b.seq,
+        "B's move arrived after the reconnect"
+    );
+}
+
+#[test]
+fn a_late_handshake_frame_is_dropped_quietly_and_the_next_join_works() {
+    // The creator's SPAKE2 message is on its way when the joiner's line
+    // dies: the relay drops it (an ended attempt), nobody gets 4400, and the
+    // creator's "resume after 4400" safety net never fires.
+    let mut net = Net::new(
+        31,
+        Faults {
+            latency: (40, 40),
+            ..Faults::CALM
+        },
+    );
+    net.scripted = true;
+    net.start();
+    net.run_for(500);
+    net.join_again();
+    for _ in 0..100 {
+        net.run_for(5);
+        let joining = net.apps[0]
+            .session
+            .as_ref()
+            .is_some_and(|s| format!("{s:?}").contains("Exchanging"));
+        if joining {
+            break;
+        }
+    }
+    net.cut_now(1, 1, 100);
+    net.run_for(5_000);
+    assert!(net.relay.stats.quiet_drops >= 1, "{:?}", net.relay.stats);
+    assert_eq!(net.relay.stats.protocol_closes, 0);
+    let diary = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .diary()
+        .lines()
+        .join("\n");
+    assert!(!diary.contains("code=4400"), "{diary}");
+    // The friend tries again: the game starts.
+    net.apps[1].session = None;
+    net.join_again();
+    net.run_for(10_000);
+    assert!(net.apps[1].saved.is_some(), "the second attempt got in");
+    assert_eq!(net.relay.stats.protocol_closes, 0);
+}
+
+#[test]
+fn latency_is_the_round_trip_to_the_relay() {
+    // 50 ms each way: every receipt comes 100 ms after its frame left.
+    let mut net = Net::started(17, (50, 50));
+    for ply in 0..6 {
+        net.send_now((ply % 2) as usize, mv(ply)).unwrap();
+        net.run_for(1_000);
+    }
+    let s = net.apps[0].session.as_ref().unwrap();
+    assert_eq!(s.latency().median(), Some(100));
+    assert_eq!(s.latency().p90(), Some(100));
+}
+
+#[test]
+fn the_connection_line_follows_a_connection_that_turns_slow() {
+    // Fast for ten of the creator's moves (100 ms round trip), then 800 ms each way.
+    let mut net = Net::started(17, (50, 50));
+    for ply in 0..20 {
+        net.send_now((ply % 2) as usize, mv(ply)).unwrap();
+        net.run_for(1_000);
+    }
+    net.faults.latency = (800, 800);
+    for ply in 20..24 {
+        net.send_now((ply % 2) as usize, mv(ply)).unwrap();
+        net.run_for(4_000);
+    }
+    let s = net.apps[0].session.as_ref().unwrap();
+    // Two slow frames of the last three: the line says slow (1,600 ms round trip)...
+    assert_eq!(s.latency().recent(), Some(1_600));
+    // ...while the whole window, mostly fast, still has a fast median.
+    assert_eq!(s.latency().median(), Some(100));
+}
+
+#[test]
+fn a_frame_that_does_not_open_is_reported_once() {
+    let mut net = Net::started(18, (30, 30));
+    let now = net.now;
+    let s = net.apps[0].session.as_mut().unwrap();
+    let plain = crate::online::frame::Plaintext::new(
+        &crate::online::message::Message::Ready,
+        0,
+        0,
+        0,
+        [0; 8],
+    )
+    .unwrap();
+    let room = crate::online::code::Room::parse("00000").unwrap();
+    let bad =
+        crate::online::frame::seal(&[9; 32], &room, crate::online::Role::Joiner, 1, 3, &plain);
+    let mut stamped = (sim::EPOCH + now).to_be_bytes().to_vec();
+    stamped.extend([0; 16]);
+    stamped.extend_from_slice(&bad);
+    let mut reports = 0;
+    for _ in 0..5 {
+        let out = s.handle(now, Input::Binary(stamped.clone()));
+        reports += out
+            .iter()
+            .filter(|a| **a == Action::Report(Problem::DecryptFailed))
+            .count();
+    }
+    assert_eq!(reports, 1);
+    assert!(!s.ended(), "the game goes on");
+}
+
+#[test]
+fn a_second_protocol_close_ends_the_game_with_one_report() {
+    let mut net = Net::started(19, (30, 30));
+    let now = net.now;
+    let s = net.apps[0].session.as_mut().unwrap();
+    let first = s.handle(
+        now,
+        Input::Closed {
+            code: Some(4400),
+            no_pong: false,
+        },
+    );
+    assert!(!first.iter().any(|a| matches!(a, Action::Report(_))));
+    let back = s.handle(now + 1_000, Input::Tick);
+    assert!(back.iter().any(|a| matches!(a, Action::Connect { .. })));
+    s.handle(now + 1_100, Input::Connected);
+    let second = s.handle(
+        now + 2_000,
+        Input::Closed {
+            code: Some(4400),
+            no_pong: false,
+        },
+    );
+    assert_eq!(
+        second
+            .iter()
+            .filter(|a| matches!(a, Action::Report(Problem::UnexpectedClose)))
+            .count(),
+        1
+    );
+    assert!(second.contains(&Action::Finished));
+}
+
+#[test]
+fn network_weather_files_no_report() {
+    // Drops, reconnects, restarts, sleep and the friend away are not
+    // failures: play_room fails on any report.
+    for seed in [21, 22, 23, 24] {
+        play_room(seed, Faults::ROUGH, 2);
+    }
+}
+
+#[test]
+fn the_creator_allows_three_join_attempts_per_code() {
+    let (mut s, _) = Session::create(
+        0,
+        crate::online::message::GameSetup {
+            time_control: crate::online::message::TimeControl {
+                minutes: 5,
+                increment: 0,
+            },
+            creator_color: crate::online::message::Color::White,
+        },
+        "0.6.0",
+        1,
+        Box::new(|| crate::online::code::GameCode::new(5, 6).unwrap()),
+    );
+    s.handle(1, Input::Connected);
+    s.handle(
+        2,
+        Input::Text(r#"{"type":"created","ticket":"t","expires":9,"now":1}"#.into()),
+    );
+    for attempt in 1..=3u64 {
+        let out = s.handle(
+            10 * attempt,
+            Input::Text(format!(
+                r#"{{"type":"peer","state":"joining","attempt":{attempt},"now":1}}"#
+            )),
+        );
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, Action::SendBinary(b) if b[3] == attempt as u8)),
+            "attempt {attempt}: SPAKE2 sent, naming the attempt"
+        );
+        s.handle(
+            10 * attempt + 5,
+            Input::Text(r#"{"type":"peer","state":"left","now":1,"attempts":1}"#.into()),
+        );
+    }
+    // A fourth (say a restarted relay forgot the count): the code is burned.
+    let out = s.handle(
+        100,
+        Input::Text(r#"{"type":"peer","state":"joining","attempt":1,"now":1}"#.into()),
+    );
+    assert!(out.contains(&Action::SendText(r#"{"type":"failed","attempt":1}"#.into())));
+    assert!(!out.iter().any(|a| matches!(a, Action::SendBinary(_))));
+}
+
+#[test]
+fn a_wrong_code_burns_the_code_and_the_creator_shows_a_new_one() {
+    let mut net = Net::new(
+        32,
+        Faults {
+            latency: (20, 20),
+            ..Faults::CALM
+        },
+    );
+    net.scripted = true;
+    net.start();
+    net.run_for(500);
+    assert!(net.apps[0].saved.is_none(), "nothing saved while waiting");
+    let right = net.joiner_code_for_tests().unwrap();
+    let wrong = crate::online::code::GameCode::new(right.room_number(), 12_345).unwrap();
+    let (s, actions) = Session::join(net.now, wrong, sim::APP_VERSION, 3);
+    net.apps[1].session = Some(s);
+    net.run_actions_for(1, actions);
+    net.run_for(3_000);
+    assert!(matches!(
+        net.apps[1].player_ended(),
+        Some(OnlineEnd::WrongCode)
+    ));
+    // The creator shows a new code (another room) and waits.
+    let code_now = net.joiner_code_for_tests().unwrap();
+    assert_ne!(code_now.room_number(), right.room_number());
+    assert!(net.apps[0].session.is_some());
+}
+
+#[test]
+fn another_rules_version_in_hello_stops_the_game() {
+    use crate::online::frame::{Plaintext, seal};
+    use crate::online::keys::RoomKeys;
+    use crate::online::message::{Hello, Message};
+    let mut net = Net::started(33, (20, 20));
+    // A frame from the creator's seat, sealed with the right key, saying
+    // hello with another rules version.
+    let saved = net.apps[1].saved.clone().unwrap();
+    let room = crate::online::code::Room::parse(&saved.room).unwrap();
+    let keys = RoomKeys::derive(&saved.shared_key.clone().try_into().unwrap(), &room);
+    let joiner = net.apps[1].session.as_mut().unwrap();
+    let log = joiner.log(1).unwrap();
+    let (seq, ack) = (log.recv_upto() + 1, log.sent_hi());
+    let (hash, plies) = log.cut_hash(log.cut(ack, seq - 1)).unwrap();
+    let hello = Message::Hello(Hello {
+        protocol: 1,
+        rules: crate::online::message::RULES_VERSION + 1,
+        app_version: "9.9.9".into(),
+        setup: None,
+    });
+    let plain = Plaintext::new(&hello, 0, ack, plies, hash).unwrap();
+    let frame = seal(
+        &keys.game_key(1, crate::online::Role::Creator),
+        &room,
+        crate::online::Role::Creator,
+        1,
+        seq,
+        &plain,
+    );
+    let mut stamped = (sim::EPOCH + net.now + 5).to_be_bytes().to_vec();
+    stamped.extend([0; 16]);
+    stamped.extend_from_slice(&frame);
+    let out = joiner.handle(net.now, Input::Binary(stamped));
+    assert!(out.contains(&Action::Emit(OnlineEvent::Ended {
+        reason: OnlineEnd::UpdateNeeded
+    })));
+}
+
+#[test]
+fn a_relay_that_cannot_be_reached_ends_create_and_join_after_three_tries() {
+    let setup = crate::online::message::GameSetup {
+        time_control: crate::online::message::TimeControl {
+            minutes: 5,
+            increment: 0,
+        },
+        creator_color: crate::online::message::Color::White,
+    };
+    let (mut creator, _) = Session::create(
+        0,
+        setup,
+        "0.6.0",
+        1,
+        Box::new(|| crate::online::code::GameCode::new(5, 6).unwrap()),
+    );
+    let code = crate::online::code::GameCode::new(5, 6).unwrap();
+    let (mut joiner, _) = Session::join(0, code, "0.6.0", 2);
+    for s in [&mut creator, &mut joiner] {
+        let mut now = 0;
+        let mut ended = None;
+        for _ in 0..3 {
+            let out = s.handle(
+                now,
+                Input::Closed {
+                    code: None,
+                    no_pong: false,
+                },
+            );
+            if let Some(reason) = out.iter().find_map(|a| match a {
+                Action::Emit(OnlineEvent::Ended { reason }) => Some(reason.clone()),
+                _ => None,
+            }) {
+                ended = Some(reason);
+                break;
+            }
+            now += 20_000;
+            let again = s.handle(now, Input::Tick);
+            assert!(
+                again.iter().any(|a| matches!(a, Action::Connect { .. })),
+                "tries again"
+            );
+        }
+        assert_eq!(ended, Some(OnlineEnd::Unreachable));
+    }
+}
+
+#[test]
+fn a_seed_replays_exactly() {
+    // A failing seed must be reproducible: the same seed, the same story.
+    for seed in [7u64, 106_270] {
+        let a = play_room(seed, Faults::ROUGH, 2);
+        let b = play_room(seed, Faults::ROUGH, 2);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "seed {seed}");
+    }
+}
+
+fn sent_binaries(actions: &[Action]) -> Vec<Vec<u8>> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::SendBinary(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_creator_back_in_a_waiting_room_after_a_restart_joins_the_game_its_friend_brings() {
+    // Contract §5.4.3: after a relay restart the creator comes back first
+    // (code ticket: "waiting"); then the joiner's seat ticket brings it into
+    // the game with `ticket` and `peer here`. The creator kept its keys.
+    let code = crate::online::code::GameCode::new(77, 88).unwrap();
+    let setup = crate::online::message::GameSetup {
+        time_control: crate::online::message::TimeControl {
+            minutes: 3,
+            increment: 2,
+        },
+        creator_color: crate::online::message::Color::White,
+    };
+    let (mut c, _) = Session::create(0, setup, "0.6.0", 1, Box::new(move || code));
+    c.handle(1, Input::Connected);
+    c.handle(
+        2,
+        Input::Text(r#"{"type":"created","ticket":"CODE","expires":9,"now":2}"#.into()),
+    );
+    let (mut j, _) = Session::join(3, code, "0.6.0", 2);
+    j.handle(4, Input::Connected);
+    let j_pake = sent_binaries(&j.handle(
+        5,
+        Input::Text(r#"{"type":"joined","ticket":"JCODE","expires":9,"attempt":1,"now":5}"#.into()),
+    ));
+    let c_pake = sent_binaries(&c.handle(
+        6,
+        Input::Text(r#"{"type":"peer","state":"joining","attempt":1,"now":6}"#.into()),
+    ));
+    let j_confirm = sent_binaries(&j.handle(7, Input::Binary(c_pake[0].clone())));
+    c.handle(8, Input::Binary(j_pake[0].clone()));
+    let out = c.handle(9, Input::Binary(j_confirm[0].clone()));
+    assert!(out.contains(&Action::SendText(r#"{"type":"start","attempt":1}"#.into())));
+    // The joiner gets the creator's confirmation (then the relay restarts).
+    j.handle(9, Input::Binary(sent_binaries(&out)[0].clone()));
+    // The relay restarts; the creator comes back with its code ticket first.
+    c.handle(
+        10,
+        Input::Closed {
+            code: Some(1001),
+            no_pong: false,
+        },
+    );
+    let out = c.handle(2_000, Input::Tick);
+    assert!(out.iter().any(|a| matches!(
+        a,
+        Action::Connect {
+            endpoint: Endpoint::Resume,
+            ..
+        }
+    )));
+    c.handle(2_010, Input::Connected);
+    let out = c.handle(
+        2_020,
+        Input::Text(
+            r#"{"type":"resumed","role":"creator","state":"waiting","peer":"none","expires":9,"now":2020}"#
+                .into(),
+        ),
+    );
+    assert!(
+        out.iter()
+            .any(|a| matches!(a, Action::Emit(OnlineEvent::Waiting { .. })))
+    );
+    // The joiner comes back with its seat ticket: the creator's ticket, then
+    // peer here. The creator says hello in game 1 (sealed with the kept keys).
+    let out = c.handle(
+        2_030,
+        Input::Text(
+            r#"{"type":"ticket","role":"creator","ticket":"SEAT","started":5,"expires":9,"now":2030}"#
+                .into(),
+        ),
+    );
+    let hello: Vec<Vec<u8>> = sent_binaries(&out)
+        .into_iter()
+        .filter(|b| b.len() == crate::online::frame::FRAME_LEN)
+        .collect();
+    assert_eq!(hello.len(), 1, "{out:?}");
+    // The joiner can open it: the same keys.
+    let mut stamped = 2_030u64.to_be_bytes().to_vec();
+    stamped.extend([0; 16]);
+    stamped.extend_from_slice(&hello[0]);
+    j.handle(
+        2_031,
+        Input::Text(
+            r#"{"type":"ticket","role":"joiner","ticket":"JSEAT","started":5,"expires":9,"now":2031}"#
+                .into(),
+        ),
+    );
+    let out = j.handle(2_040, Input::Binary(stamped));
+    assert!(
+        out.iter()
+            .any(|a| matches!(a, Action::Emit(OnlineEvent::Invitation { .. }))),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_joiner_back_before_its_creator_tries_again_on_not_yet() {
+    // 4408 `not-yet`: the joiner's code ticket reached an empty room.
+    let code = crate::online::code::GameCode::new(5, 9).unwrap();
+    let (mut j, _) = Session::join(0, code, "0.6.0", 2);
+    j.handle(1, Input::Connected);
+    j.handle(
+        2,
+        Input::Text(r#"{"type":"joined","ticket":"JCODE","expires":9,"attempt":1,"now":2}"#.into()),
+    );
+    // Confirmed (keys made) as far as the joiner knows; then the line drops.
+    let creator_msg = {
+        use crate::online::pake::{DefaultPake, Pake};
+        let (_, m) = DefaultPake::start(crate::online::Role::Creator, &code.password());
+        crate::online::frame::handshake(
+            crate::online::Role::Creator,
+            1,
+            &crate::online::frame::Handshake::Pake(m),
+        )
+    };
+    j.handle(3, Input::Binary(creator_msg));
+    j.handle(
+        4,
+        Input::Closed {
+            code: None,
+            no_pong: false,
+        },
+    );
+    let out = j.handle(2_000, Input::Tick);
+    assert!(out.iter().any(|a| matches!(
+        a,
+        Action::Connect {
+            endpoint: Endpoint::Resume,
+            ..
+        }
+    )));
+    j.handle(2_010, Input::Connected);
+    let out = j.handle(
+        2_020,
+        Input::Text(r#"{"type":"error","code":"not-yet","now":2020}"#.into()),
+    );
+    assert!(
+        !out.iter()
+            .any(|a| matches!(a, Action::Emit(OnlineEvent::Ended { .. })))
+    );
+    assert!(out.iter().any(|a| matches!(
+        a,
+        Action::Emit(OnlineEvent::Connection {
+            state: crate::online::events::ConnectionState::Reconnecting,
+            ..
+        })
+    )));
+}
+
+// ---------------------------------------------------------------------------
+// The running clock both windows draw (docs/online-play.md §6)
+// ---------------------------------------------------------------------------
+
+use crate::online::message::Color;
+use crate::online::sim::LAG_MS;
+
+/// One moment at which both windows drew the same running clock.
+#[derive(Debug, Clone, Copy)]
+struct ClockSeen {
+    plies: usize,
+    color: Color,
+    /// A's start − B's start (ms): positive when A's window shows more time.
+    diff: i64,
+    /// Each window's start − the stamp in this computer's time (the true start).
+    error: [i64; 2],
+}
+
+/// Compares the two windows' running clocks now, when both show the same moves, all stamped.
+fn watch_clocks(net: &Net, seen: &mut Vec<ClockSeen>) {
+    let (Some(a), Some(b)) = (net.shown_clock(0, 1), net.shown_clock(1, 1)) else {
+        return;
+    };
+    if (a.stamp, a.plies) != (b.stamp, b.plies) {
+        return;
+    }
+    let truth = a.stamp as i64 - net.true_offset();
+    seen.push(ClockSeen {
+        plies: a.plies,
+        color: a.color,
+        diff: a.since - b.since,
+        error: [a.since - truth, b.since - truth],
+    });
+}
+
+/// Plays half-moves `plies` (A, the creator, is White), each mover thinking
+/// `think(ply)` ms from when its window shows its turn and reporting that
+/// think time, and compares both windows' clocks every 50 ms.
+fn play_watching_clocks(
+    net: &mut Net,
+    plies: std::ops::Range<u32>,
+    think: impl Fn(u32) -> u64,
+    seen: &mut Vec<ClockSeen>,
+) {
+    for ply in plies {
+        let mover = (ply % 2) as usize;
+        let mut waited = 0;
+        while net.plies_shown(mover, 1) < ply as usize {
+            net.run_for(10);
+            waited += 10;
+            if waited % 50 == 0 {
+                watch_clocks(net, seen);
+            }
+            assert!(waited < 120_000, "move {ply} never reached app {mover}");
+        }
+        let think = think(ply);
+        let mut thought = 0;
+        while thought < think {
+            let step = 50.min(think - thought);
+            net.run_for(step);
+            thought += step;
+            watch_clocks(net, seen);
+        }
+        let turn = net.turn_since(mover, 1).unwrap_or(net.now);
+        let message = OnlineMessage::Move {
+            ply,
+            uci: ["e2e4", "e7e5", "g1f3", "b8c6"][ply as usize % 4].into(),
+            think_ms: (net.now - turn) as u32,
+        };
+        net.send_now(mover, message).unwrap();
+    }
+}
+
+/// A's link in one stretch of the game: (to the relay, back) in ms, and its half-moves.
+struct Stretch {
+    link: (u64, u64),
+    plies: std::ops::Range<u32>,
+}
+
+/// Checks the clocks both windows drew while the next move was played on A's
+/// link `link`, from A's third turn on it (a change of speed is measured by
+/// A's frames sent on the new link):
+/// - B's own clock and A's view of it (your friend's clock: from the stamp in
+///   estimated relay time) agree within `friend_bound` ms;
+/// - A's own clock is what the relay will charge (docs/online-testing.md H16):
+///   from its turn, or earlier by the way up beyond the 0.5 s allowance, so it
+///   differs from B's view of it by `min(down, LAG − up)`, within `own_bound`.
+fn check_stretch(seen: &[ClockSeen], s: &Stretch, friend_bound: i64, own_bound: i64) -> String {
+    let in_stretch = |c: &&ClockSeen| s.plies.contains(&(c.plies as u32));
+    let first_counted = s.plies.start as usize + 4;
+    let (up, down) = (s.link.0 as i64, s.link.1 as i64);
+    let own_expected = down.min(LAG_MS - up);
+    let mut friend = (i64::MAX, i64::MIN);
+    let mut own = (i64::MAX, i64::MIN);
+    for c in seen.iter().filter(in_stretch) {
+        match c.color {
+            Color::Black => {
+                assert!(
+                    c.diff.abs() <= friend_bound,
+                    "A's link {:?}: B's clock as A draws it differs by {} ms: {c:?}",
+                    s.link,
+                    c.diff
+                );
+                friend = (friend.0.min(c.diff), friend.1.max(c.diff));
+            }
+            Color::White if c.plies >= first_counted => {
+                assert!(
+                    (c.diff - own_expected).abs() <= own_bound,
+                    "A's link {:?}: A's own clock differs from B's view by {} ms, not {own_expected}: {c:?}",
+                    s.link,
+                    c.diff
+                );
+                own = (own.0.min(c.diff), own.1.max(c.diff));
+            }
+            Color::White => {}
+        }
+    }
+    assert!(
+        friend.0 <= friend.1 && own.0 <= own.1,
+        "nothing compared on {:?}",
+        s.link
+    );
+    format!(
+        "A's link {:?}: friend's clock A−B {}…{} ms; A's own clock A−B {}…{} ms (H16: {own_expected})",
+        s.link, friend.0, friend.1, own.0, own.1
+    )
+}
+
+#[test]
+fn each_window_has_the_relay_time_estimate_as_its_game_starts() {
+    // Round trips measured during the join reach the window with the game, before any move.
+    let net = Net::started(30, (40, 40));
+    for app in 0..2 {
+        let Some(OnlineEvent::Clock {
+            offset_ms, up_ms, ..
+        }) = net.clock_seen(app)
+        else {
+            panic!("app {app} has no estimate when its game starts");
+        };
+        assert_eq!((offset_ms, up_ms), (net.true_offset(), 40), "app {app}");
+    }
+}
+
+#[test]
+fn both_windows_draw_the_same_running_clock_while_one_link_turns_slow() {
+    // The owner's two-window test, longer: A's link turns slow (800 ms, then
+    // 3 s each way) and normal again; B thinks long at times, so A's frames go
+    // out again with their receipts and syncs overlap.
+    let mut net = Net::started(31, (5, 5));
+    let mut seen = Vec::new();
+    let stretches = [
+        Stretch {
+            link: (5, 5),
+            plies: 0..10,
+        },
+        Stretch {
+            link: (800, 800),
+            plies: 10..40,
+        },
+        Stretch {
+            link: (3_000, 3_000),
+            plies: 40..100,
+        },
+        Stretch {
+            link: (5, 5),
+            plies: 100..110,
+        },
+    ];
+    for s in &stretches {
+        net.links[0] = Some(s.link);
+        let think = |ply: u32| match ply % 6 {
+            1 => 20_000,
+            3 => 12_000,
+            5 => 2_000,
+            2 => 7_000,
+            _ => 1_000,
+        };
+        play_watching_clocks(&mut net, s.plies.clone(), think, &mut seen);
+    }
+    net.run_for(5_000);
+    for s in &stretches {
+        eprintln!("{}", check_stretch(&seen, s, 50, 50));
+    }
+    // Every moment, not only from the third turn: the friend's clock never parts by more than 0.5 s.
+    let worst = seen
+        .iter()
+        .filter(|c| c.color == Color::Black)
+        .map(|c| c.diff.abs())
+        .max();
+    assert!(worst.is_some_and(|w| w <= 500), "{worst:?}");
+    // And each window's friend's clock is the stamp in this computer's time, within 10 ms.
+    for c in &seen {
+        let friend = if c.color == Color::Black { 0 } else { 1 };
+        assert!(c.error[friend].abs() <= 10, "{c:?}");
+    }
+    let resent = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .clock_trace()
+        .iter()
+        .filter(|t| !t.clean)
+        .count();
+    assert!(
+        resent > 0,
+        "the test meant receipts that measure nothing (resends, overlapping syncs)"
+    );
+}
+
+#[test]
+fn a_lopsided_link_parts_the_clocks_by_at_most_half_its_asymmetry() {
+    // A's link is lopsided from the start (1.5 s up, 100 ms back): no round
+    // trip can tell the two ways apart, so A's estimate is half the difference off.
+    let mut net = Net::started_on(32, (5, 5), [Some((1_500, 100)), None]);
+    let mut seen = Vec::new();
+    play_watching_clocks(
+        &mut net,
+        0..24,
+        |ply| if ply % 2 == 1 { 6_000 } else { 1_000 },
+        &mut seen,
+    );
+    let half = (1_500 - 100) / 2;
+    for c in seen.iter().filter(|c| c.plies > 4) {
+        match c.color {
+            // Your friend's clock: half the asymmetry early (A's offset is half of it too high).
+            Color::Black => assert!((c.diff + half).abs() <= 50, "{c:?}"),
+            // Your own: exactly H16, since the way up is measured against the same
+            // offset and the error cancels: from the stamp, 1.5 s − 0.5 s earlier.
+            Color::White => assert!((c.diff - (LAG_MS - 1_500)).abs() <= 50, "{c:?}"),
+        }
+    }
+    let friend = seen
+        .iter()
+        .filter(|c| c.plies > 4 && c.color == Color::Black)
+        .count();
+    assert!(friend > 0);
+    eprintln!(
+        "lopsided from the start: friend's clock A−B ≈ −{half} ms (half the asymmetry); A's own clock A−B ≈ {} ms (H16)",
+        LAG_MS - 1_500
+    );
+    // A link that was fast first keeps that measure: then a lopsided link costs nothing.
+    let mut net = Net::started(33, (5, 5));
+    let mut seen = Vec::new();
+    play_watching_clocks(&mut net, 0..6, |_| 1_000, &mut seen);
+    net.links[0] = Some((1_500, 100));
+    play_watching_clocks(
+        &mut net,
+        6..30,
+        |ply| if ply % 2 == 1 { 6_000 } else { 1_000 },
+        &mut seen,
+    );
+    let lopsided = Stretch {
+        link: (1_500, 100),
+        plies: 6..30,
+    };
+    eprintln!("{}", check_stretch(&seen, &lopsided, 50, 50));
+}
+
+// ---------------------------------------------------------------------------
+// Chat (owner, 2026-12-12): sequenced, acknowledged and resent like a move,
+// at most one a second, never in the way of the game
+// ---------------------------------------------------------------------------
+
+fn chat(text: &str) -> OnlineMessage {
+    OnlineMessage::Chat { text: text.into() }
+}
+
+/// The game's own entries (no chat), as both apps must hold them: who sent
+/// each, its stamp and what it says (sequence numbers differ when chat took some).
+fn game_entries(
+    net: &Net,
+    app: usize,
+    game: u32,
+) -> Vec<(crate::online::Role, Option<u64>, OnlineMessage)> {
+    net.view(app, game)
+        .unwrap()
+        .into_iter()
+        .filter(|e| !e.3.is_chat())
+        .map(|e| (e.0, e.2, e.3))
+        .collect()
+}
+
+/// The friend's chat messages a window was shown, in the order shown.
+fn chat_seen(net: &Net, app: usize) -> Vec<String> {
+    net.apps[app].chat_shown.values().cloned().collect()
+}
+
+/// Nothing a chat said is in a diary, a report or a session file.
+fn no_words_kept(net: &Net, words: &[&str]) {
+    for (i, a) in net.apps.iter().enumerate() {
+        assert!(a.reports.is_empty(), "app {i} reported {:?}", a.reports);
+        let diary = a
+            .session
+            .as_ref()
+            .map(|s| s.diary().lines().join("\n"))
+            .unwrap_or_default();
+        let file = a
+            .saved
+            .as_ref()
+            .map(|s| serde_json::to_string(s).unwrap())
+            .unwrap_or_default();
+        for w in words {
+            assert!(!diary.contains(w), "app {i}'s diary holds {w:?}");
+            assert!(!file.contains(w), "app {i}'s file holds {w:?}");
+            assert!(
+                !file.contains(&crate::online::log::hex_bytes::encode(w.as_bytes())),
+                "app {i}'s file holds {w:?} as hex"
+            );
+        }
+        if a.sent.iter().any(|(_, _, m)| m.is_chat()) {
+            assert!(
+                diary.contains("kind=chat"),
+                "app {i}: a chat frame is noted by its kind"
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_is_at_most_one_a_second_and_must_be_one_line_of_plain_text() {
+    let mut net = Net::started(21, (30, 30));
+    net.send_now(0, chat("Hi there, friend!")).unwrap();
+    let err = net
+        .send_now(0, chat("Once more, with feeling"))
+        .unwrap_err();
+    assert_eq!(err, "Wait a second between chat messages.");
+    net.run_for(999);
+    assert!(
+        net.send_now(0, chat("Once more, with feeling")).is_err(),
+        "999 ms later: still too soon"
+    );
+    net.run_for(1);
+    net.send_now(0, chat("Once more, with feeling")).unwrap();
+    // Each player has their own second; a move is never held back by chat.
+    net.send_now(1, chat("Hello back from Black")).unwrap();
+    net.send_now(0, mv(0)).unwrap();
+    // Not one line of plain text within the limits: refused before it is sent.
+    net.run_for(1_000);
+    for bad in [
+        String::new(),
+        "   ".into(),
+        "a".repeat(101),
+        "क".repeat(67),
+        "two\nlines".into(),
+        "tab\there".into(),
+    ] {
+        let err = net.send_now(0, chat(&bad)).unwrap_err();
+        assert!(err.starts_with("malformed message"), "{bad:?}: {err}");
+    }
+    // The longest allowed go through.
+    net.send_now(0, chat(&"a".repeat(100))).unwrap();
+    net.run_for(1_000);
+    net.send_now(0, chat(&"क".repeat(66))).unwrap();
+    net.run_for(5_000);
+    assert_eq!(
+        chat_seen(&net, 1),
+        vec![
+            "Hi there, friend!",
+            "Once more, with feeling",
+            &"a".repeat(100),
+            &"क".repeat(66)
+        ]
+    );
+    assert_eq!(chat_seen(&net, 0), vec!["Hello back from Black"]);
+    agree(&net, 1);
+    no_words_kept(
+        &net,
+        &[
+            "Hi there, friend!",
+            "Once more, with feeling",
+            "Hello back from Black",
+            &"a".repeat(100),
+            &"क".repeat(66),
+        ],
+    );
+}
+
+#[test]
+fn chat_never_takes_the_room_the_game_needs_while_the_friend_is_away() {
+    // B is away: A's frames wait. Chat stops at 8 waiting; moves, offers and
+    // resigning still have the other 8.
+    let mut net = Net::started(22, (30, 30));
+    net.cut_now(1, 100, 100);
+    net.run_for(150);
+    net.sleep_now(1, 600_000);
+    net.run_for(1_000);
+    let mut said = Vec::new();
+    for i in 0..12 {
+        let text = format!("Are you still there? ({i})");
+        match net.send_now(0, chat(&text)) {
+            Ok(_) => said.push(text),
+            Err(e) => assert_eq!(
+                e,
+                "Your last messages have not reached your friend's app yet. Try again when it is back."
+            ),
+        }
+        net.run_for(1_000);
+    }
+    let waiting = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .unacked_count();
+    assert_eq!(waiting, MAX_PENDING_CHAT, "chat stops at 8 waiting");
+    assert_eq!(said.len(), MAX_PENDING_CHAT);
+    net.send_now(0, mv(0)).unwrap();
+    net.send_now(0, OnlineMessage::DrawOffer { ply: 1 })
+        .unwrap();
+    net.send_now(0, OnlineMessage::Resign).unwrap();
+    // B comes back: everything arrives once, in order, and the game is as sent.
+    net.heal();
+    net.run_for(120_000);
+    agree(&net, 1);
+    assert_eq!(chat_seen(&net, 1), said);
+    let game: Vec<OnlineMessage> = game_entries(&net, 1, 1).into_iter().map(|e| e.2).collect();
+    assert_eq!(
+        game,
+        vec![
+            mv(0),
+            OnlineMessage::DrawOffer { ply: 1 },
+            OnlineMessage::Resign
+        ]
+    );
+    let words: Vec<&str> = said.iter().map(String::as_str).collect();
+    no_words_kept(&net, &words);
+}
+
+/// Plays one scripted game: a move a second, and with `talk` both players
+/// chat 600 ms before each move (never at the same moment, so the moves'
+/// frames travel exactly as without chat).
+fn scripted_game(seed: u64, talk: bool, rough: bool) -> Net {
+    let mut net = Net::started(seed, (30, 30));
+    let lines = ["gg so far", "नमस्ते 👋", "<b>still text</b>", "🙂🙂🙂"];
+    for ply in 0..12u32 {
+        let mover = (ply % 2) as usize;
+        net.run_for(400);
+        if talk {
+            for app in 0..2 {
+                let text = format!("{} #{ply}/{app}", lines[(ply as usize + app) % lines.len()]);
+                net.send_now(app, chat(&text)).unwrap();
+            }
+        }
+        if rough && ply == 4 {
+            // B's line dies right after its chat: B notices 3 s later.
+            net.cut_now(1, 2_000, 3_000);
+        }
+        if rough && ply == 8 {
+            // A crashes with its chat just sealed, and comes back from its file.
+            net.crash_now(0);
+            net.run_for(25_000);
+        }
+        net.run_for(600);
+        net.send_now(mover, mv(ply)).unwrap();
+    }
+    net.run_for(1_000);
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.heal();
+    net.run_for(60_000);
+    net
+}
+
+#[test]
+fn chat_between_the_moves_leaves_every_move_its_stamp_and_the_result_as_they_were() {
+    let quiet = scripted_game(23, false, false);
+    let talking = scripted_game(23, true, false);
+    for app in 0..2 {
+        // The same moves, think times, stamps and resignation, in the same order.
+        assert_eq!(
+            game_entries(&talking, app, 1),
+            game_entries(&quiet, app, 1),
+            "app {app}"
+        );
+    }
+    agree(&talking, 1);
+    // Every chat message reached the friend's window once, in the order sent.
+    for app in 0..2 {
+        let sent: Vec<String> = talking.apps[1 - app]
+            .sent
+            .iter()
+            .filter_map(|(_, _, m)| match m {
+                OnlineMessage::Chat { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent.len(), 12);
+        assert_eq!(chat_seen(&talking, app), sent, "app {app}");
+    }
+    // The log hash both apps check counts a chat's place: they agreed throughout.
+    let words: Vec<String> = talking
+        .apps
+        .iter()
+        .flat_map(|a| &a.sent)
+        .filter_map(|(_, _, m)| match m {
+            OnlineMessage::Chat { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    no_words_kept(&talking, &words);
+}
+
+#[test]
+fn chat_through_a_cut_line_and_a_crash_arrives_once_in_order_and_the_game_agrees() {
+    let quiet = scripted_game(24, false, true);
+    let talking = scripted_game(24, true, true);
+    let messages = |net: &Net, app: usize| -> Vec<(crate::online::Role, OnlineMessage)> {
+        game_entries(net, app, 1)
+            .into_iter()
+            .map(|e| (e.0, e.2))
+            .collect()
+    };
+    for app in 0..2 {
+        assert_eq!(messages(&talking, app), messages(&quiet, app), "app {app}");
+    }
+    // A was restarted from its file: its chat keeps only its place there.
+    let a = without_chat(&talking, 0);
+    let b = without_chat(&talking, 1);
+    assert_eq!(a, b, "both logs agree, entry for entry");
+    assert!(talking.apps[0].crashes == 1);
+    for app in 0..2 {
+        let sent: Vec<String> = talking.apps[1 - app]
+            .sent
+            .iter()
+            .filter_map(|(_, _, m)| match m {
+                OnlineMessage::Chat { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.len() >= 11, "app {}: {sent:?}", 1 - app);
+        assert_eq!(chat_seen(&talking, app), sent, "app {app}");
+    }
+    let words: Vec<String> = talking
+        .apps
+        .iter()
+        .flat_map(|a| &a.sent)
+        .filter_map(|(_, _, m)| match m {
+            OnlineMessage::Chat { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    no_words_kept(&talking, &words);
+}
+
+fn without_chat(net: &Net, app: usize) -> Vec<sim::ViewEntry> {
+    sim::without_chat_words(net.view(app, 1).unwrap())
+}
+
+#[test]
+fn a_chat_from_the_friends_rematch_reaches_the_window_when_the_rematch_starts_here() {
+    // B accepts A's rematch and chats at once in game 2. A's copy of the
+    // accept is lost on the way, so B's chat (game 2) reaches A before A has
+    // started game 2; A acknowledges it, then crashes. Once B's accept comes
+    // again and game 2 starts on A, the chat is shown there all the same.
+    let mut net = Net::started(25, (30, 30));
+    net.send_now(1, OnlineMessage::Resign).unwrap();
+    net.run_for(2_000);
+    net.send_now(0, OnlineMessage::RematchOffer).unwrap();
+    net.run_for(2_000);
+    net.relay.drop_logged = 1;
+    net.send_now(1, OnlineMessage::RematchAccept).unwrap();
+    assert_eq!(net.apps[1].session.as_ref().unwrap().current_game(), 2);
+    net.run_for(1_000);
+    net.send_now(1, chat("rematch: good luck")).unwrap();
+    net.run_for(6_000);
+    {
+        let a = net.apps[0].session.as_ref().unwrap();
+        assert_eq!(a.current_game(), 1, "A has not seen the accept yet");
+        assert_eq!(
+            a.log(2).unwrap().recv_upto(),
+            1,
+            "but holds B's chat of game 2"
+        );
+        let file = net.apps[0].saved.as_ref().unwrap();
+        let g2 = file.logs.iter().find(|l| l.game == 2).unwrap();
+        assert!(
+            !g2.peer[0].body.is_empty(),
+            "not shown yet: its words are kept for now"
+        );
+    }
+    assert!(!net.apps[0].chat_shown.contains_key(&(2, 1)));
+    net.crash_now(0);
+    net.run_for(90_000);
+    let a = net.apps[0].session.as_ref().unwrap();
+    assert_eq!(a.current_game(), 2);
+    assert_eq!(
+        net.apps[0].chat_shown.get(&(2, 1)).map(String::as_str),
+        Some("rematch: good luck")
+    );
+    // Shown: the file keeps no words any more.
+    no_words_kept(&net, &["rematch: good luck"]);
+}
+
+#[test]
+fn a_chat_frame_measures_the_relay_time_like_any_frame_and_its_words_stay_out_of_the_trace() {
+    // A chat message is a sealed frame like a move: sent once, stamped as it
+    // arrives, its receipt on the same connection. So it is a round trip for
+    // the clock as a move is (docs/online-play.md §6), and the trace keeps
+    // only its number and times.
+    let mut net = Net::started_on(34, (5, 5), [Some((300, 300)), None]);
+    let words = "a chat that times the line";
+    let sent = net.send_now(0, chat(words)).unwrap();
+    net.run_for(2_000);
+    let s = net.apps[0].session.as_ref().unwrap();
+    let t = s
+        .clock_trace()
+        .iter()
+        .find(|t| t.seq == sent.seq)
+        .expect("the chat frame's receipt is in the trace");
+    assert!(t.clean, "{t:?}");
+    assert_eq!(
+        (t.received - t.sent, t.stamp - t.sent),
+        (600, net.true_offset() as u64 + 300)
+    );
+    assert_eq!(s.relay_clock().up(), Some(300));
+    let trace = serde_json::to_string(s.clock_trace()).unwrap();
+    assert!(!trace.contains(words));
+    no_words_kept(&net, &[words]);
+}

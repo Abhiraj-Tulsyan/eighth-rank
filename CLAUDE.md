@@ -15,16 +15,18 @@ Design, data-safety and testing details live in `docs/` (start with
    two checks `pnpm verify` does not: run them before pushing,
    `pnpm coverage:rust` (90% of Rust lines) and
    `xvfb-run -a pnpm smoke src-tauri/target/debug/eighth-rank` (with no other
-   copy of the app running: it checks Stockfish processes by path). A result
-   that was not run is not reported as passing. Report failures with their output.
+   copy of the app running: it checks Stockfish processes by path; CI runs it on
+   Linux, Windows and macOS). A result that was not run is not reported as
+   passing. Report failures with their output.
 3. **Test where the app really runs.** The desktop app renders with WebKitGTK on
    Linux, WebView2 on Windows and WKWebView on macOS, none of which Playwright
    covers. `pnpm e2e:app` drives the built app itself through `tauri-driver`
-   (Linux locally and in CI). On Windows it is switched off until Microsoft
-   fixes WebView2 automation (MicrosoftEdge/WebView2Feedback#5415; the
-   repository variable `WINDOWS_REAL_APP_TESTS` turns it back on), so Windows
-   is covered by its unit and Rust tests, the release build and the update
-   test. macOS is covered only by Playwright's WebKit; Android is not built yet.
+   (Linux locally and in CI). On Windows the same suite runs in
+   `real-app-windows.yml` (release branches and by hand), without admin rights:
+   GitHub's runner is elevated, and an elevated app ignores the settings
+   msedgedriver starts WebView2 with. macOS is covered by Playwright's WebKit
+   and by a real-app suite through Appium Mac2 (`e2e-mac/`, in
+   `real-app-macos.yml`: release branches and by hand); Android is not built yet.
 4. **Look at the real app after any visual change.** Take a screenshot of the
    running desktop app (see "Headless checks" below) and look at it before
    handing over.

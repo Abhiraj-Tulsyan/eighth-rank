@@ -29,6 +29,8 @@ export interface Evaluation {
   /** The side to move in the evaluated position. */
   turn: Color;
   best: string | null;
+  /** The engine's best line from here (UCI), when known: move marks count the material it wins. */
+  line?: readonly string[];
 }
 
 /** The side to move's advantage in the evaluation, for `side`: centipawns, or a mate in moves (+ mates, − is mated). */

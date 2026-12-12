@@ -56,6 +56,20 @@ describe("MoveList with move feedback", () => {
     renderWithMantine(<MoveList game={game} qualities={[null, "good"]} />);
     expect(screen.getByRole("listitem").textContent).toBe("1.e4c5✓Good");
   });
+
+  it("with both sides' moves judged and no words, marks each move with its symbol only", () => {
+    const game = play(["e2e4", "e7e5", "h2h3"]);
+    renderWithMantine(<MoveList game={game} qualities={["best", "inaccuracy", "good"]} words={false} />);
+    const rows = within(screen.getByRole("list", { name: "Moves" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["1.e4★e5?!", "2.h3✓…"]);
+    expect(screen.getAllByTestId("move-quality").map((m) => m.getAttribute("title"))).toEqual([
+      "Best move",
+      "Inaccuracy",
+      "Good move",
+    ]);
+    expect(screen.queryAllByTestId("move-quality-word")).toHaveLength(0);
+    for (const row of rows) expect(row).not.toHaveAttribute("data-with-quality");
+  });
 });
 
 describe("MoveList with the coach", () => {

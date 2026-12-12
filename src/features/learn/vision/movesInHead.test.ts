@@ -109,6 +109,22 @@ describe("the moves", () => {
     expect(openingSans({ pgn: "1. e4 e5 2. Nf3 Nc6 3. Bb5" })).toEqual(RUY);
   });
 
+  it("are picked from the list given: each list's moves are remembered apart", () => {
+    const list = (pgn: string): Opening[] => [
+      { id: 0, eco: "C50", name: "Test", family: "Test", variation: "", pgn },
+    ];
+    const ruyOnly = list("1. e4 e5 2. Nf3 Nc6 3. Bb5");
+    const italianOnly = list("1. e4 e5 2. Nf3 Nc6 3. Bc4");
+    expect(lineText(pickLine(new Rng(1), ruyOnly, 5))).toBe("1. e4 e5 2. Nf3 Nc6 3. Bb5");
+    expect(lineText(pickLine(new Rng(1), italianOnly, 5))).toBe("1. e4 e5 2. Nf3 Nc6 3. Bc4");
+    expect(lineText(pickLine(new Rng(1), ruyOnly, 3))).toBe("1. e4 e5 2. Nf3");
+    // Only openings with enough moves: the two-move one is never picked for three.
+    const mixed = [...list("1. d4 d5"), ...ruyOnly];
+    for (let seed = 1; seed <= 20; seed++) {
+      expect(lineText(pickLine(new Rng(seed), mixed, 3))).toBe("1. e4 e5 2. Nf3");
+    }
+  });
+
   it("mark the squares whose piece changed", () => {
     // e2 and e4, e7 and e5, g1 and f3, b8 and c6, f1 and b5.
     expect(touchedSquares(ruy).sort()).toEqual(["b5", "b8", "c6", "e2", "e4", "e5", "e7", "f1", "f3", "g1"]);
@@ -328,22 +344,21 @@ describe("questions from the openings list", () => {
 
   it("are a real opening's first moves, as many as the level, with one right answer each", () => {
     const asked = { piece: 0, attacked: 0, moves: 0 };
+    const text = (sans: readonly string[]) => sans.map((s) => s.replace(/[+#]$/, "")).join(" ");
+    // The first moves of every opening in the list, at every length, worked out once: a line is
+    // a real opening's first `level` moves exactly when it is among them (it has `level` moves).
+    const starts = new Set(
+      openings.flatMap((o) => {
+        const sans = openingSans(o);
+        return sans.map((_, i) => text(sans.slice(0, i + 1)));
+      }),
+    );
     for (let level = 2; level <= 10; level++) {
       for (let seed = 1; seed <= 25; seed++) {
         const rng = new Rng(level * 1000 + seed);
         const line = pickLine(rng, openings, level);
         expect(line.moves).toHaveLength(level);
-        const sans = line.moves.map((m) => m.san.replace(/[+#]$/, ""));
-        expect(
-          openings.some(
-            (o) =>
-              openingSans(o)
-                .slice(0, level)
-                .map((s) => s.replace(/[+#]$/, ""))
-                .join(" ") === sans.join(" "),
-          ),
-          lineText(line),
-        ).toBe(true);
+        expect(starts.has(text(line.moves.map((m) => m.san))), lineText(line)).toBe(true);
         for (const kind of MOVES_KINDS) {
           // That kind first; when the position has none of it (only the king can move), the next.
           const q = makeMovesQuestion(rng, line, [kind, ...MOVES_KINDS]);

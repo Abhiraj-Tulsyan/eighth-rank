@@ -352,44 +352,60 @@ fn a_panic_is_kept_until_the_person_decides_and_each_error_is_offered_once_per_v
 // Sending
 // ---------------------------------------------------------------------------
 
-/// Answers one request with `status` and `body`; returns what it received.
-fn relay_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/report", listener.local_addr().unwrap());
-    let thread = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = stream.read(&mut buf).unwrap();
-            request.extend_from_slice(&buf[..n]);
-            let text = String::from_utf8_lossy(&request);
-            if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                let length: usize = head
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .map(|v| v.trim().parse().unwrap())
-                    })
-                    .unwrap_or(0);
-                if rest.len() >= length {
-                    break;
-                }
-            }
-            if n == 0 {
+/// Reads one HTTP request (head and body) from `stream`.
+pub(crate) fn read_request(stream: &mut std::net::TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        request.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&request);
+        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+            let length: usize = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap_or(0);
+            if rest.len() >= length {
                 break;
             }
         }
+        if n == 0 {
+            break;
+        }
+    }
+    String::from_utf8(request).unwrap()
+}
+
+/// A stand-in relay at `path` on this computer: answers one request with
+/// `status` and `body`; returns its address and, once joined, what it received.
+pub(crate) fn relay_at(
+    path: &str,
+    status: u16,
+    body: &'static str,
+) -> (String, std::thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}{path}", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
         write!(
             stream,
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
-        String::from_utf8(request).unwrap()
+        request
     });
     (url, thread)
+}
+
+/// Answers one request at `/report` with `status` and `body`; returns what it received.
+fn relay_once(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    relay_at("/report", status, body)
 }
 
 #[test]
@@ -496,6 +512,11 @@ fn a_repeat_and_the_relays_refusals_are_told_apart() {
 fn the_app_has_a_relay_address_and_this_computer_a_system_description() {
     assert!(RELAY_URL.starts_with("https://"));
     assert!(RELAY_URL.ends_with("/report"));
+    // The tests' own address when they set one, otherwise the relay's.
+    match std::env::var(RELAY_URL_ENV) {
+        Ok(set) if !set.is_empty() => assert_eq!(relay_url(), set),
+        _ => assert_eq!(relay_url(), RELAY_URL),
+    }
     let info = app_info("0.3.1", InstallKind::Other);
     assert!(["windows", "macos", "linux"].contains(&info.os.as_str()));
     assert!(["x86_64", "aarch64"].contains(&info.arch.as_str()));
@@ -507,4 +528,47 @@ fn the_app_has_a_relay_address_and_this_computer_a_system_description() {
         "{}",
         info.os_version
     );
+}
+
+#[test]
+fn a_panic_inside_a_context_carries_its_lines_after_the_frames() {
+    let app = ReportApp {
+        version: "0.6.0".into(),
+        os: "linux".into(),
+        os_version: "24.04".into(),
+        arch: "x86_64".into(),
+        install_kind: crate::updates::InstallKind::AppImage,
+    };
+    let lines = std::sync::Arc::new(vec![
+        "+1.000s sent game=1 kind=move seq=3".to_owned(),
+        "+1.100s receipt game=1 here=true latencyMs=100 seq=3".to_owned(),
+    ]);
+    let inside = with_panic_context(lines, || {
+        panic_report(
+            app.clone(),
+            "boom",
+            Some(("src/online/session.rs", 10, 5)),
+            "",
+            &Personal::default(),
+            false,
+        )
+    });
+    assert_eq!(inside.error.module, "online");
+    assert!(
+        inside.error.stack.ends_with("seq=3"),
+        "{}",
+        inside.error.stack
+    );
+    assert!(inside.error.stack.contains("context (newest last):"));
+    // Outside, nothing is added; the fingerprint is the same panic's.
+    let outside = panic_report(
+        app,
+        "boom",
+        Some(("src/online/session.rs", 10, 5)),
+        "",
+        &Personal::default(),
+        false,
+    );
+    assert!(!outside.error.stack.contains("context"));
+    assert_eq!(inside.error.fingerprint, outside.error.fingerprint);
 }

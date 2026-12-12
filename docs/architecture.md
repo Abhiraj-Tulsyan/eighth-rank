@@ -170,6 +170,68 @@ second. On a normal exit the app also kills every engine explicitly.
 - **No engine runs for it:** the analysis, hints, move feedback, the safety view, the review and
   blindfold are all for games against the computer only.
 
+## Play a friend online (Beta)
+
+The design is [online-play.md](online-play.md); the window's commands and events are
+[online-bindings.md](online-bindings.md); how it can fail and how that is tested is
+[online-testing.md](online-testing.md). Rust does all the networking and cryptography; the
+window (`src/features/online/`) holds the rules of chess and works the game out from the log.
+
+- **The game is a pure function of its log** (`log.ts`). Rust sends the whole ordered log of the
+  game each time it changes, with `settled` and `horizon`. Moves are taken in ply order, never in
+  stamp order, so a stamp resent or corrected later can never make a good move look illegal; the
+  stamps time the clocks (`onlineClock.ts`, the formula of online-play.md §6: the relay keeps the
+  time, with 0.5 s for the network) and place offers, resignations, aborts and flag claims between
+  the moves, by `(stamp, sender, seq)`. A flag or an abort, decided from a message not coming, is
+  final only on a settled log whose horizon is past it; until then the screen says it is waiting
+  for confirmation. Both apps run the same code on the same log, so they show the same game.
+- **Chat** (`chat.ts`, `OnlineChat.tsx`): a chat message travels in the same log as the game
+  (Rust's `chat`, type `0x60`), so it is encrypted, sequenced, acknowledged and resent like a
+  move; `log.ts` leaves it out of the game. The store keeps the room's conversation in memory
+  (across rematches), the friend's messages hidden while muted, and a count of what came while
+  the panel was folded or the game not shown. The limits (100 characters, 200 bytes of UTF-8, one
+  line, one a second) are checked in the window and again in Rust (`message.rs`, `session.rs`),
+  which also refuses chat while 8 frames wait, so the game always has room. Chat is never saved:
+  the session file keeps a chat entry's place, never its words (`log.rs`), and the diary notes
+  only `kind=chat`.
+- **Codes** (`code.ts`): what a person types is read with Crockford's rules, and the Luhn mod 32
+  check symbol catches every single typing mistake before anything is sent (the same algorithm
+  and fixtures as `src-tauri/src/online/code.rs`).
+- **The store** (`onlineStore.ts`) follows the dialog (the version gate, Create, Join) and the
+  session: the log, what this app sent and the relay has not stamped yet (shown at once), the
+  connection, the friend away or lost, how far your last move got. Your own clock counts your
+  think time on this computer, but never shows more than the relay will grant (the deadline less
+  the one-way delay). `backend.ts` is the one place that calls the Rust commands; tests and the
+  browser test build swap in a stand-in (`src/test/e2e/onlineMock.ts`).
+- **In the background** (`onlineService.ts`, started with the other game services): the friend's
+  flag is claimed when relay time passes their deadline, and the game is saved in Games as a
+  `two_player` row with `{"opponent":"online",…}` in its setup, White and Black as "You" and
+  "Friend" (no migration), keyed by the room's start (`started.startedAt`) so a game returned to
+  after a restart keeps its row. The games list says which rows are online games
+  (`GameSummary.online`, read by Rust from the setup); the Games page marks them Online and opens
+  them in Analysis.
+- **The screens** (`OnlineDialog.tsx`, `CreateGame.tsx`, `JoinGame.tsx`, `OnlineGame.tsx`,
+  `OnlineStart.tsx`) reuse the Play page's time-control tiles (`TimeControlTiles.tsx`), board,
+  clock bars and move list. The Play route shows the online game while one is open; leaving it
+  mid-game only closes the view. Closing the window during an online game is held by Rust (the
+  event `online-close-requested`); the window asks "Leave the game? Your clock keeps running."
+  and, if the person agrees, calls `online_close_window` (the session stays saved, the friend
+  sees you away). The update dialog and Settings → Updates wait while an online game goes on.
+- **Rust** (`src-tauri/src/online/`): `code.rs` (codes and the check symbol), `pake.rs` (our
+  `Pake` interface; SPAKE2 behind it), `keys.rs` (HKDF keys per game and direction, key
+  confirmation), `frame.rs` (the 296-byte XChaCha20-Poly1305 frame), `message.rs` (one strict
+  encoding per message), `relay.rs` (the relay's addresses, control messages and close codes),
+  `log.rs` (one game's log: order, stamps, acknowledgements, the horizon), `session.rs` (the
+  whole protocol as a state machine without input or output: time is passed in, actions come
+  out), `runner.rs` (one task per room owns the session and its connection; nothing shared behind
+  an async lock), `transport.rs` (the WebSocket), `saved.rs` (the session file: written and
+  flushed before any frame leaves, outside the database so never in a backup, readable by this
+  user only, one copy of the app at a time through a lock file), `gate.rs` (the version gate) and
+  `diary.rs` (the connection diary for "Copy diagnostics" and error reports: labels and numbers,
+  never a move, code, key or ticket). The test-only cargo feature `online-test` adds the local
+  relay, the skipped gate, window titles and placement, and `online_test_log`; a release check
+  keeps it out of releases.
+
 ## Learn: Basics
 
 - **Lessons are data.** `src/features/learn/basics/lessons.ts` holds the 16 lessons; each
@@ -226,6 +288,16 @@ second. On a normal exit the app also kills every engine explicitly.
 - **Holding the draw** (`practice.ts`): the computer's move is Stockfish's best reply from the
   search that judged the learner's move. After a losing move it is played and the game stops, to
   be taken back. A draw by the rules or the step's number of moves without a losing one is held.
+- **Trying moves on a question** (`tryMoves.ts`): while a question is open (and after it is
+  answered) the board is free for both sides in turn: legal moves only, the game ending by the
+  position alone (checkmate, stalemate, a dead position; not repetition, as on the analysis
+  board). Each position the line reaches is searched as the verdicts are (depth 16, a fresh
+  start, one position at a time, in the order played), and each move gets the move-feedback
+  mark through `moveQuality.ts`'s `newJudgements`, the engine's line counting the material it
+  wins. Stockfish's answers are kept per position, so going back and trying the same move marks
+  it at once. The evaluation is never shown: a 0.0 would give the answer away. Answering puts
+  the board back on the lesson's position, which the explanation is about. A question whose
+  position is already over by the rules (a dead position, stalemate) has nothing to try.
 - **Progress** is one setting, `learn.draws`, the same shape as Basics' (no migration).
 
 ## Learn: Board vision
@@ -378,6 +450,7 @@ eighth-rank/
 │   │   ├── coach/              the coach's sentences and the safety view (exact chess logic)
 │   │   ├── game/               game state, SAN move list, game-end rules
 │   │   ├── learn/              the basics (basics/), board vision (vision/), openings, endgames, theoretical draws (draws/), World Championship games
+│   │   ├── online/             play a friend online: the game from its log, the clocks, codes, store, screens
 │   │   │   └── data/           the bundled opening list and games (sources in its README)
 │   │   ├── settings/
 │   │   └── updates/            Settings → Updates: checking, installing, the notice, the start-up dialog
@@ -388,6 +461,7 @@ eighth-rank/
 │   ├── src/
 │   │   ├── commands.rs         functions the frontend can call
 │   │   ├── updates.rs          in-app updates: check, verify, back up, install
+│   │   ├── window_fit.rs       the window fitted to its screen before it is shown
 │   │   ├── engine/             engine registry and process sessions
 │   │   └── db/                 connection, migrations, backups, settings
 │   ├── migrations/             0001_initial.sql … (frozen once merged)

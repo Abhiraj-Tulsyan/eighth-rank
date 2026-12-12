@@ -5,6 +5,7 @@ import {
   IconChevronDown,
   IconCpu,
   IconHistory,
+  IconMessageReport,
   IconPuzzle,
   IconSchool,
   IconSettings,
@@ -19,6 +20,9 @@ import { PageBreaker, pageErrorCaught, TestErrorHooks } from "@/features/errors/
 import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
 import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
+import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
+import { ReportIssueDialog } from "@/features/report/ReportIssueDialog";
+import { useReportIssueStore } from "@/features/report/reportIssueStore";
 import { UpdateDialog } from "@/features/updates/UpdateDialog";
 import classes from "./AppLayout.module.css";
 import { StatusBar } from "./StatusBar";
@@ -146,7 +150,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             </Text>
           </Group>
         </AppShell.Section>
-        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines and Settings stay below. */}
+        {/* Scrolls when it does not fit (a small window, large text, Learn's sections shown); Engines, Settings and Report an issue stay below. */}
         <AppShell.Section
           grow
           component={ScrollArea}
@@ -187,6 +191,16 @@ export function AppLayout({ children }: { children: ReactNode }) {
             {BOTTOM.map((item) => (
               <NavItem key={item.to} {...item} active={pathname === item.to} />
             ))}
+            {/* Not a page: it opens a dialog over the page shown. */}
+            <NavLink
+              component="button"
+              type="button"
+              label="Report an issue"
+              leftSection={<IconMessageReport size={18} />}
+              aria-haspopup="dialog"
+              onClick={() => useReportIssueStore.getState().open()}
+              data-testid="nav-report-issue"
+            />
           </nav>
         </AppShell.Section>
       </AppShell.Navbar>
@@ -200,7 +214,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
       </AppShell.Main>
       <VoiceOffer />
       <ErrorReportDialog />
+      <ReportIssueDialog />
       <UpdateDialog />
+      <OnlineCloseConfirm />
       <TestErrorHooks />
 
       <AppShell.Footer>

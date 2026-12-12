@@ -3,10 +3,10 @@
 /** "At most 16 KB". */
 export const MAX_BODY_BYTES = 16 * 1024;
 
-const OS = ["windows", "macos", "linux"] as const;
-const ARCH = ["x86_64", "aarch64"] as const;
+export const OS = ["windows", "macos", "linux"] as const;
+export const ARCH = ["x86_64", "aarch64"] as const;
 const INSTALL_KIND = ["windowsSetup", "windowsMsi", "macApp", "appImage", "deb", "rpm", "other"] as const;
-const KIND = ["js", "render", "panic", "crash"] as const;
+const KIND = ["js", "render", "panic", "crash", "online"] as const;
 
 export interface Report {
   schema: 1;
@@ -28,16 +28,16 @@ export interface Report {
 }
 
 /** semver.org's regular expression for a version (2.0.0, "Is there a suggested regular expression"). */
-const SEMVER =
+export const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
 /** Characters, as the app counts them (Unicode code points, not UTF-16 units). */
-const length = (text: string) => [...text].length;
+export const length = (text: string) => [...text].length;
 const lines = (text: string) => text.split(/\r\n|\r|\n/).length;
 
-type Rule = (value: unknown) => boolean;
-const isString = (value: unknown): value is string => typeof value === "string";
-const oneOf =
+export type Rule = (value: unknown) => boolean;
+export const isString = (value: unknown): value is string => typeof value === "string";
+export const oneOf =
   (allowed: readonly string[]): Rule =>
   (value) =>
     isString(value) && allowed.includes(value);
@@ -46,9 +46,11 @@ const matches =
   (value) =>
     isString(value) && pattern.test(value);
 
+/** A version of the app: semver, at most 64 characters (no version is longer; the limit keeps the counts table small). */
+export const isVersion: Rule = (v) => isString(v) && v.length <= 64 && SEMVER.test(v);
+
 const APP: Record<keyof Report["app"], Rule> = {
-  // A version longer than 64 characters is no version of the app; the limit keeps the counts table small.
-  version: (v) => isString(v) && v.length <= 64 && SEMVER.test(v),
+  version: isVersion,
   os: oneOf(OS),
   osVersion: matches(/^[A-Za-z0-9._ -]{1,40}$/),
   arch: oneOf(ARCH),
@@ -68,7 +70,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** A field's rule, or the fields of an object inside the report. */
-type Fields = { [key: string]: Rule | Fields };
+export type Fields = { [key: string]: Rule | Fields };
 
 const REPORT: Fields = {
   schema: (v) => v === 1,
@@ -79,7 +81,7 @@ const REPORT: Fields = {
 const OPTIONAL = new Set(["test"]);
 
 /** The first problem with `value`, or null. Unknown fields, at any level, are problems. */
-function check(value: unknown, fields: Fields, path: string): string | null {
+export function check(value: unknown, fields: Fields, path: string): string | null {
   if (!isObject(value)) return `${path || "the report"} must be an object`;
   const at = (key: string) => (path ? `${path}.${key}` : key);
   for (const key of Object.keys(value)) {

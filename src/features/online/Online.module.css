@@ -1,0 +1,202 @@
+/* The game code: large, even-width symbols in a rectangle, easy to read out and to copy. */
+.code {
+  display: inline-block;
+  padding: 6px 12px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  user-select: all;
+}
+
+/* What is typed in the Join box: the same even-width symbols. */
+.codeInput input {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 1.15rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* "5+3, you play Black": the invitation, before Join. */
+.invitation {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+/* The connection line under the status: quiet and small; a neutral warning when slow or away. */
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  font-variant-numeric: tabular-nums;
+}
+
+.connection::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--mantine-color-teal-6);
+}
+
+.connection[data-tone="slow"],
+.connection[data-tone="away"],
+.connection[data-tone="waiting"] {
+  color: light-dark(var(--mantine-color-yellow-9), var(--mantine-color-yellow-4));
+}
+
+.connection[data-tone="slow"]::before,
+.connection[data-tone="away"]::before,
+.connection[data-tone="waiting"]::before {
+  background: var(--mantine-color-yellow-6);
+}
+
+/* A question from the friend (a draw, a rematch) or about the game: a rectangle with its answers. */
+.question {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  margin-top: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+/* "Return to your online game" on the Play page. */
+.returnBanner {
+  margin: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0;
+}
+
+/* "You vs Friend 5+3 Beta": wraps onto a second line rather than cutting a name off. */
+.players {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+.players > span {
+  white-space: nowrap;
+}
+
+/*
+ * The chat under the move list: a header that folds it (with a count of what came
+ * meanwhile) and Mute; the messages, a few lines high, scrolling; the box and Send.
+ */
+/* On a short window the messages give up height first (down to two lines), then the move list. */
+.chat {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.chatHeader {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  padding: 4px var(--mantine-spacing-sm);
+}
+
+.chatToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 4px 2px 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.chatBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: var(--mantine-spacing-xs);
+}
+
+.chatLines {
+  flex: 1 1 auto;
+  max-height: 7.5rem;
+  min-height: 2.7em;
+  overflow-y: auto;
+  padding: 0 var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.35;
+}
+
+.chatLine {
+  margin: 0 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.chatWho {
+  margin-right: 6px;
+  font-weight: 600;
+}
+
+.chatLine[data-from="you"] .chatWho {
+  color: var(--mantine-color-teal-8);
+}
+
+/* A message's own direction (Hebrew, Arabic…) never reorders what is around it. */
+.chatText {
+  unicode-bidi: isolate;
+}
+
+.chatLine[data-state="sending"] .chatText {
+  color: var(--mantine-color-dimmed);
+}
+
+.chatSending {
+  margin-left: 6px;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.chatForm {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--mantine-spacing-sm);
+}
+
+.chatInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.chatCounter {
+  padding: 0 8px 0 4px;
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  font-variant-numeric: tabular-nums;
+}
+
+.chatCounter[data-low] {
+  color: light-dark(var(--mantine-color-orange-8), var(--mantine-color-orange-4));
+  font-weight: 600;
+}

@@ -49,6 +49,17 @@ export function exampleReport() {
   };
 }
 
+/** A report from "Report an issue" (docs/error-reports.md, "Report an issue"). */
+export function exampleUserReport() {
+  return {
+    schema: 1,
+    app: { version: "0.6.0", os: "windows", arch: "x86_64" },
+    title: "The clock does not stop after checkmate",
+    description: "I played a friend here. After the mate the clock kept running.\nIt stopped when I left.",
+    test: false,
+  };
+}
+
 export class Clock {
   ms = Date.UTC(2026, 11, 11, 12, 0, 0);
   now = () => this.ms;
