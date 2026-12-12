@@ -547,6 +547,41 @@ describe("the monthly voice budget (protocol §11)", () => {
     expect(b.sql.db.prepare("SELECT * FROM voice_lease").all()).toEqual([]);
   });
 
+  test("a seat back on a new connection finds its part (/voice/seat); the end closes what the room did not (a seat away)", async () => {
+    const b = voiceBudget();
+    expect((await b.call("/voice/seat", { room: ROOM, seat: 0 })).body).toEqual({ ok: false, reason: "none" });
+    await b.call("/voice/start", { room: ROOM, call: CALL });
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 0, session: "s-a", mids: ["0", "r1"] });
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 1, session: "s-b", mids: ["a1"] });
+    expect((await b.call("/voice/seat", { room: ROOM, seat: 0 })).body).toEqual({
+      ok: true,
+      call: CALL,
+      session: "s-a",
+      mids: ["0", "r1"],
+      leaseEnd: T0 + LEASE_MS,
+    });
+    // A replacement records the seat's new session in place of the old one.
+    await b.call("/voice/sessions", { room: ROOM, call: CALL, seat: 1, session: "s-c", mids: ["n1"] });
+    expect((await b.call("/voice/seat", { room: ROOM, seat: 1 })).body).toMatchObject({
+      session: "s-c",
+      mids: ["n1"],
+    });
+    expect((await b.call("/voice/seat", { room: "9ZZZZ", seat: 1 })).body).toEqual({ ok: false, reason: "none" });
+    for (const bad of [{ room: ROOM }, { room: ROOM, seat: 2 }, { room: "x", seat: 0 }]) {
+      expect((await b.call("/voice/seat", bad)).status).toBe(400);
+    }
+    // A lease past its end is no part to come back to.
+    vi.setSystemTime(T0 + LEASE_MS);
+    expect((await b.call("/voice/seat", { room: ROOM, seat: 0 })).body).toEqual({ ok: false, reason: "none" });
+    vi.setSystemTime(T0 + 1);
+    // The room closed s-a itself; s-c (the seat away) is closed here, once.
+    api.requests.length = 0;
+    await b.call("/voice/end", { room: ROOM, call: CALL, closed: ["s-a"] });
+    expect(api.lines()).toEqual(["PUT sessions/s-c/tracks/close"]);
+    expect(api.requests[0]?.body).toEqual({ tracks: [{ mid: "n1" }], force: true });
+    expect((await b.call("/voice/seat", { room: ROOM, seat: 1 })).body).toEqual({ ok: false, reason: "none" });
+  });
+
   test("the alarm with the API failing, or the secret gone: the lease ends all the same", async () => {
     const b = voiceBudget();
     await b.call("/voice/start", { room: ROOM, call: CALL });

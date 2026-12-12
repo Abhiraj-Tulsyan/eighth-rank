@@ -5,7 +5,10 @@
  * through Miniflare's `outboundService` (test/workerd/harness.ts). It checks
  * the bearer and the app id, keeps sessions and their tracks as the SFU would
  * (publish, subscribe to a published track, renegotiate, close), records every
- * request, and can be told to fail a call.
+ * request, and can be told to fail a call. Like Cloudflare ("Serialize
+ * mutations that target the same SFU session … 406"), a session takes one
+ * offer at a time: a subscription made while the session's last offer still
+ * waits for its renegotiation is refused 406.
  */
 
 import { REALTIME_API } from "../src/voice";
@@ -148,6 +151,9 @@ export class FakeRealtime {
     return this.answer(request.method, path, body as Record<string, unknown> | null);
   }
 
+  /** Sessions whose last offer waits for its renegotiation. */
+  private readonly waiting = new Set<string>();
+
   private answer(method: string, path: string, body: Record<string, unknown> | null): Response {
     if (method === "POST" && path === "sessions/new") {
       const id = `5e55${String(this.nextSession++).padStart(28, "0")}`;
@@ -174,6 +180,7 @@ export class FakeRealtime {
         });
       }
       if (first?.location === "remote") {
+        if (this.waiting.has(session)) return json(406, { errorCode: "session_error" });
         const remote = this.sessions.get(String(first.sessionId));
         const published = remote?.find(
           (t) => t.location === "local" && t.trackName === first.trackName && !t.closed,
@@ -187,6 +194,7 @@ export class FakeRealtime {
         }
         const mid = `r${this.nextMid++}`;
         tracks.push({ mid, location: "remote", trackName: String(first.trackName), closed: false });
+        this.waiting.add(session);
         return json(200, {
           requiresImmediateRenegotiation: true,
           sessionDescription: { type: "offer", sdp: sdp("offer", session, mid) },
@@ -199,6 +207,7 @@ export class FakeRealtime {
       const d = body?.sessionDescription as Record<string, unknown> | undefined;
       if (d?.type !== "answer" || typeof d.sdp !== "string")
         return json(400, { errorCode: "invalid_params" });
+      this.waiting.delete(session);
       return json(200, {});
     }
     if (method === "PUT" && m[2] === "tracks/close") {

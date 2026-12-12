@@ -90,7 +90,9 @@ number it keeps, how they are counted, and how to read them.
 | `voice.checks` | `voice-check`s answered (a call about to ring) |
 | `voice.calls` | calls that started (a lease of the monthly voice budget was taken) |
 | `voice.refused.month`, `voice.refused.off`, `voice.refused.service` | voice refused: the month's limit reached, voice off (a setting missing or not valid), or Cloudflare's API failed |
-| `voice.ended.hangup`, `voice.ended.left`, `voice.ended.maxLength`, `voice.ended.expired`, `voice.ended.error`, `voice.ended.replaced` | calls ended: hung up, a seat left the room, the longest call reached, a lease nobody renewed (the Budget's alarm), an API failure, or a new call in the room |
+| `voice.ended.hangup`, `voice.ended.left`, `voice.ended.maxLength`, `voice.ended.expired`, `voice.ended.error`, `voice.ended.replaced` | calls ended: hung up, a seat left the room (closed by its app or the relay; a lost connection keeps the call), the longest call reached, a lease nobody renewed (the Budget's alarm), an API failure, or a new call in the room |
+| `voice.replaced` | a seat's lost voice connection replaced by a new session (`voice-replace`) |
+| `voice.rebuilt` | a seat back on a new connection that found its part of the room's call in the Budget's ledger |
 | `voice.listenerMinutes` | minutes of calls, counted once per listener (a 1-to-1 call of 10 minutes adds 20) |
 | **Errors** | |
 | `errors.exception`, `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: an unexpected error, the Budget object unreachable, a missing setting. Never with data. |

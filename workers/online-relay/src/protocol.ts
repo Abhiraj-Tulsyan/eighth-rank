@@ -40,7 +40,7 @@ export const CONTROL_MAX = 256;
 /** …except voice messages (they carry an SDP offer or answer): at most this many. */
 export const VOICE_CONTROL_MAX = 4096;
 /** The voice messages an app may send (docs/online-relay-protocol.md, "Voice"). */
-export const VOICE_TYPES = ["voice-check", "voice-open", "voice-answer", "voice-close"] as const;
+export const VOICE_TYPES = ["voice-check", "voice-open", "voice-answer", "voice-replace", "voice-close"] as const;
 export type VoiceType = (typeof VOICE_TYPES)[number];
 export const isVoiceType = (type: string): type is VoiceType =>
   (VOICE_TYPES as readonly string[]).includes(type);
