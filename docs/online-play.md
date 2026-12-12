@@ -670,6 +670,7 @@ and no take-backs.
 | Wrong secret | The code is burned and the creator gets a new one. The joiner is told: "That code did not work." |
 | Typing mistake | Caught by the check character, before connecting. |
 | Relay restart or object eviction | Cloudflare closes the sockets (V5). The apps resume with tickets, and resent frames keep their stamps. The downtime is charged to the side to move. |
+| The relay keeps failing (4500) | Each relay error is reported once and retried, but the third within 10 minutes ends the game (0.7.1): "The online play server had a problem. You can return to this game later." It stays saved, in Games and to return to. A relay bug that repeats would otherwise keep one stuck game reconnecting for hours (about a quarter of the free plan's daily requests in 12 hours). |
 | Relay deployed with new code | Hibernated sockets stay connected. A forced update closes them (V3), and the apps resume as above. |
 | Clock skew between computers | Has no effect ([§6](#6-who-keeps-time)). |
 | Duplicate, out-of-order or replayed frame | Dropped, buffered or rejected ([§8](#8-reliability)). A frame from another game, room or direction does not decrypt. |

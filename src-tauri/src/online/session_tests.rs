@@ -673,6 +673,62 @@ fn a_second_protocol_close_ends_the_game_with_one_report() {
     assert!(second.contains(&Action::Finished));
 }
 
+/// The relay's own error (4500) is retried, but not for ever: the third
+/// within 10 minutes ends the game, kept to return to later ("The online play
+/// server had a problem. You can return to this game later."), and is
+/// reported once. Errors further apart are each retried.
+#[test]
+fn a_third_relay_error_within_ten_minutes_ends_the_game_kept_to_return_to() {
+    let mut net = Net::started(20, (30, 30));
+    let start = net.now;
+    let s = net.apps[0].session.as_mut().unwrap();
+    let close = |s: &mut Session, at: u64| {
+        s.handle(
+            at,
+            Input::Closed {
+                code: Some(4500),
+                no_pong: false,
+            },
+        )
+    };
+    let back = |s: &mut Session, at: u64| {
+        let tick = s.handle(at + 20_000, Input::Tick);
+        assert!(
+            tick.iter().any(|a| matches!(a, Action::Connect { .. })),
+            "reconnects after a relay error"
+        );
+        s.handle(at + 20_100, Input::Connected);
+    };
+    // Two errors, then one 10 minutes after the first: each is retried.
+    for at in [start, start + 300_000, start + 600_000] {
+        let out = close(s, at);
+        assert!(!out.contains(&Action::Finished), "{at}");
+        assert!(out.iter().any(|a| matches!(
+            a,
+            Action::Emit(OnlineEvent::Connection {
+                state: crate::online::events::ConnectionState::Reconnecting,
+                ..
+            })
+        )));
+        back(s, at);
+    }
+    // A third within 10 minutes of the second: the game ends, saved.
+    let out = close(s, start + 610_000);
+    assert!(out.contains(&Action::Finished));
+    assert!(out.contains(&Action::Emit(OnlineEvent::Ended {
+        reason: OnlineEnd::RelayError
+    })));
+    assert!(
+        out.iter().any(|a| matches!(a, Action::Save(_))),
+        "the game stays saved, to be returned to"
+    );
+    assert!(!out.contains(&Action::DeleteSaved));
+    assert!(s.ended());
+    // Reported once in the session (the first error), never again.
+    assert!(!out.iter().any(|a| matches!(a, Action::Report(_))));
+    assert!(s.handle(start + 700_000, Input::Tick).is_empty());
+}
+
 #[test]
 fn network_weather_files_no_report() {
     // Drops, reconnects, restarts, sleep and the friend away are not

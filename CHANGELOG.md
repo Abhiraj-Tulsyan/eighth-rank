@@ -141,6 +141,10 @@ All notable changes are listed here. The format follows
   run out of time before their acceptance reached it: you saw a win on time, your friend a draw.
   Your app now waits for everything your friend sent while you were away before it decides a
   flag.
+- **Online games stop reconnecting to a server that keeps failing.** After an error on the online
+  play server the app tried again for ever; a fault that repeated could keep one game reconnecting
+  for hours. The third server error within 10 minutes now ends the game with "The online play
+  server had a problem. You can return to this game later.", and the game stays saved.
 - **Online games: both pressing Rematch at the same moment starts the rematch.** The two offers
   crossed, both screens showed the rematch as agreed, and the next game never started (since
   0.6.0). Your app now answers the crossing offer for you, and the rematch begins.

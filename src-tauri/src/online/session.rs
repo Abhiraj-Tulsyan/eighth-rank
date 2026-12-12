@@ -84,6 +84,13 @@ pub const BACKOFF_LAST: u64 = 10_000;
 pub const LEAVE_WAIT: u64 = 3_000;
 /// After a failed save, the next try (nothing is sent meanwhile).
 pub const SAVE_RETRY: u64 = 5_000;
+/// The relay's own errors (4500) are retried, but this many within
+/// [`RELAY_ERROR_WINDOW`] end the game: a relay bug that repeats would
+/// otherwise keep a stuck game reconnecting for hours, using up the free
+/// plan's requests (docs/online-play.md §14). The game stays saved, to be
+/// returned to later.
+pub const RELAY_ERRORS_MAX: usize = 3;
+pub const RELAY_ERROR_WINDOW: u64 = 600_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
 pub const RESEND_RATE: f64 = 4.0;
@@ -292,6 +299,9 @@ pub struct Session {
     /// When the relay last closed us with 4400 (resumed once; a second
     /// within 10 minutes ends the session).
     protocol_closed_at: Option<u64>,
+    /// When the relay closed us with 4500 (its own error) in the last
+    /// [`RELAY_ERROR_WINDOW`]: the [`RELAY_ERRORS_MAX`]th ends the game.
+    relay_errors: VecDeque<u64>,
     friend_here: bool,
     pacer: Pacer,
     resend_pacer: Pacer,
@@ -420,6 +430,7 @@ impl Session {
             attempt: 0,
             reconnect_at: None,
             protocol_closed_at: None,
+            relay_errors: VecDeque::new(),
             friend_here: false,
             pacer: Pacer::new(now),
             resend_pacer: Pacer::with(now, RESEND_BURST, RESEND_RATE),
@@ -1129,7 +1140,12 @@ impl Session {
                 Closed::RateLimited => self.schedule_reconnect(now),
                 Closed::RelayError => {
                     self.report(now, Problem::RelayError);
-                    self.schedule_reconnect(now);
+                    if self.relay_error_again(now) {
+                        // The relay keeps failing: stop, the game kept to return to.
+                        self.end(now, OnlineEnd::RelayError);
+                    } else {
+                        self.schedule_reconnect(now);
+                    }
                 }
                 Closed::Protocol if self.first_protocol_close(now) => {
                     // Once: resume; a second time ends the game (and is reported).
@@ -1276,6 +1292,20 @@ impl Session {
             .is_none_or(|t| now.saturating_sub(t) >= 600_000);
         self.protocol_closed_at = Some(now);
         first
+    }
+
+    /// Notes a 4500 close; whether it is the [`RELAY_ERRORS_MAX`]th within
+    /// [`RELAY_ERROR_WINDOW`] (then the game ends).
+    fn relay_error_again(&mut self, now: u64) -> bool {
+        while self
+            .relay_errors
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= RELAY_ERROR_WINDOW)
+        {
+            self.relay_errors.pop_front();
+        }
+        self.relay_errors.push_back(now);
+        self.relay_errors.len() >= RELAY_ERRORS_MAX
     }
 
     fn schedule_reconnect(&mut self, now: u64) {
