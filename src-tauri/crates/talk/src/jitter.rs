@@ -3,7 +3,9 @@
 //! then one frame every 20 ms: the packet for that moment, else the next
 //! packet's FEC, else concealment. A packet after its moment is late
 //! (dropped, and the delay grows a frame); a buffer that stays deeper than
-//! needed drops a frame.
+//! needed drops a frame. When nothing has come late for [`CALM_POPS`] frames
+//! (2 s), the delay aimed for comes down a frame: a network that was jittery
+//! for a while and is calm again does not keep the delay it needed then.
 //!
 //! The sender's time can fall behind ours for good: its computer stalled
 //! and dropped some sound (a microphone that took its time to open, a busy
@@ -28,6 +30,9 @@ const RESYNC_FRAMES: u64 = 50;
 /// Late packets in a row, with the delay at its most, that mean the sender's
 /// time fell behind ours for good.
 pub const LATE_RUN: u32 = 3;
+/// Frames played with nothing late (2 s) after which the delay aimed for
+/// comes down a frame.
+pub const CALM_POPS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Play {
@@ -61,6 +66,8 @@ pub struct Jitter {
     popped: Option<u64>,
     /// Late packets in a row with the delay at its most.
     late_run: u32,
+    /// Frames played since the last late packet.
+    calm: u32,
 }
 
 impl Jitter {
@@ -109,6 +116,7 @@ impl Jitter {
             return Push::Accepted;
         }
         if ts < next {
+            self.calm = 0;
             if self.target < MAX_FRAMES {
                 self.target += 1;
                 self.stretch = true;
@@ -146,6 +154,12 @@ impl Jitter {
             self.stretch = false;
             self.popped = None;
             return Play::Conceal;
+        }
+        // Calm for a while: aim a frame lower (the buffer then plays down to it).
+        self.calm += 1;
+        if self.calm >= CALM_POPS && self.target > TARGET_FRAMES {
+            self.target -= 1;
+            self.calm = 0;
         }
         // Too deep for a while: skip a frame (the sender's clock runs fast,
         // or a burst came in).
@@ -404,6 +418,33 @@ mod tests {
         assert_eq!(j.pop(), Play::Conceal);
         assert_eq!(j.pop(), Play::Recover(p(6)));
         assert_eq!(j.pop(), Play::Packet(p(6)));
+    }
+
+    /// After late packets raised the delay, 2 s with nothing late bring it
+    /// down a frame at a time, to where it started (not below).
+    #[test]
+    fn a_calm_network_brings_the_delay_back_down() {
+        let mut j = Jitter::new();
+        j.push(ts(0), p(0));
+        for _ in 0..4 {
+            j.pop();
+        }
+        for _ in 0..3 {
+            assert_eq!(j.push(ts(0), p(0)), Push::Late);
+        }
+        assert_eq!(j.target(), TARGET_FRAMES + 3);
+        // In time from now on (frame 4 is next), each frame just before its
+        // moment: never late, never deep (so only the calm brings it down).
+        let mut targets = Vec::new();
+        for i in 4..4 + 5 * u64::from(CALM_POPS) {
+            j.push(ts(i), p(i));
+            j.pop();
+            targets.push(j.target());
+        }
+        let calm = CALM_POPS as usize;
+        assert_eq!(targets[calm - 3], TARGET_FRAMES + 3, "not before 2 s");
+        assert_eq!(targets[calm + 5], TARGET_FRAMES + 2);
+        assert_eq!(*targets.last().unwrap(), TARGET_FRAMES, "and never below");
     }
 
     /// A packet far from where the buffer is: the sender started again.

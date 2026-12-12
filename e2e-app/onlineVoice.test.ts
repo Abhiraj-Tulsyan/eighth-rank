@@ -137,8 +137,45 @@ function playTone(feed: string): void {
   children.push(spawn("pw-play", ["--target", feed, tone]));
 }
 
+/**
+ * How much 1 kHz the speaker held in the last second, in 20 ms pieces:
+ * `level` is their mean Goertzel power (the tone as the test plays it comes
+ * out at about 1e-3, silence at about 1e-13), `share` how many of the fifty
+ * held it (within 20 dB of that). In pieces, because a busy computer drops
+ * or conceals a frame now and then, and each is a jump in the tone's phase:
+ * one Goertzel over the whole second lost nearly all of the tone to those
+ * jumps (CI: 9.4e-7 for a second whose tone was there in 38 pieces of 50,
+ * at 5e-4).
+ */
+interface Heard {
+  level: number;
+  share: number;
+}
+
+function heardTone(x: Float64Array, rate: number): Heard {
+  const piece = Math.round(rate / 50);
+  let sum = 0;
+  let withTone = 0;
+  let pieces = 0;
+  for (let at = 0; at + piece <= x.length; at += piece) {
+    const p = toneLevel(x.subarray(at, at + piece), rate, 1_000);
+    sum += p;
+    pieces += 1;
+    if (p > 1e-5) withTone += 1;
+  }
+  return pieces === 0 ? { level: 0, share: 0 } : { level: sum / pieces, share: withTone / pieces };
+}
+
+const said = (h: Heard) => `${h.level.toExponential(2)} (tone in ${Math.round(h.share * 100)}%)`;
+
+/** Has `h` the friend's tone: well above `quiet`, in at least a quarter of the second. */
+function expectHeard(h: Heard, quiet: Heard, what: string): void {
+  expect(h.level, what).toBeGreaterThan(20 * quiet.level + 1e-6);
+  expect(h.share, `${what}: in at least a quarter of the last second`).toBeGreaterThanOrEqual(0.25);
+}
+
 /** Records the test speaker for `ms` and says how much 1 kHz it held (the last second). */
-async function speakerTone(ms: number): Promise<number> {
+async function speakerTone(ms: number): Promise<Heard> {
   const file = join(mkdtempSync(join(dir, "rec-")), "out.wav");
   const recorder = spawn("pw-record", [
     "-P",
@@ -158,7 +195,7 @@ async function speakerTone(ms: number): Promise<number> {
   recorder.kill("SIGINT");
   await exited;
   const { data, rate } = samples(file);
-  return toneLevel(data.subarray(Math.max(0, data.length - rate)), rate, 1_000);
+  return heardTone(data.subarray(Math.max(0, data.length - rate)), rate);
 }
 
 /** Both apps in a game, A calls, B accepts: both in the call. Screenshots go to `shots`. */
@@ -212,9 +249,11 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       // Both muted: nothing.
       await clickTestId(online.B.app, "online-call-mute");
       const muted = await speakerTone(3_000);
-      console.warn(`[real-app] 1 kHz in the speaker: A to B ${aToB}, B to A ${bToA}, both muted ${muted}`);
-      expect(aToB, "A's voice reached B's speaker").toBeGreaterThan(20 * muted + 1e-6);
-      expect(bToA, "B's voice reached A's speaker").toBeGreaterThan(20 * muted + 1e-6);
+      console.warn(
+        `[real-app] 1 kHz in the speaker: A to B ${said(aToB)}, B to A ${said(bToA)}, both muted ${said(muted)}`,
+      );
+      expectHeard(aToB, muted, "A's voice reached B's speaker");
+      expectHeard(bToA, muted, "B's voice reached A's speaker");
     }
 
     await clickTestId(online.A.app, "online-call-hang-up");
@@ -222,7 +261,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
     if (canRecord) {
       // After the hang-up the speaker is silent although the microphone still hears the tone.
-      expect(await speakerTone(2_000)).toBeLessThan(1e-4);
+      expect((await speakerTone(2_000)).level).toBeLessThan(1e-4);
     }
   }, 300_000);
 
@@ -324,10 +363,10 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       await clickTestId(online.B.app, "online-call-mute");
       const muted = await speakerTone(3_000);
       console.warn(
-        `[real-app] after reconnecting, 1 kHz: A to B ${aToB}, B to A ${bToA}, both muted ${muted}`,
+        `[real-app] after reconnecting, 1 kHz: A to B ${said(aToB)}, B to A ${said(bToA)}, both muted ${said(muted)}`,
       );
-      expect(aToB, "A's voice reached B's speaker again").toBeGreaterThan(20 * muted + 1e-6);
-      expect(bToA, "B's voice reached A's speaker again").toBeGreaterThan(20 * muted + 1e-6);
+      expectHeard(aToB, muted, "A's voice reached B's speaker again");
+      expectHeard(bToA, muted, "B's voice reached A's speaker again");
     }
     await clickTestId(online.A.app, "online-call-hang-up");
     for (const app of [online.A.app, online.B.app])
@@ -358,14 +397,16 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     // Before the switch: a tone said only into the second microphone reaches nobody.
     if (canRecord) playTone(MIC2_FEED);
     await new Promise((r) => setTimeout(r, 1_500));
-    const before = canRecord ? await speakerTone(3_000) : 0;
+    const before = canRecord ? await speakerTone(3_000) : { level: 0, share: 0 };
     await options[second]?.click();
     await waitForTestId(online.B.app, "online-call-on", 10_000);
     if (canRecord) {
       // A plays B's voice: the second microphone's tone.
       const after = await speakerTone(4_000);
-      console.warn(`[real-app] 1 kHz in the speaker: before the switch ${before}, after ${after}`);
-      expect(after, "B's new microphone reached A's speaker").toBeGreaterThan(20 * before + 1e-6);
+      console.warn(
+        `[real-app] 1 kHz in the speaker: before the switch ${said(before)}, after ${said(after)}`,
+      );
+      expectHeard(after, before, "B's new microphone reached A's speaker");
     }
     expect(await exists(online.A.app, "online-call-on")).toBe(true);
     expect(await exists(online.B.app, "online-call-on")).toBe(true);

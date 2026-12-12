@@ -16,6 +16,9 @@ use crate::{ChannelConfig, ChannelError, Event, Fallback, SignalIn, SignalOut, S
 
 /// The microphone is read at least this often.
 const POLL: Duration = Duration::from_millis(4);
+/// At most this many microphone frames (100 ms) are taken in one turn of the
+/// channel's thread, before it sees to the network, the timers and its owner.
+const MIC_FRAMES_PER_TURN: usize = 5;
 
 /// How to join, beyond the [`ChannelConfig`] (defaults for real calls).
 #[derive(Clone, Debug)]
@@ -296,7 +299,14 @@ impl Runner {
             if let Some(which) = self.audio.lost() {
                 self.device(which, None, Fallback::Lost);
             }
-            while let Some(mut frame) = self.audio.mic_frame() {
+            // A computer too busy to keep up with its microphone loses some
+            // of its sound (the device keeps the last 200 ms), never the call:
+            // reading until the microphone had nothing left, the thread never
+            // came back to the network, the timers or a Leave.
+            for _ in 0..MIC_FRAMES_PER_TURN {
+                let Some(mut frame) = self.audio.mic_frame() else {
+                    break;
+                };
                 self.echo.capture(&mut frame);
                 self.core.mic(Instant::now(), &frame);
             }
