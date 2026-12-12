@@ -1001,7 +1001,6 @@ impl crate::AudioIo for EchoingRoom {
 /// level its voice reached B's microphone; with it, what comes back to A
 /// is at least 20 dB below that (ITU-T G.168) once it has converged.
 #[test]
-#[test]
 fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
     let erle = echo_taken_out(EchoingRoom::new(120, 0.5));
     assert!(erle >= 20.0, "{erle:.1} dB");
