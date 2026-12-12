@@ -104,7 +104,7 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
   - 14 **endgame** positions to play out against Stockfish;
   - **Theoretical draws:** 10 lessons on the endings that hold, then hold them yourself against
     the computer, every move judged by Stockfish's evaluation;
-  - 1,162 **World Championship** games, 1886 to 2024.
+  - 1,175 **World Championship** games, 1886 to 2026.
 
 <p align="center">
   <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />

@@ -2286,8 +2286,9 @@ describe("learn page", () => {
     expect(within(endgames).getAllByRole("button")).toHaveLength(14);
     await userEvent.click(sections().getByRole("link", { name: "World Championships" }));
     const matches = await screen.findByRole("list", { name: "World Championship matches" });
-    expect(within(matches).getAllByRole("button")).toHaveLength(54);
+    expect(within(matches).getAllByRole("button")).toHaveLength(55);
     expect(within(matches).getByRole("button", { name: "1886 · Steinitz – Zukertort" })).toBeInTheDocument();
+    expect(within(matches).getByRole("button", { name: "2026 · Sindarov – Gukesh" })).toBeInTheDocument();
     expect(current()).toEqual(["World Championships"]);
 
     // Away and back: Learn opens the section left last.
