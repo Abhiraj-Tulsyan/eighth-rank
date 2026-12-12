@@ -2130,7 +2130,7 @@ mod ipc_tests {
         for args in [
             json!({ "puzzle": { "name": "", "fen": fen, "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
             json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": [] }, "note": null } }),
-            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5h8"] }, "note": null } }),
+            json!({ "puzzle": { "name": "Mate", "fen": fen, "solution": { "v": 1, "line": ["h5h9"] }, "note": null } }),
             json!({ "puzzle": { "name": "Mate", "fen": "nonsense", "solution": { "v": 1, "line": ["h5f7"] }, "note": null } }),
         ] {
             assert_eq!(

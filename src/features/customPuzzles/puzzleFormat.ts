@@ -5,22 +5,33 @@
  * to solve is the side to move) and the solution, `{ v: 1, line: [UCI…] }`:
  * the solver's move, the reply, the solver's… ending with the solver's.
  *
- * Every puzzle is checked by the rules when it is written and when it is read
- * (`puzzleProblem`), here with chessops and in Rust with shakmaty
- * (db/custom_puzzles.rs `check_chess`). The portable form is PGN: the name in
- * the Event tag, `[SetUp "1"]` and `[FEN "…"]` for the position, the note as
- * the comment before the moves, and the solution as the moves.
+ * Every puzzle is checked by the rules of chess here, with chessops (the
+ * app's one chess library), before it is saved and whenever a stored one is
+ * opened, played or edited (`puzzleProblem`, `storedProblem`). Rust checks
+ * only its shape (db/custom_puzzles.rs `check_shape`: a FEN's six fields, 1 to
+ * 59 UCI moves ending with the solver's), as for every position the app keeps.
+ * The portable form is PGN: the name in the Event tag, `[SetUp "1"]` and
+ * `[FEN "…"]` for the position, the note as the comment before the moves, and
+ * the solution as the moves.
  */
-import { makeFen } from "chessops/fen";
+import { Chess } from "chessops/chess";
+import { makeFen, parseFen } from "chessops/fen";
 import { ChildNode, defaultGame, makePgn, type PgnNodeData, parsePgn, startingPosition } from "chessops/pgn";
 import { parseSan } from "chessops/san";
-import { makeUci } from "chessops/util";
-import { newGame, playUci, standardUci } from "@/features/game/game";
+import { makeSquare, makeUci, squareRank } from "chessops/util";
+import { type Color, newGame, playUci, standardUci } from "@/features/game/game";
 import type {
   CustomPuzzle_Serialize as CustomPuzzle,
   CustomPuzzleInput_Deserialize as CustomPuzzleInput,
 } from "@/lib/bindings";
-import { type EditorSetup, problems, setupFromFen } from "./editor";
+import {
+  CASTLING_RIGHTS,
+  CASTLING_SQUARES,
+  castlingOptions,
+  type EditorSetup,
+  problems,
+  setupFromFen,
+} from "./editor";
 import { MAX_SOLUTION_PLIES, solutionGame, solutionProblem } from "./solution";
 
 /** The puzzle format this version writes, and the newest it reads (the table's `format`). */
@@ -39,11 +50,65 @@ export interface PortablePuzzle {
   line: string[];
 }
 
+const SIDE: Record<Color, string> = { white: "White", black: "Black" };
+
+/**
+ * What the FEN says besides its pieces and its side to play (which the
+ * editor's `problems` check), by the FIDE Laws; null when it is right:
+ * - castling only for a king and a rook that stand on their first squares,
+ *   e1 (e8) and a corner (3.8.2.1);
+ * - en passant only right after the opponent's pawn moved two squares past
+ *   that square (3.7.3.1): the pawn stands just beyond it, and the square it
+ *   crossed and the one it left are empty. A capture need not be possible: a
+ *   FEN records the square after every two-square move (PGN standard, 16.1.3.4);
+ * - and then the side to play is in check only from that pawn, or from a
+ *   piece its move uncovered: any other check was there on the opponent's
+ *   turn already (3.9.2: the side not to move is never in check).
+ * Run after `problems` found none, so the pieces make a legal position.
+ */
+function fenProblem(fen: string, setup: EditorSetup): string | null {
+  const s = parseFen(fen.trim()).unwrap();
+  const allowed = new Set(castlingOptions(setup.placement).map((right) => CASTLING_SQUARES[right].rook));
+  for (const rook of s.castlingRights) {
+    const square = makeSquare(rook);
+    if (allowed.has(square)) continue;
+    const right = CASTLING_RIGHTS.find((r) => CASTLING_SQUARES[r].rook === square);
+    const color: Color = squareRank(rook) === 0 ? "white" : "black";
+    const king = color === "white" ? "e1" : "e8";
+    if (!right) {
+      return `Its FEN lets ${SIDE[color]} castle with the rook on ${square}, but a king castles only from ${king}, with a rook from a corner.`;
+    }
+    const wing = right.toLowerCase() === "k" ? "king side" : "queen side";
+    return `Its FEN lets ${SIDE[color]} castle ${wing}, but the king and the rook are not on ${king} and ${square}.`;
+  }
+  if (s.epSquare === undefined) return null;
+  // chessops keeps the square only where the pawn just moved two squares past it (the rule above).
+  const pos = Chess.fromSetup(s).unwrap();
+  const square = makeSquare(s.epSquare);
+  const them: Color = s.turn === "white" ? "black" : "white";
+  if (pos.epSquare !== s.epSquare) {
+    return `Its FEN allows en passant on ${square}, but no ${SIDE[them]} pawn has just moved two squares past it.`;
+  }
+  const forward = s.turn === "white" ? 8 : -8;
+  const to = s.epSquare - forward;
+  const from = s.epSquare + forward;
+  const king = pos.board.kingOf(s.turn) as number;
+  const checkers = pos.kingAttackers(king, them, pos.board.occupied);
+  const before = pos.board.occupied.without(to).with(from);
+  if (
+    checkers.moreThanOne() ||
+    (checkers.nonEmpty() && checkers.first() !== to && pos.kingAttackers(king, them, before).nonEmpty())
+  ) {
+    return `En passant on ${square} means ${SIDE[them]}'s last move was a pawn from ${makeSquare(from)} to ${makeSquare(to)}, which could not have given the check ${SIDE[s.turn]}'s king is in.`;
+  }
+  return null;
+}
+
 /**
  * Why `line` from `fen` is not a puzzle this version can play, in plain
  * words; null when it is one: a legal position with a move to find (the
- * editor's rules), every move legal in turn, and a line of 1 to 59 moves
- * that ends with the solver's.
+ * editor's rules), castling and en passant only where they apply, every move
+ * legal in turn, and a line of 1 to 59 moves that ends with the solver's.
  */
 export function puzzleProblem(fen: string, line: readonly string[]): string | null {
   let setup: EditorSetup;
@@ -52,7 +117,7 @@ export function puzzleProblem(fen: string, line: readonly string[]): string | nu
   } catch {
     return "Its position is not a legal one.";
   }
-  const wrong = problems(setup)[0];
+  const wrong = problems(setup)[0] ?? fenProblem(fen, setup);
   if (wrong) return wrong;
   const unfinished = solutionProblem(fen, line);
   if (unfinished) return unfinished;

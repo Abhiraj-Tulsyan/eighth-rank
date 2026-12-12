@@ -286,10 +286,11 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   a piece picked in a palette is put on squares by clicking (the real-app tests use that). The
   page keeps the pieces; the board only reports changes.
 - **The stored format is the lesson format.** A puzzle is its position, its solution
-  (`{"v": 1, "line": […]}`), a name and a note, checked by the rules in Rust (shakmaty) and in
-  TypeScript (chessops) on every write and read, with PGN as its portable form
-  (`puzzleFormat.ts`). Details in [database.md](database.md#puzzles-you-make-schema-5). Lessons
-  load it as it is; nothing in it belongs to a screen.
+  (`{"v": 1, "line": […]}`), a name and a note, its shape checked in Rust on every write and
+  read and its chess by chessops (the app's one chess library) before every save and whenever
+  a stored one is opened, with PGN as its portable form (`puzzleFormat.ts`). Details in
+  [database.md](database.md#puzzles-you-make-schema-5). Lessons load it as it is; nothing in it
+  belongs to a screen.
 - **Trying one** uses the shared puzzle player (`PuzzlePlayer.tsx`), started with the solver's
   move first (`startPuzzle(puzzle, "yours")`) instead of lichess's opponent move first.
 - **Two views** (`CustomPuzzlesSection.tsx`, the store's `view`), as Learn goes from a list to a
@@ -528,7 +529,4 @@ eighth-rank/
   interfaces, so it can be replaced by changing one file.
 - Pin exact versions of pre-1.0 and release-candidate packages, such as
   tauri-specta.
-- shakmaty (the chess rules in Rust, by the author of chessops) is used in
-  one function only, `check_chess` in `db/custom_puzzles.rs`: replacing it
-  means changing that function.
 - Licences must be GPL-3.0 compatible: MIT, BSD, Apache-2.0, LGPL, GPL.

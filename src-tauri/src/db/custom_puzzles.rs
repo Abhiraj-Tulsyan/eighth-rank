@@ -3,19 +3,19 @@
 //! you played on it (your moves and the replies), a name and an optional note.
 //!
 //! Live lessons will load and send puzzles in this format, so it holds only
-//! the puzzle itself. Every puzzle is checked by the rules of chess (with
-//! shakmaty) when it is written and again when it is read: the position is
-//! legal, every move of the solution is legal in turn, and the solution ends
-//! with a move of the side to solve. The frontend checks the same with
-//! chessops (src/features/customPuzzles/puzzleFormat.ts). Names need not be
-//! unique.
+//! the puzzle itself. As for every other position the app keeps (games, the
+//! puzzles from your mistakes), Rust checks only the shape of a puzzle, when
+//! it is written and again when it is read: a FEN's six fields, a line of 1 to
+//! 59 UCI moves ending with the solver's. The rules of chess are chessops',
+//! the app's one chess library: the frontend checks a puzzle by them before
+//! saving it, and a stored one before playing or editing it
+//! (src/features/customPuzzles/puzzleFormat.ts, `puzzleProblem` and
+//! `storedProblem`). Names need not be unique.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use shakmaty::fen::Fen;
-use shakmaty::uci::UciMove;
-use shakmaty::{CastlingMode, Chess, Color, Position};
 
+use super::my_puzzles::{is_uci, position_of};
 use crate::error::{AppError, AppResult};
 
 /// The puzzle format this version writes, and the newest it reads.
@@ -93,38 +93,31 @@ fn invalid(msg: impl Into<String>) -> AppError {
     AppError::InvalidInput(msg.into())
 }
 
-/// Checks a puzzle by the rules of chess (standard chess, the FIDE Laws):
-/// the position is legal, every move of `line` is legal in turn, and the line
-/// ends with a move of the side to solve. Returns that side, or why not.
-pub fn check_chess(fen: &str, line: &[String]) -> Result<Side, String> {
-    let parsed = Fen::from_ascii(fen.as_bytes()).map_err(|_| format!("not a FEN: {fen:?}"))?;
-    let mut pos: Chess = parsed
-        .into_position(CastlingMode::Standard)
-        .map_err(|e| format!("the position is not legal ({e})"))?;
-    if pos.is_insufficient_material() {
-        return Err("neither side has the pieces to checkmate".into());
+/// Checks a puzzle's shape, not its chess: the FEN has a FEN's shape (six
+/// fields, eight ranks, `w` or `b` to move, numeric move counts, at most 100
+/// bytes: `my_puzzles::position_of`) and `line` is 1 to 59 moves in UCI
+/// notation, an odd number, so it ends with a move of the side to solve.
+/// Returns that side (the FEN's side to move), or why not. Whether the
+/// position and the moves are legal is chessops' to say, in the frontend.
+fn check_shape(fen: &str, line: &[String]) -> Result<Side, String> {
+    if position_of(fen).is_none() {
+        return Err(format!("not a FEN: {fen:?}"));
     }
-    let side = match pos.turn() {
-        Color::White => Side::White,
-        Color::Black => Side::Black,
+    let side = if fen.split(' ').nth(1) == Some("b") {
+        Side::Black
+    } else {
+        Side::White
     };
     if line.is_empty() || line.len() > MAX_SOLUTION_PLIES || line.len().is_multiple_of(2) {
         return Err(format!(
             "a solution has 1 to {MAX_SOLUTION_PLIES} moves and ends with the solver's move"
         ));
     }
-    for (ply, text) in line.iter().enumerate() {
-        let legal = text
-            .parse::<UciMove>()
-            .ok()
-            .and_then(|uci| uci.to_move(&pos).ok());
-        let Some(m) = legal else {
-            return Err(format!(
-                "move {} of the solution ({text:?}) is not legal there",
-                ply + 1
-            ));
-        };
-        pos.play_unchecked(m);
+    if let Some((ply, text)) = line.iter().enumerate().find(|(_, m)| !is_uci(m)) {
+        return Err(format!(
+            "move {} of the solution ({text:?}) is not a move in UCI notation",
+            ply + 1
+        ));
     }
     Ok(side)
 }
@@ -160,7 +153,7 @@ fn validate(p: &CustomPuzzleInput) -> AppResult<Clean> {
             p.solution.v
         )));
     }
-    let side = check_chess(&p.fen, &p.solution.line).map_err(invalid)?;
+    let side = check_shape(&p.fen, &p.solution.line).map_err(invalid)?;
     Ok(Clean {
         name: name.to_owned(),
         note: note.map(str::to_owned),
@@ -189,7 +182,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomPuzzle> {
         Ok(s) if format > FORMAT || s.v > SOLUTION_VERSION => {
             Some("It was made with a newer version of 8th Rank.".to_owned())
         }
-        Ok(s) => check_chess(&fen, &s.line)
+        Ok(s) => check_shape(&fen, &s.line)
             .err()
             .map(|why| format!("It is damaged: {why}.")),
     };
@@ -437,63 +430,95 @@ mod tests {
         assert_eq!(list(&conn).unwrap(), []);
     }
 
-    /// Positions and lines against the FIDE Laws of Chess, each with the article it breaks.
+    fn moves(list: &[&str]) -> Vec<String> {
+        list.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    /// Rust checks the shape; the rules of chess are chessops' (puzzleFormat.test.ts).
     #[test]
-    fn the_rules_of_chess_decide_what_is_kept() {
-        // Legal: a mate in one; a longer line with castling (3.8.2) and a reply; a promotion
-        // (3.7.5); en passant right after the two-square move (3.7.3.1).
-        let legal: [(&str, &[&str]); 4] = [
-            (FEN, &["h5f7"]),
+    fn the_shape_of_a_puzzle_is_checked_here_and_its_chess_by_the_frontend() {
+        // Well formed: the side to solve is the FEN's side to move; promotions are written e7e8q.
+        let kept: [(&str, &[&str], Side); 3] = [
+            (FEN, &["h5f7"], Side::White),
             (
-                "r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R w KQkq - 0 8",
-                &["e1g1", "e8c8", "d4e5"],
+                "3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30",
+                &["d8d1"],
+                Side::Black,
             ),
             (
                 "8/4P1k1/8/8/8/8/6K1/8 w - - 0 60",
                 &["e7e8q", "g7f6", "e8e5"],
+                Side::White,
             ),
-            ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", &["e5d6"]),
         ];
-        for (fen, moves) in legal {
-            let moves: Vec<String> = moves.iter().map(|m| (*m).to_owned()).collect();
-            assert!(check_chess(fen, &moves).is_ok(), "{fen} {moves:?}");
+        for (fen, line, side) in kept {
+            assert_eq!(check_shape(fen, &moves(line)), Ok(side), "{fen} {line:?}");
         }
-        let refused: [(&str, &[&str], &str); 11] = [
-            // 2.2: each side has one king.
-            ("8/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
-            ("4k3/8/8/8/8/8/8/3KK3 w - - 0 1", &["e1e2"], "not legal"),
-            // 3.7.5: no pawn on the last rank (it is promoted there).
-            ("3Pk3/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
-            // 3.9.2: the side not to move is never in check.
-            ("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "not legal"),
-            // En passant only right after the two-square move (3.7.3.1): no pawn passed d6.
-            ("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 2", &["e1e2"], "not legal"),
-            // 5.2.2: no checkmate possible (a dead position).
-            ("4k3/8/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"], "checkmate"),
-            // 3.1: a move must be legal: the rook on h1 cannot jump to h8 over the pawn.
-            ("4k3/8/8/8/8/8/7P/4K2R w K - 0 1", &["h1h8"], "move 1"),
-            // A reply must be legal too.
-            (FEN, &["h5f7", "e8e7", "c4d5"], "move 2"),
-            // The solution ends with the solver's move, and has one.
-            (FEN, &[], "solution"),
+        // Not the rules of chess: a move the pawn on h7 blocks (FIDE 3.3), or a board
+        // without kings (2.2), has the right shape. The frontend refuses both.
+        assert_eq!(check_shape(FEN, &moves(&["h5h8"])), Ok(Side::White));
+        assert_eq!(
+            check_shape("8/8/8/8/8/8/8/8 w - - 0 1", &moves(&["e2e4"])),
+            Ok(Side::White)
+        );
+
+        let refused: [(&str, &[&str], &str); 16] = [
+            ("not a fen", &["h5f7"], "not a FEN"),
+            // Five fields, seven ranks, nobody to move, move counts that are not numbers,
+            // two spaces, longer than 100 bytes.
+            (
+                "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4",
+                &["h5f7"],
+                "not a FEN",
+            ),
+            ("8/8/8/8/8/8/4K2k w - - 0 1", &["e1e2"], "not a FEN"),
+            ("8/8/8/8/8/8/8/4K2k x - - 0 1", &["e1e2"], "not a FEN"),
+            ("8/8/8/8/8/8/8/4K2k w - - x 1", &["e1e2"], "not a FEN"),
+            ("8/8/8/8/8/8/8/4K2k w - - 0 -1", &["e1e2"], "not a FEN"),
+            ("8/8/8/8/8/8/8/4K2k w  - - 0 1", &["e1e2"], "not a FEN"),
+            (
+                "8/8/8/8/8/8/8/4K2k w - - 0 00000000000000000000000000000000000000000000000000000000000000000000000000001",
+                &["e1e2"],
+                "not a FEN",
+            ),
+            // A solution has a move, and ends with the solver's.
+            (FEN, &[], "1 to 59 moves"),
             (FEN, &["c4f7", "e8f7"], "ends with the solver's move"),
-            // Not UCI at all.
+            // UCI: from and to squares of a1-h8, a promotion to q, r, b or n.
             (FEN, &["Qxf7#"], "move 1"),
+            (FEN, &["h5h9"], "move 1"),
+            (FEN, &["e7e8k"], "move 1"),
+            (FEN, &["h5f7 "], "move 1"),
+            (FEN, &["H5F7"], "move 1"),
+            (FEN, &["h5f7", "e8-e7", "c4f7"], "move 2"),
         ];
-        for (fen, moves, why) in refused {
-            let moves: Vec<String> = moves.iter().map(|m| (*m).to_owned()).collect();
-            let err = check_chess(fen, &moves).unwrap_err();
-            assert!(err.contains(why), "{fen} {moves:?}: {err}");
+        for (fen, line, why) in refused {
+            let err = check_shape(fen, &moves(line)).unwrap_err();
+            assert!(err.contains(why), "{fen} {line:?}: {err}");
         }
-        let too_long: Vec<String> = ["g1f3", "g8f6", "f3g1", "f6g8"]
+
+        // 1 to 59 moves (30 of the solver's, 29 replies).
+        let long: Vec<String> = ["g1f3", "g8f6", "f3g1", "f6g8"]
             .iter()
             .cycle()
             .take(MAX_SOLUTION_PLIES + 2)
             .map(|m| (*m).to_owned())
             .collect();
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        assert!(check_chess(start, &too_long).is_err());
-        assert!(check_chess(start, &too_long[..MAX_SOLUTION_PLIES]).is_ok());
+        assert_eq!(
+            check_shape(start, &long[..MAX_SOLUTION_PLIES]),
+            Ok(Side::White)
+        );
+        assert!(
+            check_shape(start, &long[..MAX_SOLUTION_PLIES + 1])
+                .unwrap_err()
+                .contains("ends with the solver's move")
+        );
+        assert!(
+            check_shape(start, &long)
+                .unwrap_err()
+                .contains("1 to 59 moves")
+        );
     }
 
     #[test]
@@ -514,16 +539,13 @@ mod tests {
                 "note",
             ),
             (at("not a fen", &["h5f7"]), "FEN"),
-            (
-                at("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", &["e1e2"]),
-                "not legal",
-            ),
+            (at("8/8/8/8/8/8/8/4K2k b - - 0", &["h5f7"]), "FEN"),
             (input("Mate", &[]), "solution"),
             (
                 input("Mate", &["c4f7", "e8f7"]),
                 "ends with the solver's move",
             ),
-            (input("Mate", &["h5h8"]), "not legal"),
+            (input("Mate", &["h5h9"]), "UCI"),
             (
                 CustomPuzzleInput {
                     solution: PuzzleSolution {
@@ -557,7 +579,7 @@ mod tests {
         assert_eq!(made.name.chars().count(), MAX_NAME_CHARS);
         // An edit is checked the same way and changes nothing when refused.
         assert!(update(&conn, &made.id, &input("", &["h5f7"]), NOW).is_err());
-        assert!(update(&conn, &made.id, &input("Mate", &["h5h8"]), NOW).is_err());
+        assert!(update(&conn, &made.id, &input("Mate", &["h5h9"]), NOW).is_err());
         assert_eq!(get(&conn, &made.id).unwrap(), made);
     }
 
@@ -585,19 +607,40 @@ mod tests {
             newer_format.as_deref(),
             Some("It was made with a newer version of 8th Rank.")
         );
-        // Damaged by hand: an illegal move, or a line that is not text.
-        let illegal = problem(
-            r#"UPDATE custom_puzzles SET format = 1, solution = '{"v":1,"line":["h5h8"]}' WHERE id = ?1"#,
+        // Damaged by hand: a move that is not UCI, a line ending with the reply, a FEN
+        // that is not one, or a line that is not text.
+        let not_uci = problem(
+            r#"UPDATE custom_puzzles SET format = 1, solution = '{"v":1,"line":["h5h9"]}' WHERE id = ?1"#,
         );
-        assert!(
-            illegal
-                .as_deref()
-                .is_some_and(|p| p.starts_with("It is damaged: move 1")),
-            "{illegal:?}"
+        assert_eq!(
+            not_uci.as_deref(),
+            Some(
+                r#"It is damaged: move 1 of the solution ("h5h9") is not a move in UCI notation."#
+            )
+        );
+        let even = problem(
+            r#"UPDATE custom_puzzles SET solution = '{"v":1,"line":["c4f7","e8f7"]}' WHERE id = ?1"#,
+        );
+        assert_eq!(
+            even.as_deref(),
+            Some("It is damaged: a solution has 1 to 59 moves and ends with the solver's move.")
+        );
+        let no_fen = problem(
+            r#"UPDATE custom_puzzles SET solution = '{"v":1,"line":["h5f7"]}', fen = 'nonsense w' WHERE id = ?1"#,
+        );
+        assert_eq!(
+            no_fen.as_deref(),
+            Some(r#"It is damaged: not a FEN: "nonsense w"."#)
         );
         let unreadable =
             problem(r#"UPDATE custom_puzzles SET solution = '{"v":1,"line":[1,2]}' WHERE id = ?1"#);
         assert_eq!(unreadable.as_deref(), Some("Its solution cannot be read."));
+        // Well formed but against the rules (the pawn on h7 blocks the queen): read without a
+        // problem here; the frontend's check by the rules (chessops) refuses to play it.
+        let illegal = problem(&format!(
+            r#"UPDATE custom_puzzles SET fen = '{FEN}', solution = '{{"v":1,"line":["h5h8"]}}' WHERE id = ?1"#
+        ));
+        assert_eq!(illegal, None);
         // Still listed, so it can be deleted.
         assert_eq!(list(&conn).unwrap().len(), 1);
         assert!(delete(&conn, &made.id).unwrap());

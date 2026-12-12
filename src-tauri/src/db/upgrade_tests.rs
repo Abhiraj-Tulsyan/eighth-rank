@@ -577,7 +577,7 @@ fn puzzles_made_with_schema_v5_are_listed() {
     assert!(
         all.iter()
             .all(|p| p.problem.is_none() && p.format == 1 && p.solution.v == 1),
-        "every puzzle of the fixture is legal and of format 1"
+        "every puzzle of the fixture is well formed and of format 1"
     );
     assert_eq!(
         (all[2].created_at, all[2].updated_at),

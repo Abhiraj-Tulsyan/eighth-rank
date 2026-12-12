@@ -75,7 +75,7 @@ import {
 } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
-import { SAMPLE_MADE_PUZZLES } from "../madePuzzleFixtures";
+import { HAND_EDITED_MADE_PUZZLE, SAMPLE_MADE_PUZZLES } from "../madePuzzleFixtures";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
 import { installOnlineMock, type OnlineHooks } from "./onlineMock";
@@ -222,11 +222,16 @@ export function installE2eMocks(): void {
       myPuzzles.set(p.id, p);
     }
   }
-  // Puzzles you made, newest first: checked as Rust checks them (db/custom_puzzles.rs).
+  // Puzzles you made, newest first. Rust checks only their shape (db/custom_puzzles.rs); this
+  // mock also refuses what the rules refuse, so a test fails if the app ever sends a puzzle its
+  // own check (puzzleProblem) should have stopped. `?madepuzzles=damaged` adds a row edited by
+  // hand that Rust reads without a problem and the rules refuse.
   const madePuzzles = new Map<string, CustomPuzzle_Serialize>();
-  if (params.get("madepuzzles") === "sample") {
+  const madeSample = params.get("madepuzzles");
+  if (madeSample === "sample" || madeSample === "damaged") {
     for (const p of SAMPLE_MADE_PUZZLES) madePuzzles.set(p.id, p);
   }
+  if (madeSample === "damaged") madePuzzles.set(HAND_EDITED_MADE_PUZZLE.id, HAND_EDITED_MADE_PUZZLE);
   const madePuzzle = (
     input: CustomPuzzleInput_Deserialize,
     id: string,

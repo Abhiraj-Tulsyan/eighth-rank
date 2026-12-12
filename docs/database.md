@@ -130,20 +130,30 @@ history of tries.
 | `solution` | JSON `{"v": 1, "line": ["h5f7", …]}`: the main line in UCI, the solver's move, the reply, the solver's…, ending with the solver's move (as lichess's puzzles end). `v` is the solution's format. A later version may add to the object (other first moves that also count, side lines) **without a migration**; `line` always stays the main line. A solution with a higher `v` is treated like a higher `format`. |
 | `created_at`, `updated_at` | Unix milliseconds; an edit never sets `updated_at` before `created_at` (a clock set back). |
 
-**Checked by the rules on the way in and on the way out**, in both languages,
-so a damaged or hand-edited row can never reach a board:
+**Checked on the way in and on the way out**, so a damaged or hand-edited
+row can never reach a board. The app has one chess library, chessops, in the
+frontend: Rust checks the shape of the chess data, as it does for games and
+the puzzles from your mistakes, and chessops checks the rules.
 
-- Rust (`db/custom_puzzles.rs`, `check_chess`, with the shakmaty crate) on
-  every write and every read: the FEN is a legal standard-chess position
-  (one king each, no pawn on the first or last rank, the side not to move not
-  in check, no impossible check, no more material than promotions allow,
-  castling and en passant only where they apply), not a dead position, every
-  move of the line legal in turn, 1 to 59 moves, ending with the solver's.
-  A row that fails on reading is still listed, with the reason in
-  `problem`, so it can be deleted; it is never played or edited.
-- TypeScript (`src/features/customPuzzles/puzzleFormat.ts`,
-  `puzzleProblem` and `storedProblem`, with chessops) before saving and when
-  a puzzle is opened: the same rules, worded for people.
+- Rust (`db/custom_puzzles.rs`, `check_shape`) on every write and every
+  read, the shape only: the FEN has six fields, eight ranks, `w` or `b` to
+  move, numeric move counts and at most 100 bytes (`my_puzzles::position_of`);
+  `side` is the FEN's side to move; the solution is `{"v": <integer>, "line":
+  [...]}` with 1 to 59 well-formed UCI moves (`e2e4`, `e7e8q`), an odd number,
+  so it ends with the solver's; the name and note limits. A row that fails on
+  reading is still listed, with the reason in `problem`, so it can be
+  deleted.
+- TypeScript (`src/features/customPuzzles/puzzleFormat.ts`, `puzzleProblem`
+  and `storedProblem`, with chessops) by the rules, worded for people, before
+  saving and whenever a stored puzzle is opened, played or edited: the FEN is
+  a legal standard-chess position (one king each, no pawn on the first or
+  last rank, the side not to move not in check, no impossible check, no more
+  material than promotions allow, castling only for a king and a rook on
+  their first squares, en passant only right after the opponent's pawn moved
+  two squares past that square), not checkmate, stalemate or a dead
+  position, every move of the line legal in turn, 1 to 59 moves, ending with
+  the solver's. A stored puzzle that fails is listed, says why when it is
+  opened and can be deleted; it is never played or edited.
 - The table's own CHECKs (shape only, so the format can grow without a
   migration): the name and note lengths, `format >= 1`, `side` matching the
   FEN, `solution` a JSON object with an integer `v` and a non-empty `line`

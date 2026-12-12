@@ -8,7 +8,8 @@
  *
  * The positions and the solutions are checked against the FIDE Laws (named
  * with each step). `?madepuzzles=sample` starts with two puzzles
- * (src/test/madePuzzleFixtures.ts).
+ * (src/test/madePuzzleFixtures.ts); `?madepuzzles=damaged` adds a third,
+ * edited by hand against the rules.
  */
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
@@ -293,6 +294,31 @@ test.describe("create your own puzzle", () => {
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("Mate on f7");
     await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (1)");
+  });
+
+  test("a puzzle against the rules (its row edited by hand) is listed, says why, cannot be edited, and can be deleted", async ({
+    page,
+  }) => {
+    // Rust reads the row without a problem (it checks the shape only); the app's check by the rules finds it.
+    await openMadeByYou(page, "?madepuzzles=damaged");
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (3)");
+    await expect(rows(page).nth(0)).toContainText("Edited by hand");
+    await openPuzzle(page, "Edited by hand");
+    // FIDE 3.7.3.1: en passant on d6 only right after a Black pawn went d7-d5, and none stands on d5.
+    await expect(page.getByTestId("custom-puzzle-problem")).toHaveText(
+      "This puzzle cannot be opened. It is damaged: Its FEN allows en passant on d6, but no Black pawn has just moved two squares past it.",
+    );
+    await expect(feedback(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Hint" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Show solution" })).toHaveCount(0);
+    await page.getByTestId("custom-puzzles").getByRole("button", { name: "Puzzle menu" }).click();
+    await expect(page.getByRole("menuitem", { name: "Delete" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page.getByTestId("delete-confirm").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByTestId("custom-puzzles-title")).toHaveText("Your puzzles (2)");
+    await expect(rows(page)).toHaveCount(2);
+    await expect(rows(page).nth(0)).toContainText("Back rank");
   });
 
   test("with none yet: a friendly line and New puzzle", async ({ page }) => {

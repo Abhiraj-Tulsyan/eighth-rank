@@ -1,7 +1,8 @@
 /**
  * Puzzles you made, for tests (the browser build's `?madepuzzles=sample` and
- * the unit tests): legal positions and solutions, checked by the rules in
- * puzzleFormat.test.ts.
+ * `?madepuzzles=damaged`, and the unit tests): the samples are legal positions
+ * and solutions, checked by the rules in puzzleFormat.test.ts; the one edited
+ * by hand is not.
  */
 import type { CustomPuzzle_Serialize as CustomPuzzle } from "@/lib/bindings";
 
@@ -40,3 +41,18 @@ export const SAMPLE_MADE_PUZZLES: readonly CustomPuzzle[] = [
   }),
   madePuzzle(),
 ];
+
+/**
+ * A puzzle whose row was edited by hand: well formed, so Rust reads it without
+ * a problem (it checks the shape only), but its FEN allows en passant on d6
+ * with no Black pawn on d5, which the rules forbid (FIDE 3.7.3.1): the app's
+ * check by the rules finds it, lists it and offers only to delete it.
+ */
+export const HAND_EDITED_MADE_PUZZLE: CustomPuzzle = madePuzzle({
+  id: "01938a6b-0000-7000-8000-0000000000f3",
+  name: "Edited by hand",
+  note: null,
+  fen: "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq d6 4 4",
+  createdAt: Date.UTC(2026, 11, 12, 12),
+  updatedAt: Date.UTC(2026, 11, 12, 12),
+});

@@ -1,5 +1,8 @@
 /** Recording a puzzle's solution: moves by the rules (FIDE Laws), taken back, and when the line is a solution. */
 import { chessgroundDests } from "chessops/compat";
+import { makeBoardFen } from "chessops/fen";
+import type { NormalMove } from "chessops/types";
+import { parseUci } from "chessops/util";
 import { describe, expect, it } from "vitest";
 import { currentFen, positionFromFen } from "@/features/game/game";
 import { BACK_RANK_FEN, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
@@ -42,14 +45,24 @@ describe("recording the solution", () => {
 
   it("holds at most 59 moves (30 of the solver's)", () => {
     // A long line without repeating a position: each move the first legal one leading somewhere new.
+    // Each candidate is tried on a copy of the position first, so the line is replayed only for the
+    // move kept (trying every move on the whole line took seconds under load).
     let line: string[] = [];
     const seen = new Set<string>();
     while (line.length < MAX_SOLUTION_PLIES) {
       const pos = positionFromFen(currentFen(solutionGame(START, line)));
-      const next = [...chessgroundDests(pos)]
-        .flatMap(([from, tos]) => tos.map((to) => `${from}${to}`))
-        .map((uci) => addMove(START, line, uci))
-        .find((l) => l && !seen.has(currentFen(solutionGame(START, l)).split(" ")[0] as string));
+      const leadsSomewhereNew = (uci: string) => {
+        const after = pos.clone();
+        after.play(parseUci(uci) as NormalMove);
+        return !seen.has(makeBoardFen(after.board));
+      };
+      let next: string[] | null = null;
+      for (const uci of [...chessgroundDests(pos)].flatMap(([from, tos]) =>
+        tos.map((to) => `${from}${to}`),
+      )) {
+        next = leadsSomewhereNew(uci) ? addMove(START, line, uci) : null;
+        if (next) break;
+      }
       if (!next) throw new Error("no new position");
       seen.add(currentFen(solutionGame(START, next)).split(" ")[0] as string);
       line = next;

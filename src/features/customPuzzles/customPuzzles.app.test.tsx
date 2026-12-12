@@ -16,7 +16,13 @@ import { longDate } from "@/features/myPuzzles/days";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { type CustomPuzzle_Serialize, type MockCommandHandlers, mockCommands } from "@/lib/bindings";
 import { MaterialEngineTransport } from "@/test/e2e/materialEngine";
-import { BACK_RANK_FEN, madePuzzle, SAMPLE_MADE_PUZZLES, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
+import {
+  BACK_RANK_FEN,
+  HAND_EDITED_MADE_PUZZLE,
+  madePuzzle,
+  SAMPLE_MADE_PUZZLES,
+  SCHOLAR_FEN,
+} from "@/test/madePuzzleFixtures";
 import { renderApp } from "@/test/render";
 import { useCustomPuzzlesStore } from "./customPuzzlesStore";
 import { puzzleProblem } from "./puzzleFormat";
@@ -74,7 +80,11 @@ vi.mock("./EditorBoard", () => ({
 
 const move = (from: string, to: string) => act(() => board.onMove?.(from, to));
 
-/** A backend keeping your puzzles in memory, checking them as Rust does. */
+/**
+ * A backend keeping your puzzles in memory. Rust checks only their shape; this
+ * one also refuses what the rules refuse, so a test fails if the app ever sends
+ * a puzzle its own check (puzzleProblem) should have stopped.
+ */
 function backend(puzzles: CustomPuzzle_Serialize[] = [], overrides: Partial<MockCommandHandlers> = {}) {
   const stored = new Map<string, string>();
   const made = new Map(puzzles.map((p) => [p.id, p]));
@@ -585,6 +595,27 @@ describe("the puzzles you made", () => {
     await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
     expect(await menuItem("Delete")).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Edit", hidden: true })).toBeNull();
+  });
+
+  it("one against the rules, which Rust reads without a problem (it checks the shape only), says why and can only be deleted", async () => {
+    const calls = backend([HAND_EDITED_MADE_PUZZLE]);
+    await openMadeByYou();
+    await userEvent.click(await screen.findByRole("button", { name: "Edited by hand" }));
+    // FIDE 3.7.3.1: en passant on d6 only right after a Black pawn went d7-d5; no pawn stands on d5.
+    expect(screen.getByTestId("custom-puzzle-problem")).toHaveTextContent(
+      "This puzzle cannot be opened. It is damaged: Its FEN allows en passant on d6, but no Black pawn has just moved two squares past it.",
+    );
+    expect(screen.queryByTestId("puzzle-feedback")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Hint" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Puzzle menu" }));
+    expect(await menuItem("Delete")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Edit", hidden: true })).toBeNull();
+    await userEvent.click(await menuItem("Delete"));
+    await userEvent.click(await confirmButton("Delete"));
+    expect(await screen.findByTestId("custom-puzzles-empty")).toBeInTheDocument();
+    expect(calls.calls.filter((c) => c.command === "customPuzzlesDelete").map((c) => c.args)).toEqual([
+      { id: HAND_EDITED_MADE_PUZZLE.id },
+    ]);
   });
 
   it("say so when they cannot be loaded", async () => {
