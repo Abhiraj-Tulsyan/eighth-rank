@@ -45,7 +45,7 @@ fn saved_summary(dir: &Path) -> Result<Option<SavedOnline>, String> {
     Ok(saved_load(dir)
         .map_err(|e| e.to_string())?
         .as_ref()
-        .and_then(summary_of))
+        .and_then(Session::summary))
 }
 
 /// Where a game's file is written by hand (its folder made).

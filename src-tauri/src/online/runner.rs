@@ -214,9 +214,18 @@ pub struct StatusView {
     /// The room it is in now (a creator's changes with a new code).
     pub room: Option<Room>,
     pub role: Option<super::Role>,
-    pub holds_seat: bool,
     /// What its file holds, once it has one.
     pub saved: Option<SavedOnline>,
+}
+
+impl StatusView {
+    pub fn of(session: &Session, saved: Option<&SavedSession>) -> StatusView {
+        StatusView {
+            room: Some(session.room()),
+            role: Some(session.role()),
+            saved: saved.and_then(Session::summary),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -260,11 +269,6 @@ pub struct TaskEnd {
     /// it ended, its end included, for the window to take later.
     pub attached: bool,
     pub last: Vec<OnlineEvent>,
-}
-
-/// What `online_games` and diagnostics show of a saved session.
-pub fn summary_of(saved: &SavedSession) -> Option<SavedOnline> {
-    Session::summary(saved)
 }
 
 /// The diagnostics text ("Copy diagnostics"): the summary, then the diary.
@@ -813,18 +817,11 @@ impl Task {
     }
 
     fn update_status(&self) {
-        self.ctx.status.set(StatusView {
-            room: Some(self.session.room()),
-            role: Some(self.session.role()),
-            holds_seat: self.session.holds_seat(),
-            // What its file held last: kept once the file is gone, so a game
-            // that ended unseen can still be shown and saved to Games.
-            saved: self
-                .last_saved
-                .as_deref()
-                .and_then(summary_of)
-                .or_else(|| self.ctx.status.get().saved),
-        });
+        let mut view = StatusView::of(&self.session, self.last_saved.as_deref());
+        // What its file held last: kept once the file is gone, so a game
+        // that ended unseen can still be shown and saved to Games.
+        view.saved = view.saved.or_else(|| self.ctx.status.get().saved);
+        self.ctx.status.set(view);
     }
 
     /// Feeds the call machine what waits for it (the room's state first),

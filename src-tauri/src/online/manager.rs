@@ -758,12 +758,8 @@ impl Online {
                 env,
             );
             if let Some(e) = g.map.get_mut(&id) {
-                e.status.set(StatusView {
-                    room: super::code::Room::parse(&file.session.room),
-                    role: Some(file.session.role),
-                    holds_seat: true,
-                    saved: runner::summary_of(&file.session),
-                });
+                e.status
+                    .set(StatusView::of(&begin.session, Some(&file.session)));
             }
             self.inner.spawn(&mut g, &id, begin);
         }
@@ -882,12 +878,7 @@ impl Online {
         let created = (self.inner.config.wall)().max(0) as u64;
         self.insert(&mut g, &id, created, name, Sink::new(on_event), &env);
         if let Some(e) = g.map.get_mut(&id) {
-            e.status.set(StatusView {
-                room: Some(session.room()),
-                role: Some(session.role()),
-                holds_seat: session.holds_seat(),
-                saved: None,
-            });
+            e.status.set(StatusView::of(&session, None));
         }
         self.inner.spawn(
             &mut g,
