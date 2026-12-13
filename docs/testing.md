@@ -478,7 +478,7 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   (seeded); after each game and at the end both apps must agree. A and B can be two different
   builds (an older and a newer protocol). Not in CI.
 
-Only one of `pnpm e2e:online` and `pnpm online:soak` may run at a time (they share 4460–4465;
+Only one of `pnpm e2e:online` and `pnpm online:soak` may run at a time (they share 4460–4463;
 both refuse to start when a port is taken). `pnpm online:local` uses 8799 (relay), 8801 and 8802
 (proxies) and 8810 (its control API), so it can run beside them.
 
