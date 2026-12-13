@@ -23,7 +23,7 @@ import {
   IconScale,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { memo, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
 import { useSettingsStore } from "@/features/settings/settingsStore";
@@ -151,7 +151,7 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
 }
 
 /** One board, small and read-only: a click anywhere makes it the main board. */
-const BoardButton = memo(function BoardButton({
+function BoardButton({
   board,
   call,
   now,
@@ -185,7 +185,7 @@ const BoardButton = memo(function BoardButton({
       <BoardText board={board} sum={sum} />
     </UnstyledButton>
   );
-});
+}
 
 /** A board's name, state, clocks and marks, as its thumbnail, card and menu item show them. */
 function BoardText({ board, sum }: { board: Board; sum: BoardSummary }) {

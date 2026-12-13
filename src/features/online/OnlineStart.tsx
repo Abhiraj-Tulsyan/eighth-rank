@@ -4,7 +4,7 @@ import { useState } from "react";
 import { online } from "./backend";
 import classes from "./Online.module.css";
 import { Beta, OnlineDialog } from "./OnlineDialog";
-import { onlineGameInProgress, toReturnTo, useOnlineStore } from "./onlineStore";
+import { isFinal, onlineGameInProgress, toReturnTo, useOnlineStore } from "./onlineStore";
 
 /** Play's start: "Play a friend online", marked Beta (only where this build can play online). */
 export function OnlineButton() {
@@ -123,7 +123,9 @@ export function ReturnToOnlineGame() {
 export function OnlineCloseConfirm() {
   const opened = useOnlineStore((s) => s.confirmClose);
   const going = useOnlineStore(onlineGameInProgress);
-  const games = useOnlineStore((s) => Object.values(s.boards).filter((b) => b.session !== null).length);
+  const games = useOnlineStore(
+    (s) => Object.values(s.boards).filter((b) => b.session && !b.session.ended && !isFinal(b.session)).length,
+  );
   const many = going && games > 1;
   const stay = useOnlineStore((s) => s.cancelClose);
   const close = useOnlineStore((s) => s.closeWindow);
