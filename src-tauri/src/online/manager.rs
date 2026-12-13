@@ -961,11 +961,6 @@ impl Online {
             .is_ok_and(|tx| tx.try_send(Command::Panic).is_ok())
     }
 
-    /// Tests: the shared spacer.
-    #[cfg(test)]
-    pub(crate) fn spacer(&self) -> Arc<Spacer> {
-        self.inner.config.spacer.clone()
-    }
 }
 
 #[cfg(test)]

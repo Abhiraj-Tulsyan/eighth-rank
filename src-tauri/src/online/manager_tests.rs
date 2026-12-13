@@ -18,6 +18,7 @@ use crate::online::chat::{ChatAction, ChatPhase, ChatView};
 use crate::online::events::{OnlineEnd, OnlineEvent, OnlineLogEntry};
 use crate::online::message::{OnlineMessage, TEST_BOARD};
 use crate::online::testkit::*;
+use crate::online::transport::{Connector, Incoming, Outgoing};
 
 const UCI: [&str; 8] = [
     "e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6", "d2d3", "f8c5",
@@ -1421,4 +1422,380 @@ isolation_tests! {
     isolated_a_full_command_queue: Fault::FullQueue, 1;
     isolated_a_panic: Fault::Panic, 1;
     isolated_a_failed_key_exchange: Fault::WrongCode, 4;
+}
+
+// ---------------------------------------------------------------------------
+// Connections: spaced, one at a time, games in play first; one game's
+// trouble at the door never holds the others for long
+// ---------------------------------------------------------------------------
+
+/// A's games' rooms, in the order A made them.
+fn rooms_of_a(relay: &MemoryRelay) -> Vec<String> {
+    let mut rooms: Vec<String> = Vec::new();
+    for (r, e) in relay.opened_by(0) {
+        if e == crate::online::relay::Endpoint::Create && !rooms.contains(&r) {
+            rooms.push(r);
+        }
+    }
+    rooms
+}
+
+/// An app whose openings each take `delay` (and hang for `hang` in the
+/// rooms put in `hanging`).
+fn slow_door(relay: &Arc<MemoryRelay>, delay: Duration, hang: Duration) -> (App, Arc<HangingConnector>) {
+    let door = Arc::new(HangingConnector {
+        inner: Arc::new(MemoryConnector(relay.clone(), 0)),
+        rooms: std::sync::Mutex::default(),
+        hang,
+        opening: Arc::default(),
+        delay,
+    });
+    let mut a = App::with_config(relay, 0, seeded_config(0));
+    a.connector = Some(door.clone());
+    (a, door)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, door) = slow_door(&relay, Duration::from_millis(200), Duration::ZERO);
+        let b = App::with_config(&relay, 1, seeded_config(1));
+        let pairs = games(&a, &b, 8).await;
+        let codes = [a.create(setup()).await.unwrap(), a.create(setup()).await.unwrap()];
+        for c in &codes {
+            code_shown(&a, c).await;
+        }
+        let rooms = rooms_of_a(&relay);
+        let (played, waiting) = rooms.split_at(8);
+        assert_eq!(door.opening.lock().unwrap().1, 1, "one opening at a time from the start");
+        // A minute later (the budget's window is clear), the network changes:
+        // every connection of A is lost at once.
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let before = relay.opened_by(0).len();
+        let cut_at = relay.now();
+        relay.cut(0);
+        until("all ten back", 60_000, || relay.opened_by(0).len() >= before + 10).await;
+        let back = relay.now() - cut_at;
+        let after: Vec<String> = relay.opened_by(0)[before..].iter().map(|(r, _)| r.clone()).collect();
+        // Each game reconnects to its own room, once.
+        let mut sorted = after.clone();
+        sorted.sort();
+        let mut want = rooms.clone();
+        want.sort();
+        assert_eq!(sorted, want);
+        // Never two openings at once; after the first, games in play go first.
+        assert_eq!(door.opening.lock().unwrap().1, 1);
+        let first_code = after[1..].iter().position(|r| waiting.contains(r)).unwrap();
+        assert!(
+            after[1..=first_code].iter().all(|r| played.contains(r) || r == &after[0]),
+            "{after:?}"
+        );
+        assert!(after[first_code + 1..].iter().all(|r| waiting.contains(r) || r == &after[0]));
+        // Back within the first backoff (≤ 0.6 s) and ten openings of 0.2 s.
+        assert!(back <= 600 + 10 * 200 + 500, "took {back} ms");
+        // Every game plays on.
+        for (i, ids) in pairs.iter().enumerate() {
+            play(&a, &b, ids, 0, UCI[i]).await;
+        }
+        for (i, ids) in pairs.iter().enumerate() {
+            until("moves after the storm", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+        }
+        // Each game has exactly one live connection at the relay.
+        for room in &rooms {
+            assert_eq!(relay.live(0, room), 1, "{room}");
+        }
+        // Never more than 20 new connections a minute from this app.
+        let times: Vec<u64> = relay
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|o| o.0 == 0)
+            .map(|o| o.3)
+            .collect();
+        for (i, t) in times.iter().enumerate() {
+            let in_minute = times[i..].iter().take_while(|u| **u < t + 60_000).count();
+            assert!(in_minute <= crate::online::spacer::BUDGET, "{in_minute} from {t}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_4429_makes_that_game_wait_60_to_70_seconds_and_never_ends_a_waiting_code() {
+    within("the test", 900_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 3).await;
+        let code = a.create(setup()).await.unwrap();
+        code_shown(&a, &code).await;
+        let rooms = rooms_of_a(&relay);
+        // Game 2 and the waiting code are refused once at the door (4429).
+        relay.fault(&rooms[1], |f| f.refuse.push_back(4429));
+        relay.fault(&rooms[3], |f| f.refuse.push_back(4429));
+        let cut_at = relay.now();
+        relay.cut(0);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        // The others are back at once; the refused two wait.
+        for g in [0usize, 2] {
+            assert!(relay.opened_at(0, &rooms[g]).iter().any(|t| *t > cut_at && *t < cut_at + 5_000));
+        }
+        until("the refused game back", 120_000, || {
+            relay.opened_at(0, &rooms[1]).iter().filter(|t| **t > cut_at).count() >= 2
+        })
+        .await;
+        for room in [&rooms[1], &rooms[3]] {
+            until("its second try", 120_000, || {
+                relay.opened_at(0, room).iter().filter(|t| **t > cut_at).count() >= 2
+            })
+            .await;
+            let tries: Vec<u64> = relay.opened_at(0, room).into_iter().filter(|t| *t > cut_at).collect();
+            let waited = tries[1] - tries[0];
+            assert!((60_000..=70_100).contains(&waited), "{room}: waited {waited} ms");
+        }
+        // The code was never ended: a friend joins it after the wait.
+        assert_eq!(ended_of(&a.events_of(&code)), None);
+        let c = code_of(&a.events_of(&code)).unwrap();
+        let ib = b.join(c).await.unwrap();
+        b.wait_game(&ib, "the invitation", 10_000, |e| {
+            e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+        })
+        .await;
+        // And every game in play goes on.
+        for (i, ids) in pairs.iter().enumerate() {
+            play(&a, &b, ids, 0, UCI[i]).await;
+            until("a move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, door) = slow_door(&relay, Duration::from_millis(50), Duration::from_secs(120));
+        let b = App::with_config(&relay, 1, seeded_config(1));
+        let pairs = games(&a, &b, 4).await;
+        let rooms = rooms_of_a(&relay);
+        // Game 1's opening hangs (a resolver or a TLS handshake that never answers).
+        door.rooms.lock().unwrap().insert(rooms[0].clone());
+        let before = relay.opened_by(0).len();
+        let cut_at = relay.now();
+        relay.cut(0);
+        until("the other three back", 60_000, || {
+            relay.opened_by(0)[before..]
+                .iter()
+                .filter(|(r, _)| r != &rooms[0])
+                .count()
+                >= 3
+        })
+        .await;
+        let back = relay.now() - cut_at;
+        assert!(
+            back <= (crate::online::spacer::HOLD_MAX.as_millis() as u64) + 2_000,
+            "the others waited {back} ms behind the hanging one"
+        );
+        for (i, ids) in pairs.iter().enumerate().skip(1) {
+            play(&a, &b, ids, 0, UCI[i]).await;
+            until("a move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+        }
+        // Game 1 comes back once its door opens again.
+        door.rooms.lock().unwrap().clear();
+        until("game 1 back", 300_000, || relay.live(0, &rooms[0]) == 1).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_that_keeps_closing_one_game_never_makes_it_spin() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 3).await;
+        let rooms = rooms_of_a(&relay);
+        // Every new connection of game 2 is closed at once (1001), before a seat.
+        relay.fault(&rooms[1], |f| f.refuse_all = Some(1001));
+        let cut_at = relay.now();
+        relay.cut_room(0, &rooms[1]);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        // The backoff grows (0.5, 1, 2, 4, 8, then 10 s, each ±20%): an open
+        // socket that closes before the seat does not reset it.
+        let tries: Vec<u64> = relay.opened_at(0, &rooms[1]).into_iter().filter(|t| *t > cut_at).collect();
+        assert!(tries.len() <= 10, "{} tries in a minute", tries.len());
+        let gaps: Vec<u64> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+        for (i, gap) in gaps.iter().enumerate() {
+            let base = crate::online::session::BACKOFF
+                .get(i + 1)
+                .copied()
+                .unwrap_or(crate::online::session::BACKOFF_LAST);
+            assert!(*gap >= base * 80 / 100, "try {i}: {gap} ms after the last ({base} ±20%)");
+        }
+        // Meanwhile the others play.
+        for g in [0usize, 2] {
+            play(&a, &b, &pairs[g], 0, UCI[g]).await;
+            until("a move", 10_000, || moves_of(&log_of(&b, &pairs[g].1, 1)) == [UCI[g]]).await;
+        }
+        relay.fault(&rooms[1], |f| f.refuse_all = None);
+        until("game 2 back", 60_000, || relay.live(0, &rooms[1]) == 1).await;
+    })
+    .await;
+}
+
+/// Real time, one thread: a game whose disk and line are slow delays no
+/// other game's moves by more than 100 ms (it would by a second or more if
+/// its save ran on the runtime's thread, or if a queue were shared).
+#[tokio::test]
+async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
+    within("the test", 120_000, async {
+        let relay = MemoryRelay::new();
+        let disk = Arc::new(TestDisk::default());
+        let a = App::with_config(
+            &relay,
+            0,
+            Config {
+                disk: disk.clone(),
+                ..Config::default()
+            },
+        );
+        let b = App::new(&relay, 1);
+        let pairs = games(&a, &b, 3).await;
+        let rooms = rooms_of_a(&relay);
+        disk.slow
+            .lock()
+            .unwrap()
+            .insert(pairs[1].0.clone(), Duration::from_millis(1_000));
+        relay.fault(&rooms[1], |f| {
+            f.slow.insert(0, 1_000);
+        });
+        // Game 2 keeps its disk and line busy.
+        let busy = async {
+            for ply in 0..3u32 {
+                let _ = a.online.send(&pairs[1].0, mv(ply * 2, "a2a3")).await;
+            }
+        };
+        let measure = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut worst = Duration::ZERO;
+            for ply in 0..6u32 {
+                for g in [0usize, 2] {
+                    let started = std::time::Instant::now();
+                    a.online.send(&pairs[g].0, mv(ply * 2, UCI[ply as usize])).await.unwrap();
+                    let n = ply as usize + 1;
+                    while moves_of(&log_of(&b, &pairs[g].1, 1)).len() < n {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    worst = worst.max(started.elapsed());
+                }
+            }
+            worst
+        };
+        let ((), worst) = tokio::join!(busy, measure);
+        assert!(worst < Duration::from_millis(100), "a move took {worst:?}");
+        assert!(disk.saves.lock().unwrap().get(&pairs[1].0).copied().unwrap_or(0) >= 1);
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// Nothing of one game reaches another
+// ---------------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn starting_and_leaving_other_games_never_touches_a_games_connection() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let first = start_game(&a, &b).await;
+        let room = rooms_of_a(&relay)[0].clone();
+        let opened = relay.opened_at(0, &room).len();
+        play(&a, &b, &first, 0, "e2e4").await;
+        // Other boards come and go (as another screen took lichess's one socket).
+        let second = start_game(&a, &b).await;
+        a.online.leave(a.env(), &second.0).await.unwrap();
+        let third = a.create(setup()).await.unwrap();
+        code_shown(&a, &third).await;
+        a.online.leave(a.env(), &third).await.unwrap();
+        play(&a, &b, &first, 1, "e7e5").await;
+        until("both moves", 10_000, || moves_of(&log_of(&a, &first.0, 1)) == ["e2e4", "e7e5"]).await;
+        assert_eq!(relay.opened_at(0, &room).len(), opened, "game 1 kept its one connection");
+        assert_eq!(relay.live(0, &room), 1);
+        assert_eq!(ended_of(&a.events_of(&first.0)), None);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_and_tickets_of_one_game_given_to_another_change_nothing() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        let rooms = rooms_of_a(&relay);
+        for ply in 0..4u32 {
+            play(&a, &b, &pairs[0], ply, UCI[ply as usize]).await;
+        }
+        play(&a, &b, &pairs[1], 0, "d2d4").await;
+        until("the moves", 10_000, || {
+            moves_of(&log_of(&b, &pairs[0].1, 1)).len() == 4
+                && moves_of(&log_of(&b, &pairs[1].1, 1)) == ["d2d4"]
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let before = b.online.test_log(&pairs[1].1).await.unwrap();
+        // Every frame the relay forwarded to B in game 1 (from the same
+        // friend, the same game number, the same sequence numbers) arrives
+        // again on B's connection of game 2, stamped as the relay stamps.
+        let frames: Vec<Vec<u8>> = relay
+            .forwarded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(app, r, _)| *app == 1 && r == &rooms[0])
+            .map(|(_, _, f)| f.clone())
+            .collect();
+        assert!(frames.len() >= 4);
+        for f in frames {
+            relay.inject(1, &rooms[1], Incoming::Binary(f));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let after = b.online.test_log(&pairs[1].1).await.unwrap();
+        assert_eq!(before["entries"], after["entries"], "game 2's log is untouched");
+        assert_eq!(before["hash"], after["hash"]);
+        // Dropped and reported (a frame of another room does not open), once.
+        assert_eq!(
+            b.reports.lock().unwrap().iter().filter(|p| **p == Problem::DecryptFailed).count(),
+            1
+        );
+        // Game 2 goes on; game 1 was never touched.
+        play(&a, &b, &pairs[1], 1, "d7d5").await;
+        until("game 2 plays on", 10_000, || moves_of(&log_of(&a, &pairs[1].0, 1)) == ["d2d4", "d7d5"]).await;
+        assert_eq!(moves_of(&log_of(&b, &pairs[0].1, 1)).len(), 4);
+        // A seat ticket of game 1 used to resume in game 2's room is refused (4403).
+        let file = crate::online::saved::load_game(a.dir.path(), &pairs[0].0).unwrap().unwrap();
+        let ticket = file.session.seat_ticket.unwrap();
+        let wrong = MemoryConnector(relay.clone(), 7);
+        let mut link = wrong.connect(&format!("ws://127.0.0.1:1/v2/resume/{}", rooms[1]));
+        assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
+        link.tx
+            .send(Outgoing::Text(format!(r#"{{"type":"resume","ticket":"{ticket}"}}"#)))
+            .await
+            .unwrap();
+        let closed = within("the refusal", 10_000, async {
+            loop {
+                match link.rx.recv().await {
+                    Some(Incoming::Closed { code, .. }) => break code,
+                    Some(_) => {}
+                    None => break None,
+                }
+            }
+        })
+        .await;
+        assert_eq!(closed, Some(4403));
+        // And B's own game 2 never noticed the stranger.
+        play(&a, &b, &pairs[1], 2, "c2c4").await;
+        until("game 2 still plays", 10_000, || moves_of(&log_of(&b, &pairs[1].1, 1)).len() == 3).await;
+    })
+    .await;
 }

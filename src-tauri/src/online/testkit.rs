@@ -164,8 +164,11 @@ pub struct MemoryRelay {
     pub texts: Mutex<Vec<(usize, String)>>,
     /// Every binary frame an app sent, by room: (app, room, bytes).
     pub frames: Mutex<Vec<(usize, String, Vec<u8>)>>,
-    /// Every connection opened: (app, room, endpoint), in order.
-    pub opened: Mutex<Vec<(usize, String, Endpoint)>>,
+    /// Every binary frame the relay forwarded to an app, as it forwarded
+    /// it (stamped): (app, room, bytes).
+    pub forwarded: Mutex<Vec<(usize, String, Vec<u8>)>>,
+    /// Every connection opened: (app, room, endpoint, ms), in order.
+    pub opened: Mutex<Vec<(usize, String, Endpoint, u64)>>,
     pub faults: Mutex<HashMap<String, RoomFaults>>,
     next: Mutex<u64>,
     start: Instant,
@@ -189,6 +192,7 @@ impl MemoryRelay {
             conns: Mutex::new(HashMap::new()),
             texts: Mutex::new(Vec::new()),
             frames: Mutex::new(Vec::new()),
+            forwarded: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             faults: Mutex::new(HashMap::new()),
             next: Mutex::new(1),
@@ -306,9 +310,33 @@ impl MemoryRelay {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(a, _, _)| *a == app)
-            .map(|(_, r, e)| (r.clone(), *e))
+            .filter(|(a, _, _, _)| *a == app)
+            .map(|(_, r, e, _)| (r.clone(), *e))
             .collect()
+    }
+
+    /// When app `app` opened connections to `room` (relay ms).
+    pub fn opened_at(&self, app: usize, room: &str) -> Vec<u64> {
+        self.opened
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, r, _, _)| *a == app && r == room)
+            .map(|(_, _, _, t)| *t)
+            .collect()
+    }
+
+    /// The connections the relay holds for app `app` in `room`.
+    pub fn live(&self, app: usize, room: &str) -> usize {
+        self.conns_where(|c| c.app == app && c.room == room).len()
+    }
+
+    /// Something arrives on app `app`'s connection in `room`, as if the relay
+    /// forwarded it (a frame of another room, for example).
+    pub fn inject(&self, app: usize, room: &str, message: Incoming) {
+        for conn in self.conns_where(|c| c.app == app && c.room == room) {
+            self.deliver(conn, message.clone());
+        }
     }
 
     fn deliver(&self, conn: u64, message: Incoming) {
@@ -319,6 +347,12 @@ impl MemoryRelay {
         let faults = self.faults_of(&c.room);
         if faults.dead.contains(&c.app) {
             return;
+        }
+        if let Incoming::Binary(b) = &message {
+            self.forwarded
+                .lock()
+                .unwrap()
+                .push((c.app, c.room.clone(), b.clone()));
         }
         if faults.double
             && let Incoming::Binary(b) = &message
@@ -391,11 +425,12 @@ impl Connector for MemoryConnector {
             *n += 1;
             *n
         };
+        let at = relay.now();
         relay
             .opened
             .lock()
             .unwrap()
-            .push((app, room.clone(), endpoint));
+            .push((app, room.clone(), endpoint, at));
         // The socket's buffer towards the app: in order, never dropped; a
         // slow line delays each message.
         let (to_app, mut from_relay) = mpsc::unbounded_channel::<Incoming>();
