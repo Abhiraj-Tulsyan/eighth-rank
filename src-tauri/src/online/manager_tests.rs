@@ -2811,3 +2811,28 @@ async fn a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend() {
     })
     .await;
 }
+
+/// The look for saved games and the app-wide lock are each taken once, and
+/// a refusal (another copy of the app held online play) is tried again at
+/// the next use: once the first copy has closed, the second finds the game.
+#[tokio::test(start_paused = true)]
+async fn a_second_copy_looks_again_once_the_first_has_closed() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = start_game(&a, &b).await;
+        let copy = Online::with_config(seeded_config(3));
+        assert!(copy.games(&a.env()).await.is_empty());
+        assert_eq!(
+            copy.resume(a.env(), a.sink(), &ia).await.unwrap_err(),
+            OTHER_COPY
+        );
+        // The first copy closes (its folder stays).
+        let a = a.restarted(seeded_config(0)).await;
+        let listed = copy.games(&a.env()).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, ia);
+        assert!(listed[0].running);
+    })
+    .await;
+}

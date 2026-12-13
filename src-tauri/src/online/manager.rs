@@ -225,11 +225,6 @@ impl StartError {
 #[derive(Default)]
 struct Games {
     map: BTreeMap<GameId, Entry>,
-    /// The app-wide lock, held from the first use of online play until the
-    /// app closes.
-    lock: Option<AppLock>,
-    /// The saved games were looked for (once).
-    loaded: bool,
     next_order: u64,
     /// The app is closing: nothing is started or restarted any more.
     closing: bool,
@@ -240,12 +235,14 @@ struct Games {
 struct Inner {
     games: Mutex<Games>,
     config: Config,
-    /// One look for the saved games at a time (the start-up's and the
-    /// window's first call can come together).
-    loading: tokio::sync::Mutex<()>,
-    /// One attempt at the app-wide lock at a time (an OS lock taken twice in
-    /// one process refuses the second).
-    locking: tokio::sync::Mutex<()>,
+    /// The saved games were looked for: once, one look at a time (the
+    /// start-up's and the window's first call can come together); a look
+    /// that failed is tried again at the next use.
+    loaded: tokio::sync::OnceCell<()>,
+    /// The app-wide lock, held from the first use of online play until the
+    /// app closes: taken once, one attempt at a time (an OS lock taken twice
+    /// in one process refuses the second); refused, it is tried again.
+    app_lock: tokio::sync::OnceCell<AppLock>,
     /// Tests: each game's tasks running now, and the most ever at once.
     #[cfg(test)]
     tasks: Mutex<std::collections::HashMap<GameId, (usize, usize)>>,
@@ -327,27 +324,19 @@ impl Inner {
     /// Takes the app-wide lock (on a blocking thread, the map's lock not
     /// held) if this app does not hold it yet; held until the app closes.
     async fn ensure_lock(&self, env: &Env) -> Result<(), StartError> {
-        let _one = self.locking.lock().await;
-        if self.lock().lock.is_some() {
-            return Ok(());
-        }
-        let (dir, disk) = (env.data_dir.clone(), self.config.disk.clone());
-        let got = tokio::task::spawn_blocking(move || disk.lock(&dir))
+        self.app_lock
+            .get_or_try_init(|| async {
+                let (dir, disk) = (env.data_dir.clone(), self.config.disk.clone());
+                let got = tokio::task::spawn_blocking(move || disk.lock(&dir))
+                    .await
+                    .map_err(|e| StartError::Other(e.to_string()))?
+                    .map_err(|e| StartError::Other(e.to_string()))?;
+                let mut g = self.lock();
+                g.blocked = got.is_none();
+                got.ok_or(StartError::OtherCopy)
+            })
             .await
-            .map_err(|e| StartError::Other(e.to_string()))?
-            .map_err(|e| StartError::Other(e.to_string()))?;
-        let mut g = self.lock();
-        match got {
-            Some(lock) => {
-                g.lock = Some(lock);
-                g.blocked = false;
-                Ok(())
-            }
-            None => {
-                g.blocked = true;
-                Err(StartError::OtherCopy)
-            }
-        }
+            .map(|_| ())
     }
 
     /// Starts a game's task (the map's lock is held; nothing here waits).
@@ -669,8 +658,8 @@ impl Online {
             inner: Arc::new(Inner {
                 games: Mutex::new(Games::default()),
                 config,
-                loading: tokio::sync::Mutex::new(()),
-                locking: tokio::sync::Mutex::new(()),
+                loaded: tokio::sync::OnceCell::new(),
+                app_lock: tokio::sync::OnceCell::new(),
                 #[cfg(test)]
                 tasks: Mutex::default(),
             }),
@@ -683,15 +672,16 @@ impl Online {
     /// folder, and starts every saved game, which reconnects by itself (its
     /// events wait for a window to attach, [`Online::resume`]).
     pub async fn load(&self, env: &Env) {
-        let _one_at_a_time = self.inner.loading.lock().await;
-        if self.inner.lock().loaded {
-            return;
-        }
+        let _ = self.inner.loaded.get_or_try_init(|| self.look(env)).await;
+    }
+
+    /// The look itself; an error leaves it to be tried again.
+    async fn look(&self, env: &Env) -> Result<(), ()> {
         // The app-wide lock first (taken once, never twice in this process):
         // a second copy of the app moves and starts nothing, and looks again
         // at the next use.
         if self.inner.ensure_lock(env).await.is_err() {
-            return;
+            return Err(());
         }
         let dir = env.data_dir.clone();
         let disk = self.inner.config.disk.clone();
@@ -716,7 +706,7 @@ impl Online {
         })
         .await;
         let Ok((mut files, mut damaged)) = found else {
-            return;
+            return Err(());
         };
         files.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         let extra = files.len().saturating_sub(MAX_GAMES);
@@ -742,7 +732,7 @@ impl Online {
         }
         let mut g = self.inner.lock();
         if g.closing {
-            return;
+            return Err(());
         }
         for (file, begin) in begins {
             if g.map.contains_key(&file.id) {
@@ -763,7 +753,7 @@ impl Online {
             }
             self.inner.spawn(&mut g, &id, begin);
         }
-        g.loaded = true;
+        Ok(())
     }
 
     fn insert(
