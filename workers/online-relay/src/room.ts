@@ -500,7 +500,7 @@ export class Room {
    * way. A resume handled in that moment takes its place as it would take an
    * open one's (4001): the room still holds it. Otherwise its close, handled
    * next, would tell the friend "away" although the seat is back, or start a
-   * code's join attempts again (field research, docs/online-testing.md §6).
+   * code's join attempts again (field research, docs/online-testing.md §8).
    */
   private closing(role: Role, also: (m: Socket) => boolean): Socket | undefined {
     return this.members().find((m) => m.ws.readyState !== OPEN && m.f.role === role && also(m));

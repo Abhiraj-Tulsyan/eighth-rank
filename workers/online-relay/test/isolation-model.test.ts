@@ -3,7 +3,7 @@
  * runtime can inject (test/isolation.ts has the rest, on the model and in
  * workerd): an error event with no close, and a room's object that cannot be
  * reached at all. Each test injects the problem into ONE room and checks that
- * the other rooms carry on (docs/online-testing.md §6).
+ * the other rooms carry on (docs/online-testing.md §8).
  */
 
 import { afterEach, describe, expect, test } from "vitest";

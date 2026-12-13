@@ -6,7 +6,7 @@
  * slow socket, a restart, an unexpected error, a race, a close) or into what
  * the rooms share (the Budget object, the per-address limits, the Worker), and
  * checks that every other room carries on exactly as before. The problems come
- * from what others have hit in the field (docs/online-testing.md §6).
+ * from what others have hit in the field (docs/online-testing.md §8).
  *
  * The same list runs on the Node model (test/model.test.ts) and in workerd
  * (test/workerd/workerd.test.ts). Expected values come from the contract

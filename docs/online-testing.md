@@ -826,6 +826,128 @@ be the same on both, and they should send the two PGNs if not.
 | A-j | Directory fsync and rename durability on Windows | the failpoint tests cover what can be tested; Windows has no folder fsync |
 | A7 | Messages per game with the owed-ack syncs (about 130 + 40) | count in S, then live |
 
+## 8. Many rooms per person: what others hit, and the relay's isolation
+
+Added 2026-12-13 for several online games at once (0.8.0; the multi-game design,
+`docs/online-multi-game-plan.md` §6, §7, §9.1, §10.3). One person on up to 10
+boards is up to 10 ordinary rooms: each its own Durable Object and WebSocket. The
+risk is in networking: something that happens to one room's connection must never
+reach, delay or end another room. So this list collects problems other people
+reported with Durable Objects, WebSockets, the Rate Limiting binding and game
+relays, and says for each whether our relay can hit it with many rooms per
+address or person, and which test proves it does not (or why it cannot happen).
+Sources were read on 2026-12-13.
+
+The tests are in `workers/online-relay/`:
+
+- **isolation scenarios** (`test/isolation.ts`, names starting `isolation:`) run on
+  the Node model and in workerd. Each injects one problem into ONE room, or into
+  what the rooms share, and checks every other room exactly: every frame and
+  receipt in its own room, unchanged; stamps rising per room; nothing else on any
+  socket.
+- **model-only isolation tests** (`test/isolation-model.test.ts`) cover what only
+  the model can inject: an error event with no close, and a room that cannot be
+  reached at all.
+- The Worker's own unit tests (`src/index.test.ts`) cover the two per-address limits
+  and the refusals counted by endpoint.
+
+**Two relay bugs found and fixed** (both also in a single room; with many rooms
+and reconnect storms they become likelier):
+
+1. A seat's old connection that closed while its resume was being handled
+   (the runtime marks a socket closed before its close event reaches the room)
+   was not replaced. Its close came next and told the friend `peer away`,
+   although the seat was back: the friend's last word was "away". Now that
+   socket is replaced like an open one (4001; protocol §10, item 29).
+2. In the same moment, a creator's code-ticket resume did not take the old
+   connection's place. The code's join attempts started again from 0, and a
+   join in progress stayed half-open until the old close arrived. Now the
+   attempts are kept, and the joiner is closed 4402 at once.
+
+### 8.1 Half-open and silently dead sockets
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F1 | A client gone without a close frame stays "open" in a hibernated object; no `webSocketClose` (fixed 2023-09) | https://github.com/cloudflare/workerd/issues/1187 | Yes, in one room at a time | isolation: "a dead socket in one room…": the relay keeps it as here; the seat comes back on a new connection, which replaces the old one (4001); the friend hears nothing; resends keep their stamps; the other rooms see nothing |
+| F2 | `webSocketClose` arrives up to 17 min late, as 1006 (open) | https://github.com/cloudflare/workerd/issues/8243 | Yes | the same scenario, and "a seat's old connection drops in the same instant as its resume" (found bug 1) |
+| F3 | A closed socket reports OPEN again after hibernate/wake; closing it again keeps the object awake (fixed 2026-12-12) | https://github.com/cloudflare/workerd/issues/7595 | Yes | a socket the relay closed is marked `gone` in its attachment, never closed twice, never sent to; "a dead socket…" hibernates after the replacement and checks nothing more reaches it |
+| F4 | A close from the server leaves TCP open ~10 s when the client never sent a data frame | https://github.com/cloudflare/workerd/issues/7566, https://github.com/cloudflare/workerd/issues/8185 | One connection only | apps act on the close frame (protocol §7), not on TCP; no other room is involved |
+| F5 | An error event without a close, or a close without an error | https://github.com/cloudflare/workerd/issues/8068 | Yes | isolation-model: "an error event instead of a close", with and without a later close: one `peer away`, the seat resumes, other rooms quiet |
+| F6 | "Network connection lost" thrown when sending after an abrupt disconnect | https://github.com/cloudflare/workerd/issues/5290 | One socket | every send goes through `trySend`, which catches; room.test "the safety nets" |
+| F7 | Cloudflare closes idle WebSockets and restarts servers in releases | https://developers.cloudflare.com/network/websockets/ | Yes: all of one person's rooms at once | isolation: "two players on one address… three reconnect storms" and "/resume has its own limit" |
+
+### 8.2 A slow reader
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F8 | `send()` only queues; no backpressure, no `bufferedAmount` | https://developers.cloudflare.com/workers/runtime-apis/websockets/ | Yes | isolation: "a slow reader in one room": the friend's whole burst (20 frames) is receipted at once; the other rooms go on; the reader then gets every frame, in order, with its stamp |
+| F9 | Objects in one isolate share 128 MB | https://developers.cloudflare.com/durable-objects/platform/pricing/, https://developers.cloudflare.com/workers/platform/limits/ | In principle | not tested: workerd's buffers cannot be measured. What one seat can queue for a stalled friend is bounded by its bucket: 20, then 5 frames a second (320 bytes each, about 1.6 KB/s). An honest app sends far less. A residual risk, for the owner |
+
+### 8.3 One room's object evicted, restarting or failing
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F10 | Code updates and runtime updates reset objects (deferred by default; hibernated sockets stay) | https://developers.cloudflare.com/changelog/post/2026-10-30-durable-objects-deferred-code-updates/, https://developers.cloudflare.com/durable-objects/platform/troubleshooting | Yes, one object at a time | isolation: "one room's object restarts": workerd evicts one room (its sockets close 1006); the other rooms see nothing; it comes back from tickets and floors |
+| F11 | Old and new code run side by side during a deploy | https://developers.cloudflare.com/durable-objects/platform/known-issues/ | Counts only | the new counters (`closes.4429.*`) are dropped by an old room or Budget during the deploy (a little low); `RESUME_LIMITER` ships in the same deploy as the code that reads it |
+| F12 | Synchronised 1006 bursts across many objects (open) | https://github.com/cloudflare/workerd/issues/8244 | Yes | the storm and the /resume limit scenarios |
+| F13 | Two instances of one object for a while | https://developers.cloudflare.com/durable-objects/platform/known-issues/ | Only inside one room | another room is another object id, so it cannot cross rooms. Inside a room the app's liveness rules and resume recover (H11). It cannot be produced in workerd |
+| F14 | `ctx.abort()`, CPU or `blockConcurrencyWhile` reset an object | https://developers.cloudflare.com/durable-objects/api/state/, https://developers.cloudflare.com/durable-objects/platform/limits/ | One object | isolation: "one room's object restarts" and "one room's object fails (an unexpected error, 4500)": only its seats close; other rooms and new games go on; it resumes when fixed |
+| F15 | Alarms run at least once (rarely twice) | https://developers.cloudflare.com/durable-objects/api/alarms/ | The shared Budget | isolation: "calls in five rooms that nobody renews": one run ends each lease once, a second run ends nothing, and each room hears only of its own call |
+| F16 | The runtime may retry a call that already reached the object | https://developers.cloudflare.com/durable-objects/best-practices/error-handling/ | Room → Budget | not injectable. A report counted twice makes the numbers a little high, and a `/start` counted twice makes the cap stricter. It never affects another room's game |
+| F17 | Object-to-object calls 3 s late (open) | https://github.com/cloudflare/workerd/issues/7607 | Room → Budget | isolation: "the Budget object stops answering": every room's frames still go at once; only a new game waits (4500 after 3 s) |
+
+### 8.4 Hibernation and closing sockets
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F18 | The constructor runs again after hibernation; fields reset; a changed attachment is lost unless saved again | https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/, https://blog.yusukeikoma.com/posts/durable-objects-websocket-hibernation/ | Every room | the room keeps everything in attachments and writes every change through (room.test "hibernation"); "a dead socket…" hibernates mid-scenario |
+| F19 | Timers or `waitUntil` keep an object awake (duration is per account) | https://developers.cloudflare.com/durable-objects/best-practices/websockets/, https://github.com/getsentry/sentry-javascript/issues/22328 | All rooms share the duration | rooms set only 3 s timers and clear them; the workerd test "hibernates an idle room" |
+| F20 | `getWebSockets()` returns sockets that are closing | https://developers.cloudflare.com/durable-objects/api/state/ | Yes | **found bugs 1 and 2, fixed**: isolation "a seat's old connection drops in the same instant as its resume" and the third part of "a creator's resume racing a fresh join" |
+| F21 | Who answers a close depends on the compatibility date | https://developers.cloudflare.com/changelog/post/2026-04-07-websocket-auto-reply-to-close/ | No | `compatibility_date` 2026-12-01: the runtime answers; the room's own close is harmless |
+
+### 8.5 Limits
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F22 | Incoming messages up to 32 MiB | https://developers.cloudflare.com/durable-objects/release-notes/ | No | the size is checked before anything is parsed (protocol tests) |
+| F23 | `close()` refuses 1005/1006/1015 and reasons over 123 bytes | https://developers.cloudflare.com/workers/runtime-apis/websockets/ | No | the room never echoes a peer's code; the model throws on both, so a test would fail |
+| F24 | 32,768 sockets and 16 KB attachments per object | https://developers.cloudflare.com/durable-objects/api/state/ | No | one person's games are separate objects: no object grows with the number of games |
+
+### 8.6 What the rooms share: the Budget, the limits, the Worker
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F25 | One object: about 1,000 requests a second, then overload errors | https://developers.cloudflare.com/durable-objects/platform/troubleshooting, https://github.com/openclaw/crabbox/issues/3191 | The one Budget | frames never wait on it (protocol §10, item 27); isolation: "the Budget object under twenty rooms at once" (exact totals) and "stops answering" |
+| F26 | Requests interleave at every await (input gates) | https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/ | The Budget | read, change, write with no await between; "twenty rooms at once" (starts, ends, 10 calls' leases: nothing lost) |
+| F27 | The Rate Limiting binding: approximate, per location; a refused call does not count; bindings that share a `namespace_id` share counters; period 10 or 60 s | https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ | Per address, across rooms | `/resume` has its own namespace and limit (config.test); isolation: "/resume has its own limit" (the 120th passes, the 121st is refused, create and join keep 30, counted by endpoint). Miniflare counts in windows that follow the wall clock: the limit tests wait for a fresh window (this fixed a test that could fail at a minute's turn) |
+| F28 | One address for hundreds of users (CGNAT) | https://blog.cloudflare.com/detecting-cgn-to-reduce-collateral-damage/ | Yes | two players on one network with 10 games each fit (20 connections, 60 resumes in a minute). Many players on one address can still reach 30 creates and joins a minute: open for live lessons (relay-edge-cases C8) |
+| F29 | Free plan: a request per connection and per incoming message; 20:1 is for billing | https://developers.cloudflare.com/durable-objects/platform/pricing/ | Ten games cost ten times one | the daily cap and the measured budget (protocol §6) |
+| F30 | The Worker entry and its isolate's memory | (our code) | Shared | the Worker keeps only counts; a room that cannot be reached fails only its own connection (isolation-model "a room's object that cannot be reached") |
+
+### 8.7 Game servers and relays
+
+| # | Problem | Source | With many rooms? | Proof |
+|---|---|---|---|---|
+| F31 | Reconnect storm; backoff reset by a bare connect | https://news.convex.dev/how-convex-took-down-t3-chat-june-1-2025-postmortem/ | Yes | relay: the storms scenario. App: each game's backoff and the connection spacer (design §5.6); never reset the backoff before the resume is answered |
+| F32 | Jittered reconnects; resume replays in order | https://docs.discord.com/developers/events/gateway | Yes | relay: resends are forwarded in the order sent, with their stamps ("a dead socket…"). App: jitter (C3) |
+| F33 | Two connections race for one seat | https://phoenix.hexdocs.pm/js/, https://github.com/yetone/alma-relay/pull/30 | Yes | isolation: "a creator's resume racing a fresh join" (both orders; 4402 and the attempts kept; a third person gets 4424 in a started game) and "a seat's old connection drops…" |
+| F34 | Loss and duplicates around a reconnect | https://socket.io/docs/v4/delivery-guarantees | Per room | a resend with its receipt keeps its stamp and receipt, so the app drops the duplicate ("a dead socket…") |
+| F35 | A move was played but its answer was lost | https://github.com/novaua/qt-chess/pull/125 | Per room | a resend without a receipt gets a new stamp (two stamps for one frame, H5; the app keeps the first): the existing scenario "a resend with its receipt keeps its stamp" |
+| F36 | A stale room or socket receives a late message | (general) | Yes | isolation: the dead socket's late frame is never delivered; "late messages of an expired or ended room go nowhere"; "another room's tickets, receipts and floors are worthless here" |
+| F37 | A server restart with no visible disconnect | https://github.com/lichess-org/lila/issues/18351 | Per room | a restarted room closes both sockets (1006): the apps see it ("one room's object restarts") |
+| F38 | Lag compensation per user, shared by one user's connections | https://github.com/lichess-org/lila-ws/issues/397 | Cannot happen | the relay has no notion of a user: stamps, buckets and seats are per room (design §5.7) |
+
+**For the app** (not changed here): never reset a game's backoff on a bare
+connect, only once `resumed` arrives (F31). On 4429, wait at least 60 s, for
+that game only (design §5.6). `/resume` now allows 120 a minute per address;
+`/create` and `/join` keep 30.
+
+**Left as it is, for the owner:** a game whose two seats both lose their
+connection is reported to the Budget as `ended` each time (`games.suspended`),
+and again when it really ends. After a reconnect storm, the Budget's count of
+running games (`games − ended`) is therefore too low until the day turns, so its
+request estimate is a little generous. Counts only; no game is affected.
+
 ## Experiments
 
 All ran on this computer, 2026-12-12, in
