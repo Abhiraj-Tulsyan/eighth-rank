@@ -193,6 +193,21 @@ export class ClientSocket {
     });
   }
 
+  /**
+   * The runtime reports an error on the connection and no close (a peer that
+   * broke the WebSocket protocol: workerd issue 8068); `close` also delivers a
+   * close event for it afterwards, as a runtime may.
+   */
+  fail({ close = false } = {}): void {
+    if (this.readyState !== OPEN) return;
+    this.readyState = CLOSED;
+    this.server.readyState = CLOSED;
+    const host = this.server.owner;
+    if (!host) return;
+    this.runtime.dispatch(host, (room) => room.webSocketError(this.server, new Error("protocol error")));
+    if (close) this.runtime.deliverClose(this.server, 1006, "", false);
+  }
+
   /** The connection is lost without a close frame. */
   drop(): void {
     if (this.readyState !== OPEN) return;

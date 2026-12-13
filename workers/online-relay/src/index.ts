@@ -130,15 +130,17 @@ async function stats(request: Request, env: Env, url: URL): Promise<Response> {
 export function createRelay() {
   let waiting: Stats = {};
 
-  const refuse = (code: ErrorCode, protocol: string | undefined, also?: StatKey) => {
+  /** A refusal of the Worker's own: counted by its close code and by what it was. */
+  const refuse = (code: ErrorCode, protocol: string | undefined, also: StatKey) => {
     add(waiting, closeKey(CLOSE_CODES[code]));
-    if (also) add(waiting, also);
+    add(waiting, also);
     return refusal(code, {}, protocol);
   };
 
   async function connect(request: Request, env: Env, url: URL): Promise<Response> {
     const path = /^\/v(\d{1,6})\/(.*)$/.exec(url.pathname);
     if (!path) return notFound();
+    const rest = path[2] ?? "";
     if (request.method !== "GET") return answer(405, { error: "method not allowed" }, { Allow: "GET" });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return answer(426, { error: "expected a WebSocket" }, { Upgrade: "websocket" });
@@ -150,7 +152,7 @@ export function createRelay() {
     const ours = protocols.includes(wanted) ? wanted : protocols.find((p) => /^eighth-rank\.\d+$/.test(p));
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
-    const endpoint = endpointOf(path[2] ?? "");
+    const endpoint = endpointOf(rest);
     const allowed = await withinLimit(env, request, endpoint);
     if (allowed === null) return refuse("not-configured", ours, "errors.notConfigured");
     if (!allowed) return refuse("rate-limited", ours, LIMITED[endpoint]);
@@ -163,7 +165,7 @@ export function createRelay() {
     if (!protocols.includes(wanted)) {
       return answer(400, { error: `expected the subprotocol ${wanted}` });
     }
-    const target = /^(create|join|resume)\/([^/]+)$/.exec(path[2] ?? "");
+    const target = /^(create|join|resume)\/([^/]+)$/.exec(rest);
     if (!target?.[2] || !ROOM_PATTERN.test(target[2])) return notFound();
     if (!env.RELAY_SECRET) return refuse("not-configured", wanted, "errors.notConfigured");
 

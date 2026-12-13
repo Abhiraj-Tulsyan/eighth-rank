@@ -189,7 +189,7 @@ async function reportAll(relay: Relay, open: App[], closes: number) {
 
 export const isolationScenarios: Scenario[] = [
   {
-    name: "ten rooms from one address: frames, syncs and receipts sent in all rooms at once reach only their own room",
+    name: "isolation: ten rooms from one address: frames, syncs and receipts sent in all rooms at once reach only their own room",
     async run(relay) {
       const boards = await openBoards(relay, 10, { creator: X, joiner: Y });
       await play(relay, boards, 3);
@@ -199,7 +199,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "two players on one address, ten rooms: twenty seats; three reconnect storms in a minute (60 resumes) are never refused",
+    name: "isolation: two players on one address, ten rooms: twenty seats; three reconnect storms in a minute (60 resumes) are never refused",
     async run(relay) {
       // 10 creates and 10 joins from one address: within the 30 a minute of /create and /join.
       const boards = await openBoards(relay, 10, { creator: X, joiner: X });
@@ -231,7 +231,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "/resume has its own limit: its last allowed resume reaches the room, the next is refused 4429; create and join keep theirs; counted by endpoint",
+    name: "isolation: /resume has its own limit: its last allowed resume reaches the room, the next is refused 4429; create and join keep theirs; counted by endpoint",
     timeout: 90_000,
     async run(relay) {
       const resumes = wranglerSettings().resumeLimit.limit; // 120 (config.test.ts)
@@ -270,7 +270,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "one room's object restarts (its sockets close 1006): the other rooms see nothing, and it comes back with its tickets and floors",
+    name: "isolation: one room's object restarts (its sockets close 1006): the other rooms see nothing, and it comes back with its tickets and floors",
     async run(relay) {
       const boards = await openBoards(relay, 4, { creator: X, joiner: Y });
       await play(relay, boards);
@@ -291,7 +291,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "one room's object fails (an unexpected error, 4500): only its seats are closed; the other rooms and new games carry on",
+    name: "isolation: one room's object fails (an unexpected error, 4500): only its seats are closed; the other rooms and new games carry on",
     async run(relay) {
       const boards = await openBoards(relay, 4, { creator: X, joiner: Y });
       await play(relay, boards);
@@ -323,7 +323,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "a dead socket in one room (the relay never hears it close): its seat comes back on a new connection, resends keep their stamps, its late frame is never delivered",
+    name: "isolation: a dead socket in one room (the relay never hears it close): its seat comes back on a new connection, resends keep their stamps, its late frame is never delivered",
     timeout: 90_000,
     async run(relay) {
       const boards = await openBoards(relay, 3, { creator: X, joiner: Y });
@@ -368,7 +368,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "a slow reader in one room: its friend's whole burst is receipted at once, the other rooms go on, and it gets every frame in order later",
+    name: "isolation: a slow reader in one room: its friend's whole burst is receipted at once, the other rooms go on, and it gets every frame in order later",
     async run(relay) {
       const boards = await openBoards(relay, 3, { creator: X, joiner: Y });
       await play(relay, boards);
@@ -406,7 +406,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "a creator's resume racing a fresh join, in both orders and with its old connection dropping: one clear outcome, the join attempts kept, other rooms untouched",
+    name: "isolation: a creator's resume racing a fresh join, in both orders and with its old connection dropping: one clear outcome, the join attempts kept, other rooms untouched",
     async run(relay) {
       const [untouched] = (await openBoards(relay, 1, { creator: X, joiner: Y })) as [Board];
       await play(relay, [untouched]);
@@ -479,7 +479,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "a seat's old connection drops in the same instant as its resume: its friend never ends up thinking it is away, other rooms see nothing",
+    name: "isolation: a seat's old connection drops in the same instant as its resume: its friend never ends up thinking it is away, other rooms see nothing",
     async run(relay) {
       const boards = await openBoards(relay, 3, { creator: X, joiner: Y });
       await play(relay, boards);
@@ -504,7 +504,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "close codes in one room each (1006 lost, 4400 breach, 1000 left) are heard only in that room; the others carry on",
+    name: "isolation: close codes in one room each (1006 lost, 4400 breach, 1000 left) are heard only in that room; the others carry on",
     async run(relay) {
       const boards = await openBoards(relay, 4, { creator: X, joiner: Y });
       await play(relay, boards);
@@ -538,7 +538,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "another room's tickets, receipts and floors are worthless here: refused 4403, stamped as new, ignored; this room's seats hear nothing",
+    name: "isolation: another room's tickets, receipts and floors are worthless here: refused 4403, stamped as new, ignored; this room's seats hear nothing",
     async run(relay) {
       const [a, b] = (await openBoards(relay, 2, { creator: X, joiner: Y })) as [Board, Board];
       await play(relay, [a]);
@@ -590,7 +590,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "late messages of an expired or ended room go nowhere: its 12 hours end only it, and a later game in the same room refuses its old tickets",
+    name: "isolation: late messages of an expired or ended room go nowhere: its 12 hours end only it, and a later game in the same room refuses its old tickets",
     async run(relay) {
       const [a] = (await openBoards(relay, 1, { creator: X, joiner: Y })) as [Board];
       await play(relay, [a]);
@@ -628,7 +628,7 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "the Budget object under twenty rooms at once: starts, ends and calls updated together, nothing lost",
+    name: "isolation: the Budget object under twenty rooms at once: starts, ends and calls updated together, nothing lost",
     async run(relay) {
       const n = 20;
       const k = 3;
@@ -714,7 +714,36 @@ export const isolationScenarios: Scenario[] = [
     },
   },
   {
-    name: "the Budget object stops answering: the frames of every room still go at once; only a new game waits (4500 after 3 s)",
+    name: "isolation: calls in five rooms that nobody renews: one run of the Budget's alarm ends each lease once, a second run nothing; each room hears only of its own call",
+    async run(relay) {
+      const boards = await openBoards(relay, 5, { creator: X, joiner: Y });
+      const calls = boards.map((b, i) => ({ b, call: callTag(200 + i) }));
+      for (const { b, call } of calls) await startCall(b, call);
+      expect((await relay.budget()).voice).toMatchObject({ leases: 5, calls: 5 });
+      // Nothing is sent for 11 minutes: the leases (10 minutes) run out, nobody renewed them.
+      await relay.advance(11 * MINUTE);
+      expect(await relay.alarm()).toBe(true);
+      const after = await relay.budget();
+      expect(after.voice).toMatchObject({ leases: 0, calls: 5, reserved: 0 });
+      expect(after.stats["voice.ended.expired"]).toBe(5);
+      // Alarms run at least once (Cloudflare's docs): a second delivery ends nothing more.
+      expect(await relay.alarm({ force: true })).toBe(true);
+      expect((await relay.budget()).stats["voice.ended.expired"]).toBe(5);
+      await allQuiet(seats(boards));
+      // Each room learns of its own call's end at its next message (after the frame), and only it.
+      for (const [i, { b, call }] of calls.entries()) {
+        await round(relay, [b], "creator");
+        for (const role of ROLES) {
+          expect(await b[role].json("voice-closed")).toMatchObject({ call, why: "expired" });
+        }
+        await allQuiet(seats(boards.slice(i)));
+      }
+      await play(relay, boards);
+      await allQuiet(seats(boards));
+    },
+  },
+  {
+    name: "isolation: the Budget object stops answering: the frames of every room still go at once; only a new game waits (4500 after 3 s)",
     timeout: 60_000,
     async run(relay) {
       const boards = await openBoards(relay, 5, { creator: X, joiner: Y });
