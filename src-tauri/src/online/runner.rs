@@ -92,6 +92,9 @@ impl Sink {
 pub trait Disk: Send + Sync + 'static {
     fn save(&self, data_dir: &Path, file: &GameFile) -> Result<(), SavedError>;
     fn delete(&self, data_dir: &Path, id: &GameId) -> Result<(), SavedError>;
+    fn load(&self, data_dir: &Path, id: &GameId) -> Result<Option<GameFile>, SavedError> {
+        saved::load_game(data_dir, id)
+    }
 }
 
 /// The real files ([`saved`]).

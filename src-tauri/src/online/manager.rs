@@ -362,7 +362,8 @@ impl Inner {
         };
         let dir = env.data_dir.clone();
         let read = id.clone();
-        let file = tokio::task::spawn_blocking(move || saved::load_game(&dir, &read))
+        let disk = self.config.disk.clone();
+        let file = tokio::task::spawn_blocking(move || disk.load(&dir, &read))
             .await
             .ok()
             .and_then(Result::ok)
@@ -729,7 +730,8 @@ impl Online {
         }
         let dir = env.data_dir.clone();
         let read = id.clone();
-        let file = tokio::task::spawn_blocking(move || saved::load_game(&dir, &read))
+        let disk = self.inner.config.disk.clone();
+        let file = tokio::task::spawn_blocking(move || disk.load(&dir, &read))
             .await
             .map_err(|e| e.to_string())?;
         let file = match file {
@@ -829,7 +831,8 @@ impl Online {
             // It cannot be reached again: forget it here.
             let dir = env.data_dir.clone();
             let gone = id.clone();
-            tokio::task::spawn_blocking(move || saved::delete_game(&dir, &gone))
+            let disk = self.inner.config.disk.clone();
+            tokio::task::spawn_blocking(move || disk.delete(&dir, &gone))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
@@ -844,8 +847,9 @@ impl Online {
         }
         let dir = env.data_dir.clone();
         let read = id.clone();
+        let disk = self.inner.config.disk.clone();
         let saved: Option<SavedSession> =
-            tokio::task::spawn_blocking(move || saved::load_game(&dir, &read))
+            tokio::task::spawn_blocking(move || disk.load(&dir, &read))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -904,7 +908,7 @@ impl Online {
         let read = id.clone();
         let disk = self.inner.config.disk.clone();
         tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let Some(mut file) = saved::load_game(&dir, &read).map_err(|e| e.to_string())? else {
+            let Some(mut file) = disk.load(&dir, &read).map_err(|e| e.to_string())? else {
                 return Ok(());
             };
             file.name = name;

@@ -69,7 +69,7 @@ impl GameId {
 
 impl std::fmt::Debug for GameId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "GameId({})", &self.0[..8])
+        write!(f, "GameId({})", self.0)
     }
 }
 

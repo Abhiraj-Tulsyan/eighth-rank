@@ -539,6 +539,68 @@ impl Connector for HangingConnector {
 }
 
 // ---------------------------------------------------------------------------
+// A disk that is slow, fails or panics for one game
+// ---------------------------------------------------------------------------
+
+/// The real files, with faults for chosen games (tests).
+#[derive(Default)]
+pub struct TestDisk {
+    /// Each save of these games takes this long (a slow disk).
+    pub slow: Mutex<HashMap<GameId, Duration>>,
+    /// Saves of these games fail (a full disk, an fsync error).
+    pub failing: Mutex<HashSet<GameId>>,
+    /// The next save of these games panics (once each).
+    pub panic_next: Mutex<HashSet<GameId>>,
+    /// Saves made, per game.
+    pub saves: Mutex<HashMap<GameId, usize>>,
+}
+
+impl super::runner::Disk for TestDisk {
+    fn save(
+        &self,
+        data_dir: &std::path::Path,
+        file: &super::saved::GameFile,
+    ) -> Result<(), super::saved::SavedError> {
+        let id = &file.id;
+        // Read first: the lock must not be held while this game's disk is slow.
+        let slow = self.slow.lock().unwrap().get(id).copied();
+        if let Some(d) = slow {
+            std::thread::sleep(d);
+        }
+        if self.panic_next.lock().unwrap().remove(id) {
+            panic!("test: a panic while saving a game");
+        }
+        if self.failing.lock().unwrap().contains(id) {
+            return Err(super::saved::SavedError::Io(std::io::Error::other(
+                "test: the disk is full",
+            )));
+        }
+        *self.saves.lock().unwrap().entry(id.clone()).or_default() += 1;
+        super::saved::save_game(data_dir, file)
+    }
+    fn delete(
+        &self,
+        data_dir: &std::path::Path,
+        id: &GameId,
+    ) -> Result<(), super::saved::SavedError> {
+        super::saved::delete_game(data_dir, id)
+    }
+}
+
+/// A data folder for a test app: in memory where the system has one
+/// (saves flush to disk; there that costs nothing), else the temp folder.
+pub fn data_folder() -> tempfile::TempDir {
+    // path-ok: Linux's in-memory folder, only used when it is there
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir()
+        && let Ok(dir) = tempfile::tempdir_in(shm)
+    {
+        return dir;
+    }
+    tempfile::tempdir().unwrap()
+}
+
+// ---------------------------------------------------------------------------
 // An app
 // ---------------------------------------------------------------------------
 
@@ -606,7 +668,7 @@ impl App {
     pub fn with_config(relay: &Arc<MemoryRelay>, index: usize, config: Config) -> App {
         App {
             online: Online::with_config(config),
-            dir: tempfile::tempdir().unwrap(),
+            dir: data_folder(),
             all: Arc::default(),
             events: Arc::default(),
             reports: Arc::default(),
