@@ -388,6 +388,7 @@ fn spaced_link(
         tokio::pin!(hold);
         loop {
             tokio::select! {
+                biased;
                 message = inner.rx.recv() => {
                     let message = message.unwrap_or(Incoming::Closed { code: None, no_pong: false });
                     let last = matches!(message, Incoming::Closed { .. });
@@ -992,7 +993,10 @@ async fn run(
     while !over {
         let sleep = task.wake.map(|at| task.clock.until(at));
         let call_sleep = task.call.next_wake().map(|at| task.clock.until(at));
+        // In a fixed order when several are ready at once, so a game's story
+        // depends only on what happens to it (and tests can replay it).
         let actions = tokio::select! {
+            biased;
             command = commands.recv() => match command {
                 // The app is closing: the game stays saved; a call ends
                 // (the friend is told before the link closes).

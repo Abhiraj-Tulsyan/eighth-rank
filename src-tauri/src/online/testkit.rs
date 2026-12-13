@@ -134,6 +134,10 @@ struct Conn {
     room: String,
     /// To the app (unbounded here: a socket's buffers; the link itself is bounded).
     to_app: mpsc::UnboundedSender<Incoming>,
+    endpoint: Endpoint,
+    opened_at: u64,
+    /// It sent its first message.
+    spoke: bool,
 }
 
 /// What the relay does to one room's connections (tests).
@@ -324,6 +328,27 @@ impl MemoryRelay {
         let _ = c.to_app.send(message);
     }
 
+    /// Contract §5.4: a `/resume` connection that has not sent `resume`
+    /// within 10 s is closed 4408 when the next event reaches its room.
+    fn close_silent(&self, room: &str) {
+        let now = self.now();
+        let silent = self.conns_where(|c| {
+            c.room == room
+                && c.endpoint == Endpoint::Resume
+                && !c.spoke
+                && now.saturating_sub(c.opened_at) >= 10_000
+        });
+        for conn in silent {
+            self.break_conn(
+                conn,
+                Incoming::Closed {
+                    code: Some(4408),
+                    no_pong: false,
+                },
+            );
+        }
+    }
+
     pub fn route(&self, out: Vec<RelayOut>) {
         for o in out {
             match o {
@@ -408,12 +433,16 @@ impl Connector for MemoryConnector {
             });
             return link;
         }
+        relay.close_silent(&room);
         relay.conns.lock().unwrap().insert(
             conn,
             Conn {
                 app,
                 room: room.clone(),
                 to_app: to_app.clone(),
+                endpoint,
+                opened_at: relay.now(),
+                spoke: false,
             },
         );
         let out = relay
@@ -449,6 +478,7 @@ impl Connector for MemoryConnector {
                     }
                     _ if dead => continue,
                     Outgoing::Binary(b) => {
+                        relay.close_silent(&room);
                         relay
                             .frames
                             .lock()
@@ -457,6 +487,10 @@ impl Connector for MemoryConnector {
                         relay.relay.lock().unwrap().binary(now, conn, &b)
                     }
                     Outgoing::Text(t) => {
+                        if let Some(c) = relay.conns.lock().unwrap().get_mut(&conn) {
+                            c.spoke = true;
+                        }
+                        relay.close_silent(&room);
                         relay.texts.lock().unwrap().push((app, t.clone()));
                         relay.relay.lock().unwrap().text(now, conn, &t)
                     }

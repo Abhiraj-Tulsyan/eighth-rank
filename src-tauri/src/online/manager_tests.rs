@@ -979,3 +979,446 @@ async fn ending_chat_in_one_game_while_another_is_mid_invitation() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// Isolation, exact (§10.2): a fault in one game leaves every other game's
+// delivered logs (every entry and its relay stamp, from which both windows
+// draw the clocks), its chat, its end and its task's life exactly as in the
+// same run without the fault, byte for byte. Paused time: every action of
+// the script happens at the same virtual millisecond in every run.
+//
+// (Events that come at the same millisecond may come in either order from
+// run to run: a save finishes on a blocking thread at a real moment, so the
+// test compares what each game delivered, not how its events interleaved.)
+// ---------------------------------------------------------------------------
+
+/// What happens to one game (the faulty one) in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// A's line is lost (no close frame); it reconnects.
+    Cut,
+    /// Nothing gets through either way and no close comes, for 30 s: the
+    /// unanswered ping finds it.
+    HalfOpen,
+    /// Everything to A takes 1.5 s, for 20 s (a stalled, slow line).
+    SlowLine,
+    /// The room's relay closes 4500 twice (the game goes on).
+    RelayErrors,
+    /// The relay closes 4500 three times within 10 minutes: that game ends.
+    RelayGivesUp,
+    /// Cut, then the reconnect is refused 4429: that game waits 60–70 s.
+    RateLimited,
+    /// The room's object restarts twice (its sockets close 1001).
+    RoomRestart,
+    /// Every frame the relay forwards in that room comes twice.
+    Doubled,
+    /// Each of A's saves of that game takes 100 ms (real time).
+    SlowDisk,
+    /// A's saves of that game fail for 10 s (a full disk).
+    FailingDisk,
+    /// 40 commands at once to that game: a full queue.
+    FullQueue,
+    /// That game's task panics (restarted from its file).
+    Panic,
+    /// Someone types a wrong code for the waiting game (its key exchange fails).
+    WrongCode,
+}
+
+/// One game's events on one app: (ms since the run began, the event's JSON).
+type Story = Vec<(u64, String)>;
+
+struct Run {
+    /// Per game (in the order made), A's and B's stories.
+    stories: Vec<(Story, Story)>,
+    /// Per game, what A and B were finally shown (see [`delivered`]).
+    delivered: Vec<(String, String)>,
+    /// Per game in play, A's and B's final test-log hashes.
+    hashes: Vec<(serde_json::Value, serde_json::Value)>,
+    reports: (Vec<Problem>, Vec<Problem>),
+    a_ended: Vec<Option<OnlineEnd>>,
+}
+
+const PLAYED: usize = 4;
+const PLIES: u32 = 16;
+
+fn recorder(start: tokio::time::Instant, into: Arc<std::sync::Mutex<Story>>) -> crate::online::runner::EventSink {
+    Arc::new(move |e: crate::online::events::GameEvent| {
+        let at = start.elapsed().as_millis() as u64;
+        into.lock()
+            .unwrap()
+            .push((at, serde_json::to_string(&(e.life, &e.event)).unwrap()));
+    })
+}
+
+/// Four games in play between A and B (the same friend in all), and a fifth
+/// that is a code waiting for its friend. Each game in play: chat opened,
+/// 16 moves at fixed times with a chat line every four, then White resigns.
+/// `fault` happens to game `faulty` at its fifth move.
+async fn isolation_run(fault: Fault, faulty: usize) -> Run {
+    let start = tokio::time::Instant::now();
+    let relay = MemoryRelay::new();
+    let disk = Arc::new(TestDisk::default());
+    let a = App::with_config(
+        &relay,
+        0,
+        Config {
+            disk: disk.clone(),
+            ..seeded_config(0)
+        },
+    );
+    let b = App::with_config(&relay, 1, seeded_config(1));
+    let mut stories = Vec::new();
+    let mut ids = Vec::new();
+    for g in 0..=PLAYED {
+        let (sa, sb) = (Arc::new(std::sync::Mutex::new(Story::new())), Arc::new(std::sync::Mutex::new(Story::new())));
+        let ia = a
+            .online
+            .create(a.env(), recorder(start, sa.clone()), setup(), None)
+            .await
+            .unwrap();
+        let code = loop {
+            let shown = sa.lock().unwrap().iter().find_map(|(_, j)| {
+                let (_, e): (u32, OnlineEvent) = serde_json::from_str(j).unwrap();
+                match e {
+                    OnlineEvent::Waiting { code, .. } => crate::online::code::GameCode::parse(&code).ok(),
+                    _ => None,
+                }
+            });
+            if let Some(c) = shown {
+                break c;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        if g == PLAYED {
+            // The fifth stays a waiting code.
+            stories.push((sa, sb));
+            ids.push((ia, code_room_id(code)));
+            break;
+        }
+        let ib = b
+            .online
+            .join(b.env(), recorder(start, sb.clone()), code, None)
+            .await
+            .unwrap();
+        let has = |s: &Arc<std::sync::Mutex<Story>>, what: &str| {
+            s.lock().unwrap().iter().any(|(_, j)| j.contains(what))
+        };
+        while !has(&sb, "\"type\":\"invitation\"") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        b.online.accept(&ib).await.unwrap();
+        while !has(&sa, "\"type\":\"started\"") || !has(&sb, "\"type\":\"started\"") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        a.online.chat(&ia, ChatAction::Invite).await.unwrap();
+        while !has(&sb, "\"phase\":\"invited\"") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        b.online.chat(&ib, ChatAction::Accept).await.unwrap();
+        stories.push((sa, sb));
+        ids.push((ia, ib));
+    }
+    // From here on everything happens at fixed times from the run's start.
+    assert!(start.elapsed() < Duration::from_secs(55), "the set-up took {:?}", start.elapsed());
+    let t0 = start + Duration::from_secs(60);
+    let (fa, fb) = ids[faulty].clone();
+    let room_f = room_of(&relay, faulty);
+    for ply in 0..PLIES {
+        tokio::time::sleep_until(t0 + Duration::from_millis(1_500 * u64::from(ply))).await;
+        if ply == 4 {
+            inject(fault, &relay, &disk, &a, &b, &fa, &fb, &room_f).await;
+        }
+        for g in 0..PLAYED {
+            let (ia, ib) = &ids[g];
+            let (who, id) = if ply % 2 == 0 { (&a, ia) } else { (&b, ib) };
+            let _ = who.online.send(id, mv(ply, UCI[(ply as usize + g) % 8])).await;
+            if ply % 4 == 1 {
+                let _ = who
+                    .online
+                    .send(id, chat(&format!("line {ply} of board {g}")))
+                    .await;
+            }
+        }
+    }
+    tokio::time::sleep_until(t0 + Duration::from_millis(1_500 * u64::from(PLIES))).await;
+    for (ia, _) in ids.iter().take(PLAYED) {
+        let _ = a.online.send(ia, OnlineMessage::Resign).await;
+    }
+    // Long enough for every fault to heal (a 4429 waits up to 70 s).
+    tokio::time::sleep(Duration::from_secs(150)).await;
+    let mut hashes = Vec::new();
+    for (ia, ib) in ids.iter().take(PLAYED) {
+        hashes.push((
+            a.online.test_log(ia).await.map(|l| l["hash"].clone()).unwrap_or_default(),
+            b.online.test_log(ib).await.map(|l| l["hash"].clone()).unwrap_or_default(),
+        ));
+    }
+    let a_ended = stories.iter().map(|(sa, _)| ended_of(&story_events(sa))).collect();
+    let stories: Vec<(Story, Story)> = stories
+        .into_iter()
+        .map(|(sa, sb)| (sa.lock().unwrap().clone(), sb.lock().unwrap().clone()))
+        .collect();
+    let run = Run {
+        delivered: stories
+            .iter()
+            .map(|(sa, sb)| (delivered(sa), delivered(sb)))
+            .collect(),
+        stories,
+        hashes,
+        reports: (a.reports.lock().unwrap().clone(), b.reports.lock().unwrap().clone()),
+        a_ended,
+    };
+    drop(a);
+    drop(b);
+    run
+}
+
+/// What one app was finally shown of a game: each game number's last log
+/// (entries, relay stamps, settled, horizon), the chat's last state, the
+/// connection's and the relay clock's last word, how it ended, and the
+/// lives its task had.
+fn delivered(story: &Story) -> String {
+    let mut logs = std::collections::BTreeMap::new();
+    let (mut chat, mut clock, mut ended, mut lives) = (None, None, None, Vec::new());
+    for (_, j) in story {
+        let (life, e): (u32, OnlineEvent) = serde_json::from_str(j).unwrap();
+        if lives.last() != Some(&life) {
+            lives.push(life);
+        }
+        match &e {
+            OnlineEvent::Log { game, .. } => {
+                logs.insert(*game, j.clone());
+            }
+            OnlineEvent::Chat { .. } => chat = Some(j.clone()),
+            OnlineEvent::Clock { .. } => clock = Some(j.clone()),
+            OnlineEvent::Ended { .. } => ended = Some(j.clone()),
+            _ => {}
+        }
+    }
+    serde_json::json!({ "logs": logs, "chat": chat, "clock": clock, "ended": ended, "lives": lives })
+        .to_string()
+}
+
+fn story_events(s: &Arc<std::sync::Mutex<Story>>) -> Vec<OnlineEvent> {
+    s.lock()
+        .unwrap()
+        .iter()
+        .map(|(_, j)| serde_json::from_str::<(u32, OnlineEvent)>(j).unwrap().1)
+        .collect()
+}
+
+/// The room of A's `g`th game (the rooms A made, in order).
+fn room_of(relay: &MemoryRelay, g: usize) -> String {
+    let mut rooms: Vec<String> = Vec::new();
+    for (r, e) in relay.opened_by(0) {
+        if e == crate::online::relay::Endpoint::Create && !rooms.contains(&r) {
+            rooms.push(r);
+        }
+    }
+    rooms[g].clone()
+}
+
+/// A stand-in id for the waiting game's other side (nobody joined it).
+fn code_room_id(code: crate::online::code::GameCode) -> GameId {
+    let mut b = [0u8; 16];
+    b[..4].copy_from_slice(&code.room_number().to_be_bytes());
+    GameId::from_bytes(b)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn inject(
+    fault: Fault,
+    relay: &Arc<MemoryRelay>,
+    disk: &Arc<TestDisk>,
+    a: &App,
+    b: &App,
+    fa: &GameId,
+    _fb: &GameId,
+    room: &str,
+) {
+    let later = |ms: u64, f: Box<dyn FnOnce() + Send>| {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            f();
+        });
+    };
+    match fault {
+        Fault::None => {}
+        Fault::Cut => relay.cut_room(0, room),
+        Fault::HalfOpen => {
+            relay.fault(room, |f| {
+                f.dead.insert(0);
+            });
+            let (r, room) = (relay.clone(), room.to_owned());
+            later(30_000, Box::new(move || r.fault(&room, |f| f.dead.clear())));
+        }
+        Fault::SlowLine => {
+            relay.fault(room, |f| {
+                f.slow.insert(0, 1_500);
+            });
+            let (r, room) = (relay.clone(), room.to_owned());
+            later(20_000, Box::new(move || r.fault(&room, |f| f.slow.clear())));
+        }
+        Fault::RelayErrors | Fault::RelayGivesUp => {
+            let times = if fault == Fault::RelayErrors { 2 } else { 3 };
+            relay.close_room(room, 4500);
+            for i in 1..times {
+                let (r, room) = (relay.clone(), room.to_owned());
+                later(5_000 * i, Box::new(move || r.close_room(&room, 4500)));
+            }
+        }
+        Fault::RateLimited => {
+            relay.fault(room, |f| f.refuse.push_back(4429));
+            relay.cut_room(0, room);
+        }
+        Fault::RoomRestart => {
+            relay.restart_room(room);
+            let (r, room) = (relay.clone(), room.to_owned());
+            later(5_000, Box::new(move || r.restart_room(&room)));
+        }
+        Fault::Doubled => relay.fault(room, |f| f.double = true),
+        Fault::SlowDisk => {
+            disk.slow
+                .lock()
+                .unwrap()
+                .insert(fa.clone(), Duration::from_millis(100));
+        }
+        Fault::FailingDisk => {
+            disk.failing.lock().unwrap().insert(fa.clone());
+            let d = disk.clone();
+            later(10_000, Box::new(move || d.failing.lock().unwrap().clear()));
+        }
+        Fault::FullQueue => {
+            // 40 at once: the queue (32) is full for some, and they are refused.
+            let env = a.env();
+            let waits: Vec<_> = (0..40).map(|_| a.online.test_log(fa)).collect();
+            let answers = futures_util::future::join_all(waits).await;
+            assert!(answers.iter().any(|r| r.as_ref().is_err_and(|e| e == BUSY)));
+            assert!(answers.iter().any(Result::is_ok));
+            let _ = env;
+        }
+        Fault::Panic => {
+            assert!(a.online.panic_game(fa));
+        }
+        Fault::WrongCode => {
+            // The right room, a wrong secret: the key exchange fails.
+            let room_n = room_number_of(room);
+            let wrong = crate::online::code::GameCode::new(room_n, 1).unwrap();
+            let _ = b.join(wrong).await;
+        }
+    }
+}
+
+fn room_number_of(room: &str) -> u32 {
+    crate::online::code::Room::parse(room)
+        .map(|r| {
+            // The room's number from its five symbols.
+            r.as_str()
+                .chars()
+                .fold(0u32, |n, c| n * 32 + crate::online::code::symbol_value(c).unwrap_or(0) as u32)
+        })
+        .unwrap_or(0)
+}
+
+fn first_difference(x: &str, y: &str) -> String {
+    let i = x
+        .chars()
+        .zip(y.chars())
+        .position(|(p, q)| p != q)
+        .unwrap_or(x.len().min(y.len()));
+    let around = |s: &str| s.chars().skip(i.saturating_sub(120)).take(240).collect::<String>();
+    format!("at character {i}: {} vs {}", around(x), around(y))
+}
+
+/// The other games' stories are byte-identical to the run without the
+/// fault; the faulty game itself still ends with both logs equal.
+fn assert_isolated(base: &Run, run: &Run, fault: Fault, faulty: usize) {
+    for g in 0..base.stories.len() {
+        if g == faulty {
+            continue;
+        }
+        let (ba, bb) = &base.delivered[g];
+        let (ra, rb) = &run.delivered[g];
+        assert!(ba == ra, "{fault:?}: game {g} on A changed {}", first_difference(ba, ra));
+        assert!(bb == rb, "{fault:?}: game {g} on B changed {}", first_difference(bb, rb));
+        // Every entry keeps the stamp it had: no message of this game was
+        // delayed by the other game's fault.
+        if g < PLAYED {
+            assert_eq!(base.hashes[g], run.hashes[g], "{fault:?}: game {g}'s logs");
+        }
+    }
+    if faulty < PLAYED && fault != Fault::RelayGivesUp {
+        let (x, y) = &run.hashes[faulty];
+        assert!(x.is_string() && x == y, "{fault:?}: the faulty game's two logs differ: {x} vs {y}");
+    }
+}
+
+/// A fault in one game: the run, against the run without it.
+async fn check_fault(fault: Fault, faulty: usize) {
+    let base = isolation_run(Fault::None, faulty).await;
+    let run = isolation_run(fault, faulty).await;
+    assert_isolated(&base, &run, fault, faulty);
+    match fault {
+        Fault::RelayGivesUp => {
+            assert_eq!(run.a_ended[faulty], Some(OnlineEnd::RelayError));
+            assert!(run.reports.0.contains(&Problem::RelayError));
+        }
+        Fault::Panic => {
+            assert!(run.stories[faulty].0.iter().any(|(_, j)| j.starts_with("[2,")), "restarted, life 2");
+        }
+        Fault::WrongCode => {
+            assert!(
+                run.stories[faulty].0.iter().any(|(_, j)| j.contains("\"reason\":\"wrongCode\"")),
+                "a new code after the wrong one"
+            );
+        }
+        _ => {}
+    }
+    for (g, ended) in run.a_ended.iter().enumerate() {
+        if g != faulty {
+            assert_eq!(ended, &base.a_ended[g], "{fault:?}: game {g}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_runs_without_a_fault_are_the_same_story() {
+    within("the test", 3_600_000, async {
+        let x = isolation_run(Fault::None, 1).await;
+        let y = isolation_run(Fault::None, 1).await;
+        assert_isolated(&x, &y, Fault::None, usize::MAX);
+        for (a, b) in &x.hashes {
+            assert!(a.is_string() && a == b);
+        }
+        assert!(x.reports.0.is_empty() && x.reports.1.is_empty(), "{:?}", x.reports);
+    })
+    .await;
+}
+
+macro_rules! isolation_tests {
+    ($($name:ident: $fault:expr, $game:expr;)*) => {
+        $(
+            #[tokio::test(start_paused = true)]
+            async fn $name() {
+                within(stringify!($name), 3_600_000, check_fault($fault, $game)).await;
+            }
+        )*
+    };
+}
+
+isolation_tests! {
+    isolated_a_cut_line: Fault::Cut, 1;
+    isolated_a_half_open_line: Fault::HalfOpen, 1;
+    isolated_a_slow_stalled_line: Fault::SlowLine, 2;
+    isolated_relay_errors: Fault::RelayErrors, 1;
+    isolated_the_relay_giving_up_on_one_game: Fault::RelayGivesUp, 3;
+    isolated_a_4429_on_one_game: Fault::RateLimited, 1;
+    isolated_one_rooms_object_restarting: Fault::RoomRestart, 0;
+    isolated_frames_doubled_in_one_room: Fault::Doubled, 1;
+    isolated_a_slow_disk: Fault::SlowDisk, 1;
+    isolated_a_failing_disk: Fault::FailingDisk, 2;
+    isolated_a_full_command_queue: Fault::FullQueue, 1;
+    isolated_a_panic: Fault::Panic, 1;
+    isolated_a_failed_key_exchange: Fault::WrongCode, 4;
+}
