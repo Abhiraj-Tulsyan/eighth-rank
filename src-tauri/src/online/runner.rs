@@ -500,14 +500,22 @@ impl Drop for Media {
 
 /// A game's file, written on a blocking thread the game's task waits for.
 async fn write_file(disk: Arc<dyn Disk>, dir: PathBuf, file: GameFile) -> bool {
-    match tokio::task::spawn_blocking(move || disk.save(&dir, &file)).await {
+    on_disk("a game could not be saved", move || disk.save(&dir, &file)).await
+}
+
+/// A game's file written or removed on a blocking thread; false (and
+/// logged) when that failed. A panic there is this game's panic (the
+/// supervisor restarts it from its file, which is the old save or the new).
+async fn on_disk(
+    failed: &str,
+    work: impl FnOnce() -> Result<(), SavedError> + Send + 'static,
+) -> bool {
+    match tokio::task::spawn_blocking(work).await {
         Ok(Ok(())) => true,
         Ok(Err(err)) => {
-            log::warn!("online: a game could not be saved: {err}");
+            log::warn!("online: {failed}: {err}");
             false
         }
-        // A panic while saving is this game's panic (the supervisor
-        // restarts it from its file, which is the old save or the new).
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(_) => false,
     }
@@ -754,13 +762,12 @@ impl Task {
         let disk = self.ctx.disk.clone();
         let dir = self.env.data_dir.clone();
         let id = self.ctx.id.clone();
-        match tokio::task::spawn_blocking(move || disk.delete(&dir, &id)).await {
-            Ok(Ok(())) => {
-                self.last_saved = None;
-            }
-            Ok(Err(err)) => log::warn!("online: a game's file could not be removed: {err}"),
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(_) => {}
+        if on_disk("a game's file could not be removed", move || {
+            disk.delete(&dir, &id)
+        })
+        .await
+        {
+            self.last_saved = None;
         }
     }
 
