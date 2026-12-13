@@ -767,14 +767,7 @@ impl Task {
     async fn rename(&mut self, name: Option<String>) {
         self.ctx.name = name;
         if let Some(snapshot) = self.last_saved.clone() {
-            let file = GameFile {
-                format: saved::GAME_FORMAT,
-                id: self.ctx.id.clone(),
-                name: self.ctx.name.clone(),
-                created: self.ctx.created,
-                session: *snapshot,
-            };
-            write_file(self.ctx.disk.clone(), self.env.data_dir.clone(), file).await;
+            self.save(snapshot).await;
         }
     }
 
