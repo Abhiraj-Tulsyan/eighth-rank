@@ -1088,6 +1088,21 @@ Where this step already changed something about one, it says so.
 | #19 | A stalled reader buffering at the relay | No (relay) |
 | #20 | Two workerd twin tests do not reproduce the race they name | No (relay) |
 
+Fixed after the second review (each with a test that fails without it):
+a game that ends unseen keeps what its file held, holds none of the ten
+places, and one left here is forgotten (M `a_game_over_unseen_waits_with_its_summary_and_holds_no_place`,
+W "takes the end of a game that ended before the window looked");
+a rename that finds the queue full answers busy and changes nothing
+(M `a_rename_that_finds_the_queue_full_is_busy_and_changes_nothing`); a pong
+that waited behind a full game queue still counts (Tr
+`a_pong_that_waited_behind_a_full_queue_still_counts`: the connection loop
+reads the socket first); Leave during the wait after a 4429 keeps the wait (S
+`leave_during_the_wait_after_a_4429_keeps_the_wait`); an opening that outlived
+its hold and failed counts as failing (Sp
+`an_opening_that_outlived_its_hold_and_failed_counts_as_failing`); a game that
+gives up its own opening is no network failure (`runner_tests.rs`
+`a_game_that_gives_up_its_opening_is_no_network_failure`).
+
 ## Sources
 
 | | Source |
