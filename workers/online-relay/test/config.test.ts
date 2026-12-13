@@ -1,16 +1,17 @@
 /**
  * wrangler.toml as the owner decided it (design §5, §14; decisions 4 and 5):
  * the custom domain only, no logs, the numbers of the budget, no secret in the
- * file, SQLite-backed objects, and the per-address limit.
+ * file, SQLite-backed objects, and the per-address limits (multi-game design
+ * §7: /resume apart, 120 a minute; /create and /join 30).
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import * as relay from "../src/index";
-import { wranglerSettings } from "./workerd/harness";
+import { wranglerSettings } from "./wrangler";
 
-const { toml, vars, rateLimit } = wranglerSettings();
+const { toml, vars, rateLimit, resumeLimit, rateLimits } = wranglerSettings();
 const errorRelay = readFileSync(join(process.cwd(), "workers", "error-reports", "wrangler.toml"), "utf8");
 /** The settings, without comments. */
 const settings = toml.replace(/#.*$/gm, "");
@@ -78,6 +79,17 @@ describe("wrangler.toml", () => {
     const errorNamespace = /namespace_id = "(\d+)"/.exec(errorRelay)?.[1];
     expect(rateLimit.namespace).toMatch(/^\d+$/);
     expect(rateLimit.namespace).not.toBe(errorNamespace);
+  });
+
+  test("/resume: 120 new connections a minute per address, in a namespace of its own (counted apart)", () => {
+    expect(resumeLimit.limit).toBe(120);
+    expect(resumeLimit.period).toBe(60);
+    // Bindings that share a namespace_id share their counters (Cloudflare's docs): each has its own.
+    const errorNamespace = /namespace_id = "(\d+)"/.exec(errorRelay)?.[1];
+    expect(resumeLimit.namespace).toMatch(/^\d+$/);
+    expect(new Set([resumeLimit.namespace, rateLimit.namespace, errorNamespace]).size).toBe(3);
+    // The two bindings, and nothing else.
+    expect(Object.keys(rateLimits).sort()).toEqual(["RATE_LIMITER", "RESUME_LIMITER"]);
   });
 
   // A room busy past the deferred update's 5 minutes is the only one a deploy disconnects (README, "Deploys").

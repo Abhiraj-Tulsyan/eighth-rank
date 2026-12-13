@@ -493,6 +493,19 @@ export class Room {
       .filter((s): s is Socket => !!s && !s.f.gone);
   }
 
+  /**
+   * A socket of `role` whose connection has closed while its close event has
+   * not reached the room yet: the runtime marks a socket closed as the
+   * connection drops, and tells the room after the events already on their
+   * way. A resume handled in that moment takes its place as it would take an
+   * open one's (4001): the room still holds it. Otherwise its close, handled
+   * next, would tell the friend "away" although the seat is back, or start a
+   * code's join attempts again (field research, docs/online-testing.md §6).
+   */
+  private closing(role: Role, also: (m: Socket) => boolean): Socket | undefined {
+    return this.members().find((m) => m.ws.readyState !== OPEN && m.f.role === role && also(m));
+  }
+
   /** A socket of the room that has not left (to carry counts), if any; its own leaving reports them. */
   private keeper(except: Socket[] = []): Socket | undefined {
     return this.members().find((s) => !except.some((e) => e.ws === s.ws));
@@ -1228,7 +1241,8 @@ export class Room {
     old.f.gone = true;
     this.save(old);
     this.count("resumes.replaced");
-    this.count(closeKey(CLOSE_CODES.replaced));
+    // One whose connection had already closed is not closed again (its own close is then ignored).
+    if (old.ws.readyState === OPEN) this.count(closeKey(CLOSE_CODES.replaced));
     sayError(old.ws, "replaced");
   }
 
@@ -1249,7 +1263,8 @@ export class Room {
     const role = ticket.role;
     const floorStamp = floor ? await readFloor(this.secrets(), s.f.room, started, floor) : null;
     this.last = Math.max(this.last, started, floorStamp ?? 0);
-    const old = seatOf(this.view(), role);
+    const old =
+      seatOf(this.view(), role) ?? this.closing(role, (m) => m.f.kind === "seat" && m.f.started === started);
     s.f.kind = "seat";
     s.f.role = role;
     s.f.started = started;
@@ -1325,7 +1340,12 @@ export class Room {
 
   /** The creator comes back to its waiting room (or the room starts again from its code ticket). */
   private async backToWaiting(s: Socket, ticket: Ticket, view: View, inUse: () => Promise<void>) {
-    const old = view.creator;
+    const old =
+      view.creator ??
+      this.closing(
+        "creator",
+        (m) => m.f.kind !== "seat" && m.f.kind !== "pending" && m.f.created === ticket.issued,
+      );
     if (old && old.f.created !== ticket.issued) return inUse();
     this.last = Math.max(this.last, ticket.issued);
     s.f.kind = "waiting";

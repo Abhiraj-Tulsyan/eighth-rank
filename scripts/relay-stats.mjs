@@ -75,6 +75,27 @@ function counts(stats, prefix) {
   return parts.length > 0 ? parts.join(" ") : "-";
 }
 
+/**
+ * The closes by code, "1000×20 4429×3 (create×1 resume×2)": a code counted by
+ * endpoint too (closes.4429.resume) shows its split after its total.
+ */
+function closes(stats) {
+  const all = Object.entries(stats ?? {}).filter(([name, n]) => name.startsWith("closes.") && n > 0);
+  const codes = new Map();
+  for (const [name, n] of all) {
+    const [code, part] = name.slice("closes.".length).split(".", 2);
+    const entry = codes.get(code) ?? { total: 0, parts: [] };
+    if (part === undefined) entry.total = n;
+    else entry.parts.push(`${part}×${n}`);
+    codes.set(code, entry);
+  }
+  const shown = [...codes.keys()].sort().map((code) => {
+    const { total, parts } = codes.get(code);
+    return parts.length > 0 ? `${code}×${total} (${parts.sort().join(" ")})` : `${code}×${total}`;
+  });
+  return shown.length > 0 ? shown.join(" ") : "-";
+}
+
 function table(days) {
   const head = ["day", "games", "ended", "connections", "messages", "calls", "measured", "share"];
   const rows = days.map((d) => [
@@ -159,7 +180,7 @@ async function main() {
   say(process.stdout, table(days), key);
   say(process.stdout, "", key);
   for (const d of days) {
-    say(process.stdout, `${d.day}  closes ${counts(d.stats, "closes.")}`, key);
+    say(process.stdout, `${d.day}  closes ${closes(d.stats)}`, key);
     say(process.stdout, `${" ".repeat(d.day.length)}  errors ${counts(d.stats, "errors.")}`, key);
   }
 }

@@ -31,6 +31,9 @@ const DAYS = [
       "closes.1000": 20,
       "closes.1006": 3,
       "closes.4500": 1,
+      "closes.4429": 5,
+      "closes.4429.resume": 3,
+      "closes.4429.create": 2,
       "errors.budgetTimeout": 2,
       "errors.exception.message": 1,
       "games.started": 12,
@@ -120,7 +123,8 @@ test("with the key: one line per day, then closes by code and errors by kind; th
   expect(r.out).toMatch(/day\s+games\s+ended\s+connections\s+messages\s+calls\s+measured\s+share/);
   expect(r.out).toMatch(/2026-12-12\s+12\s+11\s+40\s+1500\s+30\s+1570\s+1\.6%/);
   expect(r.out).toMatch(/2026-12-13\s+0\s+0\s+0\s+0\s+0\s+0\s+0\.0%/);
-  expect(r.out).toContain("2026-12-12  closes 1000×20 1006×3 4500×1");
+  // A code counted by endpoint too: its total, then the split.
+  expect(r.out).toContain("2026-12-12  closes 1000×20 1006×3 4429×5 (create×2 resume×3) 4500×1");
   expect(r.out).toContain("errors budgetTimeout×2 exception.message×1");
   expect(r.out).toContain("2026-12-13  closes -");
   expect(`${r.out}${r.err}`).not.toContain(KEY);

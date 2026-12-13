@@ -1,8 +1,10 @@
 /**
  * The online-play relay (docs/online-play.md §5; the contract:
  * docs/online-relay-protocol.md). The Worker checks each new connection (path,
- * method, upgrade, per-address limit, protocol version, subprotocol), then hands
- * it to its room's object. All the rest happens in the Room object.
+ * method, upgrade, per-address limit: /resume has one of its own, protocol
+ * version, subprotocol), then hands it to its room's object. All the rest
+ * happens in the Room object. The Worker keeps nothing about a room or a
+ * player: one person's several games are several ordinary rooms.
  *
  * The address is used only in memory, salted and hashed, as the rate limit's
  * key; it is never stored, logged or forwarded. The connection's country
@@ -69,6 +71,35 @@ function limitKey(env: Env, request: Request, scope: string): Promise<string> {
   return sha256Hex(`${env.RATE_SALT}\n${scope}\n${request.headers.get("CF-Connecting-IP") ?? ""}`);
 }
 
+type Endpoint = "create" | "join" | "resume" | "other";
+
+/** The endpoint a /v<n>/… path names (whatever the version, so an old app is limited the same way). */
+function endpointOf(rest: string): Endpoint {
+  const name = rest.split("/", 1)[0];
+  return name === "create" || name === "join" || name === "resume" ? name : "other";
+}
+
+/** A refusal by the per-address limit is counted in all (`closes.4429`) and by endpoint. */
+const LIMITED: Record<Endpoint, StatKey> = {
+  create: "closes.4429.create",
+  join: "closes.4429.join",
+  resume: "closes.4429.resume",
+  other: "closes.4429.other",
+};
+
+/**
+ * The per-address limit of new connections: /resume has its own (a reconnect
+ * of every game on a network at once must not be refused, multi-game design
+ * §5.6, §7); /create, /join and anything else share the other. Null: the
+ * binding is missing (a setting, refused 4500 like a missing secret).
+ */
+async function withinLimit(env: Env, request: Request, endpoint: Endpoint): Promise<boolean | null> {
+  const [limiter, scope] =
+    endpoint === "resume" ? [env.RESUME_LIMITER, "resume"] : [env.RATE_LIMITER, "connect"];
+  if (!limiter) return null;
+  return (await limiter.limit({ key: await limitKey(env, request, scope) })).success;
+}
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** GET /v1/stats?from=YYYY-MM-DD&to=YYYY-MM-DD with `Authorization: Bearer <STATS_TOKEN>`. */
@@ -119,9 +150,10 @@ export function createRelay() {
     const ours = protocols.includes(wanted) ? wanted : protocols.find((p) => /^eighth-rank\.\d+$/.test(p));
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
-    if (!(await env.RATE_LIMITER.limit({ key: await limitKey(env, request, "connect") })).success) {
-      return refuse("rate-limited", ours);
-    }
+    const endpoint = endpointOf(path[2] ?? "");
+    const allowed = await withinLimit(env, request, endpoint);
+    if (allowed === null) return refuse("not-configured", ours, "errors.notConfigured");
+    if (!allowed) return refuse("rate-limited", ours, LIMITED[endpoint]);
     // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
     // refusal, which 0.6.0 shows as "Update to play online".
     if (String(version) !== path[1] || version !== VERSION) {
