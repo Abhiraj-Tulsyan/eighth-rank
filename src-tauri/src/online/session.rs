@@ -1448,32 +1448,24 @@ impl Session {
     }
 
     fn schedule_reconnect(&mut self, now: u64) {
-        self.rate_limited = false;
         let base = BACKOFF
             .get(self.attempt as usize)
             .copied()
             .unwrap_or(BACKOFF_LAST);
-        let backoff = base * self.jitter.between(80, 121) / 100;
-        self.attempt += 1;
-        self.reconnect_at = Some(now + backoff);
-        self.note(
-            now,
-            DiaryEvent::Reconnect {
-                attempt: self.attempt,
-                backoff_ms: backoff,
-            },
-        );
-        self.emit(OnlineEvent::Connection {
-            state: ConnectionState::Reconnecting,
-            retry_at: Some(now + backoff),
-            latency_ms: self.latency.recent(),
-        });
+        let wait = base * self.jitter.between(80, 121) / 100;
+        self.rate_limited = false;
+        self.retry_in(now, wait);
     }
 
     /// After a 4429: the next try in 60–70 s (R4), whatever the backoff says.
     fn schedule_after_rate_limit(&mut self, now: u64) {
         let wait = RATE_LIMITED_WAIT + self.jitter.between(0, RATE_LIMITED_JITTER + 1);
         self.rate_limited = true;
+        self.retry_in(now, wait);
+    }
+
+    /// The next try, `wait` ms from now: noted and shown.
+    fn retry_in(&mut self, now: u64, wait: u64) {
         self.attempt += 1;
         self.reconnect_at = Some(now + wait);
         self.note(
