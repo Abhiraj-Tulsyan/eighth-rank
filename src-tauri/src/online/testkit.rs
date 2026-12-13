@@ -625,6 +625,8 @@ impl Connector for HangingConnector {
 pub struct TestDisk {
     /// Each save of these games takes this long (a slow disk).
     pub slow: Mutex<HashMap<GameId, Duration>>,
+    /// The next save of these games takes this long (once each: a stall).
+    pub stall_next: Mutex<HashMap<GameId, Duration>>,
     /// Saves of these games fail (a full disk, an fsync error).
     pub failing: Mutex<HashSet<GameId>>,
     /// The next save of these games panics (once each).
@@ -642,7 +644,8 @@ impl super::runner::Disk for TestDisk {
         let id = &file.id;
         // Read first: the lock must not be held while this game's disk is slow.
         let slow = self.slow.lock().unwrap().get(id).copied();
-        if let Some(d) = slow {
+        let stall = self.stall_next.lock().unwrap().remove(id);
+        if let Some(d) = slow.or(stall) {
             std::thread::sleep(d);
         }
         if self.panic_next.lock().unwrap().remove(id) {

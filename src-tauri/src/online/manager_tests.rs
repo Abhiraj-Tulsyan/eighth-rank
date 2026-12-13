@@ -761,7 +761,7 @@ async fn a_full_queue_answers_busy_for_that_game_only() {
         let b = App::with_config(&relay, 1, seeded_config(1));
         let pairs = games(&a, &b, 2).await;
         // Game 1's task is held in a slow save; its queue fills up behind it.
-        disk.slow
+        disk.stall_next
             .lock()
             .unwrap()
             .insert(pairs[0].0.clone(), Duration::from_millis(1_500));
