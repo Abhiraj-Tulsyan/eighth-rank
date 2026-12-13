@@ -22,6 +22,11 @@ All notable changes are listed here. The format follows
   again (it used to try again sooner, which kept the network over the server's limit), and a
   code waiting for your friend is no longer given up because of it.
 
+### Fixed
+
+- **An online game you left just before 8th Rank closed** no longer comes back as a game when
+  it starts again (your friend had already been told you left); it finishes leaving.
+
 ## [0.7.0] — 2026-12-13
 
 ### Critical
