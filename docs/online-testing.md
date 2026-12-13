@@ -1078,7 +1078,7 @@ Where this step already changed something about one, it says so.
 
 | Issue | What | Done in this step |
 |---|---|---|
-| #12 | A rename racing a reconnect rolls back a game's file | Partly: a rename of a game that is not running claims it first (Busy) and needs the app lock; a running game's task writes the name itself |
+| #12 | A rename racing a reconnect rolls back a game's file. Also (found by the four-thread test): a rename that meets the end of the game's task answers "No online game is running." and the new name is only in the list until the game runs again | Partly: a rename of a game that is not running claims it first (Busy) and needs the app lock; a running game's task writes the name itself; the supervisor's stop never takes back a claim (`a_late_stop_never_takes_back_a_claim_on_the_game`) |
 | #13 | A call's crash plus a stuck audio device blocks a thread | Partly: a call's voice channel is dropped and joined on its own thread, and device lists are read on blocking threads, never on the runtime's |
 | #14 | The replay kept for a window grows with rematches | Partly: only the latest event of each kind, and the logs of the current and previous game, are kept |
 | #15 | Saved games beyond ten are ignored silently | Partly: they are reported (`too-many-saved-games`), still not started |

@@ -2486,7 +2486,12 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
             };
             assert!(plain(returned, &[BUSY, NO_GAME, ENDED]), "{says}");
             assert!(plain(left, &[BUSY]), "{says}");
-            assert!(plain(renamed, &[BUSY, NO_SUCH, ENDED]), "{says}");
+            // NOT_RUNNING: the rename met the end of the game's task (the
+            // panic); its name then waits for the game to run again (#12).
+            assert!(
+                plain(renamed, &[BUSY, NO_SUCH, ENDED, NOT_RUNNING]),
+                "{says}"
+            );
             assert_eq!(moved, &Ok(()), "{says}");
             assert!(
                 a.online.most_tasks_at_once(&ia) <= 1,
@@ -2638,6 +2643,36 @@ async fn a_leave_made_while_away_survives_a_bug_that_stops_the_game() {
                 && !saved::game_path(a.dir.path(), &ia).exists()
         })
         .await;
+    })
+    .await;
+}
+
+/// The supervisor's stop of a game (after a bug) that comes in while a
+/// Return already claimed the game (reading its file) leaves the claim
+/// alone, so a second start cannot slip in and the game never runs twice.
+/// Before, stop set the game back to kept under the claim. Found reading
+/// the code while looking for the cause of the four-thread test's failure.
+#[tokio::test(start_paused = true)]
+async fn a_late_stop_never_takes_back_a_claim_on_the_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = kept_game(&relay, &a, &b).await;
+        let life = {
+            let mut g = a.online.inner.lock();
+            let e = g.map.get_mut(&ia).unwrap();
+            e.run = super::Run::Busy;
+            e.life
+        };
+        a.online.inner.stop(&ia, life).await;
+        assert!(
+            matches!(a.online.inner.lock().map[&ia].run, super::Run::Busy),
+            "the claim stays"
+        );
+        assert_eq!(
+            a.online.resume(a.env(), a.sink(), &ia).await.unwrap_err(),
+            BUSY
+        );
     })
     .await;
 }

@@ -504,7 +504,11 @@ impl Inner {
             if e.life != life {
                 return; // a newer task (a return) is the game now
             }
-            e.run = Run::Kept;
+            // A start or a rename that claimed it meanwhile keeps its claim
+            // (it sets the game back when done): a claim is never taken back.
+            if !matches!(e.run, Run::Busy) {
+                e.run = Run::Kept;
+            }
             let sink = e.sink.clone();
             if !kept {
                 g.map.remove(id);
