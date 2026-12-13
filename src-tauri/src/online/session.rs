@@ -1213,7 +1213,26 @@ impl Session {
         let closed = Closed::from_code(code);
         let opens = self.last_error.take();
         if self.phase == Phase::Leaving {
-            self.end(now, OnlineEnd::Left);
+            // A line that failed before the friend was told tries again (at
+            // the backoff; after a 4429, once its minute is over, which the
+            // leave waits out too) until the leave's deadline. The creator's
+            // cancel, a closed room and a passed deadline end it here.
+            let again = !self.cancelling
+                && self.leave_by.is_some_and(|t| now < t)
+                && matches!(
+                    closed,
+                    Closed::Lost | Closed::Timeout | Closed::RelayError | Closed::RateLimited
+                );
+            if !again {
+                return self.end(now, OnlineEnd::Left);
+            }
+            if closed == Closed::RateLimited {
+                self.schedule_after_rate_limit(now);
+                let after = self.reconnect_at.map(|t| t + LEAVE_WAIT_RECONNECTING);
+                self.leave_by = self.leave_by.max(after);
+            } else {
+                self.schedule_reconnect(now);
+            }
             return;
         }
         // Create or Join that never reached the relay: try three times.

@@ -760,8 +760,13 @@ async fn leaving_a_game_while_it_reconnects_ends_it_and_no_other() {
         // Game 3's line is cut; A leaves it at once, mid-reconnect.
         relay.cut_room(0, &room);
         a.online.leave(a.env(), &pairs[2].0).await.unwrap();
-        // Leaving is best effort (up to 3 s for the friend's acknowledgement):
-        // the line is down, so A is out at once and B only sees A away.
+        // A's Leave goes out on the line in the instant it is cut (A has not
+        // noticed yet), so A counts it as sent and waits for the friend's
+        // acknowledgement up to LEAVE_WAIT (3 s). A is back on the line
+        // within that time, but the frame lost with the cut goes again only
+        // at its resend time, after those 3 s: A is out then, and B only sees
+        // A away. (A Leave made while A knows its line is away reaches the
+        // friend: `a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend`.)
         until("left", 30_000, || {
             ended_of(&a.events_of(&pairs[2].0)) == Some(OnlineEnd::Left)
         })
@@ -2765,6 +2770,33 @@ async fn a_rename_that_finds_the_queue_full_is_busy_and_changes_nothing() {
         assert_eq!(name_now(), "Club night");
         let file = saved::load_game(a.dir.path(), &ia).unwrap().unwrap();
         assert_eq!(file.name.as_deref(), Some("Club night"));
+    })
+    .await;
+}
+
+/// B2: leaving a game whose line is away keeps trying until the leave's
+/// deadline (15 s while away): the first attempt fails, the second opens,
+/// and the friend is told. Before, the leave ended at the first failed
+/// attempt and the friend was never told.
+#[tokio::test(start_paused = true)]
+async fn a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = kept_game(&relay, &a, &b).await;
+        let room = rooms_of_a(&relay).last().unwrap().clone();
+        relay.fault(&room, |f| f.refuse.push_back(1006));
+        a.online.leave(a.env(), &ia).await.unwrap();
+        until("the friend told", 30_000, || {
+            ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
+        })
+        .await;
+        until("left, file and all", 30_000, || {
+            futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                .is_some_and(|g| g.is_empty())
+                && !saved::game_path(a.dir.path(), &ia).exists()
+        })
+        .await;
     })
     .await;
 }
