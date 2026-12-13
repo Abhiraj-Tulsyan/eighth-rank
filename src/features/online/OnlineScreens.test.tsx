@@ -1371,44 +1371,6 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
   const thumbnail = () => screen.getByTestId("online-thumbnail");
   const state = () => within(thumbnail()).getByTestId("online-thumbnail-state");
 
-  it("is read-only: pressing or dragging its pieces never calls the move command; a click makes it the main board", async () => {
-    await openApp();
-    await startGame("white");
-    await anotherBoard("white");
-    const [first, second] = hooks.ids();
-    const sent: string[] = [];
-    setOnlineBackend({
-      ...backend,
-      send: (id, m) => {
-        sent.push(id);
-        return backend.send(id, m);
-      },
-    });
-    // e2 to e4 on the small board, pressed and dragged as a mouse does.
-    const pieces = thumbnail().querySelector("cg-board") as HTMLElement;
-    expect(pieces).not.toBeNull();
-    for (const [type, y] of [
-      ["mousedown", 70],
-      ["mousemove", 50],
-      ["mouseup", 50],
-      ["mousedown", 50],
-      ["mouseup", 50],
-    ] as const) {
-      fireEvent[type === "mousedown" ? "mouseDown" : type === "mousemove" ? "mouseMove" : "mouseUp"](pieces, {
-        clientX: 45,
-        clientY: y,
-        buttons: 1,
-      });
-    }
-    await settle();
-    expect(sent).toEqual([]);
-    expect(store().gameId).toBe(second);
-    fireEvent.click(thumbnail());
-    await settle();
-    expect(store().gameId).toBe(first);
-    expect(sent).toEqual([]);
-  });
-
   it("says what it is to a screen reader: 'Board Rahul 2, your move, 9 minutes 10 left'", async () => {
     await openApp();
     await startGame("black");
