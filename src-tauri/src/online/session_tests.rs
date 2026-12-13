@@ -2617,3 +2617,28 @@ fn a_join_refused_4429_before_the_key_exchange_ends_with_try_again_in_a_minute()
     );
     assert_eq!(ended_in(&out), Some(OnlineEnd::RateLimited));
 }
+
+/// Leave was pressed, saved and sent, and the app stopped before the leave
+/// was done (closed at once, or a panic and a restart from the file): the
+/// game restored from its file goes on leaving and ends, file and all,
+/// within the leave's wait. Found by the four-thread race test in
+/// `manager_tests.rs`: a Return right after such a leave ran the game again
+/// as if nothing had happened, while the friend had been told it was over.
+#[test]
+fn a_game_restored_after_its_leave_was_saved_goes_on_leaving() {
+    let mut net = Net::started(21, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(1_000);
+    net.leave_now(0);
+    let saved = net.apps[0].saved.clone().expect("saved before it is sent");
+    net.run_for(200);
+    // A stops here, before its leave is done.
+    net.apps[0].session = None;
+    let (s, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 7).unwrap();
+    assert!(s.is_leaving());
+    net.apps[0].session = Some(s);
+    net.run_actions_for(0, actions);
+    net.run_for(LEAVE_WAIT_RECONNECTING);
+    assert!(net.apps[0].session.is_none(), "it ended");
+    assert!(net.apps[0].saved.is_none(), "its file is gone");
+}

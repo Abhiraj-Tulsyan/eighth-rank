@@ -605,6 +605,18 @@ impl Session {
                 s.emit_log(game);
             }
         }
+        // Our Leave was saved (and maybe sent) before the app stopped: the
+        // game goes on leaving, as `leave` does while the line is away; it
+        // never comes back as a game whose friend was told it is over.
+        if s.phase == Phase::Playing
+            && s.logs[&s.game]
+                .own
+                .iter()
+                .any(|e| e.message == Message::Game(OnlineMessage::Leave))
+        {
+            s.phase = Phase::Leaving;
+            s.leave_by = Some(now + LEAVE_WAIT_RECONNECTING);
+        }
         s.connect(now, Endpoint::Resume);
         let actions = s.finish(now);
         Ok((s, actions))
