@@ -223,6 +223,19 @@ describe("saving", () => {
     });
   });
 
+  it("a new game never takes the row by which a game moved from 0.7.0 finds its Games row", async () => {
+    // The single 0.7.0 setting: the moved game's row (it has none under an id).
+    const moved = { startedAt: 42, game: 1, id: "row-070" };
+    await useSettingsStore.getState().update("onlineSavedGame", moved);
+    stops.push(startOnlineService({ save: async () => "row-new" }));
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(session().savedId).toBe("row-new");
+    // A return to the moved game after a restart still finds its one row.
+    expect(useSettingsStore.getState().settings.onlineSavedGame).toEqual(moved);
+  });
+
   it("saves from the second move, keeps the row and names it for a return after a restart", async () => {
     const saved: GameInput[] = [];
     const save = async (input: GameInput) => {
@@ -237,7 +250,7 @@ describe("saving", () => {
     await settle();
     expect(saved).toHaveLength(1);
     expect(session().savedId).toBe("row-1");
-    expect(useSettingsStore.getState().settings.onlineSavedGame).toEqual({
+    expect(useSettingsStore.getState().settings.onlineSavedGames[store().gameId as string]).toEqual({
       startedAt: session().roomStartedAt,
       game: 1,
       id: "row-1",
