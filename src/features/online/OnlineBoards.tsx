@@ -171,11 +171,9 @@ function BoardButton({
       className={classes.thumb}
       data-compact={compact || undefined}
       data-your-move={sum.state === "yourMove" || undefined}
-      data-state={sum.state}
       aria-label={sum.label}
       onClick={() => onShow(board.id)}
       data-testid="online-thumbnail"
-      data-board={board.id}
     >
       {!compact && sum.fen && (
         <span className={classes.thumbBoard}>
