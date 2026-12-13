@@ -126,6 +126,9 @@ test.describe("several boards", () => {
 
     // The friend moves on Rahul 2: its small board shows it, a chime, Your move with the green ring.
     await on(page, 1, "friendMove", "e2e4");
+    // The ring pulses softly as it turns, then stays.
+    await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-pulse");
+    await expect(thumb(page, "Rahul 2")).not.toHaveAttribute("data-pulse", { timeout: 4_000 });
     await expect(thumb(page, "Rahul 2").getByTestId("mini-board")).toHaveAttribute("data-fen", /4P3/);
     await expect(thumb(page, "Rahul 2").getByTestId("online-thumbnail-state")).toHaveText("Your move");
     await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-your-move");

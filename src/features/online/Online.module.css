@@ -413,6 +413,23 @@
   outline-color: var(--mantine-color-green-6);
 }
 
+/* It has just turned to Your move: the ring glows softly, twice, then stays steady. */
+.thumb[data-pulse] {
+  animation: turnPulse 1s ease-in-out 2;
+}
+
+@keyframes turnPulse {
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mantine-color-green-6) 30%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thumb[data-pulse] {
+    animation: none;
+  }
+}
+
 .thumb[data-compact] {
   width: 156px;
   flex-shrink: 0;

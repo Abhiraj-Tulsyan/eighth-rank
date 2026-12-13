@@ -19,7 +19,7 @@ import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
 import { callOf, useCallStore } from "./callStore";
-import { summarize } from "./OnlineBoards";
+import { PULSE_MS, summarize } from "./OnlineBoards";
 import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
@@ -1390,6 +1390,35 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
       "aria-label",
       expect.stringMatching(/^Board Rahul 2, your move, (9|10) minutes/),
     );
+  });
+
+  it("pulses softly when it turns to Your move, for about 2 s; never when first drawn so, nor for the main board", async () => {
+    await openApp();
+    await startGame("black");
+    await anotherBoard("black");
+    const pulsing = () => document.querySelectorAll("[data-pulse]").length;
+    expect(state()).toHaveTextContent("Friend's move");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    // The friend moves on the main board: its own sounds, no pulse anywhere.
+    hooks.select(2);
+    await act(async () => hooks.friendMove("e2e4"));
+    expect(pulsing()).toBe(0);
+    // The friend moves on the small board: it turns to Your move and pulses…
+    hooks.select(1);
+    await act(async () => hooks.friendMove("d2d4"));
+    expect(state()).toHaveTextContent("Your move");
+    expect(thumbnail()).toHaveAttribute("data-pulse");
+    act(() => vi.advanceTimersByTime(PULSE_MS - 100));
+    expect(thumbnail()).toHaveAttribute("data-pulse");
+    // …for about 2 s, then the ring stays, steady.
+    act(() => vi.advanceTimersByTime(200));
+    expect(thumbnail()).not.toHaveAttribute("data-pulse");
+    expect(thumbnail()).toHaveAttribute("data-your-move");
+    // Drawn again (it was the main board meanwhile), already waiting: steady from the start.
+    fireEvent.click(thumbnail());
+    fireEvent.click(thumbnail());
+    expect(state()).toHaveTextContent("Your move");
+    expect(pulsing()).toBe(0);
   });
 
   it("shows its state in words; only Your move gets the ring", async () => {
