@@ -68,14 +68,15 @@ impl Default for Spacer {
 }
 
 /// A turn to open one connection: give it back when the connection opened
-/// ([`Permit::opened`]) or failed (drop it), or when it took [`HOLD_MAX`]
-/// ([`Permit::release_turn`]).
+/// ([`Permit::opened`]), failed (drop it) or was given up by its game
+/// ([`Permit::given_up`]), or when it took [`HOLD_MAX`] ([`Permit::release_turn`]).
 #[derive(Debug)]
 pub struct Permit {
     spacer: Arc<Spacer>,
     /// It still holds the turn (until it opened or failed, or [`HOLD_MAX`]).
     holding: bool,
-    /// It reached the relay ([`Permit::opened`]); dropped otherwise, it failed.
+    /// How it went is told: it reached the relay ([`Permit::opened`]), or its
+    /// game gave it up ([`Permit::given_up`]). Dropped otherwise, it failed.
     told: bool,
 }
 
@@ -94,6 +95,12 @@ impl Permit {
         if std::mem::take(&mut self.spacer.lock().failing) {
             self.spacer.back.send_modify(|n| *n += 1);
         }
+        self.release_turn();
+    }
+
+    /// Its game gave it up (it left, or reconnects anew): no failure of the network.
+    pub fn given_up(mut self) {
+        self.told = true;
         self.release_turn();
     }
 }
