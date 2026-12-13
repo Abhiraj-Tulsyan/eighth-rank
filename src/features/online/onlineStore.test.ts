@@ -1243,6 +1243,7 @@ describe("helpers", () => {
 
 describe("several games in Rust, one shown here (docs/online-multi-game-plan.md, phase 1)", () => {
   const OTHER = "ffffffffffffffffffffffffffffffff";
+  const SETUP = { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" as const };
 
   /** A stand-in whose `create` hands back its channel, to speak on it as Rust would. */
   function capturing(): {
@@ -1427,5 +1428,58 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
     expect(asked).toEqual([`resume ${played?.id}`]);
     expect(store().gameId).toBe(played?.id);
     expect(sans()).toEqual(["e4", "e5"]);
+  });
+
+  it("gives up a join whose id came after the box was left, and says so when no game is followed", async () => {
+    let answer: (id: string) => void = () => undefined;
+    const left: string[] = [];
+    setOnlineBackend({
+      ...backend,
+      join: () => new Promise((done) => (answer = done)),
+      leave: async (id) => {
+        left.push(id);
+      },
+    });
+    store().openDialog();
+    await settle(40);
+    const joining = store().joinGame("03RJ-0XDW-T5HA");
+    store().joinAgain();
+    answer("4".repeat(32));
+    await joining;
+    expect(left).toEqual(["4".repeat(32)]);
+    expect(store().gameId).toBeNull();
+    // With no game followed, presses that need one say so and ask Rust nothing.
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBe("No online game is running.");
+    expect(store().sendChat("hello")).toBe(false);
+  });
+
+  it("leaves a code the dialog closes on, by its id, once and no more", async () => {
+    const rust = capturing();
+    store().openDialog();
+    await settle(40);
+    await store().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    const id = rust.ids[0] as string;
+    rust.channel()({
+      game: id,
+      life: 1,
+      event: { type: "waiting", code: "7KQ2-M9XA-3FD8", expiresAt: 1, reason: "new" },
+    });
+    store().closeDialog();
+    await settle();
+    expect(rust.left).toEqual([id]);
+    expect(store().gameId).toBeNull();
+    // Its late events are not this window's any more.
+    rust.channel()({ game: id, life: 1, event: { type: "ended", reason: { kind: "left" } } });
+    expect(store().create).toEqual({ step: "form" });
+  });
+
+  it("an invitation's Join with no game followed fails plainly", async () => {
+    useOnlineStore.setState({
+      join: { step: "invitation", code: "03RJ-0XDW-T5HA", setup: gameSetup(SETUP, 1), you: "black" },
+      gameId: null,
+    });
+    await store().acceptJoin();
+    expect(store().join).toMatchObject({ step: "failed", message: "No online game is running." });
   });
 });
