@@ -138,6 +138,14 @@ async fn ten_games_run_at_once_and_the_eleventh_is_refused() {
         let theirs = c.create(setup()).await.unwrap();
         let code = code_shown(&c, &theirs).await;
         assert_eq!(a.join(code).await.unwrap_err(), TOO_MANY);
+        // Your own code says so, even at the limit.
+        let mine = code_shown(&a, &waiting).await;
+        assert!(
+            a.join(mine)
+                .await
+                .unwrap_err()
+                .starts_with("This is the code of your own game")
+        );
         // A finished game whose room is still open counts as well.
         a.online
             .send(&pairs[0].0, OnlineMessage::Resign)

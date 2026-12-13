@@ -850,14 +850,16 @@ impl Online {
                     Box::new(move || codes()),
                 )
             }
-            Start::Join(code) => {
-                self.check_code(&code)?;
-                Session::join(now, code, &env.version, seed)
-            }
+            Start::Join(code) => Session::join(now, code, &env.version, seed),
         };
         let mut g = self.inner.lock();
         if g.closing {
             return Err(NOT_RUNNING.into());
+        }
+        // Your own code, or a game already joined (under the lock: two joins
+        // of one code at once), before the limit, which would hide why.
+        if session.role() == super::Role::Joiner {
+            Self::code_in_use(&g, session.room())?;
         }
         // A game that ended unseen waits only for the window to take its
         // end: its room is over, so it holds no place.
@@ -868,10 +870,6 @@ impl Online {
             .count();
         if places >= MAX_GAMES {
             return Err(TOO_MANY.into());
-        }
-        // Checked again under the lock: two joins of one code at once.
-        if session.role() == super::Role::Joiner {
-            Self::code_in_use(&g, session.room())?;
         }
         let id = (self.inner.config.ids)();
         let created = (self.inner.config.wall)().max(0) as u64;
@@ -894,10 +892,6 @@ impl Online {
     }
 
     /// Joining a code of one of this computer's own games is refused at once.
-    fn check_code(&self, code: &GameCode) -> Result<(), String> {
-        Self::code_in_use(&self.inner.lock(), code.room())
-    }
-
     /// Whether a running game of this computer is in `room`: its own code
     /// (it made it) or a game it already joined.
     fn code_in_use(g: &Games, room: super::code::Room) -> Result<(), String> {
