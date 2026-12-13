@@ -411,6 +411,17 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   4000, an address that does not answer), **runner** with two runners through the relay model
   (a game, a restart and resume, the lock), the session file (atomic, 0600, a crash before the
   rename), and the version gate against a local `latest.json`.
+- **Several games at once** (0.8.0, docs/online-testing.md §7): `manager_tests.rs` runs real
+  runners and the manager through the relay model (`testkit.rs`), with faults that can be put
+  on one game only (a cut, a half-open or slow line, refusals 4429 and 4500, a room's object
+  restarting, frames doubled, a slow, failing or panicking disk, a full queue, a panic), mostly
+  in Tokio's paused time. The isolation tests run four games and a waiting code twice, without
+  and with a fault in one game: every other game must end byte for byte as without it. Also the
+  limit of 10, codes, names, the files and the move from 0.7.0, the supervisor, the spacer's
+  order and bounds, races and deadlocks (every async test runs under a hard time limit), and chat
+  kept to its own game with the same friend. `sim_rooms.rs` runs the simulator with N rooms
+  (each its own relay object and dice) through a shared door (the spacer, the relay's 30 a
+  minute per address), with faults for all (a redeploy, a network change, a sleep, a crash).
 
 ### Two real apps on one computer
 
