@@ -2495,3 +2495,123 @@ fn a_sync_stating_another_board_stops_the_game_on_both_apps() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 4429 (docs/online-testing.md R4; owner, 2026-12-13): the relay refused this
+// address for too many new connections. The next try waits 60–70 s, and a
+// code waiting for its friend is never ended by it.
+// ---------------------------------------------------------------------------
+
+fn retry_after(actions: &[Action]) -> Option<u64> {
+    actions.iter().find_map(|a| match a {
+        Action::Emit(OnlineEvent::Connection {
+            state: crate::online::events::ConnectionState::Reconnecting,
+            retry_at,
+            ..
+        }) => *retry_at,
+        _ => None,
+    })
+}
+
+fn ended_in(actions: &[Action]) -> Option<OnlineEnd> {
+    actions.iter().find_map(|a| match a {
+        Action::Emit(OnlineEvent::Ended { reason }) => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+fn connects(actions: &[Action]) -> bool {
+    actions.iter().any(|a| matches!(a, Action::Connect { .. }))
+}
+
+/// After a 4429 at `now`: no try before 60 s, one by 70 s.
+fn waits_a_minute(s: &mut Session, now: u64, out: &[Action]) {
+    assert_eq!(ended_in(out), None, "a 4429 ends nothing");
+    let at = retry_after(out).expect("a retry time");
+    assert!(
+        (now + crate::online::session::RATE_LIMITED_WAIT
+            ..=now + crate::online::session::RATE_LIMITED_WAIT + crate::online::session::RATE_LIMITED_JITTER)
+            .contains(&at),
+        "retry {} ms after the 4429",
+        at - now
+    );
+    assert!(!connects(&s.handle(now + 59_999, Input::Tick)));
+    assert!(connects(&s.handle(at, Input::Tick)));
+}
+
+#[test]
+fn a_waiting_code_refused_4429_waits_a_minute_and_is_never_ended() {
+    use crate::online::relay::Endpoint;
+    let setup = crate::online::message::GameSetup {
+        time_control: crate::online::message::TimeControl {
+            minutes: 5,
+            increment: 0,
+        },
+        creator_color: crate::online::message::Color::White,
+    };
+    for seed in 0..20u64 {
+        // Refused at the door before the room took it (on /create)…
+        let code = crate::online::code::GameCode::new(5 + seed as u32, 6).unwrap();
+        let (mut creator, _) = Session::create(0, setup, "0.8.0", seed, Box::new(move || code));
+        creator.handle(10, Input::Connected);
+        let out = creator.handle(
+            20,
+            Input::Closed {
+                code: Some(4429),
+                no_pong: false,
+            },
+        );
+        waits_a_minute(&mut creator, 20, &out);
+        // …and again once it had its room and the code's ticket (on /resume).
+        let mut relay = sim::RelayModel::default();
+        let (mut creator, _) = Session::create(0, setup, "0.8.0", seed, Box::new(move || code));
+        creator.handle(10, Input::Connected);
+        for o in relay.open(10, 1, 0, Endpoint::Create, code.room().as_str()) {
+            if let sim::RelayOut::Text(_, t) = o {
+                creator.handle(11, Input::Text(t));
+            }
+        }
+        assert_eq!(creator.connection_label(), "connected");
+        let out = creator.handle(
+            30_000,
+            Input::Closed {
+                code: Some(4429),
+                no_pong: false,
+            },
+        );
+        waits_a_minute(&mut creator, 30_000, &out);
+    }
+}
+
+#[test]
+fn a_game_in_play_refused_4429_waits_a_minute_then_resumes() {
+    for seed in 0..10u64 {
+        let mut net = Net::started(seed, (20, 60));
+        let now = net.now;
+        let s = net.apps[1].session.as_mut().unwrap();
+        let out = s.handle(
+            now,
+            Input::Closed {
+                code: Some(4429),
+                no_pong: false,
+            },
+        );
+        waits_a_minute(s, now, &out);
+    }
+}
+
+#[test]
+fn a_join_refused_4429_before_the_key_exchange_ends_with_try_again_in_a_minute() {
+    // The person pressed Join: told at once (unchanged since 0.6.0).
+    let code = crate::online::code::GameCode::new(5, 6).unwrap();
+    let (mut joiner, _) = Session::join(0, code, "0.8.0", 3);
+    joiner.handle(10, Input::Connected);
+    let out = joiner.handle(
+        20,
+        Input::Closed {
+            code: Some(4429),
+            no_pong: false,
+        },
+    );
+    assert_eq!(ended_in(&out), Some(OnlineEnd::RateLimited));
+}

@@ -1799,3 +1799,145 @@ async fn frames_and_tickets_of_one_game_given_to_another_change_nothing() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// Closing the app, rematches and calls: each stays with its own game
+// ---------------------------------------------------------------------------
+
+/// Closing the app while moves are on their way in every game: each game's
+/// file holds the move or the state before it (saved before sent), and once
+/// the app is back both sides of every game agree.
+#[tokio::test(start_paused = true)]
+async fn closing_the_app_during_moves_in_every_game_keeps_each_game_whole() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 4).await;
+        // The moves are taken (queued for each game) and the app closes at
+        // once, before any answer: each game ends its work in order and stops.
+        use futures_util::FutureExt;
+        for (i, ids) in pairs.iter().enumerate() {
+            let _ = a.online.send(&ids.0, mv(0, UCI[i])).now_or_never();
+        }
+        let a = a.restarted(seeded_config(0)).await;
+        let listed = a.online.games(&a.env()).await;
+        assert_eq!(listed.len(), 4);
+        for ids in &pairs {
+            a.resume(&ids.0).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        for ids in &pairs {
+            let (la, lb) = (
+                a.online.test_log(&ids.0).await.unwrap(),
+                b.online.test_log(&ids.1).await.unwrap(),
+            );
+            assert_eq!(la["hash"], lb["hash"], "{:?}", ids.0);
+            assert!(la["entries"].as_array().unwrap().len() <= 1);
+        }
+        assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+fn started_games(app: &App, id: &GameId) -> Vec<u32> {
+    app.events_of(id)
+        .iter()
+        .filter_map(|e| match e {
+            OnlineEvent::Started { game, .. } => Some(*game),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn rematches_crossing_two_rooms_at_once_start_only_in_their_own_rooms() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 3).await;
+        for ids in &pairs {
+            play(&a, &b, ids, 0, "e2e4").await;
+            a.online.send(&ids.0, OnlineMessage::Resign).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // At once: A asks for a rematch in game 1, B in game 2; game 3 stays over.
+        let (x, y) = tokio::join!(
+            a.online.send(&pairs[0].0, OnlineMessage::RematchOffer),
+            b.online.send(&pairs[1].1, OnlineMessage::RematchOffer)
+        );
+        x.unwrap();
+        y.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Each answer goes to its own room, at the same instant too.
+        let (x, y) = tokio::join!(
+            b.online.send(&pairs[0].1, OnlineMessage::RematchAccept),
+            a.online.send(&pairs[1].0, OnlineMessage::RematchAccept)
+        );
+        x.unwrap();
+        y.unwrap();
+        for ids in &pairs[..2] {
+            until("the rematch on both", 10_000, || {
+                started_games(&a, &ids.0).contains(&2) && started_games(&b, &ids.1).contains(&2)
+            })
+            .await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(started_games(&a, &pairs[2].0), vec![1]);
+        assert_eq!(started_games(&b, &pairs[2].1), vec![1]);
+        // An accept with no offer in its own room is refused (game 3).
+        assert!(a.online.send(&pairs[2].0, OnlineMessage::RematchAccept).await.is_err());
+    })
+    .await;
+}
+
+/// Voice is not part of this step: a call is what it was in 0.7.0, bound to
+/// its own game, and only its commands and events now carry that game's id.
+#[tokio::test(start_paused = true)]
+async fn a_call_stays_in_its_own_game() {
+    use crate::online::call::{CallAction, CallAvailability, CallPhase, CallView};
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::with_voice(Some(crate::online::sim::VoiceModel::On));
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        let call_of = |app: &App, id: &GameId| -> Option<CallView> {
+            app.events_of(id).iter().rev().find_map(|e| match e {
+                OnlineEvent::Call { call } => Some(call.clone()),
+                _ => None,
+            })
+        };
+        for ids in &pairs {
+            until("Talk offered", 10_000, || {
+                call_of(&a, &ids.0).is_some_and(|c| c.available == CallAvailability::Yes)
+            })
+            .await;
+        }
+        a.online.call(&pairs[0].0, CallAction::Talk).await.unwrap();
+        until("ringing in game 1", 10_000, || {
+            call_of(&b, &pairs[0].1).is_some_and(|c| c.phase == CallPhase::Ringing)
+        })
+        .await;
+        b.online.call(&pairs[0].1, CallAction::Accept).await.unwrap();
+        until("in the call in game 1", 10_000, || {
+            call_of(&a, &pairs[0].0).is_some_and(|c| c.phase == CallPhase::InCall)
+        })
+        .await;
+        // Game 2 never rang and holds no call; B has nothing to answer there.
+        for (app, id) in [(&a, &pairs[1].0), (&b, &pairs[1].1)] {
+            assert!(call_of(app, id).is_none_or(|c| c.phase == CallPhase::Idle));
+        }
+        assert_eq!(
+            b.online.call(&pairs[1].1, CallAction::Accept).await,
+            Err("There is no call to answer.".into())
+        );
+        assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
+        // Hanging up in game 1 ends that call only; game 2 plays on.
+        a.online.call(&pairs[0].0, CallAction::HangUp).await.unwrap();
+        until("the call over", 10_000, || {
+            call_of(&b, &pairs[0].1).is_some_and(|c| c.phase == CallPhase::Idle)
+        })
+        .await;
+        play(&a, &b, &pairs[1], 0, "e2e4").await;
+        until("game 2's move", 10_000, || moves_of(&log_of(&b, &pairs[1].1, 1)) == ["e2e4"]).await;
+    })
+    .await;
+}
