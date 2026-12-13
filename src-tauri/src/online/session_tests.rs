@@ -2530,7 +2530,9 @@ fn waits_a_minute(s: &mut Session, now: u64, out: &[Action]) {
     let at = retry_after(out).expect("a retry time");
     assert!(
         (now + crate::online::session::RATE_LIMITED_WAIT
-            ..=now + crate::online::session::RATE_LIMITED_WAIT + crate::online::session::RATE_LIMITED_JITTER)
+            ..=now
+                + crate::online::session::RATE_LIMITED_WAIT
+                + crate::online::session::RATE_LIMITED_JITTER)
             .contains(&at),
         "retry {} ms after the 4429",
         at - now

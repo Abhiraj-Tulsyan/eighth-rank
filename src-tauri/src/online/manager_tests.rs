@@ -111,7 +111,11 @@ async fn code_shown(a: &App, id: &GameId) -> crate::online::code::GameCode {
 
 /// A move in game `i`: White's (the creator, A) on even plies.
 async fn play(a: &App, b: &App, ids: &(GameId, GameId), ply: u32, uci: &str) {
-    let (mover, id) = if ply % 2 == 0 { (a, &ids.0) } else { (b, &ids.1) };
+    let (mover, id) = if ply.is_multiple_of(2) {
+        (a, &ids.0)
+    } else {
+        (b, &ids.1)
+    };
     mover.online.send(id, mv(ply, uci)).await.unwrap();
 }
 
@@ -135,7 +139,10 @@ async fn ten_games_run_at_once_and_the_eleventh_is_refused() {
         let code = code_shown(&c, &theirs).await;
         assert_eq!(a.join(code).await.unwrap_err(), TOO_MANY);
         // A finished game whose room is still open counts as well.
-        a.online.send(&pairs[0].0, OnlineMessage::Resign).await.unwrap();
+        a.online
+            .send(&pairs[0].0, OnlineMessage::Resign)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(a.create(setup()).await.unwrap_err(), TOO_MANY);
         // Every game plays its own moves.
@@ -203,7 +210,10 @@ async fn commands_reach_only_their_own_game_and_an_unknown_id_says_so() {
             NOT_RUNNING
         );
         assert_eq!(
-            a.online.chat(&unknown, ChatAction::Invite).await.unwrap_err(),
+            a.online
+                .chat(&unknown, ChatAction::Invite)
+                .await
+                .unwrap_err(),
             NOT_RUNNING
         );
         // B's ids are not A's: a game is known by its id on its own computer only.
@@ -242,7 +252,8 @@ async fn the_same_code_twice_and_your_own_code_are_refused_at_once() {
         // B joins, then types the same code again: refused, naming the game.
         let joined = b.join(code).await.unwrap();
         b.wait_game(&joined, "the invitation", 10_000, |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+            e.iter()
+                .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
         })
         .await;
         assert_eq!(
@@ -257,7 +268,8 @@ async fn the_same_code_twice_and_your_own_code_are_refused_at_once() {
         assert_eq!(b.online.games(&b.env()).await.len(), 2);
         let second = x.or(y).unwrap();
         b.wait_game(&second, "its invitation", 10_000, |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+            e.iter()
+                .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
         })
         .await;
         // Nothing of this reached the relay as a second connection to that room.
@@ -288,7 +300,14 @@ fn a_name_is_trimmed_at_most_40_characters_and_never_holds_control_characters() 
     assert_eq!(check_name(Some(&forty)), Ok(Some(forty.clone())));
     assert!(check_name(Some(&"x".repeat(41))).is_err());
     assert!(check_name(Some(&format!("{forty}क"))).is_err());
-    for bad in ["a\nb", "tab\there", "bell\u{7}", "\u{202e}evil", "zero\u{200b}width", "\u{2066}x"] {
+    for bad in [
+        "a\nb",
+        "tab\there",
+        "bell\u{7}",
+        "\u{202e}evil",
+        "zero\u{200b}width",
+        "\u{2066}x",
+    ] {
         assert!(check_name(Some(bad)).is_err(), "{bad:?}");
     }
     // Not unique, and any language.
@@ -306,7 +325,8 @@ async fn names_stay_on_this_computer_survive_a_restart_and_never_reach_reports()
         let first_group: String = code.display().chars().take(4).collect();
         let ib = b.join(code).await.unwrap();
         b.wait_game(&ib, "the invitation", 10_000, |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+            e.iter()
+                .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
         })
         .await;
         b.online.accept(&ib).await.unwrap();
@@ -328,7 +348,12 @@ async fn names_stay_on_this_computer_survive_a_restart_and_never_reach_reports()
             first_group,
             "names are not shared"
         );
-        assert!(a.online.rename(a.env(), &mine, Some(&"y".repeat(41))).await.is_err());
+        assert!(
+            a.online
+                .rename(a.env(), &mine, Some(&"y".repeat(41)))
+                .await
+                .is_err()
+        );
         // In the game's file, outside its session.
         let file = crate::online::saved::load_game(a.dir.path(), &mine)
             .unwrap()
@@ -339,7 +364,10 @@ async fn names_stay_on_this_computer_survive_a_restart_and_never_reach_reports()
         a.online.send(&mine, OnlineMessage::Resign).await.unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let diag = a.online.diagnostics(&a.env(), &mine).await;
-        assert!(!diag.contains("Tuesday") && !diag.contains("Mira"), "{diag}");
+        assert!(
+            !diag.contains("Tuesday") && !diag.contains("Mira"),
+            "{diag}"
+        );
         let session = serde_json::to_string(&file.session.diary).unwrap();
         assert!(!session.contains("Tuesday"));
         for (_, text) in relay.texts.lock().unwrap().iter() {
@@ -380,7 +408,10 @@ async fn each_game_has_its_own_file_and_every_game_comes_back_by_itself_after_a_
             play(&a, &b, ids, 0, UCI[i]).await;
         }
         for (i, ids) in pairs.iter().enumerate() {
-            until("each move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+            until("each move", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]
+            })
+            .await;
         }
         let mut want: Vec<GameId> = pairs.iter().map(|p| p.0.clone()).collect();
         want.sort();
@@ -399,7 +430,10 @@ async fn each_game_has_its_own_file_and_every_game_comes_back_by_itself_after_a_
             pairs.iter().map(|p| p.0.clone()).collect::<Vec<_>>(),
             "in the order they were made"
         );
-        until("four resumes", 30_000, || relay.opened_by(0).len() >= opened_before + 4).await;
+        until("four resumes", 30_000, || {
+            relay.opened_by(0).len() >= opened_before + 4
+        })
+        .await;
         // B plays on in every game before A's window looks: the games are live.
         for (i, ids) in pairs.iter().enumerate() {
             play(&a, &b, ids, 1, UCI[(i + 4) % 8]).await;
@@ -426,7 +460,10 @@ async fn a_game_left_by_0_7_0_moves_into_the_games_folder_and_goes_on() {
         let (a, b) = apps(&relay);
         let ids = start_game(&a, &b).await;
         play(&a, &b, &ids, 0, "c2c4").await;
-        until("the move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == ["c2c4"]).await;
+        until("the move", 10_000, || {
+            moves_of(&log_of(&b, &ids.1, 1)) == ["c2c4"]
+        })
+        .await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         // A was 0.7.0: its one file is online-session.json (made here from
         // A's game, then A's own folder is taken away).
@@ -555,7 +592,10 @@ async fn panics_older_than_ten_minutes_do_not_count_toward_the_three() {
         }
         tokio::time::sleep(RESTART_WINDOW + Duration::from_secs(1)).await;
         assert!(a.online.panic_game(&ids.0));
-        until("restarted, not stopped", 30_000, || lives(&a, &ids.0).contains(&5)).await;
+        until("restarted, not stopped", 30_000, || {
+            lives(&a, &ids.0).contains(&5)
+        })
+        .await;
         assert_eq!(ended_of(&a.events_of(&ids.0)), None);
     })
     .await;
@@ -575,7 +615,10 @@ async fn a_panic_while_saving_restarts_the_game_from_its_last_complete_file() {
         let pairs = games(&a, &b, 2).await;
         let (g1, g2) = (&pairs[0], &pairs[1]);
         play(&a, &b, g2, 0, "e2e4").await;
-        until("the move", 10_000, || moves_of(&log_of(&b, &g2.1, 1)) == ["e2e4"]).await;
+        until("the move", 10_000, || {
+            moves_of(&log_of(&b, &g2.1, 1)) == ["e2e4"]
+        })
+        .await;
         let before = crate::online::saved::load_game(a.dir.path(), &g2.0)
             .unwrap()
             .unwrap();
@@ -598,13 +641,20 @@ async fn a_panic_while_saving_restarts_the_game_from_its_last_complete_file() {
         .await;
         assert_eq!(lives(&a, &g1.0), vec![1]);
         play(&a, &b, g1, 0, "c2c4").await;
-        until("game 1 plays", 10_000, || moves_of(&log_of(&b, &g1.1, 1)) == ["c2c4"]).await;
+        until("game 1 plays", 10_000, || {
+            moves_of(&log_of(&b, &g1.1, 1)) == ["c2c4"]
+        })
+        .await;
     })
     .await;
 }
 
 fn moves_of_saved(file: &crate::online::saved::GameFile) -> usize {
-    file.session.logs.iter().map(|l| l.own.len() + l.peer.len()).sum()
+    file.session
+        .logs
+        .iter()
+        .map(|l| l.own.len() + l.peer.len())
+        .sum()
 }
 
 #[tokio::test(start_paused = true)]
@@ -650,7 +700,8 @@ async fn many_commands_at_once_to_one_game_and_to_several() {
                         .send(&id, mv(ply * 2, UCI[(ply as usize + g) % 8]))
                         .await
                         .map(|s| (g, s.seq))
-                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _>>>);
+                })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = _>>>);
             }
         }
         let env = a.env();
@@ -666,13 +717,20 @@ async fn many_commands_at_once_to_one_game_and_to_several() {
         assert!(looked.into_iter().all(|ok| ok));
         let sent: Vec<(usize, u64)> = sent.into_iter().map(Result::unwrap).collect();
         for g in 0..2 {
-            let mut seqs: Vec<u64> = sent.iter().filter(|(x, _)| *x == g).map(|(_, s)| *s).collect();
+            let mut seqs: Vec<u64> = sent
+                .iter()
+                .filter(|(x, _)| *x == g)
+                .map(|(_, s)| *s)
+                .collect();
             seqs.sort_unstable();
             seqs.dedup();
             assert_eq!(seqs.len(), 8, "game {g}: each message its own number");
         }
         for ids in &pairs[..2] {
-            until("all eight", 10_000, || moves_of(&log_of(&b, &ids.1, 1)).len() == 8).await;
+            until("all eight", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)).len() == 8
+            })
+            .await;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         for ids in &pairs {
@@ -726,9 +784,15 @@ async fn a_full_queue_answers_busy_for_that_game_only() {
                 busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        assert!(busy.load(std::sync::atomic::Ordering::SeqCst) >= 1, "{results:?}");
+        assert!(
+            busy.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "{results:?}"
+        );
         disk.slow.lock().unwrap().clear();
-        until("game 2's move", 10_000, || moves_of(&log_of(&b, &pairs[1].1, 1)) == ["h2h4"]).await;
+        until("game 2's move", 10_000, || {
+            moves_of(&log_of(&b, &pairs[1].1, 1)) == ["h2h4"]
+        })
+        .await;
     })
     .await;
 }
@@ -745,14 +809,20 @@ async fn leaving_a_game_while_it_reconnects_ends_it_and_no_other() {
         a.online.leave(a.env(), &pairs[2].0).await.unwrap();
         // Leaving is best effort (up to 3 s for the friend's acknowledgement):
         // the line is down, so A is out at once and B only sees A away.
-        until("left", 30_000, || ended_of(&a.events_of(&pairs[2].0)) == Some(OnlineEnd::Left)).await;
+        until("left", 30_000, || {
+            ended_of(&a.events_of(&pairs[2].0)) == Some(OnlineEnd::Left)
+        })
+        .await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(ended_of(&b.events_of(&pairs[2].1)), None);
         assert!(!crate::online::saved::game_path(a.dir.path(), &pairs[2].0).exists());
         for ids in &pairs[..2] {
             assert_eq!(ended_of(&a.events_of(&ids.0)), None);
             play(&a, &b, ids, 0, "g2g3").await;
-            until("the others play", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == ["g2g3"]).await;
+            until("the others play", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == ["g2g3"]
+            })
+            .await;
         }
         // Nothing more ever comes for the game that ended.
         let count = a.events_of(&pairs[2].0).len();
@@ -775,7 +845,10 @@ async fn create_and_leave_at_the_same_instant_and_two_games_ending_at_once() {
         // A code made and given up before it even showed.
         let gone = a.create(setup()).await.unwrap();
         a.online.leave(a.env(), &gone).await.unwrap();
-        until("the code given up", 10_000, || ended_of(&a.events_of(&gone)).is_some()).await;
+        until("the code given up", 10_000, || {
+            ended_of(&a.events_of(&gone)).is_some()
+        })
+        .await;
         // Two games ending at the same instant, one by each player.
         let (x, y) = tokio::join!(
             a.online.send(&pairs[0].0, OnlineMessage::Resign),
@@ -798,7 +871,13 @@ async fn create_and_leave_at_the_same_instant_and_two_games_ending_at_once() {
         })
         .await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let listed: Vec<GameId> = a.online.games(&a.env()).await.into_iter().map(|g| g.id).collect();
+        let listed: Vec<GameId> = a
+            .online
+            .games(&a.env())
+            .await
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
         assert_eq!(listed, vec![pairs[0].0.clone(), pairs[1].0.clone(), made]);
     })
     .await;
@@ -845,7 +924,10 @@ async fn the_map_is_free_while_a_game_waits_on_its_disk() {
         };
         let (done, (took, free)) = tokio::join!(slow, probe);
         done.unwrap();
-        assert!(took < Duration::from_millis(900), "the others waited {took:?}");
+        assert!(
+            took < Duration::from_millis(900),
+            "the others waited {took:?}"
+        );
         assert!(free >= 15, "the map was held {} times in 20", 20 - free);
         assert!(disk.saves.lock().unwrap()[&pairs[0].0] >= 1);
     })
@@ -883,11 +965,20 @@ async fn chat_in_one_game_never_reaches_or_changes_another_with_the_same_friend(
             .collect();
         // Invite, accept, talk, end: all in game 1.
         a.online.chat(&g1.0, ChatAction::Invite).await.unwrap();
-        wait_chat(&b, &g1.1, "invited in game 1", |c| c.phase == ChatPhase::Invited).await;
+        wait_chat(&b, &g1.1, "invited in game 1", |c| {
+            c.phase == ChatPhase::Invited
+        })
+        .await;
         b.online.chat(&g1.1, ChatAction::Accept).await.unwrap();
         wait_chat(&a, &g1.0, "open in game 1", |c| c.phase == ChatPhase::Open).await;
-        a.online.send(&g1.0, chat("only for board one")).await.unwrap();
-        until("the line", 10_000, || chats_of(&log_of(&b, &g1.1, 1)).len() == 1).await;
+        a.online
+            .send(&g1.0, chat("only for board one"))
+            .await
+            .unwrap();
+        until("the line", 10_000, || {
+            chats_of(&log_of(&b, &g1.1, 1)).len() == 1
+        })
+        .await;
         // Game 2 with the same friend: chat is not open there, a line is refused.
         assert_eq!(
             a.online.send(&g2.0, chat("wrong board")).await.unwrap_err(),
@@ -932,10 +1023,22 @@ async fn invitations_crossing_in_two_games_at_once_stay_in_their_games() {
             r.unwrap();
         }
         // Game 1: A asks B. Game 2: B asks A. Game 3: both agreed (chat.rs).
-        wait_chat(&b, &g1.1, "B invited in 1", |c| c.phase == ChatPhase::Invited).await;
-        wait_chat(&a, &g1.0, "A inviting in 1", |c| c.phase == ChatPhase::Inviting).await;
-        wait_chat(&a, &g2.0, "A invited in 2", |c| c.phase == ChatPhase::Invited).await;
-        wait_chat(&b, &g2.1, "B inviting in 2", |c| c.phase == ChatPhase::Inviting).await;
+        wait_chat(&b, &g1.1, "B invited in 1", |c| {
+            c.phase == ChatPhase::Invited
+        })
+        .await;
+        wait_chat(&a, &g1.0, "A inviting in 1", |c| {
+            c.phase == ChatPhase::Inviting
+        })
+        .await;
+        wait_chat(&a, &g2.0, "A invited in 2", |c| {
+            c.phase == ChatPhase::Invited
+        })
+        .await;
+        wait_chat(&b, &g2.1, "B inviting in 2", |c| {
+            c.phase == ChatPhase::Inviting
+        })
+        .await;
         wait_chat(&a, &g3.0, "open in 3", |c| c.phase == ChatPhase::Open).await;
         wait_chat(&b, &g3.1, "open in 3", |c| c.phase == ChatPhase::Open).await;
         // Answers go to their own game: B accepts 1, A declines 2.
@@ -944,8 +1047,14 @@ async fn invitations_crossing_in_two_games_at_once_stay_in_their_games() {
         wait_chat(&a, &g1.0, "open in 1", |c| c.phase == ChatPhase::Open).await;
         wait_chat(&b, &g2.1, "declined in 2", |c| c.phase == ChatPhase::Idle).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(chat_view(&a.events_of(&g3.0)).unwrap().phase, ChatPhase::Open);
-        assert_eq!(chat_view(&a.events_of(&g2.0)).unwrap().phase, ChatPhase::Idle);
+        assert_eq!(
+            chat_view(&a.events_of(&g3.0)).unwrap().phase,
+            ChatPhase::Open
+        );
+        assert_eq!(
+            chat_view(&a.events_of(&g2.0)).unwrap().phase,
+            ChatPhase::Idle
+        );
     })
     .await;
 }
@@ -970,12 +1079,21 @@ async fn ending_chat_in_one_game_while_another_is_mid_invitation() {
         a.online.chat(&g1.0, ChatAction::End).await.unwrap();
         wait_chat(&b, &g1.1, "ended in 1", |c| c.phase == ChatPhase::Idle).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(chat_view(&b.events_of(&g2.1)).unwrap().phase, ChatPhase::Invited);
+        assert_eq!(
+            chat_view(&b.events_of(&g2.1)).unwrap().phase,
+            ChatPhase::Invited
+        );
         b.online.chat(&g2.1, ChatAction::Accept).await.unwrap();
         wait_chat(&a, &g2.0, "open in 2", |c| c.phase == ChatPhase::Open).await;
         a.online.send(&g2.0, chat("board two")).await.unwrap();
-        until("the line in 2", 10_000, || chats_of(&log_of(&b, &g2.1, 1)).len() == 1).await;
-        assert_eq!(chat_view(&a.events_of(&g1.0)).unwrap().phase, ChatPhase::Idle);
+        until("the line in 2", 10_000, || {
+            chats_of(&log_of(&b, &g2.1, 1)).len() == 1
+        })
+        .await;
+        assert_eq!(
+            chat_view(&a.events_of(&g1.0)).unwrap().phase,
+            ChatPhase::Idle
+        );
         assert!(a.online.send(&g1.0, chat("not here")).await.is_err());
     })
     .await;
@@ -1043,7 +1161,10 @@ struct Run {
 const PLAYED: usize = 4;
 const PLIES: u32 = 16;
 
-fn recorder(start: tokio::time::Instant, into: Arc<std::sync::Mutex<Story>>) -> crate::online::runner::EventSink {
+fn recorder(
+    start: tokio::time::Instant,
+    into: Arc<std::sync::Mutex<Story>>,
+) -> crate::online::runner::EventSink {
     Arc::new(move |e: crate::online::events::GameEvent| {
         let at = start.elapsed().as_millis() as u64;
         into.lock()
@@ -1072,7 +1193,10 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
     let mut stories = Vec::new();
     let mut ids = Vec::new();
     for g in 0..=PLAYED {
-        let (sa, sb) = (Arc::new(std::sync::Mutex::new(Story::new())), Arc::new(std::sync::Mutex::new(Story::new())));
+        let (sa, sb) = (
+            Arc::new(std::sync::Mutex::new(Story::new())),
+            Arc::new(std::sync::Mutex::new(Story::new())),
+        );
         let ia = a
             .online
             .create(a.env(), recorder(start, sa.clone()), setup(), None)
@@ -1082,7 +1206,9 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
             let shown = sa.lock().unwrap().iter().find_map(|(_, j)| {
                 let (_, e): (u32, OnlineEvent) = serde_json::from_str(j).unwrap();
                 match e {
-                    OnlineEvent::Waiting { code, .. } => crate::online::code::GameCode::parse(&code).ok(),
+                    OnlineEvent::Waiting { code, .. } => {
+                        crate::online::code::GameCode::parse(&code).ok()
+                    }
                     _ => None,
                 }
             });
@@ -1121,7 +1247,11 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
         ids.push((ia, ib));
     }
     // From here on everything happens at fixed times from the run's start.
-    assert!(start.elapsed() < Duration::from_secs(55), "the set-up took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(55),
+        "the set-up took {:?}",
+        start.elapsed()
+    );
     let t0 = start + Duration::from_secs(60);
     let (fa, fb) = ids[faulty].clone();
     let room_f = room_of(&relay, faulty);
@@ -1133,7 +1263,10 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
         for g in 0..PLAYED {
             let (ia, ib) = &ids[g];
             let (who, id) = if ply % 2 == 0 { (&a, ia) } else { (&b, ib) };
-            let _ = who.online.send(id, mv(ply, UCI[(ply as usize + g) % 8])).await;
+            let _ = who
+                .online
+                .send(id, mv(ply, UCI[(ply as usize + g) % 8]))
+                .await;
             if ply % 4 == 1 {
                 let _ = who
                     .online
@@ -1151,11 +1284,22 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
     let mut hashes = Vec::new();
     for (ia, ib) in ids.iter().take(PLAYED) {
         hashes.push((
-            a.online.test_log(ia).await.map(|l| l["hash"].clone()).unwrap_or_default(),
-            b.online.test_log(ib).await.map(|l| l["hash"].clone()).unwrap_or_default(),
+            a.online
+                .test_log(ia)
+                .await
+                .map(|l| l["hash"].clone())
+                .unwrap_or_default(),
+            b.online
+                .test_log(ib)
+                .await
+                .map(|l| l["hash"].clone())
+                .unwrap_or_default(),
         ));
     }
-    let a_ended = stories.iter().map(|(sa, _)| ended_of(&story_events(sa))).collect();
+    let a_ended = stories
+        .iter()
+        .map(|(sa, _)| ended_of(&story_events(sa)))
+        .collect();
     let stories: Vec<(Story, Story)> = stories
         .into_iter()
         .map(|(sa, sb)| (sa.lock().unwrap().clone(), sb.lock().unwrap().clone()))
@@ -1167,7 +1311,10 @@ async fn isolation_run(fault: Fault, faulty: usize) -> Run {
             .collect(),
         stories,
         hashes,
-        reports: (a.reports.lock().unwrap().clone(), b.reports.lock().unwrap().clone()),
+        reports: (
+            a.reports.lock().unwrap().clone(),
+            b.reports.lock().unwrap().clone(),
+        ),
         a_ended,
     };
     drop(a);
@@ -1315,9 +1462,9 @@ fn room_number_of(room: &str) -> u32 {
     crate::online::code::Room::parse(room)
         .map(|r| {
             // The room's number from its five symbols.
-            r.as_str()
-                .chars()
-                .fold(0u32, |n, c| n * 32 + crate::online::code::symbol_value(c).unwrap_or(0) as u32)
+            r.as_str().chars().fold(0u32, |n, c| {
+                n * 32 + crate::online::code::symbol_value(c).unwrap_or(0) as u32
+            })
         })
         .unwrap_or(0)
 }
@@ -1328,7 +1475,12 @@ fn first_difference(x: &str, y: &str) -> String {
         .zip(y.chars())
         .position(|(p, q)| p != q)
         .unwrap_or(x.len().min(y.len()));
-    let around = |s: &str| s.chars().skip(i.saturating_sub(120)).take(240).collect::<String>();
+    let around = |s: &str| {
+        s.chars()
+            .skip(i.saturating_sub(120))
+            .take(240)
+            .collect::<String>()
+    };
     format!("at character {i}: {} vs {}", around(x), around(y))
 }
 
@@ -1341,8 +1493,16 @@ fn assert_isolated(base: &Run, run: &Run, fault: Fault, faulty: usize) {
         }
         let (ba, bb) = &base.delivered[g];
         let (ra, rb) = &run.delivered[g];
-        assert!(ba == ra, "{fault:?}: game {g} on A changed {}", first_difference(ba, ra));
-        assert!(bb == rb, "{fault:?}: game {g} on B changed {}", first_difference(bb, rb));
+        assert!(
+            ba == ra,
+            "{fault:?}: game {g} on A changed {}",
+            first_difference(ba, ra)
+        );
+        assert!(
+            bb == rb,
+            "{fault:?}: game {g} on B changed {}",
+            first_difference(bb, rb)
+        );
         // Every entry keeps the stamp it had: no message of this game was
         // delayed by the other game's fault.
         if g < PLAYED {
@@ -1351,7 +1511,10 @@ fn assert_isolated(base: &Run, run: &Run, fault: Fault, faulty: usize) {
     }
     if faulty < PLAYED && fault != Fault::RelayGivesUp {
         let (x, y) = &run.hashes[faulty];
-        assert!(x.is_string() && x == y, "{fault:?}: the faulty game's two logs differ: {x} vs {y}");
+        assert!(
+            x.is_string() && x == y,
+            "{fault:?}: the faulty game's two logs differ: {x} vs {y}"
+        );
     }
 }
 
@@ -1366,11 +1529,20 @@ async fn check_fault(fault: Fault, faulty: usize) {
             assert!(run.reports.0.contains(&Problem::RelayError));
         }
         Fault::Panic => {
-            assert!(run.stories[faulty].0.iter().any(|(_, j)| j.starts_with("[2,")), "restarted, life 2");
+            assert!(
+                run.stories[faulty]
+                    .0
+                    .iter()
+                    .any(|(_, j)| j.starts_with("[2,")),
+                "restarted, life 2"
+            );
         }
         Fault::WrongCode => {
             assert!(
-                run.stories[faulty].0.iter().any(|(_, j)| j.contains("\"reason\":\"wrongCode\"")),
+                run.stories[faulty]
+                    .0
+                    .iter()
+                    .any(|(_, j)| j.contains("\"reason\":\"wrongCode\"")),
                 "a new code after the wrong one"
             );
         }
@@ -1392,7 +1564,11 @@ async fn two_runs_without_a_fault_are_the_same_story() {
         for (a, b) in &x.hashes {
             assert!(a.is_string() && a == b);
         }
-        assert!(x.reports.0.is_empty() && x.reports.1.is_empty(), "{:?}", x.reports);
+        assert!(
+            x.reports.0.is_empty() && x.reports.1.is_empty(),
+            "{:?}",
+            x.reports
+        );
     })
     .await;
 }
@@ -1442,7 +1618,11 @@ fn rooms_of_a(relay: &MemoryRelay) -> Vec<String> {
 
 /// An app whose openings each take `delay` (and hang for `hang` in the
 /// rooms put in `hanging`).
-fn slow_door(relay: &Arc<MemoryRelay>, delay: Duration, hang: Duration) -> (App, Arc<HangingConnector>) {
+fn slow_door(
+    relay: &Arc<MemoryRelay>,
+    delay: Duration,
+    hang: Duration,
+) -> (App, Arc<HangingConnector>) {
     let door = Arc::new(HangingConnector {
         inner: Arc::new(MemoryConnector(relay.clone(), 0)),
         rooms: std::sync::Mutex::default(),
@@ -1462,22 +1642,35 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
         let (a, door) = slow_door(&relay, Duration::from_millis(200), Duration::ZERO);
         let b = App::with_config(&relay, 1, seeded_config(1));
         let pairs = games(&a, &b, 8).await;
-        let codes = [a.create(setup()).await.unwrap(), a.create(setup()).await.unwrap()];
+        let codes = [
+            a.create(setup()).await.unwrap(),
+            a.create(setup()).await.unwrap(),
+        ];
         for c in &codes {
             code_shown(&a, c).await;
         }
         let rooms = rooms_of_a(&relay);
         let (played, waiting) = rooms.split_at(8);
-        assert_eq!(door.opening.lock().unwrap().1, 1, "one opening at a time from the start");
+        assert_eq!(
+            door.opening.lock().unwrap().1,
+            1,
+            "one opening at a time from the start"
+        );
         // A minute later (the budget's window is clear), the network changes:
         // every connection of A is lost at once.
         tokio::time::sleep(Duration::from_secs(61)).await;
         let before = relay.opened_by(0).len();
         let cut_at = relay.now();
         relay.cut(0);
-        until("all ten back", 60_000, || relay.opened_by(0).len() >= before + 10).await;
+        until("all ten back", 60_000, || {
+            relay.opened_by(0).len() >= before + 10
+        })
+        .await;
         let back = relay.now() - cut_at;
-        let after: Vec<String> = relay.opened_by(0)[before..].iter().map(|(r, _)| r.clone()).collect();
+        let after: Vec<String> = relay.opened_by(0)[before..]
+            .iter()
+            .map(|(r, _)| r.clone())
+            .collect();
         // Each game reconnects to its own room, once.
         let mut sorted = after.clone();
         sorted.sort();
@@ -1488,10 +1681,16 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
         assert_eq!(door.opening.lock().unwrap().1, 1);
         let first_code = after[1..].iter().position(|r| waiting.contains(r)).unwrap();
         assert!(
-            after[1..=first_code].iter().all(|r| played.contains(r) || r == &after[0]),
+            after[1..=first_code]
+                .iter()
+                .all(|r| played.contains(r) || r == &after[0]),
             "{after:?}"
         );
-        assert!(after[first_code + 1..].iter().all(|r| waiting.contains(r) || r == &after[0]));
+        assert!(
+            after[first_code + 1..]
+                .iter()
+                .all(|r| waiting.contains(r) || r == &after[0])
+        );
         // Back within the first backoff (≤ 0.6 s) and ten openings of 0.2 s.
         assert!(back <= 600 + 10 * 200 + 500, "took {back} ms");
         // Every game plays on.
@@ -1499,7 +1698,10 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
             play(&a, &b, ids, 0, UCI[i]).await;
         }
         for (i, ids) in pairs.iter().enumerate() {
-            until("moves after the storm", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+            until("moves after the storm", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]
+            })
+            .await;
         }
         // Each game has exactly one live connection at the relay.
         for room in &rooms {
@@ -1516,7 +1718,10 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
             .collect();
         for (i, t) in times.iter().enumerate() {
             let in_minute = times[i..].iter().take_while(|u| **u < t + 60_000).count();
-            assert!(in_minute <= crate::online::spacer::BUDGET, "{in_minute} from {t}");
+            assert!(
+                in_minute <= crate::online::spacer::BUDGET,
+                "{in_minute} from {t}"
+            );
         }
     })
     .await;
@@ -1539,33 +1744,59 @@ async fn a_4429_makes_that_game_wait_60_to_70_seconds_and_never_ends_a_waiting_c
         tokio::time::sleep(Duration::from_secs(5)).await;
         // The others are back at once; the refused two wait.
         for g in [0usize, 2] {
-            assert!(relay.opened_at(0, &rooms[g]).iter().any(|t| *t > cut_at && *t < cut_at + 5_000));
+            assert!(
+                relay
+                    .opened_at(0, &rooms[g])
+                    .iter()
+                    .any(|t| *t > cut_at && *t < cut_at + 5_000)
+            );
         }
         until("the refused game back", 120_000, || {
-            relay.opened_at(0, &rooms[1]).iter().filter(|t| **t > cut_at).count() >= 2
+            relay
+                .opened_at(0, &rooms[1])
+                .iter()
+                .filter(|t| **t > cut_at)
+                .count()
+                >= 2
         })
         .await;
         for room in [&rooms[1], &rooms[3]] {
             until("its second try", 120_000, || {
-                relay.opened_at(0, room).iter().filter(|t| **t > cut_at).count() >= 2
+                relay
+                    .opened_at(0, room)
+                    .iter()
+                    .filter(|t| **t > cut_at)
+                    .count()
+                    >= 2
             })
             .await;
-            let tries: Vec<u64> = relay.opened_at(0, room).into_iter().filter(|t| *t > cut_at).collect();
+            let tries: Vec<u64> = relay
+                .opened_at(0, room)
+                .into_iter()
+                .filter(|t| *t > cut_at)
+                .collect();
             let waited = tries[1] - tries[0];
-            assert!((60_000..=70_100).contains(&waited), "{room}: waited {waited} ms");
+            assert!(
+                (60_000..=70_100).contains(&waited),
+                "{room}: waited {waited} ms"
+            );
         }
         // The code was never ended: a friend joins it after the wait.
         assert_eq!(ended_of(&a.events_of(&code)), None);
         let c = code_of(&a.events_of(&code)).unwrap();
         let ib = b.join(c).await.unwrap();
         b.wait_game(&ib, "the invitation", 10_000, |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+            e.iter()
+                .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
         })
         .await;
         // And every game in play goes on.
         for (i, ids) in pairs.iter().enumerate() {
             play(&a, &b, ids, 0, UCI[i]).await;
-            until("a move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+            until("a move", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]
+            })
+            .await;
         }
     })
     .await;
@@ -1599,7 +1830,10 @@ async fn a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most() {
         );
         for (i, ids) in pairs.iter().enumerate().skip(1) {
             play(&a, &b, ids, 0, UCI[i]).await;
-            until("a move", 10_000, || moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]).await;
+            until("a move", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]
+            })
+            .await;
         }
         // Game 1 comes back once its door opens again.
         door.rooms.lock().unwrap().clear();
@@ -1622,7 +1856,11 @@ async fn a_relay_that_keeps_closing_one_game_never_makes_it_spin() {
         tokio::time::sleep(Duration::from_secs(60)).await;
         // The backoff grows (0.5, 1, 2, 4, 8, then 10 s, each ±20%): an open
         // socket that closes before the seat does not reset it.
-        let tries: Vec<u64> = relay.opened_at(0, &rooms[1]).into_iter().filter(|t| *t > cut_at).collect();
+        let tries: Vec<u64> = relay
+            .opened_at(0, &rooms[1])
+            .into_iter()
+            .filter(|t| *t > cut_at)
+            .collect();
         assert!(tries.len() <= 10, "{} tries in a minute", tries.len());
         let gaps: Vec<u64> = tries.windows(2).map(|w| w[1] - w[0]).collect();
         for (i, gap) in gaps.iter().enumerate() {
@@ -1630,12 +1868,18 @@ async fn a_relay_that_keeps_closing_one_game_never_makes_it_spin() {
                 .get(i + 1)
                 .copied()
                 .unwrap_or(crate::online::session::BACKOFF_LAST);
-            assert!(*gap >= base * 80 / 100, "try {i}: {gap} ms after the last ({base} ±20%)");
+            assert!(
+                *gap >= base * 80 / 100,
+                "try {i}: {gap} ms after the last ({base} ±20%)"
+            );
         }
         // Meanwhile the others play.
         for g in [0usize, 2] {
             play(&a, &b, &pairs[g], 0, UCI[g]).await;
-            until("a move", 10_000, || moves_of(&log_of(&b, &pairs[g].1, 1)) == [UCI[g]]).await;
+            until("a move", 10_000, || {
+                moves_of(&log_of(&b, &pairs[g].1, 1)) == [UCI[g]]
+            })
+            .await;
         }
         relay.fault(&rooms[1], |f| f.refuse_all = None);
         until("game 2 back", 60_000, || relay.live(0, &rooms[1]) == 1).await;
@@ -1681,7 +1925,10 @@ async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
             for ply in 0..6u32 {
                 for g in [0usize, 2] {
                     let started = std::time::Instant::now();
-                    a.online.send(&pairs[g].0, mv(ply * 2, UCI[ply as usize])).await.unwrap();
+                    a.online
+                        .send(&pairs[g].0, mv(ply * 2, UCI[ply as usize]))
+                        .await
+                        .unwrap();
                     let n = ply as usize + 1;
                     while moves_of(&log_of(&b, &pairs[g].1, 1)).len() < n {
                         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1693,7 +1940,15 @@ async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
         };
         let ((), worst) = tokio::join!(busy, measure);
         assert!(worst < Duration::from_millis(100), "a move took {worst:?}");
-        assert!(disk.saves.lock().unwrap().get(&pairs[1].0).copied().unwrap_or(0) >= 1);
+        assert!(
+            disk.saves
+                .lock()
+                .unwrap()
+                .get(&pairs[1].0)
+                .copied()
+                .unwrap_or(0)
+                >= 1
+        );
     })
     .await;
 }
@@ -1718,8 +1973,15 @@ async fn starting_and_leaving_other_games_never_touches_a_games_connection() {
         code_shown(&a, &third).await;
         a.online.leave(a.env(), &third).await.unwrap();
         play(&a, &b, &first, 1, "e7e5").await;
-        until("both moves", 10_000, || moves_of(&log_of(&a, &first.0, 1)) == ["e2e4", "e7e5"]).await;
-        assert_eq!(relay.opened_at(0, &room).len(), opened, "game 1 kept its one connection");
+        until("both moves", 10_000, || {
+            moves_of(&log_of(&a, &first.0, 1)) == ["e2e4", "e7e5"]
+        })
+        .await;
+        assert_eq!(
+            relay.opened_at(0, &room).len(),
+            opened,
+            "game 1 kept its one connection"
+        );
         assert_eq!(relay.live(0, &room), 1);
         assert_eq!(ended_of(&a.events_of(&first.0)), None);
     })
@@ -1761,25 +2023,40 @@ async fn frames_and_tickets_of_one_game_given_to_another_change_nothing() {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         let after = b.online.test_log(&pairs[1].1).await.unwrap();
-        assert_eq!(before["entries"], after["entries"], "game 2's log is untouched");
+        assert_eq!(
+            before["entries"], after["entries"],
+            "game 2's log is untouched"
+        );
         assert_eq!(before["hash"], after["hash"]);
         // Dropped and reported (a frame of another room does not open), once.
         assert_eq!(
-            b.reports.lock().unwrap().iter().filter(|p| **p == Problem::DecryptFailed).count(),
+            b.reports
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| **p == Problem::DecryptFailed)
+                .count(),
             1
         );
         // Game 2 goes on; game 1 was never touched.
         play(&a, &b, &pairs[1], 1, "d7d5").await;
-        until("game 2 plays on", 10_000, || moves_of(&log_of(&a, &pairs[1].0, 1)) == ["d2d4", "d7d5"]).await;
+        until("game 2 plays on", 10_000, || {
+            moves_of(&log_of(&a, &pairs[1].0, 1)) == ["d2d4", "d7d5"]
+        })
+        .await;
         assert_eq!(moves_of(&log_of(&b, &pairs[0].1, 1)).len(), 4);
         // A seat ticket of game 1 used to resume in game 2's room is refused (4403).
-        let file = crate::online::saved::load_game(a.dir.path(), &pairs[0].0).unwrap().unwrap();
+        let file = crate::online::saved::load_game(a.dir.path(), &pairs[0].0)
+            .unwrap()
+            .unwrap();
         let ticket = file.session.seat_ticket.unwrap();
         let wrong = MemoryConnector(relay.clone(), 7);
         let mut link = wrong.connect(&format!("ws://127.0.0.1:1/v2/resume/{}", rooms[1]));
         assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
         link.tx
-            .send(Outgoing::Text(format!(r#"{{"type":"resume","ticket":"{ticket}"}}"#)))
+            .send(Outgoing::Text(format!(
+                r#"{{"type":"resume","ticket":"{ticket}"}}"#
+            )))
             .await
             .unwrap();
         let closed = within("the refusal", 10_000, async {
@@ -1795,7 +2072,10 @@ async fn frames_and_tickets_of_one_game_given_to_another_change_nothing() {
         assert_eq!(closed, Some(4403));
         // And B's own game 2 never noticed the stranger.
         play(&a, &b, &pairs[1], 2, "c2c4").await;
-        until("game 2 still plays", 10_000, || moves_of(&log_of(&b, &pairs[1].1, 1)).len() == 3).await;
+        until("game 2 still plays", 10_000, || {
+            moves_of(&log_of(&b, &pairs[1].1, 1)).len() == 3
+        })
+        .await;
     })
     .await;
 }
@@ -1885,7 +2165,12 @@ async fn rematches_crossing_two_rooms_at_once_start_only_in_their_own_rooms() {
         assert_eq!(started_games(&a, &pairs[2].0), vec![1]);
         assert_eq!(started_games(&b, &pairs[2].1), vec![1]);
         // An accept with no offer in its own room is refused (game 3).
-        assert!(a.online.send(&pairs[2].0, OnlineMessage::RematchAccept).await.is_err());
+        assert!(
+            a.online
+                .send(&pairs[2].0, OnlineMessage::RematchAccept)
+                .await
+                .is_err()
+        );
     })
     .await;
 }
@@ -1916,7 +2201,10 @@ async fn a_call_stays_in_its_own_game() {
             call_of(&b, &pairs[0].1).is_some_and(|c| c.phase == CallPhase::Ringing)
         })
         .await;
-        b.online.call(&pairs[0].1, CallAction::Accept).await.unwrap();
+        b.online
+            .call(&pairs[0].1, CallAction::Accept)
+            .await
+            .unwrap();
         until("in the call in game 1", 10_000, || {
             call_of(&a, &pairs[0].0).is_some_and(|c| c.phase == CallPhase::InCall)
         })
@@ -1931,13 +2219,19 @@ async fn a_call_stays_in_its_own_game() {
         );
         assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
         // Hanging up in game 1 ends that call only; game 2 plays on.
-        a.online.call(&pairs[0].0, CallAction::HangUp).await.unwrap();
+        a.online
+            .call(&pairs[0].0, CallAction::HangUp)
+            .await
+            .unwrap();
         until("the call over", 10_000, || {
             call_of(&b, &pairs[0].1).is_some_and(|c| c.phase == CallPhase::Idle)
         })
         .await;
         play(&a, &b, &pairs[1], 0, "e2e4").await;
-        until("game 2's move", 10_000, || moves_of(&log_of(&b, &pairs[1].1, 1)) == ["e2e4"]).await;
+        until("game 2's move", 10_000, || {
+            moves_of(&log_of(&b, &pairs[1].1, 1)) == ["e2e4"]
+        })
+        .await;
     })
     .await;
 }

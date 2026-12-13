@@ -83,7 +83,10 @@ impl Sink {
     }
 
     pub fn set(&self, sink: EventSink) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = sink;
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sink;
     }
 }
 
@@ -218,7 +221,10 @@ impl Status {
     }
 
     pub fn set(&self, view: StatusView) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = view;
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = view;
     }
 }
 
@@ -373,10 +379,7 @@ fn spaced_link(
 ) -> Link {
     let (link, ends) = Link::pair();
     tokio::spawn(async move {
-        let LinkEnds {
-            mut out,
-            incoming,
-        } = ends;
+        let LinkEnds { mut out, incoming } = ends;
         let permit = tokio::select! {
             permit = spacer.turn(playing) => permit,
             // The game dropped this link while it waited (it left, or reconnects anew).

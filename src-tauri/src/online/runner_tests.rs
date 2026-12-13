@@ -111,7 +111,10 @@ async fn a_restarted_app_comes_back_to_its_game() {
     // window attaches to it.
     let id = b.id();
     let b2 = b.restarted(crate::online::manager::Config::default()).await;
-    assert_eq!(saved::saved_game_ids(b2.dir.path()).unwrap(), vec![id.clone()]);
+    assert_eq!(
+        saved::saved_game_ids(b2.dir.path()).unwrap(),
+        vec![id.clone()]
+    );
     let games = b2.online.games(&b2.env()).await;
     assert_eq!(games.len(), 1);
     assert!(games[0].running, "it reconnects by itself");
@@ -319,10 +322,7 @@ async fn a_second_copy_cannot_run_a_session_that_is_running() {
     // Another copy of the app (same data folder) tries to return to it, or
     // to start a game of its own: refused, and it lists nothing it cannot run.
     let copy = Online::default();
-    let err = copy
-        .resume(a.env(), a.sink(), &a.id())
-        .await
-        .unwrap_err();
+    let err = copy.resume(a.env(), a.sink(), &a.id()).await.unwrap_err();
     assert!(err.contains("another 8th Rank window"), "{err}");
     let err = copy
         .create(a.env(), a.sink(), setup(), None)
@@ -345,7 +345,12 @@ async fn nothing_running_answers_plainly() {
     );
     assert!(online.accept(&id).await.is_err());
     assert_eq!(online.leave(a.env(), &id).await, Ok(()), "nothing to leave");
-    assert!(online.diagnostics(&a.env(), &id).await.contains("no online game"));
+    assert!(
+        online
+            .diagnostics(&a.env(), &id)
+            .await
+            .contains("no online game")
+    );
     assert!(online.games(&a.env()).await.is_empty());
     let text = diagnostics_text("0.6.0", None, None);
     assert!(text.contains("no online game"));

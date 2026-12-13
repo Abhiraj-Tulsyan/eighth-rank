@@ -71,9 +71,11 @@ impl MediaCall for FakeCall {
         match signal {
             MediaSignalIn::Answer { .. } => (self.sink)(MediaOut::Event(MediaEvent::Connected)),
             MediaSignalIn::Offer { .. } => {
-                (self.sink)(MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Answer {
-                    sdp: format!("v=0 answer from {}", self.me),
-                })));
+                (self.sink)(MediaOut::Event(MediaEvent::Signal(
+                    MediaSignalOut::Answer {
+                        sdp: format!("v=0 answer from {}", self.me),
+                    },
+                )));
                 (self.sink)(MediaOut::Event(MediaEvent::Hearing(true)));
                 (self.sink)(MediaOut::Level {
                     me: false,
@@ -89,9 +91,11 @@ impl MediaCall for FakeCall {
     /// As `talk` does: a new peer connection's offer.
     fn replace(&self) {
         self.log.lock().unwrap().replaces += 1;
-        (self.sink)(MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Replace {
-            offer: format!("v=0 offer again from {}", self.me),
-        })));
+        (self.sink)(MediaOut::Event(MediaEvent::Signal(
+            MediaSignalOut::Replace {
+                offer: format!("v=0 offer again from {}", self.me),
+            },
+        )));
     }
     fn set_device(&self, kind: DeviceKind, device: Option<String>) {
         self.log.lock().unwrap().devices.push((kind, device));
@@ -113,9 +117,11 @@ impl CallMedia for FakeMedia {
         let me = config.me;
         self.log.lock().unwrap().joins.push(config);
         self.sinks.lock().unwrap().push(sink.clone());
-        sink(MediaOut::Event(MediaEvent::Signal(MediaSignalOut::Publish {
-            offer: format!("v=0 offer from {me}"),
-        })));
+        sink(MediaOut::Event(MediaEvent::Signal(
+            MediaSignalOut::Publish {
+                offer: format!("v=0 offer from {me}"),
+            },
+        )));
         Ok(Box::new(FakeCall {
             me,
             log: self.log.clone(),
@@ -206,7 +212,13 @@ impl MemoryRelay {
     }
 
     pub fn fault(&self, room: &str, change: impl FnOnce(&mut RoomFaults)) {
-        change(self.faults.lock().unwrap().entry(room.to_owned()).or_default());
+        change(
+            self.faults
+                .lock()
+                .unwrap()
+                .entry(room.to_owned())
+                .or_default(),
+        );
     }
 
     fn faults_of(&self, room: &str) -> RoomFaults {
@@ -560,10 +572,7 @@ impl Connector for HangingConnector {
         let room = url.rsplit('/').next().unwrap_or_default().to_owned();
         let hang = self.rooms.lock().unwrap().contains(&room);
         let (link, ends) = Link::pair();
-        let LinkEnds {
-            mut out,
-            incoming,
-        } = ends;
+        let LinkEnds { mut out, incoming } = ends;
         let inner = self.inner.clone();
         let url = url.to_owned();
         let opening = self.opening.clone();
@@ -851,7 +860,10 @@ impl App {
             .expect("a game was started")
     }
 
-    pub async fn send(&self, m: super::message::OnlineMessage) -> Result<super::events::SentMessage, String> {
+    pub async fn send(
+        &self,
+        m: super::message::OnlineMessage,
+    ) -> Result<super::events::SentMessage, String> {
         self.online.send(&self.id(), m).await
     }
 
@@ -909,7 +921,13 @@ impl App {
     }
 
     /// Waits until game `id`'s events say `f`.
-    pub async fn wait_game(&self, id: &GameId, what: &str, ms: u64, f: impl Fn(&[OnlineEvent]) -> bool) {
+    pub async fn wait_game(
+        &self,
+        id: &GameId,
+        what: &str,
+        ms: u64,
+        f: impl Fn(&[OnlineEvent]) -> bool,
+    ) {
         for _ in 0..ms / 10 {
             if f(&self.events_of(id)) {
                 return;
@@ -972,7 +990,8 @@ pub async fn start_game(a: &App, b: &App) -> (GameId, GameId) {
     let code = code.expect("a code");
     let ib = b.join(code).await.unwrap();
     b.wait_game(&ib, "the invitation", 4_000, |e| {
-        e.iter().any(|e| matches!(e, OnlineEvent::Invitation { .. }))
+        e.iter()
+            .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
     })
     .await;
     b.online.accept(&ib).await.unwrap();

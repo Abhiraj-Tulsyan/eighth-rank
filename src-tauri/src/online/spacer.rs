@@ -144,7 +144,9 @@ impl Spacer {
 
     /// The lock is only ever held for a few lines, never across an `.await`.
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn hold_max(&self) -> Duration {
@@ -252,7 +254,10 @@ mod tests {
         let s2 = spacer.clone();
         let second = tokio::spawn(async move { s2.turn(true).await });
         tokio::time::sleep(Duration::from_secs(5)).await;
-        assert!(!second.is_finished(), "a second opening while one is in progress");
+        assert!(
+            !second.is_finished(),
+            "a second opening while one is in progress"
+        );
         first.release();
         let second = within("second", second).await.unwrap();
         assert_eq!(spacer.stats().most_at_once, 1);
@@ -302,7 +307,10 @@ mod tests {
                 .iter()
                 .take_while(|u| **u < *t + BUDGET_WINDOW)
                 .count();
-            assert!(in_window <= 20, "{in_window} turns within a minute from {t:?}");
+            assert!(
+                in_window <= 20,
+                "{in_window} turns within a minute from {t:?}"
+            );
         }
         // The first 20 at once, the next 20 a minute later, the last 5 after two.
         assert!(at[19] < Duration::from_secs(1));

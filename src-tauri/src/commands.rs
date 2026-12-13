@@ -2614,7 +2614,12 @@ mod ipc_tests {
             "online"
         );
         // Not an id: refused before anything runs.
-        for bad in ["../../etc/passwd", "0123", "0123456789ABCDEF0123456789ABCDEF", ""] {
+        for bad in [
+            "../../etc/passwd",
+            "0123",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "",
+        ] {
             assert!(
                 invoke(&app, "online_accept", json!({ "id": bad })).is_err(),
                 "{bad}"
@@ -2625,7 +2630,14 @@ mod ipc_tests {
             );
         }
         // No id at all: refused by the command's shape.
-        assert!(invoke(&app, "online_send", json!({ "message": { "type": "resign" } })).is_err());
+        assert!(
+            invoke(
+                &app,
+                "online_send",
+                json!({ "message": { "type": "resign" } })
+            )
+            .is_err()
+        );
         // No call without a game; an action that does not exist is refused by its shape.
         let call = invoke(&app, "online_call", json!({ "id": id, "action": "talk" })).unwrap_err();
         assert_eq!(call["kind"], "online");
@@ -2690,7 +2702,12 @@ mod ipc_tests {
             json!({ "id": id, "onEvent": "__CHANNEL__:1" }),
         )
         .unwrap_err();
-        assert!(resume["message"].as_str().unwrap().contains("no online game"));
+        assert!(
+            resume["message"]
+                .as_str()
+                .unwrap()
+                .contains("no online game")
+        );
         // A typing mistake is caught before anything else.
         let typo = invoke(
             &app,

@@ -161,10 +161,13 @@ pub fn check_name(name: Option<&str>) -> Result<Option<String>, String> {
     // Control characters, and the ones that turn text around (a name could
     // otherwise show as something else in the list).
     let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
     };
     if name.chars().any(hidden) {
-        return Err("A name can hold letters, numbers, spaces and signs, but no control characters.".into());
+        return Err(
+            "A name can hold letters, numbers, spaces and signs, but no control characters.".into(),
+        );
     }
     Ok(Some(name.to_owned()))
 }
@@ -385,7 +388,10 @@ impl Inner {
             return;
         };
         e.life += 1;
-        log::warn!("online: a game's task failed; it starts again from its file (life {})", e.life);
+        log::warn!(
+            "online: a game's task failed; it starts again from its file (life {})",
+            e.life
+        );
         self.spawn(&mut g, id, begin);
     }
 
@@ -426,9 +432,13 @@ impl Inner {
     /// A session and its first actions from a game's file.
     fn begin_from(&self, env: &Env, file: &GameFile, leave_now: bool) -> Result<Begin, String> {
         let clock = Clock::new(self.config.wall.clone());
-        let (session, actions) =
-            Session::restore(clock.now(), &file.session, &env.version, (self.config.seeds)())
-                .map_err(|what| format!("The saved online game is damaged ({what})."))?;
+        let (session, actions) = Session::restore(
+            clock.now(),
+            &file.session,
+            &env.version,
+            (self.config.seeds)(),
+        )
+        .map_err(|what| format!("The saved online game is damaged ({what})."))?;
         Ok(Begin {
             session,
             actions,
@@ -539,7 +549,14 @@ impl Online {
                 continue;
             };
             let id = file.id.clone();
-            self.insert(&mut g, &id, file.created, file.name.clone(), Sink::nowhere(), env);
+            self.insert(
+                &mut g,
+                &id,
+                file.created,
+                file.name.clone(),
+                Sink::nowhere(),
+                env,
+            );
             if let Some(e) = g.map.get_mut(&id) {
                 e.status.set(StatusView {
                     room: super::code::Room::parse(&file.session.room),
@@ -589,7 +606,8 @@ impl Online {
         setup: OnlineSetup,
         name: Option<&str>,
     ) -> Result<GameId, String> {
-        self.start_new(env, on_event, Start::Create(setup), name).await
+        self.start_new(env, on_event, Start::Create(setup), name)
+            .await
     }
 
     /// Joins with a typed code; the game's id.
@@ -625,7 +643,13 @@ impl Online {
                     creator_color: colour_choice(&setup),
                 };
                 let codes = self.inner.config.codes.clone();
-                Session::create(now, game_setup, &env.version, seed, Box::new(move || codes()))
+                Session::create(
+                    now,
+                    game_setup,
+                    &env.version,
+                    seed,
+                    Box::new(move || codes()),
+                )
             }
             Start::Join(code) => {
                 self.check_code(&code)?;
@@ -745,9 +769,12 @@ impl Online {
                 return Err(format!("The saved online game is damaged ({err})."));
             }
         };
-        let begin = self.inner.begin_from(&env, &file, leave_now).inspect_err(|_| {
-            (env.report)(Problem::SavedDamaged, Vec::new());
-        })?;
+        let begin = self
+            .inner
+            .begin_from(&env, &file, leave_now)
+            .inspect_err(|_| {
+                (env.report)(Problem::SavedDamaged, Vec::new());
+            })?;
         let mut g = self.inner.lock();
         if g.closing {
             return Err(NOT_RUNNING.into());
@@ -787,7 +814,12 @@ impl Online {
     }
 
     pub fn running_count(&self) -> usize {
-        self.inner.lock().map.values().filter(|e| e.running()).count()
+        self.inner
+            .lock()
+            .map
+            .values()
+            .filter(|e| e.running())
+            .count()
     }
 
     pub fn is_running(&self) -> bool {
@@ -960,7 +992,6 @@ impl Online {
             .sender(id)
             .is_ok_and(|tx| tx.try_send(Command::Panic).is_ok())
     }
-
 }
 
 #[cfg(test)]

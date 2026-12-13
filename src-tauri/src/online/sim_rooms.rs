@@ -97,6 +97,13 @@ impl Door {
     }
 }
 
+/// How the rooms meet at the door: each room's two computers, each
+/// computer's address, and whether the spacer and the relay's limit apply.
+pub type DoorPlan = (Vec<[usize; 2]>, Vec<usize>, bool, bool);
+
+/// Each game's view on both apps (role, seq, stamp, message).
+pub type Views = Vec<[Option<Vec<ViewEntry>>; 2]>;
+
 /// A fault for every room at once, at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllFault {
@@ -119,7 +126,7 @@ pub struct Plan {
     pub games: u32,
     pub chat: bool,
     pub impolite: bool,
-    pub door: Option<(Vec<[usize; 2]>, Vec<usize>, bool, bool)>,
+    pub door: Option<DoorPlan>,
     /// Faults for all rooms, by time (sim ms).
     pub all: Vec<(u64, AllFault)>,
 }
@@ -143,7 +150,7 @@ impl Plan {
 /// (role, seq, stamp, message), what each window sent, and the chat it showed.
 #[derive(Debug, Clone)]
 pub struct RoomResult {
-    pub views: Vec<[Option<Vec<ViewEntry>>; 2]>,
+    pub views: Views,
     pub sent: [Vec<(u32, u64, OnlineMessage)>; 2],
     pub chat_shown: [BTreeMap<(u32, u64), String>; 2],
     pub outcome: Outcome,
@@ -156,7 +163,8 @@ pub struct RoomsRun {
 
 /// The seed of room `r`: its own dice.
 pub fn room_seed(seed: u64, room: usize) -> u64 {
-    seed.wrapping_mul(1_000_003).wrapping_add(room as u64 * 7_777_777)
+    seed.wrapping_mul(1_000_003)
+        .wrapping_add(room as u64 * 7_777_777)
 }
 
 /// Where a room is in its run (as `sim.rs` runs one room: play in steps of
@@ -164,7 +172,9 @@ pub fn room_seed(seed: u64, room: usize) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Playing,
-    Settling { since: u64 },
+    Settling {
+        since: u64,
+    },
     /// Settled at this time: it is still (nothing more is run in it until
     /// every room settled), so its story is exactly its own.
     Done,
@@ -177,7 +187,7 @@ fn run_all_until(
     stages: &[Stage],
     until: u64,
     all: &mut VecDeque<(u64, AllFault)>,
-    door: &Option<(Vec<[usize; 2]>, Vec<usize>, bool, bool)>,
+    door: &Option<DoorPlan>,
 ) {
     let live = |i: usize| stages[i] != Stage::Done;
     loop {
@@ -209,7 +219,7 @@ fn run_all_until(
     }
 }
 
-fn apply(net: &mut Net, room: usize, fault: AllFault, door: &Option<(Vec<[usize; 2]>, Vec<usize>, bool, bool)>) {
+fn apply(net: &mut Net, room: usize, fault: AllFault, door: &Option<DoorPlan>) {
     let apps_of = |c: usize| -> Vec<usize> {
         match door {
             Some((computers, _, _, _)) => (0..2).filter(|a| computers[room][*a] == c).collect(),
@@ -242,15 +252,18 @@ fn apply(net: &mut Net, room: usize, fault: AllFault, door: &Option<(Vec<[usize;
 /// Plays every room of `plan` to the end, checks each as `sim.rs` checks a
 /// room, and returns each room's result.
 pub fn play_rooms(seed: u64, plan: &Plan) -> RoomsRun {
-    let door = plan.door.as_ref().map(|(computers, addresses, spacer, limits)| {
-        Arc::new(Mutex::new(Door {
-            computers: computers.clone(),
-            addresses: addresses.clone(),
-            spacer: *spacer,
-            limits: *limits,
-            ..Door::default()
-        }))
-    });
+    let door = plan
+        .door
+        .as_ref()
+        .map(|(computers, addresses, spacer, limits)| {
+            Arc::new(Mutex::new(Door {
+                computers: computers.clone(),
+                addresses: addresses.clone(),
+                spacer: *spacer,
+                limits: *limits,
+                ..Door::default()
+            }))
+        });
     let mut nets: Vec<Net> = (0..plan.rooms)
         .map(|r| {
             let mut net = Net::new(room_seed(seed, r), plan.faults[r]);
@@ -277,7 +290,7 @@ pub fn play_rooms(seed: u64, plan: &Plan) -> RoomsRun {
     // Each room as `sim.rs` runs one: play in steps of a minute (up to three
     // hours) until its games are over, heal, then settle in steps of 30 s.
     let mut stages = vec![Stage::Playing; plan.rooms];
-    let mut views: Vec<Option<Vec<[Option<Vec<ViewEntry>>; 2]>>> = vec![None; plan.rooms];
+    let mut views: Vec<Option<Views>> = vec![None; plan.rooms];
     let mut until = 0;
     let limit = 3 * 3_600_000 + 240 * 30_000;
     while stages.iter().any(|s| *s != Stage::Done) && until < limit {
@@ -295,9 +308,15 @@ pub fn play_rooms(seed: u64, plan: &Plan) -> RoomsRun {
                 Stage::Settling { since } if until > since => {
                     if finished_playing(net) && agreed(net).is_ok() {
                         stages[r] = Stage::Done;
-                        views[r] = Some((1..=net.games).map(|g| [net.view(0, g), net.view(1, g)]).collect());
+                        views[r] = Some(
+                            (1..=net.games)
+                                .map(|g| [net.view(0, g), net.view(1, g)])
+                                .collect(),
+                        );
                     } else if until - since >= 240 * 30_000 {
-                        let why = agreed(net).err().unwrap_or_else(|| "the games did not finish".into());
+                        let why = agreed(net)
+                            .err()
+                            .unwrap_or_else(|| "the games did not finish".into());
                         net.fail(&format!("room {r} of {}: {why}", plan.rooms));
                     }
                 }
@@ -318,12 +337,17 @@ pub fn play_rooms(seed: u64, plan: &Plan) -> RoomsRun {
         }
         check(net);
         if net.relay.stats.protocol_closes > 0 {
-            net.fail(&format!("room {r}: the relay closed an honest app with 4400"));
+            net.fail(&format!(
+                "room {r}: the relay closed an honest app with 4400"
+            ));
         }
         rooms.push(RoomResult {
             views: views[r].clone().unwrap_or_default(),
             sent: [net.apps[0].sent.clone(), net.apps[1].sent.clone()],
-            chat_shown: [net.apps[0].chat_shown.clone(), net.apps[1].chat_shown.clone()],
+            chat_shown: [
+                net.apps[0].chat_shown.clone(),
+                net.apps[1].chat_shown.clone(),
+            ],
             outcome: Outcome {
                 games: net.games,
                 reconnects: net
@@ -364,9 +388,15 @@ mod tests {
                 continue;
             }
             let (b, f) = (&base.rooms[r], &run.rooms[r]);
-            assert_eq!(b.views, f.views, "seed {seed}: room {r}'s logs changed with room {faulty}'s faults");
+            assert_eq!(
+                b.views, f.views,
+                "seed {seed}: room {r}'s logs changed with room {faulty}'s faults"
+            );
             assert_eq!(b.sent, f.sent, "seed {seed}: room {r}'s messages changed");
-            assert_eq!(b.chat_shown, f.chat_shown, "seed {seed}: room {r}'s chat changed");
+            assert_eq!(
+                b.chat_shown, f.chat_shown,
+                "seed {seed}: room {r}'s chat changed"
+            );
         }
     }
 
@@ -409,16 +439,30 @@ mod tests {
             let door = run.door.unwrap();
             // One opening at a time, 20 a minute per computer: a storm of
             // twenty reconnections waits a minute or so at most.
-            assert!(door.max_wait <= 2 * MINUTE, "seed {seed}: an opening waited {} ms", door.max_wait);
-            assert!(door.openings > 2 * rooms as u64, "seed {seed}: {} openings", door.openings);
+            assert!(
+                door.max_wait <= 2 * MINUTE,
+                "seed {seed}: an opening waited {} ms",
+                door.max_wait
+            );
+            assert!(
+                door.openings > 2 * rooms as u64,
+                "seed {seed}: {} openings",
+                door.openings
+            );
             for (r, room) in run.rooms.iter().enumerate() {
-                assert!(room.outcome.restarts >= 1, "seed {seed}: room {r} saw the redeploy");
+                assert!(
+                    room.outcome.restarts >= 1,
+                    "seed {seed}: room {r} saw the redeploy"
+                );
             }
             refused += door.refusals;
         }
         // The storms really went over the relay's limit (both apps on one
         // address): the 4429s were met, waited out, and no room ended.
-        assert!(refused > 0, "no 4429 in any run: the test did not reach the limit");
+        assert!(
+            refused > 0,
+            "no 4429 in any run: the test did not reach the limit"
+        );
     }
 
     /// Three computers, X in two games with A and Y in one, all three on one
@@ -428,7 +472,10 @@ mod tests {
         for seed in 0..4u64 {
             let mut plan = Plan::calm(3);
             plan.door = Some((vec![[0, 1], [0, 1], [0, 2]], vec![0, 0, 0], true, true));
-            plan.all = vec![(300_000, AllFault::NetworkChange(0)), (500_000, AllFault::RelayRestart)];
+            plan.all = vec![
+                (300_000, AllFault::NetworkChange(0)),
+                (500_000, AllFault::RelayRestart),
+            ];
             plan.faults[1] = Faults::ROUGH;
             let run = play_rooms(seed + 40, &plan);
             assert_eq!(run.rooms.len(), 3);
@@ -453,7 +500,10 @@ mod tests {
             assert!(w[1].0 >= w[0].0 + 20, "{w:?}");
         }
         assert!(arrivals[19].0 < MINUTE && arrivals[20].0 >= MINUTE);
-        assert_eq!(door.refusals, 0, "the budget keeps one app under the relay's limit");
+        assert_eq!(
+            door.refusals, 0,
+            "the budget keeps one app under the relay's limit"
+        );
         // The joiners (computer 1, the same address) ask too: the address goes over 30.
         let mut refused = 0;
         for room in 0..20 {

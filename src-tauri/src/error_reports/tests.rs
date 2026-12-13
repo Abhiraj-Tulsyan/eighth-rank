@@ -599,6 +599,10 @@ fn a_panic_inside_a_context_takes_its_lines_off_the_thread() {
         &Personal::default(),
         false,
     );
-    assert!(!later.error.stack.contains("seq=9"), "{}", later.error.stack);
+    assert!(
+        !later.error.stack.contains("seq=9"),
+        "{}",
+        later.error.stack
+    );
     assert!(!later.error.stack.contains("context"));
 }

@@ -33,8 +33,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Role;
-use super::events::GameId;
 use super::diary::Diary;
+use super::events::GameId;
 use super::log::{SavedLog, hex_bytes};
 use super::message::GameSetup;
 
@@ -324,7 +324,11 @@ pub fn save_legacy(data_dir: &Path, session: &SavedSession) -> Result<(), SavedE
     std::fs::create_dir_all(data_dir)?;
     let json = serde_json::to_vec(session).map_err(|e| SavedError::Damaged(e.to_string()))?;
     write_temp_at(data_dir, &legacy_temp_path(data_dir), &json)?;
-    commit_at(data_dir, &legacy_temp_path(data_dir), &legacy_path(data_dir))
+    commit_at(
+        data_dir,
+        &legacy_temp_path(data_dir),
+        &legacy_path(data_dir),
+    )
 }
 
 /// The id a 0.7.0 game gets: made from the file's own facts (its room, seat
@@ -493,13 +497,19 @@ mod tests {
         save_game(dir.path(), &file(1, 1)).unwrap();
         assert_eq!(load_game(dir.path(), &id(1)).unwrap(), Some(file(1, 1)));
         save_game(dir.path(), &file(1, 2)).unwrap();
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 2);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            2
+        );
         // A second game: its own file; the first is untouched.
         let mut other = file(2, 5);
         other.name = Some("Tuesday blitz".into());
         save_game(dir.path(), &other).unwrap();
         assert_eq!(load_game(dir.path(), &id(2)).unwrap(), Some(other));
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 2);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            2
+        );
         assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id(1), id(2)]);
         assert!(!game_temp_path(dir.path(), &id(1)).exists());
         delete_game(dir.path(), &id(1)).unwrap();
@@ -515,14 +525,23 @@ mod tests {
         save_game(dir.path(), &file(1, 1)).unwrap();
         // The new save's temporary file is complete, but the rename never ran.
         write_game_temp(dir.path(), &file(1, 2)).unwrap();
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 1);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            1
+        );
         // A torn temporary file is ignored too, and is not a game of its own.
         std::fs::write(game_temp_path(dir.path(), &id(1)), b"{\"format\":1,\"ro").unwrap();
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 1);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            1
+        );
         assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id(1)]);
         // The next save replaces it.
         save_game(dir.path(), &file(1, 3)).unwrap();
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 3);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            3
+        );
         // Deleting removes a leftover too.
         write_game_temp(dir.path(), &file(1, 4)).unwrap();
         delete_game(dir.path(), &id(1)).unwrap();
@@ -536,15 +555,27 @@ mod tests {
         save_game(dir.path(), &file(1, 1)).unwrap();
         let p = game_path(dir.path(), &id(1));
         std::fs::write(&p, b"not json").unwrap();
-        assert!(matches!(load_game(dir.path(), &id(1)), Err(SavedError::Damaged(_))));
+        assert!(matches!(
+            load_game(dir.path(), &id(1)),
+            Err(SavedError::Damaged(_))
+        ));
         std::fs::write(&p, br#"{"format":1}"#).unwrap();
-        assert!(matches!(load_game(dir.path(), &id(1)), Err(SavedError::Damaged(_))));
+        assert!(matches!(
+            load_game(dir.path(), &id(1)),
+            Err(SavedError::Damaged(_))
+        ));
         std::fs::write(&p, br#"{"format":2,"anything":true}"#).unwrap();
-        assert!(matches!(load_game(dir.path(), &id(1)), Err(SavedError::TooNew)));
+        assert!(matches!(
+            load_game(dir.path(), &id(1)),
+            Err(SavedError::TooNew)
+        ));
         let mut extra = serde_json::to_value(file(1, 1)).unwrap();
         extra["surprise"] = 1.into();
         std::fs::write(&p, extra.to_string()).unwrap();
-        assert!(matches!(load_game(dir.path(), &id(1)), Err(SavedError::Damaged(_))));
+        assert!(matches!(
+            load_game(dir.path(), &id(1)),
+            Err(SavedError::Damaged(_))
+        ));
         // Game 2's file copied under game 3's name: not a second game on that seat.
         save_game(dir.path(), &file(2, 1)).unwrap();
         std::fs::copy(game_path(dir.path(), &id(2)), game_path(dir.path(), &id(3))).unwrap();
@@ -553,7 +584,10 @@ mod tests {
         // A file whose name is not an id is not a game.
         std::fs::write(games_dir(dir.path()).join("notes.json"), b"{}").unwrap();
         std::fs::write(games_dir(dir.path()).join("ABCDEF.json"), b"{}").unwrap();
-        assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id(1), id(2), id(3)]);
+        assert_eq!(
+            saved_game_ids(dir.path()).unwrap(),
+            vec![id(1), id(2), id(3)]
+        );
     }
 
     #[cfg(unix)]
@@ -577,10 +611,15 @@ mod tests {
             .join("online-games")
             .join(format!("{}.json", id(7)));
         assert_eq!(game_path(dir.path(), &id(7)), expected);
-        assert_eq!(legacy_path(dir.path()), dir.path().join("online-session.json"));
+        assert_eq!(
+            legacy_path(dir.path()),
+            dir.path().join("online-session.json")
+        );
         assert_ne!(FILE_NAME, crate::db::DB_FILE_NAME);
-        assert!(!game_path(dir.path(), &id(7))
-            .starts_with(dir.path().join(crate::db::BACKUPS_DIR_NAME)));
+        assert!(
+            !game_path(dir.path(), &id(7))
+                .starts_with(dir.path().join(crate::db::BACKUPS_DIR_NAME))
+        );
     }
 
     #[test]
@@ -607,7 +646,10 @@ mod tests {
         let _held = lock(dir.path()).unwrap().unwrap();
         save_game(dir.path(), &file(1, 1)).unwrap();
         save_game(dir.path(), &file(1, 2)).unwrap();
-        assert_eq!(load_game(dir.path(), &id(1)).unwrap().unwrap().session.game, 2);
+        assert_eq!(
+            load_game(dir.path(), &id(1)).unwrap().unwrap().session.game,
+            2
+        );
     }
 
     #[test]
@@ -670,7 +712,10 @@ mod tests {
     fn a_damaged_0_7_0_file_is_not_moved_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(legacy_path(dir.path()), b"{broken").unwrap();
-        assert!(matches!(migrate_legacy(dir.path()), Err(SavedError::Damaged(_))));
+        assert!(matches!(
+            migrate_legacy(dir.path()),
+            Err(SavedError::Damaged(_))
+        ));
         assert!(legacy_path(dir.path()).exists(), "kept for a look");
         assert!(saved_game_ids(dir.path()).unwrap().is_empty());
     }
@@ -681,7 +726,11 @@ mod tests {
         let mut b = session(1);
         b.shared_key = vec![0xCD; 32];
         b.seat_ticket = Some("OTHER".into());
-        assert_eq!(legacy_id(&a), legacy_id(&b), "keys and tickets play no part");
+        assert_eq!(
+            legacy_id(&a),
+            legacy_id(&b),
+            "keys and tickets play no part"
+        );
         let mut c = session(1);
         c.origin += 1;
         assert_ne!(legacy_id(&a), legacy_id(&c));
