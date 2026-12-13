@@ -163,9 +163,7 @@ export function createRelay() {
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
     const endpoint = endpointOf(rest);
-    const allowed = await withinLimit(env, request, endpoint, () =>
-      add(waiting, "errors.noResumeLimiter"),
-    );
+    const allowed = await withinLimit(env, request, endpoint, () => add(waiting, "errors.noResumeLimiter"));
     if (!allowed) return refuse("rate-limited", ours, LIMITED[endpoint]);
     // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
     // refusal, which 0.6.0 shows as "Update to play online".

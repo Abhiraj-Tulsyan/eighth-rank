@@ -97,7 +97,11 @@ describe("/resume: a per-address limit of its own (120 a minute: wrangler.toml, 
     expect(await back.json("resumed")).toMatchObject({ state: "waiting" });
     // RATE_LIMITER's limit, on a counter of resumes' own (not create and join's).
     await new App(await relay.open(`/v2/resume/${room}`)).refused("rate-limited");
-    expect(relay.runtime.limiter.keys).toEqual([keyFor("connect", IP), keyFor("resume", IP), keyFor("resume", IP)]);
+    expect(relay.runtime.limiter.keys).toEqual([
+      keyFor("connect", IP),
+      keyFor("resume", IP),
+      keyFor("resume", IP),
+    ]);
     const counts = await counted(relay);
     expect(counts).toMatchObject({ "errors.noResumeLimiter": 2, "closes.4429.resume": 1 });
     expect(counts["closes.4500"]).toBeUndefined();
