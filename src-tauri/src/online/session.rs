@@ -103,9 +103,10 @@ pub const RATE_LIMITED_JITTER: u64 = 10_000;
 /// stayed seated this long: a room that seats and drops at once keeps
 /// backing off (0.5, 1, 2, 4, 8, then 10 s) instead of retrying every 0.6 s.
 pub const STABLE_LINK: u64 = 10_000;
-/// Leaving while the connection is down: the app reconnects at once, and
-/// waits this long (instead of [`LEAVE_WAIT`]) for the friend's
-/// acknowledgement, so the friend is told even when the line was away.
+/// Leaving while the connection is down: the app reconnects at once (and
+/// again after an attempt that failed), and waits this long (instead of
+/// [`LEAVE_WAIT`]) for the friend's acknowledgement, so the friend is told
+/// even when the line was away.
 pub const LEAVE_WAIT_RECONNECTING: u64 = 15_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
