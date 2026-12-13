@@ -145,7 +145,7 @@ describe("errors", () => {
     expect(seen[1]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA", name: null });
     expect(seen[2]?.args).toEqual({ id: ID });
     expect(seen[3]?.args).toEqual({ id: ID });
-    expect((seen[4]?.args as { id?: unknown }).id).toBe(ID);
+    expect((seen[4]?.args as { id?: unknown } | undefined)?.id).toBe(ID);
     expect(seen[5]?.args).toEqual({ id: ID });
   });
 });
