@@ -2399,14 +2399,18 @@ async fn a_game_that_ends_before_the_window_looks_keeps_its_end_for_the_window()
 /// different threads (who starts first turns each round) while another game
 /// plays a move. Whatever wins, every call answers plainly, a game never
 /// runs twice, a game whose Leave was refused keeps its file (and the name
-/// given), a game left is told to the friend and its file goes, and the
-/// other game's move arrives once.
+/// given), a game whose Leave was answered ends gone with its file or (the
+/// panic caught it) kept with the Leave in its file, and the other game's
+/// move arrives once. Real time cannot be paused here, so the test waits on
+/// events, never on a clock: only a deadlock fails it on time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
     const ENDED: &str = "The online game has ended.";
     const NO_SUCH: &str = "There is no such online game.";
     type Call = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
-    within("the test", 120_000, async {
+    // Only a deadlock fails on time here: the runtime is real (four threads).
+    const DEADLOCK_MS: u64 = 120_000;
+    within("the test", 20 * DEADLOCK_MS, async {
         let relay = MemoryRelay::new();
         let mut left_games = Vec::new();
         let mut kept_apps = Vec::new();
@@ -2422,7 +2426,7 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
                 seeded_config(2 * round + 1),
             ));
             let other = start_game(&a, &b).await;
-            let (ia, ib) = start_game(&a, &b).await;
+            let (ia, _) = start_game(&a, &b).await;
             // Kept: with no restarts allowed, one panic stops it.
             assert!(a.online.panic_game(&ia));
             until("kept", 10_000, || {
@@ -2489,59 +2493,62 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
                 "{says}: the game ran twice"
             );
             let file = saved::game_path(a.dir.path(), &ia);
-            let entry = || {
-                futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
-                    .and_then(|g| g.into_iter().find(|g| g.id == ia))
-            };
-            if left.is_ok() && !panicked {
-                until("the friend told", 10_000, || {
-                    ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
-                })
-                .await;
-                // Its file goes when its leave is done (at most 3 s: below).
-                left_games.push(file);
-            } else if left.is_ok() {
-                // The panic caught its leave: stopped and kept, or left.
-                // Says where it stands if it does not settle (1 run in 141 under
-                // heavy load did not; not seen again in 760 runs).
-                let started = std::time::Instant::now();
-                while !entry().map_or(!file.exists(), |e| !e.running && file.exists()) {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(10),
-                        "{says}: neither stopped and kept nor gone: entry {:?}, file {}, \
-                         lives {:?}, ends {:?}, the friend's end {:?}",
-                        entry().map(|e| (e.running, e.over, e.life)),
-                        file.exists(),
-                        lives(&a, &ia),
-                        a.events_of(&ia)
-                            .iter()
-                            .filter(|e| matches!(e, OnlineEvent::Ended { .. }))
-                            .collect::<Vec<_>>(),
-                        ended_of(&b.events_of(&ib)),
-                    );
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
+            if left.is_ok() {
+                // It ends by itself: looked at once every round has run.
+                left_games.push((a.clone(), ia.clone(), file, says));
             } else {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                // Refused: nothing ends it (the friend stays, no Leave runs),
+                // so this holds now, whatever else won.
+                let listed = a.online.games(&a.env()).await;
+                let entry = listed.iter().find(|g| g.id == ia);
                 assert!(
-                    entry().is_some() && file.exists(),
+                    entry.is_some() && file.exists(),
                     "{says}: the file of a game not left"
                 );
                 if renamed.is_ok() {
-                    assert_eq!(entry().unwrap().name, name, "{says}");
+                    assert_eq!(entry.unwrap().name, name, "{says}");
                 }
             }
-            until("the other game's move, once", 10_000, || {
+            until("the other game's move, once", DEADLOCK_MS, || {
                 moves_of(&log_of(&b, &other.1, 1)) == ["e2e4"]
             })
             .await;
             // Kept running until the end (a dropped app stops its games).
             kept_apps.push((a, b));
         }
-        until("every game left has no file", 10_000, || {
-            left_games.iter().all(|f| !f.exists())
-        })
-        .await;
+        // Each game whose Leave was answered ends by itself: gone (its task
+        // deleted the file before it ended), or stopped by the panic and kept
+        // with its file, the Leave in it. No call is left to start it again,
+        // so its task ending is the event waited for; how long that takes is
+        // the relay's business (a leave waits up to 15 s for its line,
+        // LEAVE_WAIT_RECONNECTING, longer on a starved computer), so only a
+        // deadlock bound applies. That the friend is told is checked where
+        // time is the test's (`a_leave_made_while_away_survives_…`).
+        for (a, id, file, says) in &left_games {
+            let entry = || {
+                futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                    .and_then(|g| g.into_iter().find(|g| &g.id == id))
+            };
+            until("its task ended", DEADLOCK_MS, || {
+                entry().is_none_or(|e| !e.running)
+            })
+            .await;
+            match entry() {
+                None => assert!(!file.exists(), "{says}: gone, but its file stayed"),
+                Some(e) => {
+                    assert!(file.exists(), "{says}: kept without its file");
+                    let saved = saved::load_game(a.dir.path(), id).unwrap().unwrap();
+                    assert!(
+                        saved.session.logs.iter().any(|l| l
+                            .own
+                            .iter()
+                            .any(|o| o.kind == crate::online::message::kind::LEAVE)),
+                        "{says}: kept (life {}) without the Leave it answered",
+                        e.life
+                    );
+                }
+            }
+        }
     })
     .await;
 }
@@ -2578,6 +2585,59 @@ async fn the_test_commands_without_an_id_need_exactly_one_running_game() {
         assert_eq!(a.online.only_running(), Ok(one.0));
         start_game(&a, &b).await;
         assert!(a.online.only_running().unwrap_err().starts_with("Several"));
+    })
+    .await;
+}
+
+/// Leave pressed on a kept game (its line is away), then a bug stops the
+/// game before its line is back, then Return: the Leave was saved at once
+/// (not when the line was back), so the game goes on leaving from its file:
+/// the friend is told and the game is gone, file and all. Found by the
+/// four-thread race test under load: the Leave was held unsaved while the
+/// line was away, lost with the task, and Return brought the game back as
+/// if it had never been left (the friend never told).
+#[tokio::test(start_paused = true)]
+async fn a_leave_made_while_away_survives_a_bug_that_stops_the_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let config = Config {
+            restarts_max: 0,
+            ..seeded_config(0)
+        };
+        let a = App::with_config(&relay, 0, config);
+        let b = App::with_config(&relay, 1, seeded_config(1));
+        let (ia, ib) = start_game(&a, &b).await;
+        let stopped = || {
+            a.events_of(&ia)
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        OnlineEvent::Ended {
+                            reason: OnlineEnd::Stopped
+                        }
+                    )
+                })
+                .count()
+        };
+        // Kept: one panic stops it (no restarts allowed); its line is away.
+        assert!(a.online.panic_game(&ia));
+        until("kept", 10_000, || stopped() == 1).await;
+        // Leave starts it only to leave; the bug comes before its line is back.
+        a.online.leave(a.env(), &ia).await.unwrap();
+        assert!(a.online.panic_game(&ia));
+        until("stopped again", 10_000, || stopped() == 2).await;
+        a.resume(&ia).await.unwrap();
+        until("the friend told", 30_000, || {
+            ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
+        })
+        .await;
+        until("gone, file and all", 30_000, || {
+            futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                .is_some_and(|g| g.is_empty())
+                && !saved::game_path(a.dir.path(), &ia).exists()
+        })
+        .await;
     })
     .await;
 }

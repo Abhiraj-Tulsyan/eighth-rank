@@ -1087,6 +1087,11 @@ impl Session {
                         // The line is away: back at once (no backoff), and
                         // long enough to reach the relay through the spacer.
                         self.leave_by = Some(now + LEAVE_WAIT_RECONNECTING);
+                        // Saved now, not when the line is back: a Leave the
+                        // app closed (or failed) on goes on from the file.
+                        if let Some(snapshot) = self.snapshot() {
+                            self.out.push(Action::Save(Box::new(snapshot)));
+                        }
                         if self.link == Link::Down {
                             self.reconnect(now);
                         }
