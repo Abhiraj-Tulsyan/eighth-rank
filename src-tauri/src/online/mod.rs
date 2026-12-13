@@ -53,6 +53,8 @@ pub mod session;
 #[cfg(test)]
 pub mod sim;
 pub mod spacer;
+#[cfg(test)]
+pub mod testkit;
 pub mod transport;
 
 use serde::{Deserialize, Serialize};

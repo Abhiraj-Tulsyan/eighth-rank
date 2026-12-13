@@ -2,421 +2,30 @@
 //! relay model, connected by an in-memory connector; the session file, the
 //! lock, the events, the diagnostics and the test log.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::online::code::Room;
-use crate::online::events::{ColorChoice, OnlineEnd};
+use crate::online::events::OnlineEnd;
+use crate::online::manager::Online;
 use crate::online::media::DeviceKind;
-use crate::online::message::TimeControl;
-use crate::online::relay::Endpoint;
-use crate::online::sim::{RelayModel, RelayOut};
-
-/// What a fake voice channel was told and did (no audio: the `talk`
-/// crate's own tests carry real audio through a stand-in SFU).
-#[derive(Debug, Default)]
-struct MediaLog {
-    joins: Vec<MediaConfig>,
-    signals: Vec<crate::online::call::MediaSignalIn>,
-    mutes: Vec<bool>,
-    leaves: usize,
-    replaces: usize,
-    devices: Vec<(DeviceKind, Option<String>)>,
-}
-
-/// A voice channel that behaves as `talk` does on a good network: it
-/// publishes at once, is up once the server answered, answers offers, and
-/// then hears the friend.
-#[derive(Default)]
-struct FakeMedia {
-    log: Arc<Mutex<MediaLog>>,
-    /// Join fails with this (no microphone, …).
-    refuse: Mutex<Option<crate::online::call::MediaProblem>>,
-    /// Each joined channel's sink (a test speaks as the channel through it).
-    sinks: Mutex<Vec<crate::online::media::MediaSink>>,
-}
-
-struct FakeCall {
-    me: u8,
-    log: Arc<Mutex<MediaLog>>,
-    sink: crate::online::media::MediaSink,
-}
-
-impl crate::online::media::MediaCall for FakeCall {
-    fn signal(&self, signal: crate::online::call::MediaSignalIn) {
-        use crate::online::call::{MediaEvent, MediaSignalIn, MediaSignalOut};
-        self.log.lock().unwrap().signals.push(signal.clone());
-        match signal {
-            MediaSignalIn::Answer { .. } => (self.sink)(MediaOut::Event(MediaEvent::Connected)),
-            MediaSignalIn::Offer { .. } => {
-                (self.sink)(MediaOut::Event(MediaEvent::Signal(
-                    MediaSignalOut::Answer {
-                        sdp: format!("v=0 answer from {}", self.me),
-                    },
-                )));
-                (self.sink)(MediaOut::Event(MediaEvent::Hearing(true)));
-                (self.sink)(MediaOut::Level {
-                    me: false,
-                    level: 40,
-                    speaking: true,
-                });
-            }
-        }
-    }
-    fn set_muted(&self, muted: bool) {
-        self.log.lock().unwrap().mutes.push(muted);
-    }
-    /// As `talk` does: a new peer connection's offer.
-    fn replace(&self) {
-        self.log.lock().unwrap().replaces += 1;
-        (self.sink)(MediaOut::Event(crate::online::call::MediaEvent::Signal(
-            crate::online::call::MediaSignalOut::Replace {
-                offer: format!("v=0 offer again from {}", self.me),
-            },
-        )));
-    }
-    fn set_device(&self, kind: DeviceKind, device: Option<String>) {
-        self.log.lock().unwrap().devices.push((kind, device));
-    }
-    fn leave(self: Box<Self>) {
-        self.log.lock().unwrap().leaves += 1;
-    }
-}
-
-impl CallMedia for FakeMedia {
-    fn join(
-        &self,
-        config: MediaConfig,
-        sink: crate::online::media::MediaSink,
-    ) -> Result<Box<dyn MediaCall>, crate::online::call::MediaProblem> {
-        if let Some(problem) = *self.refuse.lock().unwrap() {
-            return Err(problem);
-        }
-        let me = config.me;
-        self.log.lock().unwrap().joins.push(config);
-        self.sinks.lock().unwrap().push(sink.clone());
-        sink(MediaOut::Event(crate::online::call::MediaEvent::Signal(
-            crate::online::call::MediaSignalOut::Publish {
-                offer: format!("v=0 offer from {me}"),
-            },
-        )));
-        Ok(Box::new(FakeCall {
-            me,
-            log: self.log.clone(),
-            sink,
-        }))
-    }
-}
-
-/// Connects to a relay model in this process.
-struct MemoryRelay {
-    relay: Mutex<RelayModel>,
-    links: Mutex<HashMap<u64, mpsc::UnboundedSender<Incoming>>>,
-    /// Which app each connection is (to cut one app's line).
-    apps: Mutex<HashMap<u64, usize>>,
-    /// Every text an app sent the relay, in order: (app, text).
-    texts: Mutex<Vec<(usize, String)>>,
-    next: Mutex<u64>,
-    start: Instant,
-}
-
-impl MemoryRelay {
-    fn new() -> Arc<MemoryRelay> {
-        MemoryRelay::with_voice(None)
-    }
-
-    /// A relay model that answers calls (`None`: one from before calls).
-    fn with_voice(voice: Option<crate::online::sim::VoiceModel>) -> Arc<MemoryRelay> {
-        Arc::new(MemoryRelay {
-            relay: Mutex::new({
-                let mut model = RelayModel::default();
-                model.voice = voice;
-                model
-            }),
-            links: Mutex::new(HashMap::new()),
-            apps: Mutex::new(HashMap::new()),
-            texts: Mutex::new(Vec::new()),
-            next: Mutex::new(1),
-            start: Instant::now(),
-        })
-    }
-
-    fn now(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
-    }
-
-    /// App `app`'s connection is lost (no close frame): the relay notices
-    /// at once, the app when its transport says so.
-    fn cut(&self, app: usize) {
-        let conns: Vec<u64> = self
-            .apps
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, a)| **a == app)
-            .map(|(c, _)| *c)
-            .collect();
-        for conn in conns {
-            self.apps.lock().unwrap().remove(&conn);
-            let tx = self.links.lock().unwrap().remove(&conn);
-            let out = self.relay.lock().unwrap().closed(self.now(), conn);
-            self.route(out);
-            if let Some(tx) = tx {
-                let _ = tx.send(Incoming::Closed {
-                    code: None,
-                    no_pong: false,
-                });
-            }
-        }
-    }
-
-    /// The `voice-*` messages app `app` sent.
-    fn voice_texts(&self, app: usize) -> Vec<String> {
-        self.texts
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(a, t)| *a == app && t.contains("\"voice-"))
-            .map(|(_, t)| t.clone())
-            .collect()
-    }
-
-    fn route(&self, out: Vec<RelayOut>) {
-        let links = self.links.lock().unwrap();
-        for o in out {
-            match o {
-                RelayOut::Binary(c, b) => {
-                    if let Some(tx) = links.get(&c) {
-                        let _ = tx.send(Incoming::Binary(b));
-                    }
-                }
-                RelayOut::Text(c, t) => {
-                    if let Some(tx) = links.get(&c) {
-                        let _ = tx.send(Incoming::Text(t));
-                    }
-                }
-                RelayOut::Close(c, code) => {
-                    if let Some(tx) = links.get(&c) {
-                        let _ = tx.send(Incoming::Closed {
-                            code: Some(code),
-                            no_pong: false,
-                        });
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct MemoryConnector(Arc<MemoryRelay>, usize);
-
-impl Connector for MemoryConnector {
-    fn connect(&self, url: &str) -> Link {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
-        let parts: Vec<&str> = url.rsplit('/').take(2).collect();
-        let (room, endpoint) = (parts[0].to_owned(), parts[1]);
-        let endpoint = match endpoint {
-            "create" => Endpoint::Create,
-            "join" => Endpoint::Join,
-            _ => Endpoint::Resume,
-        };
-        let relay = self.0.clone();
-        let app = self.1;
-        let conn = {
-            let mut n = relay.next.lock().unwrap();
-            *n += 1;
-            *n
-        };
-        relay.links.lock().unwrap().insert(conn, in_tx.clone());
-        relay.apps.lock().unwrap().insert(conn, app);
-        let _ = in_tx.send(Incoming::Opened);
-        let out = relay
-            .relay
-            .lock()
-            .unwrap()
-            .open(relay.now(), conn, app, endpoint, &room);
-        relay.route(out);
-        tokio::spawn(async move {
-            while let Some(o) = out_rx.recv().await {
-                let now = relay.now();
-                let out = match o {
-                    Outgoing::Binary(b) => relay.relay.lock().unwrap().binary(now, conn, &b),
-                    Outgoing::Text(t) => {
-                        relay.texts.lock().unwrap().push((app, t.clone()));
-                        relay.relay.lock().unwrap().text(now, conn, &t)
-                    }
-                    Outgoing::Ping => Vec::new(),
-                    Outgoing::Close { .. } => break,
-                };
-                relay.route(out);
-            }
-            relay.links.lock().unwrap().remove(&conn);
-            let out = relay.relay.lock().unwrap().closed(relay.now(), conn);
-            relay.route(out);
-        });
-        Link {
-            tx: out_tx,
-            rx: in_rx,
-        }
-    }
-}
-
-/// A real relay's address, a connector to it, and real voice channels (the live test).
-type Live = (String, Arc<dyn Connector>, Arc<dyn CallMedia>);
-
-struct App {
-    online: Online,
-    dir: tempfile::TempDir,
-    events: Arc<Mutex<Vec<OnlineEvent>>>,
-    reports: Arc<Mutex<Vec<Problem>>>,
-    relay: Arc<MemoryRelay>,
-    index: usize,
-    media: Arc<FakeMedia>,
-    /// The live test: a real relay (its address and connector) and real voice channels.
-    live: Option<Live>,
-    /// The microphone and speaker "saved in the settings".
-    devices: Arc<Mutex<(Option<String>, Option<String>)>>,
-}
-
-impl App {
-    fn new(relay: &Arc<MemoryRelay>, index: usize) -> App {
-        App {
-            online: Online::default(),
-            dir: tempfile::tempdir().unwrap(),
-            events: Arc::default(),
-            reports: Arc::default(),
-            relay: relay.clone(),
-            index,
-            media: Arc::default(),
-            live: None,
-            devices: Arc::default(),
-        }
-    }
-
-    fn env(&self) -> Env {
-        let events = self.events.clone();
-        let reports = self.reports.clone();
-        let (relay_base, connector, media): (String, Arc<dyn Connector>, Arc<dyn CallMedia>) =
-            match &self.live {
-                Some((base, connector, media)) => (base.clone(), connector.clone(), media.clone()),
-                None => (
-                    "ws://127.0.0.1:1".into(),
-                    Arc::new(MemoryConnector(self.relay.clone(), self.index)),
-                    self.media.clone(),
-                ),
-            };
-        Env {
-            data_dir: self.dir.path().to_path_buf(),
-            version: "0.6.0".into(),
-            relay_base,
-            connector,
-            events: Arc::new(move |e| events.lock().unwrap().push(e)),
-            report: Arc::new(move |p, _| reports.lock().unwrap().push(p)),
-            media,
-            devices: {
-                let devices = self.devices.clone();
-                Arc::new(move || devices.lock().unwrap().clone())
-            },
-        }
-    }
-
-    async fn wait_for(&self, what: &str, f: impl Fn(&[OnlineEvent]) -> bool) {
-        self.wait_long(what, 4_000, f).await;
-    }
-
-    async fn wait_long(&self, what: &str, ms: u64, f: impl Fn(&[OnlineEvent]) -> bool) {
-        for _ in 0..ms / 10 {
-            if f(&self.events.lock().unwrap()) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!(
-            "app {} never saw {what}: {:?}",
-            self.index,
-            self.events.lock().unwrap()
-        );
-    }
-
-    fn last_log(&self, game: u32) -> Vec<crate::online::events::OnlineLogEntry> {
-        last_log_in(&self.events.lock().unwrap(), game)
-    }
-}
-
-fn last_log_in(events: &[OnlineEvent], game: u32) -> Vec<crate::online::events::OnlineLogEntry> {
-    events
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            OnlineEvent::Log {
-                game: g, entries, ..
-            } if *g == game => Some(entries.clone()),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-impl App {}
-
-fn setup() -> OnlineSetup {
-    OnlineSetup {
-        time_control: TimeControl {
-            minutes: 3,
-            increment: 2,
-        },
-        color: ColorChoice::White,
-    }
-}
+use crate::online::sim::VoiceModel;
+use crate::online::testkit::*;
 
 async fn started_pair() -> (App, App) {
-    started_pair_on(MemoryRelay::new(), "0.6.0").await
+    started_pair_on(MemoryRelay::new(), "0.8.0").await
 }
 
 /// Two apps in a started game on `relay`; B says `b_version` in its hello.
 async fn started_pair_on(relay: Arc<MemoryRelay>, b_version: &str) -> (App, App) {
     let a = App::new(&relay, 0);
-    let b = App::new(&relay, 1);
-    start_pair(a, b, b_version).await
+    let mut b = App::new(&relay, 1);
+    b.version = b_version.into();
+    start_pair(a, b).await
 }
 
 /// Starts a game between `a` (creates) and `b` (joins).
-async fn start_pair(a: App, b: App, b_version: &str) -> (App, App) {
-    a.online.start(a.env(), Start::Create(setup())).unwrap();
-    a.wait_for("a code", |e| {
-        e.iter().any(|e| matches!(e, OnlineEvent::Waiting { .. }))
-    })
-    .await;
-    let code = a
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|e| match e {
-            OnlineEvent::Waiting { code, .. } => Some(code.clone()),
-            _ => None,
-        })
-        .unwrap();
-    let b_env = Env {
-        version: b_version.into(),
-        ..b.env()
-    };
-    b.online
-        .start(b_env, Start::Join(GameCode::parse(&code).unwrap()))
-        .unwrap();
-    b.wait_for("the invitation", |e| {
-        e.iter()
-            .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
-    })
-    .await;
-    b.online.accept().await.unwrap();
-    for app in [&a, &b] {
-        app.wait_for("the start", |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Started { .. }))
-        })
-        .await;
-    }
+async fn start_pair(a: App, b: App) -> (App, App) {
+    start_game(&a, &b).await;
     (a, b)
 }
 
@@ -432,33 +41,35 @@ fn mv(ply: u32, uci: &str) -> OnlineMessage {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_apps_play_through_the_runner_and_agree() {
     let (a, b) = started_pair().await;
-    a.online.send(mv(0, "e2e4")).await.unwrap();
+    a.send(mv(0, "e2e4")).await.unwrap();
     b.wait_for("white's move", |e| !last_log_in(e, 1).is_empty())
         .await;
-    b.online.send(mv(1, "e7e5")).await.unwrap();
+    b.send(mv(1, "e7e5")).await.unwrap();
     a.wait_for("black's move", |e| last_log_in(e, 1).len() == 2)
         .await;
     // Both apps' test logs agree, hash included.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let la = a.online.test_log().await.unwrap();
-    let lb = b.online.test_log().await.unwrap();
+    let la = a.test_log().await.unwrap();
+    let lb = b.test_log().await.unwrap();
     assert_eq!(la["hash"], lb["hash"]);
     assert_eq!(la["entries"].as_array().unwrap().len(), 2);
     assert_eq!(la["entries"][0]["by"], "creator");
     assert_eq!(la["mine"]["sent"], 2, "hello and the move");
-    // Saved on disk, and readable as a game to return to.
-    let saved = saved_summary(a.dir.path()).unwrap().unwrap();
+    // Saved on disk, and listed with what it holds.
+    let games = a.online.games(&a.env()).await;
+    assert_eq!(games.len(), 1);
+    let saved = games[0].saved.clone().unwrap();
     assert_eq!(saved.role, crate::online::Role::Creator);
-    assert_eq!(saved.you, Color::White);
+    assert_eq!(saved.you, crate::online::message::Color::White);
+    assert!(games[0].running);
+    assert!(saved::game_path(a.dir.path(), &a.id()).exists());
     // Diagnostics name the state and hold the diary.
-    let text = a.online.diagnostics().await.unwrap();
+    let text = a.diagnostics().await;
     assert!(text.contains("state: connected"), "{text}");
     assert!(text.contains("kind=move"), "{text}");
     assert!(!text.contains("e2e4"), "no moves in the diary");
-    // Only one game at a time.
-    assert!(a.online.start(a.env(), Start::Create(setup())).is_err());
     // Leaving: the friend is told; both files go.
-    assert!(b.online.leave().await);
+    b.leave().await.unwrap();
     a.wait_for("the friend leaving", |e| {
         e.iter().any(|e| {
             matches!(
@@ -482,43 +93,35 @@ async fn two_apps_play_through_the_runner_and_agree() {
     })
     .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(saved::load(a.dir.path()).unwrap().is_none());
-    assert!(saved::load(b.dir.path()).unwrap().is_none());
+    assert!(saved::saved_game_ids(a.dir.path()).unwrap().is_empty());
+    assert!(saved::saved_game_ids(b.dir.path()).unwrap().is_empty());
     assert!(!a.online.is_running());
+    assert!(a.online.games(&a.env()).await.is_empty());
     assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_app_comes_back_to_its_game() {
     let (a, b) = started_pair().await;
-    a.online.send(mv(0, "d2d4")).await.unwrap();
+    a.send(mv(0, "d2d4")).await.unwrap();
     b.wait_for("white's move", |e| !last_log_in(e, 1).is_empty())
         .await;
-    // App B closes (its runner stops; the session stays saved).
-    let saved_dir = b.dir.path().to_path_buf();
-    drop(b.online);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(saved::load(&saved_dir).unwrap().is_some());
-    // It starts again with the same data folder and returns to the game.
-    let relay = a.relay.clone();
-    let b2 = App {
-        online: Online::default(),
-        dir: b.dir,
-        events: Arc::default(),
-        reports: Arc::default(),
-        relay,
-        index: 1,
-        media: Arc::default(),
-        live: None,
-        devices: Arc::default(),
-    };
-    b2.online.start(b2.env(), Start::Resume).unwrap();
+    // App B closes (its runner stops; the game stays saved) and starts again
+    // with the same data folder: the game reconnects by itself, and the
+    // window attaches to it.
+    let id = b.id();
+    let b2 = b.restarted(crate::online::manager::Config::default()).await;
+    assert_eq!(saved::saved_game_ids(b2.dir.path()).unwrap(), vec![id.clone()]);
+    let games = b2.online.games(&b2.env()).await;
+    assert_eq!(games.len(), 1);
+    assert!(games[0].running, "it reconnects by itself");
+    b2.resume(&id).await.unwrap();
     b2.wait_for("the game back", |e| {
         e.iter().any(|e| matches!(e, OnlineEvent::Started { .. }))
     })
     .await;
     assert_eq!(b2.last_log(1).len(), 1);
-    b2.online.send(mv(1, "d7d5")).await.unwrap();
+    b2.send(mv(1, "d7d5")).await.unwrap();
     a.wait_for("black's move", |e| last_log_in(e, 1).len() == 2)
         .await;
 }
@@ -558,10 +161,10 @@ async fn open_chat(a: &App, b: &App) {
         app.wait_chat("chat can ask", |c| c.available == ChatAvailability::Yes)
             .await;
     }
-    a.online.chat(ChatAction::Invite).await.unwrap();
+    a.chat(ChatAction::Invite).await.unwrap();
     b.wait_chat("the invitation", |c| c.phase == ChatPhase::Invited)
         .await;
-    b.online.chat(ChatAction::Accept).await.unwrap();
+    b.chat(ChatAction::Accept).await.unwrap();
     for app in [a, b] {
         app.wait_chat("chat open", |c| c.phase == ChatPhase::Open)
             .await;
@@ -575,40 +178,40 @@ async fn chat_asks_first_through_two_runners_and_ends_for_both() {
     a.wait_chat("chat idle", |c| c.phase == ChatPhase::Idle)
         .await;
     assert_eq!(
-        a.online.send(chat("too early")).await.unwrap_err(),
+        a.send(chat("too early")).await.unwrap_err(),
         "Chat is not open. Invite your friend to chat first."
     );
     // Declined first.
-    a.online.chat(ChatAction::Invite).await.unwrap();
+    a.chat(ChatAction::Invite).await.unwrap();
     b.wait_chat("invited", |c| c.phase == ChatPhase::Invited)
         .await;
-    b.online.chat(ChatAction::Decline).await.unwrap();
+    b.chat(ChatAction::Decline).await.unwrap();
     a.wait_chat("declined", |c| c.notice == Some(ChatNotice::Declined))
         .await;
     assert_eq!(
-        b.online.chat(ChatAction::Accept).await.unwrap_err(),
+        b.chat(ChatAction::Accept).await.unwrap_err(),
         "There is no invitation to answer."
     );
     // Then accepted: lines go, then B ends it for both.
     tokio::time::sleep(Duration::from_millis(50)).await;
     open_chat(&a, &b).await;
-    a.online.send(chat("now we talk")).await.unwrap();
+    a.send(chat("now we talk")).await.unwrap();
     b.wait_for("A's line", |e| chats_in(&last_log_in(e, 1)).len() == 1)
         .await;
     assert_eq!(
         chats_in(&b.last_log(1)),
         vec![(false, "now we talk".to_owned())]
     );
-    b.online.chat(ChatAction::End).await.unwrap();
+    b.chat(ChatAction::End).await.unwrap();
     a.wait_chat("ended", |c| {
         c.phase == ChatPhase::Idle && c.notice == Some(ChatNotice::Ended)
     })
     .await;
-    assert!(a.online.send(chat("after")).await.is_err());
-    a.online.chat(ChatAction::Dismiss).await.unwrap();
+    assert!(a.send(chat("after")).await.is_err());
+    a.chat(ChatAction::Dismiss).await.unwrap();
     a.wait_chat("no notice", |c| c.notice.is_none()).await;
     // The diagnostics name the signals by their kind only.
-    let text = a.online.diagnostics().await.unwrap();
+    let text = a.diagnostics().await;
     assert!(text.contains("kind=chatSignal"), "{text}");
     assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
 }
@@ -626,16 +229,16 @@ async fn with_an_older_friends_app_chat_is_open_without_asking() {
         .await;
     }
     assert_eq!(
-        a.online.chat(ChatAction::Invite).await.unwrap_err(),
+        a.chat(ChatAction::Invite).await.unwrap_err(),
         "Your friend's app is older, so chat is open without asking."
     );
-    a.online.send(chat("hi from new")).await.unwrap();
-    b.online.send(chat("hi from old")).await.unwrap();
+    a.send(chat("hi from new")).await.unwrap();
+    b.send(chat("hi from old")).await.unwrap();
     for app in [&a, &b] {
         app.wait_for("both lines", |e| chats_in(&last_log_in(e, 1)).len() == 2)
             .await;
     }
-    let text = a.online.diagnostics().await.unwrap();
+    let text = a.diagnostics().await;
     assert!(
         !text.contains("kind=chatSignal"),
         "nothing to ask was sent: {text}"
@@ -648,15 +251,15 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
     open_chat(&a, &b).await;
     let hello = "Hello Black! नमस्ते 👋";
     let markup = "<b>not bold</b> <script>x</script>";
-    a.online.send(chat(hello)).await.unwrap();
+    a.send(chat(hello)).await.unwrap();
     // One a second, through the command too.
-    let err = a.online.send(chat("too soon")).await.unwrap_err();
+    let err = a.send(chat("too soon")).await.unwrap_err();
     assert_eq!(err, "Wait a second between chat messages.");
-    a.online.send(mv(0, "e2e4")).await.unwrap();
+    a.send(mv(0, "e2e4")).await.unwrap();
     b.wait_for("A's chat and move", |e| last_log_in(e, 1).len() == 2)
         .await;
     assert_eq!(chats_in(&b.last_log(1)), vec![(false, hello.to_owned())]);
-    b.online.send(chat(markup)).await.unwrap();
+    b.send(chat(markup)).await.unwrap();
     a.wait_for("B's chat", |e| chats_in(&last_log_in(e, 1)).len() == 2)
         .await;
     assert_eq!(
@@ -666,13 +269,13 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
     tokio::time::sleep(Duration::from_millis(200)).await;
     // The session files: the chats' places, never their words.
     for app in [&a, &b] {
-        let file = std::fs::read(saved::path(app.dir.path())).unwrap();
+        let file = std::fs::read(saved::game_path(app.dir.path(), &app.id())).unwrap();
         let file = String::from_utf8(file).unwrap();
         for words in [hello, markup] {
             assert!(!file.contains(words), "app {}", app.index);
             assert!(!file.contains(&crate::online::log::hex_bytes::encode(words.as_bytes())));
         }
-        let text = app.online.diagnostics().await.unwrap();
+        let text = app.diagnostics().await;
         assert!(text.contains("kind=chat"), "{text}");
         assert!(
             !text.contains("नमस्ते") && !text.contains("not bold"),
@@ -680,29 +283,17 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
         );
     }
     // The test log counts a chat by its place: the same on both apps.
-    let la = a.online.test_log().await.unwrap();
-    let lb = b.online.test_log().await.unwrap();
+    let la = a.test_log().await.unwrap();
+    let lb = b.test_log().await.unwrap();
     assert_eq!(la["hash"], lb["hash"]);
     assert_eq!(
         la["entries"][0]["message"],
         serde_json::json!({"type":"chat","text":""})
     );
     // B restarts: back from its file, the chat keeps its place but not its words.
-    let dir = b.dir;
-    drop(b.online);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let b2 = App {
-        online: Online::default(),
-        dir,
-        events: Arc::default(),
-        reports: Arc::default(),
-        relay: a.relay.clone(),
-        index: 1,
-        media: Arc::default(),
-        live: None,
-        devices: Arc::default(),
-    };
-    b2.online.start(b2.env(), Start::Resume).unwrap();
+    let id = b.id();
+    let b2 = b.restarted(crate::online::manager::Config::default()).await;
+    b2.resume(&id).await.unwrap();
     b2.wait_for("the game back", |e| !last_log_in(e, 1).is_empty())
         .await;
     assert_eq!(
@@ -710,7 +301,7 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
         vec![(false, String::new()), (true, String::new())]
     );
     // And chat goes on after the restart.
-    b2.online.send(chat("Back again")).await.unwrap();
+    b2.send(chat("Back again")).await.unwrap();
     a.wait_for("B's chat after its restart", |e| {
         chats_in(&last_log_in(e, 1)).len() == 3
     })
@@ -725,21 +316,37 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_copy_cannot_run_a_session_that_is_running() {
     let (a, _b) = started_pair().await;
-    // Another copy of the app (same data folder) tries to resume.
+    // Another copy of the app (same data folder) tries to return to it, or
+    // to start a game of its own: refused, and it lists nothing it cannot run.
     let copy = Online::default();
-    let err = copy.start(a.env(), Start::Resume).unwrap_err();
+    let err = copy
+        .resume(a.env(), a.sink(), &a.id())
+        .await
+        .unwrap_err();
     assert!(err.contains("another 8th Rank window"), "{err}");
+    let err = copy
+        .create(a.env(), a.sink(), setup(), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("another 8th Rank window"), "{err}");
+    assert!(copy.games(&a.env()).await.is_empty());
+    assert!(a.online.is_running(), "the first copy's game goes on");
 }
 
 #[tokio::test]
 async fn nothing_running_answers_plainly() {
-    let online = Online::default();
-    assert!(online.send(OnlineMessage::Resign).await.is_err());
-    assert!(online.accept().await.is_err());
-    assert!(!online.leave().await);
-    assert!(online.diagnostics().await.is_none());
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(saved_summary(dir.path()).unwrap(), None);
+    let relay = MemoryRelay::new();
+    let a = App::new(&relay, 0);
+    let online = &a.online;
+    let id = crate::online::events::GameId::from_bytes([7; 16]);
+    assert_eq!(
+        online.send(&id, OnlineMessage::Resign).await.unwrap_err(),
+        "No online game is running."
+    );
+    assert!(online.accept(&id).await.is_err());
+    assert_eq!(online.leave(a.env(), &id).await, Ok(()), "nothing to leave");
+    assert!(online.diagnostics(&a.env(), &id).await.contains("no online game"));
+    assert!(online.games(&a.env()).await.is_empty());
     let text = diagnostics_text("0.6.0", None, None);
     assert!(text.contains("no online game"));
     assert!(text.contains("protocol 2"));
@@ -749,20 +356,27 @@ async fn nothing_running_answers_plainly() {
 async fn resuming_with_nothing_saved_or_a_damaged_file_says_so() {
     let relay = MemoryRelay::new();
     let a = App::new(&relay, 0);
-    let err = a.online.start(a.env(), Start::Resume).unwrap_err();
+    let id = crate::online::events::GameId::from_bytes([9; 16]);
+    let err = a.online.resume(a.env(), a.sink(), &id).await.unwrap_err();
     assert!(err.contains("no online game"), "{err}");
-    std::fs::write(saved::path(a.dir.path()), b"{broken").unwrap();
-    let err = a.online.start(a.env(), Start::Resume).unwrap_err();
-    assert!(err.contains("damaged"), "{err}");
-    assert!(saved_summary(a.dir.path()).is_err());
-    // A saved game blocks starting a new one.
-    let room = Room::parse("00000").unwrap();
-    let _ = room;
+    // A damaged file: reported, never started, never listed; the file is
+    // left for a look. The other games are not held back by it.
+    let relay = MemoryRelay::new();
+    let a = App::new(&relay, 0);
+    std::fs::create_dir_all(saved::games_dir(a.dir.path())).unwrap();
+    std::fs::write(saved::game_path(a.dir.path(), &id), b"{broken").unwrap();
+    assert!(a.online.games(&a.env()).await.is_empty());
+    assert_eq!(*a.reports.lock().unwrap(), vec![Problem::SavedDamaged]);
+    let err = a.online.resume(a.env(), a.sink(), &id).await.unwrap_err();
+    assert!(err.contains("no online game"), "{err}");
+    assert!(saved::game_path(a.dir.path(), &id).exists());
+    let b = App::new(&relay, 1);
+    start_game(&a, &b).await;
 }
 
 #[test]
 fn the_wall_anchored_clock_moves_with_time() {
-    let c = Clock::new();
+    let c = Clock::new(Arc::new(crate::now_ms));
     let a = c.now();
     std::thread::sleep(Duration::from_millis(5));
     assert!(c.now() >= a + 5);
@@ -806,7 +420,6 @@ fn the_window_gets_the_relay_offset_against_its_own_clock() {
 // ----------------------------------------------------------------------
 
 use crate::online::call::{CallAction, CallAvailability, CallNotice, CallPhase, CallView};
-use crate::online::sim::VoiceModel;
 
 fn last_call(events: &[OnlineEvent]) -> Option<CallView> {
     events.iter().rev().find_map(|e| match e {
@@ -830,14 +443,14 @@ async fn a_call_rings_connects_mutes_and_hangs_up_through_two_runners() {
             .await;
     }
     // Nothing is open before the friend agrees.
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("the call ringing", |c| c.phase == CallPhase::Ringing)
         .await;
     a.wait_call("A calling", |c| c.phase == CallPhase::Calling)
         .await;
     assert!(a.media.log.lock().unwrap().joins.is_empty());
     assert!(b.media.log.lock().unwrap().joins.is_empty());
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("the call on", |c| c.phase == CallPhase::InCall && c.hearing)
             .await;
@@ -881,16 +494,16 @@ async fn a_call_rings_connects_mutes_and_hangs_up_through_two_runners() {
     })
     .await;
     // Mute: A's channel is muted, B sees it.
-    a.online.call(CallAction::Mute).await.unwrap();
+    a.call(CallAction::Mute).await.unwrap();
     b.wait_call("friend muted", |c| c.friend_muted).await;
     assert_eq!(a.media.log.lock().unwrap().mutes, vec![true]);
     // A press that does not fit is refused.
     assert_eq!(
-        b.online.call(CallAction::Accept).await,
+        b.call(CallAction::Accept).await,
         Err("There is no call to answer.".into())
     );
     // B hangs up: both channels close, A is told.
-    b.online.call(CallAction::HangUp).await.unwrap();
+    b.call(CallAction::HangUp).await.unwrap();
     a.wait_call("the end", |c| {
         c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
     })
@@ -900,12 +513,12 @@ async fn a_call_rings_connects_mutes_and_hangs_up_through_two_runners() {
     assert_eq!(a.media.log.lock().unwrap().leaves, 1);
     assert_eq!(b.media.log.lock().unwrap().leaves, 1);
     // The game itself went on untouched: a move still travels.
-    a.online.send(mv(0, "e2e4")).await.unwrap();
+    a.send(mv(0, "e2e4")).await.unwrap();
     b.wait_for("white's move", |e| !last_log_in(e, 1).is_empty())
         .await;
     // Calls are not in the game's log nor in the test log.
-    let la = a.online.test_log().await.unwrap();
-    let lb = b.online.test_log().await.unwrap();
+    let la = a.test_log().await.unwrap();
+    let lb = b.test_log().await.unwrap();
     assert_eq!(la["entries"].as_array().unwrap().len(), 1);
     assert_eq!(la["hash"], lb["hash"]);
     assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
@@ -922,7 +535,7 @@ async fn a_refused_call_never_rings_and_says_why() {
         let (a, b) = started_pair_on(relay, "0.6.0").await;
         a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
             .await;
-        a.online.call(CallAction::Talk).await.unwrap();
+        a.call(CallAction::Talk).await.unwrap();
         a.wait_call("the refusal", |c| c.notice == Some(notice))
             .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -932,7 +545,7 @@ async fn a_refused_call_never_rings_and_says_why() {
         );
         assert!(a.media.log.lock().unwrap().joins.is_empty());
         // Close the notice.
-        a.online.call(CallAction::Dismiss).await.unwrap();
+        a.call(CallAction::Dismiss).await.unwrap();
         a.wait_call("no notice", |c| c.notice.is_none()).await;
     }
 }
@@ -944,7 +557,7 @@ async fn an_old_relay_or_an_old_friend_offers_no_talk() {
     a.wait_call("the call view", |c| c.available == CallAvailability::No)
         .await;
     assert_eq!(
-        a.online.call(CallAction::Talk).await,
+        a.call(CallAction::Talk).await,
         Err("Voice is not available right now.".into())
     );
     assert_eq!(a.relay.relay.lock().unwrap().stats.protocol_closes, 0);
@@ -962,7 +575,7 @@ async fn an_old_relay_or_an_old_friend_offers_no_talk() {
     })
     .await;
     assert_eq!(
-        a.online.call(CallAction::Talk).await,
+        a.call(CallAction::Talk).await,
         Err("Your friend's app is too old for calls.".into())
     );
     // B (the new side of that pair) may call A, whose hello is marked.
@@ -978,10 +591,10 @@ async fn no_microphone_ends_the_call_on_both_sides() {
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
     *b.media.refuse.lock().unwrap() = Some(crate::online::call::MediaProblem::NoMicrophone);
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     b.wait_call("no microphone", |c| {
         c.notice == Some(CallNotice::NoMicrophone)
     })
@@ -998,13 +611,13 @@ async fn leaving_the_game_ends_the_call_and_closes_the_channel() {
     let (a, b) = started_pair_on(MemoryRelay::with_voice(Some(VoiceModel::On)), "0.6.0").await;
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     a.wait_call("in call", |c| c.phase == CallPhase::InCall)
         .await;
-    assert!(b.online.leave().await);
+    b.leave().await.unwrap();
     a.wait_call("the call over", |c| c.phase == CallPhase::Idle)
         .await;
     b.wait_call("B's call over", |c| c.available == CallAvailability::No)
@@ -1019,10 +632,10 @@ async fn call_on() -> (App, App) {
     let (a, b) = started_pair_on(MemoryRelay::with_voice(Some(VoiceModel::On)), "0.6.0").await;
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("in call", |c| c.phase == CallPhase::InCall)
             .await;
@@ -1056,9 +669,9 @@ async fn a_lost_relay_connection_during_a_call_keeps_the_call() {
     assert_eq!(a.media.log.lock().unwrap().leaves, 0);
     assert_eq!(b.media.log.lock().unwrap().leaves, 0);
     // Mute still reaches the friend, and Hang up ends it on both sides.
-    a.online.call(CallAction::Mute).await.unwrap();
+    a.call(CallAction::Mute).await.unwrap();
     b.wait_call("the friend muted", |c| c.friend_muted).await;
-    a.online.call(CallAction::HangUp).await.unwrap();
+    a.call(CallAction::HangUp).await.unwrap();
     b.wait_call("ended", |c| {
         c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
     })
@@ -1116,7 +729,7 @@ async fn the_chosen_devices_reach_the_voice_channel() {
     let a = App::new(&relay, 0);
     let b = App::new(&relay, 1);
     *a.devices.lock().unwrap() = (Some("pulseaudio:headset".into()), None);
-    let (a, b) = start_pair(a, b, "0.6.0").await;
+    let (a, b) = start_pair(a, b).await;
     // No call yet: nothing to switch.
     a.online
         .call_device(DeviceKind::Speaker, Some("x".into()))
@@ -1124,10 +737,10 @@ async fn the_chosen_devices_reach_the_voice_channel() {
     assert!(a.media.log.lock().unwrap().devices.is_empty());
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     a.wait_call("in call", |c| c.phase == CallPhase::InCall)
         .await;
     {
@@ -1167,14 +780,14 @@ async fn a_lost_connection_while_ringing_keeps_the_ring_and_an_answer_after_work
     let (a, b) = started_pair_on(MemoryRelay::with_voice(Some(VoiceModel::On)), "0.6.0").await;
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
     a.relay.cut(0);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let call = last_call(&b.events.lock().unwrap()).unwrap();
     assert_eq!(call.phase, CallPhase::Ringing);
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     // The Accept reaches A when its messages are resent after the resume.
     for app in [&a, &b] {
         app.wait_long("in call", 40_000, |e| {
@@ -1206,17 +819,17 @@ async fn closing_the_window_during_a_call_ends_it_for_the_friend() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_goes_on_when_the_game_ends_and_through_a_rematch() {
     let (a, b) = call_on().await;
-    a.online.send(mv(0, "e2e4")).await.unwrap();
+    a.send(mv(0, "e2e4")).await.unwrap();
     b.wait_for("white's move", |e| !last_log_in(e, 1).is_empty())
         .await;
-    b.online.send(OnlineMessage::Resign).await.unwrap();
+    b.send(OnlineMessage::Resign).await.unwrap();
     a.wait_for("the resignation", |e| last_log_in(e, 1).len() == 2)
         .await;
     // The rematch: offered, accepted, game 2 starts.
-    a.online.send(OnlineMessage::RematchOffer).await.unwrap();
+    a.send(OnlineMessage::RematchOffer).await.unwrap();
     b.wait_for("the offer", |e| last_log_in(e, 1).len() == 3)
         .await;
-    b.online.send(OnlineMessage::RematchAccept).await.unwrap();
+    b.send(OnlineMessage::RematchAccept).await.unwrap();
     for app in [&a, &b] {
         app.wait_for("game 2", |e| {
             e.iter()
@@ -1232,13 +845,13 @@ async fn a_call_goes_on_when_the_game_ends_and_through_a_rematch() {
     }
     assert_eq!(a.media.log.lock().unwrap().leaves, 0);
     // Mute and hang up still travel (now in game 2's log).
-    b.online.call(CallAction::Mute).await.unwrap();
+    b.call(CallAction::Mute).await.unwrap();
     a.wait_call("friend muted", |c| c.friend_muted).await;
-    a.online.call(CallAction::HangUp).await.unwrap();
+    a.call(CallAction::HangUp).await.unwrap();
     b.wait_call("ended", |c| c.notice == Some(CallNotice::Ended))
         .await;
     // Game 2's own log holds no call message.
-    a.online.send(mv(0, "d2d4")).await.unwrap();
+    a.send(mv(0, "d2d4")).await.unwrap();
     b.wait_for("game 2's move", |e| last_log_in(e, 2).len() == 1)
         .await;
 }
@@ -1402,13 +1015,13 @@ async fn a_call_through_the_real_cloudflare_sfu() {
     }
     let b = apps.pop().unwrap();
     let a = apps.pop().unwrap();
-    let (a, b) = start_pair(a, b, "0.6.0").await;
+    let (a, b) = start_pair(a, b).await;
     a.wait_call("Talk offered", |c| c.available == CallAvailability::Yes)
         .await;
-    a.online.call(CallAction::Talk).await.unwrap();
+    a.call(CallAction::Talk).await.unwrap();
     b.wait_call("ringing", |c| c.phase == CallPhase::Ringing)
         .await;
-    b.online.call(CallAction::Accept).await.unwrap();
+    b.call(CallAction::Accept).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("in the call, hearing", |c| {
             c.phase == CallPhase::InCall && c.hearing
@@ -1446,7 +1059,7 @@ async fn a_call_through_the_real_cloudflare_sfu() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(played(0) > before.0 + 96_000 && played(1) > before.1 + 96_000);
     hears_friend("after the replacement");
-    a.online.call(CallAction::HangUp).await.unwrap();
+    a.call(CallAction::HangUp).await.unwrap();
     for app in [&a, &b] {
         app.wait_call("the call over", |c| c.phase == CallPhase::Idle)
             .await;
@@ -1458,5 +1071,5 @@ async fn a_call_through_the_real_cloudflare_sfu() {
         assert_eq!(stats[0].decrypt_failures, 0, "app {i}: {:?}", stats[0]);
         assert!(stats[0].packets_received > 100, "app {i}: {:?}", stats[0]);
     }
-    assert!(a.online.leave().await);
+    a.leave().await.unwrap();
 }

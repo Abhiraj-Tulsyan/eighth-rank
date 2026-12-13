@@ -634,6 +634,29 @@ impl RelayModel {
         out
     }
 
+    /// One room's object was restarted (evicted, or moved to another
+    /// machine): that room and its connections are gone; every other room
+    /// is as it was (one Durable Object per room).
+    pub fn restart_room(&mut self, room: &str) -> Vec<ConnId> {
+        self.stats.restarts += 1;
+        self.rooms.remove(room);
+        let conns: Vec<ConnId> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.room == room)
+            .map(|(id, _)| *id)
+            .collect();
+        for c in &conns {
+            self.conns.remove(c);
+        }
+        conns
+    }
+
+    /// The room a connection is in.
+    pub fn room_of(&self, conn: ConnId) -> Option<&str> {
+        self.conns.get(&conn).map(|c| c.room.as_str())
+    }
+
     /// The relay was restarted: every room and connection is gone.
     pub fn restart(&mut self) -> Vec<ConnId> {
         self.stats.restarts += 1;

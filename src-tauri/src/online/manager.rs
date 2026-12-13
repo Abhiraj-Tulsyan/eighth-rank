@@ -179,6 +179,8 @@ struct Games {
     next_order: u64,
     /// The app is closing: nothing is started or restarted any more.
     closing: bool,
+    /// Another copy of the app held online play at the last look.
+    blocked: bool,
 }
 
 struct Inner {
@@ -517,10 +519,13 @@ impl Online {
         if g.loaded || g.closing {
             return;
         }
-        g.loaded = true;
+        // Another copy of the app runs online play here: nothing is moved or
+        // started, and the next use looks again.
+        g.blocked = lock.is_none();
         if lock.is_none() {
             return;
         }
+        g.loaded = true;
         if g.lock.is_none() {
             g.lock = lock;
         }
@@ -693,6 +698,9 @@ impl Online {
     /// from its file.
     pub async fn resume(&self, env: Env, on_event: EventSink, id: &GameId) -> Result<(), String> {
         self.load(&env).await;
+        if self.inner.lock().blocked {
+            return Err(OTHER_COPY.into());
+        }
         if let Ok(()) = self
             .inner
             .ask(id, |r| Command::Attach(on_event.clone(), r))

@@ -2594,26 +2594,43 @@ mod ipc_tests {
     }
 
     /// Online play's commands with nothing running: plain answers, the
-    /// error kinds the window branches on, and no network at all.
+    /// error kinds the window branches on, and no network at all. Every
+    /// command names its game by id; an id that is not one is refused by
+    /// its shape (it never reaches a file name).
     #[test]
     fn online_commands_without_a_game() {
         let app = app();
+        let id = "0123456789abcdef0123456789abcdef";
         let err = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "resign" } }),
+            json!({ "id": id, "message": { "type": "resign" } }),
         )
         .unwrap_err();
         assert_eq!(err["kind"], "online");
+        assert_eq!(err["message"], "No online game is running.");
         assert_eq!(
-            invoke(&app, "online_accept", json!({})).unwrap_err()["kind"],
+            invoke(&app, "online_accept", json!({ "id": id })).unwrap_err()["kind"],
             "online"
         );
+        // Not an id: refused before anything runs.
+        for bad in ["../../etc/passwd", "0123", "0123456789ABCDEF0123456789ABCDEF", ""] {
+            assert!(
+                invoke(&app, "online_accept", json!({ "id": bad })).is_err(),
+                "{bad}"
+            );
+            assert!(
+                invoke(&app, "online_leave", json!({ "id": bad })).is_err(),
+                "{bad}"
+            );
+        }
+        // No id at all: refused by the command's shape.
+        assert!(invoke(&app, "online_send", json!({ "message": { "type": "resign" } })).is_err());
         // No call without a game; an action that does not exist is refused by its shape.
-        let call = invoke(&app, "online_call", json!({ "action": "talk" })).unwrap_err();
+        let call = invoke(&app, "online_call", json!({ "id": id, "action": "talk" })).unwrap_err();
         assert_eq!(call["kind"], "online");
         assert_eq!(call["message"], "No online game is running.");
-        assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
+        assert!(invoke(&app, "online_call", json!({ "id": id, "action": "shout" })).is_err());
         // A device chosen with no game: nothing to switch (it is saved by the window).
         assert_eq!(
             invoke(
@@ -2658,16 +2675,22 @@ mod ipc_tests {
         let devices = invoke(&app, "call_devices", json!({})).unwrap();
         assert!(devices["microphones"].is_array() && devices["speakers"].is_array());
         assert!(devices.get("defaultMicrophone").is_some());
+        assert_eq!(invoke(&app, "online_games", json!({})).unwrap(), json!([]));
         assert_eq!(
-            invoke(&app, "online_saved", json!({})).unwrap(),
+            invoke(&app, "online_leave", json!({ "id": id })).unwrap(),
             json!(null)
         );
-        assert_eq!(
-            invoke(&app, "online_leave", json!({})).unwrap(),
-            json!(null)
-        );
-        let text = invoke(&app, "online_diagnostics", json!({})).unwrap();
+        let text = invoke(&app, "online_diagnostics", json!({ "id": id })).unwrap();
         assert!(text.as_str().unwrap().contains("no online game"));
+        let rename = invoke(&app, "online_rename", json!({ "id": id, "name": "x" })).unwrap_err();
+        assert_eq!(rename["kind"], "online");
+        let resume = invoke(
+            &app,
+            "online_resume",
+            json!({ "id": id, "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert!(resume["message"].as_str().unwrap().contains("no online game"));
         // A typing mistake is caught before anything else.
         let typo = invoke(
             &app,
@@ -2681,7 +2704,7 @@ mod ipc_tests {
         let bad = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
+            json!({ "id": id, "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
         )
         .unwrap_err();
         assert_eq!(bad["kind"], "online");
@@ -2690,7 +2713,7 @@ mod ipc_tests {
             invoke(
                 &app,
                 "online_send",
-                json!({ "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
+                json!({ "id": id, "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
             )
             .is_err()
         );
