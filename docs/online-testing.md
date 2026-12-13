@@ -740,6 +740,21 @@ fine.
 After every flow, both apps' saved games (PGN) are compared, and screenshots of both
 windows are kept when a flow fails.
 
+**Several boards (0.8.0, `e2e-app/onlineBoards.test.ts`; docs/online-multi-game-plan.md
+§16):** E1 (A makes three boards, B joins each; moves on each in turn land on their own board
+in both apps; the small boards and badges agree), E2 (three apps: A plays two boards with B
+and one with C; a chat on one board never shows on another), E3 (A's connection to one room
+is cut for 20 s while the others play at their usual pace: only that board shows
+Reconnecting, then catches up), E5 (A closed and opened again with three boards going on:
+each reconnects by itself; moves, clocks and chat are as before) and E9 (ten boards: New
+board greyed out with its message; the ten keep playing). Boards are told apart by their
+default names (the code's first group, the same on both apps), and each pair of apps' logs is
+compared per game (`online_test_log` with the game's id). A third app (C) gets the driver
+ports 4464/4465. E3 uses the proxy's offline for one room: `offline(seconds, {room})`
+resets that room's connections and refuses its new ones (the room is read from the upgrade
+request, `/v2/<way in>/<room>`), the other rooms untouched; by hand,
+`pnpm online:chaos A offline 20 board 7KQ2`.
+
 ### 6.6 The owner's script (two computers)
 
 **Equipment:** computer A, laptop B, a phone with a hotspot, and both on the newest

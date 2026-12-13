@@ -38,8 +38,11 @@ and file. So:
   window to attach (`online_resume`).
 - **Names** stay on this computer (in the game's file): the default is the
   code's first group (`7KQ2`), the same on both apps.
-- The window shows one game at a time in 0.8.0's first step; the list of games
-  comes next.
+- The window shows every game as a board (docs/online-multi-game-plan.md §15):
+  one main board, where moves are made, and the others small and read-only.
+  Each board's events, presses and moves carry its own id, fixed when the board
+  is drawn, so a move released just before another board is picked still goes
+  to the board it was made on.
 
 ## Who decides what
 

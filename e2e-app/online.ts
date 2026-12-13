@@ -18,16 +18,19 @@ import { type LocalRelay, startRelay, type VoiceSettings } from "../scripts/onli
 import { type App, AppDriver, freshDataHome, moves, playMove, text, waitUntilStill } from "./driver";
 
 export type Label = "A" | "B";
+/** A, B, and C: a third app, only when a flow needs one. */
+type AnyLabel = Label | "C";
 
-/** The two drivers' ports, off the main tests' 4444/4445 (E3 in docs/online-testing.md). */
-export const SEAT_PORTS: Record<Label, { port: number; nativePort: number }> = {
+/** The drivers' ports, off the main tests' 4444/4445 (E3 in docs/online-testing.md). */
+export const SEAT_PORTS: Record<AnyLabel, { port: number; nativePort: number }> = {
   A: { port: 4460, nativePort: 4461 },
   B: { port: 4462, nativePort: 4463 },
+  C: { port: 4464, nativePort: 4465 },
 };
 
 /** One app: its driver, its proxy (between it and the relay), its window and its data. */
 export interface Seat {
-  label: Label;
+  label: AnyLabel;
   driver: AppDriver;
   proxy: ChaosProxy;
   app: App;
@@ -39,12 +42,14 @@ export interface Online {
   relay: LocalRelay;
   A: Seat;
   B: Seat;
+  /** A third app, when asked for (`third`). */
+  C?: Seat;
   /** Stops both apps, the proxies and the relay; fails if an app or engine of these builds is left. */
   stop(): Promise<void>;
 }
 
 /** The environment an online-test app gets: its proxy as the relay, no version check (agreed hooks). */
-export function onlineEnv(label: Label, proxyPort: number): Record<string, string> {
+export function onlineEnv(label: AnyLabel, proxyPort: number): Record<string, string> {
   return {
     EIGHTH_RANK_ONLINE_RELAY: `ws://127.0.0.1:${proxyPort}`,
     EIGHTH_RANK_ONLINE_SKIP_GATE: "1",
@@ -52,9 +57,11 @@ export function onlineEnv(label: Label, proxyPort: number): Record<string, strin
   };
 }
 
-/** Starts a relay, two proxies and two apps (by default both the online-test build). */
+/** Starts a relay, two proxies and two apps (by default both the online-test build); three with `third`. */
 export async function startOnline(
   options: {
+    /** A third app, C, with its own proxy and data. */
+    third?: boolean;
     binaryA?: string;
     binaryB?: string;
     connectionsPerMinute?: number;
@@ -62,12 +69,14 @@ export async function startOnline(
     /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
     voice?: VoiceSettings;
     /** More environment for one app (a computer with no sound device…). */
-    env?: Partial<Record<Label, Record<string, string>>>;
+    env?: Partial<Record<AnyLabel, Record<string, string>>>;
   } = {},
 ): Promise<Online> {
-  const binaries: Record<Label, string> = {
+  const labels: AnyLabel[] = options.third ? ["A", "B", "C"] : ["A", "B"];
+  const binaries: Record<AnyLabel, string> = {
     A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
     B: options.binaryB ?? process.env.ONLINE_APP_B ?? ONLINE_APP_BINARY,
+    C: ONLINE_APP_BINARY,
   };
   const stops: (() => Promise<void>)[] = [];
   const stopAll = async () => {
@@ -85,45 +94,39 @@ export async function startOnline(
     });
     const target = { host: "127.0.0.1", port: relay.port };
     const seed = options.seed ?? 1;
-    const proxies = {
-      A: await startChaosProxy({ target, name: "A", seed }),
-      B: await startChaosProxy({ target, name: "B", seed: seed + 1 }),
-    };
-    stops.push(
-      () => proxies.A.close(),
-      () => proxies.B.close(),
-    );
-    const drivers = {
-      A: new AppDriver(SEAT_PORTS.A, binaries.A),
-      B: new AppDriver(SEAT_PORTS.B, binaries.B),
-    };
-    const homes = { A: freshDataHome(), B: freshDataHome() };
-    const seats = {} as Record<Label, Seat>;
+    const proxies = {} as Record<AnyLabel, ChaosProxy>;
+    for (const [n, l] of labels.entries()) {
+      const proxy = await startChaosProxy({ target, name: l, seed: seed + n });
+      proxies[l] = proxy;
+      stops.push(() => proxy.close());
+    }
+    const drivers = {} as Record<AnyLabel, AppDriver>;
+    const homes = {} as Record<AnyLabel, string>;
+    for (const l of labels) {
+      drivers[l] = new AppDriver(SEAT_PORTS[l], binaries[l]);
+      homes[l] = freshDataHome();
+    }
+    const seats = {} as Record<AnyLabel, Seat>;
     stops.push(async () => {
-      await Promise.all((["A", "B"] as const).map((l) => drivers[l].closeApp(seats[l]?.app)));
-      await expectNothingLeft(Object.values(binaries));
+      await Promise.all(labels.map((l) => drivers[l].closeApp(seats[l]?.app)));
+      await expectNothingLeft(labels.map((l) => binaries[l]));
     });
-    const [appA, appB] = await Promise.all([
-      drivers.A.launchApp(homes.A, true, { ...onlineEnv("A", proxies.A.port), ...options.env?.A }),
-      drivers.B.launchApp(homes.B, true, { ...onlineEnv("B", proxies.B.port), ...options.env?.B }),
-    ]);
-    seats.A = {
-      label: "A",
-      driver: drivers.A,
-      proxy: proxies.A,
-      app: appA,
-      home: homes.A,
-      binary: binaries.A,
-    };
-    seats.B = {
-      label: "B",
-      driver: drivers.B,
-      proxy: proxies.B,
-      app: appB,
-      home: homes.B,
-      binary: binaries.B,
-    };
-    return { relay, A: seats.A, B: seats.B, stop: stopAll };
+    const apps = await Promise.all(
+      labels.map((l) =>
+        drivers[l].launchApp(homes[l], true, { ...onlineEnv(l, proxies[l].port), ...options.env?.[l] }),
+      ),
+    );
+    for (const [n, l] of labels.entries()) {
+      seats[l] = {
+        label: l,
+        driver: drivers[l],
+        proxy: proxies[l],
+        app: apps[n] as App,
+        home: homes[l],
+        binary: binaries[l],
+      };
+    }
+    return { relay, A: seats.A, B: seats.B, C: seats.C, stop: stopAll };
   } catch (err) {
     await stopAll().catch(() => undefined);
     throw err;
@@ -213,9 +216,10 @@ export async function waitForText(
   return last;
 }
 
-/** Play → "Play a friend online", once the version gate has let it open. */
+/** Play → "Play a friend online" (Online → New board once a board is open), once the version gate has let it open. */
 export async function openOnline(app: App): Promise<void> {
-  const button = await app.$(byTestId("online-open"));
+  const more = await app.$(byTestId("online-new-board"));
+  const button = (await more.isExisting()) ? more : await app.$(byTestId("online-open"));
   if (!(await button.isExisting()))
     throw new Error(
       "this build offers no online play (online-open is missing): it needs the online-test build with the Rust commands (ONLINE_COMMANDS_READY)",
@@ -464,9 +468,95 @@ export interface TestLog {
   hash: string;
 }
 
-/** The app's online log; null when the build has no test log (or no game is open). */
-export async function testLog(seat: Seat): Promise<TestLog | null> {
-  return invoke<TestLog | null>(seat.app, "online_test_log");
+/** The app's online log (of game `id`; without: of the only game); null when the build has no test log. */
+export async function testLog(seat: Seat, id?: string): Promise<TestLog | null> {
+  return invoke<TestLog | null>(seat.app, "online_test_log", id ? { id } : {});
+}
+
+// ------------------------------------------------------------------ several boards
+
+/** The games an app holds, in the order they were made: their ids and names (`online_games`). */
+export async function boardIds(seat: Seat): Promise<{ id: string; name: string }[]> {
+  return (await invoke<{ id: string; name: string }[]>(seat.app, "online_games")) ?? [];
+}
+
+/** The main board's name. */
+export const mainBoard = (app: App) => text(app, byTestId("online-board-name"));
+
+/** Makes the board named `name` the main board (a click on its small board), unless it is already. */
+export async function showBoard(app: App, name: string): Promise<void> {
+  if ((await mainBoard(app)) === name) return;
+  await clickStill(
+    app,
+    `[data-testid="online-thumbnail"][aria-label^="Board ${name},"]`,
+    `the board ${name}`,
+  );
+  await app.waitUntil(async () => (await mainBoard(app)) === name, {
+    timeout: 10_000,
+    timeoutMsg: `${name} did not become the main board`,
+  });
+}
+
+/** What a board's small board says (its state in words), by the board's name. */
+export async function boardState(app: App, name: string): Promise<string> {
+  return app.execute(
+    (n: string) =>
+      document.querySelector(
+        `[data-testid="online-thumbnail"][aria-label^="Board ${n},"] [data-testid="online-thumbnail-state"]`,
+      )?.textContent ?? "",
+    name,
+  );
+}
+
+/** The Online menu's badge: how many boards wait for your move (0 without a badge). */
+export async function yourMoveBadge(app: App): Promise<number> {
+  return Number(
+    await app.execute(
+      () => document.querySelector('[data-testid="nav-online-your-move"]')?.textContent ?? "0",
+    ),
+  );
+}
+
+/** `maker` makes a board (10+0, `color`), `joiner` joins it: both show it as their main board. Its name (the code's group). */
+export async function startBoard(
+  maker: Seat,
+  joiner: Seat,
+  color: "white" | "black" = "white",
+): Promise<string> {
+  const code = await createGame(maker.app, { time: "10+0", color });
+  await findGame(joiner.app, code);
+  await clickTestId(joiner.app, "online-join");
+  const name = code.slice(0, 4);
+  for (const app of [maker.app, joiner.app]) {
+    await app.waitUntil(async () => (await mainBoard(app).catch(() => "")) === name, {
+      timeout: 30_000,
+      timeoutMsg: `the board ${name} did not open`,
+    });
+  }
+  return name;
+}
+
+/** Both apps' logs of one game (by its name on each) agree, entry for entry, settled. */
+export async function expectSameBoard(x: Seat, y: Seat, name: string, timeout = 30_000): Promise<TestLog> {
+  const idOf = async (seat: Seat) => (await boardIds(seat)).find((g) => g.name === name)?.id;
+  const [ix, iy] = await Promise.all([idOf(x), idOf(y)]);
+  expect(ix, `${x.label} holds ${name}`).toBeDefined();
+  expect(iy, `${y.label} holds ${name}`).toBeDefined();
+  let logs: (TestLog | null)[] = [null, null];
+  await x.app
+    .waitUntil(
+      async () => {
+        logs = await Promise.all([testLog(x, ix), testLog(y, iy)]);
+        const [a, b] = logs;
+        return Boolean(a && b && a.settled && b.settled && a.hash === b.hash);
+      },
+      { timeout, timeoutMsg: `${name}: the two apps' logs never settled into the same log` },
+    )
+    .catch(() => undefined);
+  const [a, b] = logs as [TestLog, TestLog];
+  expect(b.entries, `${name}: ${y.label}'s log`).toEqual(a.entries);
+  expect(a.settled && b.settled, `${name}: both logs settled`).toBe(true);
+  return a;
 }
 
 /**

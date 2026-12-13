@@ -54,6 +54,12 @@ describe("pnpm online:chaos", () => {
       body: { seconds: 20, silent: false },
     });
     expect(requestFor("offline", ["5", "silent"]).body).toEqual({ seconds: 5, silent: true });
+    // One board only: its room, by the board's default name (the code's first group).
+    expect(requestFor("offline", ["20", "board", "7KQ2"]).body).toEqual({
+      seconds: 20,
+      silent: false,
+      room: "7KQ2",
+    });
     expect(requestFor("slow", ["800"]).body).toEqual({ both: { delayMs: 800, jitterMs: 0 } });
     expect(requestFor("delay", ["300", "50"]).body).toEqual({ both: { delayMs: 300, jitterMs: 50 } });
     expect(requestFor("bandwidth", ["2000"]).body).toEqual({ both: { bytesPerSecond: 2000 } });
@@ -157,6 +163,14 @@ describe("pnpm online:local", () => {
       "2880,0,960,1040",
     );
     expect(appEnv("B", "home", 8802, {})).not.toHaveProperty("EIGHTH_RANK_WINDOW_GEOMETRY");
+  });
+
+  it("says how to play several boards between the two windows", () => {
+    const text = guide({ runDir: "run", ports: DEFAULT_PORTS, binaries: { A: "app", B: "app" } });
+    expect(text).toContain(
+      "More boards: in A, New board → Create; in B, New board → Join a game with that code.",
+    );
+    expect(text).toContain("pnpm online:chaos A offline 20 board 7KQ2");
   });
 
   it("prints which window is which, how to break them and how to stop", () => {

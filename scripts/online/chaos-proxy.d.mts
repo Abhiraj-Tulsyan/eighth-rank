@@ -48,7 +48,14 @@ export interface ProxyStatus {
   offlineMs: number | null;
   pendingCut: "after-send" | "before-send" | null;
   counters: { connections: number; refused: number; drops: number; randomDrops: number; cuts: number };
-  links: { id: number; ageMs: number; silent: boolean; up: PipeStatus; down: PipeStatus }[];
+  links: {
+    id: number;
+    room: string | null;
+    ageMs: number;
+    silent: boolean;
+    up: PipeStatus;
+    down: PipeStatus;
+  }[];
 }
 
 export interface ChaosProxy {
@@ -60,7 +67,8 @@ export interface ChaosProxy {
   halfOpen(): ProxyStatus;
   stall(seconds?: number | null): ProxyStatus;
   unstall(): void;
-  offline(seconds: number, options?: { silent?: boolean }): ProxyStatus;
+  /** With `room`: only the connections of that room (the start of its name: a code's first group). */
+  offline(seconds: number, options?: { silent?: boolean; room?: string | null }): ProxyStatus;
   refuse(on?: boolean): ProxyStatus;
   cut(when: "after-send" | "before-send"): ProxyStatus;
   clear(): ProxyStatus;

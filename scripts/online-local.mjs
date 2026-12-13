@@ -16,6 +16,10 @@
  *                                     deleted when stopping, even with --keep)
  *   pnpm online:local --voice-limit-gb 0.5    the made-up monthly voice limit for this run (default 1)
  *
+ * Several boards: in A, Play → Play a friend online → Create, copy the code; in
+ * B, Join with it. Then in A, New board → Create, and in B, New board → Join
+ * with that code; three times makes three boards (a click on a small one picks it).
+ *
  * Then, in another terminal: `pnpm online:chaos A drop`, `A offline 20`,
  * `A slow 800`, … (scripts/online/chaos.mjs). Ctrl-C stops what this started
  * (by process id) and removes its folder.
@@ -127,6 +131,8 @@ export function guide({ runDir, ports, binaries, placed = false }) {
     "",
     "  Create a game in window A (Play → Play a friend online → Create), copy the code,",
     "  then in window B: Join → paste → Join. (Each new window first offers the voice download: Not now.)",
+    "  More boards: in A, New board → Create; in B, New board → Join a game with that code.",
+    "  Up to ten; a click on a small board makes it the one you play on.",
     "",
     `  Relay      ws://127.0.0.1:${ports.relay} (wrangler dev, local only; random secrets for this run)`,
     `  Window A   opened first, title "8th Rank — A"; through proxy A (port ${ports.A}). Create the game here.`,
@@ -140,6 +146,7 @@ export function guide({ runDir, ports, binaries, placed = false }) {
     "Break a connection, from another terminal in this folder:",
     "  pnpm online:chaos A drop          cut A's connection now (it reconnects)",
     "  pnpm online:chaos A offline 20    A has no network for 20 s",
+    "  pnpm online:chaos A offline 20 board 7KQ2   only A's board 7KQ2 loses it",
     "  pnpm online:chaos A slow 800      A's messages take 800 ms longer each way",
     "  pnpm online:chaos A halfopen      A's connection goes silent without closing",
     "  pnpm online:chaos A clear         back to normal",

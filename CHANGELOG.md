@@ -6,12 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Play several online games at once: up to ten boards.** A new **Online** item in the left
+  menu shows them, with a badge counting the boards that wait for your move. You play on one
+  main board; every other board shows on the right as a small live board (its name, whose move
+  it is in words, both clocks, the last move, and small marks for a draw offer, a call or unread
+  chat), with a green ring when it is your move. A click on one makes it the main board; **Next:
+  your move** goes to the next board waiting for you. Nothing ever moves or switches by itself,
+  and a move always goes to the board you made it on. A soft chime says your friend moved on a
+  board you are not looking at. **New board** makes or joins another game, with a name only you
+  see (rename it with the pencil; the default is the code's first four letters); **Done** keeps a
+  code waiting on its own board while you play the others. A finished board stays with its
+  result until you leave it. In smaller windows the boards show as a row of cards, then as a
+  **Boards** drop-down. With one board the screen looks as before.
+
 ### Changed
 
-- **Online play is ready for several games at once** (the screen that lists them comes next; you
-  still see one game at a time). Each online game now runs on its own, with its own connection,
-  file and timers, so a slow or broken connection, a slow disk or a problem in one game never
-  holds up another.
+- **Online play is ready for several games at once.** Each online game now runs on its own,
+  with its own connection, file and timers, so a slow or broken connection, a slow disk or a
+  problem in one game never holds up another.
 - **Your online game comes back by itself.** When 8th Rank starts, a game you were playing
   reconnects at once, so your friend sees you back without you pressing anything; **Return to
   your online game** shows it.
