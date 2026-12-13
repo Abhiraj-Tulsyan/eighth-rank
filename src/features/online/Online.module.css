@@ -474,6 +474,11 @@
   outline-offset: -2px;
 }
 
+/* The main board, in the drop-down. */
+.menuItem[aria-current] {
+  background: var(--mantine-primary-color-light);
+}
+
 /* Each board's colour dot (ten colours, never green or red: those mean something else). */
 .boardDot {
   width: 10px;

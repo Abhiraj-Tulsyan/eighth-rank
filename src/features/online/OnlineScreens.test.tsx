@@ -8,6 +8,7 @@ import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/en
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
+import { setAudioBackend } from "@/features/sound/player";
 import { setUpdaterBackend } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
 import { setClipboardWriter } from "@/lib/clipboard";
@@ -1443,5 +1444,129 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
       "Ended",
       "Code ended",
     ]);
+  });
+});
+
+describe("the boards (docs/online-multi-game-plan.md §15)", () => {
+  /** A board made with New board (or Play a friend online for the first), you `color`, which the friend joins. */
+  async function board(color: "white" | "black") {
+    const button = screen.queryByTestId("online-new-board") ?? (await screen.findByTestId("online-open"));
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    await within(dialog).findByText("Create a game");
+    fireEvent.click(within(dialog).getByText(color === "white" ? "White" : "Black"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+    await within(dialog).findByTestId("online-code-text");
+    await act(async () => hooks.friendJoins());
+    await settle();
+  }
+  const mainName = () => screen.getByTestId("online-board-name").textContent;
+  const nameOf = (n: number) => useOnlineStore.getState().boards[hooks.ids()[n - 1] as string]?.name;
+
+  it("Online with no board: Play a friend online and the way back; one board looks as before, with New board by its name", async () => {
+    await openApp();
+    fireEvent.click(screen.getByRole("link", { name: /^Online/ }));
+    expect(await screen.findByTestId("online-home")).toHaveTextContent(
+      "You can play up to ten boards at once.",
+    );
+    await board("white");
+    expect(screen.queryByTestId("online-menu")).toBeNull();
+    expect(screen.queryByTestId("online-thumbnail")).toBeNull();
+    expect(screen.getByTestId("online-new-board")).toBeEnabled();
+  });
+
+  it("a narrow window: the Boards drop-down lists every board, the main one marked; Next: your move goes to the next waiting one", async () => {
+    await openApp();
+    await board("black");
+    await board("black");
+    await board("white");
+    const next = screen.getByTestId("online-next-your-move");
+    expect(next).toBeDisabled();
+    hooks.select(2);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    hooks.select(1);
+    await friendDoes(() => hooks.friendMove("d2d4"));
+    // After the third (the main one), round to the first.
+    fireEvent.click(next);
+    expect(mainName()).toBe(nameOf(1));
+    fireEvent.click(next);
+    expect(mainName()).toBe(nameOf(2));
+    fireEvent.click(screen.getByTestId("online-boards-menu"));
+    const items = await screen.findAllByTestId("online-menu-board");
+    expect(items.map((i) => i.getAttribute("aria-current"))).toEqual([null, "true", null]);
+    fireEvent.click(items[2] as HTMLElement);
+    await settle();
+    expect(mainName()).toBe(nameOf(3));
+  });
+
+  it("Done keeps a code waiting on its own board: its code there, Cancel gives it up; a code that ran out says so, Close takes it away", async () => {
+    await openApp();
+    await board("white");
+    for (const end of [null, { kind: "codeExpired" } as const]) {
+      fireEvent.click(screen.getByTestId("online-new-board"));
+      const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+      await within(dialog).findByText("Create a game");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Done" }));
+      await settle();
+      const id = hooks.ids().at(-1) as string;
+      if (end) await friendDoes(() => hooks.end(end));
+      fireEvent.click(screen.getByTestId("online-boards-menu"));
+      fireEvent.click((await screen.findAllByTestId("online-menu-board")).at(-1) as HTMLElement);
+      await settle();
+      const waiting = screen.getByTestId("online-waiting-board");
+      if (end) {
+        expect(waiting).toHaveTextContent("This code is no longer in use");
+        fireEvent.click(within(waiting).getByRole("button", { name: "Close" }));
+      } else {
+        expect(within(waiting).getByTestId("online-code-text")).toHaveTextContent(/^[0-9A-Z]{4}-/);
+        fireEvent.click(within(waiting).getByRole("button", { name: "Cancel" }));
+      }
+      await settle();
+      expect(useOnlineStore.getState().boards[id]).toBeUndefined();
+      expect(screen.queryByTestId("online-waiting-board")).toBeNull();
+    }
+    // Rust was told only of the one given up while it waited (the other had ended).
+    expect(hooks.calls().leave).toBe(1);
+  });
+
+  it("the pencil renames the main board; a name Rust refuses says why and keeps the old one", async () => {
+    await openApp();
+    await board("white");
+    fireEvent.click(screen.getByRole("button", { name: "Rename this board" }));
+    const modal = await screen.findByRole("dialog", { name: "Rename this board" });
+    fireEvent.change(within(modal).getByRole("textbox"), { target: { value: "x".repeat(41) } });
+    fireEvent.click(within(modal).getByRole("button", { name: "Save" }));
+    expect(await within(modal).findByText("A name is at most 40 characters.")).toBeInTheDocument();
+    fireEvent.change(within(modal).getByRole("textbox"), { target: { value: "Tuesday blitz" } });
+    fireEvent.click(within(modal).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mainName()).toBe("Tuesday blitz"));
+    expect(screen.queryByRole("dialog", { name: "Rename this board" })).toBeNull();
+  });
+
+  it("a soft chime when the friend moves on a board not shown, once a move; never for the main board's own moves", async () => {
+    const played: string[] = [];
+    setAudioBackend({ play: async (sound) => void played.push(sound.kind) });
+    await openApp();
+    await board("black");
+    await board("black");
+    const chimes = () => played.filter((k) => k === "chime").length;
+    hooks.select(1);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    expect(chimes()).toBe(1);
+    // On the main board: its move sound, no chime.
+    hooks.select(2);
+    await friendDoes(() => hooks.friendMove("d2d4"));
+    expect(chimes()).toBe(1);
+    expect(played).toContain("move");
+  });
+
+  it("ten boards: New board is greyed out, saying why", async () => {
+    await openApp();
+    for (let i = 0; i < 10; i++) await board("white");
+    expect(screen.getByTestId("online-new-board")).toBeDisabled();
+    expect(screen.getByTestId("online-boards-full")).toHaveTextContent(
+      "You have 10 online boards. Finish or leave one first.",
+    );
   });
 });
