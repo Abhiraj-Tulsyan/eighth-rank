@@ -38,7 +38,7 @@ use super::message::OnlineMessage;
 use super::relay;
 use super::saved::{self, GameFile, SavedError, SavedSession};
 use super::session::{Action, Input, Session};
-use super::spacer::{Priority, Spacer};
+use super::spacer::{Permit, Priority, Spacer};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
 /// Everything a running game needs from the app (the same for every game).
@@ -403,7 +403,6 @@ fn spaced_link(
         };
         let mut inner = connector.connect(&url);
         let mut permit = Some(permit);
-        let mut turn_held = true;
         let hold = tokio::time::sleep(spacer.hold_max());
         tokio::pin!(hold);
         loop {
@@ -412,9 +411,6 @@ fn spaced_link(
                 message = inner.rx.recv() => {
                     let message = message.unwrap_or(Incoming::Closed { code: None, no_pong: false });
                     let last = matches!(message, Incoming::Closed { .. });
-                    if matches!(message, Incoming::Opened | Incoming::Closed { .. }) {
-                        turn_held = false;
-                    }
                     match &message {
                         Incoming::Opened => {
                             if let Some(p) = permit.take() {
@@ -452,10 +448,9 @@ fn spaced_link(
                         break;
                     }
                 },
-                () = &mut hold, if turn_held => {
+                () = &mut hold, if permit.as_ref().is_some_and(Permit::holds_turn) => {
                     // A handshake that hangs keeps the others waiting no longer;
                     // how it went is still counted when it ends.
-                    turn_held = false;
                     if let Some(p) = permit.as_mut() {
                         p.release_turn();
                     }

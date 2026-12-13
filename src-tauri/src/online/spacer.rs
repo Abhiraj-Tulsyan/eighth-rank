@@ -81,6 +81,11 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// It still keeps the next game waiting.
+    pub fn holds_turn(&self) -> bool {
+        self.holding
+    }
+
     /// The next game may start (this opening is still going).
     pub fn release_turn(&mut self) {
         if std::mem::take(&mut self.holding) {
