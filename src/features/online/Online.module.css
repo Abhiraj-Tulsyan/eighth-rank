@@ -320,3 +320,216 @@
   background: var(--mantine-color-orange-6);
   box-shadow: none;
 }
+
+/*
+ * The online boards (docs/online-multi-game-plan.md §15): the main board, and
+ * the others in a rail on the right (wide windows), a row of cards above
+ * (smaller ones) or a drop-down (the smallest). Nothing moves by itself.
+ */
+.screen {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+.screen[data-layout="cards"],
+.screen[data-layout="menu"] {
+  flex-direction: column;
+}
+
+.mainBoard {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rail {
+  width: 236px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs);
+  border-left: 1px solid var(--mantine-color-default-border);
+  min-height: 0;
+}
+
+.railList {
+  flex: 1;
+  min-height: 0;
+}
+
+.railTools,
+.cardTools {
+  flex-shrink: 0;
+}
+
+.cards {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  min-width: 0;
+}
+
+.cardList {
+  flex: 1;
+  min-width: 0;
+}
+
+.menuShown {
+  flex: 1;
+  min-width: 0;
+  align-self: center;
+}
+
+/* A small board: one button; its pieces take no clicks or drags (read-only). */
+.thumb {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 6px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid var(--mantine-color-default-border);
+  /* The ring's room is always kept: Your move never moves anything. */
+  outline: 2px solid transparent;
+  outline-offset: -1px;
+  text-align: left;
+}
+
+.thumb:hover {
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+.thumb:focus-visible {
+  box-shadow: 0 0 0 2px var(--mantine-primary-color-filled);
+}
+
+/* Your move: a green ring, the only colour a board's state gets. */
+.thumb[data-your-move],
+.menuItem[data-your-move] {
+  outline-color: var(--mantine-color-green-6);
+}
+
+.thumb[data-compact] {
+  width: 156px;
+  flex-shrink: 0;
+}
+
+.thumbBoard {
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.thumbText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1.35;
+}
+
+.thumbName {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-weight: 600;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.thumbNameText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thumbState {
+  font-weight: 600;
+}
+
+.thumbDetail {
+  color: var(--mantine-color-dimmed);
+}
+
+.thumbClocks {
+  display: flex;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+  color: var(--mantine-color-dimmed);
+}
+
+.thumbMarks {
+  display: flex;
+  gap: 4px;
+  color: var(--mantine-color-dimmed);
+}
+
+.menuItem {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+
+/* Each board's colour dot (ten colours, never green or red: those mean something else). */
+.boardDot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--mantine-color-blue-6);
+}
+.boardDot[data-color="1"] {
+  background: var(--mantine-color-grape-6);
+}
+.boardDot[data-color="2"] {
+  background: var(--mantine-color-orange-6);
+}
+.boardDot[data-color="3"] {
+  background: var(--mantine-color-cyan-6);
+}
+.boardDot[data-color="4"] {
+  background: var(--mantine-color-pink-6);
+}
+.boardDot[data-color="5"] {
+  background: var(--mantine-color-violet-6);
+}
+.boardDot[data-color="6"] {
+  background: var(--mantine-color-yellow-6);
+}
+.boardDot[data-color="7"] {
+  background: var(--mantine-color-indigo-6);
+}
+.boardDot[data-color="8"] {
+  background: var(--mantine-color-gray-6);
+}
+.boardDot[data-color="9"] {
+  background: #8d6e63;
+}
+
+.boardHeader {
+  padding: 6px var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.waitingBoard {
+  display: flex;
+  justify-content: center;
+  padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+  height: 100%;
+  overflow: auto;
+}
+
+.waitingCard {
+  width: 100%;
+  max-width: 460px;
+}
+
+.home {
+  display: flex;
+  justify-content: center;
+  padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+}

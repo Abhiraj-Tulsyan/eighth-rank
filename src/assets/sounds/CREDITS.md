@@ -6,14 +6,16 @@ Every sound file shipped with 8th Rank, with its source and licence. A test chec
 There are five move sounds, the same for both sides: `move.wav` for every normal move,
 `capture.wav` for captures, `castle.wav` for castling, `check.wav` for check and
 `checkmate.wav` for checkmate; `wrong_move_puzzle.wav` for a move that is not the
-solution of a puzzle; and `game_over.wav` for a game that ends other than by checkmate
-(a resignation or a draw), played once the last move's sound has finished.
+solution of a puzzle; `game_over.wav` for a game that ends other than by checkmate
+(a resignation or a draw), played once the last move's sound has finished; and `chime.wav`, a
+soft chime when a friend moves on an online board that is not the main one.
 
 | File                                                                  | Source                                                                                   | Licence                                                | Changes                                                                      |
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | `move.wav`, `capture.wav`, `castle.wav`, `check.wav`, `checkmate.wav` | Supplied by the project owner, Abhiraj Tulsyan (original source to be added)             | Used with written permission held by the project owner | Silence at the start and end trimmed; the sound itself is unchanged          |
 | `wrong_move_puzzle.wav`                                               | Supplied by the project owner, Abhiraj Tulsyan, 2026-12-11 (original source to be added) | Used with written permission held by the project owner | Silence at the end trimmed (1.06 s to 0.52 s); the sound itself is unchanged |
 | `game_over.wav`                                                       | Supplied by the project owner, Abhiraj Tulsyan, 2026-12-11 (original source to be added) | Used with written permission held by the project owner | Silence at the start (0.4 s) and end trimmed; the sound itself is unchanged  |
+| `chime.wav`                                                           | Made for 8th Rank with ffmpeg, 2026-12-13 (the command below)                            | CC0 1.0 (a plain synthesised tone)                     | None                                                                         |
 
 The owner's original files were `move_piece.mp3` (→ `move.wav`), `capture.mp3`, `castle.mp3`,
 `check_sound.mp3` (→ `check.wav`), `check_mate.mp3` (→ `checkmate.wav`), `wrong_puzzle_move.wav`
@@ -26,3 +28,10 @@ ffmpeg -i <original> -af "silenceremove=start_periods=1:start_threshold=-50dB:st
 ```
 
 No pitch, speed or volume change.
+
+`chime.wav` is synthesised, not recorded: a 1046.5 Hz tone with a faint octave above it, a 4 ms
+start and a quick fade, 0.3 s:
+
+```
+ffmpeg -f lavfi -i "aevalsrc='0.5*(0.8*sin(2*PI*1046.5*t)+0.2*sin(2*PI*2093*t)*exp(-20*t))*exp(-12*t)*min(1\,t/0.004)*(1-t/0.3)':s=44100:d=0.3:c=stereo" -c:a pcm_s16le chime.wav
+```

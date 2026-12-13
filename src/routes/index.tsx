@@ -1,12 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { PlayPage } from "@/features/game/PlayPage";
-import { OnlineGame } from "@/features/online/OnlineGame";
-import { useOnlineStore } from "@/features/online/onlineStore";
+import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
 
-/** Play: an online game while one is open, otherwise the board (free, a computer game, a friend here). */
+/** Play: the board (free, a computer game, a friend here); while online boards are open, they are under Online. */
 function PlayRoute() {
-  const online = useOnlineStore((s) => s.session !== null && !s.session.hidden);
-  return online ? <OnlineGame /> : <PlayPage />;
+  const online = useOnlineStore(boardsShown);
+  return online ? <Navigate to="/online" replace /> : <PlayPage />;
 }
 
 export const Route = createFileRoute("/")({ component: PlayRoute });

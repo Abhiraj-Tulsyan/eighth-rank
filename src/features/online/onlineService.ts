@@ -12,7 +12,7 @@
  *   and Black stored as "You" and "Friend", the PGN with TimeControl and the
  *   clocks. No database change. Aborted games are not kept; a game decided by
  *   a flag or an abort is saved finished only once that is final.
- * - At start: whether a game is saved to return to.
+ * - At start: the games saved to return to.
  * - Closing the window during an online game: Rust holds it and tells the
  *   window, which asks first (`OnlineCloseConfirm`).
  */
@@ -20,7 +20,7 @@ import { describeOutcome, outcomeOf, resultOf } from "@/features/game/game";
 import { gameToPgn } from "@/features/game/pgn";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { commands, type GameInput } from "@/lib/bindings";
-import { online } from "./backend";
+import { type GameId, online } from "./backend";
 import { sideToMove } from "./log";
 import { endMessage } from "./messages";
 import { deadline } from "./onlineClock";
@@ -90,111 +90,128 @@ export interface OnlineServiceDeps {
   save?: (input: GameInput) => Promise<string>;
 }
 
-/** Starts the flag claims and the saving; returns how to stop them. */
+/**
+ * Starts the flag claims and the saving, for every board (shown or
+ * not: a friend's flag on a board not shown is still claimed, its moves still
+ * saved); returns how to stop them.
+ */
 export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
   const store = useOnlineStore;
 
-  // --- Saving: one at a time; what changed meanwhile is saved right after. ---
-  let saving = false;
-  let again = false;
-  let lastSaved: { game: number; json: string } | null = null;
-  async function flush(): Promise<void> {
-    if (saving) {
-      again = true;
+  // --- Saving: one at a time per board; what changed meanwhile is saved right after. ---
+  const saves = new Map<
+    GameId,
+    { saving: boolean; again: boolean; last: { game: number; json: string } | null }
+  >();
+  async function flush(id: GameId): Promise<void> {
+    const state = saves.get(id) ?? { saving: false, again: false, last: null };
+    saves.set(id, state);
+    if (state.saving) {
+      state.again = true;
       return;
     }
-    const session = store.getState().session;
+    const session = store.getState().boards[id]?.session;
     if (!session) return;
     const input = onlineGameInput(session);
     if (!input) return;
     const json = JSON.stringify({ ...input, id: null });
-    if (lastSaved?.game === session.game && lastSaved.json === json) return;
-    saving = true;
+    if (state.last?.game === session.game && state.last.json === json) return;
+    state.saving = true;
     try {
-      const id = await save(input);
-      lastSaved = { game: session.game, json };
+      const rowId = await save(input);
+      state.last = { game: session.game, json };
       if (session.savedId === null) {
-        store.getState().setSavedId(session.game, id);
+        store.getState().setSavedId(id, session.game, rowId);
         if (session.roomStartedAt !== null) {
-          const row = { startedAt: session.roomStartedAt, game: session.game, id };
+          const row = { startedAt: session.roomStartedAt, game: session.game, id: rowId };
           const settings = useSettingsStore.getState();
           void settings.update("onlineSavedGame", row);
           // Each game its own row (at most the ten games Rust holds, newest kept).
-          const gameId = store.getState().gameId;
-          if (gameId !== null) {
-            const rows = Object.entries({ ...settings.settings.onlineSavedGames, [gameId]: row }).slice(-10);
-            void settings.update("onlineSavedGames", Object.fromEntries(rows));
-          }
+          const rows = Object.entries({ ...settings.settings.onlineSavedGames, [id]: row }).slice(-10);
+          void settings.update("onlineSavedGames", Object.fromEntries(rows));
         }
       }
     } catch (err) {
       console.warn("the online game could not be saved:", err);
     } finally {
-      saving = false;
-      if (again) {
-        again = false;
-        void flush();
+      state.saving = false;
+      if (state.again) {
+        state.again = false;
+        void flush(id);
       }
     }
   }
 
-  // --- Flag claims ---
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  /** When the timer fires (local ms), to keep it while nothing that decides it changed. */
-  let armedAt: number | null = null;
-  let lastClaim = Number.NEGATIVE_INFINITY;
-  const disarm = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    armedAt = null;
+  // --- Flag claims, per board ---
+  const flags = new Map<
+    GameId,
+    { timer: ReturnType<typeof setTimeout> | null; armedAt: number | null; lastClaim: number }
+  >();
+  const disarm = (id: GameId) => {
+    const f = flags.get(id);
+    if (f?.timer) clearTimeout(f.timer);
+    if (f) Object.assign(f, { timer: null, armedAt: null });
   };
-  function arm(): void {
-    const { session, connection } = store.getState();
-    if (!session || session.ended || connection.state !== "connected") {
-      disarm();
+  function arm(id: GameId): void {
+    const board = store.getState().boards[id];
+    const session = board?.session;
+    if (!session || session.ended || board.connection.state !== "connected") {
+      disarm(id);
       return;
     }
     const state = stampedState(session);
     const toMove = sideToMove(state);
     // Only the friend's flag is claimed (their app is the one to move).
     if (toMove === null || toMove === session.you) {
-      disarm();
+      disarm(id);
       return;
     }
     const due = deadline(state.clock, toMove);
     if (due === null) {
-      disarm();
+      disarm(id);
       return;
     }
     // A claim on its way: wait for its stamp.
     if ([...session.unstamped, ...session.local.map((p) => p.body)].some((b) => b.type === "flagClaim")) {
-      disarm();
+      disarm(id);
       return;
     }
+    const f = flags.get(id) ?? { timer: null, armedAt: null, lastClaim: Number.NEGATIVE_INFINITY };
+    flags.set(id, f);
     // When the estimate of relay time passes the deadline; again a second after a claim stamped too early.
-    const at = Math.max(due - session.offset, lastClaim + 1000);
-    if (timer && armedAt === at) return;
-    disarm();
-    armedAt = at;
+    const at = Math.max(due - session.offset, f.lastClaim + 1000);
+    if (f.timer && f.armedAt === at) return;
+    disarm(id);
+    f.armedAt = at;
     const game = session.game;
-    timer = setTimeout(
+    f.timer = setTimeout(
       () => {
-        timer = null;
-        armedAt = null;
-        const current = store.getState().session;
-        if (!current || current.game !== game) return;
-        lastClaim = Date.now();
-        store.getState().claimFlag();
-        arm();
+        f.timer = null;
+        f.armedAt = null;
+        if (store.getState().boards[id]?.session?.game !== game) return;
+        f.lastClaim = Date.now();
+        store.getState().claimFlag(id);
+        arm(id);
       },
       Math.max(0, at - Date.now()),
     );
   }
 
   const unsubscribe = store.subscribe((state, previous) => {
-    if (state.session !== previous.session) void flush();
-    if (state.session !== previous.session || state.connection !== previous.connection) arm();
+    if (state.boards === previous.boards) return;
+    for (const [id, board] of Object.entries(state.boards)) {
+      const before = previous.boards[id];
+      if (board.session !== before?.session) void flush(id);
+      if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
+    }
+    // Boards gone: nothing of theirs is kept.
+    for (const id of Object.keys(previous.boards)) {
+      if (state.boards[id]) continue;
+      disarm(id);
+      flags.delete(id);
+      saves.delete(id);
+    }
   });
   void store.getState().loadSaved();
   // Closing the window during an online game: Rust holds it, and the window asks first.
@@ -212,7 +229,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   return () => {
     stopped = true;
     unsubscribe();
-    disarm();
+    for (const id of flags.keys()) disarm(id);
     stopListening?.();
   };
 }

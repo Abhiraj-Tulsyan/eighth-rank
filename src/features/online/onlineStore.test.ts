@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import {
   type OnlineBackend,
   type OnlineEvent,
@@ -32,7 +33,8 @@ import {
   yourTimeLeft,
 } from "./onlineStore";
 
-const store = () => useOnlineStore.getState();
+/** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
+const store = oneBoard;
 const session = () => {
   const s = store().session;
   if (!s) throw new Error("no session");
@@ -1500,7 +1502,7 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
   it("an invitation's Join with no game followed fails plainly", async () => {
     useOnlineStore.setState({
       join: { step: "invitation", code: "03RJ-0XDW-T5HA", setup: gameSetup(SETUP, 1), you: "black" },
-      gameId: null,
+      dialogGame: null,
     });
     await store().acceptJoin();
     expect(store().join).toMatchObject({ step: "failed", message: "No online game is running." });

@@ -14,6 +14,7 @@ import captureUrl from "@/assets/sounds/capture.wav?url";
 import castleUrl from "@/assets/sounds/castle.wav?url";
 import checkUrl from "@/assets/sounds/check.wav?url";
 import checkmateUrl from "@/assets/sounds/checkmate.wav?url";
+import chimeUrl from "@/assets/sounds/chime.wav?url";
 import gameOverUrl from "@/assets/sounds/game_over.wav?url";
 import moveUrl from "@/assets/sounds/move.wav?url";
 import wrongMoveUrl from "@/assets/sounds/wrong_move_puzzle.wav?url";
@@ -22,9 +23,18 @@ import type { Game, GameOutcome } from "@/features/game/game";
 /**
  * Five sounds for moves, the same for both sides (a move, a capture,
  * castling, check and checkmate), one for a move that is not the solution of
- * a puzzle, and one for a game that ends other than by checkmate.
+ * a puzzle, one for a game that ends other than by checkmate, and a soft
+ * chime when a friend moves on an online board not shown.
  */
-export type SoundKind = "move" | "capture" | "castle" | "check" | "checkmate" | "wrongMove" | "gameOver";
+export type SoundKind =
+  | "move"
+  | "capture"
+  | "castle"
+  | "check"
+  | "checkmate"
+  | "wrongMove"
+  | "gameOver"
+  | "chime";
 
 export const SOUND_KINDS: readonly SoundKind[] = [
   "move",
@@ -34,6 +44,7 @@ export const SOUND_KINDS: readonly SoundKind[] = [
   "checkmate",
   "wrongMove",
   "gameOver",
+  "chime",
 ];
 
 /** The file of each sound, in src/assets/sounds (and its name in sounds-local/). */
@@ -45,6 +56,7 @@ export const SOUND_FILES: Readonly<Record<SoundKind, string>> = {
   checkmate: "checkmate",
   wrongMove: "wrong_move_puzzle",
   gameOver: "game_over",
+  chime: "chime",
 };
 
 export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
@@ -55,6 +67,7 @@ export const BUILT_IN_SOUNDS: Readonly<Record<SoundKind, string>> = {
   checkmate: checkmateUrl,
   wrongMove: wrongMoveUrl,
   gameOver: gameOverUrl,
+  chime: chimeUrl,
 };
 
 /**
@@ -71,6 +84,7 @@ export const SOUND_GAIN: Readonly<Record<SoundKind, number>> = {
   checkmate: 1.056,
   wrongMove: 0.622,
   gameOver: 1.065,
+  chime: 1.002,
 };
 
 /** How long each built-in recording lasts, in milliseconds (sounds.test.ts checks them against the files). */
@@ -82,6 +96,7 @@ export const SOUND_LENGTH_MS: Readonly<Record<SoundKind, number>> = {
   checkmate: 217,
   wrongMove: 516,
   gameOver: 175,
+  chime: 300,
 };
 
 /** The gain for a sound: 1 for a local file being tried out, else the built-in one's. */

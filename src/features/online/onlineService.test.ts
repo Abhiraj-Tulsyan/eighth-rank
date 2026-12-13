@@ -5,12 +5,14 @@ import { gameFromPgn } from "@/features/game/pgn";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { type GameInput, mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
 import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
-import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
+import { type Session, setMonotonicClock, stampedState } from "./onlineStore";
 
-const store = () => useOnlineStore.getState();
+/** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
+const store = oneBoard;
 const session = (): Session => {
   const s = store().session;
   if (!s) throw new Error("no session");
@@ -217,7 +219,7 @@ describe("saving", () => {
     await createdGame();
     await play(["e2e4", "e7e5"]);
     await settle();
-    const first = useOnlineStore.getState().gameId as string;
+    const first = store().gameId as string;
     expect(useSettingsStore.getState().settings.onlineSavedGames).toEqual({
       [first]: { startedAt: session().roomStartedAt, game: 1, id: "row-1" },
     });

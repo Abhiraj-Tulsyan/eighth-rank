@@ -4,7 +4,6 @@ import { renderWithMantine } from "@/test/render";
 import { type CallAction, type OnlineBackend, setOnlineBackend } from "./backend";
 import { useCallStore } from "./callStore";
 import { OnlineCall } from "./OnlineCall";
-import { useOnlineStore } from "./onlineStore";
 
 const X = "0000000000000000000000000000000a";
 const Y = "0000000000000000000000000000000b";
@@ -19,7 +18,7 @@ describe("the call bar", () => {
         calls.push([game, action]);
       },
     } as unknown as OnlineBackend);
-    useCallStore.getState().take({
+    const idle = {
       available: "yes",
       phase: "idle",
       muted: false,
@@ -27,12 +26,13 @@ describe("the call bar", () => {
       hearing: false,
       notArriving: false,
       notice: null,
-    });
-    useOnlineStore.setState({ gameId: X });
-    renderWithMantine(<OnlineCall ended={false} />);
+    } as const;
+    useCallStore.getState().take(X, idle);
+    useCallStore.getState().take(Y, idle);
+    const { rerender } = renderWithMantine(<OnlineCall game={X} ended={false} />);
     await act(async () => fireEvent.click(screen.getByTestId("online-call-talk")));
     // The board switches to another game: the bar is drawn for it, and a press goes there.
-    act(() => useOnlineStore.setState({ gameId: Y }));
+    rerender(<OnlineCall game={Y} ended={false} />);
     await act(async () => fireEvent.click(screen.getByTestId("online-call-talk")));
     expect(calls).toEqual([
       [X, "talk"],

@@ -14,10 +14,11 @@ import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
 import { mockAppCommands } from "@/test/appCommands";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
 import { useCallStore } from "./callStore";
-import { setMonotonicClock, useOnlineStore } from "./onlineStore";
+import { setMonotonicClock } from "./onlineStore";
 
 let hooks: OnlineHooks;
 let backend: OnlineBackend;
@@ -87,7 +88,8 @@ afterEach(() => {
 });
 
 const settle = (ms = 20) => act(() => new Promise((done) => setTimeout(done, ms)));
-const store = () => useOnlineStore.getState();
+/** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
+const store = oneBoard;
 
 async function openApp(params = "") {
   if (params) install(params);
@@ -548,7 +550,7 @@ describe("the online game", () => {
       await openApp();
       await startGame();
       await move("e2", "e4");
-      const e4 = useOnlineStore.getState().session?.log.at(-1)?.stamp ?? 0;
+      const e4 = store().session?.log.at(-1)?.stamp ?? 0;
       hooks.holdHorizon();
       vi.setSystemTime(e4 + 601_000); // 10+0: Black's deadline is 600.5 s after e4
       await act(async () => store().claimFlag());
@@ -1173,7 +1175,7 @@ describe("the voice call", () => {
     });
     await settle();
     await act(async () => {
-      await useCallStore.getState().press("talk", useOnlineStore.getState().gameId);
+      await useCallStore.getState().press("talk", store().gameId);
     });
     expect(screen.getByTestId("online-call-error")).toHaveTextContent("A call is already on.");
     await friendDoes(() => hooks.friendLeaves());

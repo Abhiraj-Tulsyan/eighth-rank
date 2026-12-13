@@ -102,10 +102,10 @@ export interface OnlineBackend {
   /** Whether this build can play online at all. */
   readonly available: boolean;
   gate(): Promise<OnlineGate>;
-  /** A new game with a code to give the friend: its id. */
-  create(setup: OnlineSetup, onEvent: (event: GameEvent) => void): Promise<GameId>;
+  /** A new game with a code to give the friend: its id. `name`: only this computer knows it (none: the code's first group). */
+  create(setup: OnlineSetup, onEvent: (event: GameEvent) => void, name?: string | null): Promise<GameId>;
   /** A new game from the friend's code: its id. */
-  join(code: string, onEvent: (event: GameEvent) => void): Promise<GameId>;
+  join(code: string, onEvent: (event: GameEvent) => void, name?: string | null): Promise<GameId>;
   accept(id: GameId): Promise<void>;
   send(id: GameId, message: OnlineMessage): Promise<SentMessage>;
   /** A press on the call bar (Talk, Accept, Decline, Hang up, Mute, Unmute, Dismiss). */
@@ -121,6 +121,8 @@ export interface OnlineBackend {
   games(): Promise<OnlineGameInfo[]>;
   /** Shows a game again: the game as it is now, then every event after it, on `onEvent`. */
   resume(id: GameId, onEvent: (event: GameEvent) => void): Promise<void>;
+  /** Renames a game (only this computer knows names); empty or null: back to the code's first group. */
+  rename(id: GameId, name: string | null): Promise<void>;
   /**
    * "Copy diagnostics": versions, OS, connection state, latency, reconnect,
    * resend and gap counts, the last connection events. Never moves, the code or keys.
@@ -142,9 +144,8 @@ const channel = (onEvent: (event: GameEvent) => void): Channel<GameEvent> => {
 export const nativeOnline: OnlineBackend = {
   available: ONLINE_COMMANDS_READY,
   gate: () => commands.onlineGate(),
-  // Names are a later step (docs/online-multi-game-plan.md §8): the default, the code's first group.
-  create: (setup, onEvent) => commands.onlineCreate(setup, null, channel(onEvent)),
-  join: (code, onEvent) => commands.onlineJoin(code, null, channel(onEvent)),
+  create: (setup, onEvent, name) => commands.onlineCreate(setup, name ?? null, channel(onEvent)),
+  join: (code, onEvent, name) => commands.onlineJoin(code, name ?? null, channel(onEvent)),
   accept: async (id) => void (await commands.onlineAccept(id)),
   send: (id, message) => commands.onlineSend(id, message),
   call: async (id, action) => void (await commands.onlineCall(id, action)),
@@ -154,6 +155,7 @@ export const nativeOnline: OnlineBackend = {
   leave: async (id) => void (await commands.onlineLeave(id)),
   games: () => commands.onlineGames(),
   resume: async (id, onEvent) => void (await commands.onlineResume(id, channel(onEvent))),
+  rename: async (id, name) => void (await commands.onlineRename(id, name)),
   diagnostics: (id) => commands.onlineDiagnostics(id),
   async onCloseRequested(handler) {
     const unlisten = await listen(CLOSE_REQUESTED_EVENT, () => handler());

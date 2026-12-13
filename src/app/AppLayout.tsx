@@ -10,6 +10,7 @@ import {
   IconPuzzle,
   IconSchool,
   IconSettings,
+  IconWorld,
 } from "@tabler/icons-react";
 import { Link, useLinkProps, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId } from "react";
@@ -22,6 +23,7 @@ import { LEARN_SECTIONS } from "@/features/learn/LearnPage";
 import { useLearnStore } from "@/features/learn/learnStore";
 import { useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzlesStore";
 import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
+import { useOnlineStore, yourMoveCount } from "@/features/online/onlineStore";
 import { UserReportDialog } from "@/features/report/UserReportDialog";
 import { useReportIssueStore, useRequestFeatureStore } from "@/features/report/userReportStore";
 import { RequiredUpdate, useRequiredBlock } from "@/features/updates/RequiredUpdate";
@@ -31,6 +33,7 @@ import { StatusBar } from "./StatusBar";
 
 type Destination =
   | "/"
+  | "/online"
   | "/games"
   | "/analysis"
   | "/puzzles"
@@ -41,6 +44,7 @@ type Destination =
 
 const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Play", icon: <IconChess size={18} /> },
+  { to: "/online", label: "Online", icon: <IconWorld size={18} /> },
   { to: "/games", label: "Games", icon: <IconHistory size={18} /> },
   { to: "/analysis", label: "Analysis", icon: <IconChartLine size={18} /> },
   { to: "/puzzles", label: "Puzzles", icon: <IconPuzzle size={18} /> },
@@ -133,6 +137,23 @@ function DueBadge() {
   );
 }
 
+/** How many online boards wait for your move, next to Online (none: no badge). */
+function YourMoveBadge() {
+  const count = useOnlineStore(yourMoveCount);
+  if (!count) return null;
+  return (
+    <Badge
+      size="sm"
+      circle
+      color="green"
+      data-testid="nav-online-your-move"
+      aria-label={`${count} online ${count === 1 ? "board waits" : "boards wait"} for your move`}
+    >
+      {count}
+    </Badge>
+  );
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   // Asked again on every page change: a new day may have brought puzzles back.
@@ -172,7 +193,13 @@ export function AppLayout({ children }: { children: ReactNode }) {
                   key={item.to}
                   {...item}
                   active={pathname === item.to}
-                  badge={item.to === "/puzzles" ? <DueBadge /> : undefined}
+                  badge={
+                    item.to === "/puzzles" ? (
+                      <DueBadge />
+                    ) : item.to === "/online" ? (
+                      <YourMoveBadge />
+                    ) : undefined
+                  }
                 />
               ),
             )}

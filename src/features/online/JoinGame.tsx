@@ -2,6 +2,7 @@ import { Alert, Button, Group, Loader, Stack, Text, TextInput } from "@mantine/c
 import { useState } from "react";
 import { timeControlKind, timeControlName } from "@/features/game/clock";
 import type { Color } from "@/features/game/game";
+import { BoardName } from "./CreateGame";
 import { formatCode, normalizeCode, readCode } from "./code";
 import type { GameSetup } from "./log";
 import { canTryAgain, codeHint, endMessage } from "./messages";
@@ -24,11 +25,12 @@ function CodeForm() {
   const joinGame = useOnlineStore((s) => s.joinGame);
   const close = useOnlineStore((s) => s.closeDialog);
   const [input, setInput] = useState("");
+  const [name, setName] = useState("");
   const reading = readCode(input);
   // A typing mistake is caught here, before anything is sent (the check symbol).
   const hint = codeHint(reading) ?? (join.step === "form" ? join.error : null);
   const submit = () => {
-    if (reading.kind === "ok") void joinGame(reading.code);
+    if (reading.kind === "ok") void joinGame(reading.code, name);
   };
   return (
     <form
@@ -52,6 +54,7 @@ function CodeForm() {
           data-autofocus
           data-testid="online-code-input"
         />
+        <BoardName value={name} onChange={setName} />
         <Group justify="flex-end">
           <Button variant="default" onClick={close}>
             Cancel

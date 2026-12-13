@@ -248,6 +248,7 @@ describe("the shipped sound", () => {
       "castle.wav",
       "check.wav",
       "checkmate.wav",
+      "chime.wav",
       "game_over.wav",
       "move.wav",
       "wrong_move_puzzle.wav",
