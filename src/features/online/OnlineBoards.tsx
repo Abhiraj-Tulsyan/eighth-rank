@@ -314,8 +314,9 @@ function Switcher({ layout }: { layout: Layout }) {
   const main = useOnlineStore((s) => s.main);
   const show = useOnlineStore((s) => s.show);
   const calls = useCallStore((s) => s.calls);
-  // One timer for every clock on the screen.
-  const now = useTick(1_000);
+  // One timer for every clock on the screen (each drawing reads the time it is drawn at).
+  useTick(1_000);
+  const now = Date.now();
   useChime();
   const others = order.filter((id) => id !== main);
   const button = (id: GameId) => {

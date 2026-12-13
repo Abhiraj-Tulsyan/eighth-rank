@@ -69,6 +69,20 @@ describe("the call store", () => {
     expect(call().error).toBeNull();
   });
 
+  it("keeps each game's call apart: a view, a level or a refusal of one never shows on another", async () => {
+    const OTHER = "00000000000000000000000000000def";
+    const s = useCallStore.getState();
+    s.take(GAME, view("inCall"));
+    s.take(OTHER, view("ringing"));
+    s.level(GAME, false, 70, true);
+    expect(call(OTHER).view?.phase).toBe("ringing");
+    expect(call(OTHER).friend).toEqual({ level: 0, speaking: false });
+    refuse = "There is no call to answer.";
+    await s.press("accept", GAME);
+    expect(call(OTHER).error).toBeNull();
+    expect(games).toEqual([GAME]);
+  });
+
   it("says there is no game when the bar has none, and asks Rust nothing", async () => {
     await useCallStore.getState().press("talk", null);
     expect(pressed).toEqual([]);

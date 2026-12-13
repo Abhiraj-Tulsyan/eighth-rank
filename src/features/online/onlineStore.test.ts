@@ -19,17 +19,21 @@ const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1
 
 import { codeHint } from "./messages";
 import {
+  type Board,
   chatShown,
   chatWithLog,
   clockShown,
   gameSetup,
   isFinal,
   newChat,
+  nextYourMove,
   onlineGameInProgress,
+  type Session,
   setMonotonicClock,
   shownState,
   stampedState,
   useOnlineStore,
+  yourMoveCount,
   yourTimeLeft,
 } from "./onlineStore";
 
@@ -1506,5 +1510,177 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
     });
     await store().acceptJoin();
     expect(store().join).toMatchObject({ step: "failed", message: "No online game is running." });
+  });
+});
+
+describe("several boards (docs/online-multi-game-plan.md §15)", () => {
+  const s = () => useOnlineStore.getState();
+  /** Makes a board through the dialog (5+3, you `color`) that the friend joins: its id. */
+  async function board(color: "white" | "black", name: string | null = null): Promise<string> {
+    s().openDialog();
+    await settle(40);
+    await s().createGame({ timeControl: { minutes: 5, increment: 3 }, color }, name);
+    await settle();
+    hooks.friendJoins();
+    await settle();
+    return hooks.ids().at(-1) as string;
+  }
+  /** The friend of board `n` (the order they were made) moves. */
+  async function friendMoves(n: number, uci: string): Promise<void> {
+    hooks.select(n);
+    hooks.friendMove(uci);
+    await settle();
+  }
+
+  it("counts the boards waiting for your move", async () => {
+    await board("white");
+    await board("black");
+    await board("black");
+    expect(yourMoveCount(s())).toBe(1);
+    await friendMoves(2, "e2e4");
+    expect(yourMoveCount(s())).toBe(2);
+    // Your move made on the first: one fewer; a finished board never counts.
+    s().tryMove(hooks.ids()[0] as string, "e2", "e4");
+    await settle();
+    expect(yourMoveCount(s())).toBe(1);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    expect(yourMoveCount(s())).toBe(0);
+  });
+
+  it("keeps the order: making, finishing and closing boards never moves the others, nor the main board", async () => {
+    const [a, b, c] = [await board("white"), await board("white"), await board("white")];
+    expect(s().order).toEqual([a, b, c]);
+    s().show(a);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    expect(s().order).toEqual([a, b, c]);
+    expect(s().main).toBe(a);
+    // A code kept waiting on its board (Done), whose friend comes later: it starts where it is.
+    s().openDialog();
+    await settle(40);
+    await s().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    await settle();
+    s().keepWaiting();
+    const d = hooks.ids().at(-1) as string;
+    expect(s().order).toEqual([a, b, c, d]);
+    hooks.friendJoins();
+    await settle();
+    expect(s().boards[d]?.session).not.toBeNull();
+    expect(s().main).toBe(a);
+    await s().leave(b);
+    expect(s().order).toEqual([a, c, d]);
+    expect(s().main).toBe(a);
+  });
+
+  it("Next: your move goes to the next board after the main one, in order, round to the first", async () => {
+    const [a, b, c, d] = [
+      await board("black"),
+      await board("white"),
+      await board("black"),
+      await board("white"),
+    ];
+    s().show(c);
+    expect(nextYourMove(s())).toBe(d);
+    s().showNextYourMove();
+    expect(s().main).toBe(d);
+    expect(nextYourMove(s())).toBe(b);
+    await friendMoves(1, "e2e4");
+    expect(nextYourMove(s())).toBe(a);
+    s().show(b);
+    s().tryMove(b, "e2", "e4");
+    await settle();
+    s().tryMove(d, "e2", "e4");
+    await settle();
+    // Only the main board waits for you: Next has nowhere to go.
+    s().show(a);
+    expect(nextYourMove(s())).toBeNull();
+    s().showNextYourMove();
+    expect(s().main).toBe(a);
+  });
+
+  it("closing the main board makes the next one in order the main one (after the last: the first)", async () => {
+    const [a, b, c] = [await board("white"), await board("white"), await board("white")];
+    for (const n of [1, 2, 3]) {
+      hooks.select(n);
+      hooks.friendResigns();
+    }
+    await settle();
+    s().show(b);
+    await s().leave(b);
+    expect(s().main).toBe(c);
+    await s().leave(c);
+    expect(s().main).toBe(a);
+    await s().leave(a);
+    expect(s().main).toBeNull();
+    expect(s().order).toEqual([]);
+  });
+
+  it("drops what comes late for a closed board: no board comes back, nothing is shown", async () => {
+    const [a, b] = [await board("white"), await board("white")];
+    const channel: { send?: (e: import("./backend").GameEvent) => void } = {};
+    // Rust's channel of board b, as it was: a late event of its game after it was closed.
+    const flow = s().boards[b]?.flow ?? -1;
+    channel.send = (e) => s().take(e, flow);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    await s().leave(b);
+    const dropped = s().dropped;
+    channel.send({ game: b, life: 1, event: { type: "friend", here: false, lost: false, since: 1 } });
+    channel.send({
+      game: b,
+      life: 1,
+      event: { type: "log", game: 1, entries: [], settled: true, horizon: 1, friendBoard: null },
+    });
+    expect(s().boards[b]).toBeUndefined();
+    expect(s().order).toEqual([a]);
+    expect(s().dropped).toBe(dropped + 2);
+  });
+
+  it("a move keeps the id of the board it was made on, even when another board is picked right after", async () => {
+    const [a, b] = [await board("white"), await board("white")];
+    const sentTo: string[] = [];
+    setOnlineBackend({
+      ...backend,
+      send: (id, m) => {
+        sentTo.push(id);
+        return backend.send(id, m);
+      },
+    });
+    expect(s().main).toBe(b);
+    expect(s().tryMove(b, "e2", "e4")).toBe("played");
+    s().show(a);
+    await settle();
+    expect(sentTo).toEqual([b]);
+    expect(shownState(s().boards[b]?.session as Session).game.moves.map((m) => m.san)).toEqual(["e4"]);
+    expect(shownState(s().boards[a]?.session as Session).game.moves).toEqual([]);
+    // A promotion choice open on a board is dropped when another is picked: nothing is sent.
+    useOnlineStore.setState({
+      boards: {
+        ...s().boards,
+        [a]: {
+          ...(s().boards[a] as Board),
+          session: { ...(s().boards[a]?.session as Session), promotion: { from: "b7", to: "b8" } },
+        },
+      },
+    });
+    s().show(a);
+    s().show(b);
+    expect(s().boards[a]?.session?.promotion).toBeNull();
+    expect(sentTo).toEqual([b]);
+  });
+
+  it("names a board as typed, else by the code's first group; a rename shows at once", async () => {
+    const named = await board("white", "  Tuesday blitz ");
+    expect(s().boards[named]?.name).toBe("Tuesday blitz");
+    const plain = await board("white");
+    expect(s().boards[plain]?.name).toMatch(/^[0-9A-Z]{4}$/);
+    await s().rename(plain, "Rahul 2");
+    expect(s().boards[plain]?.name).toBe("Rahul 2");
+    await expect(s().rename(plain, "x".repeat(41))).rejects.toMatchObject({ message: /at most 40/ });
+    expect(s().boards[plain]?.name).toBe("Rahul 2");
   });
 });

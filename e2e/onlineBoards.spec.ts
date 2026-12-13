@@ -238,7 +238,7 @@ test.describe("switching boards", () => {
       ["e4d5", "c7c6"],
       ["d5c6", "g8f6"],
       ["c6b7", "b8d7"],
-    ]) {
+    ] as const) {
       const before = (await moves(page)).length;
       await clickMove(page, mine.slice(0, 2), mine.slice(2, 4));
       await expect.poll(async () => (await moves(page)).length).toBe(before + 1);

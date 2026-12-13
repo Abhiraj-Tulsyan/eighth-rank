@@ -17,8 +17,9 @@ import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
-import { useCallStore } from "./callStore";
-import { setMonotonicClock } from "./onlineStore";
+import { callOf, useCallStore } from "./callStore";
+import { summarize } from "./OnlineBoards";
+import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
 let backend: OnlineBackend;
@@ -1335,5 +1336,144 @@ describe("a game saved to return to", () => {
     fireEvent.click(screen.getByTestId("online-return-button"));
     await screen.findByTestId("online-game");
     await waitFor(() => expect(screen.getByTestId("game-status")).toHaveTextContent("Your move"));
+  });
+});
+
+describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
+  /** A wide window: the other boards in the rail, as thumbnails. */
+  beforeEach(() => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: Number(/min-width: (\d+)px/.exec(query)?.[1] ?? 99_999) <= 1440,
+          media: query,
+          onchange: null,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+  });
+
+  /** A second board (New board, you `color`), which the friend joins: it is the main board then. */
+  async function anotherBoard(color: "white" | "black") {
+    fireEvent.click(await screen.findByTestId("online-new-board"));
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    await within(dialog).findByText("Create a game");
+    fireEvent.click(within(dialog).getByText(color === "white" ? "White" : "Black"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+    await within(dialog).findByTestId("online-code-text");
+    await act(async () => hooks.friendJoins());
+    await settle();
+  }
+  const thumbnail = () => screen.getByTestId("online-thumbnail");
+  const state = () => within(thumbnail()).getByTestId("online-thumbnail-state");
+
+  it("is read-only: pressing or dragging its pieces never calls the move command; a click makes it the main board", async () => {
+    await openApp();
+    await startGame("white");
+    await anotherBoard("white");
+    const [first, second] = hooks.ids();
+    const sent: string[] = [];
+    setOnlineBackend({ ...backend, send: (id, m) => (sent.push(id), backend.send(id, m)) });
+    // e2 to e4 on the small board, pressed and dragged as a mouse does.
+    const pieces = thumbnail().querySelector("cg-board") as HTMLElement;
+    expect(pieces).not.toBeNull();
+    for (const [type, y] of [
+      ["mousedown", 70],
+      ["mousemove", 50],
+      ["mouseup", 50],
+      ["mousedown", 50],
+      ["mouseup", 50],
+    ] as const) {
+      fireEvent[type === "mousedown" ? "mouseDown" : type === "mousemove" ? "mouseMove" : "mouseUp"](pieces, {
+        clientX: 45,
+        clientY: y,
+        buttons: 1,
+      });
+    }
+    await settle();
+    expect(sent).toEqual([]);
+    expect(store().gameId).toBe(second);
+    fireEvent.click(thumbnail());
+    await settle();
+    expect(store().gameId).toBe(first);
+    expect(sent).toEqual([]);
+  });
+
+  it("says what it is to a screen reader: 'Board Rahul 2, your move, 9 minutes 10 left'", async () => {
+    await openApp();
+    await startGame("black");
+    await anotherBoard("white");
+    const [first] = hooks.ids();
+    await act(() => useOnlineStore.getState().rename(first as string, "Rahul 2"));
+    hooks.select(1);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    const board = useOnlineStore.getState().boards[first as string] as Board;
+    const session = board.session as NonNullable<Board["session"]>;
+    // 10+0: your clock started when it became your move here; 50 s later 9:10 is left.
+    expect(
+      summarize(board, callOf(useCallStore.getState(), first as string), session.turnSince + 50_000).label,
+    ).toBe("Board Rahul 2, your move, 9 minutes 10 left");
+    expect(thumbnail()).toHaveAttribute(
+      "aria-label",
+      expect.stringMatching(/^Board Rahul 2, your move, (9|10) minutes/),
+    );
+  });
+
+  it("shows its state in words; only Your move gets the ring", async () => {
+    await openApp();
+    await startGame("black");
+    await anotherBoard("white");
+    hooks.select(1);
+    const ring = () => thumbnail().hasAttribute("data-your-move");
+    expect(state()).toHaveTextContent("Friend's move");
+    expect(ring()).toBe(false);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    expect(state()).toHaveTextContent("Your move");
+    expect(ring()).toBe(true);
+    await friendDoes(() => hooks.friendAway());
+    expect(state()).toHaveTextContent("Friend away");
+    expect(ring()).toBe(false);
+    await friendDoes(() => hooks.friendBack());
+    await friendDoes(() => hooks.drop());
+    expect(state()).toHaveTextContent("Reconnecting");
+    await friendDoes(() => hooks.reconnect());
+    expect(state()).toHaveTextContent("Your move");
+    // The friend offers a draw, calls, and chats: small marks, named for screen readers.
+    await friendDoes(() => hooks.chatOpens());
+    await friendDoes(() => hooks.friendOffersDraw());
+    await friendDoes(() => hooks.friendCalls());
+    await friendDoes(() => hooks.friendChats("hi"));
+    const marks = within(thumbnail())
+      .getAllByTestId("online-thumbnail-mark")
+      .map((m) => m.getAttribute("aria-label"));
+    expect(marks).toEqual(["Draw offered", "Your friend is calling", "1 unread chat message"]);
+    await friendDoes(() => hooks.friendResigns());
+    expect(state()).toHaveTextContent("You won");
+    expect(ring()).toBe(false);
+    // A code kept waiting on its own board, with its time left.
+    await anotherBoard("white");
+    fireEvent.click(await screen.findByTestId("online-new-board"));
+    const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
+    await within(dialog).findByText("Create a game");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Done" }));
+    await settle();
+    const waiting = screen.getAllByTestId("online-thumbnail").at(-1) as HTMLElement;
+    expect(within(waiting).getByTestId("online-thumbnail-state")).toHaveTextContent("Waiting for a friend");
+    expect(waiting).toHaveTextContent("Code works 30 min more");
+    // It runs out before a friend comes; the game of the second board stops at the relay's problem.
+    await friendDoes(() => hooks.end({ kind: "codeExpired" }));
+    expect(within(waiting).getByTestId("online-thumbnail-state")).toHaveTextContent("Code ended");
+    hooks.select(2);
+    await friendDoes(() => hooks.end({ kind: "relayError" }));
+    expect(screen.getAllByTestId("online-thumbnail-state").map((s) => s.textContent)).toEqual([
+      "You won",
+      "Ended",
+      "Code ended",
+    ]);
   });
 });
