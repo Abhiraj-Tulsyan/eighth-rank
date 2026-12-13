@@ -621,10 +621,9 @@ struct Task {
     driving: bool,
     finished: bool,
     replay: Replay,
-    /// The last snapshot on disk (a rename writes it again with the new name).
+    /// The last snapshot on disk, while the game's file is there (a rename
+    /// writes it again with the new name).
     last_saved: Option<Box<SavedSession>>,
-    /// The game's file is there.
-    has_file: bool,
     /// Answers to send once the current batch of actions ran.
     after_batch: Vec<oneshot::Sender<()>>,
 }
@@ -753,7 +752,6 @@ impl Task {
             return false;
         }
         self.last_saved = Some(snapshot);
-        self.has_file = true;
         true
     }
 
@@ -763,7 +761,6 @@ impl Task {
         let id = self.ctx.id.clone();
         match tokio::task::spawn_blocking(move || disk.delete(&dir, &id)).await {
             Ok(Ok(())) => {
-                self.has_file = false;
                 self.last_saved = None;
             }
             Ok(Err(err)) => log::warn!("online: a game's file could not be removed: {err}"),
@@ -1075,7 +1072,6 @@ pub(crate) fn launch(
     queue: usize,
 ) -> (mpsc::Sender<Command>, tokio::task::JoinHandle<TaskEnd>) {
     let (tx, rx) = mpsc::channel(queue);
-    let has_file = begin.saved.is_some();
     let (media_tx, media_rx) = mpsc::unbounded_channel();
     let task = Task {
         ctx,
@@ -1094,7 +1090,6 @@ pub(crate) fn launch(
         finished: false,
         replay: Replay::default(),
         last_saved: begin.saved,
-        has_file,
         after_batch: Vec::new(),
     };
     let handle = tokio::spawn(run(task, begin.actions, begin.leave_now, rx, media_rx));
@@ -1181,7 +1176,7 @@ async fn run(
     }
     task.close_link(false);
     TaskEnd {
-        kept: task.has_file,
+        kept: task.last_saved.is_some(),
         attached: task.ctx.sink.attached(),
         last: task.replay.events(),
     }
