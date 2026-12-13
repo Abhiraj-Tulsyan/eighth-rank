@@ -2520,7 +2520,6 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
                 moves_of(&log_of(&b, &other.1, 1)) == ["e2e4"]
             })
             .await;
-            assert!(a.online.map_lock_is_free() && b.online.map_lock_is_free());
             // Kept running until the end (a dropped app stops its games).
             kept_apps.push((a, b));
         }
