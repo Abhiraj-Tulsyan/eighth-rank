@@ -1172,12 +1172,13 @@ impl Online {
     /// of the app must hold online play on this data folder.
     pub async fn rename(&self, env: Env, id: &GameId, name: Option<&str>) -> Result<(), String> {
         let name = check_name(name)?;
-        let running = {
+        let (running, before) = {
             let mut g = self.inner.lock();
             let Some(e) = g.map.get_mut(id) else {
                 return Err("There is no such online game.".into());
             };
-            match e.run {
+            let before = e.name.clone();
+            let running = match e.run {
                 Run::Running { .. } | Run::Restarting => {
                     // The task writes it (a restarted one takes it at its start).
                     e.name = name.clone();
@@ -1192,14 +1193,33 @@ impl Online {
                     false
                 }
                 Run::Busy => return Err(BUSY.into()),
-            }
+            };
+            (running, before)
         };
         if running {
-            return match self.inner.ask(id, |r| Command::Rename(name, r)).await {
+            return match self
+                .inner
+                .ask(id, |r| Command::Rename(name.clone(), r))
+                .await
+            {
                 Ok(()) => Ok(()),
-                // A restart takes the new name when it starts.
-                Err(e) if e == BUSY => Ok(()),
-                Err(e) => Err(e),
+                Err(err) if err == BUSY => {
+                    let mut g = self.inner.lock();
+                    match g.map.get_mut(id) {
+                        // A restart takes the new name when it starts.
+                        Some(e) if matches!(e.run, Run::Restarting) => Ok(()),
+                        // Its queue is full: the task never got it, so the
+                        // list keeps the name the file has.
+                        Some(e) => {
+                            if e.name == name {
+                                e.name = before;
+                            }
+                            Err(err)
+                        }
+                        None => Err(err),
+                    }
+                }
+                Err(err) => Err(err),
             };
         }
         let written = async {

@@ -2734,3 +2734,37 @@ async fn a_game_over_unseen_waits_with_its_summary_and_holds_no_place() {
     })
     .await;
 }
+
+/// Review 2, item 2: a rename that finds the game's command queue full is
+/// refused as busy (the window can try again) and changes nothing. Before,
+/// it answered Ok while the task never got the name: the list showed the
+/// new name, the file kept the old one, and later saves wrote it back.
+#[tokio::test(start_paused = true)]
+async fn a_rename_that_finds_the_queue_full_is_busy_and_changes_nothing() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = start_game(&a, &b).await;
+        let name_now = || {
+            futures_util::FutureExt::now_or_never(a.online.games(&a.env())).unwrap()[0]
+                .name
+                .clone()
+        };
+        let before = name_now();
+        // In one go, before the task takes any: the queue is full.
+        let fills =
+            futures_util::future::join_all((0..COMMAND_QUEUE).map(|_| a.online.test_log(&ia)));
+        let (_, renamed) = tokio::join!(fills, a.online.rename(a.env(), &ia, Some("Club night")));
+        assert_eq!(renamed, Err(BUSY.to_owned()));
+        assert_eq!(name_now(), before);
+        // With room in the queue it goes through, into the file too.
+        a.online
+            .rename(a.env(), &ia, Some("Club night"))
+            .await
+            .unwrap();
+        assert_eq!(name_now(), "Club night");
+        let file = saved::load_game(a.dir.path(), &ia).unwrap().unwrap();
+        assert_eq!(file.name.as_deref(), Some("Club night"));
+    })
+    .await;
+}
