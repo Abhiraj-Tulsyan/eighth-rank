@@ -1649,7 +1649,10 @@ async fn a_hanging_handshake_in_one_game_holds_the_others_10_seconds_at_most() {
         .await;
         let back = relay.now() - cut_at;
         assert!(
-            back <= (crate::online::spacer::HOLD_MAX.as_millis() as u64) + 2_000,
+            back <= (crate::online::transport::Timings::default()
+                .connect
+                .as_millis() as u64)
+                + 2_000,
             "the others waited {back} ms behind the hanging one"
         );
         for (i, ids) in pairs.iter().enumerate().skip(1) {
