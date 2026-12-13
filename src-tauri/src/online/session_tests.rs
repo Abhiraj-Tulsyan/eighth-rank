@@ -2602,6 +2602,38 @@ fn a_game_in_play_refused_4429_waits_a_minute_then_resumes() {
     }
 }
 
+/// Review 2, item 4: Leave during the wait after a 4429 keeps the wait
+/// (going now would only be refused again, and count against the network's
+/// limit), saves the Leave at once, and gives the leave its time after the
+/// wait: it goes when the minute is over.
+#[test]
+fn leave_during_the_wait_after_a_4429_keeps_the_wait() {
+    let mut net = Net::started(30, (20, 60));
+    let now = net.now;
+    let s = net.apps[1].session.as_mut().unwrap();
+    let refused = s.handle(
+        now,
+        Input::Closed {
+            code: Some(4429),
+            no_pong: false,
+        },
+    );
+    let at = retry_after(&refused).expect("a retry time");
+    let out = s.leave(now + 1_000);
+    assert!(s.is_leaving());
+    assert!(!connects(&out), "not before its minute");
+    assert!(
+        out.iter().any(|a| matches!(a, Action::Save(_))),
+        "saved at once"
+    );
+    let before = s.handle(at - 1, Input::Tick);
+    assert!(
+        !connects(&before) && ended_in(&before).is_none(),
+        "still leaving"
+    );
+    assert!(connects(&s.handle(at, Input::Tick)), "then it goes");
+}
+
 #[test]
 fn a_join_refused_4429_before_the_key_exchange_ends_with_try_again_in_a_minute() {
     // The person pressed Join: told at once (unchanged since 0.6.0).

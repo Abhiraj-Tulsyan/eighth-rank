@@ -404,7 +404,17 @@ impl Inner {
             }
             match result {
                 Ok(end) if !end.kept => {
-                    if end.attached || closing {
+                    // Left here: the window that pressed Leave has moved on,
+                    // so there is no end to keep for it.
+                    let left = end.last.iter().any(|e| {
+                        matches!(
+                            e,
+                            OnlineEvent::Ended {
+                                reason: OnlineEnd::Left
+                            }
+                        )
+                    });
+                    if end.attached || closing || left {
                         g.map.remove(id);
                     } else {
                         e.run = Run::Over { events: end.last };
@@ -854,7 +864,14 @@ impl Online {
         if g.closing {
             return Err(NOT_RUNNING.into());
         }
-        if g.map.len() >= MAX_GAMES {
+        // A game that ended unseen waits only for the window to take its
+        // end: its room is over, so it holds no place.
+        let places = g
+            .map
+            .values()
+            .filter(|e| !matches!(e.run, Run::Over { .. }))
+            .count();
+        if places >= MAX_GAMES {
             return Err(TOO_MANY.into());
         }
         // Checked again under the lock: two joins of one code at once.
@@ -1155,12 +1172,13 @@ impl Online {
     /// of the app must hold online play on this data folder.
     pub async fn rename(&self, env: Env, id: &GameId, name: Option<&str>) -> Result<(), String> {
         let name = check_name(name)?;
-        let running = {
+        let (running, before) = {
             let mut g = self.inner.lock();
             let Some(e) = g.map.get_mut(id) else {
                 return Err("There is no such online game.".into());
             };
-            match e.run {
+            let before = e.name.clone();
+            let running = match e.run {
                 Run::Running { .. } | Run::Restarting => {
                     // The task writes it (a restarted one takes it at its start).
                     e.name = name.clone();
@@ -1175,14 +1193,33 @@ impl Online {
                     false
                 }
                 Run::Busy => return Err(BUSY.into()),
-            }
+            };
+            (running, before)
         };
         if running {
-            return match self.inner.ask(id, |r| Command::Rename(name, r)).await {
+            return match self
+                .inner
+                .ask(id, |r| Command::Rename(name.clone(), r))
+                .await
+            {
                 Ok(()) => Ok(()),
-                // A restart takes the new name when it starts.
-                Err(e) if e == BUSY => Ok(()),
-                Err(e) => Err(e),
+                Err(err) if err == BUSY => {
+                    let mut g = self.inner.lock();
+                    match g.map.get_mut(id) {
+                        // A restart takes the new name when it starts.
+                        Some(e) if matches!(e.run, Run::Restarting) => Ok(()),
+                        // Its queue is full: the task never got it, so the
+                        // list keeps the name the file has.
+                        Some(e) => {
+                            if e.name == name {
+                                e.name = before;
+                            }
+                            Err(err)
+                        }
+                        None => Err(err),
+                    }
+                }
+                Err(err) => Err(err),
             };
         }
         let written = async {

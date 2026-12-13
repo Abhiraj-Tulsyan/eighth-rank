@@ -1227,7 +1227,10 @@ export type OnlineGameInfo_Deserialize = {
 	 *  expired): its end waits for the window ([`online_resume`] sends it).
 	 */
 	over: boolean,
-	/**  What a saved game holds (None for a code still waiting for its friend). */
+	/**
+	 *  What a saved game holds, or held last for one that is over (None for
+	 *  a code still waiting for its friend).
+	 */
 	saved?: SavedOnline | null,
 	life: number,
 };
@@ -1247,7 +1250,10 @@ export type OnlineGameInfo_Serialize = {
 	 *  expired): its end waits for the window ([`online_resume`] sends it).
 	 */
 	over: boolean,
-	/**  What a saved game holds (None for a code still waiting for its friend). */
+	/**
+	 *  What a saved game holds, or held last for one that is over (None for
+	 *  a code still waiting for its friend).
+	 */
 	saved: SavedOnline | null,
 	life: number,
 };

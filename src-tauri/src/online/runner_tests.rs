@@ -1124,3 +1124,41 @@ async fn a_damaged_file_is_reported_and_left_and_the_other_games_start() {
     a.wait_for("the move", |e| !last_log_in(e, 1).is_empty())
         .await;
 }
+
+/// Review 2, item 6: a game that gives up its own opening (it left, or
+/// reconnects anew) is no failure of the network: the next opening that
+/// reaches the relay has nothing to tell the other games.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_gives_up_its_opening_is_no_network_failure() {
+    use crate::online::spacer::{Priority, Spacer};
+    use crate::online::transport::{Connector, Link, LinkEnds};
+    /// Never answers (its ends kept, so the opening stays under way).
+    struct Silent(std::sync::Mutex<Vec<LinkEnds>>);
+    impl Connector for Silent {
+        fn connect(&self, _url: &str) -> Link {
+            let (link, ends) = Link::pair();
+            self.0.lock().unwrap().push(ends);
+            link
+        }
+    }
+    let spacer = Arc::new(Spacer::default());
+    let back = spacer.network_back();
+    let connector = Arc::new(Silent(std::sync::Mutex::default()));
+    let link = super::spaced_link(
+        spacer.clone(),
+        connector.clone(),
+        "ws://relay.test/v2/resume/AAAAA".into(),
+        Priority::Playing,
+    );
+    within("its opening under way", 10_000, async {
+        while connector.0.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    drop(link);
+    within("the next opening", 10_000, spacer.turn(Priority::Playing))
+        .await
+        .opened();
+    assert!(!back.has_changed().unwrap(), "nothing failed");
+}

@@ -425,6 +425,10 @@ fn spaced_link(
                         _ => {}
                     }
                     if incoming.send(message).await.is_err() || last {
+                        // Its game dropped the link meanwhile: given up, no failure.
+                        if let Some(p) = permit.take() {
+                            p.given_up();
+                        }
                         break;
                     }
                 }
@@ -438,8 +442,14 @@ fn spaced_link(
                             break;
                         }
                     }
-                    // The game dropped the link: dropping ours closes the socket.
-                    None => break,
+                    // The game dropped the link (given up, no failure):
+                    // dropping ours closes the socket.
+                    None => {
+                        if let Some(p) = permit.take() {
+                            p.given_up();
+                        }
+                        break;
+                    }
                 },
                 () = &mut hold, if turn_held => {
                     // A handshake that hangs keeps the others waiting no longer;
@@ -807,7 +817,13 @@ impl Task {
             room: Some(self.session.room()),
             role: Some(self.session.role()),
             holds_seat: self.session.holds_seat(),
-            saved: self.last_saved.as_deref().and_then(summary_of),
+            // What its file held last: kept once the file is gone, so a game
+            // that ended unseen can still be shown and saved to Games.
+            saved: self
+                .last_saved
+                .as_deref()
+                .and_then(summary_of)
+                .or_else(|| self.ctx.status.get().saved),
         });
     }
 

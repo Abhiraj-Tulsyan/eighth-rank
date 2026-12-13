@@ -299,6 +299,10 @@ async fn run(
         let deadline =
             pong_due.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(3600));
         tokio::select! {
+            // What came is read first: a game slow to take its frames can
+            // hold this socket past the pong's deadline, and the pong may
+            // be waiting behind them.
+            biased;
             incoming = ws.next() => match incoming {
                 // A full queue waits here: this socket is read no further
                 // until its game has taken what came (backpressure on this
@@ -529,6 +533,47 @@ mod tests {
             link.rx.recv().await,
             Some(Incoming::Text("still here".into()))
         );
+    }
+
+    /// Review 2, item 3: a game slow to take its frames holds this socket
+    /// past the pong's deadline while the relay's pong waits behind them.
+    /// Once the game takes them, the frames and the pong are read first: an
+    /// expired deadline never closes a line whose pong has come.
+    #[tokio::test]
+    async fn a_pong_that_waited_behind_a_full_queue_still_counts() {
+        const AFTER: u8 = 11;
+        let (url, _) = relay(|mut ws| async move {
+            use tokio::io::AsyncWriteExt;
+            for n in 0..READER_QUEUE as u8 {
+                ws.send(Message::Binary(vec![n].into())).await.unwrap();
+            }
+            // The app's ping, then (written by hand, so the pong comes after
+            // them) more frames than the full queue takes, then the pong.
+            while !matches!(ws.next().await, Some(Ok(Message::Ping(_)))) {}
+            let mut raw = Vec::new();
+            for n in 0..AFTER {
+                raw.extend_from_slice(&[0x82, 0x01, 100 + n]);
+            }
+            raw.extend_from_slice(&[0x8A, 0x00]);
+            ws.get_mut().write_all(&raw).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        })
+        .await;
+        let mut link = connector().connect(&url);
+        assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
+        // The game's queue is full, and the app pings.
+        while link.rx.len() < READER_QUEUE {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        link.tx.send(Outgoing::Ping).await.unwrap();
+        // The game takes nothing for three times the pong's deadline.
+        tokio::time::sleep(quick().pong_within * 3).await;
+        for _ in 0..READER_QUEUE + AFTER as usize {
+            assert!(
+                matches!(link.rx.recv().await, Some(Incoming::Binary(_))),
+                "a frame, not a close for a pong that came"
+            );
+        }
     }
 
     #[tokio::test]
