@@ -2530,3 +2530,39 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
     })
     .await;
 }
+
+/// Leave of a kept game whose file was damaged meanwhile (it can never be
+/// returned to): its file is deleted and it is forgotten; one whose file is
+/// gone is forgotten. Only then does Leave delete a file itself (review 3).
+#[tokio::test(start_paused = true)]
+async fn leaving_a_kept_game_whose_file_is_damaged_or_gone_forgets_it() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (damaged, _) = kept_game(&relay, &a, &b).await;
+        let (gone, _) = kept_game(&relay, &a, &b).await;
+        let damaged_file = saved::game_path(a.dir.path(), &damaged);
+        std::fs::write(&damaged_file, b"{ not a game").unwrap();
+        std::fs::remove_file(saved::game_path(a.dir.path(), &gone)).unwrap();
+        a.online.leave(a.env(), &damaged).await.unwrap();
+        a.online.leave(a.env(), &gone).await.unwrap();
+        assert!(!damaged_file.exists());
+        assert!(a.online.games(&a.env()).await.is_empty());
+    })
+    .await;
+}
+
+/// The online-test commands without an id act on the only running game.
+#[tokio::test(start_paused = true)]
+async fn the_test_commands_without_an_id_need_exactly_one_running_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        assert_eq!(a.online.only_running(), Err(NOT_RUNNING.to_owned()));
+        let one = start_game(&a, &b).await;
+        assert_eq!(a.online.only_running(), Ok(one.0));
+        start_game(&a, &b).await;
+        assert!(a.online.only_running().unwrap_err().starts_with("Several"));
+    })
+    .await;
+}
