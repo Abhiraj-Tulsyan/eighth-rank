@@ -807,7 +807,13 @@ impl Task {
             room: Some(self.session.room()),
             role: Some(self.session.role()),
             holds_seat: self.session.holds_seat(),
-            saved: self.last_saved.as_deref().and_then(summary_of),
+            // What its file held last: kept once the file is gone, so a game
+            // that ended unseen can still be shown and saved to Games.
+            saved: self
+                .last_saved
+                .as_deref()
+                .and_then(summary_of)
+                .or_else(|| self.ctx.status.get().saved),
         });
     }
 

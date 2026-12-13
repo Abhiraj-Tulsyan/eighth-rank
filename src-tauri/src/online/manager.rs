@@ -404,7 +404,17 @@ impl Inner {
             }
             match result {
                 Ok(end) if !end.kept => {
-                    if end.attached || closing {
+                    // Left here: the window that pressed Leave has moved on,
+                    // so there is no end to keep for it.
+                    let left = end.last.iter().any(|e| {
+                        matches!(
+                            e,
+                            OnlineEvent::Ended {
+                                reason: OnlineEnd::Left
+                            }
+                        )
+                    });
+                    if end.attached || closing || left {
                         g.map.remove(id);
                     } else {
                         e.run = Run::Over { events: end.last };
@@ -854,7 +864,14 @@ impl Online {
         if g.closing {
             return Err(NOT_RUNNING.into());
         }
-        if g.map.len() >= MAX_GAMES {
+        // A game that ended unseen waits only for the window to take its
+        // end: its room is over, so it holds no place.
+        let places = g
+            .map
+            .values()
+            .filter(|e| !matches!(e.run, Run::Over { .. }))
+            .count();
+        if places >= MAX_GAMES {
             return Err(TOO_MANY.into());
         }
         // Checked again under the lock: two joins of one code at once.

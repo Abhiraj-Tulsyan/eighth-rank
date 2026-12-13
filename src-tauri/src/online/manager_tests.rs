@@ -2676,3 +2676,61 @@ async fn a_late_stop_never_takes_back_a_claim_on_the_game() {
     })
     .await;
 }
+
+/// Review 2, item 1: a game that ends while no window has it waits for the
+/// window with what its file held (the window needs it to show the game and
+/// save its result to Games) and holds none of the ten places meanwhile;
+/// the window takes its end, and then it is forgotten. One this app left
+/// itself (a game kept on disk that no window had) is forgotten at once.
+#[tokio::test(start_paused = true)]
+async fn a_game_over_unseen_waits_with_its_summary_and_holds_no_place() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        // New ids and codes after the restart (seeded apart from the first copy's).
+        let a = a.restarted(seeded_config(5)).await;
+        a.online.load(&a.env()).await;
+        let rooms = rooms_of_a(&relay);
+        let listed =
+            || futures_util::FutureExt::now_or_never(a.online.games(&a.env())).unwrap_or_default();
+        for room in &rooms {
+            until("back", 30_000, || relay.live(0, room) == 1).await;
+        }
+        // The friend leaves game 1: it ends while no window has it.
+        b.online.leave(b.env(), &pairs[0].1).await.unwrap();
+        until("over", 30_000, || {
+            listed().iter().any(|g| g.id == pairs[0].0 && g.over)
+        })
+        .await;
+        let over = listed().into_iter().find(|g| g.id == pairs[0].0).unwrap();
+        assert!(over.saved.is_some(), "what its file held, for the window");
+        // Game 2 is kept (the relay failed its line three times), then left here.
+        for _ in 0..3 {
+            until("connected", 30_000, || relay.live(0, &rooms[1]) == 1).await;
+            relay.close_app(0, &rooms[1], 4500);
+        }
+        until("kept", 30_000, || {
+            listed().iter().any(|g| g.id == pairs[1].0 && !g.running)
+        })
+        .await;
+        a.online.leave(a.env(), &pairs[1].0).await.unwrap();
+        until("forgotten", 30_000, || {
+            !listed().iter().any(|g| g.id == pairs[1].0)
+        })
+        .await;
+        // The game over holds no place: ten new codes fit, an eleventh does not.
+        for _ in 0..MAX_GAMES {
+            a.create(setup()).await.unwrap();
+        }
+        assert_eq!(a.create(setup()).await.unwrap_err(), TOO_MANY);
+        // The window takes its end; then it is forgotten.
+        a.resume(&pairs[0].0).await.unwrap();
+        assert_eq!(
+            ended_of(&a.events_of(&pairs[0].0)),
+            Some(OnlineEnd::FriendLeft)
+        );
+        assert!(!listed().iter().any(|g| g.id == pairs[0].0));
+    })
+    .await;
+}

@@ -16,7 +16,8 @@ import { boardOfFen } from "./board";
 
 const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 
-import { codeHint } from "./messages";
+import { codeHint, endMessage } from "./messages";
+import { onlineGameInput } from "./onlineService";
 import {
   chatShown,
   chatWithLog,
@@ -1438,6 +1439,30 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
     expect(store().saved).toBeNull();
     // Shown, not resumed again.
     expect(asked).toEqual([id]);
+  });
+
+  it("takes the end of a game that ended before the window looked: its Games row says how it ended", async () => {
+    install("online=saved");
+    const real = backend;
+    const [game] = await real.games();
+    const id = game?.id as string;
+    setOnlineBackend({
+      ...real,
+      // Rust lists it over, with what its file held (review 2).
+      games: async () => [{ ...(game as NonNullable<typeof game>), running: false, over: true }],
+      resume: async (gid, onEvent) => {
+        await real.resume(gid, onEvent);
+        onEvent({ game: gid, life: 1, event: { type: "ended", reason: { kind: "friendLeft" } } });
+      },
+    });
+    await store().loadSaved();
+    await settle(60);
+    expect(store().gameId).toBe(id);
+    expect(session().hidden).toBe(true);
+    expect(session().ended).toEqual({ kind: "friendLeft" });
+    const row = onlineGameInput(session());
+    expect(row?.plyCount).toBe(2);
+    expect(row?.termination).toBe(endMessage({ kind: "friendLeft" }, true));
   });
 
   it("Leave it gives up the game Rust reconnected at start, by its id", async () => {

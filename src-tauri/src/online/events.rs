@@ -118,7 +118,8 @@ pub struct OnlineGameInfo {
     /// It ended while no window had its events (the friend left, its room
     /// expired): its end waits for the window ([`online_resume`] sends it).
     pub over: bool,
-    /// What a saved game holds (None for a code still waiting for its friend).
+    /// What a saved game holds, or held last for one that is over (None for
+    /// a code still waiting for its friend).
     pub saved: Option<SavedOnline>,
     pub life: u32,
 }
