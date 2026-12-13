@@ -860,6 +860,94 @@ Everything they started was stopped by process id.
   It ran under this session's AppArmor profile (`vscode`), which allows user
   namespaces.
 
+## 7. Several games at once: problems others hit, and the tests that answer them
+
+Written 2026-12-13 for 0.8.0's first step (docs/online-multi-game-plan.md §11,
+phases 1 and 2). One person on several boards makes **connections** the risk:
+each game's end-to-end connection must be isolated, so nothing that happens to
+one game's connection reaches another. Each row: a problem other people really
+reported (with the source), whether this design can hit it, and the test that
+injects it into **one** game and proves the other games' connections, logs
+(entries and relay stamps, from which both windows draw the clocks), chat and
+results are untouched. Tests are in `src-tauri/src/online/` unless named
+otherwise: `manager_tests.rs` (M), `sim_rooms.rs` (R), `session_tests.rs` (S),
+`spacer.rs` (Sp), `transport.rs` (Tr), `saved.rs` (F), and the window's
+`onlineStore.test.ts` (W).
+
+The exact isolation tests (M `isolated_*`) run four games and a waiting code
+between two apps (the same friend in all), in paused time, twice: without the
+fault and with it in one game. Every other game must end with byte-identical
+delivered logs, stamps, chat, relay clock, end and task lives; the faulty game
+must still end with both apps' logs equal. R does the same in the simulator
+with N rooms (each its own relay object and dice).
+
+### 7.1 Connections
+
+| # | Reported problem | Source | Can it hit us? | Test |
+|---|---|---|---|---|
+| N1 | One client that stops reading (a reset HTTP/2 connection) stalled move delivery for everyone in the game; a player lost on time | chess.com, https://chess.com/blog/chesscom/update-on-server-bugs-affecting-recent-events | Only through something shared. Each game has its own socket, task and bounded queues; a full writer queue drops that game's line only | M `isolated_a_slow_stalled_line`, `a_slow_disk_and_a_slow_line_in_one_game_delay_no_other` (real time: < 100 ms for the others), `isolated_a_full_command_queue`, `a_full_queue_answers_busy_for_that_game_only` |
+| N2 | A socket pool with one live socket: another screen took the game's socket, which stayed "Reconnecting" and lost on time; chat was bound to the wrong socket | lichess mobile, https://github.com/lichess-org/mobile/issues/3935, https://github.com/lichess-org/mobile/issues/1995 | No pool: a game's socket belongs to its task only | M `starting_and_leaving_other_games_never_touches_a_games_connection` (its room opens no new connection, one live), `chat_in_one_game_never_reaches_or_changes_another_with_the_same_friend` |
+| N3 | A half-open ("zombied") connection: heartbeats unanswered while TCP stays up; the client must notice and resume | Discord, https://docs.discord.com/developers/events/gateway; tokio-tungstenite, https://github.com/snapview/tokio-tungstenite/issues/241 | Yes, one game's line can go half-open. A late receipt asks for a ping; no pong in 10 s closes that line only; the game resumes | M `isolated_a_half_open_line`; Tr `a_relay_that_stops_answering_pings_is_given_up` |
+| N4 | The socket stayed open but nothing arrived and no disconnect showed; the clock ran out | lichess mobile, https://github.com/lichess-org/mobile/issues/3041 | As N3 | M `isolated_a_half_open_line` |
+| N5 | A move made while the player was disconnected never reached the board after the reconnect | lichess mobile, https://github.com/lichess-org/mobile/issues/2525 | No: frames are resent until acknowledged; the friend's frames held at the relay come after the resume | M `isolated_a_cut_line` (B moves while A is cut; both logs equal after) |
+| N6 | After a server restart the game stayed stale, the last move lost, no "reconnecting" shown | lichess, https://github.com/lichess-org/lila/issues/18351 | A room's object can restart (evicted, moved, redeployed): that game resumes with its ticket and stamp floor | M `isolated_one_rooms_object_restarting`; R `ten_rooms_on_one_address_survive_a_redeploy_a_network_change_a_sleep_and_a_crash` |
+| N7 | A deliberate-looking close after a cluster restart: clients never rejoined | Phoenix, https://github.com/phoenixframework/phoenix/issues/2251 | 1001 (a restart) and 4500 resume; only final codes end a game | M `isolated_one_rooms_object_restarting`, `isolated_relay_errors`, `isolated_the_relay_giving_up_on_one_game` (the third 4500 ends that game only, kept) |
+| N8 | Messages buffered while offline sent all at once on reconnect, arriving twice | socket.io, https://github.com/socketio/socket.io/issues/3414 | The relay may forward a frame twice; duplicates are dropped by (sender, seq) | M `isolated_frames_doubled_in_one_room` |
+| N9 | After reconnects the client held 2–4 live sockets, each delivering every message | socket.io, https://github.com/socketio/socket.io/issues/430 | A game drops its old link before it opens a new one | M `ten_games_reconnect_one_opening_at_a_time_games_in_play_first` (exactly one live connection per game after the storm), `starting_and_leaving_other_games_never_touches_a_games_connection` |
+| N10 | Backoff reset as soon as the socket connected, with no jitter: synchronized waves kept the server down | Convex / T3 Chat, https://news.convex.dev/how-convex-took-down-t3-chat-june-1-2025-postmortem/ | The backoff resets only when the relay seats the game, not on an open socket; jitter ±20 %; the spacer spreads openings; 20 a minute | M `a_relay_that_keeps_closing_one_game_never_makes_it_spin` (an open socket closed before the seat: the backoff still grows, ≤ 10 tries a minute, the others play), `ten_games_reconnect_one_opening_at_a_time_games_in_play_first`; Sp `never_more_than_the_budget_a_minute`; R door tests |
+| N11 | The server refreshes connections every few hours; clients must survive it in the middle of anything | Slack, https://docs.slack.dev/apis/events-api/using-socket-mode | As N6/N7 | M `isolated_one_rooms_object_restarting` (two restarts), R (two redeploys) |
+| N12 | Timers throttled while a laptop slept; messages sent on the dead connection after waking were lost | socket.io, https://github.com/socketio/socket.io/issues/5135 | The transport pings at once when the wall clock jumps; unacknowledged frames are resent | R `AllFault::Sleep` in the ten-room test; the transport's clock check (unchanged) |
+| N13 | Reconnect storms after a network change (Wi-Fi to hotspot, VPN, sleep): many clients at once | RFC 6455 §4.1 (one CONNECTING at a time), https://www.rfc-editor.org/rfc/rfc6455.html; Discord's identify limits (N3's source) | Ten games lose their sockets together | M `ten_games_reconnect_one_opening_at_a_time_games_in_play_first` (never two openings at once; games in play first; back within 0.6 s + 10 × 0.2 s); R `ten_rooms_on_one_address_…` (both players on one address, the relay's 30/min limit on: 4429s met and waited out, no room ends) |
+| N14 | One game refused at the door (4429) | design §5.6; the relay's limit, https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ | Yes. That game waits 60–70 s; a waiting code is never ended by it | M `a_4429_makes_that_game_wait_60_to_70_seconds_and_never_ends_a_waiting_code`, `isolated_a_4429_on_one_game`; S `a_waiting_code_refused_4429_waits_a_minute_and_is_never_ended`, `a_game_in_play_refused_4429_waits_a_minute_then_resumes`, `a_join_refused_4429_before_the_key_exchange_ends_with_try_again_in_a_minute` |
+| N15 | A DNS lookup or TLS handshake that hangs in one connection | (the coordinator's list; tokio-tungstenite has no timeouts of its own, N3's source) | Yes: before this step the DNS lookup had no time limit, and with the spacer one hung lookup would hold every game's reconnect. **Fixed**: the lookup is bounded by the connect time, and the spacer gives the next game its turn after 25 s whatever the first is doing | M `a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most`; Tr `an_address_that_does_not_answer_is_left_for_the_next` |
+| N16 | One game's key exchange fails (a wrong code typed) | — | The joiner's exchange fails; the creator shows a new code | M `isolated_a_failed_key_exchange` |
+| N17 | A resume landing on the wrong game; frames of one game shown on another board | (no such report found for lichess; the closest are N2 and LI-5, https://github.com/lichess-org/mobile/issues/640) | A game's task builds its URL from its own room; its ticket's MAC names its room; frames are sealed with the room's keys | M `frames_and_tickets_of_one_game_given_to_another_change_nothing` (the friend's game-1 frames given to game 2: dropped, one report, game 2's log unchanged; a game-1 ticket in game 2's room: 4403), `ten_games_reconnect_…` (each game reopens its own room only) |
+| N18 | A shared resource as a single point: the runtime, the TLS config, the connector, a DNS cache, the spacer, the app lock, the window's channel | design §5 | The runtime: saves run on blocking threads (N19). TLS config: built per connection, nothing shared. DNS: looked up per attempt, no cache. The spacer: bounded hold (N15). The app lock: once per app (M `a_second_copy_cannot_run_a_session_that_is_running` in `runner_tests.rs`). The window: one channel per game; events of another game or an older life are dropped | W `several games in Rust, one shown here …` (5 tests); M `the_map_is_free_while_a_game_waits_on_its_disk` |
+
+### 7.2 Async Rust
+
+| # | Reported problem | Source | Can it hit us? | Test |
+|---|---|---|---|---|
+| T1 | A mutex guard held across `.await`: deadlock | Tokio, https://tokio.rs/tokio/tutorial/shared-state | The manager's map, the spacer and each sink use `std::sync::Mutex` held for a few lines. `#![deny(clippy::await_holding_lock)]` in `online/`. **Found** while testing: the test disk held its own lock across a slow save (an `if let` temporary), stalling every game's save behind it; fixed in the test kit, and the same pattern looked for in the app | M `the_map_is_free_while_a_game_waits_on_its_disk` (real time, one thread: the list and another game answer while one game's save takes 1.5 s); clippy in `pnpm check` |
+| T2 | `select!` branches that are not cancel-safe lose data | Tokio, https://docs.rs/tokio/latest/tokio/macro.select.html; Oxide RFD 400, https://rfd.shared.oxide.computer/rfd/400 | The game loop selects only on channel receives and sleeps (cancel-safe); work happens in the branch bodies. The loop is `biased`, so a game's story depends only on what happens to it | M the `isolated_*` tests (every message exactly once on both sides), `many_commands_at_once_to_one_game_and_to_several` |
+| T3 | "Futurelock": a borrowed future holding a place in a bounded queue while another branch waits on the same resource | Oxide RFD 609, https://rfd.shared.oxide.computer/rfd/609 | The connection forwarder never waits on the transport's queue (a full queue means a broken line), so no cycle of bounded queues exists; a game that stops waiting for its turn leaves the spacer's queue | Sp `a_game_that_stops_waiting_leaves_the_queue`; M `a_full_queue_answers_busy_for_that_game_only` |
+| T4 | Blocking work (file I/O) on the runtime starves other tasks | Alice Ryhl, https://ryhl.io/blog/async-what-is-blocking/ | Saves were `fsync`s inside the task. **Changed**: `spawn_blocking`, awaited by the game itself (saved before sent, exactly) | M `a_slow_disk_and_a_slow_line_in_one_game_delay_no_other`, `isolated_a_slow_disk`, `isolated_a_failing_disk` |
+| T5 | Shutdown: spawned tasks dropped at their next yield; a final save may never happen; blocking tasks cannot be aborted | Tokio, https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html | A save in progress finishes (blocking task); a game never sends what it has not saved. Not changed: a save that hangs for ever would hold the app's exit | M `closing_the_app_during_moves_in_every_game_keeps_each_game_whole` |
+| T6 | A panicked task vanishes silently (a dropped `JoinHandle`) | Tokio, https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html | Release builds now unwind; the supervisor awaits each game's handle, restarts it from its file (life + 1) at most 3 times in 10 minutes, then stops it, keeps it and reports it | M `a_game_whose_task_panics_restarts_from_its_file_three_times_then_stops`, `panics_older_than_ten_minutes_do_not_count_toward_the_three`, `a_panic_while_saving_restarts_the_game_from_its_last_complete_file`, `a_waiting_code_whose_task_panics_has_no_file_and_is_stopped`, `isolated_a_panic` |
+| T7 | A panic while a `std::sync::Mutex` is held poisons it for every later user | Rust std, https://doc.rust-lang.org/std/sync/struct.Mutex.html | Every shared lock is taken with `unwrap_or_else(PoisonError::into_inner)`. **Found and fixed**: with unwinding, the panic report's per-thread context (a game's diary) stayed set after a panic, so a later report on that thread could carry another game's diary | `error_reports/tests.rs` `a_panic_inside_a_context_takes_its_lines_off_the_thread`; M (a new game starts after four panics) |
+| T8 | Suspend: monotonic clocks and timers behave differently per OS | https://github.com/tokio-rs/tokio/issues/3185 | Unchanged by this step (the transport's wall-clock check) | R `AllFault::Sleep` |
+| T9 | Unbounded channels grow without limit behind a slow consumer | Tokio, https://docs.rs/tokio/latest/tokio/sync/mpsc/fn.unbounded_channel.html | **Changed**: a game's command queue (32), its connection's writer (64) and reader (64) are bounded. Still unbounded: a call's voice-channel events (voice is not part of this step) | M `a_full_queue_answers_busy_for_that_game_only`, `isolated_a_full_command_queue` |
+
+### 7.3 Files and the database
+
+| # | Reported problem | Source | Can it hit us? | Test |
+|---|---|---|---|---|
+| D1 | Zero-length files after a crash (rename without fsync) | https://bugs.launchpad.net/ubuntu/+source/linux/+bug/317781; https://lwn.net/Articles/457667/ | Each game's file: temp, fsync, folder fsync, rename, folder fsync (unchanged) | F `a_crash_before_the_rename_keeps_the_last_complete_save`, `a_move_cut_short_by_a_crash_is_finished_never_doubled` |
+| D2 | fsync errors reported once ("fsyncgate") | https://wiki.postgresql.org/wiki/Fsync_Errors | A failed save sends nothing; the session saves its whole state again later (a new temporary file), never retries the old one | M `isolated_a_failing_disk` |
+| D3 | Windows: rename over a file another program holds open fails ("Access is denied") | https://forum.rclone.org/t/windows-vfscache-failed-cache-rename-over-an-open-handle-returns-errc-0-success-silently-losing-atomic-temp-rename-saves/54004; https://github.com/rust-lang/rustup/issues/2441 | The app never holds a game's file open; another program could. The save then fails and is retried as D2, never reported as saved | as D2 (no Windows-only test) |
+| D4 | A garbage config file crashed the app | https://github.com/sindresorhus/conf/issues/152 | A damaged game file is skipped and reported; the other games start | `runner_tests.rs` `resuming_with_nothing_saved_or_a_damaged_file_says_so`; F `a_damaged_newer_or_copied_file_is_named_so` |
+| D5 | SQLite `SQLITE_BUSY` on read-then-write transactions in WAL; WAL growth | https://simonwillison.net/2025/Feb/17/sqlite-busy/; https://www.sqlite.org/wal.html | Not touched by this step: Games rows are written as in 0.7.0, through one connection, one at a time | — |
+
+### 7.4 The relay (Cloudflare Durable Objects)
+
+The relay's own tests are another branch's work. What the app does about
+these reports:
+
+| # | Reported problem | Source | What the app does | Test |
+|---|---|---|---|---|
+| C1 | Two instances of one Durable Object; duplicate or reordered frames | https://developers.cloudflare.com/durable-objects/platform/known-issues/ | Drops duplicates by (sender, seq); orders by stamp | M `isolated_frames_doubled_in_one_room` |
+| C2 | A deploy or an eviction disconnects every WebSocket; in-memory state is lost on hibernation | https://developers.cloudflare.com/durable-objects/best-practices/websockets/ | Every game resumes, spaced | R `ten_rooms_on_one_address_…` (redeploys), M `isolated_one_rooms_object_restarting` |
+| C3 | Close frames not answered; closes noticed late | https://github.com/cloudflare/workerd/issues/8426, https://github.com/cloudflare/workerd/issues/7566, https://github.com/cloudflare/workerd/issues/8243 | The app's transport does not wait for the relay's answer to its close; the friend's presence comes from the relay's own timestamps | (transport unchanged) |
+| C4 | The Rate Limiting binding is per location and eventually consistent | https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/ | The app never relies on exact counts: its own budget (20 a minute) and a 60–70 s wait after a 4429. The simulator counts a refused try toward the limit (the stricter case) | R the door tests |
+
+### 7.5 Chess logic reports (kept where they are about delivery)
+
+| # | Reported problem | Source | Test |
+|---|---|---|---|
+| L1 | Crossing rematch offers started no game | https://github.com/lichess-org/mobile/issues/4030 | 0.7.0's G3 tests; M `rematches_crossing_two_rooms_at_once_start_only_in_their_own_rooms` |
+| L2 | A slow accept, retried, started several games | https://github.com/lichess-org/lila/issues/5566 | M `the_same_code_twice_and_your_own_code_are_refused_at_once` (two joins of one code at the same instant: one game) |
+| L3 | A stale copy of a game shown after opening it from a notification | https://github.com/lichess-org/mobile/issues/640 | `online_resume` sends a running game as it is now (the latest of each kind of event): M `each_game_has_its_own_file_and_every_game_comes_back_by_itself_after_a_restart` |
+
 ## Sources
 
 | | Source |

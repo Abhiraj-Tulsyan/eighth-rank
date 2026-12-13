@@ -12,6 +12,35 @@ so their TypeScript types are generated into `src/lib/bindings.ts`
 `number`). The type names below are the generated ones. Errors are the usual `CommandError` `{ kind, message }`; online play
 adds the kind `"online"`.
 
+## Several games at once (0.8.0)
+
+Rust runs up to **10 online games at once** (docs/online-multi-game-plan.md),
+each in its own task with its own connection, room, keys, timers, chat, call
+and file. So:
+
+- **Every game has an id**: `GameId`, 32 lowercase hex digits (128 random
+  bits), made by Rust. It is local to this computer: never sent to the relay or
+  the friend, never in a report. It is not the room. A command with something
+  that is not an id is refused by its shape.
+- **Every command names its game** (`id`), except the gate, the device list
+  and choice, and closing the window.
+- **Every event says which game** it is about, and which **life** of that
+  game's task: `GameEvent = { game: GameId; life: number; event: OnlineEvent }`.
+  A game's task that fails (a panic: a bug in 8th Rank) is started again by
+  Rust from the game's file, with life + 1, at most 3 times in 10 minutes; after
+  that the game stops (`ended { kind: "stopped" }`), stays on disk and is
+  reported. The window applies an event only to the game of its id, and drops
+  one of an older life than the game's (and any event of a channel it gave up).
+- **The 11th game** (create or join) is refused: "You have 10 online games.
+  Finish or leave one first." Codes still waiting for their friend, finished
+  games whose room is still open and games kept to return to all count.
+- **At start every saved game reconnects by itself**; its events wait for a
+  window to attach (`online_resume`).
+- **Names** stay on this computer (in the game's file): the default is the
+  code's first group (`7KQ2`), the same on both apps.
+- The window shows one game at a time in 0.8.0's first step; the list of games
+  comes next.
+
 ## Who decides what
 
 - **Rust:** the code, the key exchange, encryption, delivery (each message
@@ -50,11 +79,14 @@ type OnlineGate =
 `online_create` and `online_join` run the gate again themselves (a result from the
 last 10 minutes is reused) and fail with kind `"online"` if it is not `ok`.
 
-### `online_create(setup: OnlineSetup, onEvent: Channel<OnlineEvent>) → void`
+### `online_create(setup: OnlineSetup, name: string | null, onEvent: Channel<GameEvent>) → GameId`
 
-Makes a code and waits for the friend. Events follow on `onEvent`: first
-`waiting` (with the code to show), then `joining`, `started`, … Fails with kind
-`"online"` when a game is already running or saved ("one game at a time").
+Makes a code and waits for the friend; the new game's id. Events follow on
+`onEvent`: first `waiting` (with the code to show), then `joining`, `started`,
+… (the first may come before the command answers). `name`: only this computer
+knows it (null: the code's first group). Fails with kind `"online"` at the
+11th game, or when another copy of 8th Rank runs online play on this data
+folder ("Online play is open in another 8th Rank window.").
 
 ```ts
 type OnlineSetup = {
@@ -64,20 +96,23 @@ type OnlineSetup = {
 type ColorChoice = "white" | "black" | "random";
 ```
 
-### `online_join(code: string, onEvent: Channel<OnlineEvent>) → void`
+### `online_join(code: string, name: string | null, onEvent: Channel<GameEvent>) → GameId`
 
-Joins with a typed code. The code is checked first (see [Codes](#codes)): a
-typing mistake fails at once with kind `"invalidInput"`, before anything is
-sent. Then: `invitation` (the setup, to show "5+3, you play Black" and the Join
+Joins with a typed code; the new game's id. The code is checked first (see
+[Codes](#codes)): a typing mistake fails at once with kind `"invalidInput"`,
+before anything is sent. A code of one of this computer's own games is refused
+at once ("This is the code of your own game '7KQ2'. Send it to your friend."),
+and so is a code already joined ("You already joined this game: '7KQ2'.").
+Then: `invitation` (the setup, to show "5+3, you play Black" and the Join
 button), or `ended` (wrong code, not in use, busy, …).
 
-### `online_accept() → void`
+### `online_accept(id: GameId) → void`
 
 The joiner pressed **Join** after `invitation`. Then `started` follows.
 
-### `online_send(message: OnlineMessage) → SentMessage`
+### `online_send(id: GameId, message: OnlineMessage) → SentMessage`
 
-Sends one message of the current game. Rust saves it to disk before it leaves,
+Sends one message of the game's current game (the room's latest, after rematches). Rust saves it to disk before it leaves,
 resends it until the friend's app acknowledges it, and adds it to the log at
 once (`log` follows, with this entry's `stamp: null` until the relay's stamp
 is known).
@@ -101,7 +136,9 @@ type OnlineMessage =
 type SentMessage = { game: number; seq: number }; // seq 0 for flagClaim (not logged)
 ```
 
-Fails with kind `"online"` when no game is running, when the message is not
+Fails with kind `"online"` when that game is not running ("No online game is
+running."), when its queue of commands is full ("That online game is busy. Try
+again in a moment."; other games are not affected), when the message is not
 well formed (`uci` must be `[a-h][1-8][a-h][1-8]` plus an optional `q r b n`;
 `board` 16 lowercase hex digits: the fingerprint of the board after the move,
 docs/online-play.md §7 "The board check"),
@@ -121,7 +158,7 @@ back in the log like any other entry; it is never part of the game (`log.ts`
 leaves it out). An entry restored from the session file has `text: ""`: the
 file keeps a chat's place, never its words; show nothing for it.
 
-### `online_chat(action: ChatAction) → void`
+### `online_chat(id: GameId, action: ChatAction) → void`
 
 A press on the chat's header (chat asks first; `src-tauri/src/online/chat.rs`):
 `"invite" | "accept" | "decline" | "cancel" | "end" | "dismiss"` (`cancel`
@@ -135,7 +172,7 @@ open. Invite your friend to chat first."). A friend's chat message that arrives
 while chat is not open comes in the log with `text: ""`, like one restored from
 the session file: show nothing for it.
 
-### `online_call(action: CallAction) → void`
+### `online_call(id: GameId, action: CallAction) → void`
 
 A press on the call bar ([voice-channel-plan.md](voice-channel-plan.md)):
 `"talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | "dismiss"`
@@ -158,27 +195,27 @@ codes when no sound server runs). Works with no game running.
 
 A device was chosen in the popover (the window has saved it already, as the
 settings `call.microphone` / `call.speaker`; `null` is the system's default): a
-call on switches to it at once, without dropping. With no call it does nothing;
-the next call opens the saved devices.
+call on (in any game) switches to it at once, without dropping. With no call it
+does nothing; the next call opens the saved devices.
 
-### `online_leave() → void`
+### `online_leave(id: GameId) → void`
 
-Ends online play for this room, whatever its state: the creator cancels the code,
-the joiner declines the invitation, a player leaves after (or during) a game.
-Rust sends `leave` to the friend (best effort, up to 3 s), closes the connection
-and deletes the saved session. The game itself is the window's to save (in
-Games, as an unfinished game if it was not over). `ended { reason: { kind:
-"left" } }` follows. Also works with no session running but one saved (the
-start screen's "Leave" for a saved game).
+Ends online play for that game's room, whatever its state: the creator cancels
+the code, the joiner declines the invitation, a player leaves after (or during)
+a game. Rust sends `leave` to the friend (best effort, up to 3 s), closes the
+connection and deletes the game's file. The game itself is the window's to save
+(in Games, as an unfinished game if it was not over). `ended { reason: { kind:
+"left" } }` follows. Also works for a game kept on disk and not running (it is
+started only to tell the friend). An id Rust does not hold: nothing to do.
 
 ### `online_close_window() → void`, and the event `online-close-requested`
 
-Closing the window during an online game (a session running) does not close
-it: Rust emits the app event **`online-close-requested`** (no payload) to the
-window instead. The window asks "Leave the game? Your clock keeps running."
+Closing the window during online games (any game running) does not close
+it: Rust emits the app event **`online-close-requested`** (its payload: how
+many games run) to the window instead. The window asks "Leave the game? Your clock keeps running."
 and, if the person agrees, calls `online_close_window`: the window closes and
-the session stays saved (the next start offers "Return to your online game";
-the friend sees you away). To stay, the window does nothing. With no game
+every game stays saved (each reconnects by itself at the next start; the
+friends see you away meanwhile). To stay, the window does nothing. With no game
 running the window closes as usual. Listen with
 `listen("online-close-requested", …)` from `@tauri-apps/api/event`.
 
@@ -188,14 +225,14 @@ running the window closes as usual. Listen with
 `engine_setup` `{"opponent":"online", …}` (docs/online-play.md §12). No
 migration: it is read from the setup JSON.
 
-### `online_diagnostics() → string`
+### `online_diagnostics(id: GameId) → string`
 
-"Copy diagnostics": a plain-text summary (app version, protocol, system,
+"Copy diagnostics" of one game: a plain-text summary (app version, protocol, system,
 connection state, role and game, latency median and 90th percentile, counts
 of reconnects, resends and gaps) followed by the connection diary, newest
-last. With no session running it reports the saved session's diary, or that
-there is none. The diary holds labels and numbers only: never a move, the
-code, a key, a ticket, a MAC or an address.
+last. For a game not running it reports its file's diary, or that there is
+none. The diary holds labels and numbers only: never a move, the
+code, a key, a ticket, a MAC, an address or the game's name.
 
 ```text
 8th Rank online diagnostics
@@ -208,12 +245,21 @@ diary (newest last):
 +12.400s receipt game=1 here=true latencyMs=55 seq=14
 ```
 
-### `online_saved() → SavedOnline | null`
+### `online_games() → OnlineGameInfo[]`
 
-Whether a game can be returned to after a restart (online-play.md §10: "Return to
-your online game").
+Every online game on this computer, in the order they were made: the running
+ones (at start every saved game reconnects by itself) and the ones kept on disk
+to return to (stopped after a problem in 8th Rank, or after the relay's).
+The window shows "Return to your online game" for one that holds a game.
 
 ```ts
+type OnlineGameInfo = {
+  id: GameId;
+  name: string;               // only this computer knows it; the code's first group unless renamed
+  running: boolean;           // its task runs (connected or reconnecting by itself)
+  saved: SavedOnline | null;  // what its file holds (null: a code still waiting for its friend)
+  life: number;               // its task's life
+};
 type SavedOnline = {
   role: "creator" | "joiner";
   game: number;          // the game number in the room (1, then rematches)
@@ -223,14 +269,26 @@ type SavedOnline = {
 };
 ```
 
-### `online_resume(onEvent: Channel<OnlineEvent>) → void`
+### `online_resume(id: GameId, onEvent: Channel<GameEvent>) → void`
 
-Reopens the saved session: `started` (the current game) and its `log` come at
-once from the saved state, then `connection` as it reconnects. Fails with kind
-`"online"` when nothing is saved, or when another copy of 8th Rank holds the
-session (only one app at a time may run it: a lock file).
+Shows a game again. A running game sends its state as it is now (the latest
+`started`, each game's `log`, `connection`, `friend`, `clock`, `chat`, `call`)
+and every event after it on `onEvent` (the channel it had before gets nothing
+more). A game kept on disk starts again from its file (life + 1): `started`
+and its `log` at once, then `connection` as it reconnects. Fails with kind
+`"online"` when there is no such game, or when another copy of 8th Rank runs
+online play on this data folder (only one app at a time: a lock file).
 
-## Events (`OnlineEvent`, on the Channel)
+### `online_rename(id: GameId, name: string | null) → void`
+
+Renames a game: 1–40 characters after trimming, no control characters (nor the
+ones that turn text around); empty or null goes back to the code's first group.
+Written into the game's file at once. Names are never sent to the relay or the
+friend and never appear in the diary, diagnostics or reports.
+
+## Events (`GameEvent`, on the Channel)
+
+Each event on a game's channel is `{ game: GameId; life: number; event: OnlineEvent }`.
 
 All times are **relay time** (ms since the Unix epoch, the relay's clock) unless
 named otherwise. `clock` gives the offset to the computer's clock.
@@ -364,10 +422,11 @@ type OnlineEnd =
   | { kind: "replaced" }          // another copy of 8th Rank took this seat; this one stops
   | { kind: "cannotResume" }      // the seat's ticket is no longer valid; save the game unfinished
   | { kind: "roomExpired" }       // the room's 12 hours are over
-  | { kind: "protocolError"; detail: string }; // the friend's app or the relay broke the protocol
+  | { kind: "protocolError"; detail: string } // the friend's app or the relay broke the protocol
+  | { kind: "stopped" };          // this game's task failed too often (3 restarts in 10 min): kept to return to
 ```
 
-After `relayError` the session stays saved, so `online_saved` still offers it.
+After `relayError` or `stopped` the game stays saved, so `online_games` still lists it.
 
 ## Codes
 
@@ -446,15 +505,16 @@ EIGHTH_RANK_WINDOW_LABEL=A EIGHTH_RANK_DATA_DIR=/tmp/a src-tauri/target/debug/ei
 | `EIGHTH_RANK_WINDOW_LABEL` | added to the window title: "8th Rank — A". |
 | `EIGHTH_RANK_WINDOW_GEOMETRY` | `x,y,width,height` in physical pixels: the window's size, then its place, set after any start-up sizing. A value that does not parse is ignored. |
 
-**`online_test_corrupt_board`** (only in `online-test` builds; not in
-`bindings.ts`): the next move this app sends claims a wrong board (one bit of
+**`online_test_corrupt_board`** (`{ id?: GameId }`; only in `online-test` builds; not in
+`bindings.ts`; without an id: the only running game): the next move this app sends claims a wrong board (one bit of
 its fingerprint flipped), as a broken or changed app's would, so the real-app
 test of the board check can see the game stop on both apps
 (e2e-app/online.test.ts). Its name is in `scripts/check-no-test-hooks.mjs`, and
 the code behind it is compiled only with the feature (a unit test checks both).
 
-**`online_test_log`** (only in `online-test` builds; not in `bindings.ts`):
-`window.__TAURI_INTERNALS__.invoke("online_test_log")` returns the current game:
+**`online_test_log`** (`{ id?: GameId }`; only in `online-test` builds; not in `bindings.ts`):
+`window.__TAURI_INTERNALS__.invoke("online_test_log")` returns the current game
+of that game's room (without an id: of the only running game):
 
 ```ts
 {
