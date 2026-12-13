@@ -17,6 +17,7 @@ use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
+use crate::online::events::GameId;
 use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleRound, PuzzleStore, RoundFilter, ThemeCount};
 
 /// Everything the commands share. Created once at startup.
@@ -38,7 +39,7 @@ pub struct AppState {
     /// The update found by the last check, and whether one is being installed.
     pub updates: crate::updates::UpdateState,
     /// Online play with a friend: the running session, if any.
-    pub online: crate::online::runner::Online,
+    pub online: crate::online::manager::Online,
     /// Where error reports go (the relay's `/report`; "Report an issue" uses
     /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
     pub report_relay: String,
@@ -112,7 +113,7 @@ impl AppState {
             voice: crate::voice::VoiceState::default(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             updates: crate::updates::UpdateState::default(),
-            online: crate::online::runner::Online::default(),
+            online: crate::online::manager::Online::default(),
             report_relay: crate::error_reports::relay_url(),
         }
     }
@@ -1031,11 +1032,10 @@ async fn online_gate_for<R: tauri::Runtime>(
     found
 }
 
-/// The pieces a running session needs from the app.
-fn online_env<R: tauri::Runtime>(
+/// The pieces a running game needs from the app (the same for every game).
+pub fn online_env<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
-    on_event: Channel<crate::online::events::OnlineEvent>,
 ) -> crate::online::runner::Env {
     use crate::error_reports as reports;
     let data_dir = state.data_dir.clone();
@@ -1046,9 +1046,6 @@ fn online_env<R: tauri::Runtime>(
         version: state.version.clone(),
         relay_base: relay_base(),
         connector: Arc::new(crate::online::transport::WsConnector::new(&state.version)),
-        events: Arc::new(move |event| {
-            let _ = on_event.send(event);
-        }),
         report: Arc::new(move |problem, diary| {
             let report = crate::online::report(
                 reports::app_info(&version, crate::updates::InstallKind::current()),
@@ -1073,6 +1070,15 @@ fn online_env<R: tauri::Runtime>(
             })
         },
     }
+}
+
+/// A game's events, sent on the window's Channel for it.
+fn online_sink(
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> crate::online::runner::EventSink {
+    Arc::new(move |event| {
+        let _ = on_event.send(event);
+    })
 }
 
 /// The call's microphone and speaker saved in the settings (None: the default).
@@ -1131,135 +1137,146 @@ pub async fn online_gate<R: tauri::Runtime>(
     Ok(online_gate_for(&app, &state, false).await)
 }
 
-/// Makes a code and waits for the friend; events follow on `on_event`.
+/// Makes a code and waits for the friend; the new game's id. Its events
+/// follow on `on_event`. `name`: only this computer knows it (none: the
+/// code's first group).
 #[tauri::command]
 pub async fn online_create<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     setup: crate::online::events::OnlineSetup,
-    on_event: Channel<crate::online::events::OnlineEvent>,
-) -> Result<(), CommandError> {
+    name: Option<String>,
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> Result<GameId, CommandError> {
     let gate = online_gate_for(&app, &state, true).await;
     crate::online::gate::require(&gate)?;
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Create(setup))
+        .create(env, online_sink(on_event), setup, name.as_deref())
+        .await
         .map_err(online_error)
 }
 
-/// Joins with a typed code (a typing mistake fails at once).
+/// Joins with a typed code (a typing mistake fails at once); the new game's id.
 #[tauri::command]
 pub async fn online_join<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     code: String,
-    on_event: Channel<crate::online::events::OnlineEvent>,
-) -> Result<(), CommandError> {
+    name: Option<String>,
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> Result<GameId, CommandError> {
     let code = crate::online::code::GameCode::parse(&code)
         .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()))?;
     let gate = online_gate_for(&app, &state, true).await;
     crate::online::gate::require(&gate)?;
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Join(code))
+        .join(env, online_sink(on_event), code, name.as_deref())
+        .await
         .map_err(online_error)
 }
 
 /// The joiner pressed Join.
 #[tauri::command]
-pub async fn online_accept(state: State<'_, AppState>) -> Result<(), CommandError> {
-    state.online.accept().await.map_err(online_error)
+pub async fn online_accept(state: State<'_, AppState>, id: GameId) -> Result<(), CommandError> {
+    state.online.accept(&id).await.map_err(online_error)
 }
 
-/// A press on the online game's call bar: Talk, Accept, Decline, Hang up,
-/// Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+/// A press on a game's call bar: Talk, Accept, Decline, Hang up, Mute,
+/// Unmute, or closing the last notice (docs/voice-channel-plan.md).
 #[tauri::command]
 pub async fn online_call(
     state: State<'_, AppState>,
+    id: GameId,
     action: crate::online::call::CallAction,
 ) -> Result<(), CommandError> {
-    state.online.call(action).await.map_err(online_error)
+    state.online.call(&id, action).await.map_err(online_error)
 }
 
-/// A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+/// A press on a game's chat header: Invite to chat, Accept, Decline, Cancel,
 /// End chat, or closing the last notice (chat asks first; online/chat.rs).
 #[tauri::command]
 pub async fn online_chat(
     state: State<'_, AppState>,
+    id: GameId,
     action: crate::online::chat::ChatAction,
 ) -> Result<(), CommandError> {
-    state.online.chat(action).await.map_err(online_error)
+    state.online.chat(&id, action).await.map_err(online_error)
 }
 
-/// Sends one message of the current game.
+/// Sends one message of a game.
 #[tauri::command]
 pub async fn online_send(
     state: State<'_, AppState>,
+    id: GameId,
     message: crate::online::message::OnlineMessage,
 ) -> Result<crate::online::events::SentMessage, CommandError> {
-    state.online.send(message).await.map_err(online_error)
+    state.online.send(&id, message).await.map_err(online_error)
 }
 
-/// Leaves the room (cancel, decline or leave); with no session running but
-/// one saved, comes back to it only to tell the friend, then forgets it.
+/// Leaves a game's room (cancel, decline or leave); a game kept on disk is
+/// started only to tell the friend, then forgotten.
 #[tauri::command]
 pub async fn online_leave<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
+    id: GameId,
 ) -> Result<(), CommandError> {
-    if state.online.leave().await {
-        return Ok(());
-    }
-    if crate::online::saved::load(&state.data_dir)
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return Ok(());
-    }
-    let env = online_env(&app, &state, Channel::new(|_| Ok(())));
-    if state
-        .online
-        .start(env, crate::online::runner::Start::Leave)
-        .is_err()
-    {
-        crate::online::saved::delete(&state.data_dir).map_err(|e| online_error(e.to_string()))?;
-    }
-    Ok(())
+    let env = online_env(&app, &state);
+    state.online.leave(env, &id).await.map_err(online_error)
 }
 
-/// The online game that can be returned to after a restart, if any.
+/// Every online game on this computer (running, or kept to return to), in
+/// the order they were made. Saved games reconnect by themselves at start.
 #[tauri::command]
-pub async fn online_saved<R: tauri::Runtime>(
+pub async fn online_games<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<Option<crate::online::events::SavedOnline>, CommandError> {
-    crate::online::runner::saved_summary(&state.data_dir).map_err(|e| {
-        let env = online_env(&app, &state, Channel::new(|_| Ok(())));
-        (env.report)(crate::online::diary::Problem::SavedDamaged, Vec::new());
-        online_error(e)
-    })
+) -> Result<Vec<crate::online::events::OnlineGameInfo>, CommandError> {
+    let env = online_env(&app, &state);
+    Ok(state.online.games(&env).await)
 }
 
-/// Back to the saved online game; events follow on `on_event`.
+/// Back to a game; its events follow on `on_event`, starting with the game
+/// as it is now (a running game), or as its file holds it (a kept one).
 #[tauri::command]
 pub async fn online_resume<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-    on_event: Channel<crate::online::events::OnlineEvent>,
+    id: GameId,
+    on_event: Channel<crate::online::events::GameEvent>,
 ) -> Result<(), CommandError> {
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Resume)
+        .resume(env, online_sink(on_event), &id)
+        .await
         .map_err(online_error)
 }
 
-/// The person confirmed closing the window during an online game ("Leave
-/// the game? Your clock keeps running."): the window closes; the game stays
-/// saved, and the next start offers to return to it.
+/// Renames a game (1–40 characters; empty: back to the code's first group).
+/// Only this computer knows names: never sent to the relay or the friend.
+#[tauri::command]
+pub async fn online_rename<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    id: GameId,
+    name: Option<String>,
+) -> Result<(), CommandError> {
+    let env = online_env(&app, &state);
+    state
+        .online
+        .rename(env, &id, name.as_deref())
+        .await
+        .map_err(online_error)
+}
+
+/// The person confirmed closing the window during online games ("Leave the
+/// game? Your clock keeps running."): the window closes; the games stay
+/// saved, and reconnect by themselves at the next start.
 #[tauri::command]
 pub async fn online_close_window<R: tauri::Runtime>(
     window: tauri::Window<R>,
@@ -1271,28 +1288,30 @@ pub async fn online_close_window<R: tauri::Runtime>(
         .map_err(|e| crate::error::AppError::Online(e.to_string()).into())
 }
 
-/// "Copy diagnostics": the connection's summary and diary, as text.
+/// "Copy diagnostics": a game's connection summary and diary, as text.
 #[tauri::command]
-pub async fn online_diagnostics(state: State<'_, AppState>) -> Result<String, CommandError> {
-    if let Some(text) = state.online.diagnostics().await {
-        return Ok(text);
-    }
-    let saved = crate::online::saved::load(&state.data_dir).ok().flatten();
-    Ok(crate::online::runner::diagnostics_text(
-        &state.version,
-        None,
-        saved.as_ref(),
-    ))
+pub async fn online_diagnostics<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    id: GameId,
+) -> Result<String, CommandError> {
+    let env = online_env(&app, &state);
+    Ok(state.online.diagnostics(&env, &id).await)
 }
 
-/// Online-test builds only: the current game's ordered log, for comparing
-/// two apps (docs/online-bindings.md, "Test builds").
+/// Online-test builds only: a game's ordered log, for comparing two apps
+/// (docs/online-bindings.md, "Test builds"). Without an id: the only running game.
 #[cfg(feature = "online-test")]
 #[tauri::command]
 pub async fn online_test_log(
     state: State<'_, AppState>,
+    id: Option<GameId>,
 ) -> Result<serde_json::Value, CommandError> {
-    state.online.test_log().await.map_err(online_error)
+    let id = match id {
+        Some(id) => id,
+        None => state.online.only_running().map_err(online_error)?,
+    };
+    state.online.test_log(&id).await.map_err(online_error)
 }
 
 /// Online-test builds only: the next move this app sends carries a wrong
@@ -1300,10 +1319,17 @@ pub async fn online_test_log(
 /// board check). Never in a release: scripts/check-no-test-hooks.mjs.
 #[cfg(feature = "online-test")]
 #[tauri::command]
-pub async fn online_test_corrupt_board(state: State<'_, AppState>) -> Result<(), CommandError> {
+pub async fn online_test_corrupt_board(
+    state: State<'_, AppState>,
+    id: Option<GameId>,
+) -> Result<(), CommandError> {
+    let id = match id {
+        Some(id) => id,
+        None => state.online.only_running().map_err(online_error)?,
+    };
     state
         .online
-        .test_corrupt_board()
+        .test_corrupt_board(&id)
         .await
         .map_err(online_error)
 }

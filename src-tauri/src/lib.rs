@@ -101,9 +101,10 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::online_call_device,
             commands::call_devices,
             commands::online_leave::<R>,
-            commands::online_saved::<R>,
+            commands::online_games::<R>,
             commands::online_resume::<R>,
-            commands::online_diagnostics,
+            commands::online_rename::<R>,
+            commands::online_diagnostics::<R>,
             commands::online_close_window::<R>,
         ])
         // IDs and timestamps stay far below 2^53, so plain numbers are safe.
@@ -228,8 +229,8 @@ pub fn run() {
         // Only the Releases and Support pages (capabilities/default.json).
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(with_test_commands(builder.invoke_handler()))
-        // Closing the window during an online game asks first (the window
-        // confirms, then calls online_close_window).
+        // Closing the window during online games asks first (the window
+        // confirms, then calls online_close_window); the event says how many run.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && let Some(state) = window.try_state::<AppState>()
@@ -237,7 +238,10 @@ pub fn run() {
             {
                 use tauri::Emitter;
                 api.prevent_close();
-                let _ = window.emit(online::runner::CLOSE_REQUESTED_EVENT, ());
+                let _ = window.emit(
+                    online::manager::CLOSE_REQUESTED_EVENT,
+                    state.online.running_count(),
+                );
             }
         })
         .setup(move |app| {
@@ -273,6 +277,16 @@ pub fn run() {
             );
             #[cfg(feature = "update-test")]
             update_test::start(app.handle().clone());
+            // Every saved online game reconnects by itself (the window
+            // attaches to it when it shows it).
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let env = commands::online_env(&handle, &state);
+                    state.online.load(&env).await;
+                });
+            }
             // Online-test builds: "8th Rank — A" and "8th Rank — B" side by side.
             #[cfg(feature = "online-test")]
             if let Ok(label) = std::env::var("EIGHTH_RANK_WINDOW_LABEL")

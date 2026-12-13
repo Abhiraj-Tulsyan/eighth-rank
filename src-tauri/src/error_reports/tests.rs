@@ -572,3 +572,33 @@ fn a_panic_inside_a_context_carries_its_lines_after_the_frames() {
     assert!(!outside.error.stack.contains("context"));
     assert_eq!(inside.error.fingerprint, outside.error.fingerprint);
 }
+
+/// Release builds unwind (an online game's panic stops only that game), and
+/// the worker thread goes on to run other games: the panicked game's diary
+/// must not stay attached to that thread's later reports.
+#[test]
+fn a_panic_inside_a_context_takes_its_lines_off_the_thread() {
+    let app = ReportApp {
+        version: "0.8.0".into(),
+        os: "linux".into(),
+        os_version: "24.04".into(),
+        arch: "x86_64".into(),
+        install_kind: crate::updates::InstallKind::AppImage,
+    };
+    let lines = std::sync::Arc::new(vec!["+1.000s sent game=1 kind=move seq=9".to_owned()]);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_panic_context(lines, || panic!("one game's bug"))
+    }));
+    assert!(caught.is_err());
+    // The same thread, later, another game's (or anything's) report.
+    let later = panic_report(
+        app,
+        "another problem",
+        Some(("src/online/session.rs", 20, 1)),
+        "",
+        &Personal::default(),
+        false,
+    );
+    assert!(!later.error.stack.contains("seq=9"), "{}", later.error.stack);
+    assert!(!later.error.stack.contains("context"));
+}

@@ -91,6 +91,14 @@ pub const SAVE_RETRY: u64 = 5_000;
 /// returned to later.
 pub const RELAY_ERRORS_MAX: usize = 3;
 pub const RELAY_ERROR_WINDOW: u64 = 600_000;
+/// After the relay refused this address for too many new connections
+/// (4429), the next try waits at least this long, plus up to
+/// [`RATE_LIMITED_JITTER`] (docs/online-testing.md R4): the relay counts a
+/// minute, and trying sooner only keeps the address over its limit, for
+/// this game and every other game on the same network. A code waiting for
+/// its friend waits too: one 4429 never ends it.
+pub const RATE_LIMITED_WAIT: u64 = 60_000;
+pub const RATE_LIMITED_JITTER: u64 = 10_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
 pub const RESEND_RATE: f64 = 4.0;
@@ -630,6 +638,27 @@ impl Session {
         self.phase == Phase::Ended
     }
 
+    /// Whether this app holds a seat in a room with its friend (a game being
+    /// played, or about to start), rather than a code still waiting: such a
+    /// game reconnects first (the connection spacer).
+    pub fn holds_seat(&self) -> bool {
+        self.seat_ticket.is_some()
+            || matches!(
+                self.phase,
+                Phase::Starting
+                    | Phase::AwaitHello
+                    | Phase::Invited
+                    | Phase::AwaitReady
+                    | Phase::Playing
+                    | Phase::Leaving
+            )
+    }
+
+    /// The room this session is in now (a creator's changes with a new code).
+    pub fn room(&self) -> Room {
+        self.room
+    }
+
     /// The connection, as the summary says it.
     pub fn connection_label(&self) -> &'static str {
         match self.link {
@@ -1141,7 +1170,7 @@ impl Session {
         if in_room {
             match closed {
                 Closed::Lost | Closed::Timeout | Closed::Done => self.schedule_reconnect(now),
-                Closed::RateLimited => self.schedule_reconnect(now),
+                Closed::RateLimited => self.schedule_after_rate_limit(now),
                 Closed::RelayError => {
                     self.report(now, Problem::RelayError);
                     if self.relay_error_again(now) {
@@ -1199,6 +1228,11 @@ impl Session {
                 if starting && matches!(closed, Closed::Lost | Closed::Timeout) {
                     return self.schedule_reconnect(now);
                 }
+                // Confirmed and holding the code's ticket: the creator may
+                // have started the game, so a 4429 waits rather than ends it.
+                if starting && closed == Closed::RateLimited {
+                    return self.schedule_after_rate_limit(now);
+                }
                 let reason = match closed {
                     Closed::WrongCode => OnlineEnd::WrongCode,
                     Closed::CreatorAway => OnlineEnd::CreatorAway,
@@ -1249,7 +1283,15 @@ impl Session {
                         self.schedule_reconnect(now);
                     }
                     Closed::Expired => self.end(now, OnlineEnd::CodeExpired),
-                    Closed::RateLimited => self.end(now, OnlineEnd::RateLimited),
+                    // The code keeps waiting (its 30 minutes are the relay's to end).
+                    Closed::RateLimited => {
+                        if self.phase == Phase::Exchanging {
+                            self.reset_exchange();
+                            self.phase = Phase::Waiting;
+                            self.waiting_reason = WaitingReason::FriendLeft;
+                        }
+                        self.schedule_after_rate_limit(now);
+                    }
                     Closed::RelayError => {
                         self.report(now, Problem::RelayError);
                         self.end(now, OnlineEnd::RelayError)
@@ -1330,6 +1372,25 @@ impl Session {
         self.emit(OnlineEvent::Connection {
             state: ConnectionState::Reconnecting,
             retry_at: Some(now + backoff),
+            latency_ms: self.latency.recent(),
+        });
+    }
+
+    /// After a 4429: the next try in 60–70 s (R4), whatever the backoff says.
+    fn schedule_after_rate_limit(&mut self, now: u64) {
+        let wait = RATE_LIMITED_WAIT + self.jitter.between(0, RATE_LIMITED_JITTER + 1);
+        self.attempt += 1;
+        self.reconnect_at = Some(now + wait);
+        self.note(
+            now,
+            DiaryEvent::Reconnect {
+                attempt: self.attempt,
+                backoff_ms: wait,
+            },
+        );
+        self.emit(OnlineEvent::Connection {
+            state: ConnectionState::Reconnecting,
+            retry_at: Some(now + wait),
             latency_ms: self.latency.recent(),
         });
     }
@@ -3005,6 +3066,7 @@ pub fn end_label(reason: &OnlineEnd) -> EndLabel {
         OnlineEnd::CannotResume => EndLabel::CannotResume,
         OnlineEnd::RoomExpired => EndLabel::RoomExpired,
         OnlineEnd::ProtocolError { .. } => EndLabel::ProtocolError,
+        OnlineEnd::Stopped => EndLabel::Stopped,
     }
 }
 

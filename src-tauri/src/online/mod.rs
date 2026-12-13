@@ -12,15 +12,25 @@
 //! - [`log`]: one game's ordered log: acknowledgements, stamps, order.
 //! - [`relay_clock`]: the relay's time, estimated from round trips.
 //! - [`session`]: the protocol as a state machine without input or output.
-//! - [`saved`]: the session file, written atomically before frames are sent.
+//! - [`runner`]: one game's task: its session, connection, file and events.
+//! - [`manager`]: every online game by id (up to 10): starts, routes,
+//!   supervises; the app-wide lock (docs/online-multi-game-plan.md §5).
+//! - [`spacer`]: one opening connection at a time for the whole app.
+//! - [`saved`]: one file per game, written atomically before frames are sent.
 //! - [`gate`]: the version gate.
 //! - [`call`]: voice calls: consent and signalling, as a state machine
 //!   without input or output (docs/voice-channel-plan.md).
 //! - [`media`]: a call's voice channel (the `talk` crate) behind a trait.
 //!
+//! The map's and the spacer's locks are plain `std::sync::Mutex`es held for
+//! a few lines only, never across an `.await` (denied below, and checked by
+//! clippy in `pnpm check`).
+//!
 //! All networking and cryptography is here, in Rust; the window only gets
 //! events (the same "one way in" rule as the updater). The rules of chess
 //! stay in the window: Rust carries moves without reading them.
+
+#![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
 pub mod call;
 pub mod chat;
@@ -31,6 +41,7 @@ pub mod frame;
 pub mod gate;
 pub mod keys;
 pub mod log;
+pub mod manager;
 pub mod media;
 pub mod message;
 pub mod pake;
@@ -41,6 +52,7 @@ pub mod saved;
 pub mod session;
 #[cfg(test)]
 pub mod sim;
+pub mod spacer;
 pub mod transport;
 
 use serde::{Deserialize, Serialize};

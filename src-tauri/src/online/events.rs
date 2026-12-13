@@ -31,6 +31,95 @@ pub struct SentMessage {
     pub seq: u64,
 }
 
+/// Names one online game on this computer: 128 random bits, as 32 lowercase
+/// hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create,
+/// Join or the move of a 0.7.0 file; it names the game's file and keys every
+/// map. Never sent to the relay or the friend, never in a report; not a
+/// secret, and not the room (rooms are freed and come back; an id never does).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(try_from = "String", into = "String")]
+#[specta(transparent)]
+pub struct GameId(String);
+
+impl GameId {
+    /// A new id from the operating system's random numbers.
+    pub fn random() -> GameId {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).expect("the operating system's random numbers");
+        GameId::from_bytes(b)
+    }
+
+    pub fn from_bytes(b: [u8; 16]) -> GameId {
+        GameId(b.iter().map(|x| format!("{x:02x}")).collect())
+    }
+
+    /// An id as the window or a file name gives it: exactly 32 lowercase hex digits.
+    pub fn parse(text: &str) -> Option<GameId> {
+        (text.len() == 32
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+        .then(|| GameId(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for GameId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GameId({})", &self.0[..8])
+    }
+}
+
+impl std::fmt::Display for GameId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for GameId {
+    type Error = String;
+    fn try_from(text: String) -> Result<GameId, String> {
+        GameId::parse(&text).ok_or_else(|| "a game id is 32 lowercase hex digits".to_owned())
+    }
+}
+
+impl From<GameId> for String {
+    fn from(id: GameId) -> String {
+        id.0
+    }
+}
+
+/// Every event Rust sends the window about online play: which game (its id),
+/// which life of that game's task (1, then 2 after it was restarted from its
+/// file), and the event. The window applies an event only to the game of its
+/// id, and drops one of an older life than the game's (the "join reference"
+/// of Phoenix channels).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameEvent {
+    pub game: GameId,
+    pub life: u32,
+    pub event: OnlineEvent,
+}
+
+/// One online game on this computer, for the window's list (`online_games`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineGameInfo {
+    pub id: GameId,
+    /// The name only this computer knows (the code's first group unless renamed).
+    pub name: String,
+    /// Its task runs (connected or reconnecting by itself); otherwise it is
+    /// kept on disk to return to (stopped after a problem, or after the relay's).
+    pub running: bool,
+    /// What a saved game holds (None for a code still waiting for its friend).
+    pub saved: Option<SavedOnline>,
+    pub life: u32,
+}
+
 /// A game that can be returned to after a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +187,10 @@ pub enum OnlineEnd {
     ProtocolError {
         detail: String,
     },
+    /// This game's task failed (a bug in 8th Rank) more often than it may be
+    /// restarted (3 times in 10 minutes): it stopped, the other games go on,
+    /// and it stays saved to return to later.
+    Stopped,
 }
 
 /// A position as a `sync` states it: the moves played and the board's fingerprint.
