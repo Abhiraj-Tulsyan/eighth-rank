@@ -1142,7 +1142,7 @@ async fn a_game_that_gives_up_its_opening_is_no_network_failure() {
         }
     }
     let spacer = Arc::new(Spacer::default());
-    let mut back = spacer.network_back();
+    let back = spacer.network_back();
     let connector = Arc::new(Silent(std::sync::Mutex::default()));
     let link = super::spaced_link(
         spacer.clone(),
