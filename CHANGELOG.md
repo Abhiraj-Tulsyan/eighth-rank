@@ -24,8 +24,9 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
-- **An online game you left just before 8th Rank closed** no longer comes back as a game when
-  it starts again (your friend had already been told you left); it finishes leaving.
+- **An online game you left just before 8th Rank closed, or while its connection was away,** no
+  longer comes back as a game when 8th Rank starts again; it finishes leaving. (A Leave made
+  while the connection was away was kept only in memory until the connection was back.)
 
 ## [0.7.0] — 2026-12-13
 
