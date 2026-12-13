@@ -73,7 +73,10 @@ impl Default for Spacer {
 #[derive(Debug)]
 pub struct Permit {
     spacer: Arc<Spacer>,
+    /// It still holds the turn (until it opened or failed, or [`HOLD_MAX`]).
     holding: bool,
+    /// It reached the relay ([`Permit::opened`]); dropped otherwise, it failed.
+    told: bool,
 }
 
 impl Permit {
@@ -87,6 +90,7 @@ impl Permit {
 
     /// It reached the relay: after failures, the network is back.
     pub fn opened(mut self) {
+        self.told = true;
         if std::mem::take(&mut self.spacer.lock().failing) {
             self.spacer.back.send_modify(|n| *n += 1);
         }
@@ -96,8 +100,9 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        // Dropped without `opened`: it failed before the relay.
-        if self.holding {
+        // Dropped without `opened`: it failed before the relay (also when it
+        // kept trying past its hold).
+        if !self.told {
             self.spacer.lock().failing = true;
         }
         self.release_turn();
@@ -167,6 +172,7 @@ impl Spacer {
                     return Permit {
                         spacer: self.clone(),
                         holding: true,
+                        told: false,
                     };
                 }
             }
@@ -224,6 +230,23 @@ mod tests {
         }
         assert_eq!(*order.lock().unwrap(), vec![5, 2, 4, 1, 3]);
         assert!(spacer.lock().queue.is_empty());
+    }
+
+    /// Review 2, item 5: an opening that kept trying past its hold (the turn
+    /// went to the next) and then failed still counts as failing, so the
+    /// next opening that reaches the relay tells the others the network is back.
+    #[tokio::test(start_paused = true)]
+    async fn an_opening_that_outlived_its_hold_and_failed_counts_as_failing() {
+        let spacer = Arc::new(Spacer::default());
+        let mut back = spacer.network_back();
+        let mut slow = within("a turn", spacer.turn(Priority::Playing)).await;
+        slow.release_turn();
+        drop(slow);
+        within("the next", spacer.turn(Priority::Playing))
+            .await
+            .opened();
+        assert!(back.has_changed().unwrap(), "the network is back");
+        back.borrow_and_update();
     }
 
     #[tokio::test(start_paused = true)]
