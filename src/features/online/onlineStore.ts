@@ -7,7 +7,7 @@
  * others are shown small. Their order never changes, and the main board
  * changes only when the person picks another one.
  *
- * The game itself is never kept here as a board: the session holds the log
+ * A game itself is never kept here as a position: its session holds the log
  * Rust sends (the whole ordered log, again each time it changes), and the
  * game, the clocks, the offers and the result are worked out from it
  * (`log.ts`), so this app and the friend's always show the same game. Your
