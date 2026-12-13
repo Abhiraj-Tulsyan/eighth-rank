@@ -26,8 +26,14 @@ export function useTick(ms: number): number {
   return now;
 }
 
-/** The board's name, only this computer knows it (empty: the code's first group, as the friend's app names it). */
+/**
+ * The board's name, only this computer knows it (empty: the code's first
+ * group, as the friend's app names it). Asked once there are other boards to
+ * tell it from; the first game's dialog stays as it was.
+ */
 export function BoardName({ value, onChange }: { value: string; onChange(name: string): void }) {
+  const others = useOnlineStore((s) => s.order.length > 0);
+  if (!others) return null;
   return (
     <TextInput
       label="Name (only you see it)"

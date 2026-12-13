@@ -241,6 +241,8 @@ interface Room {
 interface MockGame {
   id: GameId;
   name: string;
+  /** The code's first group: its name when not renamed. */
+  group: string;
   /** The channel of the create, join or return that follows it. */
   onEvent: ((e: GameEvent) => void) | null;
   room: Room | null;
@@ -329,10 +331,11 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     });
 
   /** A new game (Rust gives it an id); the hooks act on it from now on. */
-  const newGameOf = (name: string): MockGame => {
+  const newGameOf = (name: string, group: string): MockGame => {
     const g: MockGame = {
       id: (games.length + 1).toString(16).padStart(32, "0"),
-      name,
+      name: name || group,
+      group,
       onEvent: null,
       room: null,
       saved: null,
@@ -532,7 +535,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
   if (params.get("online") === "saved" || params.get("online") === "running") {
     const start = Date.now() - 60_000;
-    const g = newGameOf("7KQ2");
+    const g = newGameOf("", "7KQ2");
     g.running = params.get("online") === "running";
     g.saved = {
       role: "creator",
@@ -619,14 +622,15 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     async create(setup, listener, name) {
       count("create");
       roomForOneMore();
-      const g = newGameOf(name ?? "");
+      const g = newGameOf(name ?? "", "");
       g.onEvent = listener;
       const creatorColor = setup.color === "random" ? randomColor : setup.color;
       g.chosen = { setup: { timeControl: setup.timeControl, creatorColor }, creatorColor };
       if (failed(g, createOutcome)) return g.id;
       setConnection(g, "connected");
       g.waitingCode = nextCode();
-      if (!name) g.name = g.waitingCode.slice(0, 4);
+      g.group = g.waitingCode.slice(0, 4);
+      g.name = name || g.group;
       emit(g, { type: "waiting", code: g.waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "new" });
       return g.id;
     },
@@ -634,7 +638,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     async join(code, listener, name) {
       count("join");
       roomForOneMore();
-      const g = newGameOf(name || code.slice(0, 4));
+      const g = newGameOf(name ?? "", code.slice(0, 4));
       g.onEvent = listener;
       if (failed(g, joinOutcome)) return g.id;
       setConnection(g, "connected");
@@ -845,7 +849,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       const g = check(id);
       const named = name?.trim() ?? "";
       if (named.length > 40) throw { kind: "online", message: "A name is at most 40 characters." };
-      g.name = named || (g.waitingCode ?? g.name).slice(0, 4);
+      g.name = named || g.group;
     },
 
     async onCloseRequested(handler) {

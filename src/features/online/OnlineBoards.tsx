@@ -66,7 +66,7 @@ function spokenTime(ms: number): string {
   const s = Math.ceil(Math.max(0, ms) / 1000);
   const m = Math.floor(s / 60);
   const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  return m === 0 ? unit(s, "second") : `${unit(m, "minute")} ${s % 60}`;
+  return m === 0 ? unit(s, "second") : s % 60 === 0 ? unit(m, "minute") : `${unit(m, "minute")} ${s % 60}`;
 }
 
 /** What a small board shows: its state in words, the clocks, the position and the small marks. */
