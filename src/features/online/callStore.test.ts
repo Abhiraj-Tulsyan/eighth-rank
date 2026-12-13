@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CallAction, CallView, OnlineBackend } from "./backend";
 import { setOnlineBackend } from "./backend";
 import { useCallStore } from "./callStore";
+import { setCurrentGame } from "./currentGame";
+
+const GAME = "00000000000000000000000000000abc";
 
 const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView => ({
   available: "yes",
@@ -15,13 +18,17 @@ const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView
 });
 
 let pressed: CallAction[];
+let games: string[];
 let refuse: string | null;
 
 beforeEach(() => {
   pressed = [];
+  games = [];
   refuse = null;
+  setCurrentGame(GAME);
   setOnlineBackend({
-    call: async (action: CallAction) => {
+    call: async (id: string, action: CallAction) => {
+      games.push(id);
       pressed.push(action);
       if (refuse) throw { kind: "online", message: refuse };
     },
@@ -48,9 +55,10 @@ describe("the call store", () => {
     expect(useCallStore.getState().view).toBeNull();
   });
 
-  it("passes presses on, and shows the words of one Rust refused", async () => {
+  it("passes presses on to the game shown, and shows the words of one Rust refused", async () => {
     await useCallStore.getState().press("talk");
     expect(pressed).toEqual(["talk"]);
+    expect(games).toEqual([GAME]);
     expect(useCallStore.getState().error).toBeNull();
     refuse = "There is no call to answer.";
     await useCallStore.getState().press("accept");
@@ -60,5 +68,13 @@ describe("the call store", () => {
     refuse = null;
     await useCallStore.getState().press("dismiss");
     expect(useCallStore.getState().error).toBeNull();
+  });
+
+  it("says there is no game when the window shows none, and asks Rust nothing", async () => {
+    setCurrentGame(null);
+    await useCallStore.getState().press("talk");
+    expect(pressed).toEqual([]);
+    expect(useCallStore.getState().error).toBe("No online game is running.");
+    expect(useCallStore.getState().busy).toBe(false);
   });
 });

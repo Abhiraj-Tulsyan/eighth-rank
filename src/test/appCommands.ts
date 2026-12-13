@@ -10,7 +10,7 @@ import { type MockCommandHandlers, type MockCommandsHandle, mockCommands } from 
 export function freshAppStart(handlers: Partial<MockCommandHandlers> = {}): Partial<MockCommandHandlers> {
   return {
     // No online game to return to.
-    onlineSaved: () => null,
+    onlineGames: () => [],
     // No error report waiting to be sent.
     errorReportsPending: () => [],
     // The start-up update check: this is the newest version (the one the app says it is).

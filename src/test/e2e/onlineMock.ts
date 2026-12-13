@@ -38,9 +38,12 @@ import type {
   ConnectionState,
   DeviceKind,
   DeviceNotice,
+  GameEvent,
+  GameId,
   OnlineBackend,
   OnlineEnd,
   OnlineEvent,
+  OnlineGameInfo,
   OnlineGate,
   OnlineLogEntry,
   OnlineMessage,
@@ -222,9 +225,18 @@ interface Room {
 }
 
 export function installOnlineMock(params: URLSearchParams): { backend: OnlineBackend; hooks: OnlineHooks } {
-  let onEvent: ((e: OnlineEvent) => void) | null = null;
+  let onEvent: ((e: GameEvent) => void) | null = null;
+  /** The game the mock plays (Rust runs one per id; this stand-in plays one at a time). */
+  let gameId: GameId | null = null;
+  let gameCount = 0;
+  const newGameId = (): GameId => {
+    gameCount += 1;
+    return gameCount.toString(16).padStart(32, "0");
+  };
   let room: Room | null = null;
   let saved: Room | null = null;
+  /** Rust runs the saved game (it reconnected by itself at start); after a relay problem it is only kept. */
+  let savedRunning = false;
   let createOutcome: CreateOutcome = "waiting";
   let joinOutcome: JoinOutcome = "invitation";
   let invitation: { setup: RoomSetup; you: Color } = { setup: SETUP_5_3, you: "black" };
@@ -306,9 +318,14 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
   const emit = (event: OnlineEvent) => {
     const target = onEvent;
+    const game = gameId;
     // Rust's events come on a channel: never inside the command's own call (and with no timer,
-    // so a test's stopped clock does not hold them).
-    if (target) queueMicrotask(() => target(event));
+    // so a test's stopped clock does not hold them), each saying which game it is about.
+    if (target && game) queueMicrotask(() => target({ game, life: 1, event }));
+  };
+  /** As Rust: a command for a game it does not run says so. */
+  const check = (id: GameId) => {
+    if (id !== gameId) throw { kind: "online", message: "No online game is running." };
   };
   const note = (what: string) => {
     connectionLog.push(`${new Date().toISOString().slice(11, 19)} ${what}`);
@@ -430,12 +447,15 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     emit({ type: "chat", chat: { ...chatView } });
     emit({ type: "ended", reason });
     if (reason.kind !== "relayError") saved = null;
+    savedRunning = false;
     room = null;
   };
 
   // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
   if (params.get("online") === "saved") {
     const start = Date.now() - 60_000;
+    gameId = newGameId();
+    savedRunning = true;
     saved = {
       role: "creator",
       setup: SETUP_5_3,
@@ -498,6 +518,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       count("create");
       if (room || saved) throw { kind: "online", message: "online: one game at a time" };
       onEvent = listener;
+      gameId = newGameId();
+      const id = gameId;
       chosen = {
         setup: {
           timeControl: setup.timeControl,
@@ -509,7 +531,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
         // Three tries, then online play in this room is over (Rust: OnlineEnd "unreachable").
         setConnection("connecting", Date.now() + 1_000);
         emit({ type: "ended", reason: { kind: "unreachable" } });
-        return;
+        return id;
       }
       if (createOutcome !== "waiting") {
         const now = relayNow();
@@ -522,21 +544,24 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
                 ? { kind: "protocolError", detail: "test" }
                 : ({ kind: createOutcome } as OnlineEnd),
         });
-        return;
+        return id;
       }
       setConnection("connected");
       waitingCode = nextCode();
       emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "new" });
+      return id;
     },
 
     async join(code, listener) {
       count("join");
       if (room || saved) throw { kind: "online", message: "online: one game at a time" };
       onEvent = listener;
+      gameId = newGameId();
+      const id = gameId;
       if (joinOutcome === "unreachable") {
         setConnection("connecting", Date.now() + 1_000);
         emit({ type: "ended", reason: { kind: "unreachable" } });
-        return;
+        return id;
       }
       if (joinOutcome !== "invitation") {
         const now = relayNow();
@@ -549,15 +574,17 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
                 ? { kind: "protocolError", detail: "test" }
                 : ({ kind: joinOutcome } as OnlineEnd),
         });
-        return;
+        return id;
       }
       void code;
       setConnection("connected");
       emit({ type: "invitation", setup: invitation.setup, you: invitation.you });
+      return id;
     },
 
-    async accept() {
+    async accept(id) {
       count("accept");
+      check(id);
       const creatorColor = opposite(invitation.you);
       startGame({
         role: "joiner",
@@ -571,8 +598,9 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       emit({ type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
     },
 
-    async send(message) {
+    async send(id, message) {
       count("send");
+      check(id);
       const r = room;
       if (!r) throw { kind: "online", message: "online: no game is running" };
       if (message.type === "move" && !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(message.uci)) {
@@ -617,10 +645,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       return { game: r.game, seq };
     },
 
-    async call(action) {
+    async call(id, action) {
       count("call");
       presses.push(action);
-      if (!room) throw callError("No online game is running.");
+      if (!room || id !== gameId) throw callError("No online game is running.");
       switch (action) {
         case "talk":
           if (call.phase === "ringing") return goLive();
@@ -654,10 +682,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       }
     },
 
-    async chat(action) {
+    async chat(id, action) {
       count("chat");
       chatPresses.push(action);
-      if (!room) throw callError("No online game is running.");
+      if (!room || id !== gameId) throw callError("No online game is running.");
       if (action === "dismiss") return setChat({ notice: null });
       if (chatView.available === "friendOld")
         throw callError("Your friend's app is older, so chat is open without asking.");
@@ -695,8 +723,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       deviceChoices.push([kind, device]);
     },
 
-    async leave() {
+    async leave(id) {
       count("leave");
+      // As Rust: leaving a game it does not hold does nothing.
+      if (id !== gameId) return;
       saved = null;
       call = idleCall("no");
       chatView = idleChat("no");
@@ -707,15 +737,24 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       waitingCode = null;
     },
 
-    async saved(): Promise<SavedOnline | null> {
-      count("saved");
+    async games(): Promise<OnlineGameInfo[]> {
+      count("games");
       const r = room ?? saved;
-      return r ? { role: r.role, game: r.game, setup: r.setup, you: you(r), startedAt: r.startedAt } : null;
+      if (!r || !gameId) return [];
+      const summary: SavedOnline = {
+        role: r.role,
+        game: r.game,
+        setup: r.setup,
+        you: you(r),
+        startedAt: r.startedAt,
+      };
+      // A game saved at start reconnects by itself in Rust (running); a kept one does not.
+      return [{ id: gameId, name: "7KQ2", running: room !== null || savedRunning, saved: summary, life: 1 }];
     },
 
-    async resume(listener) {
+    async resume(id, listener) {
       count("resume");
-      if (!saved) throw { kind: "online", message: "online: nothing is saved" };
+      if (!saved || id !== gameId) throw { kind: "online", message: "online: nothing is saved" };
       onEvent = listener;
       startGame(saved);
       setConnection("connecting");
@@ -736,8 +775,9 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       windowsClosed += 1;
     },
 
-    async diagnostics() {
+    async diagnostics(id) {
       count("diagnostics");
+      if (id !== gameId) return "8th Rank 0.1.0 (online protocol 2)\nstate: no online game";
       const sorted = [...latencies].sort((a, b) => a - b);
       const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
       return [

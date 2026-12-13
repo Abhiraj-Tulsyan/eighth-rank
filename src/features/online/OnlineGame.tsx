@@ -39,6 +39,7 @@ import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
 import { online } from "./backend";
 import { useTick } from "./CreateGame";
+import { currentGame, NO_GAME } from "./currentGame";
 import { canAbort, type OnlineGameState } from "./log";
 import {
   connectionLine,
@@ -136,7 +137,7 @@ export function CopyDiagnostics() {
   const [done, setDone] = useState<string | null>(null);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics());
+      await copyText(await online().diagnostics(currentGame() ?? NO_GAME));
       setDone("Diagnostics copied. Paste them into a message or an issue.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
@@ -170,7 +171,7 @@ function GameMenu({ onFlip }: { onFlip(): void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics());
+      await copyText(await online().diagnostics(currentGame() ?? NO_GAME));
       setCopied("Diagnostics copied.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);

@@ -354,7 +354,7 @@ describe("Join a game", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     // While a code is being looked up, Cancel goes back to the box.
     let found: () => void = () => undefined;
-    setOnlineBackend({ ...backend, join: () => new Promise((done) => (found = () => done())) });
+    setOnlineBackend({ ...backend, join: () => new Promise((done) => (found = () => done("0".repeat(32)))) });
     fireEvent.change(await within(dialog).findByRole("textbox", { name: /Game code/ }), {
       target: { value: "03RJ-0XDW-T5HA" },
     });

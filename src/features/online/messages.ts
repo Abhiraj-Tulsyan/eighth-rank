@@ -147,6 +147,10 @@ export function endMessage(end: OnlineEnd, inGame: boolean): string {
       return "This game's 12 hours are over. It is saved in Games, unfinished.";
     case "protocolError":
       return `Online play stopped: your friend's app or the server sent something it should not have (${end.detail}).`;
+    case "stopped":
+      return inGame
+        ? "This game stopped because of a problem in 8th Rank. It is saved: you can return to it later."
+        : "This game stopped because of a problem in 8th Rank. Try again.";
   }
 }
 

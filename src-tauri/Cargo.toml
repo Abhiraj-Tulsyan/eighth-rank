@@ -170,5 +170,9 @@ opt-level = 3
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Unwind, so a bug in one online game's task stops only that game: Tokio
+# catches the panic, and the supervisor starts the game again from its file
+# (owner, 2026-12-13; docs/online-multi-game-plan.md §5.3). With "abort"
+# one game's panic would close the app and every other game with it.
+panic = "unwind"
 strip = true

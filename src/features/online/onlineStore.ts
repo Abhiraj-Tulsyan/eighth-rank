@@ -35,6 +35,8 @@ import {
   type ChatView,
   type ConnectionState,
   errorOf,
+  type GameEvent,
+  type GameId,
   type OnlineEnd,
   type OnlineEvent,
   type OnlineGate,
@@ -51,6 +53,7 @@ import { useCallDevicesStore } from "./callDevicesStore";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
+import { setCurrentGame } from "./currentGame";
 import {
   canAbort,
   type EventBody,
@@ -223,6 +226,18 @@ interface OnlineStore {
   session: Session | null;
   /** A session saved on this computer that is not open: "Return to your online game". */
   saved: SavedOnline | null;
+  /** That saved game's id, and whether Rust runs it (it reconnected by itself at start). */
+  savedGame: GameId | null;
+  savedRunning: boolean;
+  /**
+   * The game this window follows (Rust may run several: the window shows one),
+   * and the life of its task it has heard from (a higher life: Rust restarted
+   * it from its file). Events of any other game, or of an older life, are dropped.
+   */
+  gameId: GameId | null;
+  life: number;
+  /** Events dropped: of a channel given up, another game, or an older life (tests). */
+  dropped: number;
   /** Returning to, or leaving, the saved game did not work. */
   error: string | null;
   /** Leaving mid-game was asked for: "Leave the game? Your clock keeps running." */
@@ -262,8 +277,10 @@ interface OnlineStore {
   returnToGame(): Promise<void>;
   /** Gives up the saved game for good (the start screen's "Leave it"). */
   leaveSaved(): Promise<void>;
-  /** Everything Rust says on the channel of a create, join or resume. */
+  /** Everything Rust says on the channel of a create, join or resume, for this window's game. */
   handle(event: OnlineEvent, flow: number): void;
+  /** An event as it comes on a channel: applied only if it is about this window's game. */
+  take(event: GameEvent, flow: number): void;
 
   tryMove(from: SquareName, to: SquareName): MoveAttempt;
   promote(role: Role): boolean;
@@ -416,9 +433,13 @@ export function confirmedEnd(session: GameFacts, before: string | null): string 
 }
 
 /** An online game is being played (not over, the room open): updates wait for it. */
-export function onlineGameInProgress(s: Pick<OnlineStore, "session">): boolean {
+export function onlineGameInProgress(
+  s: Pick<OnlineStore, "session"> & Partial<Pick<OnlineStore, "saved" | "savedRunning">>,
+): boolean {
   const session = s.session;
-  return session !== null && session.ended === null && !isFinal(session);
+  if (session !== null) return session.ended === null && !isFinal(session);
+  // A game Rust runs that this window does not show yet (it reconnected by itself at start).
+  return s.saved != null && s.savedRunning === true;
 }
 
 /** The turn a game is at: its ply count and the side to move. */
@@ -633,42 +654,55 @@ onTestReset(() => {
 });
 
 export const useOnlineStore = create<OnlineStore>()((set, get) => {
-  /** Changes the session if it is still game `game`. */
-  const updateSession = (game: number, change: (s: Session) => Session) => {
+  /** Changes the session if it is still game `game` of the game `id` (the one followed when it was asked). */
+  const updateSession = (game: number, change: (s: Session) => Session, id: GameId | null = get().gameId) => {
     const s = get().session;
-    if (s && s.game === game) set({ session: change(s) });
+    if (s && s.game === game && get().gameId === id) set({ session: change(s) });
+  };
+  /** The game this window follows, also for the call bar and diagnostics. */
+  const follow = (id: GameId | null, life = 0) => {
+    setCurrentGame(id);
+    set({ gameId: id, life });
   };
 
   /** Sends one message of the game shown, showing it at once. */
   const send = (body: OnlineMessage) => {
     const s = get().session;
-    if (!s || s.ended) return;
+    const id = get().gameId;
+    if (!s || s.ended || id === null) return;
     const entry: Pending = { body, seq: null };
     const lastMove =
       body.type === "move" ? { ply: body.ply, state: "sending" as const, since: Date.now() } : s.lastMove;
     set({ session: markTurn({ ...s, local: [...s.local, entry], sendError: null, lastMove }) });
     online()
-      .send(body)
+      .send(id, body)
       .then(
         ({ seq }) =>
-          updateSession(s.game, (now) => {
-            // Already in the log (it came before this answer): nothing is waiting any more.
-            const logged =
-              now.log.some((e) => e.sender === now.role && e.seq === seq) ||
-              (body.type === "move" && now.unstamped.some((u) => u.type === "move" && u.ply === body.ply));
-            const local = logged
-              ? now.local.filter((p) => p !== entry)
-              : now.local.map((p) => (p === entry ? { ...p, seq } : p));
-            return markTurn({ ...now, local });
-          }),
+          updateSession(
+            s.game,
+            (now) => {
+              // Already in the log (it came before this answer): nothing is waiting any more.
+              const logged =
+                now.log.some((e) => e.sender === now.role && e.seq === seq) ||
+                (body.type === "move" && now.unstamped.some((u) => u.type === "move" && u.ply === body.ply));
+              const local = logged
+                ? now.local.filter((p) => p !== entry)
+                : now.local.map((p) => (p === entry ? { ...p, seq } : p));
+              return markTurn({ ...now, local });
+            },
+            id,
+          ),
         (err: unknown) =>
-          updateSession(s.game, (now) =>
-            markTurn({
-              ...now,
-              local: now.local.filter((p) => p !== entry),
-              sendError: `That could not be sent: ${message(err)}`,
-              boardSync: now.boardSync + 1,
-            }),
+          updateSession(
+            s.game,
+            (now) =>
+              markTurn({
+                ...now,
+                local: now.local.filter((p) => p !== entry),
+                sendError: `That could not be sent: ${message(err)}`,
+                boardSync: now.boardSync + 1,
+              }),
+            id,
           ),
       );
   };
@@ -684,7 +718,13 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     set({ flow });
     return flow;
   };
-  const listener = (flow: number) => (event: OnlineEvent) => get().handle(event, flow);
+  const listener = (flow: number) => (event: GameEvent) => get().take(event, flow);
+  /** Leaves a game this window no longer follows (its create or join was given up). */
+  const giveUp = (id: GameId, what: string) => {
+    online()
+      .leave(id)
+      .catch((err: unknown) => console.warn(`could not give up ${what}:`, message(err)));
+  };
 
   /** Plays a move from the game shown (the think time measured since your turn began). */
   const sendMove = (
@@ -750,6 +790,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     connection: { state: "connecting", retryAt: null, latencyMs: null },
     session: null,
     saved: null,
+    savedGame: null,
+    savedRunning: false,
+    gameId: null,
+    life: 0,
+    dropped: 0,
     error: null,
     confirmLeave: false,
     confirmClose: false,
@@ -769,12 +814,13 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       // Closing gives up a code that is waiting, or an invitation not yet taken.
       const waiting = create.step === "creating" || create.step === "waiting";
       const joining = join.step === "connecting" || join.step === "invitation";
+      const id = get().gameId;
       startFlow();
       set({ dialogOpen: false, create: { step: "form" }, join: { step: "form", error: null } });
-      if (waiting || joining) {
-        online()
-          .leave()
-          .catch((err: unknown) => console.warn("could not give up the code:", message(err)));
+      // A game whose id is not known yet is given up when its id comes (createGame, joinGame).
+      if ((waiting || joining) && id !== null && !get().session) {
+        follow(null);
+        giveUp(id, "the code");
       }
     },
 
@@ -794,6 +840,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     async createGame(setup) {
       const flow = startFlow();
+      follow(null);
       set({
         lastCreate: setup,
         create: { step: "creating" },
@@ -803,7 +850,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       void settings.update("onlineTimeControl", setup.timeControl);
       void settings.update("onlineColor", setup.color);
       try {
-        await online().create(setup, listener(flow));
+        const id = await online().create(setup, listener(flow));
+        // Given up while Rust made it (the dialog closed): leave it.
+        if (get().flow !== flow) giveUp(id, "the code");
+        else if (get().gameId === null) follow(id, get().life);
       } catch (err) {
         if (get().flow !== flow) return;
         set({ create: { step: "failed", message: message(err) } });
@@ -824,12 +874,15 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       const reading = readCode(input);
       if (reading.kind !== "ok") return;
       const flow = startFlow();
+      follow(null);
       set({
         join: { step: "connecting", code: reading.code },
         connection: { state: "connecting", retryAt: null, latencyMs: null },
       });
       try {
-        await online().join(reading.code, listener(flow));
+        const id = await online().join(reading.code, listener(flow));
+        if (get().flow !== flow) giveUp(id, "the invitation");
+        else if (get().gameId === null) follow(id, get().life);
       } catch (err) {
         if (get().flow !== flow) return;
         const { kind, message: text } = errorOf(err);
@@ -843,9 +896,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       const join = get().join;
       if (join.step !== "invitation") return;
       const flow = get().flow;
+      const id = get().gameId;
       set({ join: { ...join, step: "starting" } });
       try {
-        await online().accept();
+        if (id === null) throw new Error("No online game is running.");
+        await online().accept(id);
       } catch (err) {
         if (get().flow !== flow || get().session) return;
         set({ join: { step: "failed", code: join.code, message: message(err) } });
@@ -859,19 +914,27 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     joinAgain() {
       const join = get().join;
+      const id = get().gameId;
       startFlow();
       set({ join: { step: "form", error: null } });
-      if (join.step === "invitation" || join.step === "connecting") {
-        online()
-          .leave()
-          .catch((err: unknown) => console.warn("could not decline the invitation:", message(err)));
+      if ((join.step === "invitation" || join.step === "connecting") && id !== null && !get().session) {
+        follow(null);
+        giveUp(id, "the invitation");
       }
     },
 
     async loadSaved() {
       try {
-        const saved = await online().saved();
-        if (!get().session) set({ saved });
+        // This window shows one game: the first one Rust holds that was played (a
+        // code still waiting for its friend has nothing to return to).
+        const found = (await online().games()).find((g) => g.saved !== null);
+        if (!get().session) {
+          set({
+            saved: found?.saved ?? null,
+            savedGame: found?.id ?? null,
+            savedRunning: found?.running ?? false,
+          });
+        }
       } catch (err) {
         console.warn("could not read the saved online game:", message(err));
       }
@@ -884,8 +947,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         set({ session: { ...session, hidden: false, chat: { ...session.chat, unread } } });
         return;
       }
-      if (!saved || session) return;
+      const savedGame = get().savedGame;
+      if (!saved || session || savedGame === null) return;
       const flow = startFlow();
+      follow(savedGame);
       const resumed = newSession(saved.game, saved.role, saved.you, saved.setup);
       // A game returned to after a restart keeps its Games row.
       const row = useSettingsStore.getState().settings.onlineSavedGame;
@@ -896,23 +961,42 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         connection: { state: "connecting", retryAt: null, latencyMs: null },
       });
       try {
-        await online().resume(listener(flow));
+        await online().resume(savedGame, listener(flow));
       } catch (err) {
         if (get().flow !== flow) return;
+        follow(null);
         set({ session: null, error: `Your online game could not be opened: ${message(err)}` });
       }
     },
 
     async leaveSaved() {
-      const { saved, session } = get();
-      if (!saved || session) return;
+      const { saved, session, savedGame } = get();
+      if (!saved || session || savedGame === null) return;
       startFlow();
       try {
-        await online().leave();
-        set({ saved: null, error: null });
+        await online().leave(savedGame);
+        set({ saved: null, savedGame: null, savedRunning: false, error: null });
       } catch (err) {
         set({ error: `The online game could not be left: ${message(err)}` });
       }
+    },
+
+    take({ game, life, event }, flow) {
+      // A channel of a create, join or return this window gave up.
+      if (flow !== get().flow) {
+        set({ dropped: get().dropped + 1 });
+        return;
+      }
+      const following = get().gameId;
+      // Another game's event (a late one of a game this window no longer
+      // follows), or one from before its task was restarted: not ours.
+      if ((following !== null && game !== following) || life < get().life) {
+        set({ dropped: get().dropped + 1 });
+        return;
+      }
+      if (following === null) follow(game, life);
+      else if (life > get().life) set({ life });
+      get().handle(event, flow);
     },
 
     handle(event, flow) {
@@ -970,6 +1054,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
                 }
               : next,
             saved: null,
+            savedGame: null,
+            savedRunning: false,
             dialogOpen: false,
             create: { step: "form" },
             join: { step: "form", error: null },
@@ -1155,18 +1241,22 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         return;
       }
       startFlow();
-      // After a problem at the relay the game stays saved, to return to later.
-      const keep = s.ended?.kind === "relayError";
+      const id = get().gameId;
+      follow(null);
+      // After a problem at the relay (or in 8th Rank) the game stays saved, to return to later.
+      const keep = s.ended?.kind === "relayError" || s.ended?.kind === "stopped";
       set({
         session: null,
         confirmLeave: false,
         saved: keep
           ? { role: s.role, game: s.game, setup: roomOf(s), you: s.you, startedAt: s.roomStartedAt ?? 0 }
           : null,
+        savedGame: keep ? id : null,
+        savedRunning: false,
       });
-      if (s.ended) return; // nothing more to tell Rust: the room is over
+      if (s.ended || id === null) return; // nothing more to tell Rust: the room is over
       await online()
-        .leave()
+        .leave(id)
         .catch((err: unknown) => console.warn("could not leave the online game:", message(err)));
     },
 
@@ -1222,8 +1312,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           },
         },
       });
+      const id = get().gameId;
+      if (id === null) return false;
       online()
-        .send({ type: "chat", text })
+        .send(id, { type: "chat", text })
         .then(
           ({ seq }) =>
             update((c) => {
@@ -1252,7 +1344,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     async pressChat(action) {
       set({ chatBusy: true, chatPressError: null });
       try {
-        await online().chat(action);
+        const id = get().gameId;
+        if (id === null) throw new Error("No online game is running.");
+        await online().chat(id, action);
         set({ chatBusy: false });
       } catch (err) {
         set({ chatBusy: false, chatPressError: message(err) });

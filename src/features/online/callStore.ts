@@ -8,6 +8,7 @@
 import { create } from "zustand";
 import { onTestReset } from "@/lib/resettable";
 import { type CallAction, type CallView, errorOf, online } from "./backend";
+import { currentGame } from "./currentGame";
 
 export interface Level {
   /** 0–100, for the meter. */
@@ -51,7 +52,9 @@ export const useCallStore = create<CallStore>()((set, get) => ({
   async press(action) {
     set({ busy: true, error: null });
     try {
-      await online().call(action);
+      const id = currentGame();
+      if (id === null) throw new Error("No online game is running.");
+      await online().call(id, action);
       set({ busy: false });
     } catch (err) {
       set({ busy: false, error: errorOf(err).message });
