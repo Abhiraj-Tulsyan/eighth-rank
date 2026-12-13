@@ -1377,7 +1377,13 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     await anotherBoard("white");
     const [first, second] = hooks.ids();
     const sent: string[] = [];
-    setOnlineBackend({ ...backend, send: (id, m) => (sent.push(id), backend.send(id, m)) });
+    setOnlineBackend({
+      ...backend,
+      send: (id, m) => {
+        sent.push(id);
+        return backend.send(id, m);
+      },
+    });
     // e2 to e4 on the small board, pressed and dragged as a mouse does.
     const pieces = thumbnail().querySelector("cg-board") as HTMLElement;
     expect(pieces).not.toBeNull();
