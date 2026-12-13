@@ -403,21 +403,25 @@ impl Inner {
     /// Stopped after a problem in 8th Rank: the window is told, it is
     /// reported, and it stays on disk (if it has a file) to return to.
     fn stop(&self, id: &GameId, life: u32) {
-        let (sink, env, diary) = {
+        let Some(env) = self.lock().map.get(id).map(|e| e.env.clone()) else {
+            return;
+        };
+        // Kept when its file is there (a code still waiting has none).
+        let kept = saved::game_path(&env.data_dir, id).exists();
+        let sink = {
             let mut g = self.lock();
             let Some(e) = g.map.get_mut(id) else {
                 return;
             };
             e.run = Run::Kept;
-            let kept = e.status.get().saved.is_some();
-            let out = (e.sink.clone(), e.env.clone(), Vec::new());
+            let sink = e.sink.clone();
             if !kept {
                 g.map.remove(id);
             }
-            out
+            sink
         };
         log::warn!("online: a game's task failed too often; it is stopped");
-        (env.report)(Problem::GameStopped, diary);
+        (env.report)(Problem::GameStopped, Vec::new());
         (sink.get())(GameEvent {
             game: id.clone(),
             life,

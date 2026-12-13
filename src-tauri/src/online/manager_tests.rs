@@ -536,8 +536,13 @@ async fn a_game_whose_task_panics_restarts_from_its_file_three_times_then_stops(
             })
             .await;
         }
-        // It still plays.
+        // It still plays (each move after the other's has arrived, as players do:
+        // two moves sent at the same instant are ordered by the relay's stamps).
         play(&a, &b, g2, 1, "e7e5").await;
+        until("black's move at A", 10_000, || {
+            moves_of(&log_of(&a, &g2.0, 1)) == ["e2e4", "e7e5"]
+        })
+        .await;
         play(&a, &b, g2, 2, "g1f3").await;
         until("moves after the restarts", 10_000, || {
             moves_of(&log_of(&b, &g2.1, 1)) == ["e2e4", "e7e5", "g1f3"]
