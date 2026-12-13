@@ -40,7 +40,8 @@ pub struct Door {
     /// Per computer: until when its current opening holds the door, and when
     /// each opening began (the budget).
     busy_until: BTreeMap<usize, u64>,
-    starts: BTreeMap<usize, VecDeque<u64>>,
+    /// Per (computer, resume?): when openings began.
+    starts: BTreeMap<(usize, bool), VecDeque<u64>>,
     /// Per address: when connections reached the relay.
     at_relay: BTreeMap<usize, VecDeque<u64>>,
     /// The longest any opening waited for its turn, and the 4429s given.
@@ -49,8 +50,9 @@ pub struct Door {
     pub openings: u64,
 }
 
-/// The app's budget and the relay's limit (per minute).
-pub const BUDGET: usize = super::super::spacer::BUDGET;
+/// The app's budgets (create/join, resume) and the relay's limit (per minute).
+pub const NEW_BUDGET: usize = super::super::spacer::NEW_BUDGET;
+pub const RESUME_BUDGET: usize = super::super::spacer::RESUME_BUDGET;
 pub const RELAY_LIMIT: usize = 30;
 pub const MINUTE: u64 = 60_000;
 
@@ -63,19 +65,25 @@ impl Door {
         app: usize,
         now: u64,
         delay: u64,
-        _holds_seat: bool,
+        holds_seat: bool,
     ) -> (u64, bool) {
         self.openings += 1;
         let computer = self.computers[room][app];
         let mut start = now;
         if self.spacer {
             start = start.max(self.busy_until.get(&computer).copied().unwrap_or(0));
-            let starts = self.starts.entry(computer).or_default();
+            // A game holding a seat resumes; a code is made or joined.
+            let budget = if holds_seat {
+                RESUME_BUDGET
+            } else {
+                NEW_BUDGET
+            };
+            let starts = self.starts.entry((computer, holds_seat)).or_default();
             while starts.front().is_some_and(|t| *t + MINUTE <= start) {
                 starts.pop_front();
             }
-            if starts.len() >= BUDGET {
-                start = start.max(starts[starts.len() - BUDGET] + MINUTE);
+            if starts.len() >= budget {
+                start = start.max(starts[starts.len() - budget] + MINUTE);
             }
             starts.push_back(start);
             // The handshake: one round trip.
@@ -491,10 +499,10 @@ mod tests {
             limits: true,
             ..Door::default()
         };
-        // 40 rooms' creators ask at once: one at a time (each 2 × 10 ms), 20 a minute.
+        // 40 rooms' creators make codes at once: one at a time (each 2 × 10 ms), 20 a minute.
         let mut arrivals = Vec::new();
         for room in 0..40 {
-            arrivals.push(door.connect(room, 0, 0, 10, true));
+            arrivals.push(door.connect(room, 0, 0, 10, false));
         }
         for w in arrivals.windows(2) {
             assert!(w[1].0 >= w[0].0 + 20, "{w:?}");
@@ -507,7 +515,7 @@ mod tests {
         // The joiners (computer 1, the same address) ask too: the address goes over 30.
         let mut refused = 0;
         for room in 0..20 {
-            if door.connect(room, 1, 0, 10, true).1 {
+            if door.connect(room, 1, 0, 10, false).1 {
                 refused += 1;
             }
         }

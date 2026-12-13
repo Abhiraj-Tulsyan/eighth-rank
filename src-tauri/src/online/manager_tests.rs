@@ -1712,21 +1712,28 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
         for room in &rooms {
             assert_eq!(relay.live(0, room), 1, "{room}");
         }
-        // Never more than 20 new connections a minute from this app.
-        let times: Vec<u64> = relay
+        // Never more create/join, nor more resumes, a minute than each budget.
+        let opened: Vec<(crate::online::relay::Endpoint, u64)> = relay
             .opened
             .lock()
             .unwrap()
             .iter()
             .filter(|o| o.0 == 0)
-            .map(|o| o.3)
+            .map(|o| (o.2, o.3))
             .collect();
-        for (i, t) in times.iter().enumerate() {
-            let in_minute = times[i..].iter().take_while(|u| **u < t + 60_000).count();
-            assert!(
-                in_minute <= crate::online::spacer::BUDGET,
-                "{in_minute} from {t}"
-            );
+        for (kind, budget) in [
+            (false, crate::online::spacer::NEW_BUDGET),
+            (true, crate::online::spacer::RESUME_BUDGET),
+        ] {
+            let times: Vec<u64> = opened
+                .iter()
+                .filter(|(e, _)| (*e == crate::online::relay::Endpoint::Resume) == kind)
+                .map(|(_, t)| *t)
+                .collect();
+            for (i, t) in times.iter().enumerate() {
+                let in_minute = times[i..].iter().take_while(|u| **u < t + 60_000).count();
+                assert!(in_minute <= budget, "{in_minute} from {t}");
+            }
         }
     })
     .await;
@@ -2270,6 +2277,65 @@ async fn the_start_ups_look_and_the_windows_first_call_together_start_each_game_
         );
         for ids in &pairs {
             a.resume(&ids.0).await.unwrap();
+        }
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// The reviewer's findings (2026-12-13): each test failed before its fix
+// ---------------------------------------------------------------------------
+
+/// Review 1: openings that never reached the relay must not use up the
+/// budget. The network is gone for 15 s (every opening fails at once), then
+/// back: all ten games are back within about 5 s, not a minute later.
+#[tokio::test(start_paused = true)]
+async fn ten_games_are_back_within_seconds_after_15_s_without_network() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let door = Arc::new(FailingConnector {
+            inner: Arc::new(MemoryConnector(relay.clone(), 0)),
+            relay: relay.clone(),
+            down_until: std::sync::Mutex::new(0),
+            tries: std::sync::Mutex::default(),
+        });
+        let mut a = App::with_config(&relay, 0, seeded_config(0));
+        a.connector = Some(door.clone());
+        let b = App::with_config(&relay, 1, seeded_config(1));
+        let pairs = games(&a, &b, 10).await;
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        let cut_at = relay.now();
+        *door.down_until.lock().unwrap() = cut_at + 15_000;
+        relay.cut(0);
+        let rooms = rooms_of_a(&relay);
+        until("all ten back", 120_000, || {
+            rooms.iter().all(|r| relay.live(0, r) == 1)
+        })
+        .await;
+        let back = relay.now() - (cut_at + 15_000);
+        assert!(
+            back <= 6_000,
+            "the games were back {back} ms after the network"
+        );
+        let failed = door
+            .tries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, f)| *f)
+            .count();
+        assert!(
+            failed >= 20,
+            "the outage was felt: {failed} openings failed"
+        );
+        for (i, ids) in pairs.iter().enumerate() {
+            play(&a, &b, ids, 0, UCI[i % 8]).await;
+        }
+        for (i, ids) in pairs.iter().enumerate() {
+            until("a move", 10_000, || {
+                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i % 8]]
+            })
+            .await;
         }
     })
     .await;

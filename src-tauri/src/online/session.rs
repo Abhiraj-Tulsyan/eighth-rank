@@ -99,6 +99,14 @@ pub const RELAY_ERROR_WINDOW: u64 = 600_000;
 /// its friend waits too: one 4429 never ends it.
 pub const RATE_LIMITED_WAIT: u64 = 60_000;
 pub const RATE_LIMITED_JITTER: u64 = 10_000;
+/// The backoff starts again from its first step only after a connection
+/// stayed seated this long: a room that seats and drops at once keeps
+/// backing off (0.5, 1, 2, 4, 8, then 10 s) instead of retrying every 0.6 s.
+pub const STABLE_LINK: u64 = 10_000;
+/// Leaving while the connection is down: the app reconnects at once, and
+/// waits this long (instead of [`LEAVE_WAIT`]) for the friend's
+/// acknowledgement, so the friend is told even when the line was away.
+pub const LEAVE_WAIT_RECONNECTING: u64 = 15_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
 pub const RESEND_RATE: f64 = 4.0;
@@ -308,6 +316,11 @@ pub struct Session {
     horizon_given: BTreeMap<u32, u64>,
     attempt: u32,
     reconnect_at: Option<u64>,
+    /// When the current connection was seated (this computer's time): the
+    /// backoff starts again only once it stayed up [`STABLE_LINK`].
+    seated_since: Option<u64>,
+    /// The next try waits out a 4429: nothing shortens it.
+    rate_limited: bool,
     /// When the relay last closed us with 4400 (resumed once; a second
     /// within 10 minutes ends the session).
     protocol_closed_at: Option<u64>,
@@ -442,6 +455,8 @@ impl Session {
             horizon_given: BTreeMap::new(),
             attempt: 0,
             reconnect_at: None,
+            seated_since: None,
+            rate_limited: false,
             protocol_closed_at: None,
             relay_errors: VecDeque::new(),
             friend_here: false,
@@ -636,6 +651,24 @@ impl Session {
 
     pub fn ended(&self) -> bool {
         self.phase == Phase::Ended
+    }
+
+    /// Leave was pressed: its connection goes first (the connection spacer).
+    pub fn is_leaving(&self) -> bool {
+        self.phase == Phase::Leaving
+    }
+
+    /// The network is back (another game's connection just opened after
+    /// openings that failed): a reconnect waiting out its backoff goes now.
+    /// A wait after a 4429 is not shortened.
+    pub fn network_back(&mut self, now: u64) -> Vec<Action> {
+        if self.link == Link::Down
+            && !self.rate_limited
+            && self.reconnect_at.is_some_and(|t| t > now)
+        {
+            self.reconnect_at = Some(now);
+        }
+        self.handle(now, Input::Tick)
     }
 
     /// Whether this app holds a seat in a room with its friend (a game being
@@ -1036,7 +1069,16 @@ impl Session {
                         .is_ok()
                 {
                     self.phase = Phase::Leaving;
-                    self.leave_by = Some(now + LEAVE_WAIT);
+                    if self.is_seated() {
+                        self.leave_by = Some(now + LEAVE_WAIT);
+                    } else {
+                        // The line is away: back at once (no backoff), and
+                        // long enough to reach the relay through the spacer.
+                        self.leave_by = Some(now + LEAVE_WAIT_RECONNECTING);
+                        if self.link == Link::Down {
+                            self.reconnect(now);
+                        }
+                    }
                 } else {
                     self.end(now, OnlineEnd::Left);
                 }
@@ -1116,7 +1158,7 @@ impl Session {
             };
             self.seated_at = Some(relay_now);
         }
-        self.attempt = 0;
+        self.seated_since = Some(now);
         self.ever_seated = true;
         self.note(now, DiaryEvent::Seated { resumed });
         self.emit(OnlineEvent::Connection {
@@ -1132,6 +1174,14 @@ impl Session {
         }
         let never_opened = matches!(self.link, Link::Connecting(_)) && code.is_none();
         self.link = Link::Down;
+        // A connection that stayed up: the backoff starts again from its first step.
+        if self
+            .seated_since
+            .take()
+            .is_some_and(|t| now >= t + STABLE_LINK)
+        {
+            self.attempt = 0;
+        }
         self.outbox.clear();
         self.resend_queue.clear();
         self.receipt_due = None;
@@ -1355,6 +1405,7 @@ impl Session {
     }
 
     fn schedule_reconnect(&mut self, now: u64) {
+        self.rate_limited = false;
         let base = BACKOFF
             .get(self.attempt as usize)
             .copied()
@@ -1379,6 +1430,7 @@ impl Session {
     /// After a 4429: the next try in 60–70 s (R4), whatever the backoff says.
     fn schedule_after_rate_limit(&mut self, now: u64) {
         let wait = RATE_LIMITED_WAIT + self.jitter.between(0, RATE_LIMITED_JITTER + 1);
+        self.rate_limited = true;
         self.attempt += 1;
         self.reconnect_at = Some(now + wait);
         self.note(

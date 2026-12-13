@@ -65,6 +65,12 @@ impl GameId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A number for this game in the connection spacer's accounts.
+    pub fn key(&self) -> u64 {
+        u64::from_str_radix(&self.0[16..], 16).unwrap_or(0)
+            ^ u64::from_str_radix(&self.0[..16], 16).unwrap_or(0)
+    }
 }
 
 impl std::fmt::Debug for GameId {
@@ -115,6 +121,9 @@ pub struct OnlineGameInfo {
     /// Its task runs (connected or reconnecting by itself); otherwise it is
     /// kept on disk to return to (stopped after a problem, or after the relay's).
     pub running: bool,
+    /// It ended while no window had its events (the friend left, its room
+    /// expired): its end waits for the window ([`online_resume`] sends it).
+    pub over: bool,
     /// What a saved game holds (None for a code still waiting for its friend).
     pub saved: Option<SavedOnline>,
     pub life: u32,

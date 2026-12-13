@@ -38,7 +38,7 @@ use super::message::OnlineMessage;
 use super::relay;
 use super::saved::{self, GameFile, SavedError, SavedSession};
 use super::session::{Action, Input, Session};
-use super::spacer::Spacer;
+use super::spacer::{Kind, Priority, Spacer};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
 /// Everything a running game needs from the app (the same for every game).
@@ -63,30 +63,36 @@ pub type EventSink = Arc<dyn Fn(GameEvent) + Send + Sync>;
 /// A game's event sink, swapped when the window attaches again. Its lock is
 /// held only to read or swap the sink, never while an event is delivered.
 #[derive(Clone)]
-pub struct Sink(Arc<Mutex<EventSink>>);
+pub struct Sink(Arc<Mutex<(EventSink, bool)>>);
 
 impl Sink {
     pub fn new(sink: EventSink) -> Sink {
-        Sink(Arc::new(Mutex::new(sink)))
+        Sink(Arc::new(Mutex::new((sink, true))))
     }
 
     /// Events go nowhere until a window attaches (a game resumed at start).
     pub fn nowhere() -> Sink {
-        Sink::new(Arc::new(|_| {}))
+        Sink(Arc::new(Mutex::new((Arc::new(|_| {}), false))))
     }
 
-    pub fn get(&self) -> EventSink {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (EventSink, bool)> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
     }
 
+    pub fn get(&self) -> EventSink {
+        self.lock().0.clone()
+    }
+
+    /// A window's Channel takes this game's events from now on.
     pub fn set(&self, sink: EventSink) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = sink;
+        *self.lock() = (sink, true);
+    }
+
+    /// A window has (or had) this game's events.
+    pub fn attached(&self) -> bool {
+        self.lock().1
     }
 }
 
@@ -231,6 +237,8 @@ impl Status {
 /// What one game's task is given by the manager.
 pub(crate) struct GameCtx {
     pub id: GameId,
+    /// The game in the spacer's accounts (its share of the openings).
+    pub key: u64,
     pub life: u32,
     pub created: u64,
     pub name: Option<String>,
@@ -241,10 +249,15 @@ pub(crate) struct GameCtx {
 }
 
 /// How a game's task ended (a panic is the `JoinHandle`'s error instead).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskEnd {
     /// Its file is still there: the game can be returned to.
     pub kept: bool,
+    /// A window had its events. If none had (a game that reconnected at
+    /// start and ended before the window looked), `last` holds the game as
+    /// it ended, its end included, for the window to take later.
+    pub attached: bool,
+    pub last: Vec<OnlineEvent>,
 }
 
 /// What `online_games` and diagnostics show of a saved session.
@@ -375,18 +388,21 @@ fn spaced_link(
     spacer: Arc<Spacer>,
     connector: Arc<dyn Connector>,
     url: String,
-    playing: bool,
+    game: u64,
+    priority: Priority,
+    kind: Kind,
 ) -> Link {
     let (link, ends) = Link::pair();
     tokio::spawn(async move {
         let LinkEnds { mut out, incoming } = ends;
         let permit = tokio::select! {
-            permit = spacer.turn(playing) => permit,
+            permit = spacer.turn(game, priority, kind) => permit,
             // The game dropped this link while it waited (it left, or reconnects anew).
             () = incoming.closed() => return,
         };
         let mut inner = connector.connect(&url);
         let mut permit = Some(permit);
+        let mut turn_held = true;
         let hold = tokio::time::sleep(spacer.hold_max());
         tokio::pin!(hold);
         loop {
@@ -396,8 +412,23 @@ fn spaced_link(
                     let message = message.unwrap_or(Incoming::Closed { code: None, no_pong: false });
                     let last = matches!(message, Incoming::Closed { .. });
                     if matches!(message, Incoming::Opened | Incoming::Closed { .. }) {
-                        // Opened or failed: the next game's turn.
-                        permit.take();
+                        turn_held = false;
+                    }
+                    match &message {
+                        // It reached the relay: it counts toward the budgets.
+                        Incoming::Opened => {
+                            if let Some(p) = permit.take() {
+                                p.opened();
+                            }
+                        }
+                        // The relay refused this address: the others of this kind wait.
+                        Incoming::Closed { code: Some(4429), .. } => match permit.take() {
+                            Some(p) => p.refused(),
+                            None => spacer.paused_by_refusal(kind),
+                        },
+                        // It failed before the relay: it counts for nothing.
+                        Incoming::Closed { .. } => drop(permit.take()),
+                        _ => {}
                     }
                     if incoming.send(message).await.is_err() || last {
                         break;
@@ -416,14 +447,55 @@ fn spaced_link(
                     // The game dropped the link: dropping ours closes the socket.
                     None => break,
                 },
-                () = &mut hold, if permit.is_some() => {
-                    // A handshake that hangs keeps the others waiting no longer.
-                    permit.take();
+                () = &mut hold, if turn_held => {
+                    // A handshake that hangs keeps the others waiting no longer;
+                    // how it went is still counted when it ends.
+                    turn_held = false;
+                    if let Some(p) = permit.as_mut() {
+                        p.release_turn();
+                    }
                 }
             }
         }
     });
     link
+}
+
+/// An error report is written to disk (a pending report): never on the
+/// runtime's threads, never waited for.
+pub(crate) fn report_off_the_runtime(env: &Env, problem: Problem, lines: Vec<String>) {
+    let report = env.report.clone();
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn_blocking(move || report(problem, lines));
+        }
+        Err(_) => report(problem, lines),
+    }
+}
+
+/// A call's voice channel, closed off the runtime's threads however the
+/// game's task ends (a panic too): closing `talk`'s channel waits for its
+/// voice thread, which must never hold up another game.
+struct Media(Option<Box<dyn MediaCall>>);
+
+impl Media {
+    fn get(&self) -> &dyn MediaCall {
+        self.0.as_deref().expect("an open channel")
+    }
+
+    fn leave(mut self) {
+        if let Some(m) = self.0.take() {
+            std::thread::spawn(move || m.leave());
+        }
+    }
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        if let Some(m) = self.0.take() {
+            std::thread::spawn(move || drop(m));
+        }
+    }
 }
 
 /// A game's file, written on a blocking thread the game's task waits for.
@@ -457,6 +529,8 @@ async fn next(link: &mut Option<Link>) -> Incoming {
 struct Replay {
     order: u64,
     kept: BTreeMap<ReplayKey, (u64, OnlineEvent)>,
+    /// How the room ended, once it has.
+    ended: Option<OnlineEvent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -478,18 +552,35 @@ impl Replay {
             OnlineEvent::Waiting { .. } | OnlineEvent::Joining | OnlineEvent::Invitation { .. } => {
                 ReplayKey::Phase
             }
-            OnlineEvent::Started { .. } => ReplayKey::Started,
-            OnlineEvent::Log { game, .. } => ReplayKey::Log(*game),
+            OnlineEvent::Started { game, .. } => {
+                // The window needs the current game's log and the last one's
+                // (its late chat): older games' logs are not kept.
+                let oldest = game.saturating_sub(1);
+                self.kept
+                    .retain(|k, _| !matches!(k, ReplayKey::Log(g) if *g < oldest));
+                ReplayKey::Started
+            }
+            OnlineEvent::Log { game, .. } => {
+                let current = match self.kept.get(&ReplayKey::Started) {
+                    Some((_, OnlineEvent::Started { game, .. })) => *game,
+                    _ => 1,
+                };
+                if *game + 1 < current {
+                    return;
+                }
+                ReplayKey::Log(*game)
+            }
             OnlineEvent::Connection { .. } => ReplayKey::Connection,
             OnlineEvent::Friend { .. } => ReplayKey::Friend,
             OnlineEvent::Clock { .. } => ReplayKey::Clock,
             OnlineEvent::Chat { .. } => ReplayKey::Chat,
             OnlineEvent::Call { .. } => ReplayKey::Call,
-            // Moments, not states: a level, a device notice; and the end,
-            // after which nothing attaches.
-            OnlineEvent::CallLevel { .. }
-            | OnlineEvent::CallDevice { .. }
-            | OnlineEvent::Ended { .. } => return,
+            OnlineEvent::Ended { .. } => {
+                self.ended = Some(event.clone());
+                return;
+            }
+            // Moments, not states: a level, a device notice.
+            OnlineEvent::CallLevel { .. } | OnlineEvent::CallDevice { .. } => return,
         };
         self.order += 1;
         self.kept.insert(key, (self.order, event.clone()));
@@ -498,7 +589,10 @@ impl Replay {
     fn events(&self) -> Vec<OnlineEvent> {
         let mut all: Vec<&(u64, OnlineEvent)> = self.kept.values().collect();
         all.sort_by_key(|(order, _)| *order);
-        all.into_iter().map(|(_, e)| e.clone()).collect()
+        all.into_iter()
+            .map(|(_, e)| e.clone())
+            .chain(self.ended.clone())
+            .collect()
     }
 }
 
@@ -514,7 +608,7 @@ struct Task {
     /// The room's voice calls (call.rs) and the open voice channel, with
     /// the number of its join (events of an older channel are dropped).
     call: Call,
-    media: Option<(u64, Box<dyn MediaCall>)>,
+    media: Option<(u64, Media)>,
     joins: u64,
     media_tx: mpsc::UnboundedSender<(u64, MediaOut)>,
     /// What the call machine has still to take, in order.
@@ -526,6 +620,8 @@ struct Task {
     last_saved: Option<Box<SavedSession>>,
     /// The game's file is there.
     has_file: bool,
+    /// Answers to send once the current batch of actions ran.
+    after_batch: Vec<oneshot::Sender<()>>,
 }
 
 impl Task {
@@ -551,11 +647,24 @@ impl Task {
                     Action::Connect { endpoint, room } => {
                         self.close_link(false);
                         let url = relay::url(&self.env.relay_base, endpoint, &room);
+                        let priority = if self.session.is_leaving() {
+                            Priority::Leaving
+                        } else if self.session.holds_seat() {
+                            Priority::Playing
+                        } else {
+                            Priority::Waiting
+                        };
+                        let kind = match endpoint {
+                            relay::Endpoint::Resume => Kind::Resume,
+                            relay::Endpoint::Create | relay::Endpoint::Join => Kind::New,
+                        };
                         self.link = Some(spaced_link(
                             self.ctx.spacer.clone(),
                             self.env.connector.clone(),
                             url,
-                            self.session.holds_seat(),
+                            self.ctx.key,
+                            priority,
+                            kind,
                         ));
                         line_lost = false;
                     }
@@ -576,7 +685,7 @@ impl Task {
                     Action::DeleteSaved => self.delete_file().await,
                     Action::Emit(event) => self.emit(event),
                     Action::Report(problem) => {
-                        (self.env.report)(problem, self.session.diary().tail(35));
+                        report_off_the_runtime(&self.env, problem, self.session.diary().tail(35));
                     }
                     Action::Wake(at) => self.wake = at,
                     Action::Finished => finished = true,
@@ -810,37 +919,49 @@ impl Task {
                     self.joins += 1;
                     let join = self.joins;
                     let tx = self.media_tx.clone();
-                    let (input, output) = (self.env.devices)();
-                    let config = MediaConfig {
-                        me: self.session.role().rank(),
-                        send,
-                        receive,
-                        input,
-                        output,
-                    };
-                    let sink = Arc::new(move |out| {
+                    let me = self.session.role().rank();
+                    let sink: super::media::MediaSink = Arc::new(move |out| {
                         let _ = tx.send((join, out));
                     });
-                    match self.env.media.join(config, sink) {
-                        Ok(channel) => self.media = Some((join, channel)),
-                        Err(problem) => self
+                    // The settings and the devices are read, and the channel
+                    // opened, on a blocking thread this game waits for.
+                    let (devices, media) = (self.env.devices.clone(), self.env.media.clone());
+                    let joined = tokio::task::spawn_blocking(move || {
+                        let (input, output) = devices();
+                        let config = MediaConfig {
+                            me,
+                            send,
+                            receive,
+                            input,
+                            output,
+                        };
+                        media.join(config, sink)
+                    })
+                    .await;
+                    match joined {
+                        Ok(Ok(channel)) => self.media = Some((join, Media(Some(channel)))),
+                        Ok(Err(problem)) => self
                             .call_inputs
                             .push_back(CallInput::Media(super::call::MediaEvent::Failed(problem))),
+                        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                        Err(_) => self.call_inputs.push_back(CallInput::Media(
+                            super::call::MediaEvent::Failed(super::call::MediaProblem::Other),
+                        )),
                     }
                 }
                 CallOutput::Signal(signal) => {
                     if let Some((_, m)) = &self.media {
-                        m.signal(signal);
+                        m.get().signal(signal);
                     }
                 }
                 CallOutput::Mute(muted) => {
                     if let Some((_, m)) = &self.media {
-                        m.set_muted(muted);
+                        m.get().set_muted(muted);
                     }
                 }
                 CallOutput::Replace => {
                     if let Some((_, m)) = &self.media {
-                        m.replace();
+                        m.get().replace();
                     }
                 }
                 CallOutput::Leave => {
@@ -853,7 +974,8 @@ impl Task {
         }
     }
 
-    /// One of the window's commands; the actions it brings.
+    /// One of the window's commands; the actions it brings. Leave is answered
+    /// only once its actions ran (the leave saved and handed to the line).
     async fn command(&mut self, command: Command) -> Vec<Action> {
         let now = self.clock.now();
         match command {
@@ -878,7 +1000,7 @@ impl Task {
                 }
             },
             Command::Leave(reply) => {
-                let _ = reply.send(());
+                self.after_batch.push(reply);
                 self.session.leave(now)
             }
             Command::Diagnostics(reply) => {
@@ -915,7 +1037,7 @@ impl Task {
             },
             Command::Device(kind, device, reply) => {
                 if let Some((_, m)) = &self.media {
-                    m.set_device(kind, device);
+                    m.get().set_device(kind, device);
                 }
                 let _ = reply.send(());
                 Vec::new()
@@ -975,6 +1097,7 @@ pub(crate) fn launch(
         replay: Replay::default(),
         last_saved: begin.saved,
         has_file,
+        after_batch: Vec::new(),
     };
     let handle = tokio::spawn(run(task, begin.actions, begin.leave_now, rx, media_rx));
     (tx, handle)
@@ -987,6 +1110,8 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
     mut media_rx: mpsc::UnboundedReceiver<(u64, MediaOut)>,
 ) -> TaskEnd {
+    let mut network_back = task.ctx.spacer.network_back();
+    network_back.borrow_and_update();
     task.update_status();
     let mut over = task.execute(first).await;
     if !over && leave_now {
@@ -1013,6 +1138,12 @@ async fn run(
                 task.on_media(join, out).await;
                 Vec::new()
             }
+            // Another game's connection opened after openings that failed:
+            // the network is back; a reconnect waiting out its backoff goes now.
+            Ok(()) = network_back.changed() => {
+                let now = task.clock.now();
+                task.session.network_back(now)
+            }
             _ = tokio::time::sleep(call_sleep.unwrap_or(Duration::ZERO)), if call_sleep.is_some() => {
                 task.call_inputs.push_back(CallInput::Tick);
                 Vec::new()
@@ -1038,7 +1169,13 @@ async fn run(
             }
         };
         over = task.execute(actions).await;
+        for reply in task.after_batch.drain(..) {
+            let _ = reply.send(());
+        }
         task.context = Arc::new(task.session.diary().tail(30));
+    }
+    for reply in task.after_batch.drain(..) {
+        let _ = reply.send(());
     }
     // The app is closing or the game ended: no call outlives its room.
     if let Some((_, m)) = task.media.take() {
@@ -1047,6 +1184,8 @@ async fn run(
     task.close_link(false);
     TaskEnd {
         kept: task.has_file,
+        attached: task.ctx.sink.attached(),
+        last: task.replay.events(),
     }
 }
 

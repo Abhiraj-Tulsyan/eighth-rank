@@ -8,19 +8,21 @@
 //! 2. **routes commands** by the game's id, through each game's own bounded
 //!    queue: a full queue answers "busy" for that game only;
 //! 3. **watches the tasks** (a supervisor, as Erlang/OTP's one_for_one): a
-//!    game whose task panics is started again from its own file, at most
-//!    [`RESTARTS_MAX`] times in [`RESTART_WINDOW`]; after that it is stopped,
-//!    kept on disk and reported. No other game is touched;
-//! 4. **holds the app-wide lock** while any game runs (one copy of the app
-//!    per data folder);
-//! 5. shares the **connection spacer** between the games (one opening at a
-//!    time; games being played first).
+//!    game whose task panics is started again from its own file after 1, 5
+//!    and 15 s, at most [`RESTARTS_MAX`] times in [`RESTART_WINDOW`]; after
+//!    that it is stopped, kept on disk and reported. No other game is touched;
+//! 4. **holds the app-wide lock** once online play was used, until the app
+//!    closes (one copy of the app per data folder runs online games);
+//! 5. shares the **connection spacer** between the games.
 //!
 //! Its map's lock (a plain `std::sync::Mutex`) is held only to read or change
-//! the map, never across an `.await`, never while a file is read or written
-//! and never while a game's event is delivered. Games never wait on the
-//! manager: they are reached by commands with one-shot answers, so no cycle
-//! of bounded queues can form.
+//! the map: never across an `.await`, never while a file or an OS lock is
+//! taken, never while a game is restored or an event delivered. A game whose
+//! file is read or written outside its task (a start, a rename, a leave of a
+//! kept game) is claimed first ([`Run::Busy`]), under the map's lock, so no
+//! two writers ever touch one file. Games never wait on the manager: they are
+//! reached by commands with one-shot answers, so no cycle of bounded queues
+//! can form.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +44,7 @@ use super::media::DeviceKind;
 use super::message::{Color, GameSetup, OnlineMessage};
 use super::runner::{
     self, Begin, Clock, Command, Disk, Env, EventSink, Files, GameCtx, Sink, Start, Status,
-    StatusView, TaskEnd, WallClock,
+    StatusView, TaskEnd, WallClock, report_off_the_runtime,
 };
 use super::saved::{self, AppLock, GameFile, SavedSession};
 use super::session::Session;
@@ -55,6 +57,12 @@ pub const MAX_GAMES: usize = 10;
 /// within [`RESTART_WINDOW`]; the next panic stops it.
 pub const RESTARTS_MAX: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(600);
+/// How long the supervisor waits before each restart (the 1st, 2nd, 3rd).
+pub const RESTART_DELAYS: [Duration; RESTARTS_MAX] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
 /// Commands waiting for one game.
 pub const COMMAND_QUEUE: usize = 32;
 /// A name is 1–40 characters.
@@ -66,6 +74,7 @@ pub const NOT_RUNNING: &str = "No online game is running.";
 pub const BUSY: &str = "That online game is busy. Try again in a moment.";
 pub const TOO_MANY: &str = "You have 10 online games. Finish or leave one first.";
 pub const OTHER_COPY: &str = "Online play is open in another 8th Rank window.";
+pub const NO_GAME: &str = "There is no online game to return to.";
 
 /// The parts tests replace (the app uses [`Config::default`]).
 #[derive(Clone)]
@@ -79,8 +88,10 @@ pub struct Config {
     /// New game ids (the OS in the app).
     pub ids: Arc<dyn Fn() -> GameId + Send + Sync>,
     pub wall: WallClock,
-    /// The supervisor's limit (tests shorten nothing: kept for clarity).
     pub restarts_max: usize,
+    /// Tests: these games' restore panics (a bug in 8th Rank).
+    #[cfg(test)]
+    pub panic_on_restore: Arc<Mutex<std::collections::HashSet<GameId>>>,
 }
 
 impl Default for Config {
@@ -97,19 +108,30 @@ impl Default for Config {
             ids: Arc::new(GameId::random),
             wall: Arc::new(crate::now_ms),
             restarts_max: RESTARTS_MAX,
+            #[cfg(test)]
+            panic_on_restore: Arc::default(),
         }
     }
 }
 
-/// Where one game's task is.
+/// Where one game is.
 enum Run {
     Running {
         tx: mpsc::Sender<Command>,
     },
-    /// Its task panicked; it is being started again from its file.
+    /// Its task panicked; it starts again from its file after a pause.
     Restarting,
-    /// Not running: kept on disk to return to (or being left).
+    /// Its file is being read or written outside a task (a start, a rename,
+    /// a leave of a kept game): nothing else may touch it meanwhile.
+    Busy,
+    /// Not running: kept on disk to return to.
     Kept,
+    /// It ended while no window had its events (it reconnected at start and
+    /// the friend left, or its room expired): the game as it ended, for the
+    /// window to take (its result goes to Games then).
+    Over {
+        events: Vec<OnlineEvent>,
+    },
 }
 
 struct Entry {
@@ -139,8 +161,9 @@ impl Entry {
         })
     }
 
+    /// It runs, or is about to (its clock is going).
     fn running(&self) -> bool {
-        matches!(self.run, Run::Running { .. } | Run::Restarting)
+        matches!(self.run, Run::Running { .. } | Run::Restarting | Run::Busy)
     }
 }
 
@@ -172,12 +195,40 @@ pub fn check_name(name: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(name.to_owned()))
 }
 
+/// Why a game kept on disk could not be started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StartError {
+    /// Something else is starting, renaming or leaving it now.
+    Busy,
+    /// Another copy of the app runs online play on this data folder.
+    OtherCopy,
+    /// Its file is gone.
+    Missing,
+    /// Its file cannot be read as a game.
+    Damaged(String),
+    /// Anything else (reading the disk failed, the app is closing).
+    Other(String),
+}
+
+impl StartError {
+    fn message(&self) -> String {
+        match self {
+            StartError::Busy => BUSY.into(),
+            StartError::OtherCopy => OTHER_COPY.into(),
+            StartError::Missing => NO_GAME.into(),
+            StartError::Damaged(what) => format!("The saved online game is damaged ({what})."),
+            StartError::Other(what) => what.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Games {
     map: BTreeMap<GameId, Entry>,
-    /// The app-wide lock, held while any game runs.
+    /// The app-wide lock, held from the first use of online play until the
+    /// app closes.
     lock: Option<AppLock>,
-    /// The saved games were looked for (once, at the first use).
+    /// The saved games were looked for (once).
     loaded: bool,
     next_order: u64,
     /// The app is closing: nothing is started or restarted any more.
@@ -190,9 +241,11 @@ struct Inner {
     games: Mutex<Games>,
     config: Config,
     /// One look for the saved games at a time (the start-up's and the
-    /// window's first call can come together). An async lock, held only by
-    /// [`Online::load`]; the map's lock is never taken while waiting for it.
+    /// window's first call can come together).
     loading: tokio::sync::Mutex<()>,
+    /// One attempt at the app-wide lock at a time (an OS lock taken twice in
+    /// one process refuses the second).
+    locking: tokio::sync::Mutex<()>,
 }
 
 /// The app's online play: every game, by id.
@@ -228,7 +281,7 @@ impl Drop for Online {
     }
 }
 
-/// Sent to the window when it is asked to close during an online game, with
+/// Sent to the window when it is asked to close during online games, with
 /// how many games run: the window asks "Leave the game? Your clock keeps
 /// running." and then calls `online_close_window` (or does nothing to stay).
 pub const CLOSE_REQUESTED_EVENT: &str = "online-close-requested";
@@ -258,6 +311,7 @@ impl Inner {
     fn ctx(&self, id: &GameId, e: &Entry) -> GameCtx {
         GameCtx {
             id: id.clone(),
+            key: id.key(),
             life: e.life,
             created: e.created,
             name: e.name.clone(),
@@ -268,17 +322,30 @@ impl Inner {
         }
     }
 
-    /// Takes the app-wide lock if this app does not hold it yet.
-    fn hold_lock(&self, g: &mut Games, env: &Env) -> Result<(), String> {
-        if g.lock.is_none() {
-            g.lock = Some(
-                saved::lock(&env.data_dir)
-                    .map_err(|e| e.to_string())?
-                    .ok_or(OTHER_COPY)?,
-            );
-            g.blocked = false;
+    /// Takes the app-wide lock (on a blocking thread, the map's lock not
+    /// held) if this app does not hold it yet; held until the app closes.
+    async fn ensure_lock(&self, env: &Env) -> Result<(), StartError> {
+        let _one = self.locking.lock().await;
+        if self.lock().lock.is_some() {
+            return Ok(());
         }
-        Ok(())
+        let dir = env.data_dir.clone();
+        let got = tokio::task::spawn_blocking(move || saved::lock(&dir))
+            .await
+            .map_err(|e| StartError::Other(e.to_string()))?
+            .map_err(|e| StartError::Other(e.to_string()))?;
+        let mut g = self.lock();
+        match got {
+            Some(lock) => {
+                g.lock = Some(lock);
+                g.blocked = false;
+                Ok(())
+            }
+            None => {
+                g.blocked = true;
+                Err(StartError::OtherCopy)
+            }
+        }
     }
 
     /// Starts a game's task (the map's lock is held; nothing here waits).
@@ -298,9 +365,9 @@ impl Inner {
         });
     }
 
-    /// A game's task ended: forgotten (its file is gone), kept (to return
-    /// to), restarted from its file (it panicked), or stopped (it panicked
-    /// too often).
+    /// A game's task ended: forgotten (its file is gone and a window has
+    /// it), kept for the window (it ended unseen), kept (to return to),
+    /// restarted from its file (it panicked), or stopped (it panicked too often).
     async fn ended(
         self: &Arc<Self>,
         id: &GameId,
@@ -308,7 +375,7 @@ impl Inner {
         result: Result<TaskEnd, tokio::task::JoinError>,
     ) {
         let panicked = matches!(&result, Err(e) if e.is_panic());
-        let restart = {
+        let restart_after = {
             let mut g = self.lock();
             let closing = g.closing;
             let Some(e) = g.map.get_mut(id) else {
@@ -318,17 +385,22 @@ impl Inner {
                 return; // an older task's end
             }
             match result {
-                Ok(TaskEnd { kept: false }) => {
-                    g.map.remove(id);
-                    false
+                Ok(end) if !end.kept => {
+                    if end.attached || closing {
+                        g.map.remove(id);
+                        self.config.spacer.forget(id.key());
+                    } else {
+                        e.run = Run::Over { events: end.last };
+                    }
+                    None
                 }
-                Ok(TaskEnd { kept: true }) => {
+                Ok(_) => {
                     e.run = Run::Kept;
-                    false
+                    None
                 }
                 Err(_) if !panicked || closing => {
                     e.run = Run::Kept;
-                    false
+                    None
                 }
                 Err(_) => {
                     let now = Instant::now();
@@ -340,88 +412,91 @@ impl Inner {
                         e.panics.pop_front();
                     }
                     e.panics.push_back(now);
-                    if e.panics.len() <= self.config.restarts_max {
+                    let n = e.panics.len();
+                    if n <= self.config.restarts_max {
                         e.run = Run::Restarting;
-                        true
+                        Some(RESTART_DELAYS[(n - 1).min(RESTART_DELAYS.len() - 1)])
                     } else {
                         e.run = Run::Kept;
-                        false
+                        None
                     }
                 }
             }
         };
-        if panicked && restart {
-            self.restart(id).await;
+        if let Some(delay) = restart_after {
+            tokio::time::sleep(delay).await;
+            self.restart(id, life).await;
         } else if panicked {
-            self.stop(id, life);
+            self.stop(id, life).await;
         }
-        self.release_lock_if_idle();
     }
 
     /// Back from the game's own file, life + 1. No file (it panicked before
-    /// its first save, a code still waiting): stopped.
-    async fn restart(self: &Arc<Self>, id: &GameId) {
-        let (env, life) = {
-            let g = self.lock();
-            let Some(e) = g.map.get(id) else {
+    /// its first save, a code still waiting), or one that cannot be restored:
+    /// stopped.
+    async fn restart(self: &Arc<Self>, id: &GameId, life: u32) {
+        let Some(env) = self.lock().map.get(id).map(|e| e.env.clone()) else {
+            return;
+        };
+        let file = self.read(&env, id).await.ok().flatten();
+        let begin = file.and_then(|f| self.begin_from(&env, &f, false).ok());
+        let stopped = {
+            let mut g = self.lock();
+            let closing = g.closing;
+            let Some(e) = g.map.get_mut(id) else {
                 return;
             };
-            (e.env.clone(), e.life)
-        };
-        let dir = env.data_dir.clone();
-        let read = id.clone();
-        let disk = self.config.disk.clone();
-        let file = tokio::task::spawn_blocking(move || disk.load(&dir, &read))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-        let mut g = self.lock();
-        if g.closing {
-            if let Some(e) = g.map.get_mut(id) {
-                e.run = Run::Kept;
+            if e.life != life || !matches!(e.run, Run::Restarting) {
+                return;
             }
-            return;
+            if closing {
+                e.run = Run::Kept;
+                return;
+            }
+            match begin {
+                Some(begin) => {
+                    e.life += 1;
+                    log::warn!(
+                        "online: a game's task failed; it starts again from its file (life {})",
+                        e.life
+                    );
+                    self.spawn(&mut g, id, begin);
+                    false
+                }
+                None => true,
+            }
+        };
+        if stopped {
+            self.stop(id, life).await;
         }
-        let begin = file.and_then(|f| self.begin_from(&env, &f, false).ok());
-        let Some(begin) = begin else {
-            drop(g);
-            self.stop(id, life);
-            return;
-        };
-        let Some(e) = g.map.get_mut(id) else {
-            return;
-        };
-        e.life += 1;
-        log::warn!(
-            "online: a game's task failed; it starts again from its file (life {})",
-            e.life
-        );
-        self.spawn(&mut g, id, begin);
     }
 
     /// Stopped after a problem in 8th Rank: the window is told, it is
     /// reported, and it stays on disk (if it has a file) to return to.
-    fn stop(&self, id: &GameId, life: u32) {
+    async fn stop(&self, id: &GameId, life: u32) {
         let Some(env) = self.lock().map.get(id).map(|e| e.env.clone()) else {
             return;
         };
         // Kept when its file is there (a code still waiting has none).
-        let kept = saved::game_path(&env.data_dir, id).exists();
+        let kept = self.read(&env, id).await.is_ok_and(|f| f.is_some());
         let sink = {
             let mut g = self.lock();
             let Some(e) = g.map.get_mut(id) else {
                 return;
             };
+            if e.life != life {
+                return; // a newer task (a return) is the game now
+            }
             e.run = Run::Kept;
             let sink = e.sink.clone();
             if !kept {
                 g.map.remove(id);
+                self.config.spacer.forget(id.key());
             }
             sink
         };
         log::warn!("online: a game's task failed too often; it is stopped");
-        (env.report)(Problem::GameStopped, Vec::new());
+        report_off_the_runtime(&env, Problem::GameStopped, Vec::new());
         (sink.get())(GameEvent {
             game: id.clone(),
             life,
@@ -431,37 +506,55 @@ impl Inner {
         });
     }
 
-    fn release_lock_if_idle(&self) {
-        let mut g = self.lock();
-        if !g.map.values().any(Entry::running) {
-            g.lock = None;
+    /// A game's file, read on a blocking thread.
+    async fn read(&self, env: &Env, id: &GameId) -> Result<Option<GameFile>, StartError> {
+        let (disk, dir, read) = (self.config.disk.clone(), env.data_dir.clone(), id.clone());
+        match tokio::task::spawn_blocking(move || disk.load(&dir, &read)).await {
+            Ok(Ok(file)) => Ok(file),
+            Ok(Err(saved::SavedError::Io(e))) => Err(StartError::Other(e.to_string())),
+            Ok(Err(e)) => Err(StartError::Damaged(e.to_string())),
+            Err(e) => Err(StartError::Other(e.to_string())),
         }
     }
 
-    /// A session and its first actions from a game's file.
-    fn begin_from(&self, env: &Env, file: &GameFile, leave_now: bool) -> Result<Begin, String> {
+    /// A session and its first actions from a game's file. A bug while
+    /// restoring (a panic) is caught here: that game is not started, and no
+    /// other game is held up by it.
+    fn begin_from(&self, env: &Env, file: &GameFile, leave_now: bool) -> Result<Begin, StartError> {
         let clock = Clock::new(self.config.wall.clone());
-        let (session, actions) = Session::restore(
-            clock.now(),
-            &file.session,
-            &env.version,
-            (self.config.seeds)(),
-        )
-        .map_err(|what| format!("The saved online game is damaged ({what})."))?;
-        Ok(Begin {
-            session,
-            actions,
-            clock,
-            leave_now,
-            saved: Some(Box::new(file.session.clone())),
-        })
+        let seed = (self.config.seeds)();
+        #[cfg(test)]
+        let boom = self
+            .config
+            .panic_on_restore
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&file.id);
+        let restored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if boom {
+                panic!("test: a bug while restoring a game");
+            }
+            Session::restore(clock.now(), &file.session, &env.version, seed)
+        }));
+        match restored {
+            Ok(Ok((session, actions))) => Ok(Begin {
+                session,
+                actions,
+                clock,
+                leave_now,
+                saved: Some(Box::new(file.session.clone())),
+            }),
+            Ok(Err(what)) => Err(StartError::Damaged(what)),
+            Err(_) => Err(StartError::Damaged("a problem in 8th Rank".into())),
+        }
     }
 
     /// The sender of a running game's queue.
     fn sender(&self, id: &GameId) -> Result<mpsc::Sender<Command>, String> {
         match self.lock().map.get(id).map(|e| &e.run) {
             Some(Run::Running { tx }) if !tx.is_closed() => Ok(tx.clone()),
-            Some(Run::Restarting) => Err(BUSY.into()),
+            Some(Run::Running { .. } | Run::Restarting | Run::Busy) => Err(BUSY.into()),
             _ => Err(NOT_RUNNING.into()),
         }
     }
@@ -482,6 +575,62 @@ impl Inner {
             .await
             .map_err(|_| "The online game has ended.".into())
     }
+
+    /// Starts a game kept on disk (to play on, or only to leave it). It is
+    /// claimed first under the map's lock: nothing else touches its file
+    /// until it runs (or is kept again, unchanged).
+    async fn start_kept(
+        self: &Arc<Self>,
+        env: Env,
+        on_event: Option<EventSink>,
+        id: &GameId,
+        leave_now: bool,
+    ) -> Result<(), StartError> {
+        {
+            let mut g = self.lock();
+            if g.closing {
+                return Err(StartError::Other(NOT_RUNNING.into()));
+            }
+            let Some(e) = g.map.get_mut(id) else {
+                return Err(StartError::Missing);
+            };
+            match e.run {
+                Run::Kept => e.run = Run::Busy,
+                Run::Over { .. } => return Err(StartError::Missing),
+                _ => return Err(StartError::Busy),
+            }
+        }
+        let began = async {
+            self.ensure_lock(&env).await?;
+            let file = self.read(&env, id).await?.ok_or(StartError::Missing)?;
+            self.begin_from(&env, &file, leave_now)
+        }
+        .await;
+        let mut g = self.lock();
+        let closing = g.closing;
+        let Some(e) = g.map.get_mut(id) else {
+            return Err(StartError::Missing);
+        };
+        let begin = match began {
+            Ok(begin) if !closing => begin,
+            Ok(_) => {
+                e.run = Run::Kept;
+                return Err(StartError::Other(NOT_RUNNING.into()));
+            }
+            Err(err) => {
+                e.run = Run::Kept;
+                return Err(err);
+            }
+        };
+        e.life += 1;
+        e.env = env;
+        e.panics.clear();
+        if let Some(sink) = on_event {
+            e.sink.set(sink);
+        }
+        self.spawn(&mut g, id, begin);
+        Ok(())
+    }
 }
 
 impl Online {
@@ -491,6 +640,7 @@ impl Online {
                 games: Mutex::new(Games::default()),
                 config,
                 loading: tokio::sync::Mutex::new(()),
+                locking: tokio::sync::Mutex::new(()),
             }),
             gate: super::gate::GateMemory::default(),
             close_allowed: AtomicBool::new(false),
@@ -505,61 +655,67 @@ impl Online {
         if self.inner.lock().loaded {
             return;
         }
+        // The app-wide lock first (taken once, never twice in this process):
+        // a second copy of the app moves and starts nothing, and looks again
+        // at the next use.
+        if self.inner.ensure_lock(env).await.is_err() {
+            return;
+        }
         let dir = env.data_dir.clone();
+        let disk = self.inner.config.disk.clone();
         let found = tokio::task::spawn_blocking(move || {
-            // The lock first: a second copy of the app moves and starts nothing.
-            let lock = saved::lock(&dir).ok().flatten();
             let mut damaged = 0;
             let mut files = Vec::new();
-            if lock.is_some() {
-                if let Err(err) = saved::migrate_legacy(&dir) {
-                    log::warn!("online: the 0.7.0 game could not be moved: {err}");
-                    damaged += 1;
-                }
-                for id in saved::saved_game_ids(&dir).unwrap_or_default() {
-                    match saved::load_game(&dir, &id) {
-                        Ok(Some(file)) => files.push(file),
-                        Ok(None) => {}
-                        Err(err) => {
-                            log::warn!("online: a saved game could not be read: {err}");
-                            damaged += 1;
-                        }
+            if let Err(err) = saved::migrate_legacy(&dir) {
+                log::warn!("online: the 0.7.0 game could not be moved: {err}");
+                damaged += 1;
+            }
+            for id in saved::saved_game_ids(&dir).unwrap_or_default() {
+                match disk.load(&dir, &id) {
+                    Ok(Some(file)) => files.push(file),
+                    Ok(None) => {}
+                    Err(err) => {
+                        log::warn!("online: a saved game could not be read: {err}");
+                        damaged += 1;
                     }
                 }
             }
-            (lock, files, damaged)
+            (files, damaged)
         })
         .await;
-        let Ok((lock, mut files, damaged)) = found else {
+        let Ok((mut files, mut damaged)) = found else {
             return;
         };
-        for _ in 0..damaged {
-            (env.report)(Problem::SavedDamaged, Vec::new());
-        }
         files.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        let extra = files.len().saturating_sub(MAX_GAMES);
+        if extra > 0 {
+            log::warn!("online: {extra} saved games beyond the {MAX_GAMES} are not started");
+            report_off_the_runtime(env, Problem::TooManySaved, Vec::new());
+        }
+        files.truncate(MAX_GAMES);
+        // Restored outside the map's lock, each on its own (a bug in one
+        // file's restore stops that game only).
+        let mut begins = Vec::new();
+        for file in files {
+            match self.inner.begin_from(env, &file, false) {
+                Ok(begin) => begins.push((file, begin)),
+                Err(err) => {
+                    log::warn!("online: a saved game could not be restored: {err:?}");
+                    damaged += 1;
+                }
+            }
+        }
+        for _ in 0..damaged {
+            report_off_the_runtime(env, Problem::SavedDamaged, Vec::new());
+        }
         let mut g = self.inner.lock();
-        if g.loaded || g.closing {
+        if g.closing {
             return;
         }
-        // Another copy of the app runs online play here: nothing is moved or
-        // started, and the next use looks again.
-        if lock.is_none() && g.lock.is_none() {
-            g.blocked = true;
-            return;
-        }
-        g.blocked = false;
-        g.loaded = true;
-        if g.lock.is_none() {
-            g.lock = lock;
-        }
-        for file in files.into_iter().take(MAX_GAMES) {
+        for (file, begin) in begins {
             if g.map.contains_key(&file.id) {
                 continue;
             }
-            let Ok(begin) = self.inner.begin_from(env, &file, false) else {
-                (env.report)(Problem::SavedDamaged, Vec::new());
-                continue;
-            };
             let id = file.id.clone();
             self.insert(
                 &mut g,
@@ -579,8 +735,7 @@ impl Online {
             }
             self.inner.spawn(&mut g, &id, begin);
         }
-        drop(g);
-        self.inner.release_lock_if_idle();
+        g.loaded = true;
     }
 
     fn insert(
@@ -642,6 +797,10 @@ impl Online {
     ) -> Result<GameId, String> {
         let name = check_name(name)?;
         self.load(&env).await;
+        self.inner
+            .ensure_lock(&env)
+            .await
+            .map_err(|e| e.message())?;
         let clock = Clock::new(self.inner.config.wall.clone());
         let now = clock.now();
         let seed = (self.inner.config.seeds)();
@@ -680,7 +839,6 @@ impl Online {
         if session.role() == super::Role::Joiner {
             Self::code_in_use(&g, session.room())?;
         }
-        self.inner.hold_lock(&mut g, &env)?;
         let id = (self.inner.config.ids)();
         let created = (self.inner.config.wall)().max(0) as u64;
         self.insert(&mut g, &id, created, name, Sink::new(on_event), &env);
@@ -731,81 +889,56 @@ impl Online {
     }
 
     /// Back to a game: a running one sends the window its state now and
-    /// every event after it on `on_event`; one kept on disk starts again
-    /// from its file.
+    /// every event after it on `on_event`; one that ended unseen sends how it
+    /// ended (then it is forgotten); one kept on disk starts again from its file.
     pub async fn resume(&self, env: Env, on_event: EventSink, id: &GameId) -> Result<(), String> {
         self.load(&env).await;
         if self.inner.lock().blocked {
             return Err(OTHER_COPY.into());
         }
-        if let Ok(()) = self
-            .inner
-            .ask(id, |r| Command::Attach(on_event.clone(), r))
-            .await
-        {
-            return Ok(());
+        enum Next {
+            Attach,
+            Deliver(Vec<OnlineEvent>, u32),
+            Start,
         }
-        self.start_kept(env, Some(on_event), id, false).await
-    }
-
-    /// Starts a game kept on disk (to play on, or only to leave it).
-    async fn start_kept(
-        &self,
-        env: Env,
-        on_event: Option<EventSink>,
-        id: &GameId,
-        leave_now: bool,
-    ) -> Result<(), String> {
-        {
-            let g = self.inner.lock();
-            match g.map.get(id).map(|e| &e.run) {
-                Some(Run::Running { .. } | Run::Restarting) => return Err(BUSY.into()),
-                Some(Run::Kept) => {}
-                None => return Err("There is no online game to return to.".into()),
-            }
-        }
-        let dir = env.data_dir.clone();
-        let read = id.clone();
-        let disk = self.inner.config.disk.clone();
-        let file = tokio::task::spawn_blocking(move || disk.load(&dir, &read))
-            .await
-            .map_err(|e| e.to_string())?;
-        let file = match file {
-            Ok(Some(file)) => file,
-            Ok(None) => {
-                self.inner.lock().map.remove(id);
-                return Err("There is no online game to return to.".into());
-            }
-            Err(err) => {
-                (env.report)(Problem::SavedDamaged, Vec::new());
-                return Err(format!("The saved online game is damaged ({err})."));
+        let next = {
+            let mut g = self.inner.lock();
+            match g.map.get(id).map(|e| (&e.run, e.life)) {
+                None => return Err(NO_GAME.into()),
+                Some((Run::Running { .. }, _)) => Next::Attach,
+                Some((Run::Kept, _)) => Next::Start,
+                Some((Run::Over { .. }, life)) => {
+                    let Some(Entry {
+                        run: Run::Over { events },
+                        ..
+                    }) = g.map.remove(id)
+                    else {
+                        return Err(NO_GAME.into());
+                    };
+                    self.inner.config.spacer.forget(id.key());
+                    Next::Deliver(events, life)
+                }
+                Some((Run::Restarting | Run::Busy, _)) => return Err(BUSY.into()),
             }
         };
-        let begin = self
-            .inner
-            .begin_from(&env, &file, leave_now)
-            .inspect_err(|_| {
-                (env.report)(Problem::SavedDamaged, Vec::new());
-            })?;
-        let mut g = self.inner.lock();
-        if g.closing {
-            return Err(NOT_RUNNING.into());
+        match next {
+            Next::Attach => self.inner.ask(id, |r| Command::Attach(on_event, r)).await,
+            Next::Deliver(events, life) => {
+                for event in events {
+                    on_event(GameEvent {
+                        game: id.clone(),
+                        life,
+                        event,
+                    });
+                }
+                Ok(())
+            }
+            Next::Start => self
+                .inner
+                .start_kept(env, Some(on_event), id, false)
+                .await
+                .map_err(|e| e.message()),
         }
-        self.inner.hold_lock(&mut g, &env)?;
-        let Some(e) = g.map.get_mut(id) else {
-            return Err("There is no online game to return to.".into());
-        };
-        if !matches!(e.run, Run::Kept) {
-            return Err(BUSY.into());
-        }
-        e.life += 1;
-        e.env = env;
-        e.panics.clear();
-        if let Some(sink) = on_event {
-            e.sink.set(sink);
-        }
-        self.inner.spawn(&mut g, id, begin);
-        Ok(())
     }
 
     /// Every game on this computer, in the order they were made.
@@ -819,6 +952,7 @@ impl Online {
                 id: id.clone(),
                 name: e.name(),
                 running: e.running(),
+                over: matches!(e.run, Run::Over { .. }),
                 saved: e.status.get().saved,
                 life: e.life,
             })
@@ -856,49 +990,103 @@ impl Online {
         self.inner.ask(id, Command::Accept).await?
     }
 
-    /// Leaves a game: a running one tells its friend; one kept on disk is
-    /// started only to tell its friend, then forgotten. Unknown: nothing to do.
+    /// Leaves a game: a running one tells its friend (answered once the
+    /// leave is saved); one kept on disk is started only to tell its friend;
+    /// one that ended unseen is forgotten. A file is deleted here only when
+    /// it is damaged; a game busy with something else, or run by another
+    /// copy of the app, is left alone ("busy" / "another window").
     pub async fn leave(&self, env: Env, id: &GameId) -> Result<(), String> {
         match self.inner.ask(id, Command::Leave).await {
             Ok(()) => return Ok(()),
-            Err(e) if e == BUSY => return Err(e),
-            Err(_) => {}
+            Err(e) if e == NOT_RUNNING => {}
+            // Busy, or its task ended between the command and the answer.
+            Err(_) => return Err(BUSY.into()),
         }
-        let kept = matches!(
-            self.inner.lock().map.get(id).map(|e| &e.run),
-            Some(Run::Kept)
-        );
+        let kept = {
+            let mut g = self.inner.lock();
+            match g.map.get(id).map(|e| &e.run) {
+                None => return Ok(()),
+                Some(Run::Over { .. }) => {
+                    g.map.remove(id);
+                    self.inner.config.spacer.forget(id.key());
+                    return Ok(());
+                }
+                Some(Run::Kept) => true,
+                Some(_) => false,
+            }
+        };
         if !kept {
-            return Ok(());
+            return Err(BUSY.into());
         }
-        if self.start_kept(env.clone(), None, id, true).await.is_err() {
-            // It cannot be reached again: forget it here.
-            let dir = env.data_dir.clone();
-            let gone = id.clone();
-            let disk = self.inner.config.disk.clone();
-            tokio::task::spawn_blocking(move || disk.delete(&dir, &gone))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-            self.inner.lock().map.remove(id);
+        match self.inner.start_kept(env.clone(), None, id, true).await {
+            Ok(()) => Ok(()),
+            Err(StartError::Missing) => {
+                self.forget_kept(id);
+                Ok(())
+            }
+            // It can never be returned to: forget it here, file and all.
+            Err(StartError::Damaged(_)) => {
+                let claimed = {
+                    let mut g = self.inner.lock();
+                    match g.map.get_mut(id) {
+                        Some(e) if matches!(e.run, Run::Kept) => {
+                            e.run = Run::Busy;
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if !claimed {
+                    return Err(BUSY.into());
+                }
+                let (disk, dir, gone) = (
+                    self.inner.config.disk.clone(),
+                    env.data_dir.clone(),
+                    id.clone(),
+                );
+                let deleted = tokio::task::spawn_blocking(move || disk.delete(&dir, &gone))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                match deleted {
+                    Ok(()) => {
+                        self.forget_kept(id);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if let Some(e) = self.inner.lock().map.get_mut(id) {
+                            e.run = Run::Kept;
+                        }
+                        Err(err)
+                    }
+                }
+            }
+            Err(err) => Err(err.message()),
         }
-        Ok(())
+    }
+
+    fn forget_kept(&self, id: &GameId) {
+        let mut g = self.inner.lock();
+        if g.map
+            .get(id)
+            .is_some_and(|e| matches!(e.run, Run::Kept | Run::Busy))
+        {
+            g.map.remove(id);
+            self.inner.config.spacer.forget(id.key());
+        }
     }
 
     pub async fn diagnostics(&self, env: &Env, id: &GameId) -> String {
         if let Ok(text) = self.inner.ask(id, Command::Diagnostics).await {
             return text;
         }
-        let dir = env.data_dir.clone();
-        let read = id.clone();
-        let disk = self.inner.config.disk.clone();
-        let saved: Option<SavedSession> =
-            tokio::task::spawn_blocking(move || disk.load(&dir, &read))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .map(|f| f.session);
+        let saved: Option<SavedSession> = self
+            .inner
+            .read(env, id)
+            .await
+            .ok()
+            .flatten()
+            .map(|f| f.session);
         runner::diagnostics_text(&env.version, None, saved.as_ref())
     }
 
@@ -934,32 +1122,71 @@ impl Online {
         self.inner.ask(id, |r| Command::Chat(action, r)).await?
     }
 
-    /// Renames a game (only this computer knows names): in its file at once.
+    /// Renames a game (only this computer knows names): in its file at once,
+    /// written by its task when it runs; when it does not, the game is
+    /// claimed first (nothing else touches its file meanwhile) and this copy
+    /// of the app must hold online play on this data folder.
     pub async fn rename(&self, env: Env, id: &GameId, name: Option<&str>) -> Result<(), String> {
         let name = check_name(name)?;
-        let kept = {
+        let running = {
             let mut g = self.inner.lock();
             let Some(e) = g.map.get_mut(id) else {
                 return Err("There is no such online game.".into());
             };
-            e.name = name.clone();
-            matches!(e.run, Run::Kept)
+            match e.run {
+                Run::Running { .. } | Run::Restarting => {
+                    // The task writes it (a restarted one takes it at its start).
+                    e.name = name.clone();
+                    true
+                }
+                Run::Over { .. } => {
+                    e.name = name;
+                    return Ok(());
+                }
+                Run::Kept => {
+                    e.run = Run::Busy;
+                    false
+                }
+                Run::Busy => return Err(BUSY.into()),
+            }
         };
-        if !kept {
-            return self.inner.ask(id, |r| Command::Rename(name, r)).await;
-        }
-        let dir = env.data_dir.clone();
-        let read = id.clone();
-        let disk = self.inner.config.disk.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let Some(mut file) = disk.load(&dir, &read).map_err(|e| e.to_string())? else {
-                return Ok(());
+        if running {
+            return match self.inner.ask(id, |r| Command::Rename(name, r)).await {
+                Ok(()) => Ok(()),
+                // A restart takes the new name when it starts.
+                Err(e) if e == BUSY => Ok(()),
+                Err(e) => Err(e),
             };
-            file.name = name;
-            disk.save(&dir, &file).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        }
+        let written = async {
+            self.inner
+                .ensure_lock(&env)
+                .await
+                .map_err(|e| e.message())?;
+            let (disk, dir, read, new) = (
+                self.inner.config.disk.clone(),
+                env.data_dir.clone(),
+                id.clone(),
+                name.clone(),
+            );
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let Some(mut file) = disk.load(&dir, &read).map_err(|e| e.to_string())? else {
+                    return Ok(());
+                };
+                file.name = new;
+                disk.save(&dir, &file).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        .await;
+        if let Some(e) = self.inner.lock().map.get_mut(id) {
+            if written.is_ok() {
+                e.name = name;
+            }
+            e.run = Run::Kept;
+        }
+        written
     }
 
     /// Another microphone or speaker was chosen: each running game's call
@@ -1003,6 +1230,12 @@ impl Online {
         self.inner
             .sender(id)
             .is_ok_and(|tx| tx.try_send(Command::Panic).is_ok())
+    }
+
+    /// Tests: this app takes the app-wide lock without looking for its games.
+    #[cfg(test)]
+    pub(crate) async fn take_lock_for_tests(&self, env: &Env) -> bool {
+        self.inner.ensure_lock(env).await.is_ok()
     }
 }
 

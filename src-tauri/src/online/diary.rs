@@ -210,6 +210,9 @@ pub enum Problem {
     /// A game's task failed (panicked) more often than it may be restarted:
     /// it stopped, kept on disk (the panics themselves are reported as panics).
     GameStopped,
+    /// More saved games than the limit were found at start: the extra ones
+    /// were not started (they stay on disk).
+    TooManySaved,
 }
 
 impl Problem {
@@ -226,6 +229,7 @@ impl Problem {
             Problem::SavedDamaged => "session-file-damaged",
             Problem::BoardMismatch => "board-mismatch",
             Problem::GameStopped => "game-stopped",
+            Problem::TooManySaved => "too-many-saved-games",
         }
     }
 }

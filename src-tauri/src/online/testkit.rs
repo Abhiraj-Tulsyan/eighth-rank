@@ -1006,3 +1006,32 @@ pub async fn start_game(a: &App, b: &App) -> (GameId, GameId) {
     }
     (ia, ib)
 }
+
+/// A connector whose openings fail at once (no `Opened`: the network is
+/// gone, Wi-Fi to hotspot, a laptop waking) until `down_until` (relay ms),
+/// then connect through `inner`.
+pub struct FailingConnector {
+    pub inner: Arc<dyn Connector>,
+    pub relay: Arc<MemoryRelay>,
+    pub down_until: Mutex<u64>,
+    /// Every opening asked for: (relay ms, failed).
+    pub tries: Mutex<Vec<(u64, bool)>>,
+}
+
+impl Connector for FailingConnector {
+    fn connect(&self, url: &str) -> Link {
+        let now = self.relay.now();
+        let down = now < *self.down_until.lock().unwrap();
+        self.tries.lock().unwrap().push((now, down));
+        if !down {
+            return self.inner.connect(url);
+        }
+        let (link, ends) = Link::pair();
+        let _ = ends.incoming.try_send(Incoming::Closed {
+            code: None,
+            no_pong: false,
+        });
+        drop(ends.out);
+        link
+    }
+}
