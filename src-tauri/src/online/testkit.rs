@@ -294,6 +294,19 @@ impl MemoryRelay {
         }
     }
 
+    /// The relay closes app `app`'s connection in `room` with `code`.
+    pub fn close_app(&self, app: usize, room: &str, code: u16) {
+        for conn in self.conns_where(|c| c.app == app && c.room == room) {
+            self.break_conn(
+                conn,
+                Incoming::Closed {
+                    code: Some(code),
+                    no_pong: false,
+                },
+            );
+        }
+    }
+
     /// One room's object restarts: its sockets close (1001), it forgets its
     /// state; every other room goes on.
     pub fn restart_room(&self, room: &str) {

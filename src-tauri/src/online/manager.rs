@@ -246,6 +246,9 @@ struct Inner {
     /// One attempt at the app-wide lock at a time (an OS lock taken twice in
     /// one process refuses the second).
     locking: tokio::sync::Mutex<()>,
+    /// Tests: each game's tasks running now, and the most ever at once.
+    #[cfg(test)]
+    tasks: Mutex<std::collections::HashMap<GameId, (usize, usize)>>,
 }
 
 /// The app's online play: every game, by id.
@@ -358,10 +361,26 @@ impl Inner {
         let life = e.life;
         let inner = self.clone();
         let id = id.clone();
+        #[cfg(test)]
+        self.count_task(&id, true);
         tokio::spawn(async move {
             let result = handle.await;
+            #[cfg(test)]
+            inner.count_task(&id, false);
             inner.ended(&id, life, result).await;
         });
+    }
+
+    #[cfg(test)]
+    fn count_task(&self, id: &GameId, started: bool) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let (now, most) = tasks.entry(id.clone()).or_default();
+        if started {
+            *now += 1;
+            *most = (*most).max(*now);
+        } else {
+            *now -= 1;
+        }
     }
 
     /// A game's task ended: forgotten (its file is gone and a window has
@@ -638,6 +657,8 @@ impl Online {
                 config,
                 loading: tokio::sync::Mutex::new(()),
                 locking: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                tasks: Mutex::default(),
             }),
             gate: super::gate::GateMemory::default(),
             close_allowed: AtomicBool::new(false),
@@ -1224,6 +1245,17 @@ impl Online {
     #[cfg(test)]
     pub(crate) fn map_lock_is_free(&self) -> bool {
         self.inner.games.try_lock().is_ok()
+    }
+
+    /// Tests: the most tasks game `id` ever had running at once.
+    #[cfg(test)]
+    pub(crate) fn most_tasks_at_once(&self, id: &GameId) -> usize {
+        let tasks = self
+            .inner
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tasks.get(id).map_or(0, |(_, most)| *most)
     }
 
     /// Tests: a bug in one game's task.

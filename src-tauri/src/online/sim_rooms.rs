@@ -419,10 +419,13 @@ mod tests {
             ];
             let run = play_rooms(seed, &plan);
             let door = run.door.unwrap();
-            // One opening at a time, 20 a minute per computer: a storm of
-            // twenty reconnections waits a minute or so at most.
+            // One opening at a time per computer, each holding the door for
+            // one round trip: a storm of ten reconnections on a computer
+            // waits behind at most nine others, each at most 2 × 400 ms
+            // (the rough room's slowest line).
+            let bound = (rooms as u64 - 1) * 2 * Faults::ROUGH.latency.1;
             assert!(
-                door.max_wait <= 2 * MINUTE,
+                door.max_wait <= bound,
                 "seed {seed}: an opening waited {} ms",
                 door.max_wait
             );

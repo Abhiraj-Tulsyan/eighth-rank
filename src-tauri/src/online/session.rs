@@ -1160,6 +1160,10 @@ impl Session {
         }
         self.seated_since = Some(now);
         self.ever_seated = true;
+        // Leaving: the line is back, so the usual wait for the acknowledgement.
+        if self.phase == Phase::Leaving {
+            self.leave_by = self.leave_by.map(|t| t.min(now + LEAVE_WAIT));
+        }
         self.note(now, DiaryEvent::Seated { resumed });
         self.emit(OnlineEvent::Connection {
             state: ConnectionState::Connected,

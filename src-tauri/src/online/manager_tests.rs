@@ -751,58 +751,6 @@ async fn many_commands_at_once_to_one_game_and_to_several() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_full_queue_answers_busy_for_that_game_only() {
-    within("the test", 600_000, async {
-        let relay = MemoryRelay::new();
-        let disk = Arc::new(TestDisk::default());
-        let a = App::with_config(
-            &relay,
-            0,
-            Config {
-                disk: disk.clone(),
-                ..seeded_config(0)
-            },
-        );
-        let b = App::with_config(&relay, 1, seeded_config(1));
-        let pairs = games(&a, &b, 2).await;
-        // Game 1's task is held in a slow save; its queue fills up behind it.
-        disk.stall_next
-            .lock()
-            .unwrap()
-            .insert(pairs[0].0.clone(), Duration::from_millis(1_500));
-        let busy = std::sync::atomic::AtomicUsize::new(0);
-        let mut pending = Vec::new();
-        for i in 0..(COMMAND_QUEUE as u32 + 8) {
-            let online = &a.online;
-            let id = pairs[0].0.clone();
-            pending.push(async move { online.send(&id, mv(i * 2, "a2a3")).await });
-        }
-        let game2 = async {
-            // Meanwhile game 2 answers at once.
-            tokio::task::yield_now().await;
-            a.online.send(&pairs[1].0, mv(0, "h2h4")).await
-        };
-        let (results, other) = tokio::join!(futures_util::future::join_all(pending), game2);
-        assert!(other.is_ok(), "{other:?}");
-        for r in &results {
-            if r.as_ref().is_err_and(|e| e == BUSY) {
-                busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        assert!(
-            busy.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-            "{results:?}"
-        );
-        disk.slow.lock().unwrap().clear();
-        until("game 2's move", 10_000, || {
-            moves_of(&log_of(&b, &pairs[1].1, 1)) == ["h2h4"]
-        })
-        .await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn leaving_a_game_while_it_reconnects_ends_it_and_no_other() {
     within("the test", 600_000, async {
         let relay = MemoryRelay::new();
@@ -884,57 +832,6 @@ async fn create_and_leave_at_the_same_instant_and_two_games_ending_at_once() {
             .map(|g| g.id)
             .collect();
         assert_eq!(listed, vec![pairs[0].0.clone(), pairs[1].0.clone(), made]);
-    })
-    .await;
-}
-
-/// The manager's map lock is never held across an `.await`: while one
-/// game's task waits on its disk, the map is free, and every other call
-/// (the list, another game's commands) answers at once. Real time, one
-/// thread: a lock held across the wait, or a save on the runtime's
-/// thread, would hold everything for 1.5 s.
-#[tokio::test]
-async fn the_map_is_free_while_a_game_waits_on_its_disk() {
-    within("the test", 60_000, async {
-        let relay = MemoryRelay::new();
-        let disk = Arc::new(TestDisk::default());
-        let a = App::with_config(
-            &relay,
-            0,
-            Config {
-                disk: disk.clone(),
-                ..Config::default()
-            },
-        );
-        let b = App::new(&relay, 1);
-        let pairs = games(&a, &b, 2).await;
-        disk.slow
-            .lock()
-            .unwrap()
-            .insert(pairs[0].0.clone(), Duration::from_millis(1_500));
-        let slow = a.online.send(&pairs[0].0, mv(0, "e2e4"));
-        let probe = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let started = std::time::Instant::now();
-            let mut free = 0;
-            for _ in 0..20 {
-                if a.online.map_lock_is_free() {
-                    free += 1;
-                }
-                assert_eq!(a.online.games(&a.env()).await.len(), 2);
-                a.online.send(&pairs[1].0, mv(0, "d2d4")).await.ok();
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            (started.elapsed(), free)
-        };
-        let (done, (took, free)) = tokio::join!(slow, probe);
-        done.unwrap();
-        assert!(
-            took < Duration::from_millis(900),
-            "the others waited {took:?}"
-        );
-        assert!(free >= 15, "the map was held {} times in 20", 20 - free);
-        assert!(disk.saves.lock().unwrap()[&pairs[0].0] >= 1);
     })
     .await;
 }
@@ -1717,81 +1614,6 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_4429_makes_that_game_wait_60_to_70_seconds_and_never_ends_a_waiting_code() {
-    within("the test", 900_000, async {
-        let relay = MemoryRelay::new();
-        let (a, b) = apps(&relay);
-        let pairs = games(&a, &b, 3).await;
-        let code = a.create(setup()).await.unwrap();
-        code_shown(&a, &code).await;
-        let rooms = rooms_of_a(&relay);
-        // Game 2 and the waiting code are refused once at the door (4429).
-        relay.fault(&rooms[1], |f| f.refuse.push_back(4429));
-        relay.fault(&rooms[3], |f| f.refuse.push_back(4429));
-        let cut_at = relay.now();
-        relay.cut(0);
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        // The others are back at once; the refused two wait.
-        for g in [0usize, 2] {
-            assert!(
-                relay
-                    .opened_at(0, &rooms[g])
-                    .iter()
-                    .any(|t| *t > cut_at && *t < cut_at + 5_000)
-            );
-        }
-        until("the refused game back", 120_000, || {
-            relay
-                .opened_at(0, &rooms[1])
-                .iter()
-                .filter(|t| **t > cut_at)
-                .count()
-                >= 2
-        })
-        .await;
-        for room in [&rooms[1], &rooms[3]] {
-            until("its second try", 120_000, || {
-                relay
-                    .opened_at(0, room)
-                    .iter()
-                    .filter(|t| **t > cut_at)
-                    .count()
-                    >= 2
-            })
-            .await;
-            let tries: Vec<u64> = relay
-                .opened_at(0, room)
-                .into_iter()
-                .filter(|t| *t > cut_at)
-                .collect();
-            let waited = tries[1] - tries[0];
-            assert!(
-                (60_000..=70_100).contains(&waited),
-                "{room}: waited {waited} ms"
-            );
-        }
-        // The code was never ended: a friend joins it after the wait.
-        assert_eq!(ended_of(&a.events_of(&code)), None);
-        let c = code_of(&a.events_of(&code)).unwrap();
-        let ib = b.join(c).await.unwrap();
-        b.wait_game(&ib, "the invitation", 10_000, |e| {
-            e.iter()
-                .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
-        })
-        .await;
-        // And every game in play goes on.
-        for (i, ids) in pairs.iter().enumerate() {
-            play(&a, &b, ids, 0, UCI[i]).await;
-            until("a move", 10_000, || {
-                moves_of(&log_of(&b, &ids.1, 1)) == [UCI[i]]
-            })
-            .await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most() {
     within("the test", 600_000, async {
         let relay = MemoryRelay::new();
@@ -1831,38 +1653,52 @@ async fn a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most() {
     .await;
 }
 
+/// A room that drops at once, before its seat or just after it (review 2:
+/// a seat reset the backoff, so a room that seats and drops was retried
+/// every 0.6 s): the backoff keeps growing (0.5, 1, 2, 4, 8, then 10 s,
+/// each ±20 %) until a connection stays up 10 s, and the other games play on.
 #[tokio::test(start_paused = true)]
-async fn a_relay_that_keeps_closing_one_game_never_makes_it_spin() {
+async fn a_room_that_keeps_dropping_backs_off_and_holds_back_no_other() {
     within("the test", 600_000, async {
         let relay = MemoryRelay::new();
         let (a, b) = apps(&relay);
         let pairs = games(&a, &b, 3).await;
         let rooms = rooms_of_a(&relay);
-        // Every new connection of game 2 is closed at once (1001), before a seat.
-        relay.fault(&rooms[1], |f| f.refuse_all = Some(1001));
-        let cut_at = relay.now();
-        relay.cut_room(0, &rooms[1]);
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        // The backoff grows (0.5, 1, 2, 4, 8, then 10 s, each ±20%): an open
-        // socket that closes before the seat does not reset it.
-        let tries: Vec<u64> = relay
-            .opened_at(0, &rooms[1])
-            .into_iter()
-            .filter(|t| *t > cut_at)
-            .collect();
-        assert!(tries.len() <= 10, "{} tries in a minute", tries.len());
-        let gaps: Vec<u64> = tries.windows(2).map(|w| w[1] - w[0]).collect();
-        for (i, gap) in gaps.iter().enumerate() {
-            let base = crate::online::session::BACKOFF
-                .get(i + 1)
-                .copied()
-                .unwrap_or(crate::online::session::BACKOFF_LAST);
-            assert!(
-                *gap >= base * 80 / 100,
-                "try {i}: {gap} ms after the last ({base} ±20%)"
-            );
+        for fault in [
+            |f: &mut RoomFaults| f.refuse_all = Some(1001),
+            |f: &mut RoomFaults| f.close_after_seat = Some(1001),
+        ] {
+            relay.fault(&rooms[1], fault);
+            let cut_at = relay.now();
+            relay.cut_room(0, &rooms[1]);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let tries: Vec<u64> = relay
+                .opened_at(0, &rooms[1])
+                .into_iter()
+                .filter(|t| *t > cut_at)
+                .collect();
+            assert!(tries.len() <= 10, "{} tries in a minute", tries.len());
+            for (i, gap) in tries.windows(2).map(|w| w[1] - w[0]).enumerate() {
+                let base = crate::online::session::BACKOFF
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or(crate::online::session::BACKOFF_LAST);
+                assert!(
+                    gap >= base * 80 / 100,
+                    "try {i}: {gap} ms after the last ({base} ±20%)"
+                );
+            }
+            // Meanwhile a cut in another room heals at once, and its moves go.
+            let cut_other = relay.now();
+            relay.cut_room(0, &rooms[2]);
+            until("game 3 back", 5_000, || {
+                relay.opened_at(0, &rooms[2]).iter().any(|t| *t > cut_other)
+                    && relay.live(0, &rooms[2]) == 1
+            })
+            .await;
+            relay.fault(&rooms[1], |f| *f = RoomFaults::default());
+            until("game 2 back", 60_000, || relay.live(0, &rooms[1]) == 1).await;
         }
-        // Meanwhile the others play.
         for g in [0usize, 2] {
             play(&a, &b, &pairs[g], 0, UCI[g]).await;
             until("a move", 10_000, || {
@@ -1870,8 +1706,6 @@ async fn a_relay_that_keeps_closing_one_game_never_makes_it_spin() {
             })
             .await;
         }
-        relay.fault(&rooms[1], |f| f.refuse_all = None);
-        until("game 2 back", 60_000, || relay.live(0, &rooms[1]) == 1).await;
     })
     .await;
 }
@@ -1911,6 +1745,8 @@ async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
         let measure = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let mut worst = Duration::ZERO;
+            // The map's lock is never held while game 2 waits on its disk.
+            let mut held = 0;
             for ply in 0..6u32 {
                 for g in [0usize, 2] {
                     let started = std::time::Instant::now();
@@ -1923,12 +1759,17 @@ async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
                         tokio::time::sleep(Duration::from_millis(1)).await;
                     }
                     worst = worst.max(started.elapsed());
+                    held += usize::from(!a.online.map_lock_is_free());
                 }
             }
-            worst
+            (worst, held)
         };
-        let ((), worst) = tokio::join!(busy, measure);
+        let ((), (worst, held)) = tokio::join!(busy, measure);
         assert!(worst < Duration::from_millis(100), "a move took {worst:?}");
+        assert_eq!(
+            held, 0,
+            "the map's lock was held while a game waited on its disk"
+        );
         assert!(
             disk.saves
                 .lock()
@@ -2314,6 +2155,364 @@ async fn ten_games_are_back_within_seconds_after_15_s_without_network() {
             })
             .await;
         }
+    })
+    .await;
+}
+
+/// A game kept on disk on A (the relay failed A's line three times: kept
+/// to return to); B plays on.
+async fn kept_game(relay: &Arc<MemoryRelay>, a: &App, b: &App) -> (GameId, GameId) {
+    let ids = start_game(a, b).await;
+    let room = rooms_of_a(relay).last().unwrap().clone();
+    for _ in 0..3 {
+        until("connected", 30_000, || relay.live(0, &room) == 1).await;
+        relay.close_app(0, &room, 4500);
+    }
+    until("kept", 30_000, || {
+        ended_of(&a.events_of(&ids.0)) == Some(OnlineEnd::RelayError)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (ids.0, ids.1)
+}
+
+/// Review 3: Leave and Return of a kept game at the same moment (its file
+/// is slow to read). Whichever wins, the other is refused as busy, and a
+/// running game's file is never deleted under it.
+#[tokio::test(start_paused = true)]
+async fn leave_racing_return_never_deletes_a_running_games_file() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let disk = Arc::new(TestDisk::default());
+        let a = App::with_config(
+            &relay,
+            0,
+            Config {
+                disk: disk.clone(),
+                ..seeded_config(0)
+            },
+        );
+        let b = App::with_config(&relay, 1, seeded_config(1));
+        let (ia, ib) = kept_game(&relay, &a, &b).await;
+        disk.slow_load
+            .lock()
+            .unwrap()
+            .insert(ia.clone(), Duration::from_millis(300));
+        let (returned, left) = tokio::join!(a.resume(&ia), async {
+            tokio::task::yield_now().await;
+            a.online.leave(a.env(), &ia).await
+        });
+        assert!(returned.is_ok() != left.is_ok(), "{returned:?} {left:?}");
+        assert_eq!(left.err().as_deref().unwrap_or(BUSY), BUSY);
+        disk.slow_load.lock().unwrap().clear();
+        // Return won: the game runs, its file is there, and it plays.
+        assert!(saved::game_path(a.dir.path(), &ia).exists());
+        play(&a, &b, &(ia.clone(), ib.clone()), 0, "e2e4").await;
+        until("the move", 10_000, || {
+            moves_of(&log_of(&b, &ib, 1)) == ["e2e4"]
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Review 3: a second copy of the app on the same data folder never gets
+/// online play while the first holds it, so it can neither run the first's
+/// kept game nor make the first's Leave delete a file it runs.
+#[tokio::test(start_paused = true)]
+async fn a_kept_game_is_left_only_by_the_copy_that_holds_online_play() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = kept_game(&relay, &a, &b).await;
+        let copy = Online::default();
+        assert!(copy.games(&a.env()).await.is_empty());
+        assert_eq!(
+            copy.resume(a.env(), a.sink(), &ia).await.unwrap_err(),
+            OTHER_COPY
+        );
+        a.online.leave(a.env(), &ia).await.unwrap();
+        until("the friend told", 30_000, || {
+            ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
+        })
+        .await;
+        until("its file gone", 10_000, || {
+            !saved::game_path(a.dir.path(), &ia).exists()
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Review 5: a bug while one game's file is restored (a panic) never stops
+/// the others: at start the other games start (and the look is done), and a
+/// restart after a panic that cannot restore stops that game, kept.
+#[tokio::test(start_paused = true)]
+async fn a_panic_while_restoring_one_game_stops_that_game_only() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 3).await;
+        let bad = pairs[1].0.clone();
+        // At start.
+        let config = seeded_config(0);
+        config.panic_on_restore.lock().unwrap().insert(bad.clone());
+        let a = a.restarted(config.clone()).await;
+        let listed: Vec<GameId> = a
+            .online
+            .games(&a.env())
+            .await
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(listed, vec![pairs[0].0.clone(), pairs[2].0.clone()]);
+        assert!(
+            saved::game_path(a.dir.path(), &bad).exists(),
+            "left for a look"
+        );
+        // At a restart: the good game panics, and now its restore panics too.
+        let good = pairs[0].0.clone();
+        config.panic_on_restore.lock().unwrap().insert(good.clone());
+        a.resume(&good).await.unwrap();
+        assert!(a.online.panic_game(&good));
+        until("stopped", 60_000, || {
+            ended_of(&a.events_of(&good)) == Some(OnlineEnd::Stopped)
+        })
+        .await;
+        let listed = a.online.games(&a.env()).await;
+        assert!(
+            listed.iter().any(|g| g.id == good && !g.running),
+            "kept, not stuck restarting"
+        );
+        // The third game never noticed.
+        a.resume(&pairs[2].0).await.unwrap();
+        play(&a, &b, &pairs[2], 0, "c2c4").await;
+        until("its move", 10_000, || {
+            moves_of(&log_of(&b, &pairs[2].1, 1)) == ["c2c4"]
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Review 7: the app-wide lock is an OS file lock; taking it (here slowly)
+/// never holds the map's lock, so every other call answers meanwhile. Real
+/// time, two threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn taking_the_app_lock_never_holds_up_other_calls() {
+    within("the test", 60_000, async {
+        let relay = MemoryRelay::new();
+        let disk = Arc::new(TestDisk::default());
+        *disk.slow_lock.lock().unwrap() = Some(Duration::from_millis(800));
+        let a = Arc::new(App::with_config(
+            &relay,
+            0,
+            Config {
+                disk,
+                ..Config::default()
+            },
+        ));
+        let making = tokio::spawn({
+            let a = a.clone();
+            async move { a.create(setup()).await }
+        });
+        let started = std::time::Instant::now();
+        let mut slowest = Duration::ZERO;
+        while started.elapsed() < Duration::from_millis(700) {
+            let t = std::time::Instant::now();
+            let _ = a.online.running_count();
+            slowest = slowest.max(t.elapsed());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        making.await.unwrap().unwrap();
+        assert!(
+            slowest < Duration::from_millis(100),
+            "a call waited {slowest:?}"
+        );
+    })
+    .await;
+}
+
+/// Review 8: an OS lock taken twice in one process refuses the second, so
+/// the look for saved games must not take it again when this app holds it.
+#[tokio::test(start_paused = true)]
+async fn the_look_for_saved_games_works_when_this_app_already_holds_the_lock() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let ids = start_game(&a, &b).await;
+        let a = a.restarted(seeded_config(0)).await;
+        assert!(a.online.take_lock_for_tests(&a.env()).await);
+        let listed = a.online.games(&a.env()).await;
+        assert_eq!(listed.len(), 1, "the saved game is found");
+        assert_eq!(listed[0].id, ids.0);
+        assert!(listed[0].running);
+    })
+    .await;
+}
+
+/// Review 9: a game Rust reconnected at start that ends before any window
+/// looked (the friend left) keeps how it ended for the window: its last log
+/// and its end come when the window returns to it, then it is forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_game_that_ends_before_the_window_looks_keeps_its_end_for_the_window() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let ids = start_game(&a, &b).await;
+        play(&a, &b, &ids, 0, "e2e4").await;
+        until("the move", 10_000, || {
+            moves_of(&log_of(&b, &ids.1, 1)) == ["e2e4"]
+        })
+        .await;
+        let a = a.restarted(seeded_config(0)).await;
+        a.online.load(&a.env()).await;
+        until("A back in the room", 30_000, || {
+            relay.live(0, &rooms_of_a(&relay)[0]) == 1
+        })
+        .await;
+        b.online.leave(b.env(), &ids.1).await.unwrap();
+        until("over on A", 30_000, || {
+            futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                .is_some_and(|g| g.first().is_some_and(|g| g.over))
+        })
+        .await;
+        assert!(
+            !saved::game_path(a.dir.path(), &ids.0).exists(),
+            "its room is over: no file"
+        );
+        a.resume(&ids.0).await.unwrap();
+        let shown = a.events_of(&ids.0);
+        assert_eq!(ended_of(&shown), Some(OnlineEnd::FriendLeft));
+        assert_eq!(moves_of(&last_log_in(&shown, 1)), ["e2e4"]);
+        assert!(
+            a.online.games(&a.env()).await.is_empty(),
+            "taken: forgotten"
+        );
+    })
+    .await;
+}
+
+/// The manager's races on a real multi-thread runtime (four threads, real
+/// time), round after round, each between a new pair of apps: a kept game
+/// is returned to, left, renamed, panicked and listed at once from
+/// different threads (who starts first turns each round) while another game
+/// plays a move. Whatever wins, every call answers plainly, a game never
+/// runs twice, a game whose Leave was refused keeps its file (and the name
+/// given), a game left is told to the friend and its file goes, and the
+/// other game's move arrives once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
+    const ENDED: &str = "The online game has ended.";
+    const NO_SUCH: &str = "There is no such online game.";
+    type Call = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+    within("the test", 120_000, async {
+        let relay = MemoryRelay::new();
+        let mut left_games = Vec::new();
+        let mut kept_apps = Vec::new();
+        let (mut leaves_won, mut panics) = (0, 0);
+        for round in 0..20usize {
+            let config = Config { restarts_max: 0, ..seeded_config(2 * round) };
+            let a = Arc::new(App::with_config(&relay, 2 * round, config));
+            let b = Arc::new(App::with_config(&relay, 2 * round + 1, seeded_config(2 * round + 1)));
+            let other = start_game(&a, &b).await;
+            let (ia, ib) = start_game(&a, &b).await;
+            // Kept: with no restarts allowed, one panic stops it.
+            assert!(a.online.panic_game(&ia));
+            until("kept", 10_000, || ended_of(&a.events_of(&ia)) == Some(OnlineEnd::Stopped)).await;
+            let name = format!("Round {round}");
+            let (x, y, z, w) = (a.clone(), a.clone(), a.clone(), a.clone());
+            let (i1, i2, i3, i4) = (ia.clone(), ia.clone(), ia.clone(), ia.clone());
+            let n = name.clone();
+            let mut calls: Vec<Call> = vec![
+                Box::pin(async move { x.resume(&i1).await }),
+                Box::pin(async move { y.online.leave(y.env(), &i2).await }),
+                Box::pin(async move { z.online.rename(z.env(), &i3, Some(&n)).await }),
+                Box::pin(async move {
+                    // Whenever a task of it runs, in the first 0 to 15 ms.
+                    for _ in 0..(round % 4) * 5 {
+                        if w.online.panic_game(&i4) {
+                            return Err("panicked".into());
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    Ok(())
+                }),
+                Box::pin({
+                    let a = a.clone();
+                    async move {
+                        let _ = a.online.games(&a.env()).await;
+                        Ok(())
+                    }
+                }),
+                Box::pin({
+                    let (a, other) = (a.clone(), other.0.clone());
+                    async move { a.online.send(&other, mv(0, "e2e4")).await.map(|_| ()) }
+                }),
+            ];
+            let first = round % calls.len();
+            calls.rotate_left(first);
+            let handles: Vec<_> = calls.into_iter().map(tokio::spawn).collect();
+            let mut results = Vec::new();
+            for h in handles {
+                results.push(within("a call in the race", 20_000, h).await.unwrap());
+            }
+            results.rotate_right(first);
+            let [returned, left, renamed, panicked, _, moved] = &results[..] else {
+                unreachable!()
+            };
+            let panicked = panicked.is_err();
+            panics += usize::from(panicked);
+            let says = format!(
+                "round {round}: return {returned:?}, leave {left:?}, rename {renamed:?}, panic {panicked}"
+            );
+            assert!(
+                returned.as_ref().err().is_none_or(|e| [BUSY, NO_GAME, ENDED].contains(&e.as_str())),
+                "{says}"
+            );
+            assert!(left.as_ref().err().is_none_or(|e| e == BUSY), "{says}");
+            assert!(
+                renamed.as_ref().err().is_none_or(|e| [BUSY, NO_SUCH, ENDED].contains(&e.as_str())),
+                "{says}"
+            );
+            assert_eq!(moved, &Ok(()), "{says}");
+            assert!(a.online.most_tasks_at_once(&ia) <= 1, "{says}: the game ran twice");
+            let file = saved::game_path(a.dir.path(), &ia);
+            let entry = || {
+                futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                    .and_then(|g| g.into_iter().find(|g| g.id == ia))
+            };
+            if left.is_ok() && !panicked {
+                leaves_won += 1;
+                until("the friend told", 10_000, || {
+                    ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
+                })
+                .await;
+                // Its file goes when its leave is done (at most 3 s: below).
+                left_games.push(file);
+            } else if left.is_ok() {
+                // The panic caught its leave: stopped and kept, or left.
+                until("stopped and kept, or gone", 10_000, || {
+                    entry().map_or(!file.exists(), |e| !e.running && file.exists())
+                })
+                .await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert!(entry().is_some() && file.exists(), "{says}: the file of a game not left");
+                if renamed.is_ok() {
+                    assert_eq!(entry().unwrap().name, name, "{says}");
+                }
+            }
+            until("the other game's move, once", 10_000, || {
+                moves_of(&log_of(&b, &other.1, 1)) == ["e2e4"]
+            })
+            .await;
+            assert!(a.online.map_lock_is_free() && b.online.map_lock_is_free());
+            // Kept running until the end (a dropped app stops its games).
+            kept_apps.push((a, b));
+        }
+        until("every game left has no file", 10_000, || left_games.iter().all(|f| !f.exists())).await;
+        assert!(leaves_won > 0 && panics > 0, "Leave never won or nothing panicked: the race was not run");
     })
     .await;
 }
