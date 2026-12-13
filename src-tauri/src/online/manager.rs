@@ -854,7 +854,6 @@ impl Online {
                 self.check_code(&code)?;
                 Session::join(now, code, &env.version, seed)
             }
-            Start::Resume | Start::Leave => return Err("not a new game".into()),
         };
         let mut g = self.inner.lock();
         if g.closing {

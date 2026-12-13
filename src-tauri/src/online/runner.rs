@@ -129,9 +129,6 @@ pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub enum Start {
     Create(OnlineSetup),
     Join(GameCode),
-    Resume,
-    /// Back to the saved game only to leave it (tell the friend).
-    Leave,
 }
 
 pub(crate) enum Command {
