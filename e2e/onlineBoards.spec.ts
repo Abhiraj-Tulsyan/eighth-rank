@@ -139,8 +139,12 @@ test.describe("several boards", () => {
     await clickMove(page, "e2", "e4");
     await expect.poll(() => moves(page)).toEqual(["e4"]);
     await expect(badge(page)).toHaveText("1");
+    // With reduced motion the ring turns green without pulsing.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await on(page, 2, "friendMove", "d2d4");
     await expect(thumb(page, "Mira").getByTestId("online-thumbnail-state")).toHaveText("Your move");
+    await expect(thumb(page, "Mira")).toHaveAttribute("data-pulse");
+    expect(await thumb(page, "Mira").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
     await on(page, 3, "friendMove", "e7e5");
     await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
     await expect(mainName(page)).toHaveText("Tuesday");

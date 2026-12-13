@@ -12,7 +12,8 @@ All notable changes are listed here. The format follows
   menu shows them, with a badge counting the boards that wait for your move. You play on one
   main board; every other board shows on the right as a small live board (its name, whose move
   it is in words, both clocks, the last move, and small marks for a draw offer, a call or unread
-  chat), with a green ring when it is your move. A click on one makes it the main board; **Next:
+  chat), with a green ring when it is your move (it glows softly for a moment as your friend's move comes,
+  unless your system asks for reduced motion). A click on one makes it the main board; **Next:
   your move** goes to the next board waiting for you. Nothing ever moves or switches by itself,
   and a move always goes to the board you made it on. A soft chime says your friend moved on a
   board you are not looking at. **New board** makes or joins another game, with a name only you
