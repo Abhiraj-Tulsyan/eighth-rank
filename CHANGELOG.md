@@ -4,6 +4,24 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- **Online play is ready for several games at once** (the screen that lists them comes next; you
+  still see one game at a time). Each online game now runs on its own, with its own connection,
+  file and timers, so a slow or broken connection, a slow disk or a problem in one game never
+  holds up another.
+- **Your online game comes back by itself.** When 8th Rank starts, a game you were playing
+  reconnects at once, so your friend sees you back without you pressing anything; **Return to
+  your online game** shows it.
+- **A bug in one online game no longer closes 8th Rank.** The game starts again from its last
+  save (your friend sees a short reconnect); if that keeps happening it stops, stays saved to
+  return to later, and the app offers to send us a report.
+- **"Too many attempts from your network"** now makes that game wait a minute before it tries
+  again (it used to try again sooner, which kept the network over the server's limit), and a
+  code waiting for your friend is no longer given up because of it.
+
 ## [0.7.0] — 2026-12-13
 
 ### Critical

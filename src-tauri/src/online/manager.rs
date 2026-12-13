@@ -189,6 +189,10 @@ struct Games {
 struct Inner {
     games: Mutex<Games>,
     config: Config,
+    /// One look for the saved games at a time (the start-up's and the
+    /// window's first call can come together). An async lock, held only by
+    /// [`Online::load`]; the map's lock is never taken while waiting for it.
+    loading: tokio::sync::Mutex<()>,
 }
 
 /// The app's online play: every game, by id.
@@ -272,6 +276,7 @@ impl Inner {
                     .map_err(|e| e.to_string())?
                     .ok_or(OTHER_COPY)?,
             );
+            g.blocked = false;
         }
         Ok(())
     }
@@ -481,6 +486,7 @@ impl Online {
             inner: Arc::new(Inner {
                 games: Mutex::new(Games::default()),
                 config,
+                loading: tokio::sync::Mutex::new(()),
             }),
             gate: super::gate::GateMemory::default(),
             close_allowed: AtomicBool::new(false),
@@ -491,6 +497,7 @@ impl Online {
     /// folder, and starts every saved game, which reconnects by itself (its
     /// events wait for a window to attach, [`Online::resume`]).
     pub async fn load(&self, env: &Env) {
+        let _one_at_a_time = self.inner.loading.lock().await;
         if self.inner.lock().loaded {
             return;
         }
@@ -532,10 +539,11 @@ impl Online {
         }
         // Another copy of the app runs online play here: nothing is moved or
         // started, and the next use looks again.
-        g.blocked = lock.is_none();
-        if lock.is_none() {
+        if lock.is_none() && g.lock.is_none() {
+            g.blocked = true;
             return;
         }
+        g.blocked = false;
         g.loaded = true;
         if g.lock.is_none() {
             g.lock = lock;

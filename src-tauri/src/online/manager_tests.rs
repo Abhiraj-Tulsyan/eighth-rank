@@ -2235,3 +2235,37 @@ async fn a_call_stays_in_its_own_game() {
     })
     .await;
 }
+
+/// At start the app looks for its saved games while the window asks for
+/// them too: one look, every game started once, nothing taken for another
+/// copy of the app.
+#[tokio::test(start_paused = true)]
+async fn the_start_ups_look_and_the_windows_first_call_together_start_each_game_once() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 3).await;
+        let opened = relay.opened_by(0).len();
+        let a = a.restarted(seeded_config(0)).await;
+        let env = a.env();
+        let (_, listed, _, again) = tokio::join!(
+            a.online.load(&env),
+            a.online.games(&env),
+            a.online.load(&env),
+            a.online.games(&env)
+        );
+        assert_eq!(listed.len(), 3);
+        assert_eq!(again.len(), 3);
+        assert!(listed.iter().all(|g| g.running && g.life == 1));
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            relay.opened_by(0).len(),
+            opened + 3,
+            "each game reconnected once"
+        );
+        for ids in &pairs {
+            a.resume(&ids.0).await.unwrap();
+        }
+    })
+    .await;
+}
