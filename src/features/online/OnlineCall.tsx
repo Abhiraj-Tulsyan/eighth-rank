@@ -1,11 +1,13 @@
 import { ActionIcon, Button, Group, Text, Tooltip } from "@mantine/core";
 import { IconMicrophone, IconMicrophoneOff, IconPhone, IconPhoneOff, IconX } from "@tabler/icons-react";
 import type { CSSProperties } from "react";
+import type { CallAction } from "./backend";
 import { CallDeviceNotice, CallDevices } from "./CallDevices";
 import type { Level } from "./callStore";
 import { useCallStore } from "./callStore";
 import { CALL_NOTICES, FRIEND_TOO_OLD } from "./messages";
 import classes from "./Online.module.css";
+import { useOnlineStore } from "./onlineStore";
 
 /** One side's speaking light and meter: lit while that side speaks. */
 function Speaker({ who, level, muted }: { who: "You" | "Friend"; level: Level; muted: boolean }) {
@@ -44,7 +46,10 @@ export function OnlineCall({ ended }: { ended: boolean }) {
   const friend = useCallStore((s) => s.friend);
   const busy = useCallStore((s) => s.busy);
   const error = useCallStore((s) => s.error);
-  const press = useCallStore((s) => s.press);
+  const pressFor = useCallStore((s) => s.press);
+  // The game this bar was drawn for: a press goes to it, whatever is shown later.
+  const game = useOnlineStore((s) => s.gameId);
+  const press = (action: CallAction) => pressFor(action, game);
   if (!view) return null;
   const phase = view.phase;
   const notice = view.notice ? CALL_NOTICES[view.notice] : null;

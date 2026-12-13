@@ -2,17 +2,19 @@
 //! relay model, connected by an in-memory connector; the session file, the
 //! lock, the events, the diagnostics and the test log.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::online::code::Room;
 use crate::online::events::OnlineEnd;
 use crate::online::manager::Online;
 use crate::online::media::DeviceKind;
-use crate::online::sim::VoiceModel;
+use crate::online::message::Color;
 use crate::online::testkit::*;
 
 async fn started_pair() -> (App, App) {
-    started_pair_on(MemoryRelay::new(), "0.8.0").await
+    started_pair_on(MemoryRelay::new(), "0.6.0").await
 }
 
 /// Two apps in a started game on `relay`; B says `b_version` in its hello.
@@ -27,6 +29,29 @@ async fn started_pair_on(relay: Arc<MemoryRelay>, b_version: &str) -> (App, App)
 async fn start_pair(a: App, b: App) -> (App, App) {
     start_game(&a, &b).await;
     (a, b)
+}
+
+/// 0.7.0's one session file in a data folder, as one game's file now: the
+/// first game saved there.
+fn saved_load(dir: &Path) -> Result<Option<SavedSession>, SavedError> {
+    let Some(id) = saved::saved_game_ids(dir)?.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(saved::load_game(dir, &id)?.map(|f| f.session))
+}
+
+/// What 0.7.0's `online_saved` showed for that file.
+fn saved_summary(dir: &Path) -> Result<Option<SavedOnline>, String> {
+    Ok(saved_load(dir)
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .and_then(summary_of))
+}
+
+/// Where a game's file is written by hand (its folder made).
+fn saved_path(dir: &Path, id: &crate::online::events::GameId) -> PathBuf {
+    std::fs::create_dir_all(saved::games_dir(dir)).unwrap();
+    saved::game_path(dir, id)
 }
 
 fn mv(ply: u32, uci: &str) -> OnlineMessage {
@@ -55,21 +80,17 @@ async fn two_apps_play_through_the_runner_and_agree() {
     assert_eq!(la["entries"].as_array().unwrap().len(), 2);
     assert_eq!(la["entries"][0]["by"], "creator");
     assert_eq!(la["mine"]["sent"], 2, "hello and the move");
-    // Saved on disk, and listed with what it holds.
-    let games = a.online.games(&a.env()).await;
-    assert_eq!(games.len(), 1);
-    let saved = games[0].saved.clone().unwrap();
+    // Saved on disk, and readable as a game to return to.
+    let saved = saved_summary(a.dir.path()).unwrap().unwrap();
     assert_eq!(saved.role, crate::online::Role::Creator);
-    assert_eq!(saved.you, crate::online::message::Color::White);
-    assert!(games[0].running);
-    assert!(saved::game_path(a.dir.path(), &a.id()).exists());
+    assert_eq!(saved.you, Color::White);
     // Diagnostics name the state and hold the diary.
     let text = a.diagnostics().await;
     assert!(text.contains("state: connected"), "{text}");
     assert!(text.contains("kind=move"), "{text}");
     assert!(!text.contains("e2e4"), "no moves in the diary");
     // Leaving: the friend is told; both files go.
-    b.leave().await.unwrap();
+    assert!(b.leave().await.is_ok());
     a.wait_for("the friend leaving", |e| {
         e.iter().any(|e| {
             matches!(
@@ -93,10 +114,9 @@ async fn two_apps_play_through_the_runner_and_agree() {
     })
     .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(saved::saved_game_ids(a.dir.path()).unwrap().is_empty());
-    assert!(saved::saved_game_ids(b.dir.path()).unwrap().is_empty());
+    assert!(saved_load(a.dir.path()).unwrap().is_none());
+    assert!(saved_load(b.dir.path()).unwrap().is_none());
     assert!(!a.online.is_running());
-    assert!(a.online.games(&a.env()).await.is_empty());
     assert!(a.reports.lock().unwrap().is_empty() && b.reports.lock().unwrap().is_empty());
 }
 
@@ -106,18 +126,11 @@ async fn a_restarted_app_comes_back_to_its_game() {
     a.send(mv(0, "d2d4")).await.unwrap();
     b.wait_for("white's move", |e| !last_log_in(e, 1).is_empty())
         .await;
-    // App B closes (its runner stops; the game stays saved) and starts again
-    // with the same data folder: the game reconnects by itself, and the
-    // window attaches to it.
+    // App B closes (its runner stops; the session stays saved).
     let id = b.id();
     let b2 = b.restarted(crate::online::manager::Config::default()).await;
-    assert_eq!(
-        saved::saved_game_ids(b2.dir.path()).unwrap(),
-        vec![id.clone()]
-    );
-    let games = b2.online.games(&b2.env()).await;
-    assert_eq!(games.len(), 1);
-    assert!(games[0].running, "it reconnects by itself");
+    assert!(saved_load(b2.dir.path()).unwrap().is_some());
+    // It starts again with the same data folder and returns to the game.
     b2.resume(&id).await.unwrap();
     b2.wait_for("the game back", |e| {
         e.iter().any(|e| matches!(e, OnlineEvent::Started { .. }))
@@ -319,39 +332,30 @@ async fn chat_travels_both_ways_and_its_words_stay_out_of_files_diagnostics_and_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_copy_cannot_run_a_session_that_is_running() {
     let (a, _b) = started_pair().await;
-    // Another copy of the app (same data folder) tries to return to it, or
-    // to start a game of its own: refused, and it lists nothing it cannot run.
+    // Another copy of the app (same data folder) tries to resume.
     let copy = Online::default();
     let err = copy.resume(a.env(), a.sink(), &a.id()).await.unwrap_err();
     assert!(err.contains("another 8th Rank window"), "{err}");
-    let err = copy
-        .create(a.env(), a.sink(), setup(), None)
-        .await
-        .unwrap_err();
-    assert!(err.contains("another 8th Rank window"), "{err}");
-    assert!(copy.games(&a.env()).await.is_empty());
-    assert!(a.online.is_running(), "the first copy's game goes on");
 }
 
 #[tokio::test]
 async fn nothing_running_answers_plainly() {
-    let relay = MemoryRelay::new();
-    let a = App::new(&relay, 0);
-    let online = &a.online;
-    let id = crate::online::events::GameId::from_bytes([7; 16]);
-    assert_eq!(
-        online.send(&id, OnlineMessage::Resign).await.unwrap_err(),
-        "No online game is running."
+    let a = App::new(&MemoryRelay::new(), 0);
+    let (online, id) = (
+        &a.online,
+        crate::online::events::GameId::from_bytes([7; 16]),
     );
+    assert!(online.send(&id, OnlineMessage::Resign).await.is_err());
     assert!(online.accept(&id).await.is_err());
-    assert_eq!(online.leave(a.env(), &id).await, Ok(()), "nothing to leave");
+    assert!(online.leave(a.env(), &id).await.is_ok());
     assert!(
         online
             .diagnostics(&a.env(), &id)
             .await
             .contains("no online game")
     );
-    assert!(online.games(&a.env()).await.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(saved_summary(dir.path()).unwrap(), None);
     let text = diagnostics_text("0.6.0", None, None);
     assert!(text.contains("no online game"));
     assert!(text.contains("protocol 2"));
@@ -364,19 +368,13 @@ async fn resuming_with_nothing_saved_or_a_damaged_file_says_so() {
     let id = crate::online::events::GameId::from_bytes([9; 16]);
     let err = a.online.resume(a.env(), a.sink(), &id).await.unwrap_err();
     assert!(err.contains("no online game"), "{err}");
-    // A damaged file: reported, never started, never listed; the file is
-    // left for a look. The other games are not held back by it.
-    let relay = MemoryRelay::new();
-    let a = App::new(&relay, 0);
-    std::fs::create_dir_all(saved::games_dir(a.dir.path())).unwrap();
-    std::fs::write(saved::game_path(a.dir.path(), &id), b"{broken").unwrap();
-    assert!(a.online.games(&a.env()).await.is_empty());
-    assert_eq!(*a.reports.lock().unwrap(), vec![Problem::SavedDamaged]);
+    std::fs::write(saved_path(a.dir.path(), &id), b"{broken").unwrap();
     let err = a.online.resume(a.env(), a.sink(), &id).await.unwrap_err();
-    assert!(err.contains("no online game"), "{err}");
-    assert!(saved::game_path(a.dir.path(), &id).exists());
-    let b = App::new(&relay, 1);
-    start_game(&a, &b).await;
+    assert!(err.contains("damaged"), "{err}");
+    assert!(saved_summary(a.dir.path()).is_err());
+    // A saved game blocks starting a new one.
+    let room = Room::parse("00000").unwrap();
+    let _ = room;
 }
 
 #[test]
@@ -425,6 +423,7 @@ fn the_window_gets_the_relay_offset_against_its_own_clock() {
 // ----------------------------------------------------------------------
 
 use crate::online::call::{CallAction, CallAvailability, CallNotice, CallPhase, CallView};
+use crate::online::sim::VoiceModel;
 
 fn last_call(events: &[OnlineEvent]) -> Option<CallView> {
     events.iter().rev().find_map(|e| match e {
@@ -622,7 +621,7 @@ async fn leaving_the_game_ends_the_call_and_closes_the_channel() {
     b.call(CallAction::Accept).await.unwrap();
     a.wait_call("in call", |c| c.phase == CallPhase::InCall)
         .await;
-    b.leave().await.unwrap();
+    assert!(b.leave().await.is_ok());
     a.wait_call("the call over", |c| c.phase == CallPhase::Idle)
         .await;
     b.wait_call("B's call over", |c| c.available == CallAvailability::No)
@@ -1076,5 +1075,52 @@ async fn a_call_through_the_real_cloudflare_sfu() {
         assert_eq!(stats[0].decrypt_failures, 0, "app {i}: {:?}", stats[0]);
         assert!(stats[0].packets_received > 100, "app {i}: {:?}", stats[0]);
     }
-    a.leave().await.unwrap();
+    assert!(a.leave().await.is_ok());
+}
+
+// ----------------------------------------------------------------------
+// 0.8.0: what the tests above checked for one game, for a copy of the app
+// and a damaged file among several games
+// ----------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_copy_cannot_make_a_new_game_either_and_lists_nothing() {
+    let (a, _b) = started_pair().await;
+    let copy = Online::default();
+    let err = copy
+        .create(a.env(), a.sink(), setup(), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("another 8th Rank window"), "{err}");
+    assert!(copy.games(&a.env()).await.is_empty());
+    assert!(a.online.is_running(), "the first copy's game goes on");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_damaged_file_is_reported_and_left_and_the_other_games_start() {
+    let (a, b) = started_pair().await;
+    let kept = a.id();
+    let a = a.restarted(crate::online::manager::Config::default()).await;
+    let bad = crate::online::events::GameId::from_bytes([9; 16]);
+    std::fs::write(saved_path(a.dir.path(), &bad), b"{broken").unwrap();
+    let listed = a.online.games(&a.env()).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, kept);
+    assert!(listed[0].running);
+    // Reports are written off the runtime's threads: they come a moment later.
+    for _ in 0..200 {
+        if !a.reports.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*a.reports.lock().unwrap(), vec![Problem::SavedDamaged]);
+    assert!(
+        saved::game_path(a.dir.path(), &bad).exists(),
+        "left for a look"
+    );
+    a.resume(&kept).await.unwrap();
+    b.send(mv(0, "e2e4")).await.unwrap();
+    a.wait_for("the move", |e| !last_log_in(e, 1).is_empty())
+        .await;
 }

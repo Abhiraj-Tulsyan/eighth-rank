@@ -1683,13 +1683,7 @@ impl Net {
                 let delay = self.delay();
                 let (at, refused) = match &self.door {
                     Some((door, index)) => {
-                        let holds_seat = self.apps[app]
-                            .session
-                            .as_ref()
-                            .is_some_and(Session::holds_seat);
-                        door.lock()
-                            .unwrap()
-                            .connect(*index, app, self.now, delay, holds_seat)
+                        door.lock().unwrap().connect(*index, app, self.now, delay)
                     }
                     None => (self.now + delay, false),
                 };

@@ -163,6 +163,7 @@ describe("settingsFromEntries", () => {
       onlineTimeControl: "play.online.timeControl",
       onlineColor: "play.online.color",
       onlineSavedGame: "play.online.savedGame",
+      onlineSavedGames: "play.online.savedGames",
       showEvalBar: "display.evalBar",
       showEngineLines: "display.engineLines",
       engineLineCount: "analysis.lines",

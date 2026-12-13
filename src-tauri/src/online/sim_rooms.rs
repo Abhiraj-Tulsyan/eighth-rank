@@ -3,14 +3,14 @@
 //! per room. Each room is a [`Net`] of its own (its own relay object, its own
 //! dice, so its story is the same whatever the other rooms do), and all
 //! rooms run in one time order. What the rooms share is modelled here, in
-//! the [`Door`]: each computer's connection spacer (one opening at a time,
-//! at most 20 a minute) and the relay's limit of 30 new connections a minute
-//! per address (a refused try counts too: Cloudflare does not say, so the
-//! stricter case). Computers can share one address (two people on one
-//! network, or two apps on one computer).
+//! the [`Door`]: each computer's connection spacer (one opening at a time)
+//! and the relay's limit of 30 new connections a minute per address (a
+//! refused try counts too: Cloudflare does not say, so the stricter case).
+//! Computers can share one address (two people on one network, or two apps
+//! on one computer).
 //!
 //! The model's spacer serves in order of asking (the app's real one puts
-//! games in play first: `spacer.rs` and the manager's tests check that).
+//! games being left and played first: `spacer.rs` and the manager's tests).
 //!
 //! Checked after every run, for every room: everything a room of its own is
 //! checked for (`sim.rs`: both logs equal, each message once, clocks and
@@ -34,14 +34,11 @@ pub struct Door {
     pub computers: Vec<[usize; 2]>,
     /// Each computer's address (computers on one network share one).
     pub addresses: Vec<usize>,
-    /// The spacer and the budget per computer; the relay's limit per address.
+    /// The spacer per computer; the relay's limit per address.
     pub spacer: bool,
     pub limits: bool,
-    /// Per computer: until when its current opening holds the door, and when
-    /// each opening began (the budget).
+    /// Per computer: until when its current opening holds the door.
     busy_until: BTreeMap<usize, u64>,
-    /// Per (computer, resume?): when openings began.
-    starts: BTreeMap<(usize, bool), VecDeque<u64>>,
     /// Per address: when connections reached the relay.
     at_relay: BTreeMap<usize, VecDeque<u64>>,
     /// The longest any opening waited for its turn, and the 4429s given.
@@ -50,42 +47,19 @@ pub struct Door {
     pub openings: u64,
 }
 
-/// The app's budgets (create/join, resume) and the relay's limit (per minute).
-pub const NEW_BUDGET: usize = super::super::spacer::NEW_BUDGET;
-pub const RESUME_BUDGET: usize = super::super::spacer::RESUME_BUDGET;
+/// The relay's limit (per minute and address).
 pub const RELAY_LIMIT: usize = 30;
 pub const MINUTE: u64 = 60_000;
 
 impl Door {
     /// A connection is asked for at `now`; it takes `delay` to reach the
     /// relay. When it reaches the relay, and whether the relay refuses it (4429).
-    pub fn connect(
-        &mut self,
-        room: usize,
-        app: usize,
-        now: u64,
-        delay: u64,
-        holds_seat: bool,
-    ) -> (u64, bool) {
+    pub fn connect(&mut self, room: usize, app: usize, now: u64, delay: u64) -> (u64, bool) {
         self.openings += 1;
         let computer = self.computers[room][app];
         let mut start = now;
         if self.spacer {
             start = start.max(self.busy_until.get(&computer).copied().unwrap_or(0));
-            // A game holding a seat resumes; a code is made or joined.
-            let budget = if holds_seat {
-                RESUME_BUDGET
-            } else {
-                NEW_BUDGET
-            };
-            let starts = self.starts.entry((computer, holds_seat)).or_default();
-            while starts.front().is_some_and(|t| *t + MINUTE <= start) {
-                starts.pop_front();
-            }
-            if starts.len() >= budget {
-                start = start.max(starts[starts.len() - budget] + MINUTE);
-            }
-            starts.push_back(start);
             // The handshake: one round trip.
             self.busy_until.insert(computer, start + 2 * delay);
             self.max_wait = self.max_wait.max(start - now);
@@ -491,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn the_door_serves_one_opening_at_a_time_within_the_budget_and_counts_the_relays_limit() {
+    fn the_door_serves_one_opening_at_a_time_and_counts_the_relays_limit() {
         let mut door = Door {
             computers: vec![[0, 1]; 40],
             addresses: vec![0, 0],
@@ -499,34 +473,22 @@ mod tests {
             limits: true,
             ..Door::default()
         };
-        // 40 rooms' creators make codes at once: one at a time (each 2 × 10 ms), 20 a minute.
-        let mut arrivals = Vec::new();
-        for room in 0..40 {
-            arrivals.push(door.connect(room, 0, 0, 10, false));
-        }
+        // 40 rooms' creators make codes at once: one at a time (each 2 × 10 ms).
+        let arrivals: Vec<(u64, bool)> = (0..40).map(|room| door.connect(room, 0, 0, 10)).collect();
         for w in arrivals.windows(2) {
             assert!(w[1].0 >= w[0].0 + 20, "{w:?}");
         }
-        assert!(arrivals[19].0 < MINUTE && arrivals[20].0 >= MINUTE);
-        assert_eq!(
-            door.refusals, 0,
-            "the budget keeps one app under the relay's limit"
-        );
-        // The joiners (computer 1, the same address) ask too: the address goes over 30.
-        let mut refused = 0;
-        for room in 0..20 {
-            if door.connect(room, 1, 0, 10, false).1 {
-                refused += 1;
-            }
-        }
-        assert!(refused > 0);
+        // Within the relay's minute: the first 30 pass, the rest are refused (4429).
+        assert!(arrivals[..30].iter().all(|a| !a.1));
+        assert!(arrivals[30..].iter().all(|a| a.1));
+        assert_eq!(door.refusals, 10);
         // Without the spacer and limits, the door is open.
         let mut open = Door {
             computers: vec![[0, 1]; 2],
             addresses: vec![0, 1],
             ..Door::default()
         };
-        assert_eq!(open.connect(0, 0, 5, 10, false), (15, false));
-        assert_eq!(open.connect(1, 0, 5, 10, false), (15, false));
+        assert_eq!(open.connect(0, 0, 5, 10), (15, false));
+        assert_eq!(open.connect(1, 0, 5, 10), (15, false));
     }
 }

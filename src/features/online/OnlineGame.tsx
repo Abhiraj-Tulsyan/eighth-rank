@@ -39,7 +39,6 @@ import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
 import { online } from "./backend";
 import { useTick } from "./CreateGame";
-import { currentGame, NO_GAME } from "./currentGame";
 import { canAbort, type OnlineGameState } from "./log";
 import {
   connectionLine,
@@ -132,12 +131,16 @@ function pendingText(state: OnlineGameState, session: Session): string | null {
   return "The game is over. Waiting for your friend's app to confirm the result.";
 }
 
+/** An id no game has: Rust answers for it as for no game ("no online game"). */
+const NO_GAME = "0".repeat(32);
+
 /** "Copy diagnostics": what Rust knows about the connection (never moves, the code or keys). */
 export function CopyDiagnostics() {
   const [done, setDone] = useState<string | null>(null);
+  const game = useOnlineStore((s) => s.gameId);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics(currentGame() ?? NO_GAME));
+      await copyText(await online().diagnostics(game ?? NO_GAME));
       setDone("Diagnostics copied. Paste them into a message or an issue.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
@@ -169,9 +172,10 @@ export function CopyDiagnostics() {
 /** The game's menu: diagnostics (with its confirmation below the status) and flipping the board. */
 function GameMenu({ onFlip }: { onFlip(): void }) {
   const [copied, setCopied] = useState<string | null>(null);
+  const game = useOnlineStore((s) => s.gameId);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics(currentGame() ?? NO_GAME));
+      await copyText(await online().diagnostics(game ?? NO_GAME));
       setCopied("Diagnostics copied.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);

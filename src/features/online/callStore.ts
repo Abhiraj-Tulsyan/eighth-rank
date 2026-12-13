@@ -8,7 +8,6 @@
 import { create } from "zustand";
 import { onTestReset } from "@/lib/resettable";
 import { type CallAction, type CallView, errorOf, online } from "./backend";
-import { currentGame } from "./currentGame";
 
 export interface Level {
   /** 0–100, for the meter. */
@@ -30,7 +29,8 @@ interface CallStore {
   take(view: CallView): void;
   /** A level of one side. */
   level(me: boolean, level: number, speaking: boolean): void;
-  press(action: CallAction): Promise<void>;
+  /** A press on the call bar of game `game` (its id when the bar was drawn). */
+  press(action: CallAction, game: string | null): Promise<void>;
   /** A new room: nothing of the last one's call is shown. */
   reset(): void;
 }
@@ -49,12 +49,11 @@ export const useCallStore = create<CallStore>()((set, get) => ({
     if (phase !== "inCall" && phase !== "connecting") return;
     set(me ? { me: { level, speaking } } : { friend: { level, speaking } });
   },
-  async press(action) {
+  async press(action, game) {
     set({ busy: true, error: null });
     try {
-      const id = currentGame();
-      if (id === null) throw new Error("No online game is running.");
-      await online().call(id, action);
+      if (game === null) throw new Error("No online game is running.");
+      await online().call(game, action);
       set({ busy: false });
     } catch (err) {
       set({ busy: false, error: errorOf(err).message });

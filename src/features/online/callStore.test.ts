@@ -2,9 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CallAction, CallView, OnlineBackend } from "./backend";
 import { setOnlineBackend } from "./backend";
 import { useCallStore } from "./callStore";
-import { setCurrentGame } from "./currentGame";
-
-const GAME = "00000000000000000000000000000abc";
 
 const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView => ({
   available: "yes",
@@ -20,15 +17,16 @@ const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView
 let pressed: CallAction[];
 let games: string[];
 let refuse: string | null;
+/** The game whose call bar is pressed (0.8.0: a press names its game). */
+const GAME = "00000000000000000000000000000abc";
 
 beforeEach(() => {
   pressed = [];
   games = [];
   refuse = null;
-  setCurrentGame(GAME);
   setOnlineBackend({
-    call: async (id: string, action: CallAction) => {
-      games.push(id);
+    call: async (game: string, action: CallAction) => {
+      games.push(game);
       pressed.push(action);
       if (refuse) throw { kind: "online", message: refuse };
     },
@@ -55,24 +53,22 @@ describe("the call store", () => {
     expect(useCallStore.getState().view).toBeNull();
   });
 
-  it("passes presses on to the game shown, and shows the words of one Rust refused", async () => {
-    await useCallStore.getState().press("talk");
+  it("passes presses on, and shows the words of one Rust refused", async () => {
+    await useCallStore.getState().press("talk", GAME);
     expect(pressed).toEqual(["talk"]);
-    expect(games).toEqual([GAME]);
     expect(useCallStore.getState().error).toBeNull();
     refuse = "There is no call to answer.";
-    await useCallStore.getState().press("accept");
+    await useCallStore.getState().press("accept", GAME);
     expect(useCallStore.getState().error).toBe("There is no call to answer.");
     expect(useCallStore.getState().busy).toBe(false);
     // The next press clears it.
     refuse = null;
-    await useCallStore.getState().press("dismiss");
+    await useCallStore.getState().press("dismiss", GAME);
     expect(useCallStore.getState().error).toBeNull();
   });
 
-  it("says there is no game when the window shows none, and asks Rust nothing", async () => {
-    setCurrentGame(null);
-    await useCallStore.getState().press("talk");
+  it("says there is no game when the bar has none, and asks Rust nothing", async () => {
+    await useCallStore.getState().press("talk", null);
     expect(pressed).toEqual([]);
     expect(useCallStore.getState().error).toBe("No online game is running.");
     expect(useCallStore.getState().busy).toBe(false);

@@ -13,6 +13,7 @@ import {
   setOnlineBackend,
 } from "./backend";
 
+/** The game the calls name (0.8.0: every command names its game). */
 const ID = "0123456789abcdef0123456789abcdef";
 
 describe("the commands", () => {
@@ -21,19 +22,16 @@ describe("the commands", () => {
     mockIPC((cmd, args) => {
       seen.push({ cmd, args });
       if (cmd === "online_gate") return { kind: "ok", version: "0.6.0" };
-      if (cmd === "online_create" || cmd === "online_join") return ID;
       if (cmd === "online_send") return { game: 1, seq: 4 };
       if (cmd === "online_diagnostics") return "8th Rank 0.6.0";
       return null;
     });
     const events: unknown[] = [];
     await expect(nativeOnline.gate()).resolves.toEqual({ kind: "ok", version: "0.6.0" });
-    await expect(
-      nativeOnline.create({ timeControl: { minutes: 5, increment: 3 }, color: "random" }, (e) =>
-        events.push(e),
-      ),
-    ).resolves.toBe(ID);
-    await expect(nativeOnline.join("03RJ-0XDW-T5HA", (e) => events.push(e))).resolves.toBe(ID);
+    await nativeOnline.create({ timeControl: { minutes: 5, increment: 3 }, color: "random" }, (e) =>
+      events.push(e),
+    );
+    await nativeOnline.join("03RJ-0XDW-T5HA", (e) => events.push(e));
     await nativeOnline.accept(ID);
     await expect(nativeOnline.send(ID, { type: "resign" })).resolves.toEqual({ game: 1, seq: 4 });
     await nativeOnline.call(ID, "talk");
@@ -53,34 +51,27 @@ describe("the commands", () => {
       "online_resume",
       "online_diagnostics",
     ]);
-    // Names are not asked for yet: the default (the code's first group).
     expect(seen[1]?.args).toMatchObject({
       setup: { timeControl: { minutes: 5, increment: 3 }, color: "random" },
-      name: null,
     });
-    expect(seen[2]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA", name: null });
-    // Every command names its game.
-    expect(seen[3]?.args).toEqual({ id: ID });
+    expect(seen[2]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA" });
     expect(seen[4]?.args).toEqual({ id: ID, message: { type: "resign" } });
     expect(seen[5]?.args).toEqual({ id: ID, action: "talk" });
     expect(seen[6]?.args).toEqual({ id: ID, action: "invite" });
-    expect(seen[7]?.args).toEqual({ id: ID });
-    expect(seen[9]?.args).toEqual({ id: ID });
-    // Each game's events come on a channel of its own.
+    // Each session's events come on a channel of its own.
     for (const i of [1, 2, 8])
       expect((seen[i]?.args as { onEvent?: unknown } | undefined)?.onEvent).toBeDefined();
-    expect((seen[8]?.args as { id?: unknown } | undefined)?.id).toBe(ID);
   });
 
-  it("is offered now that the commands are in this build, and asks Rust for its games", async () => {
+  it("is offered now that the commands are in this build, and asks Rust for a saved game", async () => {
     expect(ONLINE_COMMANDS_READY).toBe(true);
     expect(nativeOnline.available).toBe(true);
     const seen: string[] = [];
     mockIPC((cmd) => {
       seen.push(cmd);
-      return [];
+      return null;
     });
-    await expect(nativeOnline.games()).resolves.toEqual([]);
+    await expect(nativeOnline.games()).resolves.toBeNull();
     expect(seen).toEqual(["online_games"]);
   });
 
@@ -135,5 +126,26 @@ describe("errors", () => {
     expect(errorOf(new Error("boom"))).toEqual({ kind: null, message: "boom" });
     expect(errorOf({ kind: "invalidInput" })).toEqual({ kind: "invalidInput", message: "[object Object]" });
     expect(errorOf("plain")).toEqual({ kind: null, message: "plain" });
+  });
+
+  it("names the game in every command, hands back the id of a new game, and sends no name yet", async () => {
+    const seen: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      seen.push({ cmd, args });
+      return cmd === "online_create" || cmd === "online_join" ? ID : null;
+    });
+    const setup = { timeControl: { minutes: 5, increment: 3 }, color: "random" } as const;
+    await expect(nativeOnline.create(setup, () => undefined)).resolves.toBe(ID);
+    await expect(nativeOnline.join("03RJ-0XDW-T5HA", () => undefined)).resolves.toBe(ID);
+    await nativeOnline.accept(ID);
+    await nativeOnline.leave(ID);
+    await nativeOnline.resume(ID, () => undefined);
+    await nativeOnline.diagnostics(ID);
+    expect(seen[0]?.args).toMatchObject({ setup, name: null });
+    expect(seen[1]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA", name: null });
+    expect(seen[2]?.args).toEqual({ id: ID });
+    expect(seen[3]?.args).toEqual({ id: ID });
+    expect((seen[4]?.args as { id?: unknown }).id).toBe(ID);
+    expect(seen[5]?.args).toEqual({ id: ID });
   });
 });

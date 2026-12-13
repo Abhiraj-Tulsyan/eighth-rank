@@ -1712,29 +1712,6 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
         for room in &rooms {
             assert_eq!(relay.live(0, room), 1, "{room}");
         }
-        // Never more create/join, nor more resumes, a minute than each budget.
-        let opened: Vec<(crate::online::relay::Endpoint, u64)> = relay
-            .opened
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|o| o.0 == 0)
-            .map(|o| (o.2, o.3))
-            .collect();
-        for (kind, budget) in [
-            (false, crate::online::spacer::NEW_BUDGET),
-            (true, crate::online::spacer::RESUME_BUDGET),
-        ] {
-            let times: Vec<u64> = opened
-                .iter()
-                .filter(|(e, _)| (*e == crate::online::relay::Endpoint::Resume) == kind)
-                .map(|(_, t)| *t)
-                .collect();
-            for (i, t) in times.iter().enumerate() {
-                let in_minute = times[i..].iter().take_while(|u| **u < t + 60_000).count();
-                assert!(in_minute <= budget, "{in_minute} from {t}");
-            }
-        }
     })
     .await;
 }

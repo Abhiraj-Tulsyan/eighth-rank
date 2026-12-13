@@ -160,6 +160,9 @@ pub struct RoomFaults {
     pub slow: HashMap<usize, u64>,
     /// Every frame forwarded to the apps comes twice.
     pub double: bool,
+    /// The relay closes a connection with this code right after its first
+    /// message was answered (seated, then dropped: a flapping room).
+    pub close_after_seat: Option<u16>,
 }
 
 /// Connects to a relay model in this process.
@@ -534,12 +537,28 @@ impl Connector for MemoryConnector {
                         relay.relay.lock().unwrap().binary(now, conn, &b)
                     }
                     Outgoing::Text(t) => {
-                        if let Some(c) = relay.conns.lock().unwrap().get_mut(&conn) {
-                            c.spoke = true;
-                        }
+                        let first = relay
+                            .conns
+                            .lock()
+                            .unwrap()
+                            .get_mut(&conn)
+                            .map(|c| !std::mem::replace(&mut c.spoke, true))
+                            .unwrap_or(false);
                         relay.close_silent(&room);
                         relay.texts.lock().unwrap().push((app, t.clone()));
-                        relay.relay.lock().unwrap().text(now, conn, &t)
+                        let out = relay.relay.lock().unwrap().text(now, conn, &t);
+                        if first && let Some(code) = relay.faults_of(&room).close_after_seat {
+                            relay.route(out);
+                            relay.break_conn(
+                                conn,
+                                Incoming::Closed {
+                                    code: Some(code),
+                                    no_pong: false,
+                                },
+                            );
+                            continue;
+                        }
+                        out
                     }
                     Outgoing::Ping => Vec::new(),
                     Outgoing::Close { .. } => break,
@@ -633,6 +652,15 @@ pub struct TestDisk {
     pub panic_next: Mutex<HashSet<GameId>>,
     /// Saves made, per game.
     pub saves: Mutex<HashMap<GameId, usize>>,
+    /// Each load of these games takes this long (a slow disk).
+    pub slow_load: Mutex<HashMap<GameId, Duration>>,
+    /// The next load of these games reads the file, then takes this long to
+    /// answer (what it answers is the file as it was when read).
+    pub stall_after_load_next: Mutex<HashMap<GameId, Duration>>,
+    /// Loads of these games answer "no file" (whatever is on disk).
+    pub hidden: Mutex<HashSet<GameId>>,
+    /// Taking the app-wide lock takes this long.
+    pub slow_lock: Mutex<Option<Duration>>,
 }
 
 impl super::runner::Disk for TestDisk {
@@ -665,6 +693,35 @@ impl super::runner::Disk for TestDisk {
         id: &GameId,
     ) -> Result<(), super::saved::SavedError> {
         super::saved::delete_game(data_dir, id)
+    }
+    fn load(
+        &self,
+        data_dir: &std::path::Path,
+        id: &GameId,
+    ) -> Result<Option<super::saved::GameFile>, super::saved::SavedError> {
+        let slow = self.slow_load.lock().unwrap().get(id).copied();
+        if let Some(d) = slow {
+            std::thread::sleep(d);
+        }
+        if self.hidden.lock().unwrap().contains(id) {
+            return Ok(None);
+        }
+        let read = super::saved::load_game(data_dir, id);
+        let stall = self.stall_after_load_next.lock().unwrap().remove(id);
+        if let Some(d) = stall {
+            std::thread::sleep(d);
+        }
+        read
+    }
+    fn lock(
+        &self,
+        data_dir: &std::path::Path,
+    ) -> Result<Option<super::saved::AppLock>, super::saved::SavedError> {
+        let slow = *self.slow_lock.lock().unwrap();
+        if let Some(d) = slow {
+            std::thread::sleep(d);
+        }
+        super::saved::lock(data_dir)
     }
 }
 

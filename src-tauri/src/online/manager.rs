@@ -311,7 +311,6 @@ impl Inner {
     fn ctx(&self, id: &GameId, e: &Entry) -> GameCtx {
         GameCtx {
             id: id.clone(),
-            key: id.key(),
             life: e.life,
             created: e.created,
             name: e.name.clone(),
@@ -329,8 +328,8 @@ impl Inner {
         if self.lock().lock.is_some() {
             return Ok(());
         }
-        let dir = env.data_dir.clone();
-        let got = tokio::task::spawn_blocking(move || saved::lock(&dir))
+        let (dir, disk) = (env.data_dir.clone(), self.config.disk.clone());
+        let got = tokio::task::spawn_blocking(move || disk.lock(&dir))
             .await
             .map_err(|e| StartError::Other(e.to_string()))?
             .map_err(|e| StartError::Other(e.to_string()))?;
@@ -388,7 +387,6 @@ impl Inner {
                 Ok(end) if !end.kept => {
                     if end.attached || closing {
                         g.map.remove(id);
-                        self.config.spacer.forget(id.key());
                     } else {
                         e.run = Run::Over { events: end.last };
                     }
@@ -491,7 +489,6 @@ impl Inner {
             let sink = e.sink.clone();
             if !kept {
                 g.map.remove(id);
-                self.config.spacer.forget(id.key());
             }
             sink
         };
@@ -901,6 +898,14 @@ impl Online {
             Deliver(Vec<OnlineEvent>, u32),
             Start,
         }
+        let known = self.inner.lock().map.contains_key(id);
+        if !known {
+            // A file that was not started at start: say why when it is damaged.
+            return match self.inner.read(&env, id).await {
+                Err(err @ StartError::Damaged(_)) => Err(err.message()),
+                _ => Err(NO_GAME.into()),
+            };
+        }
         let next = {
             let mut g = self.inner.lock();
             match g.map.get(id).map(|e| (&e.run, e.life)) {
@@ -915,7 +920,6 @@ impl Online {
                     else {
                         return Err(NO_GAME.into());
                     };
-                    self.inner.config.spacer.forget(id.key());
                     Next::Deliver(events, life)
                 }
                 Some((Run::Restarting | Run::Busy, _)) => return Err(BUSY.into()),
@@ -1008,7 +1012,6 @@ impl Online {
                 None => return Ok(()),
                 Some(Run::Over { .. }) => {
                     g.map.remove(id);
-                    self.inner.config.spacer.forget(id.key());
                     return Ok(());
                 }
                 Some(Run::Kept) => true,
@@ -1072,7 +1075,6 @@ impl Online {
             .is_some_and(|e| matches!(e.run, Run::Kept | Run::Busy))
         {
             g.map.remove(id);
-            self.inner.config.spacer.forget(id.key());
         }
     }
 

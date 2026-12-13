@@ -36,6 +36,12 @@ export interface Settings {
    * the row's id. Null when none.
    */
   onlineSavedGame: { startedAt: number; game: number; id: string } | null;
+  /**
+   * The same for each online game Rust runs, by the game's id (0.8.0: several
+   * games), so each keeps its own row. `onlineSavedGame` stays the one a
+   * game from 0.7.0 is found by.
+   */
+  onlineSavedGames: Record<string, { startedAt: number; game: number; id: string }>;
   /** Display only: shown or hidden at any time, never part of a game. */
   showEvalBar: boolean;
   showEngineLines: boolean;
@@ -95,6 +101,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   onlineTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
   onlineColor: "random",
   onlineSavedGame: null,
+  onlineSavedGames: Object.freeze({}),
   showEvalBar: true,
   showEngineLines: false,
   engineLineCount: 3,
@@ -173,6 +180,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   onlineSavedGame: {
     key: "play.online.savedGame",
     parse: parseOnlineSavedGame,
+  },
+  onlineSavedGames: {
+    key: "play.online.savedGames",
+    parse: parseOnlineSavedGames,
   },
   // Retired keys must never be reused (an old stored value would be misread):
   // "play.opponent".
@@ -269,6 +280,17 @@ function parseOnlineSavedGame(v: unknown): Settings["onlineSavedGame"] | undefin
   if (typeof game !== "number" || !Number.isInteger(game) || game < 1) return undefined;
   if (typeof id !== "string" || id === "" || id.length > 64) return undefined;
   return { startedAt, game, id };
+}
+
+/** The rows by game id: only well-formed entries are kept. */
+function parseOnlineSavedGames(v: unknown): Settings["onlineSavedGames"] | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const rows: Settings["onlineSavedGames"] = {};
+  for (const [game, row] of Object.entries(v)) {
+    const parsed = parseOnlineSavedGame(row);
+    if (/^[0-9a-f]{32}$/.test(game) && parsed) rows[game] = parsed;
+  }
+  return rows;
 }
 
 /**

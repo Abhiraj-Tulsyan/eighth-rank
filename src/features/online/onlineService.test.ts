@@ -211,6 +211,18 @@ describe("the Games row (§12)", () => {
 });
 
 describe("saving", () => {
+  it("names each game's row by the game's id (several games: each keeps its own row)", async () => {
+    let rows = 0;
+    stops.push(startOnlineService({ save: async () => `row-${++rows}` }));
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    const first = useOnlineStore.getState().gameId as string;
+    expect(useSettingsStore.getState().settings.onlineSavedGames).toEqual({
+      [first]: { startedAt: session().roomStartedAt, game: 1, id: "row-1" },
+    });
+  });
+
   it("saves from the second move, keeps the row and names it for a return after a restart", async () => {
     const saved: GameInput[] = [];
     const save = async (input: GameInput) => {

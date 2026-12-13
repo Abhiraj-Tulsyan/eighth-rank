@@ -53,7 +53,6 @@ import { useCallDevicesStore } from "./callDevicesStore";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
-import { setCurrentGame } from "./currentGame";
 import {
   canAbort,
   type EventBody,
@@ -659,11 +658,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     const s = get().session;
     if (s && s.game === game && get().gameId === id) set({ session: change(s) });
   };
-  /** The game this window follows, also for the call bar and diagnostics. */
-  const follow = (id: GameId | null, life = 0) => {
-    setCurrentGame(id);
-    set({ gameId: id, life });
-  };
+  /** The game this window follows (the call bar and diagnostics take it when drawn). */
+  const follow = (id: GameId | null, life = 0) => set({ gameId: id, life });
 
   /** Sends one message of the game shown, showing it at once. */
   const send = (body: OnlineMessage) => {
@@ -719,6 +715,32 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     return flow;
   };
   const listener = (flow: number) => (event: GameEvent) => get().take(event, flow);
+  /** Follows the saved game: its state now, then its events (hidden until Return). */
+  const attach = async (hidden: boolean) => {
+    const { saved, savedGame } = get();
+    if (!saved || savedGame === null) return;
+    const flow = startFlow();
+    follow(savedGame);
+    const resumed = newSession(saved.game, saved.role, saved.you, saved.setup);
+    // A game returned to after a restart keeps its Games row (one from 0.7.0: the single one kept then).
+    const settings = useSettingsStore.getState().settings;
+    const single = settings.onlineSavedGame;
+    const row =
+      settings.onlineSavedGames[savedGame] ??
+      (single && single.startedAt === saved.startedAt && single.game === saved.game ? single : null);
+    set({
+      session: { ...resumed, roomStartedAt: saved.startedAt, savedId: row?.id ?? null, hidden },
+      error: null,
+      connection: { state: "connecting", retryAt: null, latencyMs: null },
+    });
+    try {
+      await online().resume(savedGame, listener(flow));
+    } catch (err) {
+      if (get().flow !== flow) return;
+      follow(null);
+      set({ session: null, error: `Your online game could not be opened: ${message(err)}` });
+    }
+  };
   /** Leaves a game this window no longer follows (its create or join was given up). */
   const giveUp = (id: GameId, what: string) => {
     online()
@@ -928,13 +950,16 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         // This window shows one game: the first one Rust holds that was played (a
         // code still waiting for its friend has nothing to return to).
         const found = (await online().games()).find((g) => g.saved !== null);
-        if (!get().session) {
-          set({
-            saved: found?.saved ?? null,
-            savedGame: found?.id ?? null,
-            savedRunning: found?.running ?? false,
-          });
-        }
+        if (get().session) return;
+        set({
+          saved: found?.saved ?? null,
+          savedGame: found?.id ?? null,
+          savedRunning: found?.running ?? false,
+        });
+        // Rust reconnected it at start (or it ended since): followed at once,
+        // hidden until Return, so nothing plays unseen (its moves are saved to
+        // Games, a flag is claimed, an update waits).
+        if (found && (found.running || found.over)) await attach(true);
       } catch (err) {
         console.warn("could not read the saved online game:", message(err));
       }
@@ -944,38 +969,26 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       const { session, saved } = get();
       if (session?.hidden) {
         const unread = session.chat.expanded ? 0 : session.chat.unread;
-        set({ session: { ...session, hidden: false, chat: { ...session.chat, unread } } });
+        set({
+          session: { ...session, hidden: false, chat: { ...session.chat, unread } },
+          saved: null,
+          savedGame: null,
+          savedRunning: false,
+        });
         return;
       }
-      const savedGame = get().savedGame;
-      if (!saved || session || savedGame === null) return;
-      const flow = startFlow();
-      follow(savedGame);
-      const resumed = newSession(saved.game, saved.role, saved.you, saved.setup);
-      // A game returned to after a restart keeps its Games row.
-      const row = useSettingsStore.getState().settings.onlineSavedGame;
-      const savedId = row && row.startedAt === saved.startedAt && row.game === saved.game ? row.id : null;
-      set({
-        session: { ...resumed, roomStartedAt: saved.startedAt, savedId },
-        error: null,
-        connection: { state: "connecting", retryAt: null, latencyMs: null },
-      });
-      try {
-        await online().resume(savedGame, listener(flow));
-      } catch (err) {
-        if (get().flow !== flow) return;
-        follow(null);
-        set({ session: null, error: `Your online game could not be opened: ${message(err)}` });
-      }
+      if (!saved || session) return;
+      await attach(false);
     },
 
     async leaveSaved() {
       const { saved, session, savedGame } = get();
-      if (!saved || session || savedGame === null) return;
+      if (!saved || savedGame === null || (session && !session.hidden)) return;
       startFlow();
       try {
         await online().leave(savedGame);
-        set({ saved: null, savedGame: null, savedRunning: false, error: null });
+        follow(null);
+        set({ session: null, saved: null, savedGame: null, savedRunning: false, error: null });
       } catch (err) {
         set({ error: `The online game could not be left: ${message(err)}` });
       }

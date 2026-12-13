@@ -38,7 +38,7 @@ use super::message::OnlineMessage;
 use super::relay;
 use super::saved::{self, GameFile, SavedError, SavedSession};
 use super::session::{Action, Input, Session};
-use super::spacer::{Kind, Priority, Spacer};
+use super::spacer::{Priority, Spacer};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
 /// Everything a running game needs from the app (the same for every game).
@@ -103,6 +103,10 @@ pub trait Disk: Send + Sync + 'static {
     fn delete(&self, data_dir: &Path, id: &GameId) -> Result<(), SavedError>;
     fn load(&self, data_dir: &Path, id: &GameId) -> Result<Option<GameFile>, SavedError> {
         saved::load_game(data_dir, id)
+    }
+    /// The app-wide lock (see [`saved::lock`]).
+    fn lock(&self, data_dir: &Path) -> Result<Option<saved::AppLock>, SavedError> {
+        saved::lock(data_dir)
     }
 }
 
@@ -237,8 +241,6 @@ impl Status {
 /// What one game's task is given by the manager.
 pub(crate) struct GameCtx {
     pub id: GameId,
-    /// The game in the spacer's accounts (its share of the openings).
-    pub key: u64,
     pub life: u32,
     pub created: u64,
     pub name: Option<String>,
@@ -388,15 +390,13 @@ fn spaced_link(
     spacer: Arc<Spacer>,
     connector: Arc<dyn Connector>,
     url: String,
-    game: u64,
     priority: Priority,
-    kind: Kind,
 ) -> Link {
     let (link, ends) = Link::pair();
     tokio::spawn(async move {
         let LinkEnds { mut out, incoming } = ends;
         let permit = tokio::select! {
-            permit = spacer.turn(game, priority, kind) => permit,
+            permit = spacer.turn(priority) => permit,
             // The game dropped this link while it waited (it left, or reconnects anew).
             () = incoming.closed() => return,
         };
@@ -415,18 +415,12 @@ fn spaced_link(
                         turn_held = false;
                     }
                     match &message {
-                        // It reached the relay: it counts toward the budgets.
                         Incoming::Opened => {
                             if let Some(p) = permit.take() {
                                 p.opened();
                             }
                         }
-                        // The relay refused this address: the others of this kind wait.
-                        Incoming::Closed { code: Some(4429), .. } => match permit.take() {
-                            Some(p) => p.refused(),
-                            None => spacer.paused_by_refusal(kind),
-                        },
-                        // It failed before the relay: it counts for nothing.
+                        // It failed before it reached the relay.
                         Incoming::Closed { .. } => drop(permit.take()),
                         _ => {}
                     }
@@ -654,17 +648,11 @@ impl Task {
                         } else {
                             Priority::Waiting
                         };
-                        let kind = match endpoint {
-                            relay::Endpoint::Resume => Kind::Resume,
-                            relay::Endpoint::Create | relay::Endpoint::Join => Kind::New,
-                        };
                         self.link = Some(spaced_link(
                             self.ctx.spacer.clone(),
                             self.env.connector.clone(),
                             url,
-                            self.ctx.key,
                             priority,
-                            kind,
                         ));
                         line_lost = false;
                     }

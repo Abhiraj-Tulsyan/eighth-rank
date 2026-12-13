@@ -65,12 +65,6 @@ impl GameId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// A number for this game in the connection spacer's accounts.
-    pub fn key(&self) -> u64 {
-        u64::from_str_radix(&self.0[16..], 16).unwrap_or(0)
-            ^ u64::from_str_radix(&self.0[..16], 16).unwrap_or(0)
-    }
 }
 
 impl std::fmt::Debug for GameId {

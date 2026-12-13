@@ -21,6 +21,8 @@
  * URL switches (before the #):
  *   ?onlineGate=update|manual|unreachable|failed   what the version gate says (default ok)
  *   ?online=saved      a game is saved to return to: 5+3, you White, 1. e4 e5 played, your move
+ *                      (kept on disk: it runs once Return is pressed)
+ *   ?online=running    the same game, which Rust reconnected by itself at start (0.8.0)
  */
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
@@ -452,10 +454,10 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
 
   // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
-  if (params.get("online") === "saved") {
+  if (params.get("online") === "saved" || params.get("online") === "running") {
     const start = Date.now() - 60_000;
     gameId = newGameId();
-    savedRunning = true;
+    savedRunning = params.get("online") === "running";
     saved = {
       role: "creator",
       setup: SETUP_5_3,
@@ -749,7 +751,16 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
         startedAt: r.startedAt,
       };
       // A game saved at start reconnects by itself in Rust (running); a kept one does not.
-      return [{ id: gameId, name: "7KQ2", running: room !== null || savedRunning, saved: summary, life: 1 }];
+      return [
+        {
+          id: gameId,
+          name: "7KQ2",
+          running: room !== null || savedRunning,
+          over: false,
+          saved: summary,
+          life: 1,
+        },
+      ];
     },
 
     async resume(id, listener) {

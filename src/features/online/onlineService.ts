@@ -117,9 +117,15 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       if (session.savedId === null) {
         store.getState().setSavedId(session.game, id);
         if (session.roomStartedAt !== null) {
-          void useSettingsStore
-            .getState()
-            .update("onlineSavedGame", { startedAt: session.roomStartedAt, game: session.game, id });
+          const row = { startedAt: session.roomStartedAt, game: session.game, id };
+          const settings = useSettingsStore.getState();
+          void settings.update("onlineSavedGame", row);
+          // Each game its own row (at most the ten games Rust holds, newest kept).
+          const gameId = store.getState().gameId;
+          if (gameId !== null) {
+            const rows = Object.entries({ ...settings.settings.onlineSavedGames, [gameId]: row }).slice(-10);
+            void settings.update("onlineSavedGames", Object.fromEntries(rows));
+          }
         }
       }
     } catch (err) {

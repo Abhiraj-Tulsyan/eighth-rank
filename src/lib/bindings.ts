@@ -1222,6 +1222,11 @@ export type OnlineGameInfo_Deserialize = {
 	 *  kept on disk to return to (stopped after a problem, or after the relay's).
 	 */
 	running: boolean,
+	/**
+	 *  It ended while no window had its events (the friend left, its room
+	 *  expired): its end waits for the window ([`online_resume`] sends it).
+	 */
+	over: boolean,
 	/**  What a saved game holds (None for a code still waiting for its friend). */
 	saved?: SavedOnline | null,
 	life: number,
@@ -1237,6 +1242,11 @@ export type OnlineGameInfo_Serialize = {
 	 *  kept on disk to return to (stopped after a problem, or after the relay's).
 	 */
 	running: boolean,
+	/**
+	 *  It ended while no window had its events (the friend left, its room
+	 *  expired): its end waits for the window ([`online_resume`] sends it).
+	 */
+	over: boolean,
 	/**  What a saved game holds (None for a code still waiting for its friend). */
 	saved: SavedOnline | null,
 	life: number,

@@ -1173,7 +1173,7 @@ describe("the voice call", () => {
     });
     await settle();
     await act(async () => {
-      await useCallStore.getState().press("talk");
+      await useCallStore.getState().press("talk", useOnlineStore.getState().gameId);
     });
     expect(screen.getByTestId("online-call-error")).toHaveTextContent("A call is already on.");
     await friendDoes(() => hooks.friendLeaves());

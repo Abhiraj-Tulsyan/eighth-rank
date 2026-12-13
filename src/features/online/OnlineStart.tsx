@@ -68,7 +68,7 @@ export function ReturnToOnlineGame() {
               >
                 Return to your online game
               </Button>
-              {!hidden && (
+              {saved && (
                 <Button size="compact-sm" variant="default" onClick={() => setConfirm(true)}>
                   Leave it
                 </Button>

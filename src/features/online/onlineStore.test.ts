@@ -1401,33 +1401,56 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
     expect(store().dropped).toBe(before + 2);
   });
 
-  it("shows the first game Rust holds that was played, returns to it by its id, and leaves it by its id", async () => {
-    install("online=saved");
+  it("follows the game Rust reconnected at start, hidden, with its own Games row; Return shows it", async () => {
+    install("online=running");
     const asked: string[] = [];
     const real = backend;
+    const [game] = await real.games();
+    const id = game?.id as string;
     setOnlineBackend({
       ...real,
       games: async () => [
-        // A code still waiting for its friend has nothing to return to: not shown.
-        { id: "3".repeat(32), name: "7KQ2", running: true, saved: null, life: 1 },
+        // A code still waiting for its friend has nothing to return to: not followed.
+        { id: "3".repeat(32), name: "7KQ2", running: true, over: false, saved: null, life: 1 },
         ...(await real.games()),
       ],
-      resume: (id, onEvent) => {
-        asked.push(`resume ${id}`);
-        return real.resume(id, onEvent);
+      resume: (gid, onEvent) => {
+        asked.push(gid);
+        return real.resume(gid, onEvent);
       },
     });
+    // Its row was saved under its id (the single 0.7.0 setting names another game).
+    await useSettingsStore.getState().update("onlineSavedGames", {
+      [id]: { startedAt: game?.saved?.startedAt ?? 0, game: 1, id: "row-9" },
+    });
+    await useSettingsStore.getState().update("onlineSavedGame", { startedAt: 1, game: 1, id: "row-other" });
     await store().loadSaved();
-    const [played] = await real.games();
-    expect(store().savedGame).toBe(played?.id);
-    expect(store().savedRunning).toBe(true);
-    // Rust runs it (it reconnected by itself): an update waits for it.
+    await settle(60);
+    // Followed at once, hidden: its moves, its row, and an update waits for it.
+    expect(asked).toEqual([id]);
+    expect(store().gameId).toBe(id);
+    expect(session().hidden).toBe(true);
+    expect(session().savedId).toBe("row-9");
+    expect(sans()).toEqual(["e4", "e5"]);
     expect(onlineGameInProgress(store())).toBe(true);
     await store().returnToGame();
+    expect(session().hidden).toBe(false);
+    expect(store().saved).toBeNull();
+    // Shown, not resumed again.
+    expect(asked).toEqual([id]);
+  });
+
+  it("Leave it gives up the game Rust reconnected at start, by its id", async () => {
+    install("online=running");
+    const [game] = await backend.games();
+    await store().loadSaved();
     await settle(60);
-    expect(asked).toEqual([`resume ${played?.id}`]);
-    expect(store().gameId).toBe(played?.id);
-    expect(sans()).toEqual(["e4", "e5"]);
+    await store().leaveSaved();
+    expect(hooks.calls().leave).toBe(1);
+    expect(store().session).toBeNull();
+    expect(store().saved).toBeNull();
+    expect(store().gameId).toBeNull();
+    expect(game?.id).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("gives up a join whose id came after the box was left, and says so when no game is followed", async () => {
