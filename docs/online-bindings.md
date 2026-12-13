@@ -249,14 +249,18 @@ diary (newest last):
 
 Every online game on this computer, in the order they were made: the running
 ones (at start every saved game reconnects by itself) and the ones kept on disk
-to return to (stopped after a problem in 8th Rank, or after the relay's).
-The window shows "Return to your online game" for one that holds a game.
+to return to (stopped after a problem in 8th Rank, or after the relay's), and
+the ones that ended while no window had their events (`over`: the friend left,
+the room expired), whose end waits for the window. At most ten, waiting codes
+and these included. The window follows a game that is running or over at
+start, hidden, and shows "Return to your online game" for it.
 
 ```ts
 type OnlineGameInfo = {
   id: GameId;
   name: string;               // only this computer knows it; the code's first group unless renamed
   running: boolean;           // its task runs (connected or reconnecting by itself)
+  over: boolean;              // it ended unseen: online_resume sends how, then it is forgotten
   saved: SavedOnline | null;  // what its file holds (null: a code still waiting for its friend)
   life: number;               // its task's life
 };
@@ -274,9 +278,11 @@ type SavedOnline = {
 Shows a game again. A running game sends its state as it is now (the latest
 `started`, each game's `log`, `connection`, `friend`, `clock`, `chat`, `call`)
 and every event after it on `onEvent` (the channel it had before gets nothing
-more). A game kept on disk starts again from its file (life + 1): `started`
-and its `log` at once, then `connection` as it reconnects. Fails with kind
-`"online"` when there is no such game, or when another copy of 8th Rank runs
+more). A game that ended unseen (`over`) sends its last `log` and its `ended`,
+then is forgotten. A game kept on disk starts again from its file (life + 1):
+`started` and its `log` at once, then `connection` as it reconnects. Fails with
+kind `"online"` when there is no such game (or its file is damaged: it says
+so), when it is busy with another call (a moment later works), or when another copy of 8th Rank runs
 online play on this data folder (only one app at a time: a lock file).
 
 ### `online_rename(id: GameId, name: string | null) → void`

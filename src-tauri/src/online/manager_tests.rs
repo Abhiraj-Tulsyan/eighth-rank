@@ -1614,7 +1614,7 @@ async fn ten_games_reconnect_one_opening_at_a_time_games_in_play_first() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hanging_handshake_in_one_game_holds_the_others_25_seconds_at_most() {
+async fn a_hanging_handshake_in_one_game_holds_the_others_10_seconds_at_most() {
     within("the test", 600_000, async {
         let relay = MemoryRelay::new();
         let (a, door) = slow_door(&relay, Duration::from_millis(50), Duration::from_secs(120));
