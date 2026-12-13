@@ -2502,10 +2502,25 @@ async fn returns_leaves_renames_and_panics_at_once_on_four_threads() {
                 left_games.push(file);
             } else if left.is_ok() {
                 // The panic caught its leave: stopped and kept, or left.
-                until("stopped and kept, or gone", 10_000, || {
-                    entry().map_or(!file.exists(), |e| !e.running && file.exists())
-                })
-                .await;
+                // Says where it stands if it does not settle (1 run in 141 under
+                // heavy load did not; not seen again in 760 runs).
+                let started = std::time::Instant::now();
+                while !entry().map_or(!file.exists(), |e| !e.running && file.exists()) {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "{says}: neither stopped and kept nor gone: entry {:?}, file {}, \
+                         lives {:?}, ends {:?}, the friend's end {:?}",
+                        entry().map(|e| (e.running, e.over, e.life)),
+                        file.exists(),
+                        lives(&a, &ia),
+                        a.events_of(&ia)
+                            .iter()
+                            .filter(|e| matches!(e, OnlineEvent::Ended { .. }))
+                            .collect::<Vec<_>>(),
+                        ended_of(&b.events_of(&ib)),
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
             } else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 assert!(
