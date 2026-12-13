@@ -90,6 +90,9 @@ round) are never refused. Each is counted by a Rate Limiting binding of its own
 (`RATE_LIMITER`, `RESUME_LIMITER`: its own namespace, so its own counters) under a
 salted SHA-256 of the address (as the error relay does); the endpoint is read
 from the path whatever its version, so an old app is limited the same way.
+Without the `RESUME_LIMITER` binding, a resume is checked against `RATE_LIMITER`
+under a key of its own (never refused for the missing setting) and counted
+`errors.noResumeLimiter`.
 Counts are per Cloudflare location and approximate. A refusal is counted in all
 (`closes.4429`) and by endpoint (`closes.4429.create`, `.join`, `.resume`,
 `.other`; [online-relay-stats.md](online-relay-stats.md)). The relay keeps

@@ -90,13 +90,23 @@ const LIMITED: Record<Endpoint, StatKey> = {
 /**
  * The per-address limit of new connections: /resume has its own (a reconnect
  * of every game on a network at once must not be refused, multi-game design
- * §5.6, §7); /create, /join and anything else share the other. Null: the
- * binding is missing (a setting, refused 4500 like a missing secret).
+ * §5.6, §7); /create, /join and anything else share the other. Without the
+ * RESUME_LIMITER binding (a setting forgotten), a resume is checked against
+ * RATE_LIMITER under a key of its own, so games in play can still come back,
+ * and `missing` is told so it is counted.
  */
-async function withinLimit(env: Env, request: Request, endpoint: Endpoint): Promise<boolean | null> {
-  const [limiter, scope] =
-    endpoint === "resume" ? [env.RESUME_LIMITER, "resume"] : [env.RATE_LIMITER, "connect"];
-  if (!limiter) return null;
+async function withinLimit(
+  env: Env,
+  request: Request,
+  endpoint: Endpoint,
+  missing: () => void,
+): Promise<boolean> {
+  let limiter = endpoint === "resume" ? env.RESUME_LIMITER : env.RATE_LIMITER;
+  if (!limiter) {
+    missing();
+    limiter = env.RATE_LIMITER;
+  }
+  const scope = endpoint === "resume" ? "resume" : "connect";
   return (await limiter.limit({ key: await limitKey(env, request, scope) })).success;
 }
 
@@ -153,8 +163,9 @@ export function createRelay() {
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
     const endpoint = endpointOf(rest);
-    const allowed = await withinLimit(env, request, endpoint);
-    if (allowed === null) return refuse("not-configured", ours, "errors.notConfigured");
+    const allowed = await withinLimit(env, request, endpoint, () =>
+      add(waiting, "errors.noResumeLimiter"),
+    );
     if (!allowed) return refuse("rate-limited", ours, LIMITED[endpoint]);
     // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
     // refusal, which 0.6.0 shows as "Update to play online".

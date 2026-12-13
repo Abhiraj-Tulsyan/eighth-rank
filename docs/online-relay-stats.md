@@ -105,6 +105,7 @@ number it keeps, how they are counted, and how to read them.
 | `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
 | `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused the question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s: the meter alone decides until a fresh measure |
 | `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
+| `errors.noResumeLimiter` | a resume checked against `RATE_LIMITER` (under a key of its own) because the `RESUME_LIMITER` binding is missing: games in play still come back, at that limit; add the binding (`wrangler.toml`) |
 
 ## Reading them
 

@@ -144,7 +144,8 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   (bindings that share a namespace share their counters). Deploy the relay with
   `RESUME_LIMITER` before an app that plays several games at once (older apps
   are not affected). `closes.4429.resume` in the daily numbers shows whether the
-  `/resume` limit is ever reached.
+  `/resume` limit is ever reached; `errors.noResumeLimiter` that the binding is
+  missing (resumes then use `RATE_LIMITER`'s limit, on a key of their own).
 - Limits: `DAILY_GAME_CAP` and the request budget are `[vars]` in `wrangler.toml`.
   When Cloudflare confirms that 20 incoming WebSocket messages count as one
   request on the free plan (design decision 7), set `MESSAGES_PER_REQUEST = "20"`

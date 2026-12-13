@@ -87,11 +87,20 @@ describe("/resume: a per-address limit of its own (120 a minute: wrangler.toml, 
     expect(counts["closes.4429.create"]).toBeUndefined();
   });
 
-  test("without the RESUME_LIMITER binding a resume is refused 4500 not-configured; create still works", async () => {
-    const relay = setUp({ env: { RESUME_LIMITER: undefined } });
-    await new App(await relay.open(`/v2/resume/${newRoom()}`)).refused("not-configured");
-    expect(relay.runtime.worker.waiting()).toEqual({ "errors.notConfigured": 1, "closes.4500": 1 });
-    await create(relay, newRoom());
+  test("without the RESUME_LIMITER binding a resume is checked against RATE_LIMITER under its own key, and counted", async () => {
+    const relay = setUp({ env: { RESUME_LIMITER: undefined }, perAddress: 1 });
+    const room = newRoom();
+    const c = await create(relay, room);
+    // Back in: not refused for the missing setting (games in play still come back).
+    const back = new App(await relay.open(`/v2/resume/${room}`));
+    back.sendJson({ type: "resume", ticket: c.ticket });
+    expect(await back.json("resumed")).toMatchObject({ state: "waiting" });
+    // RATE_LIMITER's limit, on a counter of resumes' own (not create and join's).
+    await new App(await relay.open(`/v2/resume/${room}`)).refused("rate-limited");
+    expect(relay.runtime.limiter.keys).toEqual([keyFor("connect", IP), keyFor("resume", IP), keyFor("resume", IP)]);
+    const counts = await counted(relay);
+    expect(counts).toMatchObject({ "errors.noResumeLimiter": 2, "closes.4429.resume": 1 });
+    expect(counts["closes.4500"]).toBeUndefined();
   });
 });
 

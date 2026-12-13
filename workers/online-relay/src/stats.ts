@@ -142,6 +142,8 @@ export const STAT_KEYS = [
   "errors.analyticsTimeout",
   // A voice setting the relay cannot use: only one of CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN, or one not valid.
   "errors.badSetting",
+  // The RESUME_LIMITER binding is missing: a resume was checked against RATE_LIMITER instead.
+  "errors.noResumeLimiter",
 ] as const;
 
 export type StatKey = (typeof STAT_KEYS)[number];
