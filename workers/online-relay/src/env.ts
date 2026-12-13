@@ -69,8 +69,14 @@ export interface Env {
   ROOM: ObjectNamespace;
   /** One Budget object for the whole relay ("budget"). */
   BUDGET: ObjectNamespace;
-  /** New connections per address per minute. */
+  /** New connections per address per minute to /create and /join (and anything that is not /resume). */
   RATE_LIMITER: RateLimit;
+  /**
+   * New connections per address per minute to /resume: a limit of its own, so
+   * the games of one network that all reconnect at once (a Wi-Fi change, a
+   * relay restart) are not refused (docs/online-multi-game-plan.md §5.6, §7).
+   */
+  RESUME_LIMITER?: RateLimit;
   /** Secret: mixed into the hash of the address, which is the rate limit's key. */
   RATE_SALT?: string;
   /** Secret: signs receipts and seat tickets. */

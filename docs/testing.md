@@ -411,7 +411,7 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   4000, an address that does not answer), **runner** with two runners through the relay model
   (a game, a restart and resume, the lock), the session file (atomic, 0600, a crash before the
   rename), and the version gate against a local `latest.json`.
-- **Several games at once** (0.8.0, docs/online-testing.md §7): `manager_tests.rs` runs real
+- **Several games at once** (0.8.0, docs/online-testing.md §9): `manager_tests.rs` runs real
   runners and the manager through the relay model (`testkit.rs`), with faults that can be put
   on one game only (a cut, a half-open or slow line, refusals 4429 and 4500, a room's object
   restarting, frames doubled, a slow, failing or panicking disk, a full queue, a panic), mostly

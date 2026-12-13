@@ -27,6 +27,8 @@ function linkOf(client: ClientSocket, runtime: Runtime): Link {
     send: (data) => client.send(data),
     close: (code, reason) => client.close(code, reason),
     drop: () => client.drop(),
+    stopReading: () => client.stopReading(),
+    startReading: () => client.startReading(),
     next: async (): Promise<ClientEvent | undefined> => client.next(),
     quiet: async () => {
       await runtime.settle();
@@ -77,6 +79,24 @@ export function setUp(options: RuntimeOptions = {}): ModelRelay {
       await runtime.settle();
       runtime.restart();
     },
+    async dropped(links) {
+      for (const link of links) link.drop();
+      await runtime.settle();
+    },
+    async restartRoom(room) {
+      await runtime.settle();
+      runtime.restartRoom(room);
+    },
+    async failRoom(room, failing) {
+      await runtime.settle();
+      if (failing) runtime.failing.add(room);
+      else runtime.failing.delete(room);
+    },
+    async stallBudget(stalled) {
+      runtime.stallBudget(stalled);
+    },
+    // The model's clock is frozen, and its limits count by it: every test is inside one window.
+    async freshLimitWindow() {},
     async roomConstructions() {
       return [...runtime.rooms.values()].reduce((n, host) => n + host.constructions, 0);
     },

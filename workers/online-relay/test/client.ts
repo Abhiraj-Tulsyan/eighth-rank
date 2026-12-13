@@ -40,6 +40,9 @@ export interface Link {
   close(code?: number, reason?: string): void;
   /** The connection is lost without a close frame. */
   drop(): void;
+  /** The app stops reading (TCP backpressure in workerd); what the relay sends waits. */
+  stopReading(): void;
+  startReading(): void;
   /** The next event, or undefined if none comes. */
   next(): Promise<ClientEvent | undefined>;
   /** Whether no event comes (soon). */
@@ -66,6 +69,23 @@ export interface Relay {
   hibernate(): Promise<void>;
   /** Cloudflare restarts the relay: every socket closes, the objects start empty. */
   restart(): Promise<void>;
+  /** These connections are lost (no close frame); resolves once the relay has handled every close. */
+  dropped(links: Link[]): Promise<void>;
+  /** Cloudflare restarts (evicts) one room's object: its sockets close (1006), it starts empty. */
+  restartRoom(room: string): Promise<void>;
+  /**
+   * From now on (until `false`) one room's object fails at every event, as a
+   * bug would (an unexpected error): the relay answers 4500 there.
+   */
+  failRoom(room: string, failing: boolean): Promise<void>;
+  /** The Budget object stops answering the rooms (overloaded, slow), until `false`. */
+  stallBudget(stalled: boolean): Promise<void>;
+  /**
+   * Waits, if need be, so that the next `ms` of real time fall in one window
+   * of the per-address limits (workerd's windows follow the wall clock; the
+   * model counts by its frozen clock).
+   */
+  freshLimitWindow(ms: number): Promise<void>;
   /** How many times a Room object was built (after hibernation it is built again). */
   roomConstructions(): Promise<number>;
   /** The budget's view of today (GET /state of the Budget object). */
@@ -291,10 +311,19 @@ export async function join(relay: Relay, room: string, ip?: string, country?: st
   return { app, joined, ticket: joined.ticket as string };
 }
 
-/** Create, join, the four handshake frames (each checked to arrive unchanged), `start`, tickets. */
-export async function startGame(relay: Relay, room: string, countries: [string?, string?] = [], ip?: string) {
-  const c = await create(relay, room, ip, countries[0]);
-  const j = await join(relay, room, ip, countries[1]);
+/**
+ * Create, join, the four handshake frames (each checked to arrive unchanged), `start`, tickets.
+ * `ip`: both players' address, or each one's.
+ */
+export async function startGame(
+  relay: Relay,
+  room: string,
+  countries: [string?, string?] = [],
+  ip?: string | { creator?: string; joiner?: string },
+) {
+  const ips = typeof ip === "object" ? ip : { creator: ip, joiner: ip };
+  const c = await create(relay, room, ips.creator, countries[0]);
+  const j = await join(relay, room, ips.joiner, countries[1]);
   expect(await c.app.json("peer")).toMatchObject({ state: "joining", attempt: 1 });
   expect(j.joined.attempt).toBe(1);
   const exchange = async (from: App, to: App, frame: Uint8Array) => {

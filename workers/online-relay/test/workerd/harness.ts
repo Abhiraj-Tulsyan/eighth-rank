@@ -17,9 +17,10 @@ import WebSocket from "ws";
 import type { BudgetState, ClientEvent, Link, Relay } from "../client";
 import { HttpRefusal, SUBPROTOCOL } from "../client";
 import { FakeRealtime, VOICE_ENV } from "../fake-realtime";
+import { ROOT, wranglerSettings } from "../wrangler";
 
-/** The relay's folder (tests run from the repository's root, as `pnpm relay:test` does). */
-const ROOT = join(process.cwd(), "workers", "online-relay");
+export { wranglerSettings };
+
 export const SECRET = "workerd-test-secret-0123456789abcdef";
 export const SALT = "workerd-test-salt";
 /** The relay's clock starts here (the same as the model's). */
@@ -29,26 +30,6 @@ const WAIT_MS = 5_000;
 const QUIET_MS = 300;
 /** Cloudflare hibernates an object after 10 s without events; workerd does too. */
 export const HIBERNATE_WAIT_MS = 12_000;
-
-/** wrangler.toml's settings the tests run with (read from the file, so they cannot drift). */
-export function wranglerSettings() {
-  const toml = readFileSync(join(ROOT, "wrangler.toml"), "utf8");
-  const vars: Record<string, string> = {};
-  const block = /\[vars\]\n([\s\S]*?)\n\[/.exec(toml)?.[1] ?? "";
-  for (const line of block.split("\n")) {
-    const m = /^(\w+)\s*=\s*"([^"]*)"/.exec(line);
-    if (m?.[1] && m[2] !== undefined) vars[m[1]] = m[2];
-  }
-  const rate = /\[\[ratelimits\]\][\s\S]*?namespace_id = "(\d+)"[\s\S]*?limit = (\d+)\s+period = (\d+)/.exec(
-    toml,
-  );
-  return {
-    toml,
-    compatibilityDate: /^compatibility_date = "([\d-]+)"/m.exec(toml)?.[1] ?? "",
-    vars,
-    rateLimit: { namespace: rate?.[1] ?? "", limit: Number(rate?.[2]), period: Number(rate?.[3]) },
-  };
-}
 
 let compiled: Promise<{ type: "ESModule"; path: string; contents: string }[]> | null = null;
 
@@ -112,6 +93,8 @@ function linkOf(ws: WebSocket): Link {
     send: (data) => ws.send(data),
     close: (code, reason) => ws.close(code, reason),
     drop: () => ws.terminate(),
+    stopReading: () => ws.pause(),
+    startReading: () => ws.resume(),
     async next() {
       if (events.length === 0) await waitFor(WAIT_MS);
       return events.shift();
@@ -130,7 +113,12 @@ export interface WorkerdRelay extends Relay {
 }
 
 export async function startWorkerd(
-  options: { bindings?: Record<string, string>; rateLimit?: number; cf?: Record<string, unknown> } = {},
+  options: {
+    bindings?: Record<string, string>;
+    rateLimit?: number;
+    resumeLimit?: number;
+    cf?: Record<string, unknown>;
+  } = {},
 ): Promise<WorkerdRelay> {
   const settings = wranglerSettings();
   const logs: unknown[] = [];
@@ -150,7 +138,18 @@ export async function startWorkerd(
     ratelimits: {
       RATE_LIMITER: {
         namespace_id: settings.rateLimit.namespace,
-        simple: { limit: options.rateLimit ?? settings.rateLimit.limit, period: 60 },
+        simple: {
+          limit: options.rateLimit ?? settings.rateLimit.limit,
+          // Cloudflare takes 10 or 60 (config.test.ts checks the file).
+          period: settings.rateLimit.period as 10 | 60,
+        },
+      },
+      RESUME_LIMITER: {
+        namespace_id: settings.resumeLimit.namespace,
+        simple: {
+          limit: options.resumeLimit ?? settings.resumeLimit.limit,
+          period: settings.resumeLimit.period as 10 | 60,
+        },
       },
     },
     handleStructuredLogs: (log: unknown) => logs.push(log),
@@ -212,6 +211,30 @@ export async function startWorkerd(
       await mf.setOptions(config);
       base = await mf.ready;
       await freeze(time);
+    },
+    async dropped(links) {
+      const handled = async () => ((await get("/__test/built")) as { closeEvents: number }).closeEvents;
+      const before = await handled();
+      for (const link of links) link.drop();
+      await expect
+        .poll(handled, { timeout: WAIT_MS, interval: 20 })
+        .toBeGreaterThanOrEqual(before + links.length);
+    },
+    async restartRoom(room) {
+      // workerd's own eviction of one object, its WebSockets closed (the clients see 1006).
+      await mf.unsafeEvictDurableObject("", "Room", { name: room, webSockets: "close" });
+    },
+    async failRoom(room, failing) {
+      await get(`/__test/fail?room=${room}&on=${failing ? 1 : 0}`);
+    },
+    async stallBudget(stalled) {
+      await get(`/__test/stall-budget?on=${stalled ? 1 : 0}`);
+    },
+    async freshLimitWindow(ms) {
+      // Miniflare's limits count in windows aligned to the wall clock (ratelimit-object.worker.ts).
+      const period = Math.max(settings.rateLimit.period, settings.resumeLimit.period) * 1000;
+      const left = period - (Date.now() % period);
+      if (left < ms) await new Promise((resolve) => setTimeout(resolve, left + 100));
     },
     async roomConstructions() {
       return ((await get("/__test/built")) as { room: number }).room;

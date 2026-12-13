@@ -1,6 +1,7 @@
 /**
  * The relay in workerd (Miniflare, the runtime wrangler 4.172.1 uses): the
- * conformance scenarios of test/scenarios.ts, which also run on the Node model,
+ * conformance scenarios of test/scenarios.ts and the isolation between rooms
+ * of test/isolation.ts, which also run on the Node model,
  * then what only the real runtime can show (hibernation, restarts, the real
  * Rate Limiting binding and SQLite). Each test starts its own workerd.
  */
@@ -20,6 +21,7 @@ import {
   resend,
   startGame,
 } from "../client";
+import { isolationScenarios } from "../isolation";
 import { scenarios } from "../scenarios";
 import { leakScan, periodStartDay15 } from "../voice-scenarios";
 import { startWorkerd, type WorkerdRelay } from "./harness";
@@ -43,7 +45,7 @@ afterEach(async () => {
   }
 });
 
-for (const scenario of scenarios) {
+for (const scenario of [...scenarios, ...isolationScenarios]) {
   test(
     scenario.name,
     async () => {
@@ -93,6 +95,8 @@ test("workerd hibernates an idle room (the constructor runs again) and the game 
 
 test("the real Rate Limiting binding refuses the 31st connection in a minute (4429)", async () => {
   const relay = await start();
+  // Its windows follow the wall clock: the 31 connections must fall in one.
+  await relay.freshLimitWindow(10_000);
   for (let i = 0; i < 30; i++) await create(relay, newRoom());
   await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("rate-limited");
 });
