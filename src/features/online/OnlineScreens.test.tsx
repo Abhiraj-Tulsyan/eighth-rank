@@ -1311,6 +1311,13 @@ describe("more of the game screen", () => {
     input.focus();
     await userEvent.keyboard("{ArrowLeft}{Home}");
     expect(ply()).toBeNull();
+    // In an open menu Home and End go to its first and last item, never the board.
+    fireEvent.click(screen.getByRole("button", { name: "Online game menu" }));
+    const menuItem = await screen.findByTestId("online-copy-diagnostics");
+    menuItem.focus();
+    fireEvent.keyDown(menuItem, { key: "Home" });
+    fireEvent.keyDown(menuItem, { key: "ArrowLeft" });
+    expect(ply()).toBeNull();
   });
 
   it("your own flag waiting for confirmation, and your time up on this computer", async () => {
@@ -1903,6 +1910,103 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
       expect(screen.queryByTestId("online-parallel")).toBeNull();
       expect(useOnlineStore.getState().main).toBe(second);
       expect(useSettingsStore.getState().settings.onlineView).toBe("main");
+    });
+
+    it("a tile says, short, what the main board says in its panel: Reconnecting…, a message not sent, a result waiting (Game over, no glow); Calling… while your call rings out", async () => {
+      await openApp();
+      await board("white");
+      await board("white");
+      const [first, second] = hooks.ids() as [string, string];
+      await parallel();
+      // All well: no connection line on a tile.
+      expect(inTile(first).queryByTestId("online-connection")).toBeNull();
+      // The first's connection drops: Reconnecting… on its tile only, gone once it is back.
+      hooks.select(1);
+      await friendDoes(() => hooks.drop());
+      expect(inTile(first).getByTestId("online-connection")).toHaveTextContent("Reconnecting…");
+      expect(inTile(second).queryByTestId("online-connection")).toBeNull();
+      await friendDoes(() => hooks.reconnect());
+      expect(inTile(first).queryByTestId("online-connection")).toBeNull();
+      // A move that could not be sent: the tile says why.
+      setOnlineBackend({
+        ...backend,
+        send: () => Promise.reject({ kind: "online", message: "online: 16 wait" }),
+      });
+      await act(async () => void useOnlineStore.getState().tryMove(first, "e2", "e4"));
+      await settle();
+      expect(inTile(first).getByTestId("online-send-error")).toHaveTextContent(
+        "That could not be sent: online: 16 wait",
+      );
+      setOnlineBackend(backend);
+      // The second: our move's receipt is late and the friend resigns meanwhile: Game over, waiting
+      // for the result, and no glow.
+      await act(async () => void useOnlineStore.getState().tryMove(second, "e2", "e4"));
+      await settle();
+      hooks.select(2);
+      await friendDoes(() => hooks.friendMove("e7e5"));
+      hooks.holdReceipts();
+      await act(async () => void useOnlineStore.getState().tryMove(second, "g1", "f3"));
+      await settle();
+      await friendDoes(() => hooks.friendResigns());
+      expect(stateOf(second)).toHaveTextContent("Game over");
+      expect(tileOf(second)).not.toHaveAttribute("data-your-move");
+      expect(inTile(second).getByTestId("online-pending")).toHaveTextContent(
+        "The game is over. Waiting for your friend's app to confirm the result.",
+      );
+      await friendDoes(() => hooks.releaseReceipts());
+      expect(inTile(second).queryByTestId("online-pending")).toBeNull();
+      expect(stateOf(second)).toHaveTextContent("You won!");
+      // Talk on the first: Calling… while it rings at the friend.
+      fireEvent.click(inTile(first).getByTestId("online-tile-talk"));
+      fireEvent.click(await screen.findByTestId("online-call-talk"));
+      await settle();
+      expect(inTile(first).getByTestId("online-tile-talk")).toHaveTextContent("Calling…");
+    });
+
+    it("your time up on your move: Time is up, no glow, the board takes no move", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000_000);
+      try {
+        await openApp();
+        await board("white");
+        await board("white");
+        const [first] = hooks.ids() as [string, string];
+        await parallel();
+        // White's clock starts with Black's first reply; then ten minutes pass on White's move.
+        await act(async () => void useOnlineStore.getState().tryMove(first, "e2", "e4"));
+        await settle();
+        hooks.select(1);
+        await friendDoes(() => hooks.friendMove("e7e5"));
+        hooks.holdHorizon();
+        vi.setSystemTime(Date.now() + 601_000);
+        await act(async () => useOnlineStore.setState({}));
+        await settle(1_100);
+        expect(stateOf(first)).toHaveTextContent("Time is up");
+        expect(tileOf(first)).not.toHaveAttribute("data-your-move");
+        expect(await act(async () => useOnlineStore.getState().tryMove(first, "d2", "d4"))).toBe("illegal");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the main board's chat is in view again when Parallel view ends by itself (a board left): its count goes", async () => {
+      await openApp();
+      await board("white");
+      await board("white");
+      const [first, second] = hooks.ids() as [string, string];
+      await parallel();
+      // The main board (the second) gets a message in Parallel view: counted.
+      hooks.select(2);
+      await friendDoes(() => hooks.chatOpens());
+      await friendDoes(() => hooks.friendChats("hello"));
+      expect(useOnlineStore.getState().boards[second]?.session?.chat.unread).toBe(1);
+      // The first game ends and is left: one game, the main board, its chat in view: seen.
+      await act(async () => useOnlineStore.getState().resign(first));
+      await settle();
+      await act(async () => useOnlineStore.getState().leave(first));
+      await settle();
+      expect(screen.queryByTestId("online-parallel")).toBeNull();
+      expect(useOnlineStore.getState().boards[second]?.session?.chat.unread).toBe(0);
     });
 
     it("each tile's chat (a red dot for new words) and call (Call, In call, On hold); its name renamed there; the arrow keys step through nothing", async () => {

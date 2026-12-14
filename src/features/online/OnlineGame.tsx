@@ -61,7 +61,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
-import { type GameId, online } from "./backend";
+import { type CallView, type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { callOf, useCallStore } from "./callStore";
 import { canAbort, type OnlineGameState } from "./log";
@@ -92,10 +92,35 @@ import {
 const NO_DESTS = new Map<SquareName, SquareName[]>();
 const side = (c: Color) => (c === "white" ? "White" : "Black");
 
-/** Who won and why, as you read it (only once the end is final). */
 /** The live position: a tile never steps back through the moves. */
 const LIVE = { ply: null, line: null } as const;
 
+/** A tile's Talk button (Parallel view): what its call is doing, in one word. */
+type TalkState = "idle" | "calling" | "ringing" | "live" | "held";
+const TALK: Record<TalkState, { label: string; color: string; variant: "default" | "light" | "filled" }> = {
+  idle: { label: "Talk", color: "gray", variant: "default" },
+  calling: { label: "Calling…", color: "teal", variant: "light" },
+  ringing: { label: "Call", color: "red", variant: "filled" },
+  live: { label: "In call", color: "teal", variant: "light" },
+  held: { label: "On hold", color: "orange", variant: "light" },
+};
+function talkState(view: CallView | null | undefined): TalkState {
+  switch (view?.phase) {
+    case "checking":
+    case "calling":
+      return "calling";
+    case "ringing":
+      return "ringing";
+    case "connecting":
+    case "inCall":
+    case "reconnecting":
+      return view.paused || view.friendPaused ? "held" : "live";
+    default:
+      return "idle";
+  }
+}
+
+/** Who won and why, as you read it (only once the end is final). */
 export function onlineOverText(state: OnlineGameState, session: Session): GameOverText | null {
   const end = state.end;
   if (!end) return null;
@@ -250,7 +275,18 @@ function GameMenu({ game, onFlip }: { game: GameId; onFlip(): void }) {
  * friend has been away, or that their connection seems lost; and under it how
  * far your latest move got (only while it is the last move).
  */
-function ConnectionLine({ id, session, lastPly }: { id: GameId; session: Session; lastPly: number }) {
+function ConnectionLine({
+  id,
+  session,
+  lastPly,
+  quiet = false,
+}: {
+  id: GameId;
+  session: Session;
+  lastPly: number;
+  /** A tile: nothing while the connection is fine and no move of yours is on its way. */
+  quiet?: boolean;
+}) {
   const connection = useOnlineStore((s) => s.boards[id]?.connection ?? CONNECTING);
   const now = useTick(1_000);
   const [, redraw] = useState(0);
@@ -273,6 +309,7 @@ function ConnectionLine({ id, session, lastPly }: { id: GameId; session: Session
     move && move.ply === lastPly
       ? sendingLine(move, connection.state === "connected", session.friendHere, Math.max(now, Date.now()))
       : null;
+  if (quiet && line.tone === "ok" && !sending) return null;
   return (
     <>
       <div
@@ -308,8 +345,8 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   const view = useBoardView();
   const [orientation, setOrientation] = useState<Color>(session.you);
   const [closedCardFor, setClosedCardFor] = useState<number | null>(null);
-  // A tile (Parallel view): its call, its chat pop-up, and Resign asked from its menu.
-  const call = useCallStore((c) => callOf(c, id));
+  // A tile (Parallel view): its call in one word, its chat pop-up, and Resign asked from its menu.
+  const talk = TALK[useCallStore((c) => (tile ? talkState(callOf(c, id).view) : "idle"))];
   const chatPopup = useOnlineStore((s) => s.chatPopup === id);
   const [resigning, setResigning] = useState(false);
   // A clock reached zero: drawn again once for it (the clock bar reports it after every drawing,
@@ -505,18 +542,20 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
 
   /** One game of the Parallel view: its board to play on, and small buttons for the rest (#32). */
   const tileLayout = () => {
-    const waiting = yourTurn && !state.end && !session.ended;
-    const phase = call.view?.phase;
-    const ringing = phase === "ringing";
-    const live = phase === "connecting" || phase === "inCall" || phase === "reconnecting";
-    const held = live && Boolean(call.view?.paused || call.view?.friendPaused);
-    const talk = ringing
-      ? { label: "Call", color: "red", variant: "filled" }
-      : held
-        ? { label: "On hold", color: "orange", variant: "light" }
-        : live
-          ? { label: "In call", color: "teal", variant: "light" }
-          : { label: "Talk", color: "gray", variant: "default" };
+    // Waiting for your move: a move can be made (your clock has not run out).
+    const waiting = yourTurn && !yourTimeUp;
+    const ringing = talk === TALK.ringing;
+    const said = over
+      ? over.title
+      : session.ended
+        ? "Stopped"
+        : state.end
+          ? "Game over"
+          : yourTurn
+            ? yourTimeUp
+              ? "Time is up"
+              : "Your move"
+            : "Friend's move";
     return (
       <div
         className={classes.tile}
@@ -531,7 +570,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             data-your-move={waiting || undefined}
             data-testid="online-tile-state"
           >
-            {over ? over.title : session.ended ? "Stopped" : yourTurn ? "Your move" : "Friend's move"}
+            {said}
           </span>
           <Menu position="bottom-end" shadow="md" withArrow>
             <Menu.Target>
@@ -674,9 +713,47 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
           </Stack>
         )}
         {session.ended && !over && (
-          <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-ended">
-            {endMessage(session.ended, !final)}
+          <Stack gap={4} align="flex-start" className={classes.tileLine}>
+            <Text size="xs" c="dimmed" data-testid="online-ended">
+              {endMessage(session.ended, !final)}
+            </Text>
+            {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
+              <CopyDiagnostics game={id} />
+            )}
+          </Stack>
+        )}
+        {/* What the main board says in its panel, short: the result waiting, the boards that
+            differ, a message not sent, a flag cancelled, the connection when it is not fine. */}
+        {pending && (
+          <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-pending">
+            {pending}
           </Text>
+        )}
+        {state.end?.kind === "mismatch" && (
+          <Stack gap={4} align="flex-start" className={classes.tileLine} data-testid="online-mismatch">
+            <Text size="xs" fw={600} c="red.8">
+              {MISMATCH_TITLE}
+            </Text>
+            <CopyDiagnostics game={id} />
+          </Stack>
+        )}
+        {session.sendError && (
+          <Text size="xs" c="orange.8" className={classes.tileLine} data-testid="online-send-error">
+            {session.sendError}
+          </Text>
+        )}
+        {session.flagCancelled && (
+          <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-flag-cancelled">
+            <Text size="xs">Your friend's move reached the server in time: the game goes on.</Text>
+            <Button size="compact-xs" variant="default" onClick={() => store.dismissFlagCancelled(id)}>
+              OK
+            </Button>
+          </Group>
+        )}
+        {!state.end && (
+          <div className={classes.tileLine}>
+            <ConnectionLine id={id} session={session} lastPly={game.moves.length - 1} quiet />
+          </div>
         )}
         {/* Each opens with the focus inside it, so Escape closes it again (and the focus comes back). */}
         <Group gap={6} wrap="nowrap" className={classes.tileTools}>

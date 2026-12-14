@@ -305,7 +305,6 @@ interface OnlineStore {
   dropped: number;
   /** Returning to, or leaving, a saved game did not work. */
   error: string | null;
-  /** Leaving mid-game was asked for: "Leave the game? Your clock keeps running." */
   /** The game whose Leave waits for "Leave the game?" to be answered (one at a time). */
   confirmLeave: GameId | null;
   /** Parallel view: the game whose chat is open in its tile's pop-up (its messages are seen). */
@@ -817,7 +816,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       hidden: get().hidden && left.length > 0,
     });
     useCallStore.getState().forget(id);
-    if (next !== null && next !== main) chatSeen(next);
+    // The main board's chat may be in view again (another board, or the end of Parallel view).
+    if (next !== null) chatSeen(next);
   };
 
   /** Sends one message of a board's game, showing it at once. */

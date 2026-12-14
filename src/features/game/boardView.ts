@@ -112,10 +112,12 @@ const STEP_KEYS: Record<string, Step> = {
   End: "last",
 };
 
-/** Whether a key press belongs to something else than the board: a text box, a slider or an open window. */
+/** Whether a key press belongs to something else than the board: a text box, a slider, an open window, menu or list. */
 export function keyIsForOthers(e: KeyboardEvent): boolean {
   const target = e.target instanceof Element ? e.target : null;
-  return target?.closest("input, textarea, [role=slider], [role=dialog]") != null;
+  return (
+    target?.closest("input, textarea, [role=slider], [role=dialog], [role=menu], [role=listbox]") != null
+  );
 }
 
 /** The step Left, Right, Home or End asks for (as the buttons under the board); null for any other key. */
