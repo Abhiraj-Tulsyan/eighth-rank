@@ -24,7 +24,8 @@ All notable changes are listed here. The format follows
   your move** goes to the next board waiting for you. Nothing ever moves or switches by itself,
   and a move always goes to the board you made it on. A soft chime says your friend moved on a
   board you are not looking at. **+ Add board** makes or joins another game, with a name only you
-  see (rename it with the pencil; the default is the code's first four letters). While you play, a
+  see (rename it with the pencil; the default is the code's first four letters, which Join shows
+  in its name box from the first game on, to keep or change). While you play, a
   new code waits in a small list at the top right (**Copy** or **Done** closes the window), where
   you can copy it again or cancel it; a short note says when your friend joins, and the game shows
   as a small board. A finished board stays with its

@@ -303,6 +303,30 @@ describe("Join a game", () => {
     expect(screen.getByTestId("game-status")).toHaveTextContent("Your friend's move");
   });
 
+  it("Join asks for the board's name on the first game too: the code's first four letters once the code is typed, until another name is typed", async () => {
+    await openApp();
+    const dialog = await openDialog();
+    const name = () => within(dialog).getByRole("textbox", { name: "Name (only you see it)" });
+    // The first game's Create has no name (the pencil renames it): its window fits the smallest windows.
+    await within(dialog).findByText("Create a game");
+    expect(within(dialog).queryByRole("textbox", { name: "Name (only you see it)" })).toBeNull();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    expect(name()).toHaveValue("");
+    expect(name()).toHaveAttribute("placeholder", "The code's first four letters");
+    const code = within(dialog).getByRole("textbox", { name: /Game code/ });
+    fireEvent.change(code, { target: { value: "03RJ-0XDW-T5H" } });
+    expect(name()).toHaveValue("");
+    fireEvent.change(code, { target: { value: "03RJ-0XDW-T5HA" } });
+    expect(name()).toHaveValue("03RJ");
+    fireEvent.change(name(), { target: { value: "Rahul" } });
+    expect(name()).toHaveValue("Rahul");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    await within(dialog).findByTestId("online-invitation");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Join" }));
+    await screen.findByTestId("online-game");
+    expect(screen.getByTestId("online-board-name")).toHaveTextContent("Rahul");
+  });
+
   it("says why a code cannot be used, and goes back to the box", async () => {
     await openApp();
     hooks.nextJoin("notFound");

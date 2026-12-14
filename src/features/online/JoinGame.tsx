@@ -7,7 +7,7 @@ import { formatCode, normalizeCode, readCode } from "./code";
 import type { GameSetup } from "./log";
 import { canTryAgain, codeHint, endMessage } from "./messages";
 import classes from "./Online.module.css";
-import { useOnlineStore } from "./onlineStore";
+import { codeGroup, useOnlineStore } from "./onlineStore";
 
 /** "5+3, you play Black". */
 export function invitationText(setup: GameSetup, you: Color): string {
@@ -25,12 +25,14 @@ function CodeForm() {
   const joinGame = useOnlineStore((s) => s.joinGame);
   const close = useOnlineStore((s) => s.closeDialog);
   const [input, setInput] = useState("");
-  const [name, setName] = useState("");
+  // The name typed (null: none yet, so the box shows the code's first group, the name by default).
+  const [name, setName] = useState<string | null>(null);
   const reading = readCode(input);
+  const shownName = name ?? (reading.kind === "ok" ? codeGroup(reading.code) : "");
   // A typing mistake is caught here, before anything is sent (the check symbol).
   const hint = codeHint(reading) ?? (join.step === "form" ? join.error : null);
   const submit = () => {
-    if (reading.kind === "ok") void joinGame(reading.code, name);
+    if (reading.kind === "ok") void joinGame(reading.code, name ?? "");
   };
   return (
     <form
@@ -54,7 +56,7 @@ function CodeForm() {
           data-autofocus
           data-testid="online-code-input"
         />
-        <BoardName value={name} onChange={setName} />
+        <BoardName value={shownName} onChange={setName} always />
         <Group justify="flex-end">
           <Button variant="default" onClick={close}>
             Cancel

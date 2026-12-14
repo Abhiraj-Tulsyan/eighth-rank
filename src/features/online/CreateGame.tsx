@@ -28,12 +28,22 @@ export function useTick(ms: number): number {
 
 /**
  * The board's name, only this computer knows it (empty: the code's first
- * group, as the friend's app names it). Asked once there are other boards to
- * tell it from; the first game's dialog stays as it was.
+ * group, as the friend's app names it); the pencil renames a board later.
+ * Join asks for every game (`always`) and shows that group as soon as the code
+ * is typed; Create asks once there are other boards (the first game's window
+ * has no room for it in the smallest windows).
  */
-export function BoardName({ value, onChange }: { value: string; onChange(name: string): void }) {
+export function BoardName({
+  value,
+  onChange,
+  always = false,
+}: {
+  value: string;
+  onChange(name: string): void;
+  always?: boolean;
+}) {
   const others = useOnlineStore((s) => s.order.length > 0);
-  if (!others) return null;
+  if (!others && !always) return null;
   return (
     <TextInput
       label="Name (only you see it)"
