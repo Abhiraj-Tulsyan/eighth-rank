@@ -144,7 +144,8 @@ function YourMoveBadge() {
   return (
     <Badge
       size="sm"
-      circle
+      // Round for one digit; wider from 10 on, so "10" is never cut to "1…" (#42).
+      circle={count < 10}
       color="green"
       data-testid="nav-online-your-move"
       aria-label={`${count} online ${count === 1 ? "board waits" : "boards wait"} for your move`}

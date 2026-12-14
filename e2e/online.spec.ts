@@ -249,8 +249,9 @@ test.describe("creating a game", () => {
     await openOnline(page);
     await dialog.getByRole("button", { name: "Create game" }).click();
     await expect(dialog.getByTestId("online-create-ended")).toHaveText(
-      "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min).",
+      /^Online play is full for today\. It opens again at .+ \(in 3 h 12 min\)\. 8th Rank is free and open source, and online games have network costs\. Your donation helps us raise the limit for everyone\.$/,
     );
+    await expect(dialog.getByTestId("online-full-support")).toHaveText("Support 8th Rank");
   });
 });
 
@@ -309,7 +310,7 @@ test.describe("joining a game", () => {
     await openApp(page);
     const dialog = await openOnline(page);
     await dialog.getByText("Join a game", { exact: true }).click();
-    const cases: [string, string][] = [
+    const cases: [string, string | RegExp][] = [
       ["notFound", "This code is not in use. Ask your friend for a new one."],
       ["busy", "Someone is joining this game right now."],
       [
@@ -321,7 +322,10 @@ test.describe("joining a game", () => {
       ["connectionLost", "The connection was lost before the game started. Try again."],
       ["rateLimited", "Too many attempts from your network. Try again in a minute."],
       ["updateNeeded", "Update to play online: both of you need the newest version of 8th Rank."],
-      ["full", "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)."],
+      [
+        "full",
+        /^Online play is full for today\. It opens again at .+ \(in 3 h 12 min\)\. 8th Rank is free and open source, and online games have network costs\. Your donation helps us raise the limit for everyone\.$/,
+      ],
       [
         "unreachable",
         "Cannot reach the online play server. Check your connection. On a network that allows only a web proxy, online play cannot work yet.",

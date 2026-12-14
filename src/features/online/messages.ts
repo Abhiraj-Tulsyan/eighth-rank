@@ -6,6 +6,16 @@ import type { CallNotice, ChatNotice, OnlineEnd, OnlineGate } from "./backend";
 import type { CodeReading } from "./code";
 
 /** "in 3 h 12 min", "in 12 min", "in less than a minute": until `at`, rounded up to the minute. */
+/** The time of day `at`, as this computer shows times ("5:30 AM", "05:30"). */
+export function localTime(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** Why online play is full for today, when it opens again, and how a donation helps (owner). */
+export function fullMessage(opensAt: number, now: number): string {
+  return `Online play is full for today. It opens again at ${localTime(opensAt)} (${timeUntil(opensAt, now)}). 8th Rank is free and open source, and online games have network costs. Your donation helps us raise the limit for everyone.`;
+}
+
 export function timeUntil(at: number, now: number): string {
   const minutes = Math.ceil(Math.max(0, at - now) / 60_000);
   if (minutes < 1) return "in less than a minute";
@@ -130,7 +140,7 @@ export function endMessage(end: OnlineEnd, inGame: boolean): string {
     case "unreachable":
       return UNREACHABLE;
     case "full":
-      return `Online play is full for today. It opens again at 00:00 UTC (${timeUntil(end.opensAt, end.now)}).`;
+      return fullMessage(end.opensAt, end.now);
     case "updateNeeded":
       return "Update to play online: both of you need the newest version of 8th Rank.";
     case "rateLimited":

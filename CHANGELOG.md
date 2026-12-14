@@ -4,6 +4,20 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.8.3] — 2026-12-15
+
+### Changed
+
+- **When online play is full for the day,** the message says when it opens again in your own
+  time (no longer in UTC), and that 8th Rank is free and open source while online games have
+  network costs, so a donation helps raise the limit for everyone. A **Support 8th Rank** button
+  is under it, as when the month's voice hours are used up.
+
+### Fixed
+
+- **The Online badge in the left menu shows "10"** when ten games wait for your move; it showed
+  "1…", too narrow for two digits.
+
 ## [0.8.2] — 2026-12-14
 
 ### Changed

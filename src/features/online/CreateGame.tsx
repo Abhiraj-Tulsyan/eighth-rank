@@ -9,6 +9,7 @@ import type { ColorChoice, OnlineSetup } from "./backend";
 import { codeLife, endMessage } from "./messages";
 import classes from "./Online.module.css";
 import { useOnlineStore } from "./onlineStore";
+import { SupportButton } from "./SupportButton";
 
 const COLORS: { value: ColorChoice; label: string }[] = [
   { value: "white", label: "White" },
@@ -249,6 +250,9 @@ export function CreateGame() {
               ? endMessage(step.end, false)
               : `The game could not be made: ${step.message}`}
           </Alert>
+          {step.step === "ended" && step.end.kind === "full" && (
+            <SupportButton testId="online-full-support" />
+          )}
           <Group justify="flex-end">
             {step.step === "ended" && step.end.kind === "unreachable" ? (
               <>

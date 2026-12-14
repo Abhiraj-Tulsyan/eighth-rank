@@ -8,6 +8,7 @@ import type { GameSetup } from "./log";
 import { canTryAgain, codeHint, endMessage } from "./messages";
 import classes from "./Online.module.css";
 import { codeGroup, useOnlineStore } from "./onlineStore";
+import { SupportButton } from "./SupportButton";
 
 /** "5+3, you play Black". */
 export function invitationText(setup: GameSetup, you: Color): string {
@@ -131,6 +132,9 @@ export function JoinGame() {
           >
             {join.step === "ended" ? endMessage(join.end, false) : `Joining did not work: ${join.message}`}
           </Alert>
+          {join.step === "ended" && join.end.kind === "full" && (
+            <SupportButton testId="online-full-support" />
+          )}
           <Group justify="flex-end">
             {join.step === "ended" && join.end.kind === "unreachable" ? (
               <>

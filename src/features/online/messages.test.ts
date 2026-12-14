@@ -161,8 +161,11 @@ describe("why online play ended (§10)", () => {
     );
     expect(endMessage({ kind: "wrongCode" }, false)).toMatch(/^That code did not work\./);
     expect(endMessage({ kind: "alreadyStarted" }, false)).toMatch(/^This game has already started\./);
-    expect(endMessage({ kind: "full", opensAt: (3 * 60 + 12) * MIN, now: 0 }, false)).toBe(
-      "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min).",
+    // Full: when it opens again, in this computer's time, and how a donation helps (owner).
+    const opensAt = (3 * 60 + 12) * MIN;
+    const at = new Date(opensAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(endMessage({ kind: "full", opensAt, now: 0 }, false)).toBe(
+      `Online play is full for today. It opens again at ${at} (in 3 h 12 min). 8th Rank is free and open source, and online games have network costs. Your donation helps us raise the limit for everyone.`,
     );
     expect(endMessage({ kind: "friendLeft" }, true)).toBe(
       "Your friend left the game. It is saved in Games, unfinished.",
