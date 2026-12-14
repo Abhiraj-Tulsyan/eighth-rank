@@ -324,14 +324,14 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     }
   }, 300_000);
 
-  it("E9: with ten boards, New board is greyed out, saying why; the ten keep playing", async () => {
+  it("E9: with ten boards, Add board is greyed out, saying why; the ten keep playing", async () => {
     online = await startOnline();
     const { A, B } = online;
     const names: string[] = [];
     for (let i = 0; i < 10; i++) names.push(await startBoard(A, B, i % 2 === 0 ? "white" : "black"));
     for (const seat of [A, B]) {
       const button = await seat.app.$('[data-testid="online-new-board"]');
-      expect(await button.isEnabled(), `${seat.label}'s New board`).toBe(false);
+      expect(await button.isEnabled(), `${seat.label}'s Add board`).toBe(false);
       expect(await text(seat.app, '[data-testid="online-boards-full"]')).toBe(
         "You have 10 online boards. Finish or leave one first.",
       );

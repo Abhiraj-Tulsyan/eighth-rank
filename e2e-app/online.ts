@@ -216,7 +216,7 @@ export async function waitForText(
   return last;
 }
 
-/** Play → "Play a friend online" (Online → New board once a board is open), once the version gate has let it open. */
+/** Play → "Play a friend online" (Online → Add board once a board is open), once the version gate has let it open. */
 export async function openOnline(app: App): Promise<void> {
   const more = await app.$(byTestId("online-new-board"));
   const button = (await more.isExisting()) ? more : await app.$(byTestId("online-open"));

@@ -1393,7 +1393,7 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     );
   });
 
-  /** A second board (New board, you `color`), which the friend joins: it is the main board then. */
+  /** A second board (Add board, you `color`), which the friend joins: it is the main board then. */
   async function anotherBoard(color: "white" | "black") {
     fireEvent.click(await screen.findByTestId("online-new-board"));
     const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
@@ -1545,7 +1545,7 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     await friendDoes(() => hooks.friendResigns());
     expect(state()).toHaveTextContent("You won");
     expect(ring()).toBe(false);
-    // A code kept waiting on its own board, with its time left.
+    // A code kept waiting is not a small board: it waits in the list at the top right.
     await anotherBoard("white");
     fireEvent.click(await screen.findByTestId("online-new-board"));
     const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
@@ -1553,24 +1553,19 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
     fireEvent.click(await within(dialog).findByRole("button", { name: "Done" }));
     await settle();
-    const waiting = screen.getAllByTestId("online-thumbnail").at(-1) as HTMLElement;
-    expect(within(waiting).getByTestId("online-thumbnail-state")).toHaveTextContent("Waiting for a friend");
-    expect(waiting).toHaveTextContent("Code works 30 min more");
-    // It runs out before a friend comes; the game of the second board stops at the relay's problem.
-    await friendDoes(() => hooks.end({ kind: "codeExpired" }));
-    expect(within(waiting).getByTestId("online-thumbnail-state")).toHaveTextContent("Code ended");
+    expect(screen.getByTestId("online-waiting-codes")).toHaveTextContent("1 waiting");
+    // The game of the second board stops at the relay's problem.
     hooks.select(2);
     await friendDoes(() => hooks.end({ kind: "relayError" }));
     expect(screen.getAllByTestId("online-thumbnail-state").map((s) => s.textContent)).toEqual([
       "You won",
       "Ended",
-      "Code ended",
     ]);
   });
 });
 
 describe("the boards (docs/online-multi-game-plan.md §15)", () => {
-  /** A board made with New board (or Play a friend online for the first), you `color`, which the friend joins. */
+  /** A board made with Add board (or Play a friend online for the first), you `color`, which the friend joins. */
   async function board(color: "white" | "black") {
     const button = screen.queryByTestId("online-new-board") ?? (await screen.findByTestId("online-open"));
     fireEvent.click(button);
@@ -1585,7 +1580,7 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
   const mainName = () => screen.getByTestId("online-board-name").textContent;
   const nameOf = (n: number) => useOnlineStore.getState().boards[hooks.ids()[n - 1] as string]?.name;
 
-  it("Online with no board: Play a friend online and the way back; one board looks as before, with New board by its name", async () => {
+  it("Online with no board: Play a friend online and the way back; one board looks as before, with Add board by its name", async () => {
     await openApp();
     fireEvent.click(screen.getByRole("link", { name: /^Online/ }));
     expect(await screen.findByTestId("online-home")).toHaveTextContent(
@@ -1621,35 +1616,83 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(mainName()).toBe(nameOf(3));
   });
 
-  it("Done keeps a code waiting on its own board: its code there, Cancel gives it up; a code that ran out says so, Close takes it away", async () => {
+  it("a code made while a board is played waits in the list at the top right (Copy or Done closes the window): Cancel gives it up, one that ran out says so and Close takes it away; a friend who joins is said, and the game joins the boards", async () => {
     await openApp();
     await board("white");
-    for (const end of [null, { kind: "codeExpired" } as const]) {
+    const first = hooks.ids()[0] as string;
+    const newCode = async (close: "Copy" | "Done") => {
       fireEvent.click(screen.getByTestId("online-new-board"));
       const dialog = await screen.findByRole("dialog", { name: /^Play a friend online/ });
       await within(dialog).findByText("Create a game");
       fireEvent.click(within(dialog).getByRole("button", { name: "Create game" }));
-      fireEvent.click(await within(dialog).findByRole("button", { name: "Done" }));
+      fireEvent.click(await within(dialog).findByRole("button", { name: close }));
       await settle();
-      const id = hooks.ids().at(-1) as string;
-      if (end) await friendDoes(() => hooks.end(end));
-      fireEvent.click(screen.getByTestId("online-boards-menu"));
-      fireEvent.click((await screen.findAllByTestId("online-menu-board")).at(-1) as HTMLElement);
-      await settle();
-      const waiting = screen.getByTestId("online-waiting-board");
-      if (end) {
-        expect(waiting).toHaveTextContent("This code is no longer in use");
-        fireEvent.click(within(waiting).getByRole("button", { name: "Close" }));
-      } else {
-        expect(within(waiting).getByTestId("online-code-text")).toHaveTextContent(/^[0-9A-Z]{4}-/);
-        fireEvent.click(within(waiting).getByRole("button", { name: "Cancel" }));
-      }
-      await settle();
-      expect(useOnlineStore.getState().boards[id]).toBeUndefined();
-      expect(screen.queryByTestId("online-waiting-board")).toBeNull();
-    }
-    // Rust was told only of the one given up while it waited (the other had ended).
+      // The window got out of the way; the board played stays the main one.
+      expect(useOnlineStore.getState().dialogOpen).toBe(false);
+      expect(useOnlineStore.getState().main).toBe(first);
+      return hooks.ids().at(-1) as string;
+    };
+    const rows = async () => {
+      fireEvent.click(screen.getByTestId("online-waiting-codes"));
+      const list = await screen.findByTestId("online-waiting-list");
+      return within(list).getAllByTestId("online-waiting-code");
+    };
+    // Copy copies the code and closes the window.
+    const a = await newCode("Copy");
+    expect(copied).toEqual([expect.stringMatching(/^[0-9A-Z]{4}-/)]);
+    expect(screen.getByTestId("online-waiting-codes")).toHaveTextContent("1 waiting");
+    // Done closes it too; a second code waits.
+    const b = await newCode("Done");
+    expect(screen.getByTestId("online-waiting-codes")).toHaveTextContent("2 waiting");
+    // The second runs out before a friend comes: not waiting any more, counted apart (orange) until closed.
+    await friendDoes(() => hooks.end({ kind: "codeExpired" }));
+    const pill = () => screen.getByTestId("online-waiting-codes");
+    expect(pill()).toHaveTextContent("1 waiting, 1 ended");
+    expect(pill()).toHaveAttribute("data-ended");
+    let [rowA, rowB] = (await rows()) as [HTMLElement, HTMLElement];
+    expect(rowA).toHaveTextContent(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/);
+    expect(rowA).toHaveTextContent("30 min left");
+    expect(rowB).toHaveTextContent("Ended");
+    expect(rowB).toHaveTextContent("This code is no longer in use");
+    expect(rowB).not.toHaveTextContent(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/);
+    // The clipboard refuses: the row says to copy the code by hand (nothing else breaks).
+    setClipboardWriter(() => Promise.reject(new Error("refused")));
+    fireEvent.click(within(rowA).getByRole("button", { name: "Copy", hidden: true }));
+    expect(
+      await within(rowA).findByText("The code could not be copied. Select it and copy it by hand."),
+    ).toBeInTheDocument();
+    setClipboardWriter(async (text) => void copied.push(text));
+    fireEvent.click(within(rowA).getByRole("button", { name: "Copy", hidden: true }));
+    expect(await within(rowA).findByRole("button", { name: "Copied", hidden: true })).toBeInTheDocument();
+    expect(within(rowA).queryByText(/could not be copied/)).toBeNull();
+    expect(copied).toHaveLength(2);
+    // Someone enters the first code: its row says so.
+    hooks.select(2);
+    await friendDoes(() => hooks.friendEntering());
+    expect(rowA).toHaveTextContent("Your friend is entering it…");
+    // Close takes the ended one away (Rust was not waiting on it any more)…
+    // (The list slides in: in this test browser it counts as hidden meanwhile, as other drop-downs do.)
+    fireEvent.click(within(rowB).getByRole("button", { name: "Close", hidden: true }));
+    await settle();
+    expect(useOnlineStore.getState().boards[b]).toBeUndefined();
+    expect(pill()).toHaveTextContent(/^1 waiting$/);
+    expect(pill()).not.toHaveAttribute("data-ended");
+    // …and Cancel gives the other up (Rust is told).
+    [rowA] = (await rows()) as [HTMLElement];
+    fireEvent.click(within(rowA).getByRole("button", { name: "Cancel", hidden: true }));
+    await settle();
+    expect(useOnlineStore.getState().boards[a]).toBeUndefined();
     expect(hooks.calls().leave).toBe(1);
+    expect(screen.queryByTestId("online-waiting-codes")).toBeNull();
+    // A friend joins a code that waited: said for a moment; the game joins the boards, the main stays.
+    const c = await newCode("Copy");
+    await friendDoes(() => hooks.friendJoins());
+    const name = useOnlineStore.getState().boards[c]?.name;
+    expect(name).toMatch(/^[0-9A-Z]{4}$/);
+    expect(await screen.findByText(`Your friend joined ${name}.`)).toBeInTheDocument();
+    expect(useOnlineStore.getState().boards[c]?.session).not.toBeNull();
+    expect(useOnlineStore.getState().main).toBe(first);
+    expect(screen.queryByTestId("online-waiting-codes")).toBeNull();
   });
 
   it("the pencil renames the main board; a name Rust refuses says why and keeps the old one", async () => {
@@ -1694,7 +1737,7 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.queryByTestId("online-call-devices")).toBeNull();
   });
 
-  it("ten boards: New board is greyed out, saying why", async () => {
+  it("ten boards: Add board is greyed out, saying why", async () => {
     await openApp();
     for (let i = 0; i < 10; i++) await board("white");
     expect(screen.getByTestId("online-new-board")).toBeDisabled();

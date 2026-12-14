@@ -22,9 +22,11 @@ All notable changes are listed here. The format follows
   unless your system asks for reduced motion). A click on one makes it the main board; **Next:
   your move** goes to the next board waiting for you. Nothing ever moves or switches by itself,
   and a move always goes to the board you made it on. A soft chime says your friend moved on a
-  board you are not looking at. **New board** makes or joins another game, with a name only you
-  see (rename it with the pencil; the default is the code's first four letters); **Done** keeps a
-  code waiting on its own board while you play the others. A finished board stays with its
+  board you are not looking at. **+ Add board** makes or joins another game, with a name only you
+  see (rename it with the pencil; the default is the code's first four letters). While you play, a
+  new code waits in a small list at the top right (**Copy** or **Done** closes the window), where
+  you can copy it again or cancel it; a short note says when your friend joins, and the game shows
+  as a small board. A finished board stays with its
   result until you leave it. In smaller windows the boards show as a row of cards, then as a
   **Boards** drop-down. With one board the screen looks as before.
 

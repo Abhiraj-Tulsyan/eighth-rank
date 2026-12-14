@@ -101,7 +101,8 @@ function CreateForm() {
 
 /**
  * The code to send, its life, and the friend entering it: in the dialog (Done
- * keeps it waiting on its own board), or on that board. Cancel gives it up.
+ * keeps it waiting, in the list at the top right; so does Copy when there is a
+ * board to go back to), or on its own board. Cancel gives it up.
  */
 export function CodeShown({
   code,
@@ -111,6 +112,7 @@ export function CodeShown({
   setup,
   onCancel,
   onDone,
+  onCopied,
 }: {
   code: string;
   expiresAt: number;
@@ -119,13 +121,18 @@ export function CodeShown({
   setup: OnlineSetup;
   onCancel(): void;
   onDone?: () => void;
+  /** After the code is copied (the window gets out of the way). */
+  onCopied?: () => void;
 }) {
   const { timeControl: control, color } = setup;
   const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
   const now = useTick(5_000);
   const copy = () =>
     copyText(code).then(
-      () => setCopied("yes"),
+      () => {
+        setCopied("yes");
+        onCopied?.();
+      },
       () => setCopied("failed"),
     );
 
@@ -193,6 +200,8 @@ export function CreateGame() {
   const close = useOnlineStore((s) => s.closeDialog);
   const keepWaiting = useOnlineStore((s) => s.keepWaiting);
   const setup = useOnlineStore((s) => s.lastCreate);
+  // A board with a game to go back to: copying the code closes the window (the code waits at the top right).
+  const elsewhere = useOnlineStore((s) => s.order.some((id) => id !== s.dialogGame && s.boards[id]?.session));
   switch (step.step) {
     case "form":
       return <CreateForm />;
@@ -206,7 +215,17 @@ export function CreateGame() {
         </Stack>
       );
     case "waiting":
-      return setup && <CodeShown {...step} setup={setup} onCancel={close} onDone={keepWaiting} />;
+      return (
+        setup && (
+          <CodeShown
+            {...step}
+            setup={setup}
+            onCancel={close}
+            onDone={keepWaiting}
+            onCopied={elsewhere ? keepWaiting : undefined}
+          />
+        )
+      );
     case "ended":
     case "failed":
       return (

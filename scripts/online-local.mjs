@@ -17,7 +17,7 @@
  *   pnpm online:local --voice-limit-gb 0.5    the made-up monthly voice limit for this run (default 1)
  *
  * Several boards: in A, Play → Play a friend online → Create, copy the code; in
- * B, Join with it. Then in A, New board → Create, and in B, New board → Join
+ * B, Join with it. Then in A, Add board → Create, and in B, Add board → Join
  * with that code; three times makes three boards (a click on a small one picks it).
  *
  * Then, in another terminal: `pnpm online:chaos A drop`, `A offline 20`,
@@ -131,7 +131,7 @@ export function guide({ runDir, ports, binaries, placed = false }) {
     "",
     "  Create a game in window A (Play → Play a friend online → Create), copy the code,",
     "  then in window B: Join → paste → Join. (Each new window first offers the voice download: Not now.)",
-    "  More boards: in A, New board → Create; in B, New board → Join a game with that code.",
+    "  More boards: in A, Add board → Create; in B, Add board → Join a game with that code.",
     "  Up to ten; a click on a small board makes it the one you play on.",
     "",
     `  Relay      ws://127.0.0.1:${ports.relay} (wrangler dev, local only; random secrets for this run)`,
@@ -154,7 +154,7 @@ export function guide({ runDir, ports, binaries, placed = false }) {
     "  pnpm online:chaos B kill          B crashes; then: pnpm online:chaos B reopen",
     "  pnpm online:chaos help            every command (B and both work too)",
     "",
-    "Voice: in a game, Talk in one window, Accept in the other. Use headphones (no echo cancelling yet).",
+    "Voice: in a game, Talk in one window, Accept in the other. Use headphones: both windows share this computer's microphone and speakers.",
     "",
     "Stop everything: Ctrl-C here.",
     "",

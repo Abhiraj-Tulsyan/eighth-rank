@@ -168,7 +168,7 @@ describe("pnpm online:local", () => {
   it("says how to play several boards between the two windows", () => {
     const text = guide({ runDir: "run", ports: DEFAULT_PORTS, binaries: { A: "app", B: "app" } });
     expect(text).toContain(
-      "More boards: in A, New board → Create; in B, New board → Join a game with that code.",
+      "More boards: in A, Add board → Create; in B, Add board → Join a game with that code.",
     );
     expect(text).toContain("pnpm online:chaos A offline 20 board 7KQ2");
   });

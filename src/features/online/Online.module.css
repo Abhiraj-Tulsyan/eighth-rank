@@ -355,6 +355,24 @@
   min-height: 0;
 }
 
+/* The codes waiting, at the top right of the rail: a small pill, not a bar across it. */
+.railPill {
+  align-self: flex-end;
+}
+
+/* A code in the list of codes waiting: readable, small enough to leave room for its name. */
+.listCode {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.noShrink {
+  flex-shrink: 0;
+}
+
 .railTools,
 .cardTools {
   flex-shrink: 0;

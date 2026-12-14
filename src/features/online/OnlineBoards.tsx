@@ -5,6 +5,7 @@ import {
   Group,
   Menu,
   Modal,
+  Popover,
   ScrollArea,
   Stack,
   Text,
@@ -15,6 +16,7 @@ import { useMediaQuery } from "@mantine/hooks";
 import {
   IconChevronDown,
   IconChevronRight,
+  IconHourglass,
   IconMessage,
   IconPencil,
   IconPhone,
@@ -29,6 +31,7 @@ import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
+import { copyText } from "@/lib/clipboard";
 import { errorOf, type GameId } from "./backend";
 import { CodeShown, useTick } from "./CreateGame";
 import { type Call, callOf, useCallStore } from "./callStore";
@@ -261,7 +264,7 @@ function Marks({ sum }: { sum: BoardSummary }) {
   );
 }
 
-/** + New board: Create or Join. Greyed out at ten boards, saying why. */
+/** + Add board: Create or Join. Greyed out at ten boards, saying why. */
 function NewBoard() {
   const open = useOnlineStore((s) => s.openDialog);
   // As Rust counts them: every board, and the games kept to return to.
@@ -276,7 +279,7 @@ function NewBoard() {
         onClick={open}
         data-testid="online-new-board"
       >
-        New board
+        Add board
       </Button>
       {full && (
         <Text size="xs" c="dimmed" data-testid="online-boards-full">
@@ -335,7 +338,12 @@ function useChime(): void {
   }, []);
 }
 
-/** The other boards: a rail of thumbnails, a row of cards, or a drop-down; with New board and Next. */
+/** The boards with a game (a code still waiting for its friend is in the waiting list instead). */
+const playing = (s: { order: GameId[]; boards: Record<string, Board> }): GameId[] =>
+  s.order.filter((id) => s.boards[id]?.session);
+
+/** The other boards with a game: a rail of thumbnails, a row of cards, or a drop-down; with the
+ * codes waiting, Next and Add board. */
 function Switcher({ layout }: { layout: Layout }) {
   const order = useOnlineStore((s) => s.order);
   const boards = useOnlineStore((s) => s.boards);
@@ -346,7 +354,8 @@ function Switcher({ layout }: { layout: Layout }) {
   useTick(1_000);
   const now = Date.now();
   useChime();
-  const others = order.filter((id) => id !== main);
+  const games = playing({ order, boards });
+  const others = games.filter((id) => id !== main);
   const button = (id: GameId) => {
     const board = boards[id];
     return (
@@ -364,6 +373,7 @@ function Switcher({ layout }: { layout: Layout }) {
   };
   const tools = (
     <>
+      {layout !== "rail" && <WaitingCodes />}
       <NextYourMove />
       <NewBoard />
     </>
@@ -371,6 +381,7 @@ function Switcher({ layout }: { layout: Layout }) {
   if (layout === "rail") {
     return (
       <nav className={classes.rail} aria-label="Other boards" data-testid="online-rail">
+        <WaitingCodes className={classes.railPill} />
         <ScrollArea className={classes.railList} type="auto" offsetScrollbars="y">
           <Stack gap={6}>{others.map(button)}</Stack>
         </ScrollArea>
@@ -405,11 +416,11 @@ function Switcher({ layout }: { layout: Layout }) {
             rightSection={<IconChevronDown size={14} />}
             data-testid="online-boards-menu"
           >
-            Boards ({order.length})
+            Boards ({games.length})
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          {order.map((id) => {
+          {games.map((id) => {
             const board = boards[id];
             if (!board) return null;
             const sum = summarize(board, callOf({ calls }, id), now);
@@ -487,7 +498,8 @@ function RenameBoard({ board, onClose }: { board: Board; onClose(): void }) {
   );
 }
 
-/** The main board's name line: its colour dot and name, Rename, and New board while it is the only board. */
+/** The main board's name line: its colour dot and name, Rename, and (while it is the only board
+ * with a game) the codes waiting and Add board. */
 function BoardHeader({ board, alone }: { board: Board; alone: boolean }) {
   const [renaming, setRenaming] = useState(false);
   return (
@@ -508,9 +520,138 @@ function BoardHeader({ board, alone }: { board: Board; alone: boolean }) {
           <IconPencil size={14} />
         </ActionIcon>
       </Group>
-      {alone && <NewBoard />}
+      {alone && (
+        <Group gap={6} wrap="nowrap" align="flex-start">
+          <WaitingCodes />
+          <NewBoard />
+        </Group>
+      )}
       {renaming && <RenameBoard board={board} onClose={() => setRenaming(false)} />}
     </Group>
+  );
+}
+
+/**
+ * The codes waiting for their friend (not the main board): a small pill at the top right, "2
+ * waiting"; open, each code's name, the code, its time left, Copy and Cancel (or why it ended, and
+ * Close). Nothing here covers the board being played; a friend who joins is said by a notice, and
+ * the game joins the boards.
+ */
+function WaitingCodes({ className }: { className?: string }) {
+  const order = useOnlineStore((s) => s.order);
+  const boards = useOnlineStore((s) => s.boards);
+  const main = useOnlineStore((s) => s.main);
+  const leave = useOnlineStore((s) => s.leave);
+  const [open, setOpen] = useState(false);
+  // The code last copied (or not: the clipboard can refuse, and the code is then copied by hand).
+  const [copied, setCopied] = useState<{ id: GameId; ok: boolean } | null>(null);
+  // Redrawn every 5 s; the time is read when drawn (a tick from before a code was made would
+  // show a new code with "31 min left").
+  useTick(5_000);
+  const now = Date.now();
+  const codes = order.filter((id) => id !== main && boards[id]?.waiting && !boards[id]?.session);
+  if (codes.length === 0) return null;
+  // A code that ended (it ran out…) is not waiting any more: counted apart, in orange, until closed.
+  const ended = codes.filter((id) => boards[id]?.waiting?.end).length;
+  const live = codes.length - ended;
+  const label = [live > 0 && `${live} waiting`, ended > 0 && `${ended} ended`].filter(Boolean).join(", ");
+  return (
+    <Popover
+      opened={open}
+      onChange={setOpen}
+      position="bottom-end"
+      shadow="md"
+      width={340}
+      trapFocus
+      returnFocus
+      transitionProps={{ transition: "pop-top-right" }}
+    >
+      <Popover.Target>
+        <Button
+          size="compact-sm"
+          variant="light"
+          color={ended > 0 ? "orange" : "blue"}
+          leftSection={<IconHourglass size={14} />}
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className={className}
+          data-ended={ended > 0 || undefined}
+          data-testid="online-waiting-codes"
+        >
+          {label}
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown data-testid="online-waiting-list">
+        <Stack gap="sm">
+          <Text size="sm" fw={600}>
+            Waiting for your friend
+          </Text>
+          {codes.map((id) => {
+            const board = boards[id];
+            const w = board?.waiting;
+            if (!board || !w) return null;
+            return (
+              <Stack key={id} gap={2} data-testid="online-waiting-code">
+                <Group justify="space-between" wrap="nowrap" gap="xs">
+                  <Text size="sm" fw={600} truncate>
+                    {board.name}
+                  </Text>
+                  <Text
+                    size="xs"
+                    c={w.friendJoining && !w.end ? "teal" : "dimmed"}
+                    className={classes.noShrink}
+                  >
+                    {w.end
+                      ? "Ended"
+                      : w.friendJoining
+                        ? "Your friend is entering it…"
+                        : `${codeLife(w.expiresAt, now)} left`}
+                  </Text>
+                </Group>
+                {w.end ? (
+                  <Group justify="space-between" wrap="nowrap" gap="xs">
+                    <Text size="xs" c="dimmed">
+                      {endMessage(w.end, false)}
+                    </Text>
+                    <Button size="compact-xs" variant="default" onClick={() => void leave(id)}>
+                      Close
+                    </Button>
+                  </Group>
+                ) : (
+                  <>
+                    <Group justify="space-between" wrap="nowrap" gap="xs">
+                      <span className={classes.listCode}>{w.code}</span>
+                      <Group gap={6} wrap="nowrap">
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          onClick={() =>
+                            copyText(w.code).then(
+                              () => setCopied({ id, ok: true }),
+                              () => setCopied({ id, ok: false }),
+                            )
+                          }
+                        >
+                          {copied?.id === id && copied.ok ? "Copied" : "Copy"}
+                        </Button>
+                        <Button size="compact-xs" variant="default" onClick={() => void leave(id)}>
+                          Cancel
+                        </Button>
+                      </Group>
+                    </Group>
+                    {copied?.id === id && !copied.ok && (
+                      <Text size="xs" c="red">
+                        The code could not be copied. Select it and copy it by hand.
+                      </Text>
+                    )}
+                  </>
+                )}
+              </Stack>
+            );
+          })}
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
   );
 }
 
@@ -543,10 +684,11 @@ function WaitingBoard({ board, header }: { board: Board; header: ReactNode }) {
 function Boards() {
   const layout = useLayout();
   const main = useOnlineStore((s) => s.boards[s.main ?? ""]);
-  const count = useOnlineStore((s) => s.order.length);
+  // The other boards with a game (codes waiting are listed apart, at the top right).
+  const others = useOnlineStore((s) => playing(s).filter((id) => id !== s.main).length);
   if (!main) return null;
-  const header = <BoardHeader board={main} alone={count === 1} />;
-  const switcher = count > 1 && <Switcher layout={layout} />;
+  const header = <BoardHeader board={main} alone={others === 0} />;
+  const switcher = others > 0 && <Switcher layout={layout} />;
   return (
     <div className={classes.screen} data-layout={layout} data-testid="online-boards">
       {layout !== "rail" && switcher}
