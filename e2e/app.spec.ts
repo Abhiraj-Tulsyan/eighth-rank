@@ -298,6 +298,7 @@ test.describe("sound and branding", () => {
       "castle",
       "check",
       "checkmate",
+      "chime",
       "gameOver",
       "move",
       "wrongMove",
