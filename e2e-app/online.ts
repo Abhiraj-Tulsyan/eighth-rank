@@ -79,8 +79,12 @@ export async function startOnline(
     C: ONLINE_APP_BINARY,
   };
   const stops: (() => Promise<void>)[] = [];
+  // Every part is stopped even when one fails (a check that an app was left must not leave the
+  // relay and the proxies running); the first failure is then thrown.
   const stopAll = async () => {
-    for (const stop of stops.splice(0).reverse()) await stop();
+    const failures: unknown[] = [];
+    for (const stop of stops.splice(0).reverse()) await stop().catch((err: unknown) => failures.push(err));
+    if (failures.length > 0) throw failures[0];
   };
   try {
     const relay = await startRelay({
