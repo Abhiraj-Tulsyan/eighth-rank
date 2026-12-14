@@ -457,28 +457,28 @@ mod tests {
                     call: crate::online::call::CallView {
                         available: crate::online::call::CallAvailability::Yes,
                         phase: crate::online::call::CallPhase::InCall,
-                        muted: true,
-                        friend_muted: false,
+                        paused: true,
+                        friend_paused: false,
                         hearing: true,
                         not_arriving: false,
                         notice: Some(crate::online::call::CallNotice::NotThisMonth),
                     },
                 },
-                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
+                json!({"type":"call","call":{"available":"yes","phase":"inCall","paused":true,"friendPaused":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
             ),
             (
                 OnlineEvent::Call {
                     call: crate::online::call::CallView {
                         available: crate::online::call::CallAvailability::Yes,
                         phase: crate::online::call::CallPhase::Reconnecting,
-                        muted: false,
-                        friend_muted: false,
+                        paused: false,
+                        friend_paused: false,
                         hearing: false,
                         not_arriving: false,
                         notice: None,
                     },
                 },
-                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","muted":false,"friendMuted":false,"hearing":false,"notArriving":false,"notice":null}}),
+                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","paused":false,"friendPaused":false,"hearing":false,"notArriving":false,"notice":null}}),
             ),
             (
                 OnlineEvent::CallDevice {

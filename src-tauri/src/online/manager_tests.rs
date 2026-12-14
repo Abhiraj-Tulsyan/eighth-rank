@@ -2093,8 +2093,9 @@ async fn a_call_stays_in_its_own_game() {
         for (app, id) in [(&a, &pairs[1].0), (&b, &pairs[1].1)] {
             assert!(call_of(app, id).is_none_or(|c| c.phase == CallPhase::Idle));
         }
+        // (Decline: Accept is first refused by the one-voice rule while game 1's call is on.)
         assert_eq!(
-            b.online.call(&pairs[1].1, CallAction::Accept).await,
+            b.online.call(&pairs[1].1, CallAction::Decline).await,
             Err("There is no call to answer.".into())
         );
         assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
@@ -2112,6 +2113,192 @@ async fn a_call_stays_in_its_own_game() {
             moves_of(&log_of(&b, &pairs[1].1, 1)) == ["e2e4"]
         })
         .await;
+    })
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// One voice at a time (owner, 2026-12-14): each board's call has Voice on and
+// Voice off; one call per app holds the voice; nothing switches by itself.
+// ---------------------------------------------------------------------------
+
+fn call_view(app: &App, id: &GameId) -> Option<crate::online::call::CallView> {
+    app.events_of(id).iter().rev().find_map(|e| match e {
+        OnlineEvent::Call { call } => Some(call.clone()),
+        _ => None,
+    })
+}
+
+async fn name_of(app: &App, id: &GameId) -> String {
+    app.online
+        .games(&app.env())
+        .await
+        .into_iter()
+        .find(|g| &g.id == id)
+        .map(|g| g.name)
+        .expect("the game is listed")
+}
+
+async fn until_talk_offered(app: &App, id: &GameId) {
+    use crate::online::call::CallAvailability;
+    until("Talk offered", 10_000, || {
+        call_view(app, id).is_some_and(|c| c.available == CallAvailability::Yes)
+    })
+    .await;
+}
+
+async fn until_phase(app: &App, id: &GameId, phase: crate::online::call::CallPhase) {
+    until("the call's phase", 10_000, || {
+        call_view(app, id).is_some_and(|c| c.phase == phase)
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_call_at_a_time_holds_the_voice_and_each_side_turns_on_only_its_own() {
+    use crate::online::call::{CallAction, CallPhase};
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::with_voice(Some(crate::online::sim::VoiceModel::On));
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        let (one, two) = (pairs[0].clone(), pairs[1].clone());
+        for ids in &pairs {
+            until_talk_offered(&a, &ids.0).await;
+            until_talk_offered(&b, &ids.1).await;
+        }
+        let (a1, a2) = (name_of(&a, &one.0).await, name_of(&a, &two.0).await);
+        let b1 = name_of(&b, &one.1).await;
+        // A calls in game 1: while it rings, A cannot call in game 2.
+        a.online.call(&one.0, CallAction::Talk).await.unwrap();
+        until_phase(&b, &one.1, CallPhase::Ringing).await;
+        assert_eq!(
+            a.online.call(&two.0, CallAction::Talk).await,
+            Err(format!("Cancel your call in '{a1}' first."))
+        );
+        // B accepts: the call is on, and nothing else can be for A.
+        b.online.call(&one.1, CallAction::Accept).await.unwrap();
+        until_phase(&a, &one.0, CallPhase::InCall).await;
+        assert_eq!(
+            a.online.call(&two.0, CallAction::Talk).await,
+            Err(format!("Turn off voice in '{a1}' first."))
+        );
+        // A turns its voice off in game 1: B sees it on hold; the call stays.
+        a.online.call(&one.0, CallAction::VoiceOff).await.unwrap();
+        until("B sees the call on hold", 10_000, || {
+            call_view(&b, &one.1).is_some_and(|c| c.friend_paused && c.phase == CallPhase::InCall)
+        })
+        .await;
+        // B has no way to turn A's side on: its own switch is on already.
+        b.online.call(&one.1, CallAction::VoiceOn).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(call_view(&a, &one.0).is_some_and(|c| c.paused));
+        assert!(call_view(&b, &one.1).is_some_and(|c| c.friend_paused));
+        // Now A may call in game 2; B's voice is still on in game 1 (A paused,
+        // B did not), so B turns it off before it can accept.
+        a.online.call(&two.0, CallAction::Talk).await.unwrap();
+        until_phase(&b, &two.1, CallPhase::Ringing).await;
+        assert_eq!(
+            b.online.call(&two.1, CallAction::Accept).await,
+            Err(format!("Turn off voice in '{b1}' first."))
+        );
+        b.online.call(&one.1, CallAction::VoiceOff).await.unwrap();
+        b.online.call(&two.1, CallAction::Accept).await.unwrap();
+        until_phase(&a, &two.0, CallPhase::InCall).await;
+        // Game 1 cannot come back on while game 2's call is on, on either side.
+        assert_eq!(
+            a.online.call(&one.0, CallAction::VoiceOn).await,
+            Err(format!("Turn off voice in '{a2}' first."))
+        );
+        // Game 2 hung up: game 1 can come back; it sounds once both sides are on.
+        a.online.call(&two.0, CallAction::HangUp).await.unwrap();
+        until_phase(&b, &two.1, CallPhase::Idle).await;
+        a.online.call(&one.0, CallAction::VoiceOn).await.unwrap();
+        until("A on, B still off", 10_000, || {
+            call_view(&a, &one.0).is_some_and(|c| !c.paused && c.friend_paused)
+        })
+        .await;
+        b.online.call(&one.1, CallAction::VoiceOn).await.unwrap();
+        until("both on again, no new Accept", 10_000, || {
+            call_view(&a, &one.0).is_some_and(|c| !c.paused && !c.friend_paused)
+                && call_view(&b, &one.1).is_some_and(|c| !c.paused && !c.friend_paused)
+        })
+        .await;
+        assert_eq!(
+            a.media.log.lock().unwrap().joins.len(),
+            2,
+            "game 1's call never joined again"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_accepts_at_the_same_moment_only_one_takes_the_voice() {
+    use crate::online::call::{CallAction, CallPhase};
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::with_voice(Some(crate::online::sim::VoiceModel::On));
+        let (a, b) = apps(&relay);
+        let c = App::with_config(&relay, 2, seeded_config(2));
+        let ab = start_game(&a, &b).await;
+        let ac = start_game(&a, &c).await;
+        for (app, id) in [(&a, &ab.0), (&b, &ab.1), (&a, &ac.0), (&c, &ac.1)] {
+            until_talk_offered(app, id).await;
+        }
+        // B and C call A at once; A presses Accept on both boards at the same moment.
+        b.online.call(&ab.1, CallAction::Talk).await.unwrap();
+        c.online.call(&ac.1, CallAction::Talk).await.unwrap();
+        until_phase(&a, &ab.0, CallPhase::Ringing).await;
+        until_phase(&a, &ac.0, CallPhase::Ringing).await;
+        let (x, y) = tokio::join!(
+            a.online.call(&ab.0, CallAction::Accept),
+            a.online.call(&ac.0, CallAction::Accept)
+        );
+        assert!(x.is_ok() != y.is_ok(), "exactly one wins: {x:?} {y:?}");
+        let refused = x.err().or(y.err()).unwrap();
+        assert!(refused.starts_with("Turn off voice in '"), "{refused}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let phases = [ab.0.clone(), ac.0.clone()].map(|id| call_view(&a, &id).map(|v| v.phase));
+        assert_eq!(
+            phases
+                .iter()
+                .filter(|p| **p == Some(CallPhase::Ringing))
+                .count(),
+            1,
+            "the other still rings: {phases:?}"
+        );
+        assert_eq!(
+            a.media.log.lock().unwrap().joins.len(),
+            1,
+            "one channel opened"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_game_whose_task_crashes_in_a_call_gives_the_voice_back() {
+    use crate::online::call::{CallAction, CallPhase};
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::with_voice(Some(crate::online::sim::VoiceModel::On));
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        let (one, two) = (pairs[0].clone(), pairs[1].clone());
+        for ids in &pairs {
+            until_talk_offered(&a, &ids.0).await;
+            until_talk_offered(&b, &ids.1).await;
+        }
+        a.online.call(&one.0, CallAction::Talk).await.unwrap();
+        until_phase(&b, &one.1, CallPhase::Ringing).await;
+        b.online.call(&one.1, CallAction::Accept).await.unwrap();
+        until_phase(&a, &one.0, CallPhase::InCall).await;
+        assert!(a.online.call(&two.0, CallAction::Talk).await.is_err());
+        // A bug in game 1's task: it starts again from its file, with no call;
+        // its clean-up never ran, and still the voice is free again.
+        assert!(a.online.panic_game(&one.0));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        until_talk_offered(&a, &two.0).await;
+        a.online.call(&two.0, CallAction::Talk).await.unwrap();
+        until_phase(&b, &two.1, CallPhase::Ringing).await;
     })
     .await;
 }

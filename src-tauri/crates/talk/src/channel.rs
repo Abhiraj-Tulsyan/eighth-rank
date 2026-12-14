@@ -46,6 +46,7 @@ impl Default for JoinOptions {
 enum Command {
     Signal(SignalIn),
     Mute(bool),
+    Listen(bool),
     Replace,
     Device(Which, Option<String>),
     Leave,
@@ -178,6 +179,12 @@ impl Channel {
         let _ = self.tx.send(Command::Mute(muted));
     }
 
+    /// Not listening, the friend's voice is played as silence (the call
+    /// paused); the connection and the decoding go on.
+    pub fn set_listening(&self, on: bool) {
+        let _ = self.tx.send(Command::Listen(on));
+    }
+
     /// The connection was lost ([`crate::ChannelState::Reconnecting`]): a
     /// new socket on this computer's address now and a new peer connection,
     /// whose offer goes out as [`SignalOut::Replace`]. Nothing happens when
@@ -235,6 +242,10 @@ impl ChannelHandle {
         let _ = self.0.send(Command::Mute(muted));
     }
 
+    pub fn set_listening(&self, on: bool) {
+        let _ = self.0.send(Command::Listen(on));
+    }
+
     pub fn replace(&self) {
         let _ = self.0.send(Command::Replace);
     }
@@ -282,6 +293,7 @@ impl Runner {
                 match commands.try_recv() {
                     Ok(Command::Signal(s)) => self.core.signal(now, s),
                     Ok(Command::Mute(m)) => self.core.set_muted(m),
+                    Ok(Command::Listen(on)) => self.core.set_listening(on),
                     Ok(Command::Replace) => self.replace(now),
                     Ok(Command::Device(which, device)) => {
                         self.device(which, device.as_deref(), Fallback::Missing);

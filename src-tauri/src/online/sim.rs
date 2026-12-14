@@ -2997,7 +2997,7 @@ impl Net {
                         }
                     }
                 }
-                CallOutput::Mute(_) => {}
+                CallOutput::Silent(_) => {}
                 CallOutput::Leave => {
                     let c = &mut self.apps[app].call;
                     c.media = None;

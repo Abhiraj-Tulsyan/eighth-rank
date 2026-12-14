@@ -41,7 +41,8 @@ pub async fn within<T>(what: &str, ms: u64, f: impl std::future::Future<Output =
 pub struct MediaLog {
     pub joins: Vec<MediaConfig>,
     pub signals: Vec<MediaSignalIn>,
-    pub mutes: Vec<bool>,
+    /// Each `set_silent` (the call paused by either side, or back).
+    pub silences: Vec<bool>,
     pub leaves: usize,
     pub replaces: usize,
     pub devices: Vec<(DeviceKind, Option<String>)>,
@@ -85,8 +86,8 @@ impl MediaCall for FakeCall {
             }
         }
     }
-    fn set_muted(&self, muted: bool) {
-        self.log.lock().unwrap().mutes.push(muted);
+    fn set_silent(&self, silent: bool) {
+        self.log.lock().unwrap().silences.push(silent);
     }
     /// As `talk` does: a new peer connection's offer.
     fn replace(&self) {

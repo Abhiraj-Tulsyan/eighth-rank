@@ -497,10 +497,10 @@ async fn a_call_rings_connects_mutes_and_hangs_up_through_two_runners() {
         })
     })
     .await;
-    // Mute: A's channel is muted, B sees it.
-    a.call(CallAction::Mute).await.unwrap();
-    b.wait_call("friend muted", |c| c.friend_muted).await;
-    assert_eq!(a.media.log.lock().unwrap().mutes, vec![true]);
+    // Voice off: A's channel is silent, B sees it.
+    a.call(CallAction::VoiceOff).await.unwrap();
+    b.wait_call("friend paused", |c| c.friend_paused).await;
+    assert_eq!(a.media.log.lock().unwrap().silences, vec![true]);
     // A press that does not fit is refused.
     assert_eq!(
         b.call(CallAction::Accept).await,
@@ -672,9 +672,9 @@ async fn a_lost_relay_connection_during_a_call_keeps_the_call() {
     assert_eq!(a.media.log.lock().unwrap().joins.len(), 1);
     assert_eq!(a.media.log.lock().unwrap().leaves, 0);
     assert_eq!(b.media.log.lock().unwrap().leaves, 0);
-    // Mute still reaches the friend, and Hang up ends it on both sides.
-    a.call(CallAction::Mute).await.unwrap();
-    b.wait_call("the friend muted", |c| c.friend_muted).await;
+    // Voice off still reaches the friend, and Hang up ends it on both sides.
+    a.call(CallAction::VoiceOff).await.unwrap();
+    b.wait_call("the friend paused", |c| c.friend_paused).await;
     a.call(CallAction::HangUp).await.unwrap();
     b.wait_call("ended", |c| {
         c.phase == CallPhase::Idle && c.notice == Some(CallNotice::Ended)
@@ -848,9 +848,9 @@ async fn a_call_goes_on_when_the_game_ends_and_through_a_rematch() {
         );
     }
     assert_eq!(a.media.log.lock().unwrap().leaves, 0);
-    // Mute and hang up still travel (now in game 2's log).
-    b.call(CallAction::Mute).await.unwrap();
-    a.wait_call("friend muted", |c| c.friend_muted).await;
+    // Voice off and hang up still travel (now in game 2's log).
+    b.call(CallAction::VoiceOff).await.unwrap();
+    a.wait_call("friend paused", |c| c.friend_paused).await;
     a.call(CallAction::HangUp).await.unwrap();
     b.wait_call("ended", |c| c.notice == Some(CallNotice::Ended))
         .await;
@@ -940,8 +940,9 @@ impl MediaCall for ToneCall {
         println!("[live {}] in: {kind}: {}", self.hz, sdp_summary(sdp));
         self.channel.signal(crate::online::media::to_talk(signal));
     }
-    fn set_muted(&self, muted: bool) {
-        self.channel.set_muted(muted);
+    fn set_silent(&self, silent: bool) {
+        self.channel.set_muted(silent);
+        self.channel.set_listening(!silent);
     }
     fn replace(&self) {
         self.channel.replace();

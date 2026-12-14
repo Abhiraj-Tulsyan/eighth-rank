@@ -32,7 +32,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::call::CallAction;
+use super::call::{CallAction, VoiceHold};
 use super::chat::ChatAction;
 use super::code::GameCode;
 use super::diary::Problem;
@@ -145,6 +145,9 @@ struct Entry {
     run: Run,
     sink: Sink,
     status: Arc<Status>,
+    /// What its call holds of the app's one voice (its task sets it; nothing
+    /// once its task has ended).
+    voice: Arc<std::sync::atomic::AtomicU8>,
     /// What the app gave when the game started (for restarts).
     env: Env,
     /// When its task panicked, within [`RESTART_WINDOW`].
@@ -239,6 +242,9 @@ struct Inner {
     /// start-up's and the window's first call can come together); a look
     /// that failed is tried again at the next use.
     loaded: tokio::sync::OnceCell<()>,
+    /// Talk, Accept and Voice on go one at a time, each until its game has
+    /// taken it: two at once can never both find the voice free.
+    voice: tokio::sync::Mutex<()>,
     /// The app-wide lock, held from the first use of online play until the
     /// app closes: taken once, one attempt at a time (an OS lock taken twice
     /// in one process refuses the second); refused, it is tried again.
@@ -316,6 +322,7 @@ impl Inner {
             name: e.name.clone(),
             sink: e.sink.clone(),
             status: e.status.clone(),
+            voice: e.voice.clone(),
             disk: self.config.disk.clone(),
             spacer: self.config.spacer.clone(),
         }
@@ -391,6 +398,8 @@ impl Inner {
             if e.life != life {
                 return; // an older task's end
             }
+            // Its call is gone with it (a panic too, which runs no clean-up).
+            e.voice.store(0, std::sync::atomic::Ordering::SeqCst);
             match result {
                 Ok(end) if !end.kept => {
                     // Left here: the window that pressed Leave has moved on,
@@ -578,6 +587,19 @@ impl Inner {
         }
     }
 
+    /// Another game whose call holds the app's voice: its name, and how.
+    fn voice_elsewhere(&self, id: &GameId) -> Option<(String, VoiceHold)> {
+        let g = self.lock();
+        g.map.iter().find_map(|(other, e)| {
+            let hold = match e.voice.load(std::sync::atomic::Ordering::SeqCst) {
+                1 => VoiceHold::Calling,
+                2 => VoiceHold::On,
+                _ => return None,
+            };
+            (other != id).then(|| (e.name(), hold))
+        })
+    }
+
     async fn ask<T>(
         &self,
         id: &GameId,
@@ -659,6 +681,7 @@ impl Online {
                 games: Mutex::new(Games::default()),
                 config,
                 loaded: tokio::sync::OnceCell::new(),
+                voice: tokio::sync::Mutex::new(()),
                 app_lock: tokio::sync::OnceCell::new(),
                 #[cfg(test)]
                 tasks: Mutex::default(),
@@ -773,6 +796,7 @@ impl Online {
                 run: Run::Kept,
                 sink,
                 status: Arc::default(),
+                voice: Arc::default(),
                 env: env.clone(),
                 panics: VecDeque::new(),
             },
@@ -1119,8 +1143,23 @@ impl Online {
         }
     }
 
-    /// A press on a game's call bar (Talk, Accept, Decline, Hang up, Mute…).
+    /// A press on a game's call bar (Talk, Accept, Decline, Hang up, Voice
+    /// off, Voice on…). One call at a time holds the app's voice: Talk, Accept
+    /// and Voice on are refused while another game's call holds it.
     pub async fn call(&self, id: &GameId, action: CallAction) -> Result<(), String> {
+        if !matches!(
+            action,
+            CallAction::Talk | CallAction::Accept | CallAction::VoiceOn
+        ) {
+            return self.inner.ask(id, |r| Command::Call(action, r)).await?;
+        }
+        let _one_at_a_time = self.inner.voice.lock().await;
+        if let Some((name, hold)) = self.inner.voice_elsewhere(id) {
+            return Err(match hold {
+                VoiceHold::Calling => format!("Cancel your call in '{name}' first."),
+                _ => format!("Turn off voice in '{name}' first."),
+            });
+        }
         self.inner.ask(id, |r| Command::Call(action, r)).await?
     }
 

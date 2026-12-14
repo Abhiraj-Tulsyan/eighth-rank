@@ -120,7 +120,9 @@ pub type MediaSink = Arc<dyn Fn(MediaOut) + Send + Sync>;
 /// One joined voice channel.
 pub trait MediaCall: Send {
     fn signal(&self, signal: MediaSignalIn);
-    fn set_muted(&self, muted: bool);
+    /// Silent both ways (the call paused by either side): the microphone
+    /// sends silence and the friend is not played; false: both back.
+    fn set_silent(&self, silent: bool);
     /// The connection was lost: a new one (its offer comes back as a
     /// [`MediaSignalOut::Replace`]).
     fn replace(&self);
@@ -209,8 +211,9 @@ impl MediaCall for TalkCall {
         self.0.signal(to_talk(signal));
     }
 
-    fn set_muted(&self, muted: bool) {
-        self.0.set_muted(muted);
+    fn set_silent(&self, silent: bool) {
+        self.0.set_muted(silent);
+        self.0.set_listening(!silent);
     }
 
     fn replace(&self) {
@@ -314,7 +317,7 @@ mod tests {
         };
         assert!(offer.starts_with("v=0"));
         assert!(!offer.contains("a=candidate"), "no address leaves the app");
-        call.set_muted(true);
+        call.set_silent(true);
         // Another microphone that is not there: the default, said.
         call.set_device(DeviceKind::Microphone, Some("not plugged in".into()));
         let notice =

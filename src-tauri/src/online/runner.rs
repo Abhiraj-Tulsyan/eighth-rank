@@ -252,6 +252,9 @@ pub(crate) struct GameCtx {
     pub name: Option<String>,
     pub sink: Sink,
     pub status: Arc<Status>,
+    /// What its call holds of the app's one voice ([`super::call::VoiceHold`]
+    /// as a number), for the manager's rule; set after every step of the call.
+    pub voice: Arc<std::sync::atomic::AtomicU8>,
     pub disk: Arc<dyn Disk>,
     pub spacer: Arc<Spacer>,
 }
@@ -882,6 +885,12 @@ impl Task {
     }
 
     async fn call_outputs(&mut self, now: u64, outputs: Vec<CallOutput>) {
+        // Before anything goes out, and so before a press is answered: the
+        // manager's next press sees it.
+        self.ctx.voice.store(
+            self.call.voice_hold() as u8,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         for output in outputs {
             match output {
                 CallOutput::SendPeer(message) => match self.session.send_call(now, message) {
@@ -944,9 +953,9 @@ impl Task {
                         m.get().signal(signal);
                     }
                 }
-                CallOutput::Mute(muted) => {
+                CallOutput::Silent(silent) => {
                     if let Some((_, m)) = &self.media {
-                        m.get().set_muted(muted);
+                        m.get().set_silent(silent);
                     }
                 }
                 CallOutput::Replace => {

@@ -398,7 +398,11 @@ export type BoardAt = {
 };
 
 /**  What the person pressed (the window's `online_call` command). */
-export type CallAction = "talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | 
+export type CallAction = "talk" | "accept" | "decline" | "hangUp" | 
+/**  This side's voice off: silent both ways, the call stays. */
+"voiceOff" | 
+/**  This side's voice on again. */
+"voiceOn" | 
 /**  Close the last notice. */
 "dismiss";
 
@@ -491,12 +495,14 @@ export type CallView = CallView_Serialize | CallView_Deserialize;
 export type CallView_Deserialize = {
 	available: CallAvailability,
 	phase: CallPhase,
-	muted: boolean,
-	friendMuted: boolean,
+	/**  This side turned its voice off: "You paused this call". */
+	paused: boolean,
+	/**  The friend turned theirs off: "On hold: your friend paused this call". */
+	friendPaused: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
 	/**
-	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  In a call, nobody paused, and nothing of the friend's voice
 	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
 	 */
 	notArriving: boolean,
@@ -507,12 +513,14 @@ export type CallView_Deserialize = {
 export type CallView_Serialize = {
 	available: CallAvailability,
 	phase: CallPhase,
-	muted: boolean,
-	friendMuted: boolean,
+	/**  This side turned its voice off: "You paused this call". */
+	paused: boolean,
+	/**  The friend turned theirs off: "On hold: your friend paused this call". */
+	friendPaused: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
 	/**
-	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  In a call, nobody paused, and nothing of the friend's voice
 	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
 	 */
 	notArriving: boolean,
