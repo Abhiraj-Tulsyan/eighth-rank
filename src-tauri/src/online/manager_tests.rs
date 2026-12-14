@@ -138,6 +138,14 @@ async fn ten_games_run_at_once_and_the_eleventh_is_refused() {
         let theirs = c.create(setup()).await.unwrap();
         let code = code_shown(&c, &theirs).await;
         assert_eq!(a.join(code).await.unwrap_err(), TOO_MANY);
+        // Your own code says so, even at the limit.
+        let mine = code_shown(&a, &waiting).await;
+        assert!(
+            a.join(mine)
+                .await
+                .unwrap_err()
+                .starts_with("This is the code of your own game")
+        );
         // A finished game whose room is still open counts as well.
         a.online
             .send(&pairs[0].0, OnlineMessage::Resign)
@@ -760,8 +768,13 @@ async fn leaving_a_game_while_it_reconnects_ends_it_and_no_other() {
         // Game 3's line is cut; A leaves it at once, mid-reconnect.
         relay.cut_room(0, &room);
         a.online.leave(a.env(), &pairs[2].0).await.unwrap();
-        // Leaving is best effort (up to 3 s for the friend's acknowledgement):
-        // the line is down, so A is out at once and B only sees A away.
+        // A's Leave goes out on the line in the instant it is cut (A has not
+        // noticed yet), so A counts it as sent and waits for the friend's
+        // acknowledgement up to LEAVE_WAIT (3 s). A is back on the line
+        // within that time, but the frame lost with the cut goes again only
+        // at its resend time, after those 3 s: A is out then, and B only sees
+        // A away. (A Leave made while A knows its line is away reaches the
+        // friend: `a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend`.)
         until("left", 30_000, || {
             ended_of(&a.events_of(&pairs[2].0)) == Some(OnlineEnd::Left)
         })
@@ -1636,7 +1649,10 @@ async fn a_hanging_handshake_in_one_game_holds_the_others_10_seconds_at_most() {
         .await;
         let back = relay.now() - cut_at;
         assert!(
-            back <= (crate::online::spacer::HOLD_MAX.as_millis() as u64) + 2_000,
+            back <= (crate::online::transport::Timings::default()
+                .connect
+                .as_millis() as u64)
+                + 2_000,
             "the others waited {back} ms behind the hanging one"
         );
         for (i, ids) in pairs.iter().enumerate().skip(1) {
@@ -2765,6 +2781,58 @@ async fn a_rename_that_finds_the_queue_full_is_busy_and_changes_nothing() {
         assert_eq!(name_now(), "Club night");
         let file = saved::load_game(a.dir.path(), &ia).unwrap().unwrap();
         assert_eq!(file.name.as_deref(), Some("Club night"));
+    })
+    .await;
+}
+
+/// B2: leaving a game whose line is away keeps trying until the leave's
+/// deadline (15 s while away): the first attempt fails, the second opens,
+/// and the friend is told. Before, the leave ended at the first failed
+/// attempt and the friend was never told.
+#[tokio::test(start_paused = true)]
+async fn a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = kept_game(&relay, &a, &b).await;
+        let room = rooms_of_a(&relay).last().unwrap().clone();
+        relay.fault(&room, |f| f.refuse.push_back(1006));
+        a.online.leave(a.env(), &ia).await.unwrap();
+        until("the friend told", 30_000, || {
+            ended_of(&b.events_of(&ib)) == Some(OnlineEnd::FriendLeft)
+        })
+        .await;
+        until("left, file and all", 30_000, || {
+            futures_util::FutureExt::now_or_never(a.online.games(&a.env()))
+                .is_some_and(|g| g.is_empty())
+                && !saved::game_path(a.dir.path(), &ia).exists()
+        })
+        .await;
+    })
+    .await;
+}
+
+/// The look for saved games and the app-wide lock are each taken once, and
+/// a refusal (another copy of the app held online play) is tried again at
+/// the next use: once the first copy has closed, the second finds the game.
+#[tokio::test(start_paused = true)]
+async fn a_second_copy_looks_again_once_the_first_has_closed() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = start_game(&a, &b).await;
+        let copy = Online::with_config(seeded_config(3));
+        assert!(copy.games(&a.env()).await.is_empty());
+        assert_eq!(
+            copy.resume(a.env(), a.sink(), &ia).await.unwrap_err(),
+            OTHER_COPY
+        );
+        // The first copy closes (its folder stays).
+        let a = a.restarted(seeded_config(0)).await;
+        let listed = copy.games(&a.env()).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, ia);
+        assert!(listed[0].running);
     })
     .await;
 }

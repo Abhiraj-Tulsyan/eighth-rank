@@ -38,7 +38,7 @@ use super::message::OnlineMessage;
 use super::relay;
 use super::saved::{self, GameFile, SavedError, SavedSession};
 use super::session::{Action, Input, Session};
-use super::spacer::{Priority, Spacer};
+use super::spacer::{Permit, Priority, Spacer};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
 /// Everything a running game needs from the app (the same for every game).
@@ -129,9 +129,6 @@ pub type WallClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub enum Start {
     Create(OnlineSetup),
     Join(GameCode),
-    Resume,
-    /// Back to the saved game only to leave it (tell the friend).
-    Leave,
 }
 
 pub(crate) enum Command {
@@ -214,9 +211,18 @@ pub struct StatusView {
     /// The room it is in now (a creator's changes with a new code).
     pub room: Option<Room>,
     pub role: Option<super::Role>,
-    pub holds_seat: bool,
     /// What its file holds, once it has one.
     pub saved: Option<SavedOnline>,
+}
+
+impl StatusView {
+    pub fn of(session: &Session, saved: Option<&SavedSession>) -> StatusView {
+        StatusView {
+            room: Some(session.room()),
+            role: Some(session.role()),
+            saved: saved.and_then(Session::summary),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -260,11 +266,6 @@ pub struct TaskEnd {
     /// it ended, its end included, for the window to take later.
     pub attached: bool,
     pub last: Vec<OnlineEvent>,
-}
-
-/// What `online_games` and diagnostics show of a saved session.
-pub fn summary_of(saved: &SavedSession) -> Option<SavedOnline> {
-    Session::summary(saved)
 }
 
 /// The diagnostics text ("Copy diagnostics"): the summary, then the diary.
@@ -402,7 +403,6 @@ fn spaced_link(
         };
         let mut inner = connector.connect(&url);
         let mut permit = Some(permit);
-        let mut turn_held = true;
         let hold = tokio::time::sleep(spacer.hold_max());
         tokio::pin!(hold);
         loop {
@@ -411,9 +411,6 @@ fn spaced_link(
                 message = inner.rx.recv() => {
                     let message = message.unwrap_or(Incoming::Closed { code: None, no_pong: false });
                     let last = matches!(message, Incoming::Closed { .. });
-                    if matches!(message, Incoming::Opened | Incoming::Closed { .. }) {
-                        turn_held = false;
-                    }
                     match &message {
                         Incoming::Opened => {
                             if let Some(p) = permit.take() {
@@ -451,10 +448,9 @@ fn spaced_link(
                         break;
                     }
                 },
-                () = &mut hold, if turn_held => {
+                () = &mut hold, if permit.as_ref().is_some_and(Permit::holds_turn) => {
                     // A handshake that hangs keeps the others waiting no longer;
                     // how it went is still counted when it ends.
-                    turn_held = false;
                     if let Some(p) = permit.as_mut() {
                         p.release_turn();
                     }
@@ -504,14 +500,22 @@ impl Drop for Media {
 
 /// A game's file, written on a blocking thread the game's task waits for.
 async fn write_file(disk: Arc<dyn Disk>, dir: PathBuf, file: GameFile) -> bool {
-    match tokio::task::spawn_blocking(move || disk.save(&dir, &file)).await {
+    on_disk("a game could not be saved", move || disk.save(&dir, &file)).await
+}
+
+/// A game's file written or removed on a blocking thread; false (and
+/// logged) when that failed. A panic there is this game's panic (the
+/// supervisor restarts it from its file, which is the old save or the new).
+async fn on_disk(
+    failed: &str,
+    work: impl FnOnce() -> Result<(), SavedError> + Send + 'static,
+) -> bool {
+    match tokio::task::spawn_blocking(work).await {
         Ok(Ok(())) => true,
         Ok(Err(err)) => {
-            log::warn!("online: a game could not be saved: {err}");
+            log::warn!("online: {failed}: {err}");
             false
         }
-        // A panic while saving is this game's panic (the supervisor
-        // restarts it from its file, which is the old save or the new).
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(_) => false,
     }
@@ -620,10 +624,9 @@ struct Task {
     driving: bool,
     finished: bool,
     replay: Replay,
-    /// The last snapshot on disk (a rename writes it again with the new name).
+    /// The last snapshot on disk, while the game's file is there (a rename
+    /// writes it again with the new name).
     last_saved: Option<Box<SavedSession>>,
-    /// The game's file is there.
-    has_file: bool,
     /// Answers to send once the current batch of actions ran.
     after_batch: Vec<oneshot::Sender<()>>,
 }
@@ -752,7 +755,6 @@ impl Task {
             return false;
         }
         self.last_saved = Some(snapshot);
-        self.has_file = true;
         true
     }
 
@@ -760,28 +762,19 @@ impl Task {
         let disk = self.ctx.disk.clone();
         let dir = self.env.data_dir.clone();
         let id = self.ctx.id.clone();
-        match tokio::task::spawn_blocking(move || disk.delete(&dir, &id)).await {
-            Ok(Ok(())) => {
-                self.has_file = false;
-                self.last_saved = None;
-            }
-            Ok(Err(err)) => log::warn!("online: a game's file could not be removed: {err}"),
-            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(_) => {}
+        if on_disk("a game's file could not be removed", move || {
+            disk.delete(&dir, &id)
+        })
+        .await
+        {
+            self.last_saved = None;
         }
     }
 
     async fn rename(&mut self, name: Option<String>) {
         self.ctx.name = name;
         if let Some(snapshot) = self.last_saved.clone() {
-            let file = GameFile {
-                format: saved::GAME_FORMAT,
-                id: self.ctx.id.clone(),
-                name: self.ctx.name.clone(),
-                created: self.ctx.created,
-                session: *snapshot,
-            };
-            write_file(self.ctx.disk.clone(), self.env.data_dir.clone(), file).await;
+            self.save(snapshot).await;
         }
     }
 
@@ -813,18 +806,11 @@ impl Task {
     }
 
     fn update_status(&self) {
-        self.ctx.status.set(StatusView {
-            room: Some(self.session.room()),
-            role: Some(self.session.role()),
-            holds_seat: self.session.holds_seat(),
-            // What its file held last: kept once the file is gone, so a game
-            // that ended unseen can still be shown and saved to Games.
-            saved: self
-                .last_saved
-                .as_deref()
-                .and_then(summary_of)
-                .or_else(|| self.ctx.status.get().saved),
-        });
+        let mut view = StatusView::of(&self.session, self.last_saved.as_deref());
+        // What its file held last: kept once the file is gone, so a game
+        // that ended unseen can still be shown and saved to Games.
+        view.saved = view.saved.or_else(|| self.ctx.status.get().saved);
+        self.ctx.status.set(view);
     }
 
     /// Feeds the call machine what waits for it (the room's state first),
@@ -1081,7 +1067,6 @@ pub(crate) fn launch(
     queue: usize,
 ) -> (mpsc::Sender<Command>, tokio::task::JoinHandle<TaskEnd>) {
     let (tx, rx) = mpsc::channel(queue);
-    let has_file = begin.saved.is_some();
     let (media_tx, media_rx) = mpsc::unbounded_channel();
     let task = Task {
         ctx,
@@ -1100,7 +1085,6 @@ pub(crate) fn launch(
         finished: false,
         replay: Replay::default(),
         last_saved: begin.saved,
-        has_file,
         after_batch: Vec::new(),
     };
     let handle = tokio::spawn(run(task, begin.actions, begin.leave_now, rx, media_rx));
@@ -1187,7 +1171,7 @@ async fn run(
     }
     task.close_link(false);
     TaskEnd {
-        kept: task.has_file,
+        kept: task.last_saved.is_some(),
         attached: task.ctx.sink.attached(),
         last: task.replay.events(),
     }

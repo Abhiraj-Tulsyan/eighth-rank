@@ -225,11 +225,6 @@ impl StartError {
 #[derive(Default)]
 struct Games {
     map: BTreeMap<GameId, Entry>,
-    /// The app-wide lock, held from the first use of online play until the
-    /// app closes.
-    lock: Option<AppLock>,
-    /// The saved games were looked for (once).
-    loaded: bool,
     next_order: u64,
     /// The app is closing: nothing is started or restarted any more.
     closing: bool,
@@ -240,12 +235,14 @@ struct Games {
 struct Inner {
     games: Mutex<Games>,
     config: Config,
-    /// One look for the saved games at a time (the start-up's and the
-    /// window's first call can come together).
-    loading: tokio::sync::Mutex<()>,
-    /// One attempt at the app-wide lock at a time (an OS lock taken twice in
-    /// one process refuses the second).
-    locking: tokio::sync::Mutex<()>,
+    /// The saved games were looked for: once, one look at a time (the
+    /// start-up's and the window's first call can come together); a look
+    /// that failed is tried again at the next use.
+    loaded: tokio::sync::OnceCell<()>,
+    /// The app-wide lock, held from the first use of online play until the
+    /// app closes: taken once, one attempt at a time (an OS lock taken twice
+    /// in one process refuses the second); refused, it is tried again.
+    app_lock: tokio::sync::OnceCell<AppLock>,
     /// Tests: each game's tasks running now, and the most ever at once.
     #[cfg(test)]
     tasks: Mutex<std::collections::HashMap<GameId, (usize, usize)>>,
@@ -327,27 +324,19 @@ impl Inner {
     /// Takes the app-wide lock (on a blocking thread, the map's lock not
     /// held) if this app does not hold it yet; held until the app closes.
     async fn ensure_lock(&self, env: &Env) -> Result<(), StartError> {
-        let _one = self.locking.lock().await;
-        if self.lock().lock.is_some() {
-            return Ok(());
-        }
-        let (dir, disk) = (env.data_dir.clone(), self.config.disk.clone());
-        let got = tokio::task::spawn_blocking(move || disk.lock(&dir))
+        self.app_lock
+            .get_or_try_init(|| async {
+                let (dir, disk) = (env.data_dir.clone(), self.config.disk.clone());
+                let got = tokio::task::spawn_blocking(move || disk.lock(&dir))
+                    .await
+                    .map_err(|e| StartError::Other(e.to_string()))?
+                    .map_err(|e| StartError::Other(e.to_string()))?;
+                let mut g = self.lock();
+                g.blocked = got.is_none();
+                got.ok_or(StartError::OtherCopy)
+            })
             .await
-            .map_err(|e| StartError::Other(e.to_string()))?
-            .map_err(|e| StartError::Other(e.to_string()))?;
-        let mut g = self.lock();
-        match got {
-            Some(lock) => {
-                g.lock = Some(lock);
-                g.blocked = false;
-                Ok(())
-            }
-            None => {
-                g.blocked = true;
-                Err(StartError::OtherCopy)
-            }
-        }
+            .map(|_| ())
     }
 
     /// Starts a game's task (the map's lock is held; nothing here waits).
@@ -669,8 +658,8 @@ impl Online {
             inner: Arc::new(Inner {
                 games: Mutex::new(Games::default()),
                 config,
-                loading: tokio::sync::Mutex::new(()),
-                locking: tokio::sync::Mutex::new(()),
+                loaded: tokio::sync::OnceCell::new(),
+                app_lock: tokio::sync::OnceCell::new(),
                 #[cfg(test)]
                 tasks: Mutex::default(),
             }),
@@ -683,15 +672,16 @@ impl Online {
     /// folder, and starts every saved game, which reconnects by itself (its
     /// events wait for a window to attach, [`Online::resume`]).
     pub async fn load(&self, env: &Env) {
-        let _one_at_a_time = self.inner.loading.lock().await;
-        if self.inner.lock().loaded {
-            return;
-        }
+        let _ = self.inner.loaded.get_or_try_init(|| self.look(env)).await;
+    }
+
+    /// The look itself; an error leaves it to be tried again.
+    async fn look(&self, env: &Env) -> Result<(), ()> {
         // The app-wide lock first (taken once, never twice in this process):
         // a second copy of the app moves and starts nothing, and looks again
         // at the next use.
         if self.inner.ensure_lock(env).await.is_err() {
-            return;
+            return Err(());
         }
         let dir = env.data_dir.clone();
         let disk = self.inner.config.disk.clone();
@@ -716,7 +706,7 @@ impl Online {
         })
         .await;
         let Ok((mut files, mut damaged)) = found else {
-            return;
+            return Err(());
         };
         files.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         let extra = files.len().saturating_sub(MAX_GAMES);
@@ -742,7 +732,7 @@ impl Online {
         }
         let mut g = self.inner.lock();
         if g.closing {
-            return;
+            return Err(());
         }
         for (file, begin) in begins {
             if g.map.contains_key(&file.id) {
@@ -758,16 +748,12 @@ impl Online {
                 env,
             );
             if let Some(e) = g.map.get_mut(&id) {
-                e.status.set(StatusView {
-                    room: super::code::Room::parse(&file.session.room),
-                    role: Some(file.session.role),
-                    holds_seat: true,
-                    saved: runner::summary_of(&file.session),
-                });
+                e.status
+                    .set(StatusView::of(&begin.session, Some(&file.session)));
             }
             self.inner.spawn(&mut g, &id, begin);
         }
-        g.loaded = true;
+        Ok(())
     }
 
     fn insert(
@@ -854,15 +840,16 @@ impl Online {
                     Box::new(move || codes()),
                 )
             }
-            Start::Join(code) => {
-                self.check_code(&code)?;
-                Session::join(now, code, &env.version, seed)
-            }
-            Start::Resume | Start::Leave => return Err("not a new game".into()),
+            Start::Join(code) => Session::join(now, code, &env.version, seed),
         };
         let mut g = self.inner.lock();
         if g.closing {
             return Err(NOT_RUNNING.into());
+        }
+        // Your own code, or a game already joined (under the lock: two joins
+        // of one code at once), before the limit, which would hide why.
+        if session.role() == super::Role::Joiner {
+            Self::code_in_use(&g, session.room())?;
         }
         // A game that ended unseen waits only for the window to take its
         // end: its room is over, so it holds no place.
@@ -874,20 +861,11 @@ impl Online {
         if places >= MAX_GAMES {
             return Err(TOO_MANY.into());
         }
-        // Checked again under the lock: two joins of one code at once.
-        if session.role() == super::Role::Joiner {
-            Self::code_in_use(&g, session.room())?;
-        }
         let id = (self.inner.config.ids)();
         let created = (self.inner.config.wall)().max(0) as u64;
         self.insert(&mut g, &id, created, name, Sink::new(on_event), &env);
         if let Some(e) = g.map.get_mut(&id) {
-            e.status.set(StatusView {
-                room: Some(session.room()),
-                role: Some(session.role()),
-                holds_seat: session.holds_seat(),
-                saved: None,
-            });
+            e.status.set(StatusView::of(&session, None));
         }
         self.inner.spawn(
             &mut g,
@@ -904,10 +882,6 @@ impl Online {
     }
 
     /// Joining a code of one of this computer's own games is refused at once.
-    fn check_code(&self, code: &GameCode) -> Result<(), String> {
-        Self::code_in_use(&self.inner.lock(), code.room())
-    }
-
     /// Whether a running game of this computer is in `room`: its own code
     /// (it made it) or a game it already joined.
     fn code_in_use(g: &Games, room: super::code::Room) -> Result<(), String> {

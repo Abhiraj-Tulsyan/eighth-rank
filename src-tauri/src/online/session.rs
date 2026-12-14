@@ -103,9 +103,10 @@ pub const RATE_LIMITED_JITTER: u64 = 10_000;
 /// stayed seated this long: a room that seats and drops at once keeps
 /// backing off (0.5, 1, 2, 4, 8, then 10 s) instead of retrying every 0.6 s.
 pub const STABLE_LINK: u64 = 10_000;
-/// Leaving while the connection is down: the app reconnects at once, and
-/// waits this long (instead of [`LEAVE_WAIT`]) for the friend's
-/// acknowledgement, so the friend is told even when the line was away.
+/// Leaving while the connection is down: the app reconnects at once (and
+/// again after an attempt that failed), and waits this long (instead of
+/// [`LEAVE_WAIT`]) for the friend's acknowledgement, so the friend is told
+/// even when the line was away.
 pub const LEAVE_WAIT_RECONNECTING: u64 = 15_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
@@ -1213,7 +1214,26 @@ impl Session {
         let closed = Closed::from_code(code);
         let opens = self.last_error.take();
         if self.phase == Phase::Leaving {
-            self.end(now, OnlineEnd::Left);
+            // A line that failed before the friend was told tries again (at
+            // the backoff; after a 4429, once its minute is over, which the
+            // leave waits out too) until the leave's deadline. The creator's
+            // cancel, a closed room and a passed deadline end it here.
+            let again = !self.cancelling
+                && self.leave_by.is_some_and(|t| now < t)
+                && matches!(
+                    closed,
+                    Closed::Lost | Closed::Timeout | Closed::RelayError | Closed::RateLimited
+                );
+            if !again {
+                return self.end(now, OnlineEnd::Left);
+            }
+            if closed == Closed::RateLimited {
+                self.schedule_after_rate_limit(now);
+                let after = self.reconnect_at.map(|t| t + LEAVE_WAIT_RECONNECTING);
+                self.leave_by = self.leave_by.max(after);
+            } else {
+                self.schedule_reconnect(now);
+            }
             return;
         }
         // Create or Join that never reached the relay: try three times.
@@ -1429,32 +1449,24 @@ impl Session {
     }
 
     fn schedule_reconnect(&mut self, now: u64) {
-        self.rate_limited = false;
         let base = BACKOFF
             .get(self.attempt as usize)
             .copied()
             .unwrap_or(BACKOFF_LAST);
-        let backoff = base * self.jitter.between(80, 121) / 100;
-        self.attempt += 1;
-        self.reconnect_at = Some(now + backoff);
-        self.note(
-            now,
-            DiaryEvent::Reconnect {
-                attempt: self.attempt,
-                backoff_ms: backoff,
-            },
-        );
-        self.emit(OnlineEvent::Connection {
-            state: ConnectionState::Reconnecting,
-            retry_at: Some(now + backoff),
-            latency_ms: self.latency.recent(),
-        });
+        let wait = base * self.jitter.between(80, 121) / 100;
+        self.rate_limited = false;
+        self.retry_in(now, wait);
     }
 
     /// After a 4429: the next try in 60–70 s (R4), whatever the backoff says.
     fn schedule_after_rate_limit(&mut self, now: u64) {
         let wait = RATE_LIMITED_WAIT + self.jitter.between(0, RATE_LIMITED_JITTER + 1);
         self.rate_limited = true;
+        self.retry_in(now, wait);
+    }
+
+    /// The next try, `wait` ms from now: noted and shown.
+    fn retry_in(&mut self, now: u64, wait: u64) {
         self.attempt += 1;
         self.reconnect_at = Some(now + wait);
         self.note(

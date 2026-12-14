@@ -5,8 +5,8 @@
 //! - **One opening handshake at a time.** RFC 6455 §4.1: a client must have
 //!   "no more than one connection in a CONNECTING state" to one address, and
 //!   serialize the others (Chromium does the same per host). The next game
-//!   starts when the last one's connection opened or failed, or after
-//!   [`HOLD_MAX`] (the connect timeout) in any case, so a resolver or a TLS
+//!   starts when the last one's connection opened or failed, or after the
+//!   transport's connect time ([`Timings::connect`]) in any case, so a resolver or a TLS
 //!   handshake that hangs in one game never holds the others for longer.
 //! - **Leaving first, then games being played, then codes waiting for a
 //!   friend**; within each, first come first served.
@@ -25,9 +25,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 
-/// The longest one game's opening keeps the others waiting: the transport's
-/// connect time (10 s).
-pub const HOLD_MAX: Duration = Duration::from_secs(10);
+use super::transport::Timings;
 
 /// Who goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,18 +60,20 @@ pub struct Spacer {
 }
 
 impl Default for Spacer {
+    /// The longest one game's opening keeps the others waiting: the
+    /// transport's connect time.
     fn default() -> Self {
-        Spacer::new(HOLD_MAX)
+        Spacer::new(Timings::default().connect)
     }
 }
 
 /// A turn to open one connection: give it back when the connection opened
 /// ([`Permit::opened`]), failed (drop it) or was given up by its game
-/// ([`Permit::given_up`]), or when it took [`HOLD_MAX`] ([`Permit::release_turn`]).
+/// ([`Permit::given_up`]), or when it took the hold ([`Permit::release_turn`]).
 #[derive(Debug)]
 pub struct Permit {
     spacer: Arc<Spacer>,
-    /// It still holds the turn (until it opened or failed, or [`HOLD_MAX`]).
+    /// It still holds the turn (until it opened or failed, or the hold passed).
     holding: bool,
     /// How it went is told: it reached the relay ([`Permit::opened`]), or its
     /// game gave it up ([`Permit::given_up`]). Dropped otherwise, it failed.
@@ -81,6 +81,11 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// It still keeps the next game waiting.
+    pub fn holds_turn(&self) -> bool {
+        self.holding
+    }
+
     /// The next game may start (this opening is still going).
     pub fn release_turn(&mut self) {
         if std::mem::take(&mut self.holding) {

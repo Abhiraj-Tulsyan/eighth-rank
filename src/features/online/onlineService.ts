@@ -126,8 +126,9 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
         if (session.roomStartedAt !== null) {
           const row = { startedAt: session.roomStartedAt, game: session.game, id: rowId };
           const settings = useSettingsStore.getState();
-          void settings.update("onlineSavedGame", row);
           // Each game its own row (at most the ten games Rust holds, newest kept).
+          // The single `onlineSavedGame` is only read: it names the row of a game
+          // moved from 0.7.0, which a new game must never take.
           const rows = Object.entries({ ...settings.settings.onlineSavedGames, [id]: row }).slice(-10);
           void settings.update("onlineSavedGames", Object.fromEntries(rows));
         }
