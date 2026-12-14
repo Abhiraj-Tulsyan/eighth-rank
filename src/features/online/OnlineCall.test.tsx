@@ -21,8 +21,8 @@ describe("the call bar", () => {
     const idle = {
       available: "yes",
       phase: "idle",
-      muted: false,
-      friendMuted: false,
+      paused: false,
+      friendPaused: false,
       hearing: false,
       notArriving: false,
       notice: null,

@@ -148,7 +148,8 @@ export interface OnlineHooks {
   /** The friend answers our call. */
   friendAnswersCall(accept: boolean): void;
   friendHangsUp(): void;
-  friendMutes(muted: boolean): void;
+  /** The friend turns their voice off (true) or on again: "On hold" here while off. */
+  friendPauses(paused: boolean): void;
   /** The next Talk is refused by the server with this (not available this month, right now…). */
   refuseNextCall(notice: CallNotice): void;
   /** The call ends here with this notice (no microphone, network, voice lost…). */
@@ -312,8 +313,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   const idleCall = (available: CallAvailability): CallView => ({
     available,
     phase: "idle",
-    muted: false,
-    friendMuted: false,
+    paused: false,
+    friendPaused: false,
     hearing: false,
     notArriving: false,
     notice: null,
@@ -453,11 +454,20 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
   /** Both agreed: the voice connects (unless held). */
   const goLive = (g: MockGame) => {
-    setCall(g, { phase: "connecting", notice: null, muted: false, friendMuted: false, hearing: false });
+    setCall(g, { phase: "connecting", notice: null, paused: false, friendPaused: false, hearing: false });
     if (!g.voiceHeld) setCall(g, { phase: "inCall", hearing: true });
   };
   const live = (g: MockGame) =>
     g.call.phase === "connecting" || g.call.phase === "inCall" || g.call.phase === "reconnecting";
+  /** As Rust's manager: another game whose call holds the app's one voice refuses Talk, Accept and Voice on. */
+  const voiceRule = (g: MockGame) => {
+    for (const other of held()) {
+      if (other === g) continue;
+      const p = other.call.phase;
+      if (p === "checking" || p === "calling") throw callError(`Cancel your call in '${other.name}' first.`);
+      if (live(other) && !other.call.paused) throw callError(`Turn off voice in '${other.name}' first.`);
+    }
+  };
   const callError = (message: string) => ({ kind: "online", message });
   const setChat = (g: MockGame, next: Partial<ChatView>) => {
     g.chatView = { ...g.chatView, ...next };
@@ -724,6 +734,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       presses.push(action);
       const g = held().find((x) => x.id === id);
       if (!g?.room) throw callError("No online game is running.");
+      if (action === "talk" || action === "accept" || action === "voiceOn") voiceRule(g);
       switch (action) {
         case "talk":
           if (g.call.phase === "ringing") return goLive(g);
@@ -747,12 +758,12 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
           if (g.call.phase === "ringing") return setCall(g, { phase: "idle" });
           if (g.call.phase === "checking" || g.call.phase === "calling") return setCall(g, { phase: "idle" });
           if (live(g))
-            return setCall(g, { phase: "idle", notice: "ended", muted: false, friendMuted: false });
+            return setCall(g, { phase: "idle", notice: "ended", paused: false, friendPaused: false });
           throw callError("There is no call to hang up.");
-        case "mute":
-        case "unmute":
-          if (!live(g)) throw callError("There is no call to mute.");
-          return setCall(g, { muted: action === "mute" });
+        case "voiceOff":
+        case "voiceOn":
+          if (!live(g)) throw callError("There is no call to turn on or off.");
+          return setCall(g, { paused: action === "voiceOff" });
         case "dismiss":
           return setCall(g, { notice: null });
       }
@@ -1114,17 +1125,17 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     friendHangsUp() {
       const g = cur();
       if (g.call.phase === "ringing") setCall(g, { phase: "idle", notice: "missed" });
-      else if (live(g)) setCall(g, { phase: "idle", notice: "ended", muted: false, friendMuted: false });
+      else if (live(g)) setCall(g, { phase: "idle", notice: "ended", paused: false, friendPaused: false });
     },
-    friendMutes(muted) {
+    friendPauses(paused) {
       const g = cur();
-      if (live(g)) setCall(g, { friendMuted: muted });
+      if (live(g)) setCall(g, { friendPaused: paused });
     },
     refuseNextCall(notice) {
       cur().refusal = notice;
     },
     callFails(notice) {
-      setCall(cur(), { phase: "idle", notice, muted: false, friendMuted: false, hearing: false });
+      setCall(cur(), { phase: "idle", notice, paused: false, friendPaused: false, hearing: false });
     },
     callLevel(me, level, speaking) {
       emit(cur(), { type: "callLevel", me, level, speaking });
@@ -1156,7 +1167,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     voiceGone() {
       const g = cur();
       if (live(g))
-        setCall(g, { phase: "idle", notice: "lost", muted: false, friendMuted: false, hearing: false });
+        setCall(g, { phase: "idle", notice: "lost", paused: false, friendPaused: false, hearing: false });
     },
     setDevices(next) {
       devices = structuredClone(next);

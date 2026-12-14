@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { setAudioBackend } from "@/features/sound/player";
 import type { CallAction, CallView, OnlineBackend } from "./backend";
 import { setOnlineBackend } from "./backend";
-import { callOf, useCallStore } from "./callStore";
+import { callOf, useCallStore, voiceElsewhere } from "./callStore";
 
 const view = (phase: CallView["phase"], extra: Partial<CallView> = {}): CallView => ({
   available: "yes",
   phase,
-  muted: false,
-  friendMuted: false,
+  paused: false,
+  friendPaused: false,
   hearing: false,
   notArriving: false,
   notice: null,
@@ -88,5 +90,63 @@ describe("the call store", () => {
     expect(pressed).toEqual([]);
     expect(call(null).error).toBe("No online game is running.");
     expect(call(null).busy).toBe(false);
+  });
+});
+
+describe("one voice at a time", () => {
+  const call = (v: CallView | null) => ({
+    view: v,
+    me: { level: 0, speaking: false },
+    friend: { level: 0, speaking: false },
+    busy: false,
+    error: null,
+  });
+
+  it("finds the other board whose call holds the voice, as Rust counts it", () => {
+    expect(voiceElsewhere({}, "a")).toBeNull();
+    const cases: [CallView | null, "calling" | "on" | null][] = [
+      [null, null],
+      [view("idle"), null],
+      [view("ringing"), null],
+      [view("checking"), "calling"],
+      [view("calling"), "calling"],
+      [view("connecting"), "on"],
+      [view("inCall"), "on"],
+      [view("reconnecting"), "on"],
+      [view("inCall", { friendPaused: true }), "on"],
+      [view("inCall", { paused: true }), null],
+    ];
+    for (const [other, hold] of cases) {
+      expect(
+        voiceElsewhere({ a: call(view("idle")), b: call(other) }, "a")?.hold ?? null,
+        JSON.stringify(other),
+      ).toBe(hold);
+      // A board's own call never blocks it.
+      expect(voiceElsewhere({ b: call(other) }, "b")).toBeNull();
+    }
+    expect(voiceElsewhere({ a: call(view("idle")), b: call(view("inCall")) }, "a")?.game).toBe("b");
+  });
+
+  it("rings once when a call starts ringing here, as the app's sounds are set", async () => {
+    const played: string[] = [];
+    setAudioBackend({ play: async (sound) => void played.push(sound.kind) });
+    useCallStore.getState().take("g", view("idle"));
+    useCallStore.getState().take("g", view("ringing"));
+    useCallStore.getState().take("g", view("ringing", { notice: null }));
+    await Promise.resolve();
+    expect(played).toEqual(["ring"]);
+    // Answered, then a new ring: once more.
+    useCallStore.getState().take("g", view("inCall"));
+    useCallStore.getState().take("g", view("idle"));
+    useCallStore.getState().take("g", view("ringing"));
+    await Promise.resolve();
+    expect(played).toEqual(["ring", "ring"]);
+    // Our own call ringing at the friend makes no sound here.
+    useCallStore.getState().take("h", view("calling"));
+    // Sounds off: no ring.
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, soundEnabled: false } }));
+    useCallStore.getState().take("k", view("ringing"));
+    await Promise.resolve();
+    expect(played).toEqual(["ring", "ring"]);
   });
 });

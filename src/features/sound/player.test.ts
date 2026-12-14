@@ -251,6 +251,7 @@ describe("the shipped sound", () => {
       "chime.wav",
       "game_over.wav",
       "move.wav",
+      "ring.wav",
       "wrong_move_puzzle.wav",
     ]);
   });

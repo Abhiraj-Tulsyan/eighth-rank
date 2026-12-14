@@ -154,6 +154,7 @@ describe("sound files", () => {
       "wrongMove",
       "gameOver",
       "chime",
+      "ring",
     ]);
     expect(SOUND_FILES.wrongMove).toBe("wrong_move_puzzle"); // the owner's name for it
     expect(SOUND_FILES.gameOver).toBe("game_over"); // the owner's name for it

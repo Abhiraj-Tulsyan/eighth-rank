@@ -261,25 +261,21 @@
   flex-shrink: 0;
 }
 
-/* As wide as its longest label (Unmute), so pressing it never moves Hang up. */
-.muteButton {
-  width: 6.4em;
+/* As wide as its longest label (Voice off), so pressing it never moves Hang up. */
+.voiceButton {
+  width: 7.6em;
   padding-inline: 0;
 }
 
-.muteButton :global(.mantine-Button-inner) {
+.voiceButton :global(.mantine-Button-inner) {
   justify-content: center;
 }
 
-/* The muted mark beside a name keeps its room when hidden. */
-.mutedMark {
-  flex-shrink: 0;
-  visibility: hidden;
-  color: var(--mantine-color-orange-7);
-}
-
-.mutedMark[data-on] {
-  visibility: visible;
+/* One line under the call row for the whole call (blank when there is nothing to say). */
+.callStatus {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .callNotice {
@@ -316,7 +312,7 @@
   background: var(--mantine-color-teal-6);
 }
 
-.speakingDot[data-state="muted"] {
+.speakingDot[data-state="paused"] {
   background: var(--mantine-color-orange-6);
   box-shadow: none;
 }

@@ -961,7 +961,7 @@ describe("the voice call", () => {
     expect(within(screen.getByTestId("game-status")).queryByTestId("online-call")).toBeNull();
   });
 
-  it("Talk rings the friend; the friend accepts; who speaks, Mute, Hang up", async () => {
+  it("Talk rings the friend; the friend accepts; who speaks, Voice off, Hang up", async () => {
     await openApp();
     await startGame();
     expect(callBar().dataset.phase).toBe("idle");
@@ -980,20 +980,21 @@ describe("the voice call", () => {
     await friendDoes(() => hooks.callLevel(true, 3, false));
     expect(screen.getByRole("img", { name: "Your friend: speaking" })).toBeVisible();
     expect(screen.getByRole("img", { name: "You: quiet" })).toBeVisible();
-    // Mute, and the friend mutes too.
-    fireEvent.click(screen.getByTestId("online-call-mute"));
+    // Voice off, and the friend pauses too.
+    fireEvent.click(screen.getByTestId("online-call-voice"));
     await settle();
-    expect(screen.getByTestId("online-call-mute")).toHaveTextContent("Unmute");
-    expect(screen.getByTestId("online-call-mute")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("img", { name: "You: muted" })).toBeVisible();
-    await friendDoes(() => hooks.friendMutes(true));
-    expect(screen.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
-    fireEvent.click(screen.getByTestId("online-call-mute"));
+    expect(screen.getByTestId("online-call-voice")).toHaveTextContent("Voice on");
+    expect(screen.getByTestId("online-call-paused")).toHaveTextContent("You paused this call.");
+    await friendDoes(() => hooks.friendPauses(true));
+    expect(screen.getByTestId("online-call-paused")).toHaveTextContent(
+      "You paused this call. Your friend paused it too.",
+    );
+    fireEvent.click(screen.getByTestId("online-call-voice"));
     await settle();
     // Hang up.
     fireEvent.click(screen.getByTestId("online-call-hang-up"));
     await settle();
-    expect(hooks.callPresses()).toEqual(["talk", "mute", "unmute", "hangUp"]);
+    expect(hooks.callPresses()).toEqual(["talk", "voiceOff", "voiceOn", "hangUp"]);
     expect(notice()).toBe("Call ended.");
     // The notice closes; Talk is back.
     fireEvent.click(screen.getByTestId("online-call-dismiss"));
@@ -1069,8 +1070,8 @@ describe("the voice call", () => {
     await friendDoes(() => hooks.voiceLost());
     expect(callBar().dataset.phase).toBe("reconnecting");
     expect(screen.getByTestId("online-call-reconnecting")).toHaveTextContent("Reconnecting voice…");
-    // Mute and Hang up stay; nobody is asked to accept again.
-    expect(screen.getByTestId("online-call-mute")).toBeVisible();
+    // Voice off and Hang up stay; nobody is asked to accept again.
+    expect(screen.getByTestId("online-call-voice")).toBeVisible();
     expect(screen.getByTestId("online-call-hang-up")).toBeVisible();
     expect(screen.queryByTestId("online-call-accept")).toBeNull();
     await friendDoes(() => hooks.voiceBack());
@@ -1093,8 +1094,13 @@ describe("the voice call", () => {
   it("Microphone and speaker: the default first, a choice saved and passed on; a saved one not there says so", async () => {
     await openApp();
     await startGame();
-    fireEvent.click(screen.getByTestId("online-call-devices"));
-    await settle();
+    // Chosen in Settings, Voice (the call row has no button for them any more).
+    const voiceSettings = async () => {
+      fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+      fireEvent.click(await screen.findByRole("tab", { name: "Voice" }));
+      await settle();
+    };
+    await voiceSettings();
     const microphone = screen.getByTestId("call-device-microphone");
     expect(microphone).toHaveAccessibleName("Microphone");
     expect(microphone).toHaveValue("Default (Laptop microphone)");
@@ -1122,10 +1128,10 @@ describe("the voice call", () => {
         defaultSpeaker: { id: "mock:laptop-speakers", name: "Laptop speakers" },
       }),
     );
-    fireEvent.click(screen.getByTestId("online-call-devices"));
+    // Settings shown again reads the list again (as the popover did when opened again).
+    fireEvent.click(screen.getByRole("link", { name: /^Online/ }));
     await settle();
-    fireEvent.click(screen.getByTestId("online-call-devices"));
-    await settle();
+    await voiceSettings();
     expect(await screen.findByTestId("call-device-microphone-missing")).toHaveTextContent(
       "Your saved microphone is not connected: using the default one.",
     );
@@ -1141,10 +1147,11 @@ describe("the voice call", () => {
       ["microphone", null],
     ]);
     // During a call, Rust says the default took the place of an unplugged speaker.
+    fireEvent.click(screen.getByRole("link", { name: /^Online/ }));
+    await settle();
     fireEvent.click(screen.getByTestId("online-call-talk"));
     await settle();
     await friendDoes(() => hooks.friendAnswersCall(true));
-    expect(within(callBar()).getByTestId("online-call-devices")).toBeVisible();
     await friendDoes(() => hooks.deviceNotice("speaker", "lost"));
     expect(screen.getByTestId("call-device-notice")).toHaveTextContent(
       "Your speaker stopped working: using the default one.",
@@ -1373,6 +1380,64 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
   const thumbnail = () => screen.getByTestId("online-thumbnail");
   const state = () => within(thumbnail()).getByTestId("online-thumbnail-state");
 
+  it("one call at a time: another board's call greys out Talk and Accept, saying which; Voice off frees them; On hold; a paused mark", async () => {
+    await openApp();
+    await startGame("white");
+    await anotherBoard("white");
+    const [first, second] = hooks.ids() as [string, string];
+    const nameOf = (id: string) => useOnlineStore.getState().boards[id]?.name;
+    const show = (id: string) => act(async () => useOnlineStore.getState().show(id));
+    const button = (id: string) => screen.getByTestId(id);
+    // A call on the first board.
+    await show(first);
+    hooks.select(1);
+    fireEvent.click(button("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    // The second board: Talk greyed out, saying which board has your voice.
+    await show(second);
+    expect(button("online-call-talk")).toBeDisabled();
+    expect(screen.getByTestId("online-call-blocked")).toHaveTextContent(
+      `Turn off voice in '${nameOf(first)}' first.`,
+    );
+    // The second board's friend calls: it rings; Accept is greyed out, Decline is not.
+    hooks.select(2);
+    await friendDoes(() => hooks.friendCalls());
+    expect(button("online-call-accept")).toBeDisabled();
+    expect(button("online-call-decline")).toBeEnabled();
+    // Voice off on the first board: it shows paused, and its small board a paused mark…
+    await show(first);
+    fireEvent.click(button("online-call-voice"));
+    await settle();
+    expect(screen.getByTestId("online-call-paused")).toHaveTextContent("You paused this call.");
+    await show(second);
+    const marks = within(thumbnail())
+      .getAllByTestId("online-thumbnail-mark")
+      .map((m) => m.getAttribute("aria-label"));
+    expect(marks).toEqual(["Call paused"]);
+    // …and the second board's call can be accepted now.
+    expect(button("online-call-accept")).toBeEnabled();
+    fireEvent.click(button("online-call-accept"));
+    await settle();
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    // The first board cannot come back on now: Voice on greyed out, saying which.
+    await show(first);
+    expect(button("online-call-voice")).toHaveTextContent("Voice on");
+    expect(button("online-call-voice")).toBeDisabled();
+    expect(screen.getByTestId("online-call-blocked")).toHaveTextContent(
+      `Turn off voice in '${nameOf(second)}' first.`,
+    );
+    // The second board's friend pauses their side: On hold there; your switch is still on.
+    await show(second);
+    await friendDoes(() => hooks.friendPauses(true));
+    expect(screen.getByTestId("online-call-paused")).toHaveTextContent(
+      "On hold: your friend paused this call.",
+    );
+    expect(button("online-call-voice")).toHaveTextContent("Voice off");
+    expect(hooks.callPresses()).toEqual(["talk", "voiceOff", "accept"]);
+  });
+
   it("says what it is to a screen reader: 'Board Rahul 2, your move, 9 minutes 10 left'", async () => {
     await openApp();
     await startGame("black");
@@ -1589,6 +1654,17 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     await friendDoes(() => hooks.friendMove("d2d4"));
     expect(chimes()).toBe(1);
     expect(played).toContain("move");
+  });
+
+  it("no microphone and speaker button in the call row: they are chosen in Settings, Voice", async () => {
+    await openApp();
+    await board("white");
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    expect(screen.getByTestId("online-call-on")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Microphone and speaker" })).toBeNull();
+    expect(screen.queryByTestId("online-call-devices")).toBeNull();
   });
 
   it("ten boards: New board is greyed out, saying why", async () => {

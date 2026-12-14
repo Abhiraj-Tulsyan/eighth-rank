@@ -29,6 +29,7 @@ import { useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { ExternalLink } from "@/app/ExternalLink";
 import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
+import { CallDeviceSettings } from "@/features/online/CallDevices";
 import { playMoveSound } from "@/features/sound/player";
 import { UpdateSection } from "@/features/updates/UpdateSection";
 import { commands } from "@/lib/bindings";
@@ -245,6 +246,15 @@ export function SettingsPage() {
           </Tabs.Panel>
 
           <Tabs.Panel value="voice" pt="lg">
+            <Paper withBorder p="md" mb="md" id="voice-calls">
+              <Title order={4} mb={4}>
+                Voice calls
+              </Title>
+              <Text size="sm" c="dimmed" mb="sm">
+                For calls in online games. A change applies at once, during a call too.
+              </Text>
+              <CallDeviceSettings />
+            </Paper>
             <Paper withBorder p="md" id="blindfold">
               <Title order={4} mb="sm">
                 Blindfold

@@ -7,6 +7,8 @@
  * Each game has its own call: nothing of one shows on another's board.
  */
 import { create } from "zustand";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { playSound } from "@/features/sound/player";
 import { onTestReset } from "@/lib/resettable";
 import { type CallAction, type CallView, errorOf, type GameId, online } from "./backend";
 
@@ -48,12 +50,37 @@ interface CallStore {
 export const callOf = (s: Pick<CallStore, "calls">, game: GameId | null): Call =>
   s.calls[game ?? ""] ?? NO_CALL;
 
+/**
+ * Another game whose call holds the app's one voice, as Rust's rule counts it
+ * (`call.rs`, `voice_hold`): our Talk being asked or ringing ("calling"), or a
+ * call with our voice on ("on"), paused by the friend or not. Shown before a
+ * press; Rust's answer to the press decides.
+ */
+export function voiceElsewhere(
+  calls: Record<string, Call>,
+  game: GameId,
+): { game: GameId; hold: "calling" | "on" } | null {
+  for (const [id, call] of Object.entries(calls)) {
+    const view = call.view;
+    if (id === game || !view) continue;
+    if (view.phase === "checking" || view.phase === "calling") return { game: id, hold: "calling" };
+    const live = view.phase === "connecting" || view.phase === "inCall" || view.phase === "reconnecting";
+    if (live && !view.paused) return { game: id, hold: "on" };
+  }
+  return null;
+}
+
 export const useCallStore = create<CallStore>()((set, get) => {
   const patch = (game: string, change: Partial<Call>) =>
     set({ calls: { ...get().calls, [game]: { ...callOf(get(), game), ...change } } });
   return {
     calls: {},
     take(game, view) {
+      // A call that starts ringing here rings once (as the app's sounds are set).
+      if (view.phase === "ringing" && callOf(get(), game).view?.phase !== "ringing") {
+        const { soundEnabled, soundVolume } = useSettingsStore.getState().settings;
+        if (soundEnabled) void playSound("ring", soundVolume);
+      }
       const live = view.phase === "inCall" || view.phase === "connecting";
       // Out of a call the meters rest.
       patch(game, live ? { view } : { view, me: QUIET, friend: QUIET });

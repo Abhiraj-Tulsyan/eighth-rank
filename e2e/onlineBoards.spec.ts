@@ -411,3 +411,47 @@ test.describe("a small board is read-only", () => {
     await expect.poll(() => moves(page)).toEqual(["e4"]);
   });
 });
+
+test.describe("voice on several boards", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("one call at a time: a call on one board greys out Talk and Accept on the others, saying which; Voice off frees them; the paused board is marked", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    // A call on Mira (the main board).
+    await page.getByTestId("online-call-talk").click();
+    await on(page, 2, "friendAnswersCall", true);
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    // Rahul 2: Talk greyed out, saying which board has your voice.
+    await thumb(page, "Rahul 2").click();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    await expect(page.getByTestId("online-call-talk")).toBeDisabled();
+    await expect(page.getByTestId("online-call-blocked")).toHaveText("Turn off voice in 'Mira' first.");
+    // Rahul 2's friend calls: it rings; Accept is greyed out, Decline is not.
+    await on(page, 1, "friendCalls");
+    await expect(page.getByTestId("online-call-accept")).toBeDisabled();
+    await expect(page.getByTestId("online-call-decline")).toBeEnabled();
+    await expect(page.getByTestId("online-call-blocked")).toBeInViewport();
+    // Voice off on Mira: its small board says the call is paused; Accept works on Rahul 2.
+    await thumb(page, "Mira").click();
+    await page.getByTestId("online-call-voice").click();
+    await expect(page.getByTestId("online-call-paused")).toHaveText("You paused this call.");
+    await thumb(page, "Rahul 2").click();
+    await expect(thumb(page, "Mira").getByRole("img", { name: "Call paused" })).toBeVisible();
+    await page.getByTestId("online-call-accept").click();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    // Mira cannot come back on now.
+    await thumb(page, "Mira").click();
+    await expect(page.getByTestId("online-call-voice")).toHaveText("Voice on");
+    await expect(page.getByTestId("online-call-voice")).toBeDisabled();
+    await expect(page.getByTestId("online-call-blocked")).toHaveText("Turn off voice in 'Rahul 2' first.");
+    expect(await page.evaluate(() => window.__eighthRankE2e?.online.callPresses() ?? [])).toEqual([
+      "talk",
+      "voiceOff",
+      "accept",
+    ]);
+  });
+});

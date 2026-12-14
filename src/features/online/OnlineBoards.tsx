@@ -19,6 +19,7 @@ import {
   IconPencil,
   IconPhone,
   IconPhoneCall,
+  IconPlayerPause,
   IconPlus,
   IconScale,
 } from "@tabler/icons-react";
@@ -84,6 +85,8 @@ export interface BoardSummary {
   drawOffered: boolean;
   ringing: boolean;
   inCall: boolean;
+  /** In a call that either side paused. */
+  paused: boolean;
   unread: number;
   /** "Board Rahul 2, your move, 9 minutes 10 left". */
   label: string;
@@ -101,6 +104,9 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
     drawOffered: false,
     ringing: phase === "ringing",
     inCall: phase === "connecting" || phase === "inCall" || phase === "reconnecting",
+    paused:
+      (phase === "connecting" || phase === "inCall" || phase === "reconnecting") &&
+      Boolean(call.view?.paused || call.view?.friendPaused),
     unread: s?.chat.unread ?? 0,
   } as const;
   const label = (words: string, extra?: string) =>
@@ -231,11 +237,12 @@ function BoardText({ board, sum }: { board: Board; sum: BoardSummary }) {
   );
 }
 
-/** The small marks: a draw offer, a ringing call, a call on, unread chat. */
+/** The small marks: a draw offer, a ringing call, a call on or paused, unread chat. */
 function Marks({ sum }: { sum: BoardSummary }) {
   const marks: [string, ReactNode][] = [];
   if (sum.drawOffered) marks.push(["Draw offered", <IconScale key="draw" size={14} />]);
   if (sum.ringing) marks.push(["Your friend is calling", <IconPhoneCall key="ring" size={14} />]);
+  else if (sum.paused) marks.push(["Call paused", <IconPlayerPause key="call" size={14} />]);
   else if (sum.inCall) marks.push(["In a call", <IconPhone key="call" size={14} />]);
   if (sum.unread > 0)
     marks.push([
