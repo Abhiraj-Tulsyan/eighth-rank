@@ -219,6 +219,22 @@ pub async fn games_save(
     Ok(games::save(&state.db()?.lock(), &input, now_ms())?)
 }
 
+/// Saves an online game under its online game id (the same on both apps)
+/// and returns its row's id: the game's one row, made by the first save.
+#[tauri::command]
+pub async fn games_save_online(
+    state: State<'_, AppState>,
+    input: games::GameInput,
+    online_game_id: String,
+) -> Result<String, CommandError> {
+    Ok(games::save_online(
+        &state.db()?.lock(),
+        &input,
+        &online_game_id,
+        now_ms(),
+    )?)
+}
+
 /// Saved games, most recently played first.
 #[tauri::command]
 pub async fn games_list(
@@ -1837,6 +1853,75 @@ mod ipc_tests {
         assert_eq!(
             invoke(&app, "games_get", json!({ "id": id })).unwrap_err()["kind"],
             "notFound"
+        );
+    }
+
+    #[test]
+    fn an_online_game_is_saved_under_its_online_game_id_through_ipc() {
+        let app = app();
+        let game = |plies: u32, status: &str, result: &str| {
+            json!({
+                "id": null, "status": status, "mode": "two_player", "white": "You",
+                "black": "Friend",
+                "engineSetupJson": "{\"opponent\":\"online\",\"timeControl\":{\"minutes\":5,\"increment\":3},\"color\":\"white\",\"protocol\":2}",
+                "startFen": null, "pgn": "1. e4 e5 *", "result": result, "termination": null,
+                "plyCount": plies
+            })
+        };
+        let id = "9f86d081884c7d659a2feaa0c55ad015";
+        let first = invoke(
+            &app,
+            "games_save_online",
+            json!({ "input": game(2, "in_progress", "*"), "onlineGameId": id }),
+        )
+        .unwrap();
+        let again = invoke(
+            &app,
+            "games_save_online",
+            json!({ "input": game(3, "finished", "1-0"), "onlineGameId": id }),
+        )
+        .unwrap();
+        assert_eq!(first, again, "one row for the game");
+        let list = invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 })).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["onlineGameId"], id);
+        assert_eq!(list[0]["online"], true);
+        assert_eq!(list[0]["status"], "finished");
+        // The plain save never takes an online game, and an id must be well made.
+        assert_eq!(
+            invoke(&app, "games_save", json!({ "input": game(2, "in_progress", "*") }))
+                .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        assert_eq!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": game(2, "in_progress", "*"), "onlineGameId": "ABC" }),
+            )
+            .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        // A game against the computer is never "online", even with an id.
+        let mut computer = game(2, "in_progress", "*");
+        computer["mode"] = json!("vs_engine");
+        computer["engineSetupJson"] = json!("{\"level\":3}");
+        assert_eq!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": computer, "onlineGameId": "3e23e8160039594a33894f6564e1b134" }),
+            )
+            .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        assert_eq!(
+            invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 }))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
         );
     }
 

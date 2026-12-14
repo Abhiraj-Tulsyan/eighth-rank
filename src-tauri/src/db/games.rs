@@ -3,6 +3,12 @@
 //! Retention: the setting `games.keepYears` (a JSON number, 0 = forever, the
 //! default) removes FINISHED games last changed more than that many years
 //! ago. Unfinished games are never removed automatically.
+//!
+//! An online game (its setup says `"opponent":"online"`) is saved only with
+//! [`save_online`] and its online game id, the id both players' apps derive
+//! for that game (schema 6, docs/database.md): its row is found by that id,
+//! so a game never gets two rows. The database refuses an online game
+//! without the id, any other game with one, and a change to the id.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -69,13 +75,28 @@ pub struct GameSummary {
     pub ply_count: u32,
     pub created_at: i64,
     pub updated_at: i64,
-    /// A game with a friend online (its setup says `"opponent":"online"`,
-    /// docs/online-play.md §12; no migration).
+    /// A game with a friend online: it has an online game id.
     pub online: bool,
+    /// The id both players' apps have for this online game (32 hex digits;
+    /// `legacy-…` for one saved before 0.8.0); `None` for every other game.
+    pub online_game_id: Option<String>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
     AppError::InvalidInput(msg.into())
+}
+
+/// Whether a setup is an online game's (`"opponent":"online"`), as the
+/// database's own check reads it (migration 6).
+fn is_online_setup(setup: Option<&str>) -> bool {
+    setup
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .is_some_and(|v| v.get("opponent").and_then(|o| o.as_str()) == Some("online"))
+}
+
+/// An online game id as 0.8.0 and later make them: 32 lowercase hex digits.
+pub fn is_online_game_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn validate(input: &GameInput) -> AppResult<()> {
@@ -117,6 +138,11 @@ fn validate(input: &GameInput) -> AppResult<()> {
 /// UUID v7; saving again with that id updates the same row.
 pub fn save(conn: &Connection, input: &GameInput, now_ms: i64) -> AppResult<String> {
     validate(input)?;
+    if is_online_setup(input.engine_setup_json.as_deref()) {
+        return Err(invalid(
+            "an online game is saved with its online game id (save_online)",
+        ));
+    }
     let id = input
         .id
         .clone()
@@ -147,6 +173,78 @@ pub fn save(conn: &Connection, input: &GameInput, now_ms: i64) -> AppResult<Stri
     Ok(id)
 }
 
+/// Saves an online game by its online game id and returns its row's id: the
+/// first save makes the row, every later save of that game updates the same
+/// row (after a restart too: the id is worked out again, never kept apart).
+///
+/// An older save never overwrites a newer one (saves can overlap after a
+/// restart): an update with fewer moves, or one that would turn a finished
+/// game back into an unfinished one, leaves the row as it is (online games
+/// have no take-backs).
+pub fn save_online(
+    conn: &Connection,
+    input: &GameInput,
+    online_game_id: &str,
+    now_ms: i64,
+) -> AppResult<String> {
+    validate(input)?;
+    if !is_online_game_id(online_game_id) {
+        return Err(invalid(format!(
+            "not an online game id (32 lowercase hex digits): {online_game_id:?}"
+        )));
+    }
+    if input.id.is_some() {
+        return Err(invalid(
+            "an online game's row is found by its online game id, never by a row id",
+        ));
+    }
+    if input.mode != "two_player" || !is_online_setup(input.engine_setup_json.as_deref()) {
+        return Err(invalid(
+            "only an online game (two_player, opponent online) has an online game id",
+        ));
+    }
+    let new_id = uuid::Uuid::now_v7().to_string();
+    let saved: Option<String> = conn
+        .query_row(
+            "INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+             ON CONFLICT (online_game_id) DO UPDATE SET
+               status = excluded.status, mode = excluded.mode, white = excluded.white, black = excluded.black,
+               engine_setup = excluded.engine_setup, start_fen = excluded.start_fen, pgn = excluded.pgn,
+               result = excluded.result, termination = excluded.termination, ply_count = excluded.ply_count,
+               updated_at = excluded.updated_at
+             WHERE excluded.ply_count >= games.ply_count
+               AND NOT (games.status = 'finished' AND excluded.status = 'in_progress')
+             RETURNING id",
+            params![
+                new_id,
+                input.status,
+                input.mode,
+                input.white,
+                input.black,
+                input.engine_setup_json,
+                input.start_fen,
+                input.pgn,
+                input.result,
+                input.termination,
+                input.ply_count,
+                online_game_id,
+                now_ms
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match saved {
+        Some(id) => Ok(id),
+        // An older save, left out: the row stays as the newer one made it.
+        None => Ok(conn.query_row(
+            "SELECT id FROM games WHERE online_game_id = ?1",
+            [online_game_id],
+            |r| r.get(0),
+        )?),
+    }
+}
+
 const RECORD: &str = "SELECT id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, created_at, updated_at FROM games";
 
 fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<GameRecord> {
@@ -173,12 +271,14 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<GameRecord> {
         .ok_or_else(|| AppError::NotFound(format!("game {id}")))
 }
 
-/// The most recently played unfinished game, if any (to continue it).
+/// The most recently played unfinished game against the computer, if any
+/// (the one the app continues at start). Other unfinished games, such as an
+/// online game, never hide it.
 pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
     Ok(conn
         .query_row(
             &format!(
-                "{RECORD} WHERE status = 'in_progress' ORDER BY updated_at DESC, id DESC LIMIT 1"
+                "{RECORD} WHERE status = 'in_progress' AND mode = 'vs_engine' ORDER BY updated_at DESC, id DESC LIMIT 1"
             ),
             [],
             record,
@@ -190,8 +290,7 @@ pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
 pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSummary>> {
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
-        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at,
-                coalesce(json_valid(engine_setup) AND json_extract(engine_setup, '$.opponent') = 'online', 0)
+        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id
          FROM games ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
     )?;
     let rows = stmt.query_map([limit, offset], |r| {
@@ -206,7 +305,8 @@ pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSum
             ply_count: r.get(7)?,
             created_at: r.get(8)?,
             updated_at: r.get(9)?,
-            online: r.get::<_, i64>(10)? != 0,
+            online: r.get::<_, Option<String>>(10)?.is_some(),
+            online_game_id: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -297,6 +397,37 @@ mod tests {
         }
     }
 
+    /// An online game's id as both apps derive it, and its rematch's.
+    const ONLINE_ID: &str = "9f86d081884c7d659a2feaa0c55ad015";
+    const REMATCH_ID: &str = "3e23e8160039594a33894f6564e1b134";
+    const ONLINE_SETUP: &str = r#"{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}"#;
+
+    /// An online game as the window saves it, after `plies` moves.
+    fn online_game(status: &str, result: &str, plies: u32) -> GameInput {
+        GameInput {
+            mode: "two_player".into(),
+            black: "Friend".into(),
+            engine_setup_json: Some(ONLINE_SETUP.into()),
+            pgn: format!("{{{plies} plies}} {result}"),
+            ply_count: plies,
+            ..input(status, result)
+        }
+    }
+
+    /// A row written straight into the table, past every check in Rust.
+    fn insert_raw(
+        conn: &Connection,
+        id: &str,
+        setup: Option<&str>,
+        online_game_id: Option<&str>,
+    ) -> rusqlite::Result<usize> {
+        conn.execute(
+            "INSERT INTO games (id, status, mode, white, black, engine_setup, pgn, result, ply_count, online_game_id, created_at, updated_at)
+             VALUES (?1, 'in_progress', 'two_player', 'You', 'Friend', ?2, '*', '*', 0, ?3, 1, 1)",
+            params![id, setup, online_game_id],
+        )
+    }
+
     #[test]
     fn a_new_game_gets_a_v7_id_and_saving_again_updates_it() {
         let conn = migrated_memory_db();
@@ -384,7 +515,7 @@ mod tests {
         online.engine_setup_json = Some(
             r#"{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":1}"#.into(),
         );
-        save(&conn, &online, NOW).unwrap();
+        save_online(&conn, &online, ONLINE_ID, NOW).unwrap();
         let mut friend_here = online.clone();
         friend_here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());
         save(&conn, &friend_here, NOW + 1).unwrap();
@@ -469,9 +600,14 @@ mod tests {
 
     #[test]
     fn games_saved_by_schema_v1_are_listed() {
-        // The upgrade fixture holds games written by the first schema version.
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db/v1.db");
-        let conn = Connection::open(path).unwrap();
+        // The upgrade fixture holds games written by the first schema version,
+        // opened as the app opens it: upgraded first (on a copy).
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db/v1.db");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::db::DB_FILE_NAME);
+        std::fs::copy(fixture, &path).unwrap();
+        let (conn, _) = crate::db::open(&path, &dir.path().join("backups"), NOW).unwrap();
         let games = list(&conn, 10, 0).unwrap();
         assert_eq!(games.len(), 3);
         assert!(games.iter().any(|g| g.status == "in_progress"));
@@ -479,5 +615,209 @@ mod tests {
             latest_unfinished(&conn).unwrap().unwrap().id,
             "01938a6b-0000-7000-8000-000000000002"
         );
+    }
+
+    #[test]
+    fn an_online_game_has_one_row_found_by_its_online_game_id() {
+        let conn = migrated_memory_db();
+        let row = save_online(&conn, &online_game("in_progress", "*", 2), ONLINE_ID, NOW).unwrap();
+        assert_eq!(uuid::Uuid::parse_str(&row).unwrap().get_version_num(), 7);
+        // Every later save of the game updates that row: the id is all the
+        // window gives (after a restart too), never the row's id.
+        let mut end = online_game("finished", "1-0", 7);
+        end.termination = Some("Checkmate — White wins".into());
+        assert_eq!(save_online(&conn, &end, ONLINE_ID, NOW + 5_000).unwrap(), row);
+        assert_eq!(save_online(&conn, &end, ONLINE_ID, NOW + 6_000).unwrap(), row, "the same save twice");
+        let got = get(&conn, &row).unwrap();
+        assert_eq!((got.status.as_str(), got.result.as_str(), got.ply_count), ("finished", "1-0", 7));
+        assert_eq!(got.termination.as_deref(), Some("Checkmate — White wins"));
+        assert_eq!(got.created_at, NOW, "created_at is kept");
+        assert_eq!(got.updated_at, NOW + 6_000);
+        // A rematch is another game: its own id, its own row.
+        let rematch =
+            save_online(&conn, &online_game("in_progress", "*", 2), REMATCH_ID, NOW + 7_000).unwrap();
+        assert_ne!(rematch, row);
+        let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0)
+            .unwrap()
+            .into_iter()
+            .map(|g| (g.id, g.online_game_id, g.online))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (rematch, Some(REMATCH_ID.into()), true),
+                (row, Some(ONLINE_ID.into()), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_older_save_of_an_online_game_never_overwrites_a_newer_one() {
+        let conn = migrated_memory_db();
+        let row = save_online(&conn, &online_game("in_progress", "*", 10), ONLINE_ID, NOW).unwrap();
+        // Fewer moves (a save that was overtaken): left out, the row's id given back.
+        assert_eq!(
+            save_online(&conn, &online_game("in_progress", "*", 8), ONLINE_ID, NOW + 1).unwrap(),
+            row
+        );
+        let got = get(&conn, &row).unwrap();
+        assert_eq!((got.ply_count, got.pgn.as_str(), got.updated_at), (10, "{10 plies} *", NOW));
+        // More moves: saved.
+        save_online(&conn, &online_game("in_progress", "*", 11), ONLINE_ID, NOW + 2).unwrap();
+        assert_eq!(get(&conn, &row).unwrap().ply_count, 11);
+        // Once finished, never unfinished again, with as many moves or more.
+        save_online(&conn, &online_game("finished", "0-1", 11), ONLINE_ID, NOW + 3).unwrap();
+        for plies in [11, 12] {
+            assert_eq!(
+                save_online(&conn, &online_game("in_progress", "*", plies), ONLINE_ID, NOW + 4)
+                    .unwrap(),
+                row
+            );
+            let got = get(&conn, &row).unwrap();
+            assert_eq!(
+                (got.status.as_str(), got.result.as_str(), got.ply_count, got.updated_at),
+                ("finished", "0-1", 11, NOW + 3),
+                "{plies}"
+            );
+        }
+        assert_eq!(count(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_online_game_is_saved_only_with_its_id_and_only_an_online_game_has_one() {
+        let conn = migrated_memory_db();
+        // The plain save refuses an online game (it would have no id).
+        let err = save(&conn, &online_game("in_progress", "*", 2), NOW).unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
+        assert!(err.to_string().contains("save_online"), "{err}");
+        // Only 32 lowercase hex digits are an id.
+        let too_long = format!("{ONLINE_ID}0");
+        for id in [
+            "",
+            &ONLINE_ID[..31],
+            too_long.as_str(),
+            "9F86D081884C7D659A2FEAA0C55AD015",
+            "9f86d081884c7d659a2feaa0c55ad01g",
+            " 9f86d081884c7d659a2feaa0c55ad01",
+            "legacy-01938a6b-0000-7000-8000-000000000001",
+        ] {
+            let err = save_online(&conn, &online_game("in_progress", "*", 2), id, NOW).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)), "{id:?}: {err}");
+            assert!(err.to_string().contains("not an online game id"), "{id:?}: {err}");
+        }
+        // Only an online game, found by its id alone.
+        let cases: Vec<(&str, Breakage)> = vec![
+            ("row id", Box::new(|g| g.id = Some(uuid::Uuid::now_v7().to_string()))),
+            ("only an online game", Box::new(|g| g.mode = "vs_engine".into())),
+            (
+                "only an online game",
+                Box::new(|g| g.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into())),
+            ),
+            ("only an online game", Box::new(|g| g.engine_setup_json = None)),
+            (
+                "only an online game",
+                Box::new(|g| g.engine_setup_json = Some(r#"{"opponent":"ONLINE"}"#.into())),
+            ),
+            ("status", Box::new(|g| g.status = "paused".into())),
+        ];
+        for (expected, change) in cases {
+            let mut g = online_game("in_progress", "*", 2);
+            change(&mut g);
+            let err = save_online(&conn, &g, ONLINE_ID, NOW).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)), "{expected}: {err}");
+            assert!(err.to_string().contains(expected), "{expected}: {err}");
+        }
+        assert_eq!(count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_database_itself_refuses_a_row_whose_online_game_id_and_kind_disagree() {
+        let conn = migrated_memory_db();
+        const ONLINE: &str = r#"{"opponent":"online"}"#;
+        const HERE: &str = r#"{"opponent":"friend"}"#;
+        let refused = |result: rusqlite::Result<usize>, what: &str| {
+            let err = result.expect_err(what).to_string();
+            assert!(err.contains("online_game_id"), "{what}: {err}");
+        };
+        refused(insert_raw(&conn, "a", Some(ONLINE), None), "an online game without its id");
+        refused(insert_raw(&conn, "a", Some(HERE), Some(ONLINE_ID)), "an id on a game here");
+        refused(insert_raw(&conn, "a", None, Some(ONLINE_ID)), "an id on a game with no setup");
+        refused(
+            insert_raw(&conn, "a", Some(r#"{"opponent":"ONLINE"}"#), Some(ONLINE_ID)),
+            "an id on a setup that only looks online",
+        );
+        let accented = format!("{}ü", &ONLINE_ID[..31]);
+        for bad in [
+            "9F86D081884C7D659A2FEAA0C55AD015",
+            "legacy-a",
+            &ONLINE_ID[..31],
+            accented.as_str(),
+        ] {
+            refused(insert_raw(&conn, "a", Some(ONLINE), Some(bad)), bad);
+        }
+        // Games that are not online: no id, as many as there are.
+        for (i, setup) in [None, Some(HERE), Some(r#"{"level":4}"#), Some("[1,2]"), Some("null")]
+            .into_iter()
+            .enumerate()
+        {
+            insert_raw(&conn, &format!("plain{i}"), setup, None).unwrap();
+        }
+        insert_raw(&conn, "on", Some(ONLINE), Some(ONLINE_ID)).unwrap();
+        let err = insert_raw(&conn, "on2", Some(ONLINE), Some(ONLINE_ID))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("UNIQUE"), "one row per id: {err}");
+        // An online game's id never changes or goes; no other game gets one.
+        let update = |sql: String| conn.execute(&sql, []);
+        refused(
+            update(format!("UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'on'")),
+            "a changed id",
+        );
+        refused(update("UPDATE games SET online_game_id = NULL WHERE id = 'on'".into()), "a cleared id");
+        refused(
+            update(format!("UPDATE games SET engine_setup = '{HERE}' WHERE id = 'on'")),
+            "an online game made a game here",
+        );
+        refused(
+            update(format!("UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'plain1'")),
+            "a game here made online",
+        );
+        refused(
+            update(format!("UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'plain1'")),
+            "an id given to a game here",
+        );
+        refused(
+            update(format!(
+                "UPDATE games SET online_game_id = '{REMATCH_ID}', engine_setup = '{ONLINE}' WHERE id = 'plain1'"
+            )),
+            "a game here turned online, id and all",
+        );
+        // Everything else of an online game may change: its moves, its end.
+        update("UPDATE games SET status = 'finished', result = '1-0', ply_count = 9 WHERE id = 'on'".into())
+            .unwrap();
+        update(format!("UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'on'")).unwrap();
+        // And the plain save cannot reach an online game's row by its row id.
+        let row = save_online(&conn, &online_game("in_progress", "*", 2), REMATCH_ID, NOW).unwrap();
+        let mut by_row_id = input("finished", "1-0");
+        by_row_id.id = Some(row.clone());
+        let err = save(&conn, &by_row_id, NOW + 1).unwrap_err();
+        assert!(err.to_string().contains("online_game_id"), "{err}");
+        let kept = get(&conn, &row).unwrap();
+        assert_eq!((kept.mode.as_str(), kept.status.as_str()), ("two_player", "in_progress"));
+    }
+
+    #[test]
+    fn the_game_continued_at_start_is_the_latest_unfinished_one_against_the_computer() {
+        let conn = migrated_memory_db();
+        let computer = save(&conn, &input("in_progress", "*"), NOW).unwrap();
+        // Newer unfinished games of other kinds never hide it.
+        save_online(&conn, &online_game("in_progress", "*", 4), ONLINE_ID, NOW + 10).unwrap();
+        let mut here = input("in_progress", "*");
+        here.mode = "two_player".into();
+        here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());
+        save(&conn, &here, NOW + 20).unwrap();
+        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, computer);
+        delete(&conn, &computer).unwrap();
+        assert_eq!(latest_unfinished(&conn).unwrap(), None);
     }
 }

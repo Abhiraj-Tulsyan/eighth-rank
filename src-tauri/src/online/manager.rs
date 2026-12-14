@@ -3,8 +3,8 @@
 //! own connection, room, keys, timers, chat, call and file. The manager runs
 //! no game. It only:
 //!
-//! 1. **starts games** (Create, Join, the move of a 0.7.0 file, and at start
-//!    every saved game, which reconnects by itself) and refuses the 11th;
+//! 1. **starts games** (Create, Join, and at start every saved game, which
+//!    reconnects by itself) and refuses the 11th;
 //! 2. **routes commands** by the game's id, through each game's own bounded
 //!    queue: a full queue answers "busy" for that game only;
 //! 3. **watches the tasks** (a supervisor, as Erlang/OTP's one_for_one): a
@@ -668,9 +668,9 @@ impl Online {
         }
     }
 
-    /// Looks for the saved games, once: moves a 0.7.0 game into the games'
-    /// folder, and starts every saved game, which reconnects by itself (its
-    /// events wait for a window to attach, [`Online::resume`]).
+    /// Looks for the saved games, once, and starts every one, which
+    /// reconnects by itself (its events wait for a window to attach,
+    /// [`Online::resume`]).
     pub async fn load(&self, env: &Env) {
         let _ = self.inner.loaded.get_or_try_init(|| self.look(env)).await;
     }
@@ -688,10 +688,6 @@ impl Online {
         let found = tokio::task::spawn_blocking(move || {
             let mut damaged = 0;
             let mut files = Vec::new();
-            if let Err(err) = saved::migrate_legacy(&dir) {
-                log::warn!("online: the 0.7.0 game could not be moved: {err}");
-                damaged += 1;
-            }
             for id in saved::saved_game_ids(&dir).unwrap_or_default() {
                 match disk.load(&dir, &id) {
                     Ok(Some(file)) => files.push(file),

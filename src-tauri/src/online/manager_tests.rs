@@ -461,49 +461,6 @@ async fn each_game_has_its_own_file_and_every_game_comes_back_by_itself_after_a_
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_game_left_by_0_7_0_moves_into_the_games_folder_and_goes_on() {
-    within("the test", 600_000, async {
-        let relay = MemoryRelay::new();
-        let (a, b) = apps(&relay);
-        let ids = start_game(&a, &b).await;
-        play(&a, &b, &ids, 0, "c2c4").await;
-        until("the move", 10_000, || {
-            moves_of(&log_of(&b, &ids.1, 1)) == ["c2c4"]
-        })
-        .await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        // A was 0.7.0: its one file is online-session.json (made here from
-        // A's game, then A's own folder is taken away).
-        let a = a.restarted(seeded_config(0)).await;
-        let file = crate::online::saved::load_game(a.dir.path(), &ids.0)
-            .unwrap()
-            .unwrap();
-        crate::online::saved::save_legacy(a.dir.path(), &file.session).unwrap();
-        std::fs::remove_dir_all(crate::online::saved::games_dir(a.dir.path())).unwrap();
-        // 0.8.0 starts on that folder.
-        let listed = a.online.games(&a.env()).await;
-        assert_eq!(listed.len(), 1);
-        let moved = crate::online::saved::legacy_id(&file.session);
-        assert_eq!(listed[0].id, moved);
-        assert!(listed[0].running, "it reconnects by itself");
-        assert!(!crate::online::saved::legacy_path(a.dir.path()).exists());
-        assert!(crate::online::saved::game_path(a.dir.path(), &moved).exists());
-        a.resume(&moved).await.unwrap();
-        b.online.send(&ids.1, mv(1, "e7e5")).await.unwrap();
-        until("the friend's move after the move", 10_000, || {
-            moves_of(&log_of(&a, &moved, 1)) == ["c2c4", "e7e5"]
-        })
-        .await;
-        a.online.send(&moved, mv(2, "g1f3")).await.unwrap();
-        until("and ours", 10_000, || {
-            moves_of(&log_of(&b, &ids.1, 1)) == ["c2c4", "e7e5", "g1f3"]
-        })
-        .await;
-    })
-    .await;
-}
-
 // ---------------------------------------------------------------------------
 // The supervisor: a bug in one game never stops another
 // ---------------------------------------------------------------------------

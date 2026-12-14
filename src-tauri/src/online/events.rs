@@ -32,8 +32,8 @@ pub struct SentMessage {
 }
 
 /// Names one online game on this computer: 128 random bits, as 32 lowercase
-/// hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create,
-/// Join or the move of a 0.7.0 file; it names the game's file and keys every
+/// hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create
+/// or Join; it names the game's file and keys every
 /// map. Never sent to the relay or the friend, never in a report; not a
 /// secret, and not the room (rooms are freed and come back; an id never does).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type)]
@@ -133,6 +133,8 @@ pub struct SavedOnline {
     pub setup: GameSetup,
     pub you: Color,
     pub started_at: u64,
+    /// The current game's own id, as its `started` event gives it.
+    pub online_game_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -227,9 +229,13 @@ pub enum OnlineEvent {
         you: Color,
         setup: GameSetup,
         /// Relay ms when the room's first game started (the same on both
-        /// apps; keys the Games row).
+        /// apps).
         #[serde(rename = "startedAt")]
         started_at: u64,
+        /// This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+        /// its Games row is saved under it.
+        #[serde(rename = "onlineGameId")]
+        online_game_id: String,
     },
     Log {
         game: u32,
@@ -335,8 +341,9 @@ mod tests {
                     you: Color::White,
                     setup,
                     started_at: 77,
+                    online_game_id: "9f86d081884c7d659a2feaa0c55ad015".into(),
                 },
-                json!({"type":"started","game":2,"role":"joiner","you":"white","setup":{"timeControl":{"minutes":5,"increment":3},"creatorColor":"white"},"startedAt":77}),
+                json!({"type":"started","game":2,"role":"joiner","you":"white","setup":{"timeControl":{"minutes":5,"increment":3},"creatorColor":"white"},"startedAt":77,"onlineGameId":"9f86d081884c7d659a2feaa0c55ad015"}),
             ),
             (
                 OnlineEvent::Log {
@@ -528,9 +535,10 @@ mod tests {
                 },
                 you: Color::White,
                 started_at: 11,
+                online_game_id: "9f86d081884c7d659a2feaa0c55ad015".into(),
             })
             .unwrap(),
-            json!({"role":"creator","game":3,"setup":{"timeControl":{"minutes":3,"increment":2},"creatorColor":"black"},"you":"white","startedAt":11})
+            json!({"role":"creator","game":3,"setup":{"timeControl":{"minutes":3,"increment":2},"creatorColor":"black"},"you":"white","startedAt":11,"onlineGameId":"9f86d081884c7d659a2feaa0c55ad015"})
         );
     }
 }

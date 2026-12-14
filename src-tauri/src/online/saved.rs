@@ -21,10 +21,9 @@
 //!   newer copy on one data folder keep out of each other's games too. The
 //!   game files are not locked, because on Windows a locked file cannot be
 //!   replaced by a rename.
-//! - **From 0.7.0:** its one game's file, `online-session.json`, is moved into
-//!   `online-games/` at start ([`migrate_legacy`]), under an id made from the
-//!   file itself, so a move interrupted by a crash is finished, never
-//!   doubled, at the next start.
+//! - **A game half played in 0.7.0** is not opened again: 0.7.0's one file,
+//!   `online-session.json`, is never read, and the game stays in Games,
+//!   unfinished, with its moves.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -38,9 +37,6 @@ use super::events::GameId;
 use super::log::{SavedLog, hex_bytes};
 use super::message::GameSetup;
 
-/// 0.7.0's one game's file (moved into [`GAMES_DIR`] at start).
-pub const FILE_NAME: &str = "online-session.json";
-pub const TEMP_NAME: &str = "online-session.json.tmp";
 /// The app-wide lock: held while any online game runs.
 pub const LOCK_NAME: &str = "online-session.lock";
 /// The session snapshot's format (as 0.7.0 wrote it).
@@ -296,87 +292,6 @@ pub fn saved_game_ids(data_dir: &Path) -> Result<Vec<GameId>, SavedError> {
     Ok(ids)
 }
 
-// ---------------------------------------------------------------------------
-// 0.7.0's one file, moved into the games' folder
-// ---------------------------------------------------------------------------
-
-pub fn legacy_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(FILE_NAME)
-}
-
-fn legacy_temp_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(TEMP_NAME)
-}
-
-/// 0.7.0's saved session, if its file is still there.
-pub fn load_legacy(data_dir: &Path) -> Result<Option<SavedSession>, SavedError> {
-    let Some(value) = read_json(&legacy_path(data_dir), FORMAT)? else {
-        return Ok(None);
-    };
-    let session: SavedSession =
-        serde_json::from_value(value).map_err(|e| SavedError::Damaged(e.to_string()))?;
-    Ok(Some(session))
-}
-
-/// Writes a session as 0.7.0 did (tests: the file a 0.7.0 app left).
-#[cfg(test)]
-pub fn save_legacy(data_dir: &Path, session: &SavedSession) -> Result<(), SavedError> {
-    std::fs::create_dir_all(data_dir)?;
-    let json = serde_json::to_vec(session).map_err(|e| SavedError::Damaged(e.to_string()))?;
-    write_temp_at(data_dir, &legacy_temp_path(data_dir), &json)?;
-    commit_at(
-        data_dir,
-        &legacy_temp_path(data_dir),
-        &legacy_path(data_dir),
-    )
-}
-
-/// The id a 0.7.0 game gets: made from the file's own facts (its room, seat
-/// and start time; never its keys or tickets), so moving the same file twice
-/// gives the same id.
-pub fn legacy_id(session: &SavedSession) -> GameId {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"8th Rank 0.7.0 online game");
-    h.update(session.role.word().as_bytes());
-    h.update(session.room.as_bytes());
-    h.update(session.origin.to_be_bytes());
-    h.update(session.started_at.unwrap_or(0).to_be_bytes());
-    let digest = h.finalize();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&digest[..16]);
-    GameId::from_bytes(b)
-}
-
-/// Moves 0.7.0's one game into the games' folder: written there atomically
-/// first, then the old file removed. A crash in between leaves both; the
-/// next start finds the game already there (the same id) and only removes
-/// the old file, so the game is never doubled, nor a newer save of it
-/// overwritten. Returns the game's id when there was one to move.
-pub fn migrate_legacy(data_dir: &Path) -> Result<Option<GameId>, SavedError> {
-    let Some(session) = load_legacy(data_dir)? else {
-        remove_if_there(&legacy_temp_path(data_dir))?;
-        return Ok(None);
-    };
-    let id = legacy_id(&session);
-    if !game_path(data_dir, &id).exists() {
-        save_game(
-            data_dir,
-            &GameFile {
-                format: GAME_FORMAT,
-                id: id.clone(),
-                name: None,
-                created: session.origin,
-                session,
-            },
-        )?;
-    }
-    remove_if_there(&legacy_path(data_dir))?;
-    remove_if_there(&legacy_temp_path(data_dir))?;
-    sync_dir(data_dir).ok();
-    Ok(Some(id))
-}
-
 /// The lock that lets only one copy of the app run online games on a data folder.
 #[derive(Debug)]
 pub struct AppLock {
@@ -579,7 +494,7 @@ mod tests {
                 .join("online-games")
                 .join(format!("{}.json", id()))
         );
-        assert_ne!(FILE_NAME, crate::db::DB_FILE_NAME);
+        assert_ne!(path(dir.path()), dir.path().join(crate::db::DB_FILE_NAME));
         assert!(!path(dir.path()).starts_with(dir.path().join(crate::db::BACKUPS_DIR_NAME)));
     }
 
@@ -677,96 +592,5 @@ mod tests {
         f.name = Some("Rahul 2".into());
         let shown = format!("{f:?}");
         assert!(!shown.contains("Rahul") && !shown.contains("TICKET") && !shown.contains("7KQ2M"));
-    }
-
-    // ------------------------------------------------------------------
-    // The move from 0.7.0
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn a_0_7_0_file_moves_into_the_games_folder_once() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(migrate_legacy(dir.path()).unwrap(), None);
-        save_legacy(dir.path(), &session(3)).unwrap();
-        let moved = migrate_legacy(dir.path()).unwrap().unwrap();
-        assert_eq!(moved, legacy_id(&session(3)));
-        let f = load_game(dir.path(), &moved).unwrap().unwrap();
-        assert_eq!(f.session, session(3));
-        assert_eq!(f.name, None, "the default name: the code's first group");
-        assert_eq!(f.created, session(3).origin);
-        assert!(!legacy_path(dir.path()).exists());
-        // Nothing more to move.
-        assert_eq!(migrate_legacy(dir.path()).unwrap(), None);
-        assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![moved]);
-    }
-
-    #[test]
-    fn a_move_cut_short_by_a_crash_is_finished_never_doubled() {
-        // (1) The crash came after the new file's temporary copy: nothing moved yet.
-        let dir = tempfile::tempdir().unwrap();
-        save_legacy(dir.path(), &session(1)).unwrap();
-        let id = legacy_id(&session(1));
-        write_game_temp(
-            dir.path(),
-            &GameFile {
-                format: GAME_FORMAT,
-                id: id.clone(),
-                name: None,
-                created: 1,
-                session: session(1),
-            },
-        )
-        .unwrap();
-        assert_eq!(migrate_legacy(dir.path()).unwrap(), Some(id.clone()));
-        assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id.clone()]);
-        assert!(!legacy_path(dir.path()).exists());
-        // (2) The crash came after the move, before the old file went: the
-        // game in the folder (maybe saved since) is kept, the old file goes.
-        let dir = tempfile::tempdir().unwrap();
-        save_legacy(dir.path(), &session(1)).unwrap();
-        let mut newer = GameFile {
-            format: GAME_FORMAT,
-            id: id.clone(),
-            name: Some("kept".into()),
-            created: 1,
-            session: session(2),
-        };
-        newer.session.game = 2;
-        save_game(dir.path(), &newer).unwrap();
-        assert_eq!(migrate_legacy(dir.path()).unwrap(), Some(id.clone()));
-        assert_eq!(load_game(dir.path(), &id).unwrap(), Some(newer));
-        assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id]);
-        assert!(!legacy_path(dir.path()).exists());
-    }
-
-    #[test]
-    fn a_damaged_0_7_0_file_is_not_moved_and_says_so() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(legacy_path(dir.path()), b"{broken").unwrap();
-        assert!(matches!(
-            migrate_legacy(dir.path()),
-            Err(SavedError::Damaged(_))
-        ));
-        assert!(legacy_path(dir.path()).exists(), "kept for a look");
-        assert!(saved_game_ids(dir.path()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_id_of_a_moved_game_comes_from_its_facts_never_its_secrets() {
-        let a = session(1);
-        let mut b = session(1);
-        b.shared_key = vec![0xCD; 32];
-        b.seat_ticket = Some("OTHER".into());
-        assert_eq!(
-            legacy_id(&a),
-            legacy_id(&b),
-            "keys and tickets play no part"
-        );
-        let mut c = session(1);
-        c.origin += 1;
-        assert_ne!(legacy_id(&a), legacy_id(&c));
-        let mut d = session(1);
-        d.role = Role::Joiner;
-        assert_ne!(legacy_id(&a), legacy_id(&d));
     }
 }

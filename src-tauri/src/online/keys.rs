@@ -5,6 +5,9 @@
 //!   expansion under its own label: `confirm creator`, `confirm joiner`, and
 //!   per game `game <n> creator to joiner` / `game <n> joiner to creator`
 //!   (`n` in decimal, from 1; a rematch is the next game, with new keys).
+//! - **The game's id**, the same on both computers and never sent: 16 bytes
+//!   expanded under `game <n> id`, in lowercase hex. Each app's Games row of
+//!   the game is found by it (docs/database.md, schema 6).
 //! - **Key confirmation**, as RFC 9382 does it: each side sends
 //!   HMAC-SHA256(its confirmation key, transcript); the transcript is
 //!   `"8th Rank online 1" ‖ protocol version ‖ room ‖ creator's SPAKE2 message ‖
@@ -66,6 +69,16 @@ impl RoomKeys {
     pub fn voice_key(&self, call: &[u8; 16], from: Role) -> [u8; KEY_LEN] {
         self.expand(voice_label(call, from).as_bytes())
     }
+
+    /// Game `game`'s own id: the same for both seats (only the room and the
+    /// shared secret go in, never a role), another for every game, a rematch
+    /// included; it tells nothing about any key.
+    pub fn online_game_id(&self, game: u32) -> String {
+        self.expand(game_id_label(game).as_bytes())[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
 }
 
 impl std::fmt::Debug for RoomKeys {
@@ -80,6 +93,10 @@ pub fn confirm_label(role: Role) -> String {
 
 pub fn game_label(game: u32, from: Role) -> String {
     format!("game {game} {} to {}", from.word(), from.other().word())
+}
+
+pub fn game_id_label(game: u32) -> String {
+    format!("game {game} id")
 }
 
 pub fn voice_label(call: &[u8; 16], from: Role) -> String {
@@ -290,6 +307,53 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn a_games_id_is_16_bytes_of_the_hkdf_expansion_under_its_label_in_hex() {
+        assert_eq!(game_id_label(1), "game 1 id");
+        assert_eq!(game_id_label(12), "game 12 id");
+        let mut salt = b"8th Rank online 1".to_vec();
+        salt.extend_from_slice(b"7KQ2M");
+        let hk = Hkdf::<Sha256>::new(Some(&salt), &[7u8; 32]);
+        let mut want = [0u8; 16];
+        hk.expand(b"game 3 id", &mut want).unwrap();
+        let id = keys().online_game_id(3);
+        assert_eq!(unhex(&id), want.to_vec());
+        assert_eq!(id.len(), 32);
+        assert!(crate::db::games::is_online_game_id(&id), "{id}");
+    }
+
+    #[test]
+    fn a_games_id_is_the_same_for_both_seats_and_another_for_every_game_room_and_secret() {
+        // Each seat derives its keys on its own computer from the same secret
+        // and room: the id is the same (no role goes into it).
+        let room = Room::parse("7KQ2M").unwrap();
+        let creator = RoomKeys::derive(&[7u8; 32], &room);
+        let joiner = RoomKeys::derive(&[7u8; 32], &room);
+        for game in [1, 2, 9, u32::MAX] {
+            assert_eq!(creator.online_game_id(game), joiner.online_game_id(game));
+        }
+        let mut ids = vec![];
+        for game in 1..=50 {
+            ids.push(creator.online_game_id(game));
+        }
+        ids.push(RoomKeys::derive(&[7u8; 32], &Room::parse("7KQ2N").unwrap()).online_game_id(1));
+        ids.push(RoomKeys::derive(&[8u8; 32], &room).online_game_id(1));
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "every game, room and secret its own id");
+        // Not a piece of any key either.
+        for game in 1..=3 {
+            let id = unhex(&creator.online_game_id(game));
+            for key in [
+                creator.game_key(game, Role::Creator),
+                creator.game_key(game, Role::Joiner),
+                creator.confirm_key(Role::Creator),
+                creator.confirm_key(Role::Joiner),
+            ] {
+                assert!(!key.windows(16).any(|w| w == id.as_slice()));
             }
         }
     }

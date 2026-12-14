@@ -623,10 +623,13 @@ impl Session {
         Ok((s, actions))
     }
 
-    /// What `online_saved` shows for a saved session.
+    /// What `online_saved` shows for a saved session (none for a file whose
+    /// room or key could not be restored either).
     pub fn summary(saved: &SavedSession) -> Option<SavedOnline> {
         let setup = saved.setup?;
         let game = saved.game.max(1);
+        let room = Room::parse(&saved.room)?;
+        let shared: [u8; 32] = saved.shared_key.as_slice().try_into().ok()?;
         let creator = setup.creator_color_in(game);
         Some(SavedOnline {
             role: saved.role,
@@ -637,6 +640,7 @@ impl Session {
                 Role::Joiner => creator.other(),
             },
             started_at: saved.started_at.unwrap_or(0),
+            online_game_id: RoomKeys::derive(&shared, &room).online_game_id(game),
         })
     }
 
@@ -2967,13 +2971,16 @@ impl Session {
     }
 
     fn emit_started(&mut self) {
-        if let Some(setup) = self.setup {
+        // The keys are always there once a game is on: they seal its frames.
+        let id = self.keys.as_ref().map(|k| k.online_game_id(self.game));
+        if let (Some(setup), Some(online_game_id)) = (self.setup, id) {
             self.emit(OnlineEvent::Started {
                 game: self.game,
                 role: self.me,
                 you: self.color_in(self.game, &setup),
                 setup,
                 started_at: self.started_at.unwrap_or(0),
+                online_game_id,
             });
             // The window keeps the estimate with its game: give it again (one
             // may have come before the window had a game to keep it in).

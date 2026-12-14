@@ -42,6 +42,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::settings_set,
             commands::engines_list,
             commands::games_save,
+            commands::games_save_online,
             commands::games_list,
             commands::games_get,
             commands::games_latest_unfinished,
