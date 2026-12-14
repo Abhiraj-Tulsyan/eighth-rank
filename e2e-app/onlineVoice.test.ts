@@ -66,6 +66,12 @@ const MIC2_NAME = "8th Rank test microphone 2";
 const MIC3_FEED = "eighth-rank-test-mic3-feed";
 const MIC3_NAME = "8th Rank test microphone 3";
 const SPEAKER_2 = "eighth-rank-test-speaker-2";
+/** Each feed's virtual microphone, as the sound server names it (scripts/virtual-audio.mjs). */
+const MICROPHONE_OF: Record<string, string> = {
+  [MIC_FEED]: "eighth-rank-test-microphone",
+  [MIC2_FEED]: "eighth-rank-test-microphone-2",
+  [MIC3_FEED]: "eighth-rank-test-microphone-3",
+};
 const SPEAKER_2_NAME = "8th Rank test speaker 2";
 /** Each app's pitch: A's (the default microphone), B's and C's. */
 const A_HZ = 1_000;
@@ -76,8 +82,11 @@ const dir = mkdtempSync(join(tmpdir(), "eighth-rank-voice-"));
 let online: Online | undefined;
 let fake: Awaited<ReturnType<typeof startFakeRealtime>> | undefined;
 const children: ReturnType<typeof spawn>[] = [];
+/** The tone each virtual microphone's feed is playing in this test, with what its player said. */
+const tones = new Map<string, { hz: number; child: ReturnType<typeof spawn>; said: string[] }>();
 
 afterEach(async () => {
+  tones.clear();
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((r) => child.once("exit", r));
@@ -148,11 +157,44 @@ function toneLevel(x: Float64Array, rate: number, hz: number): number {
   return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (x.length * x.length);
 }
 
-/** Plays a tone (1 kHz unless said) into a virtual microphone's feed for a minute (stopped after the test). */
+/** Plays a tone (1 kHz unless said) into a virtual microphone's feed for three minutes (stopped after the test). */
 function playTone(feed: string, hz = 1_000): void {
   const tone = join(dir, `tone-${hz}.wav`);
-  toneWav(tone, hz, 60);
-  children.push(spawn("pw-play", ["--target", feed, tone]));
+  toneWav(tone, hz, 180);
+  const child = spawn("pw-play", ["--target", feed, tone]);
+  const said: string[] = [];
+  child.stderr?.on("data", (d) => said.push(String(d)));
+  children.push(child);
+  tones.set(feed, { hz, child, said });
+}
+
+/**
+ * Waits until every virtual microphone a tone was started on carries it, before a call's sound
+ * is measured. On GitHub's runner an app's own microphone was sometimes silent for a whole test
+ * while the default one worked: a tone player that could not start, or ended, gives no tone. Such
+ * a player is started again (twice at most) and the log says what it said; a microphone that
+ * stays silent fails the test, naming it, instead of "never heard its friend" later.
+ */
+async function tonesPlaying(): Promise<void> {
+  for (const [feed, tone] of tones) {
+    const microphone = MICROPHONE_OF[feed];
+    if (!microphone) continue;
+    for (let attempt = 1; ; attempt++) {
+      const heard = (await recordTones(800, [tone.hz], microphone, false))[tone.hz] as Heard;
+      if (heard.share >= 0.5) break;
+      const player = tones.get(feed) ?? tone;
+      const ended = player.child.exitCode !== null || player.child.signalCode !== null;
+      const why = ended
+        ? `its player ended (${player.child.exitCode ?? player.child.signalCode})${player.said.length > 0 ? `: ${player.said.join("").trim()}` : ""}`
+        : "its player is still running";
+      console.warn(`[real-app] ${microphone} carried no ${tone.hz} Hz tone (try ${attempt}): ${why}`);
+      if (attempt === 3)
+        throw new Error(`the test microphone ${microphone} never carried its ${tone.hz} Hz tone: ${why}`);
+      if (!ended) player.child.kill("SIGINT");
+      playTone(feed, tone.hz);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
 }
 
 /**
@@ -199,12 +241,21 @@ async function speakerTone(ms: number): Promise<Heard> {
 
 /** Records a speaker (the test speaker unless said) for `ms`: how much of each pitch it held (the last second). */
 async function speakerTones(ms: number, pitches: number[], sink = SPEAKER): Promise<Record<number, Heard>> {
+  return recordTones(ms, pitches, sink, true);
+}
+
+/** Records `target` for `ms` (a speaker's monitor, or a microphone itself): how much of each pitch it held (the last second). */
+async function recordTones(
+  ms: number,
+  pitches: number[],
+  target: string,
+  monitor: boolean,
+): Promise<Record<number, Heard>> {
   const file = join(mkdtempSync(join(dir, "rec-")), "out.wav");
   const recorder = spawn("pw-record", [
-    "-P",
-    "{ stream.capture.sink=true }",
+    ...(monitor ? ["-P", "{ stream.capture.sink=true }"] : []),
     "--target",
-    sink,
+    target,
     "--rate",
     "48000",
     "--channels",
@@ -311,6 +362,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     if (pitched) {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
+      await tonesPlaying();
       await new Promise((r) => setTimeout(r, 1_500));
       // A's pitch played means B plays A's voice; B's pitch, A plays B's.
       heard = await speakerTones(3_000, [A_HZ, B_HZ]);
@@ -423,6 +475,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     if (pitched) {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
+      await tonesPlaying();
       await new Promise((r) => setTimeout(r, 1_500));
       heard = await speakerTones(3_000, [A_HZ, B_HZ]);
     }
@@ -461,7 +514,10 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       return;
     }
     // Before the switch: a tone said only into the second microphone reaches nobody.
-    if (canRecord) playTone(MIC2_FEED);
+    if (canRecord) {
+      playTone(MIC2_FEED);
+      await tonesPlaying();
+    }
     await new Promise((r) => setTimeout(r, 1_500));
     const before = canRecord ? await speakerTone(3_000) : { level: 0, share: 0 };
     await options[second]?.click();
@@ -490,6 +546,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     if (pitched) {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
+      await tonesPlaying();
       await new Promise((r) => setTimeout(r, 1_500));
     }
     const on = pitched ? await speakerTones(3_000, [A_HZ, B_HZ]) : {};
@@ -537,6 +594,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     if (pitched) {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
+      await tonesPlaying();
     }
     // The relay goes down and comes back on the same address (wrangler stopped and started).
     await relay.restart();
@@ -582,6 +640,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
       playTone(MIC3_FEED, C_HZ);
+      await tonesPlaying();
     }
     const talkOn = async (caller: Seat, friend: Seat, board: string) => {
       await Promise.all([showBoard(caller.app, board), showBoard(friend.app, board)]);
@@ -665,6 +724,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       playTone(MIC_FEED, A_HZ);
       playTone(MIC2_FEED, B_HZ);
       playTone(MIC3_FEED, C_HZ);
+      await tonesPlaying();
     }
     const talk = async (caller: Seat, friend: Seat, board: string) => {
       await Promise.all([showBoard(caller.app, board), showBoard(friend.app, board)]);
