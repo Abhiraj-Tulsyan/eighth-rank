@@ -749,10 +749,18 @@ is cut for 20 s while the others play at their usual pace: only that board shows
 Reconnecting, then catches up), E4 (A's network drops every room at once for 10 s, as when
 it changes; A moves on one board and B on another meanwhile: every board reconnects by
 itself, both moves arrive once), E5 (A closed and opened again with three boards going on:
-each reconnects by itself; moves, clocks and chat are as before), E9 (ten boards: Add
-board greyed out with its message; the ten keep playing) and E14 (the relay restarts with
-three boards in play: each app opens every room again by itself; the games go on with the
-same clocks on both apps). Boards are told apart by their
+each reconnects by itself; moves, clocks and chat are as before), E7 (within seconds, a
+resignation on one board, a draw agreed on another and a rematch on a third: each result
+right on both apps and final in Games; a fourth board untouched), E8 (a one-minute board's
+flag falls while the other board is the main one: its small board says so on both apps; the
+main board stays), E9 (ten boards: Add board greyed out with its message; the ten keep
+playing), E10 (A's window closed with its close button, three boards going: it asks for all
+three; reopened, they reconnect and go on), E11 (the board check fails on one board, by the
+online-test build's hook: only that board stops, on both apps, and each asks to send a report;
+the others go on) and E14 (the relay restarts with three boards in play: each app opens every
+room again by itself; the games go on with the same clocks on both apps). Still to build:
+E6 (chat on two boards at once), E13 (one call cut while another is on hold) and E15 (a long
+soak with three apps and ten boards). Boards are told apart by their
 default names (the code's first group, the same on both apps), and each pair of apps' logs is
 compared per game (`online_test_log` with the game's id). A third app (C) gets the driver
 ports 4464/4465. E3 uses the proxy's offline for one room: `offline(seconds, {room})`

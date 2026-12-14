@@ -517,13 +517,14 @@ export async function yourMoveBadge(app: App): Promise<number> {
   );
 }
 
-/** `maker` makes a board (10+0, `color`), `joiner` joins it: both show it as their main board. Its name (the code's group). */
+/** `maker` makes a board (`time`, 10+0 unless said; `color`), `joiner` joins it: both show it as their main board. Its name (the code's group). */
 export async function startBoard(
   maker: Seat,
   joiner: Seat,
   color: "white" | "black" = "white",
+  time: TimeChoice = "10+0",
 ): Promise<string> {
-  const code = await createGame(maker.app, { time: "10+0", color });
+  const code = await createGame(maker.app, { time, color });
   await findGame(joiner.app, code);
   await clickTestId(joiner.app, "online-join");
   const name = code.slice(0, 4);

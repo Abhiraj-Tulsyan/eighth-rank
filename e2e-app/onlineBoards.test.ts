@@ -1,6 +1,6 @@
 /**
  * Several online boards between real apps (docs/online-multi-game-plan.md §16,
- * flows E1, E2, E3, E4, E5, E9, E14): the online-test build, each app through its own
+ * flows E1, E2, E3, E4, E5, E7, E8, E9, E10, E11, E14): the online-test build, each app through its own
  * chaos proxy to a local relay in `wrangler dev`, new apps on new data folders
  * for each test (e2e-app/online.ts). Boards are told apart by their names: the
  * code's first group, the same on both apps.
@@ -8,12 +8,14 @@
  * Run with `pnpm e2e:online` (it builds the online-test app first).
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { moves, playMove, text } from "./driver";
+import { closeWindowByTitle } from "../scripts/online/x11.mjs";
+import { clickButton, moves, playMove, text } from "./driver";
 import {
   boardIds,
   boardState,
   clickTestId,
   connectionLine,
+  exists,
   expectSameBoard,
   invoke,
   mainBoard,
@@ -26,6 +28,7 @@ import {
   startOnline,
   waitForMoves,
   waitForTestId,
+  waitForText,
   yourMoveBadge,
 } from "./online";
 
@@ -384,6 +387,163 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     await playOn(A, B, two, QUEENS.slice(2, 4), A);
     await playOn(A, B, three, ENGLISH.slice(4, 6), A);
     for (const name of [one, two, three]) await expectSameBoard(A, B, name);
+  }, 300_000);
+
+  it("E7: within seconds, a resignation on one board, a draw agreed on another, a rematch on a third: each result right and final on both apps; a fourth board untouched", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const [one, two, three, four] = [
+      await startBoard(A, B),
+      await startBoard(A, B),
+      await startBoard(A, B),
+      await startBoard(A, B),
+    ] as [string, string, string, string];
+    const lines: [string, Line][] = [
+      [one, RUY],
+      [two, QUEENS],
+      [three, ENGLISH],
+      [four, RUY],
+    ];
+    for (const [name, line] of lines) await playOn(A, B, name, line.slice(0, 2), A);
+    const startedAt = Date.now();
+    // B resigns on one.
+    await Promise.all([showBoard(A.app, one), showBoard(B.app, one)]);
+    await clickTestId(B.app, "online-resign");
+    await clickTestId(B.app, "online-resign-confirm");
+    // A offers a draw on two; B accepts.
+    await Promise.all([showBoard(A.app, two), showBoard(B.app, two)]);
+    await clickTestId(A.app, "online-offer-draw");
+    await waitForTestId(B.app, "online-draw-offer");
+    await clickTestId(B.app, "online-draw-accept");
+    // A resigns on three and asks for a rematch; B accepts: a new game there, colours swapped.
+    await Promise.all([showBoard(A.app, three), showBoard(B.app, three)]);
+    await clickTestId(A.app, "online-resign");
+    await clickTestId(A.app, "online-resign-confirm");
+    await clickTestId(A.app, "online-card-rematch");
+    await clickTestId(B.app, "online-rematch-accept");
+    expect(Date.now() - startedAt, "the three ends came within seconds").toBeLessThan(30_000);
+    // Seen from board four: each small board says its result, the same way round on both apps.
+    await Promise.all([showBoard(A.app, four), showBoard(B.app, four)]);
+    await waitForState(A, one, "You won");
+    await waitForState(B, one, "Your friend won");
+    await waitForState(A, two, "Draw");
+    await waitForState(B, two, "Draw");
+    // The rematch on three: B plays White now, so it is B's move.
+    await waitForState(A, three, "Friend's move");
+    await waitForState(B, three, "Your move");
+    // Board four untouched: its two moves, A to move, the game going on.
+    expect(await moves(A.app)).toEqual(await moves(B.app));
+    expect(await moves(A.app)).toHaveLength(2);
+    await playOn(A, B, four, RUY.slice(2, 4), A);
+    for (const [name] of lines) await expectSameBoard(A, B, name);
+    // Final in Games on both apps: the two ended games and the one resigned before its rematch.
+    type Row = { onlineGameId: string | null; status: string; result: string };
+    const finished = async (seat: Seat) => {
+      let results: string[] = [];
+      await seat.app
+        .waitUntil(
+          async () => {
+            const rows = (await invoke<Row[]>(seat.app, "games_list", { limit: 50, offset: 0 })) ?? [];
+            results = rows
+              .filter((r) => r.onlineGameId !== null && r.status === "finished")
+              .map((r) => r.result)
+              .sort();
+            return results.length === 3;
+          },
+          { timeout: 20_000 },
+        )
+        .catch(() => undefined);
+      return results;
+    };
+    // One: B resigned (A, White, won 1-0); two: drawn; three: A resigned (Black won 0-1).
+    expect(await finished(A)).toEqual(["0-1", "1-0", "1/2-1/2"]);
+    expect(await finished(B)).toEqual(["0-1", "1-0", "1/2-1/2"]);
+  }, 300_000);
+
+  it("E8: a flag falls on a board that is not the main board: its small board says so on both apps; the main board stays, and its game goes on", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    // A one-minute board: the clocks run from White's first move; then it is A's (White's) move.
+    const fast = await startBoard(A, B, "white", { minutes: 1, increment: 0 });
+    await playOn(A, B, fast, RUY.slice(0, 2), A);
+    // A ten-minute board, the main one on both apps from now on.
+    const slow = await startBoard(A, B);
+    await playOn(A, B, slow, QUEENS.slice(0, 2), A);
+    // A's minute on the fast board runs out there (B's app claims it), while A plays on the slow one.
+    await waitForState(A, fast, "Your friend won", 120_000);
+    await waitForState(B, fast, "You won", 30_000);
+    for (const seat of [A, B]) expect(await mainBoard(seat.app), seat.label).toBe(slow);
+    await expectSameBoard(A, B, fast);
+    await playOn(A, B, slow, QUEENS.slice(2, 4), A);
+    await expectSameBoard(A, B, slow);
+  }, 300_000);
+
+  it("E10: A's window is closed with its close button with three boards going: it asks first, for all three; reopened, the three reconnect and go on", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const names = [await startBoard(A, B), await startBoard(A, B), await startBoard(A, B)];
+    const lines = [RUY, QUEENS, ENGLISH];
+    for (const [i, name] of names.entries()) await playOn(A, B, name, (lines[i] as Line).slice(0, 2), A);
+    // The close button (WM_DELETE_WINDOW): the app asks first, for its three games.
+    expect(await closeWindowByTitle("8th Rank — A")).toBe(1);
+    await waitForText(A.app, "online-close-confirm", "Leave your 3 online games? Your clocks keep running.");
+    // Closed: the click ends the app, so WebDriver's session ends before it can answer.
+    await clickTestId(A.app, "online-close-confirm-button").catch((err: unknown) => {
+      if (!/invalid session id|session deleted|terminated/i.test(String(err))) throw err;
+    });
+    await waitForText(B.app, "online-connection", /Your friend is away/, 30_000);
+    for (const name of names.slice(0, 2)) await waitForState(B, name, "Friend away");
+    expect(await closeWindowByTitle("8th Rank — A")).toBe(0);
+    // Opened again on the same data: back to the three games, each where it was.
+    await restart(A);
+    await waitForTestId(A.app, "online-return", 30_000);
+    expect(await text(A.app, '[data-testid="online-return"]')).toContain(
+      "Your 3 online games are still going",
+    );
+    await clickTestId(A.app, "online-return-button");
+    await waitForTestId(A.app, "online-game", 30_000);
+    expect((await boardIds(A)).map((g) => g.name)).toEqual(names);
+    for (const [i, name] of names.entries()) await playOn(A, B, name, (lines[i] as Line).slice(2, 4), A);
+    for (const name of names) await expectSameBoard(A, B, name);
+  }, 300_000);
+
+  it("E11: the board check fails on one board: only that board stops, saying why on both apps; the others go on", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const [one, two, three] = [await startBoard(A, B), await startBoard(A, B), await startBoard(A, B)] as [
+      string,
+      string,
+      string,
+    ];
+    await playOn(A, B, one, RUY.slice(0, 2), A);
+    await playOn(A, B, two, QUEENS.slice(0, 2), A);
+    await playOn(A, B, three, ENGLISH.slice(0, 2), A);
+    // A test hook of the online-test build only: A's next move on board two claims a wrong board,
+    // as a broken or changed app's would.
+    const id = (await boardIds(A)).find((g) => g.name === two)?.id;
+    expect(id, "A holds board two").toBeDefined();
+    expect(await invoke(A.app, "online_test_corrupt_board", { id })).toBeNull();
+    await Promise.all([showBoard(A.app, two), showBoard(B.app, two)]);
+    await playMove(A.app, "c2", "c4");
+    const title = "Your boards don't match: the game stops.";
+    await waitForText(B.app, "online-mismatch", title, 30_000);
+    await waitForText(A.app, "online-mismatch", title, 30_000);
+    // A real mismatch is a bug worth hearing of: each app asks to send a report (not sent here).
+    for (const seat of [A, B]) {
+      await waitForText(seat.app, "error-report-dialog", "Something went wrong in Online", 30_000);
+      await clickButton(seat.app, "Don't send");
+      await seat.app.waitUntil(async () => !(await exists(seat.app, "error-report-dialog")), {
+        timeout: 10_000,
+        timeoutMsg: `${seat.label}'s report question did not go away`,
+      });
+    }
+    await expectSameBoard(A, B, two);
+    // The other two boards go on as before, and say board two stopped.
+    await playOn(A, B, one, RUY.slice(2, 4), A);
+    await playOn(A, B, three, ENGLISH.slice(2, 4), A);
+    for (const name of [one, three]) await expectSameBoard(A, B, name);
+    await waitForState(A, two, title);
+    await waitForState(B, two, title);
   }, 300_000);
 
   it("E5: A is closed and opened again with three boards going on: each reconnects by itself; positions, clocks and chat are as before", async () => {
