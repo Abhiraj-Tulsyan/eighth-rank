@@ -109,6 +109,8 @@ describe("fewest moves between two squares", () => {
     }
   });
 
+  // Every pair of squares: 8,064 searches. Under 0.5 s here, but 5.3 s on GitHub's Windows machine
+  // with coverage and the other test files running, past the 5 s a test gets by default.
   it("for a rook and a queen: one on a shared line, otherwise two", () => {
     for (const a of ALL_SQUARES) {
       for (const b of ALL_SQUARES) {
@@ -118,7 +120,7 @@ describe("fewest moves between two squares", () => {
         expect(distance("queen", a, b)).toBe(rookLine || df(a, b) === dr(a, b) ? 1 : 2);
       }
     }
-  });
+  }, 30_000);
 
   it("for a king: the larger of the file and rank distances", () => {
     for (const a of ALL_SQUARES) {
