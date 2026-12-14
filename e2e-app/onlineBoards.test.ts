@@ -1,31 +1,39 @@
 /**
  * Several online boards between real apps (docs/online-multi-game-plan.md §16,
- * flows E1, E2, E3, E4, E5, E7, E8, E9, E10, E11, E14): the online-test build, each app through its own
+ * flows E1 to E11, E14, E15, and a code waiting through a restart): the online-test build, each app through its own
  * chaos proxy to a local relay in `wrangler dev`, new apps on new data folders
  * for each test (e2e-app/online.ts). Boards are told apart by their names: the
  * code's first group, the same on both apps.
  *
  * Run with `pnpm e2e:online` (it builds the online-test app first).
  */
+import { Chess } from "chessops/chess";
+import { parseSan } from "chessops/san";
+import { makeSquare } from "chessops/util";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeWindowByTitle } from "../scripts/online/x11.mjs";
 import { clickButton, moves, playMove, text } from "./driver";
 import {
   boardIds,
   boardState,
+  chooseSegment,
   clickTestId,
   connectionLine,
+  createGame,
   exists,
   expectSameBoard,
   invoke,
   mainBoard,
   type Online,
   openChat,
+  openOnline,
   restart,
   type Seat,
+  sayInChat,
   showBoard,
   startBoard,
   startOnline,
+  waitForChat,
   waitForMoves,
   waitForTestId,
   waitForText,
@@ -107,6 +115,46 @@ async function waitForState(seat: Seat, name: string, words: string, timeout = 3
     .catch(() => {
       throw new Error(`${seat.label}'s board ${name} never said "${words}"; it said "${last}"`);
     });
+}
+
+/** What a friend who types a code that no longer waits is told (src/features/online/messages.ts). */
+const EXPECTED_GONE = "This code is not in use. Ask your friend for a new one.";
+
+/** A seeded random number generator (mulberry32): a soak run can be replayed by its seed. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The position after the moves a board shows (in SAN), by the rules of chess (chessops). */
+function positionAfter(sans: string[]): Chess {
+  const pos = Chess.default();
+  for (const san of sans) {
+    const move = parseSan(pos, san);
+    if (!move) throw new Error(`${san} is not a move after ${sans.join(" ")}`);
+    pos.play(move);
+  }
+  return pos;
+}
+
+/** A random legal move as [from, to]: no promotion and no castling (each asks more of the board). */
+function randomMove(pos: Chess, random: () => number): [string, string] | null {
+  const choices: [string, string][] = [];
+  for (const [from, tos] of pos.allDests()) {
+    const role = pos.board.get(from)?.role;
+    for (const to of tos) {
+      if (role === "pawn" && (to >> 3 === 7 || to >> 3 === 0)) continue;
+      if (role === "king" && Math.abs((to & 7) - (from & 7)) > 1) continue;
+      choices.push([makeSquare(from), makeSquare(to)]);
+    }
+  }
+  return choices.length > 0 ? (choices[Math.floor(random() * choices.length)] as [string, string]) : null;
 }
 
 /** Waits until the board `seat` shows is connected (its line under the players says so). */
@@ -545,6 +593,127 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     await waitForState(A, two, title);
     await waitForState(B, two, title);
   }, 300_000);
+
+  it("E6: chat on two boards with the same friend at the same moment: each board's chat holds only its own lines; ending one leaves the other open", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const [one, two] = [await startBoard(A, B), await startBoard(A, B)] as [string, string];
+    for (const name of [one, two]) {
+      await Promise.all([showBoard(A.app, name), showBoard(B.app, name)]);
+      await openChat(A.app, B.app);
+    }
+    // At the same moment: A writes on board one, B on board two.
+    await Promise.all([showBoard(A.app, one), showBoard(B.app, two)]);
+    await Promise.all([sayInChat(A.app, "On one, from A"), sayInChat(B.app, "On two, from B")]);
+    await waitForChat(A.app, ["You: On one, from A"]);
+    await waitForChat(B.app, ["You: On two, from B"]);
+    // Each board's chat, on the other app, holds only its own line.
+    await Promise.all([showBoard(A.app, two), showBoard(B.app, one)]);
+    await waitForChat(A.app, ["Friend: On two, from B"]);
+    await waitForChat(B.app, ["Friend: On one, from A"]);
+    // A ends the chat on board one: closed there on both apps; board two's stays open on both.
+    await showBoard(A.app, one);
+    await clickTestId(A.app, "online-chat-end");
+    for (const seat of [A, B]) await waitForTestId(seat.app, "online-chat-invite", 30_000);
+    await Promise.all([showBoard(A.app, two), showBoard(B.app, two)]);
+    for (const seat of [A, B]) await waitForTestId(seat.app, "online-chat-input", 30_000);
+    await sayInChat(B.app, "Still here");
+    await waitForChat(A.app, ["Friend: On two, from B", "Friend: Still here"]);
+    for (const name of [one, two]) await expectSameBoard(A, B, name);
+  }, 300_000);
+
+  it("a code waiting for its friend when the app closes: after the restart it is gone, the friend who types it is told so, and the game goes on", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const game = await startBoard(A, B);
+    await playOn(A, B, game, RUY.slice(0, 2), A);
+    // A makes a second code and keeps it waiting.
+    const code = await createGame(A.app);
+    await clickButton(A.app, "Done");
+    await waitForTestId(A.app, "online-waiting-codes");
+    // A is closed and opened again.
+    await restart(A);
+    await waitForTestId(A.app, "online-return", 30_000);
+    expect(await text(A.app, '[data-testid="online-return"]')).toContain("still going");
+    await clickTestId(A.app, "online-return-button");
+    await waitForTestId(A.app, "online-game", 30_000);
+    // The code no longer waits: no list, only the game's board.
+    expect(await exists(A.app, "online-waiting-codes")).toBe(false);
+    expect((await boardIds(A)).map((g) => g.name)).toEqual([game]);
+    // B types the code: told it cannot be used.
+    await openOnline(B.app);
+    await chooseSegment(B.app, "Create or join", "Join a game");
+    const box = await B.app.$('[data-testid="online-code-input"]');
+    await box.waitForDisplayed({ timeout: 10_000 });
+    await box.setValue(code);
+    await clickTestId(B.app, "online-find");
+    const said = await waitForText(B.app, "online-join-ended", /./, 30_000);
+    console.warn(`[real-app] a code given up by a closed app, typed by the friend: ${said}`);
+    expect(said).toContain(EXPECTED_GONE);
+    // The note offers Enter another code and the window's close button; Escape closes it.
+    await B.app.keys("Escape");
+    await B.app.waitUntil(async () => !(await exists(B.app, "online-join-ended")), {
+      timeout: 10_000,
+      timeoutMsg: "the Join window did not close",
+    });
+    // The game goes on.
+    await playOn(A, B, game, RUY.slice(2, 4), A);
+    await expectSameBoard(A, B, game);
+  }, 300_000);
+
+  it("E15: a soak: three apps, ten boards, random legal moves, single rooms cut at random; every board the same on both of its apps at the end", async () => {
+    online = await startOnline({ third: true });
+    const { A, B } = online;
+    const C = online.C as Seat;
+    const seed = Number(process.env.E2E_SOAK_SEED ?? 15);
+    const steps = Number(process.env.E2E_SOAK_STEPS ?? 60);
+    const random = mulberry32(seed);
+    console.warn(`[real-app] soak: seed ${seed}, ${steps} steps`);
+    // Ten boards: A–B four, A–C three, B–C three (the maker plays White).
+    const boards: { name: string; white: Seat; black: Seat; plies: number; over: boolean }[] = [];
+    for (const [white, black, count] of [
+      [A, B, 4],
+      [A, C, 3],
+      [B, C, 3],
+    ] as [Seat, Seat, number][]) {
+      for (let i = 0; i < count; i++)
+        boards.push({ name: await startBoard(white, black), white, black, plies: 0, over: false });
+    }
+    let cuts = 0;
+    for (let step = 0; step < steps; step++) {
+      const board = boards[Math.floor(random() * boards.length)] as (typeof boards)[number];
+      if (board.over) continue;
+      // Now and then one side's connection to this room only is cut for a few seconds.
+      if (random() < 0.15) {
+        const side = random() < 0.5 ? board.white : board.black;
+        side.proxy.offline(2 + Math.floor(random() * 4), { room: board.name });
+        cuts++;
+      }
+      await Promise.all([showBoard(board.white.app, board.name), showBoard(board.black.app, board.name)]);
+      const pos = positionAfter(await moves(board.white.app));
+      const move = pos.isEnd() ? null : randomMove(pos, random);
+      if (!move) {
+        board.over = true;
+        continue;
+      }
+      const [mover, other] = pos.turn === "white" ? [board.white, board.black] : [board.black, board.white];
+      await playMove(mover.app, move[0], move[1]);
+      board.plies++;
+      await waitForMoves(other.app, board.plies, 60_000);
+    }
+    console.warn(
+      `[real-app] soak: ${boards.reduce((n, b) => n + b.plies, 0)} moves on ${boards.length} boards, ${cuts} rooms cut`,
+    );
+    expect(cuts, "rooms were cut along the way").toBeGreaterThan(0);
+    // Every board: the same game on both of its apps, with exactly the moves played on it.
+    for (const board of boards) {
+      const log = await expectSameBoard(board.white, board.black, board.name, 60_000);
+      expect(
+        log.entries.filter((e) => (e.message as { type: string }).type === "move"),
+        board.name,
+      ).toHaveLength(board.plies);
+    }
+  }, 900_000);
 
   it("E5: A is closed and opened again with three boards going on: each reconnects by itself; positions, clocks and chat are as before", async () => {
     online = await startOnline();
