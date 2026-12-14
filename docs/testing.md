@@ -472,10 +472,11 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   acknowledged), and no app or Stockfish of the build may be left running (checked by program
   path in `/proc`). `pnpm e2e:app` skips this file (it needs `E2E_APP_ONLINE=1`).
   It also runs `e2e-app/onlineBoards.test.ts`, several boards at once (docs/online-testing.md
-  §6.5, flows E1, E2, E3, E5, E9): three boards between A and B, two apps and a third (C, on
-  **4464/4465**), one room cut by its proxy while the others play, A restarted with three
-  boards, and ten boards with Add board greyed out; each pair of apps' logs is compared per
-  game.
+  §6.5, flows E1, E2, E3, E4, E5, E9, E14): three boards between A and B, two apps and a third
+  (C, on **4464/4465**), one room cut by its proxy while the others play, every room cut at once
+  (a network change) with a move made on each side meanwhile, A restarted with three boards, the
+  relay restarted with three boards, and ten boards with Add board greyed out; each pair of
+  apps' logs is compared per game.
 - `pnpm online:soak [--minutes 10] [--seed N] [--app-a <binary> --app-b <binary>]`: two apps play
   random legal games for the given time while the proxies break their connections at random
   (seeded); after each game and at the end both apps must agree. A and B can be two different

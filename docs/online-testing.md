@@ -746,9 +746,13 @@ windows are kept when a flow fails.
 in both apps; the small boards and badges agree), E2 (three apps: A plays two boards with B
 and one with C; a chat on one board never shows on another), E3 (A's connection to one room
 is cut for 20 s while the others play at their usual pace: only that board shows
-Reconnecting, then catches up), E5 (A closed and opened again with three boards going on:
-each reconnects by itself; moves, clocks and chat are as before) and E9 (ten boards: Add
-board greyed out with its message; the ten keep playing). Boards are told apart by their
+Reconnecting, then catches up), E4 (A's network drops every room at once for 10 s, as when
+it changes; A moves on one board and B on another meanwhile: every board reconnects by
+itself, both moves arrive once), E5 (A closed and opened again with three boards going on:
+each reconnects by itself; moves, clocks and chat are as before), E9 (ten boards: Add
+board greyed out with its message; the ten keep playing) and E14 (the relay restarts with
+three boards in play: each app opens every room again by itself; the games go on with the
+same clocks on both apps). Boards are told apart by their
 default names (the code's first group, the same on both apps), and each pair of apps' logs is
 compared per game (`online_test_log` with the game's id). A third app (C) gets the driver
 ports 4464/4465. E3 uses the proxy's offline for one room: `offline(seconds, {room})`

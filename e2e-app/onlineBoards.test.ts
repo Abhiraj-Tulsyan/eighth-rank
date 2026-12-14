@@ -1,6 +1,6 @@
 /**
  * Several online boards between real apps (docs/online-multi-game-plan.md §16,
- * flows E1, E2, E3, E5, E9): the online-test build, each app through its own
+ * flows E1, E2, E3, E4, E5, E9, E14): the online-test build, each app through its own
  * chaos proxy to a local relay in `wrangler dev`, new apps on new data folders
  * for each test (e2e-app/online.ts). Boards are told apart by their names: the
  * code's first group, the same on both apps.
@@ -103,6 +103,24 @@ async function waitForState(seat: Seat, name: string, words: string, timeout = 3
     )
     .catch(() => {
       throw new Error(`${seat.label}'s board ${name} never said "${words}"; it said "${last}"`);
+    });
+}
+
+/** Waits until the board `seat` shows is connected (its line under the players says so). */
+async function waitForConnected(seat: Seat, timeout = 60_000): Promise<void> {
+  let last = "";
+  await seat.app
+    .waitUntil(
+      async () => {
+        last = await connectionLine(seat.app);
+        return last.startsWith("Connected");
+      },
+      { timeout },
+    )
+    .catch(async () => {
+      throw new Error(
+        `${seat.label}'s board ${await mainBoard(seat.app)} never connected; it said "${last}"`,
+      );
     });
 }
 
@@ -296,6 +314,76 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     await playOn(A, B, two, QUEENS.slice(2, 4), A);
     for (const name of [one, two, three]) await expectSameBoard(A, B, name);
     expect(A.proxy.status().counters.refused).toBeGreaterThan(0);
+  }, 300_000);
+
+  it("E14: the relay restarts with three boards in play: each board finds it again by itself; no move lost or doubled; the clocks agree", async () => {
+    online = await startOnline();
+    const { A, B, relay } = online;
+    const names = [await startBoard(A, B), await startBoard(A, B), await startBoard(A, B)];
+    const lines = [RUY, QUEENS, ENGLISH];
+    for (const [i, name] of names.entries()) await playOn(A, B, name, (lines[i] as Line).slice(0, 2), A);
+    const before = [A.proxy.status().counters.connections, B.proxy.status().counters.connections];
+    // The relay goes down and comes back on the same address (wrangler stopped and started again).
+    await relay.restart();
+    for (const [i, name] of names.entries()) {
+      await Promise.all([showBoard(A.app, name), showBoard(B.app, name)]);
+      await waitForConnected(A);
+      await waitForConnected(B);
+      // The game goes on where it was, with the same clocks on both apps.
+      await playOn(A, B, name, (lines[i] as Line).slice(2, 4), A);
+      const [a, b] = [await clocks(A), await clocks(B)];
+      expect(Math.abs(a[0] - b[0]), `${name}: White's clock`).toBeLessThanOrEqual(2);
+      expect(Math.abs(a[1] - b[1]), `${name}: Black's clock`).toBeLessThanOrEqual(2);
+    }
+    for (const name of names) await expectSameBoard(A, B, name);
+    // Each of the three rooms was opened again by each app.
+    expect(A.proxy.status().counters.connections - (before[0] as number)).toBeGreaterThanOrEqual(3);
+    expect(B.proxy.status().counters.connections - (before[1] as number)).toBeGreaterThanOrEqual(3);
+  }, 300_000);
+
+  it("E4: A's network drops every board at once and comes back (a network change): each board returns by itself; a move made on each side meanwhile arrives once", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const [one, two, three] = [await startBoard(A, B), await startBoard(A, B), await startBoard(A, B)] as [
+      string,
+      string,
+      string,
+    ];
+    // A (White) to move on boards one and two, B on board three.
+    await playOn(A, B, one, RUY.slice(0, 2), A);
+    await playOn(A, B, two, QUEENS.slice(0, 2), A);
+    await playOn(A, B, three, ENGLISH.slice(0, 3), A);
+    await Promise.all([showBoard(A.app, one), showBoard(B.app, three)]);
+    const before = A.proxy.status().counters.connections;
+    // A's network is gone for 10 s: every room's connection reset, new ones refused; A notices.
+    A.proxy.offline(10);
+    await A.app.waitUntil(async () => !(await connectionLine(A.app)).startsWith("Connected"), {
+      timeout: 15_000,
+      timeoutMsg: "A never noticed its network was gone",
+    });
+    // Meanwhile A moves on board one (it waits to be sent), and B on board three (it waits for A).
+    await playMove(A.app, "g1", "f3");
+    await playMove(B.app, "g8", "f6");
+    // Back: every board reconnects by itself, and both moves are on both apps, once each.
+    for (const [name, plies] of [
+      [one, 3],
+      [two, 2],
+      [three, 4],
+    ] as [string, number][]) {
+      await Promise.all([showBoard(A.app, name), showBoard(B.app, name)]);
+      await waitForConnected(A);
+      await waitForMoves(A.app, plies, 30_000);
+      await waitForMoves(B.app, plies, 30_000);
+      expect(await moves(A.app), name).toEqual(await moves(B.app));
+      expect(await moves(A.app), name).toHaveLength(plies);
+    }
+    expect(A.proxy.status().counters.refused, "A's connections were refused while away").toBeGreaterThan(0);
+    expect(A.proxy.status().counters.connections - before).toBeGreaterThanOrEqual(3);
+    // And they go on.
+    await playOn(A, B, one, RUY.slice(3, 5), A);
+    await playOn(A, B, two, QUEENS.slice(2, 4), A);
+    await playOn(A, B, three, ENGLISH.slice(4, 6), A);
+    for (const name of [one, two, three]) await expectSameBoard(A, B, name);
   }, 300_000);
 
   it("E5: A is closed and opened again with three boards going on: each reconnects by itself; positions, clocks and chat are as before", async () => {
