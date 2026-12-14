@@ -18,11 +18,21 @@
  * `removeSecrets()` deletes the file (the run folder may be kept).
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, startGroup, stopGroup, waitFor } from "./processes.mjs";
+import { freePorts, startGroup, stopGroup, waitFor } from "./processes.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const RELAY_DIR = join(ROOT, "workers", "online-relay");
@@ -114,6 +124,7 @@ export async function startRelay({
   connectionsPerMinute,
   readyMs = 60_000,
   voice = null,
+  pickPorts = freePorts,
 } = {}) {
   if (!relayAvailable())
     throw new Error(
@@ -121,7 +132,7 @@ export async function startRelay({
     );
   mkdirSync(join(runDir, "home"), { recursive: true });
   mkdirSync(join(runDir, "config"), { recursive: true });
-  const relayPort = port || (await freePort());
+  let relayPort = port;
   writeFileSync(
     join(runDir, "wrangler.toml"),
     devConfig(readFileSync(join(RELAY_DIR, "wrangler.toml"), "utf8"), { connectionsPerMinute }),
@@ -137,49 +148,64 @@ export async function startRelay({
   const logFile = join(runDir, "relay.log");
   let child = null;
 
-  async function start() {
-    const log = openSync(logFile, "a");
-    child = startGroup(
-      process.execPath,
-      [
-        WRANGLER,
-        "dev",
-        "--local",
-        "--config",
-        join(runDir, "wrangler.toml"),
-        "--ip",
-        "127.0.0.1",
-        "--port",
-        String(relayPort),
-        "--inspector-port",
-        String(await freePort()),
-        "--persist-to",
-        join(runDir, "state"),
-        "--show-interactive-dev-session=false",
-        "--log-level",
-        "warn",
-      ],
-      { cwd: runDir, env: wranglerEnv(runDir), stdio: ["ignore", log, log] },
-    );
-    closeSync(log);
-    const started = child;
-    try {
-      await waitFor(
-        async () => {
-          if (started.exitCode !== null) throw new Error(`wrangler stopped (exit ${started.exitCode})`);
-          return (await httpStatus(relayPort)) !== null;
-        },
-        `the relay on port ${relayPort}`,
-        readyMs,
+  /**
+   * Starts wrangler on the relay's port (picked free at the first start unless
+   * given; a restart keeps it) and a free inspector port. A port picked free
+   * can be taken before wrangler opens it (by another process, or by an
+   * outgoing connection, which draws from the same range): a start that finds
+   * one taken tries again with newly picked ports, three times at most.
+   */
+  async function start(first) {
+    for (let attempt = 1; ; attempt++) {
+      const [picked, inspector] = await pickPorts(2);
+      if (first && !port) relayPort = picked;
+      const from = existsSync(logFile) ? statSync(logFile).size : 0;
+      const log = openSync(logFile, "a");
+      child = startGroup(
+        process.execPath,
+        [
+          WRANGLER,
+          "dev",
+          "--local",
+          "--config",
+          join(runDir, "wrangler.toml"),
+          "--ip",
+          "127.0.0.1",
+          "--port",
+          String(relayPort),
+          "--inspector-port",
+          String(inspector),
+          "--persist-to",
+          join(runDir, "state"),
+          "--show-interactive-dev-session=false",
+          "--log-level",
+          "warn",
+        ],
+        { cwd: runDir, env: wranglerEnv(runDir), stdio: ["ignore", log, log] },
       );
-    } catch (err) {
-      await stopGroup(started);
-      const tail = readFileSync(logFile, "utf8").split("\n").slice(-30).join("\n");
-      throw new Error(`${err instanceof Error ? err.message : err}\n--- ${logFile} ---\n${tail}`);
+      closeSync(log);
+      const started = child;
+      try {
+        await waitFor(
+          async () => {
+            if (started.exitCode !== null) throw new Error(`wrangler stopped (exit ${started.exitCode})`);
+            return await relayAnswers(relayPort);
+          },
+          `the relay on port ${relayPort}`,
+          readyMs,
+        );
+        return;
+      } catch (err) {
+        await stopGroup(started);
+        const said = readFileSync(logFile, "utf8").slice(from);
+        if (attempt < 3 && said.includes("Address already in use")) continue;
+        const tail = said.split("\n").slice(-30).join("\n");
+        throw new Error(`${err instanceof Error ? err.message : err}\n--- ${logFile} ---\n${tail}`);
+      }
     }
   }
 
-  await start();
+  await start(true);
   return {
     url: `ws://127.0.0.1:${relayPort}`,
     port: relayPort,
@@ -190,7 +216,7 @@ export async function startRelay({
     /** Stops wrangler (the clients see 1006) and starts it again on the same port with the same secrets. */
     async restart() {
       await stopGroup(child);
-      await start();
+      await start(false);
     },
     async stop() {
       await stopGroup(child);
@@ -203,15 +229,24 @@ export async function startRelay({
   };
 }
 
-/** The HTTP status of GET / on the relay, or null when nothing answers. */
-function httpStatus(port) {
+/**
+ * Whether the relay answers on `port`: GET / gets its own 404 (`{"error":"not
+ * found"}`), not just any answer (another program on the port, such as one of
+ * wrangler's own servers saying Forbidden, is never taken for the relay).
+ */
+function relayAnswers(port) {
   return new Promise((done) => {
     const req = request({ host: "127.0.0.1", port, path: "/", timeout: 2_000 }, (res) => {
-      res.resume();
-      done(res.statusCode ?? null);
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        body += chunk;
+      });
+      res.on("end", () => done(res.statusCode === 404 && body.includes('"not found"')));
+      res.on("error", () => done(false));
     });
     req.on("timeout", () => req.destroy());
-    req.on("error", () => done(null));
+    req.on("error", () => done(false));
     req.end();
   });
 }

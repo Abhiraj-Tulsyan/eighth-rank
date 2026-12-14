@@ -527,6 +527,16 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       playTone(MIC2_FEED, B_HZ);
       playTone(MIC3_FEED, C_HZ);
     }
+    /**
+     * Waits until `seat` shows its friend speaking on the board it shows: the friend's tone arrives
+     * (each microphone plays its own pitch). A call's sound starts a moment after the call is on,
+     * longer on a busy computer, so the sound is measured only then.
+     */
+    const hearsFriend = (seat: Seat) =>
+      seat.app.waitUntil(
+        () => seat.app.$('[data-testid="online-call-level-friend"] [data-state="speaking"]').isExisting(),
+        { timeout: 30_000, timeoutMsg: `${seat.label} never heard its friend` },
+      );
     const talk = async (caller: Seat, friend: Seat, board: string) => {
       await Promise.all([showBoard(caller.app, board), showBoard(friend.app, board)]);
       await clickTestId(caller.app, "online-call-talk");
@@ -536,6 +546,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
         waitForTestId(caller.app, "online-call-on", 30_000),
         waitForTestId(friend.app, "online-call-on", 30_000),
       ]);
+      if (pitched) await Promise.all([hearsFriend(caller), hearsFriend(friend)]);
     };
     /** What the shared speaker (A and C) and B's own speaker hold now. */
     const listen = async () =>
@@ -547,7 +558,6 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
         : null;
     // A and B in a call on their board.
     await talk(A, B, ab);
-    await new Promise((r) => setTimeout(r, 1_500));
     const first = await listen();
     // On the A–C board, A cannot call while its voice is on with B: it says so.
     await showBoard(A.app, ac);
@@ -559,7 +569,6 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     await clickTestId(A.app, "online-call-voice");
     await waitForText(B.app, "online-call-paused", "On hold: your friend paused this call.", 30_000);
     await talk(A, C, ac);
-    await new Promise((r) => setTimeout(r, 1_500));
     const second = await listen();
     // Back to B: A pauses C and turns B on again (no new Accept).
     await clickTestId(A.app, "online-call-voice");
@@ -570,7 +579,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
       timeout: 30_000,
       timeoutMsg: "B still shows the call on hold",
     });
-    await new Promise((r) => setTimeout(r, 1_500));
+    if (pitched) await Promise.all([hearsFriend(A), hearsFriend(B)]);
     const third = await listen();
     if (first && second && third) {
       const at = (r: Record<number, Heard>, hz: number) => r[hz] as Heard;

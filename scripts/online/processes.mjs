@@ -11,15 +11,41 @@ import { join } from "node:path";
 const isWindows = process.platform === "win32";
 
 /** A port that was free a moment ago (the system picks it). */
-export function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
+export async function freePort() {
+  return (await freePorts(1))[0];
+}
+
+/**
+ * Ports are picked between these: below every system's automatic ports (from
+ * 32768 on Linux, 49152 on macOS and Windows), which the system hands to any
+ * "any free port" socket and to every outgoing connection; a port picked here
+ * and closed again is not handed to them before the program it is for opens it.
+ */
+const PICK_FROM = 20_000;
+const PICK_TO = 32_000;
+
+/**
+ * `count` different ports free on 127.0.0.1 now (each held open until all are
+ * picked). Only free now: a program that opens one later can still find it
+ * taken by another program that picked it too, so starts check (relay.mjs).
+ */
+export async function freePorts(count) {
+  const servers = [];
+  try {
+    for (let tries = 0; servers.length < count && tries < 200; tries++) {
+      const port = PICK_FROM + Math.floor(Math.random() * (PICK_TO - PICK_FROM));
+      const server = createServer();
+      const open = await new Promise((resolve) => {
+        server.once("error", () => resolve(false));
+        server.listen(port, "127.0.0.1", () => resolve(true));
+      });
+      if (open) servers.push(server);
+    }
+    if (servers.length < count) throw new Error(`no ${count} free ports between ${PICK_FROM} and ${PICK_TO}`);
+    return servers.map((s) => s.address().port);
+  } finally {
+    await Promise.all(servers.map((s) => new Promise((done) => s.close(() => done()))));
+  }
 }
 
 /** Whether something listens on 127.0.0.1:`port`. */

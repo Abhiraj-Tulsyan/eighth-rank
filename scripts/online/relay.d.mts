@@ -37,4 +37,6 @@ export function startRelay(options: {
   connectionsPerMinute?: number;
   readyMs?: number;
   voice?: VoiceSettings | null;
+  /** How ports are picked free (tests hand out taken ones first). */
+  pickPorts?: (count: number) => Promise<number[]>;
 }): Promise<LocalRelay>;

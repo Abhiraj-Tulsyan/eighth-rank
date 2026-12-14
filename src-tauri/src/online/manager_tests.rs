@@ -1738,7 +1738,9 @@ async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
             (worst, held)
         };
         let ((), (worst, held)) = tokio::join!(busy, measure);
-        assert!(worst < Duration::from_millis(100), "a move took {worst:?}");
+        // A move held behind game 2 would take its 1 s wait (disk or line); half of that tells
+        // one apart from a busy computer's timer steps (about 16 ms each on Windows).
+        assert!(worst < Duration::from_millis(500), "a move took {worst:?}");
         assert_eq!(
             held, 0,
             "the map's lock was held while a game waited on its disk"

@@ -706,7 +706,8 @@ so the CI layer stays near 2 minutes on CI's Linux runner.
 
 **Set-up for each test** (nothing shared; stopped by process id afterwards):
 
-- `wrangler dev` on a free port, with its own `--persist-to` folder and a test secret.
+- `wrangler dev` on a free port (picked below the system's automatic ports; a start that finds
+  one taken tries others), with its own `--persist-to` folder and a test secret.
 - Two Node chaos proxies, one per app.
 - Two `tauri-driver` pairs: 4460/4461 and 4462/4463.
 - Two fresh data folders, each with its own `EIGHTH_RANK_DATA_DIR` and

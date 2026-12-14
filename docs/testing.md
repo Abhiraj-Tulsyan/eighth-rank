@@ -444,8 +444,11 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   never gets the owner's Cloudflare settings).
 - `pnpm online:integration`: the real relay, two proxies and two fake apps (a game through both
   proxies with receipts and stamps, a receipt lost with its connection, offline and back with
-  the original stamp, half-open, a relay restart, codes not found and busy). Each test starts its
-  own relay on a free port.
+  the original stamp, half-open, a relay restart, codes not found and busy; ports taken by another
+  program). Each test starts its own relay on a free port, picked between 20000 and 32000: below
+  the system's automatic ports, which wrangler's own servers and every outgoing connection draw
+  from, so none of them takes it before wrangler opens it. A start that still finds a port taken
+  tries again with others, and only the relay's own answer (its 404 for `/`) counts as started.
 - `pnpm e2e:online` builds the online-test app and runs `e2e-app/online.test.ts` headless (Xvfb in
   the private D-Bus session, through `scripts/e2e-app.mjs`): two apps, each driven by its own
   `tauri-driver` on ports **4460/4461 (A) and 4462/4463 (B)**, never the main tests' 4444/4445
