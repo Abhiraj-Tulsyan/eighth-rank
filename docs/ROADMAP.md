@@ -33,22 +33,25 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | Version | What it brought |
 |---|---|
 | **0.1.0** | Play Stockfish at 8 levels, a free board, two players on one board, an analysis board with engine lines and an eval bar, move feedback from best to blunder, saved games, sounds, a local database that upgrades safely. |
-| **0.3.0** | Updates from inside the app, with a backup first. About 290,000 puzzles by level and theme. Learn: board vision drills, the opening list, endgames to play out, the World Championship games. Blindfold mode, and moves spoken and heard, with voice models that run on your computer. |
+| **0.3.0** | Updates from inside the app, with a backup first. 250,000+ chess puzzles by level and theme. Learn: board vision drills, the opening list, endgames to play out, the World Championship games. Blindfold mode, and moves spoken and heard, with voice models that run on your computer. |
 | **0.3.1, 0.3.2** | Error reports you choose to send; a faster, steadier connection for updates. |
 | **0.4.0** | Learn the basics (16 lessons on the rules, done on the board). Your mistakes become your puzzles, with spaced repetition. The safety view, and a coach that says in plain words why a move was a mistake. A review offered after each game. |
 | **0.4.1** | Learn in the menu: tactics and mates, checks and captures, remember a position, moves in your head, theoretical draws. |
 | **0.5.0** | A clear update dialog, critical updates, and play a friend on one computer, with clocks. |
 | **0.6.0** | **Play a friend online**: a code to share, end-to-end encrypted, no account; chat. Try moves on a Theoretical draws question; Report an issue. |
 | **0.7.0** | **Voice calls** in online games (echo cancelling, reconnects by itself, your choice of microphone and speaker). The board checked after every online move. Create your own puzzles. The 2026 World Championship match; World Rapid and Blitz. Request a feature; required updates; a Credits page. |
-| **0.8.0** *(ready, being tested)* | **Several online boards at once**, up to ten, with a live small board for each, "Next: your move", and a red phone when a friend calls on another board. **One call at a time**, with Voice off and Voice on. Each online game has an id both computers share. Games: search by name or id. |
+| **0.8.0** | **Play online chess with up to ten friends at once**: one game with each, the others in view and live, "Next: your move", and a red phone when a friend calls in another game. **Talk to one friend at a time**, with Voice off and Voice on. Each online game has an id both computers share. Games: search by name or id. |
 
 ## Next
 
-Not in a fixed order, except that live lessons come first.
+Not in a fixed order, except that group classes come first.
 
-- **0.9: live lessons.** A teacher and students on one board: write access for a student, a
-  puzzle whose solution only the teacher sees until revealed, a board for each student that
-  the teacher watches live, and a voice channel for the lesson. Never paid.
+- **0.9.0, being built: group classes and student boards.** A teacher and a group of students
+  in one live lesson: everyone sees the teacher's board as it is played, and the teacher can let
+  a student make the moves. The teacher sends a position to every student's own board and
+  watches all of them live while the students work it out. A puzzle whose solution only the
+  teacher sees until revealed, and a voice channel for the class. Free, with no account. Never
+  paid.
 - **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.
 - **Human-like opponents** (Maia, 1100 to 1900) and **Leela** at full strength, as optional
   downloads.

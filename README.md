@@ -5,14 +5,16 @@
 <h1 align="center">8th Rank</h1>
 
 <p align="center">
-  <b>A free, open-source chess trainer for Windows, macOS and Linux.</b><br/>
-  Play Stockfish, solve 290,000 puzzles, train board vision and blindfold chess by voice,<br/>
-  learn openings and endgames, and analyse your games.<br/>
-  Everything stays on your computer: offline, no account, no ads, no tracking.
+  <b>A free chess learning app and trainer for beginners and learners up to advanced players</b><br/>
+  Learn the rules step by step, solve 250,000+ chess puzzles, and play Stockfish at eight levels.<br/>
+  Play online chess with up to ten friends at once, with chat and voice calls.<br/>
+  A coach tells you in plain words why a move went wrong.<br/>
+  Free and open source: no account, no ads, no tracking.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><b>⬇ Download for Windows, macOS and Linux</b></a>
+  <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><b>⬇ Download 8th Rank for free</b></a><br/>
+  <sub>Windows · macOS · Linux</sub>
 </p>
 
 <p align="center">
@@ -37,8 +39,12 @@
 
 ## Why 8th Rank
 
-- **Learning first.** Playing against the computer, analysis with several engine lines, openings,
-  tactics and endgames, all built for improving. ([Roadmap](docs/ROADMAP.md))
+- **Learning first.** For beginners and learners up to advanced players: lessons on the rules,
+  a puzzle path, 250,000+ puzzles, a coach that explains every mistake, openings, endgames and
+  championship games, all built for getting better. ([Roadmap](docs/ROADMAP.md))
+- **Play together.** Play online chess with up to ten friends at once, one game with each, with
+  chat and voice calls. No account: a game code is all it takes. A teacher can play a whole
+  class at once.
 - **Yours, offline.** Everything is stored on your computer in one file. Nothing about you or
   your games is sent anywhere. The one thing 8th Rank fetches by itself is a small file from
   GitHub that names the newest version, once per start and only when you are online; you can
@@ -67,22 +73,34 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Safety view** (one click, next to the board): your pieces that can be taken for free are
   marked, and the opponent's threats are drawn as arrows.
 - **Your games, kept:** every game is saved automatically, an unfinished game resumes when you
-  reopen the app, and the Games page lets you continue, copy as PGN or delete. You choose how many
-  years to keep finished games.
+  reopen the app, and the Games page lets you search, continue, copy as PGN or delete. You choose
+  how many years to keep finished games.
 - **Play a friend here:** two people on one computer with a chess clock (3+2 to 30+0, your own
   time, or none), draws offered and accepted on the same screen, resign, loss on time (a draw when
   the other side cannot mate). No engine help; analyse the game afterwards.
-- **Play a friend online** (Beta): make a game, send your friend its code, and play with
-  a clock. Moves are encrypted on your computer and opened only on your friend's; the small relay
-  that passes them along keeps the time and stores nothing about you. Draw offers, resign,
-  rematch, a chat (encrypted, never saved, with Mute), and a line that says how the connection is
-  doing. Your friend never sees your IP address. Both of you need the newest version. What happens
-  to your data: [docs/online-privacy.md](docs/online-privacy.md).
+- **Play online chess with up to ten friends at once:** make a game, send your friend its code,
+  and play with a clock; press **+ Add board** to play more friends at the same time, one game
+  with each. You play one game in the middle, and the others stay in view on the right, live,
+  with a green ring wherever it is your move and **Next: your move** to go to the next one. Each
+  game has its own chat (by invitation, never saved) and its own voice call; you talk to one
+  friend at a time, and **Voice off** pauses a call without hanging up. Draw offers, resign,
+  rematch, and a line that says how the connection is doing. Moves, messages and voice are
+  encrypted on your computer and opened only on your friend's; the small relay that passes them
+  along keeps the time and stores nothing about you, and your friend never sees your IP address.
+  Both of you need the newest version. What happens to your data:
+  [docs/online-privacy.md](docs/online-privacy.md).
+
+<p align="center">
+  <img src="docs/assets/screenshot-online-friends.png" alt="Four online games at once: the game being played in the middle, and on the right three other games, each with its name, whose move it is and both clocks; one has a green ring and a red phone because that friend is calling" width="820" />
+</p>
+
 - **A free board** for trying ideas: move any piece for either side.
 - **Analysis board:** move both sides, see the engine's lines, keep side lines, load a FEN or PGN,
   or open a saved game.
-- **Puzzles:** about 290,000 lichess puzzles (CC0) by level, game phase and theme, with a hint,
-  the solution, and "solve again later".
+- **Puzzles:** 250,000+ chess puzzles at five levels, by game phase and theme, with a hint in
+  two steps, the solution, and "solve again later".
+- **Make your own puzzles:** set up any position, play the solution with Stockfish's help, name
+  it and save it; it waits in **Puzzles → Made by you**.
 - **Your mistakes become your puzzles:** after a game against the computer, a review shows the
   2–3 moments that cost you most and why; the ones you pick come back in **My puzzles** after
   1, 3, 7, 16 and 35 days until you have learned them.
