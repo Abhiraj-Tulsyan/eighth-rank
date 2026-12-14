@@ -9,7 +9,7 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - **Parallel view fits the window.** The boards grow to fill the space, as big as they can be
-  while every game stays in view: two games share the window side by side, three stand in a row.
+  while all your games stay in view: two games share the window side by side, three stand in a row.
   With many games the boards keep 0.8.1's size, as many in a row as fit, the others a scroll
   away. They follow the window as it is resized, and stay square.
 
@@ -17,11 +17,11 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- **Parallel view: every online game side by side.** With two games or more, a switch above the
-  boards picks **Main board** or **Parallel view**, and the choice is kept. Parallel view shows
-  every game as a board of its own, always the same size, as many in a row as the window fits
-  (three in the usual window, five on a wide screen), the others a scroll away. Each is the whole
-  game: move on any of them, with its clocks, whose move it is, a draw offer to answer, and the
+- **Parallel view: play multiple online games side by side.** With two games or more, a switch
+  above the boards picks **Main board** or **Parallel view**, and the choice is kept. Parallel view
+  shows each of your games as a board of its own, always the same size, as many in a row as the
+  window fits (three in the usual window, five on a wide screen), the others a scroll away. Each is
+  the whole game: move on any of them, with its clocks, whose move it is, a draw offer to answer, and the
   result with Rematch. Its ⋯ menu offers or accepts a draw, aborts or resigns (asked first),
   flips the board, opens it as the main board, or leaves. Its moves, chat and call open in small
   pop-ups: a red dot on Chat says your friend wrote, and Talk says **Call** while your friend
