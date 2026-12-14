@@ -847,8 +847,28 @@ test.describe("Parallel view", () => {
     await expect(page.getByTestId("online-view-switch")).toHaveCount(0);
     await makeBoard(page, "Mira", "Black");
     await makeBoard(page, "Tuesday", "White");
+    // The boards' size in each of the first frames drawn of Parallel view.
+    await page.evaluate(() => {
+      const sizes: string[] = [];
+      (window as unknown as { tileSizes: string[] }).tileSizes = sizes;
+      const look = () => {
+        const grid = document.querySelector<HTMLElement>('[data-testid="online-parallel-grid"]');
+        if (grid) sizes.push(grid.style.getPropertyValue("--tile-board"));
+        if (sizes.length < 3) requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
     await pick(page, "Parallel view");
     await expect(page.getByTestId("online-parallel")).toBeVisible();
+    // Drawn at the size that fits from the first frame: never first at the smallest size (a slow
+    // computer showed that for up to 2 s, and a click aimed then landed on another square).
+    const tileSizes = () => page.evaluate(() => (window as unknown as { tileSizes: string[] }).tileSizes);
+    await expect.poll(async () => (await tileSizes()).length, { timeout: 15_000 }).toBe(3);
+    const fitted = await page
+      .getByTestId("online-parallel-grid")
+      .evaluate((grid) => (grid as HTMLElement).style.getPropertyValue("--tile-board"));
+    expect(fitted).not.toBe("256px");
+    expect(await tileSizes()).toEqual([fitted, fitted, fitted]);
     // Every game in the order the boards were made; no main board, no small ones.
     await expect(page.getByTestId("online-tile-name")).toHaveText(["Rahul 2", "Mira", "Tuesday"]);
     await expect(page.getByTestId("online-game")).toHaveCount(0);

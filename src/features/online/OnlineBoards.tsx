@@ -13,7 +13,7 @@ import {
   TextInput,
   UnstyledButton,
 } from "@mantine/core";
-import { useElementSize, useMediaQuery } from "@mantine/hooks";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   IconChevronDown,
   IconHourglass,
@@ -26,7 +26,7 @@ import {
   IconScale,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
@@ -759,6 +759,30 @@ export function fitBoards(
 }
 
 /**
+ * The size of the space the boards fit in: read before Parallel view is first drawn, then again
+ * each time it changes. (Read only after a first drawing, the boards showed at the smallest size
+ * first; a slow computer showed that for up to 2 s, and a click aimed at a board then landed on
+ * another square once it grew.)
+ */
+function useSpace() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const read = () => {
+      const { width, height } = element.getBoundingClientRect();
+      setSpace((was) => (was.width === width && was.height === height ? was : { width, height }));
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, ...space };
+}
+
+/**
  * Parallel view (#32): every game a playable board, side by side, as big as the space lets every
  * game show at once (fitBoards); with many games, as many in a row as fit, the rest a scroll away.
  * The same game as on the main board (OnlineGame), drawn as a tile; the arrow keys do nothing here
@@ -766,7 +790,7 @@ export function fitBoards(
  */
 function ParallelView() {
   const ids = useOnlineStore(useShallow(playing));
-  const { ref, width, height } = useElementSize();
+  const { ref, width, height } = useSpace();
   const fit = fitBoards(width, height, ids.length);
   const grid = {
     "--tile-board": `${fit.board}px`,
