@@ -210,7 +210,13 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
       await playOn(white, black, name, QUEENS.slice(0, 2), black);
       await expectSameBoard(white, black, name);
     }
-    type Row = { onlineGameId: string | null; status: string; result: string; plyCount: number };
+    type Row = {
+      onlineGameId: string | null;
+      status: string;
+      result: string;
+      plyCount: number;
+      name: string | null;
+    };
     const shape = (r: Row) => `${r.status} ${r.result} ${r.plyCount}`;
     /** The app's online rows, once they are what the games played make them. */
     const rowsOf = async (seat: Seat, want: string[]): Promise<Row[]> => {
@@ -253,8 +259,13 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
       for (const id of shared(x, y)) {
         expect(id).toMatch(/^[0-9a-f]{32}$/);
         expect(shape(y.get(id) as Row), id).toBe(shape(x.get(id) as Row));
+        // Its board's name on each app: the code's first group (none renamed), the same on both.
+        expect(x.get(id)?.name, id).toMatch(/^[0-9A-Z]{4}$/);
+        expect(y.get(id)?.name, id).toBe(x.get(id)?.name);
       }
     }
+    // Four boards on each app: a game and its rematch share their board's name.
+    for (const rows of [a, b, c]) expect(new Set(rows.map((r) => r.name)).size).toBe(4);
   }, 600_000);
 
   it("E3: one board's connection is cut for 20 s while moves go on in the others: only it shows Reconnecting, then catches up", async () => {

@@ -629,3 +629,98 @@ test.describe("voice on several boards", () => {
     ]);
   });
 });
+
+test.describe("the Games list", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("each board's games under its name with both ids; the search finds them by name or id; a rename renames them, keeping when they were played", async ({
+    page,
+  }, testInfo) => {
+    await openApp(page);
+    // A game against the computer first (its row has no name, and a Continue button); while online
+    // boards are open, Play shows them.
+    await page.getByRole("button", { name: "Play the computer" }).click();
+    const vsComputer = page.getByRole("dialog", { name: "Play the computer" });
+    await vsComputer.getByText("White", { exact: true }).click();
+    await vsComputer.getByRole("button", { name: "Start game" }).click();
+    await expect(vsComputer).toBeHidden();
+    await clickMove(page, "e2", "e4");
+    await expect.poll(() => moves(page)).toHaveLength(2);
+    await page.getByRole("link", { name: /^Online/ }).click();
+    // Two boards, each with two moves (a game is saved from its second move).
+    // Your move first, then the friend's (as it is played: the friend answers a move it has).
+    const twoMoves = async (n: number, mine: [string, string], theirs: string) => {
+      await clickMove(page, ...mine);
+      await expect.poll(() => moves(page)).toHaveLength(1);
+      await on(page, n, "friendMove", theirs);
+      await expect.poll(() => moves(page)).toHaveLength(2);
+    };
+    await makeBoard(page, "Rahul 2", "White");
+    await twoMoves(1, ["e2", "e4"], "e7e5");
+    await makeBoard(page, "Mira", "White");
+    await twoMoves(2, ["d2", "d4"], "d7d5");
+    await page.getByRole("link", { name: "Games" }).click();
+    const computerRow = page
+      .getByRole("table", { name: "Saved games" })
+      .getByRole("row", { name: /Stockfish/ });
+    await expect(computerRow.getByRole("button", { name: "Continue" })).toBeVisible();
+    await expect(computerRow.getByTestId("games-online-id")).toHaveCount(0);
+    const table = page.getByRole("table", { name: "Saved games" });
+    const names = table.getByTestId("games-name");
+    // Newest first: Mira, then Rahul 2.
+    await expect(names).toHaveText(["Mira", "Rahul 2"]);
+    const rowOf = (name: string) =>
+      table.getByRole("row").filter({ has: page.getByTestId("games-name").filter({ hasText: name }) });
+    // Both ids, short (their last 8 characters); the whole id in each button's name.
+    const onlineId = rowOf("Mira").getByTestId("games-online-id");
+    const full = ((await onlineId.getAttribute("aria-label")) ?? "").replace("Copy the online game ID ", "");
+    expect(full).toMatch(/^[0-9a-f]{32}$/);
+    await expect(onlineId).toHaveText(`online …${full.slice(-8)}`);
+    const gameId = rowOf("Mira").getByTestId("games-id");
+    const row = ((await gameId.getAttribute("aria-label")) ?? "").replace("Copy the game ID ", "");
+    await expect(gameId).toHaveText(`game …${row.slice(-8)}`);
+    // A click copies the whole id.
+    await onlineId.click();
+    await expect(page.getByText("Online game ID copied.")).toBeVisible();
+    expect(await copied(page)).toEqual([full]);
+    // The search: by name, by a piece of the online game id, by the game id; clearing shows both.
+    const search = page.getByRole("textbox", { name: "Search your games" });
+    await search.fill("mira");
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill(full.slice(4, 16));
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill(row);
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill("nobody");
+    await expect(page.getByTestId("games-none")).toHaveText("No games match “nobody”.");
+    await page.getByRole("button", { name: "Clear the search" }).click();
+    await expect(names).toHaveText(["Mira", "Rahul 2"]);
+    // Rahul 2 renamed on its board: its game in Games takes the name, and keeps its place (when it was played).
+    await page.getByRole("link", { name: /^Online/ }).click();
+    await thumb(page, "Rahul 2").click();
+    await rename(page, "Tuesday blitz");
+    await page.getByRole("link", { name: "Games" }).click();
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    await search.fill("tuesday");
+    await expect(names).toHaveText(["Tuesday blitz"]);
+    await search.fill("");
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    await page.screenshot({ path: testInfo.outputPath("games-1440.png") });
+    // The window as it first opens (1280 wide): every column and button in view, nothing scrolls.
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    const fits = await page.evaluate(() => {
+      const box = document.querySelector('[aria-label="Saved games"]')?.parentElement;
+      return box ? box.scrollWidth <= box.clientWidth + 1 : false;
+    });
+    expect(fits, "the table fits the window as it first opens").toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("games-1280.png") });
+    // The page fits a smaller window: nothing cut off, the table scrolls sideways if it must.
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(
+      true,
+    );
+    await page.screenshot({ path: testInfo.outputPath("games-1100.png") });
+  });
+});

@@ -8,7 +8,10 @@
 //! [`save_online`] and its online game id, the id both players' apps derive
 //! for that game (schema 6, docs/database.md): its row is found by that id,
 //! so a game never gets two rows. The database refuses an online game
-//! without the id, any other game with one, and a change to the id.
+//! without the id, any other game with one, and a change to the id. Its row
+//! also keeps its board on this computer: the board's name (shown and searched
+//! in Games) and the board's id, so renaming a board renames each of its games
+//! ([`rename_board`]); only this computer knows either.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -80,6 +83,9 @@ pub struct GameSummary {
     /// The id both players' apps have for this online game (32 hex digits;
     /// `legacy-…` for one saved before 0.8.0); `None` for every other game.
     pub online_game_id: Option<String>,
+    /// An online game's board name on this computer; `None` for every other
+    /// game, and for an online game saved before 0.8.0.
+    pub name: Option<String>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -97,6 +103,27 @@ fn is_online_setup(setup: Option<&str>) -> bool {
 /// An online game id as 0.8.0 and later make them: 32 lowercase hex digits.
 pub fn is_online_game_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A board as Rust names them (32 lowercase hex digits), and a name for it
+/// that can be shown: not blank, at most [`MAX_NAME_CHARS`], no control
+/// characters (the online boards' own rule, 40 characters, is checked where
+/// names are made).
+fn check_board(board: &str, name: &str) -> AppResult<()> {
+    if !is_online_game_id(board) {
+        return Err(invalid(format!(
+            "not a board id (32 lowercase hex digits): {board:?}"
+        )));
+    }
+    if name.trim().is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(invalid(format!(
+            "a board name must be 1-{MAX_NAME_CHARS} characters, without control characters"
+        )));
+    }
+    Ok(())
 }
 
 fn validate(input: &GameInput) -> AppResult<()> {
@@ -185,9 +212,12 @@ pub fn save_online(
     conn: &Connection,
     input: &GameInput,
     online_game_id: &str,
+    board: &str,
+    name: &str,
     now_ms: i64,
 ) -> AppResult<String> {
     validate(input)?;
+    check_board(board, name)?;
     if !is_online_game_id(online_game_id) {
         return Err(invalid(format!(
             "not an online game id (32 lowercase hex digits): {online_game_id:?}"
@@ -206,13 +236,18 @@ pub fn save_online(
     let new_id = uuid::Uuid::now_v7().to_string();
     let saved: Option<String> = conn
         .query_row(
-            "INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+            "INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, online_board, name, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)
              ON CONFLICT (online_game_id) DO UPDATE SET
                status = excluded.status, mode = excluded.mode, white = excluded.white, black = excluded.black,
                engine_setup = excluded.engine_setup, start_fen = excluded.start_fen, pgn = excluded.pgn,
                result = excluded.result, termination = excluded.termination, ply_count = excluded.ply_count,
-               updated_at = excluded.updated_at
+               online_board = excluded.online_board, name = excluded.name,
+               -- A save that changes nothing of the game (only its board's name) keeps its time.
+               updated_at = CASE
+                 WHEN excluded.pgn IS games.pgn AND excluded.status IS games.status
+                      AND excluded.termination IS games.termination AND excluded.ply_count = games.ply_count
+                 THEN games.updated_at ELSE excluded.updated_at END
              WHERE excluded.ply_count >= games.ply_count
                AND NOT (games.status = 'finished' AND excluded.status = 'in_progress')
              RETURNING id",
@@ -229,6 +264,8 @@ pub fn save_online(
                 input.termination,
                 input.ply_count,
                 online_game_id,
+                board,
+                name,
                 now_ms
             ],
             |r| r.get(0),
@@ -243,6 +280,16 @@ pub fn save_online(
             |r| r.get(0),
         )?),
     }
+}
+
+/// Renames every game played on a board (each keeps its board's name):
+/// returns how many rows it changed. Nothing else in a row changes.
+pub fn rename_board(conn: &Connection, board: &str, name: &str) -> AppResult<usize> {
+    check_board(board, name)?;
+    Ok(conn.execute(
+        "UPDATE games SET name = ?2 WHERE online_board = ?1",
+        params![board, name],
+    )?)
 }
 
 const RECORD: &str = "SELECT id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, created_at, updated_at FROM games";
@@ -286,14 +333,48 @@ pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
         .optional()?)
 }
 
-/// Games, most recently played first.
-pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSummary>> {
+/// The longest search the games list takes.
+pub const MAX_SEARCH_CHARS: usize = 100;
+
+/// Games, most recently played first. With `search` (blank: every game),
+/// only those whose board name, game id, online game id or a player's name
+/// holds it, in any case (A to Z; other letters as typed); `%` and `_` are
+/// plain characters.
+pub fn list(
+    conn: &Connection,
+    limit: u32,
+    offset: u32,
+    search: Option<&str>,
+) -> AppResult<Vec<GameSummary>> {
     let limit = limit.clamp(1, 500);
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
+    if search.is_some_and(|s| s.chars().count() > MAX_SEARCH_CHARS) {
+        return Err(invalid(format!(
+            "a search is at most {MAX_SEARCH_CHARS} characters"
+        )));
+    }
+    // LIKE with `\` escaping its own wildcards: the text is looked for as typed.
+    let pattern = search.map(|s| {
+        let mut p = String::with_capacity(s.len() + 2);
+        p.push('%');
+        for c in s.chars() {
+            if matches!(c, '%' | '_' | '\\') {
+                p.push('\\');
+            }
+            p.push(c);
+        }
+        p.push('%');
+        p
+    });
     let mut stmt = conn.prepare(
-        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id
-         FROM games ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id, name
+         FROM games
+         WHERE ?3 IS NULL
+            OR name LIKE ?3 ESCAPE '\\' OR id LIKE ?3 ESCAPE '\\' OR online_game_id LIKE ?3 ESCAPE '\\'
+            OR white LIKE ?3 ESCAPE '\\' OR black LIKE ?3 ESCAPE '\\'
+         ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
     )?;
-    let rows = stmt.query_map([limit, offset], |r| {
+    let rows = stmt.query_map(params![limit, offset, pattern], |r| {
         Ok(GameSummary {
             id: r.get(0)?,
             status: r.get(1)?,
@@ -307,6 +388,7 @@ pub fn list(conn: &Connection, limit: u32, offset: u32) -> AppResult<Vec<GameSum
             updated_at: r.get(9)?,
             online: r.get::<_, Option<String>>(10)?.is_some(),
             online_game_id: r.get(10)?,
+            name: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -400,6 +482,8 @@ mod tests {
     /// An online game's id as both apps derive it, and its rematch's.
     const ONLINE_ID: &str = "9f86d081884c7d659a2feaa0c55ad015";
     const REMATCH_ID: &str = "3e23e8160039594a33894f6564e1b134";
+    /// The board the online games here are played on (Rust's id for it).
+    const BOARD: &str = "0123456789abcdef0123456789abcdef";
     const ONLINE_SETUP: &str = r#"{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}"#;
 
     /// An online game as the window saves it, after `plies` moves.
@@ -490,9 +574,9 @@ mod tests {
         let ids: Vec<String> = (0..5)
             .map(|i| save(&conn, &input("in_progress", "*"), NOW + i * 1000).unwrap())
             .collect();
-        let page1 = list(&conn, 2, 0).unwrap();
-        let page2 = list(&conn, 2, 2).unwrap();
-        let page3 = list(&conn, 2, 4).unwrap();
+        let page1 = list(&conn, 2, 0, None).unwrap();
+        let page2 = list(&conn, 2, 2, None).unwrap();
+        let page3 = list(&conn, 2, 4, None).unwrap();
         let order: Vec<&str> = page1
             .iter()
             .chain(&page2)
@@ -502,7 +586,11 @@ mod tests {
         let expected: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
         assert_eq!(order, expected);
         assert_eq!(page1[0].white, "You");
-        assert_eq!(list(&conn, 0, 0).unwrap().len(), 1, "limit is at least 1");
+        assert_eq!(
+            list(&conn, 0, 0, None).unwrap().len(),
+            1,
+            "limit is at least 1"
+        );
     }
 
     #[test]
@@ -515,7 +603,7 @@ mod tests {
         online.engine_setup_json = Some(
             r#"{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":1}"#.into(),
         );
-        save_online(&conn, &online, ONLINE_ID, NOW).unwrap();
+        save_online(&conn, &online, ONLINE_ID, BOARD, "Rahul", NOW).unwrap();
         let mut friend_here = online.clone();
         friend_here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());
         save(&conn, &friend_here, NOW + 1).unwrap();
@@ -523,7 +611,7 @@ mod tests {
         no_setup.engine_setup_json = None;
         save(&conn, &no_setup, NOW + 2).unwrap();
         save(&conn, &input("finished", "1-0"), NOW + 3).unwrap();
-        let marks: Vec<bool> = list(&conn, 10, 0)
+        let marks: Vec<bool> = list(&conn, 10, 0, None)
             .unwrap()
             .iter()
             .map(|g| g.online)
@@ -608,7 +696,7 @@ mod tests {
         let path = dir.path().join(crate::db::DB_FILE_NAME);
         std::fs::copy(fixture, &path).unwrap();
         let (conn, _) = crate::db::open(&path, &dir.path().join("backups"), NOW).unwrap();
-        let games = list(&conn, 10, 0).unwrap();
+        let games = list(&conn, 10, 0, None).unwrap();
         assert_eq!(games.len(), 3);
         assert!(games.iter().any(|g| g.status == "in_progress"));
         assert_eq!(
@@ -620,18 +708,26 @@ mod tests {
     #[test]
     fn an_online_game_has_one_row_found_by_its_online_game_id() {
         let conn = migrated_memory_db();
-        let row = save_online(&conn, &online_game("in_progress", "*", 2), ONLINE_ID, NOW).unwrap();
+        let row = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            ONLINE_ID,
+            BOARD,
+            "Rahul",
+            NOW,
+        )
+        .unwrap();
         assert_eq!(uuid::Uuid::parse_str(&row).unwrap().get_version_num(), 7);
         // Every later save of the game updates that row: the id is all the
         // window gives (after a restart too), never the row's id.
         let mut end = online_game("finished", "1-0", 7);
         end.termination = Some("Checkmate — White wins".into());
         assert_eq!(
-            save_online(&conn, &end, ONLINE_ID, NOW + 5_000).unwrap(),
+            save_online(&conn, &end, ONLINE_ID, BOARD, "Rahul", NOW + 5_000).unwrap(),
             row
         );
         assert_eq!(
-            save_online(&conn, &end, ONLINE_ID, NOW + 6_000).unwrap(),
+            save_online(&conn, &end, ONLINE_ID, BOARD, "Rahul", NOW + 6_000).unwrap(),
             row,
             "the same save twice"
         );
@@ -642,17 +738,20 @@ mod tests {
         );
         assert_eq!(got.termination.as_deref(), Some("Checkmate — White wins"));
         assert_eq!(got.created_at, NOW, "created_at is kept");
-        assert_eq!(got.updated_at, NOW + 6_000);
+        // The same save again (after a restart, say) changes nothing of the game: not its time either.
+        assert_eq!(got.updated_at, NOW + 5_000);
         // A rematch is another game: its own id, its own row.
         let rematch = save_online(
             &conn,
             &online_game("in_progress", "*", 2),
             REMATCH_ID,
+            BOARD,
+            "Rahul",
             NOW + 7_000,
         )
         .unwrap();
         assert_ne!(rematch, row);
-        let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0)
+        let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0, None)
             .unwrap()
             .into_iter()
             .map(|g| (g.id, g.online_game_id, g.online))
@@ -669,13 +768,23 @@ mod tests {
     #[test]
     fn an_older_save_of_an_online_game_never_overwrites_a_newer_one() {
         let conn = migrated_memory_db();
-        let row = save_online(&conn, &online_game("in_progress", "*", 10), ONLINE_ID, NOW).unwrap();
+        let row = save_online(
+            &conn,
+            &online_game("in_progress", "*", 10),
+            ONLINE_ID,
+            BOARD,
+            "Rahul",
+            NOW,
+        )
+        .unwrap();
         // Fewer moves (a save that was overtaken): left out, the row's id given back.
         assert_eq!(
             save_online(
                 &conn,
                 &online_game("in_progress", "*", 8),
                 ONLINE_ID,
+                BOARD,
+                "Rahul",
                 NOW + 1
             )
             .unwrap(),
@@ -691,6 +800,8 @@ mod tests {
             &conn,
             &online_game("in_progress", "*", 11),
             ONLINE_ID,
+            BOARD,
+            "Rahul",
             NOW + 2,
         )
         .unwrap();
@@ -700,6 +811,8 @@ mod tests {
             &conn,
             &online_game("finished", "0-1", 11),
             ONLINE_ID,
+            BOARD,
+            "Rahul",
             NOW + 3,
         )
         .unwrap();
@@ -709,6 +822,8 @@ mod tests {
                     &conn,
                     &online_game("in_progress", "*", plies),
                     ONLINE_ID,
+                    BOARD,
+                    "Rahul",
                     NOW + 4
                 )
                 .unwrap(),
@@ -747,7 +862,15 @@ mod tests {
             " 9f86d081884c7d659a2feaa0c55ad01",
             "legacy-01938a6b-0000-7000-8000-000000000001",
         ] {
-            let err = save_online(&conn, &online_game("in_progress", "*", 2), id, NOW).unwrap_err();
+            let err = save_online(
+                &conn,
+                &online_game("in_progress", "*", 2),
+                id,
+                BOARD,
+                "Rahul",
+                NOW,
+            )
+            .unwrap_err();
             assert!(matches!(err, AppError::InvalidInput(_)), "{id:?}: {err}");
             assert!(
                 err.to_string().contains("not an online game id"),
@@ -783,7 +906,7 @@ mod tests {
         for (expected, change) in cases {
             let mut g = online_game("in_progress", "*", 2);
             change(&mut g);
-            let err = save_online(&conn, &g, ONLINE_ID, NOW).unwrap_err();
+            let err = save_online(&conn, &g, ONLINE_ID, BOARD, "Rahul", NOW).unwrap_err();
             assert!(
                 matches!(err, AppError::InvalidInput(_)),
                 "{expected}: {err}"
@@ -897,7 +1020,15 @@ mod tests {
         ))
         .unwrap();
         // And the plain save cannot reach an online game's row by its row id.
-        let row = save_online(&conn, &online_game("in_progress", "*", 2), REMATCH_ID, NOW).unwrap();
+        let row = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            REMATCH_ID,
+            BOARD,
+            "Rahul",
+            NOW,
+        )
+        .unwrap();
         let mut by_row_id = input("finished", "1-0");
         by_row_id.id = Some(row.clone());
         let err = save(&conn, &by_row_id, NOW + 1).unwrap_err();
@@ -918,6 +1049,8 @@ mod tests {
             &conn,
             &online_game("in_progress", "*", 4),
             ONLINE_ID,
+            BOARD,
+            "Rahul",
             NOW + 10,
         )
         .unwrap();
@@ -928,5 +1061,242 @@ mod tests {
         assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, computer);
         delete(&conn, &computer).unwrap();
         assert_eq!(latest_unfinished(&conn).unwrap(), None);
+    }
+
+    /// What the list shows of each game: (id, name), newest first.
+    fn names(conn: &Connection, search: Option<&str>) -> Vec<(String, Option<String>)> {
+        list(conn, 50, 0, search)
+            .unwrap()
+            .into_iter()
+            .map(|g| (g.id, g.name))
+            .collect()
+    }
+
+    #[test]
+    fn an_online_game_keeps_its_board_and_name_and_a_rename_renames_every_game_of_that_board() {
+        let conn = migrated_memory_db();
+        const OTHER_BOARD: &str = "fedcba9876543210fedcba9876543210";
+        const OTHER_ID: &str = "aaaabbbbccccddddeeeeffff00001111";
+        let computer = save(&conn, &input("in_progress", "*"), NOW).unwrap();
+        let first = save_online(
+            &conn,
+            &online_game("finished", "1-0", 7),
+            ONLINE_ID,
+            BOARD,
+            "Rahul",
+            NOW + 1,
+        )
+        .unwrap();
+        let rematch = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            REMATCH_ID,
+            BOARD,
+            "Rahul",
+            NOW + 2,
+        )
+        .unwrap();
+        let other = save_online(
+            &conn,
+            &online_game("in_progress", "*", 4),
+            OTHER_ID,
+            OTHER_BOARD,
+            "Mira",
+            NOW + 3,
+        )
+        .unwrap();
+        let some = |n: &str| Some(n.to_owned());
+        assert_eq!(
+            names(&conn, None),
+            [
+                (other.clone(), some("Mira")),
+                (rematch.clone(), some("Rahul")),
+                (first.clone(), some("Rahul")),
+                (computer.clone(), None)
+            ]
+        );
+        // Renamed: both games of the board, and nothing else of any row.
+        let before: Vec<GameRecord> = [&computer, &first, &rematch, &other]
+            .iter()
+            .map(|id| get(&conn, id).unwrap())
+            .collect();
+        assert_eq!(rename_board(&conn, BOARD, "Tuesday blitz ♞").unwrap(), 2);
+        assert_eq!(
+            names(&conn, None),
+            [
+                (other.clone(), some("Mira")),
+                (rematch.clone(), some("Tuesday blitz ♞")),
+                (first.clone(), some("Tuesday blitz ♞")),
+                (computer.clone(), None)
+            ]
+        );
+        let after: Vec<GameRecord> = [&computer, &first, &rematch, &other]
+            .iter()
+            .map(|id| get(&conn, id).unwrap())
+            .collect();
+        assert_eq!(after, before, "moves, results and times are as they were");
+        // A board with no saved game: nothing to rename.
+        assert_eq!(
+            rename_board(&conn, "00000000000000000000000000000000", "Nobody").unwrap(),
+            0
+        );
+        // The next save of a game carries its board's name as it is then.
+        save_online(
+            &conn,
+            &online_game("in_progress", "*", 3),
+            REMATCH_ID,
+            BOARD,
+            "Sunday",
+            NOW + 4,
+        )
+        .unwrap();
+        assert_eq!(names(&conn, None)[0], (rematch.clone(), some("Sunday")));
+        // Saved again for its name alone (the game as it was): its time stays when it was played.
+        save_online(
+            &conn,
+            &online_game("finished", "1-0", 7),
+            ONLINE_ID,
+            BOARD,
+            "Monday",
+            NOW + 50,
+        )
+        .unwrap();
+        assert_eq!(get(&conn, &first).unwrap().updated_at, NOW + 1);
+        assert!(names(&conn, None).contains(&(first.clone(), some("Monday"))));
+        // An older save left out (fewer moves) leaves the name as the newer one made it.
+        save_online(
+            &conn,
+            &online_game("in_progress", "*", 1),
+            REMATCH_ID,
+            BOARD,
+            "Old",
+            NOW + 5,
+        )
+        .unwrap();
+        assert_eq!(names(&conn, None)[0], (rematch.clone(), some("Sunday")));
+        // A board's id and name are refused when not well made, and nothing is written.
+        let long = "x".repeat(MAX_NAME_CHARS + 1);
+        for (board, name) in [
+            ("ABCDEF0123456789ABCDEF0123456789", "Rahul"),
+            ("0123", "Rahul"),
+            ("../../etc/passwd", "Rahul"),
+            (BOARD, ""),
+            (BOARD, "   "),
+            (BOARD, long.as_str()),
+            (BOARD, "a\u{7}b"),
+        ] {
+            assert!(
+                rename_board(&conn, board, name).is_err(),
+                "rename {board:?} {name:?}"
+            );
+            assert!(
+                save_online(
+                    &conn,
+                    &online_game("in_progress", "*", 9),
+                    "11112222333344445555666677778888",
+                    board,
+                    name,
+                    NOW + 6
+                )
+                .is_err(),
+                "save {board:?} {name:?}"
+            );
+        }
+        assert_eq!(count(&conn).unwrap(), 4);
+        assert_eq!(names(&conn, None)[0], (rematch, some("Sunday")));
+        // The longest name a row takes.
+        assert_eq!(
+            rename_board(&conn, OTHER_BOARD, &"y".repeat(MAX_NAME_CHARS)).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_list_searches_board_names_ids_online_ids_and_players_in_any_case() {
+        let conn = migrated_memory_db();
+        let alice = save(
+            &conn,
+            &GameInput {
+                mode: "two_player".into(),
+                white: "Alice".into(),
+                black: "Bob".into(),
+                engine_setup_json: None,
+                ..input("finished", "1-0")
+            },
+            NOW,
+        )
+        .unwrap();
+        let ascii = save(
+            &conn,
+            &GameInput {
+                mode: "analysis".into(),
+                white: "名前".into(),
+                black: "Ångström".into(),
+                engine_setup_json: None,
+                ..input("finished", "1-0")
+            },
+            NOW + 1,
+        )
+        .unwrap();
+        let tuesday = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            ONLINE_ID,
+            BOARD,
+            "Tuesday blitz",
+            NOW + 2,
+        )
+        .unwrap();
+        let sale = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            REMATCH_ID,
+            BOARD,
+            "50%_off",
+            NOW + 3,
+        )
+        .unwrap();
+        let found = |q: &str| -> Vec<String> {
+            names(&conn, Some(q))
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        // A board name, in any case (A to Z), anywhere in it.
+        assert_eq!(found("tuesday"), [tuesday.as_str()]);
+        assert_eq!(found("BLITZ"), [tuesday.as_str()]);
+        // A game id: its end as the list shows it (a v7 id starts with the time,
+        // the same for games saved in the same minute), or all of it.
+        assert_eq!(found(&alice[alice.len() - 8..]), [alice.as_str()]);
+        assert_eq!(found(&alice.to_uppercase()), [alice.as_str()]);
+        // An online game id, or a piece of it.
+        assert_eq!(found("884c7d659a2f"), [tuesday.as_str()]);
+        assert_eq!(found(ONLINE_ID), [tuesday.as_str()]);
+        // A player.
+        assert_eq!(found("bob"), [alice.as_str()]);
+        assert_eq!(found("Friend"), [sale.as_str(), tuesday.as_str()]);
+        // Other letters as typed.
+        assert_eq!(found("名前"), [ascii.as_str()]);
+        assert_eq!(found("Ångström"), [ascii.as_str()]);
+        // % and _ are looked for as typed, never as wildcards.
+        assert_eq!(found("%"), [sale.as_str()]);
+        assert_eq!(found("_"), [sale.as_str()]);
+        assert_eq!(found("50%_"), [sale.as_str()]);
+        assert_eq!(found("5_%"), Vec::<String>::new());
+        assert_eq!(found("\\"), Vec::<String>::new());
+        // Spaces around are not looked for; blank is every game.
+        assert_eq!(found("  tuesday  "), [tuesday.as_str()]);
+        assert_eq!(names(&conn, Some("   ")).len(), 4);
+        assert_eq!(names(&conn, None).len(), 4);
+        // Pages of what is found.
+        assert_eq!(list(&conn, 1, 1, Some("friend")).unwrap()[0].id, tuesday);
+        // Nothing found, and a search too long to be one.
+        assert_eq!(found("no such game"), Vec::<String>::new());
+        assert!(
+            list(&conn, 50, 0, Some(&"x".repeat(MAX_SEARCH_CHARS)))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(list(&conn, 50, 0, Some(&"x".repeat(MAX_SEARCH_CHARS + 1))).is_err());
     }
 }

@@ -221,28 +221,41 @@ pub async fn games_save(
 
 /// Saves an online game under its online game id (the same on both apps)
 /// and returns its row's id: the game's one row, made by the first save.
+/// `board` and `name`: the board it is played on, and the board's name, which
+/// only this computer knows (shown and searched in Games).
 #[tauri::command]
 pub async fn games_save_online(
     state: State<'_, AppState>,
     input: games::GameInput,
     online_game_id: String,
+    board: GameId,
+    name: String,
 ) -> Result<String, CommandError> {
     Ok(games::save_online(
         &state.db()?.lock(),
         &input,
         &online_game_id,
+        board.as_str(),
+        &name,
         now_ms(),
     )?)
 }
 
-/// Saved games, most recently played first.
+/// Saved games, most recently played first; with `search`, only those whose
+/// board name, game id, online game id or a player's name holds it.
 #[tauri::command]
 pub async fn games_list(
     state: State<'_, AppState>,
     limit: u32,
     offset: u32,
+    search: Option<String>,
 ) -> Result<Vec<games::GameSummary>, CommandError> {
-    Ok(games::list(&state.db()?.lock(), limit, offset)?)
+    Ok(games::list(
+        &state.db()?.lock(),
+        limit,
+        offset,
+        search.as_deref(),
+    )?)
 }
 
 /// One saved game with its moves (PGN).
@@ -1275,6 +1288,7 @@ pub async fn online_resume<R: tauri::Runtime>(
 
 /// Renames a game (1–40 characters; empty: back to the code's first group).
 /// Only this computer knows names: never sent to the relay or the friend.
+/// Every game saved from that board in Games takes the new name too.
 #[tauri::command]
 pub async fn online_rename<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -1285,9 +1299,20 @@ pub async fn online_rename<R: tauri::Runtime>(
     let env = online_env(&app, &state);
     state
         .online
-        .rename(env, &id, name.as_deref())
+        .rename(env.clone(), &id, name.as_deref())
         .await
-        .map_err(online_error)
+        .map_err(online_error)?;
+    // The name it has now (the code's first group when cleared).
+    let named = state
+        .online
+        .games(&env)
+        .await
+        .into_iter()
+        .find(|g| g.id == id);
+    if let Some(board) = named {
+        games::rename_board(&state.db()?.lock(), id.as_str(), &board.name)?;
+    }
+    Ok(())
 }
 
 /// The person confirmed closing the window during online games ("Leave the
@@ -1869,16 +1894,17 @@ mod ipc_tests {
             })
         };
         let id = "9f86d081884c7d659a2feaa0c55ad015";
+        let board = "0123456789abcdef0123456789abcdef";
         let first = invoke(
             &app,
             "games_save_online",
-            json!({ "input": game(2, "in_progress", "*"), "onlineGameId": id }),
+            json!({ "input": game(2, "in_progress", "*"), "onlineGameId": id, "board": board, "name": "Rahul" }),
         )
         .unwrap();
         let again = invoke(
             &app,
             "games_save_online",
-            json!({ "input": game(3, "finished", "1-0"), "onlineGameId": id }),
+            json!({ "input": game(3, "finished", "1-0"), "onlineGameId": id, "board": board, "name": "Rahul" }),
         )
         .unwrap();
         assert_eq!(first, again, "one row for the game");
@@ -1887,6 +1913,26 @@ mod ipc_tests {
         assert_eq!(list[0]["onlineGameId"], id);
         assert_eq!(list[0]["online"], true);
         assert_eq!(list[0]["status"], "finished");
+        assert_eq!(list[0]["name"], "Rahul");
+        // Searched by its board's name or a piece of its online game id; nothing else matches.
+        for (search, found) in [("rahul", 1), ("884c7d", 1), ("nobody", 0)] {
+            let list = invoke(
+                &app,
+                "games_list",
+                json!({ "limit": 10, "offset": 0, "search": search }),
+            )
+            .unwrap();
+            assert_eq!(list.as_array().unwrap().len(), found, "{search}");
+        }
+        // A board is named by Rust's id for it, refused by its shape when it is not one.
+        assert!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": game(4, "finished", "1-0"), "onlineGameId": id, "board": "../x", "name": "Rahul" }),
+            )
+            .is_err()
+        );
         // The plain save never takes an online game, and an id must be well made.
         assert_eq!(
             invoke(
@@ -1901,7 +1947,7 @@ mod ipc_tests {
             invoke(
                 &app,
                 "games_save_online",
-                json!({ "input": game(2, "in_progress", "*"), "onlineGameId": "ABC" }),
+                json!({ "input": game(2, "in_progress", "*"), "onlineGameId": "ABC", "board": board, "name": "Rahul" }),
             )
             .unwrap_err()["kind"],
             "invalidInput"
@@ -1914,7 +1960,7 @@ mod ipc_tests {
             invoke(
                 &app,
                 "games_save_online",
-                json!({ "input": computer, "onlineGameId": "3e23e8160039594a33894f6564e1b134" }),
+                json!({ "input": computer, "onlineGameId": "3e23e8160039594a33894f6564e1b134", "board": board, "name": "Rahul" }),
             )
             .unwrap_err()["kind"],
             "invalidInput"

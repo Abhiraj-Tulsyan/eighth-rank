@@ -77,7 +77,7 @@ Added since:
 | 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, the side setting (`white`, `black`, or `random` for a side drawn per question), coordinates, length, start and end) and `vision_answers` (one row per answer: the side the board was seen from for it (`white` or `black`), what was asked, the first answer, right or wrong, the time). Progress "as White" or "as Black" counts answers by their own side. |
 | 4 | `0004_my_puzzles.sql` | `personal_puzzles` (your mistakes become your puzzles: one row per puzzle made by the game review) and `personal_puzzle_reviews` (one row per try at one). See [Your puzzles](#your-puzzles-schema-4). |
 | 5 | `0005_custom_puzzles.sql` | `custom_puzzles`: the puzzles you make yourself (Puzzles → Made by you). See [Puzzles you make](#puzzles-you-make-schema-5). |
-| 6 | `0006_online_game_id.sql` | `games.online_game_id`: an online game's own id, the same on both players' computers; its row is found by it. See [Online games](#online-games-schema-6). |
+| 6 | `0006_online_game_id.sql` | `games.online_game_id`: an online game's own id, the same on both players' computers; its row is found by it. `games.name` and `games.online_board`: the board it was played on and the board's name, only on this computer. See [Online games](#online-games-schema-6). |
 
 ### Your puzzles (schema 4)
 
@@ -186,10 +186,20 @@ both apps agree on:
   computers, a new one for every game (a rematch too); it tells nothing about
   any key and is never sent anywhere. NULL for every game that is not online.
 - **One row per game:** a unique index on the column. `games_save_online(input,
-  onlineGameId)` makes the row at the first save and updates it after; an
-  online game never names its row by the row's id. A save with fewer moves than
-  the row, or one that would make a finished game unfinished again, leaves the
-  row as it is (saves of one game can overlap after a restart).
+  onlineGameId, board, name)` makes the row at the first save and updates it
+  after; an online game never names its row by the row's id. A save with fewer
+  moves than the row, or one that would make a finished game unfinished again,
+  leaves the row as it is (saves of one game can overlap after a restart). A
+  save that changes nothing of the game itself (the same moves, status and
+  ending: after a restart, or for the board's new name) keeps `updated_at`, so
+  a game's place in Games and the time it says it was played never move by it.
+- **`online_board` and `name`**: the board the game was played on (Rust's id
+  for it, 32 lowercase hex digits, the same for a game and its rematches) and
+  the board's name (the code's first group unless renamed). Only this computer
+  knows them: never sent to the relay or the friend. Renaming a board
+  (`online_rename`) renames every row of that board in one statement
+  (`games::rename_board`), and the window saves its current game again with the
+  name. NULL for every other game, and for one saved before 0.8.0.
 - **The database itself keeps it true**, whatever code writes: its triggers
   refuse an online game (`engine_setup` saying `"opponent":"online"`) without
   the id, any other game with one, an id that is not 32 lowercase hex digits,
@@ -197,9 +207,13 @@ both apps agree on:
 - **Saved before 0.8.0:** online games had no id; the migration gives each a
   placeholder, `legacy-<row id>`, so it stays marked Online. 0.8.0 does not go
   on with a game half played in 0.7.0: it stays in Games as it was.
-- `games_list` gives `online` (the column is set) and `onlineGameId`. The game
-  continued at start (`games_latest_unfinished`) is the latest unfinished game
-  against the computer, never a newer one of another kind.
+- `games_list` gives `online` (the column is set), `onlineGameId` and `name`.
+  With `search`, only the games whose board name, game id, online game id or a
+  player's name holds it (LIKE, A to Z in any case, `%` and `_` as typed, at
+  most 100 characters); Games shows each id by its last 8 characters (a v7 game
+  id starts with the time it was made, the same for every game of that minute).
+  The game continued at start (`games_latest_unfinished`) is the latest
+  unfinished game against the computer, never a newer one of another kind.
 
 ## Migration rules
 

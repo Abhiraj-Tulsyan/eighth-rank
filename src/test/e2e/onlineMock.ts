@@ -281,7 +281,13 @@ interface MockGame {
   left: boolean;
 }
 
-export function installOnlineMock(params: URLSearchParams): { backend: OnlineBackend; hooks: OnlineHooks } {
+export function installOnlineMock(
+  params: URLSearchParams,
+  deps: {
+    /** A board was renamed (to its name as it is now): its saved games take the name too. */
+    onRenamed?: (board: GameId, name: string) => void;
+  } = {},
+): { backend: OnlineBackend; hooks: OnlineHooks } {
   const games: MockGame[] = [];
   /** The game the hooks act on: the latest made, joined or returned to, or the one `select` picked. */
   let current: MockGame | null = null;
@@ -872,6 +878,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       const named = name?.trim() ?? "";
       if (named.length > 40) throw { kind: "online", message: "A name is at most 40 characters." };
       g.name = named || g.group;
+      deps.onRenamed?.(id, g.name);
     },
 
     async onCloseRequested(handler) {

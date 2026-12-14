@@ -8,7 +8,7 @@ import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
 import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
-import { type Session, setMonotonicClock, stampedState } from "./onlineStore";
+import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
 /** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
 const store = oneBoard;
@@ -237,6 +237,38 @@ describe("saving", () => {
     hooks.friendAway();
     await settle();
     expect(saved).toHaveLength(2);
+  });
+
+  it("saves each game with its board and the board's name (shown in Games); a rename saves it again under the new name", async () => {
+    const saved: [string, string, number][] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input, _onlineGameId, board, name) => {
+          saved.push([board, name, input.plyCount]);
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    const board = useOnlineStore.getState().main as string;
+    const first = useOnlineStore.getState().boards[board]?.name as string;
+    expect(first).toMatch(/^[0-9A-Z]{4}$/);
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved).toEqual([[board, first, 2]]);
+    await useOnlineStore.getState().rename(board, "Tuesday blitz");
+    await settle();
+    expect(saved).toEqual([
+      [board, first, 2],
+      [board, "Tuesday blitz", 2],
+    ]);
+    // The same name again: nothing new to save. Cleared: back to the code's first group, saved.
+    await useOnlineStore.getState().rename(board, "Tuesday blitz");
+    await settle();
+    expect(saved).toHaveLength(2);
+    await useOnlineStore.getState().rename(board, "");
+    await settle();
+    expect(saved.at(-1)).toEqual([board, first, 2]);
   });
 
   it("saves one at a time; what changed meanwhile is saved right after", async () => {

@@ -18,6 +18,9 @@ use rusqlite::types::Value;
 
 use super::*;
 
+/// A board as Rust names them, for the online games saved here.
+const BOARD: &str = "0123456789abcdef0123456789abcdef";
+
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db")
 }
@@ -184,18 +187,19 @@ fn seed_v5(conn: &Connection) {
 }
 
 fn seed_v6(conn: &Connection) {
-    // Online games with their online game ids: a game and its rematch.
+    // Online games with their online game ids: a game and its rematch, on one
+    // board (its id and its name, which only this computer knows).
     conn.execute_batch(
         r#"
-        INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, created_at, updated_at) VALUES
+        INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, online_board, name, created_at, updated_at) VALUES
           ('01938a6b-0000-7000-8000-0000000000e1', 'finished', 'two_player', 'You', 'Friend',
            '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}', NULL,
            '[TimeControl "300+3"] 1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0', '1-0', 'Checkmate — White wins', 7,
-           '9f86d081884c7d659a2feaa0c55ad015', 1765000300000, 1765000360000),
+           '9f86d081884c7d659a2feaa0c55ad015', '6b86b273ff34fce19d6b804eff5a3f57', 'Tuesday blitz ♞', 1765000300000, 1765000360000),
           ('01938a6b-0000-7000-8000-0000000000e2', 'in_progress', 'two_player', 'Friend', 'You',
            '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"black","protocol":2}', NULL,
            '[TimeControl "300+3"] 1. d4 d5 *', '*', NULL, 2,
-           '3e23e8160039594a33894f6564e1b134', 1765000370000, 1765000380000);
+           '3e23e8160039594a33894f6564e1b134', '6b86b273ff34fce19d6b804eff5a3f57', 'Tuesday blitz ♞', 1765000370000, 1765000380000);
         "#,
     )
     .unwrap();
@@ -674,12 +678,19 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
         ]
     );
     // Listed as before: the online games marked online (the newest first).
-    let marks: Vec<bool> = super::games::list(&conn, 10, 0)
+    let marks: Vec<bool> = super::games::list(&conn, 10, 0, None)
         .unwrap()
         .iter()
         .map(|g| g.online)
         .collect();
     assert_eq!(marks, [false, false, false, true, true]);
+    // No board on this computer is known for them: no name.
+    let names: Vec<Option<String>> = super::games::list(&conn, 10, 0, None)
+        .unwrap()
+        .into_iter()
+        .map(|g| g.name)
+        .collect();
+    assert_eq!(names, [None, None, None, None, None]);
     // A game half played in 0.7.0 is never taken over: a 0.8.0 save is a game of
     // its own, and a placeholder can neither be saved under nor changed.
     let new_game = super::games::GameInput {
@@ -698,10 +709,26 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
         ply_count: 2,
     };
     let placeholder = format!("legacy-{}", game(2));
-    assert!(super::games::save_online(&conn, &new_game, &placeholder, 11).is_err());
-    let row = super::games::save_online(&conn, &new_game, "9f86d081884c7d659a2feaa0c55ad015", 11)
-        .unwrap();
+    assert!(super::games::save_online(&conn, &new_game, &placeholder, BOARD, "Rahul", 11).is_err());
+    let row = super::games::save_online(
+        &conn,
+        &new_game,
+        "9f86d081884c7d659a2feaa0c55ad015",
+        BOARD,
+        "Rahul",
+        11,
+    )
+    .unwrap();
     assert!(!row.ends_with("a2"));
+    // The new game has its board's name; the old ones keep none.
+    let found = super::games::list(&conn, 10, 0, Some("rahul")).unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|g| (g.id.as_str(), g.name.as_deref()))
+            .collect::<Vec<_>>(),
+        [(row.as_str(), Some("Rahul"))]
+    );
     assert!(
         conn.execute(
             "UPDATE games SET online_game_id = '9f86d081884c7d659a2feaa0c55ad01f' WHERE id = ?1",

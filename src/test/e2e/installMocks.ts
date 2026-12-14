@@ -183,6 +183,9 @@ function appInfo(db: string | null): AppInfo_Serialize {
   };
 }
 
+/** Renames the saved games of a board, as Rust's online_rename does (set up by installE2eMocks). */
+let renameBoardRows: ((board: string, name: string) => void) | null = null;
+
 export function installE2eMocks(): void {
   const params = new URLSearchParams(window.location.search);
   const settings = storedSettings();
@@ -197,6 +200,12 @@ export function installE2eMocks(): void {
   const games = new Map<string, GameRecord_Serialize>();
   /** As the database (schema 6): each online game's row id and its online game id. */
   const onlineIds = new Map<string, string>();
+  /** …and the board it was played on, with the board's name (only this computer knows them). */
+  const onlineBoards = new Map<string, { board: string; name: string }>();
+  // Renaming a board renames each of its games (Rust's online_rename does it in the database).
+  renameBoardRows = (board, name) => {
+    for (const row of onlineBoards.values()) if (row.board === board) row.name = name;
+  };
   const isOnlineSetup = (json: string | null | undefined): boolean => {
     try {
       return JSON.parse(json ?? "null")?.opponent === "online";
@@ -340,12 +349,15 @@ export function installE2eMocks(): void {
       }
       return putGame(input.id ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`, input);
     },
-    gamesSaveOnline: ({ input, onlineGameId }) => {
+    gamesSaveOnline: ({ input, onlineGameId, board, name }) => {
       if (!/^[0-9a-f]{32}$/.test(onlineGameId)) {
         throw {
           kind: "invalidInput",
           message: `invalid input: not an online game id: ${JSON.stringify(onlineGameId)}`,
         };
+      }
+      if (!/^[0-9a-f]{32}$/.test(board) || !name.trim() || name.length > 200 || /\p{Cc}/u.test(name)) {
+        throw { kind: "invalidInput", message: "invalid input: a board id and its name must be well made" };
       }
       if (input.id != null) {
         throw {
@@ -367,10 +379,32 @@ export function installE2eMocks(): void {
       }
       const id = row ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
       onlineIds.set(id, onlineGameId);
-      return putGame(id, input);
+      onlineBoards.set(id, { board, name });
+      putGame(id, input);
+      // A save that changes nothing of the game (only its board's name) keeps its time, as Rust does.
+      const saved = games.get(id);
+      if (
+        old &&
+        saved &&
+        old.pgn === input.pgn &&
+        old.status === input.status &&
+        old.termination === (input.termination ?? null) &&
+        old.plyCount === input.plyCount
+      )
+        saved.updatedAt = old.updatedAt;
+      return id;
     },
-    gamesList: ({ limit, offset }) =>
-      [...games.values()]
+    gamesList: ({ limit, offset, search }) => {
+      const wanted = search?.trim().toLowerCase() ?? "";
+      if (wanted.length > 100)
+        throw { kind: "invalidInput", message: "invalid input: a search is at most 100 characters" };
+      // As Rust looks: the board name, the game id, the online game id or a player's name holds it.
+      const holds = (g: GameRecord_Serialize) =>
+        [onlineBoards.get(g.id)?.name, g.id, onlineIds.get(g.id), g.white, g.black].some((t) =>
+          t?.toLowerCase().includes(wanted),
+        );
+      return [...games.values()]
+        .filter((g) => !wanted || holds(g))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(offset, offset + limit)
         .map((g) => ({
@@ -386,7 +420,9 @@ export function installE2eMocks(): void {
           updatedAt: g.updatedAt,
           online: onlineIds.has(g.id),
           onlineGameId: onlineIds.get(g.id) ?? null,
-        })),
+          name: onlineBoards.get(g.id)?.name ?? null,
+        }));
+    },
     gamesGet: ({ id }) => {
       const game = games.get(id);
       if (!game) throw { kind: "notFound", message: `not found: game ${id}` };
@@ -398,6 +434,7 @@ export function installE2eMocks(): void {
         .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
     gamesDelete: ({ id }) => {
       onlineIds.delete(id);
+      onlineBoards.delete(id);
       return games.delete(id);
     },
     gamesCountOlderThan: () => 0,
@@ -770,8 +807,10 @@ setClipboardWriter(async (text) => {
   copied.push(text);
 });
 
-// Online play: Rust's side stood in for (onlineMock.ts).
-const onlineMock = installOnlineMock(new URLSearchParams(window.location.search));
+// Online play: Rust's side stood in for (onlineMock.ts); a rename renames the board's saved games.
+const onlineMock = installOnlineMock(new URLSearchParams(window.location.search), {
+  onRenamed: (board, name) => renameBoardRows?.(board, name),
+});
 setOnlineBackend(onlineMock.backend);
 
 // Error reports: Rust's part (scrubbing, fingerprint) is tested in Rust; here

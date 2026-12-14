@@ -39,6 +39,10 @@ All notable changes are listed here. The format follows
 - **When the month's voice hours are used up**, the note says why (8th Rank is free and open
   source, and calls have network costs) and offers **Support 8th Rank**: donations help raise the
   limit for everyone.
+- **Search your games.** Games has a search box: by a board's name, a game's id, an online game's
+  id or a player's name. Each game shows its board's name (renaming a board renames its games) and
+  its ids, short; the whole id shows when you point at it, and a click copies it. Your friend has
+  the same online game id for the same game.
 
 ### Changed
 

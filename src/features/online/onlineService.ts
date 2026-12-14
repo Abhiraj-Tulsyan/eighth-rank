@@ -89,7 +89,8 @@ export function onlineGameInput(session: Session): GameInput | null {
 }
 
 export interface OnlineServiceDeps {
-  save?: (input: GameInput, onlineGameId: string) => Promise<string>;
+  /** Saves a game under its online game id, with its board and the board's name (shown in Games). */
+  save?: (input: GameInput, onlineGameId: string, board: GameId, name: string) => Promise<string>;
 }
 
 /**
@@ -99,7 +100,9 @@ export interface OnlineServiceDeps {
  */
 export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   const save =
-    deps.save ?? ((input: GameInput, onlineGameId: string) => commands.gamesSaveOnline(input, onlineGameId));
+    deps.save ??
+    ((input: GameInput, onlineGameId: string, board: GameId, name: string) =>
+      commands.gamesSaveOnline(input, onlineGameId, board, name));
   const store = useOnlineStore;
 
   // --- Saving: one at a time per board; what changed meanwhile is saved right after. ---
@@ -114,16 +117,18 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       state.again = true;
       return;
     }
-    const session = store.getState().boards[id]?.session;
+    const board = store.getState().boards[id];
+    const session = board?.session;
     if (!session) return;
     const input = onlineGameInput(session);
     if (!input) return;
     const { onlineGameId } = session;
-    const json = JSON.stringify(input);
+    // Its board's name is saved with it: a rename saves it again.
+    const json = JSON.stringify({ input, name: board.name });
     if (state.last?.onlineGameId === onlineGameId && state.last.json === json) return;
     state.saving = true;
     try {
-      await save(input, onlineGameId);
+      await save(input, onlineGameId, id, board.name);
       state.last = { onlineGameId, json };
     } catch (err) {
       console.warn("the online game could not be saved:", err);
@@ -195,7 +200,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     if (state.boards === previous.boards) return;
     for (const [id, board] of Object.entries(state.boards)) {
       const before = previous.boards[id];
-      if (board.session !== before?.session) void flush(id);
+      if (board.session !== before?.session || board.name !== before?.name) void flush(id);
       if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
     }
     // Boards gone: nothing of theirs is kept.

@@ -23,10 +23,15 @@ export const commands = {
 	/**
 	 * Saves an online game under its online game id (the same on both apps)
 	 * and returns its row's id: the game's one row, made by the first save.
+	 * `board` and `name`: the board it is played on, and the board's name, which
+	 * only this computer knows (shown and searched in Games).
 	 */
-	gamesSaveOnline: (input: GameInput_Deserialize, onlineGameId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save_online", { input, onlineGameId }, options),
-	/** Saved games, most recently played first. */
-	gamesList: (limit: number, offset: number, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset }, options),
+	gamesSaveOnline: (input: GameInput_Deserialize, onlineGameId: string, board: GameId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save_online", { input, onlineGameId, board, name }, options),
+	/**
+	 * Saved games, most recently played first; with `search`, only those whose
+	 * board name, game id, online game id or a player's name holds it.
+	 */
+	gamesList: (limit: number, offset: number, search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset, search }, options),
 	/** One saved game with its moves (PGN). */
 	gamesGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<GameRecord_Serialize>("games_get", { id }, options),
 	/** The most recent unfinished game, to continue it. */
@@ -252,6 +257,7 @@ export const commands = {
 	/**
 	 * Renames a game (1–40 characters; empty: back to the code's first group).
 	 * Only this computer knows names: never sent to the relay or the friend.
+	 * Every game saved from that board in Games takes the new name too.
 	 */
 	onlineRename: (id: GameId, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_rename", { id, name }, options),
 	/** "Copy diagnostics": a game's connection summary and diary, as text. */
@@ -905,6 +911,11 @@ export type GameSummary_Deserialize = {
 	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
 	 */
 	onlineGameId?: string | null,
+	/**
+	 *  An online game's board name on this computer; `None` for every other
+	 *  game, and for an online game saved before 0.8.0.
+	 */
+	name?: string | null,
 };
 
 /**  A row of the games list (no moves). */
@@ -926,6 +937,11 @@ export type GameSummary_Serialize = {
 	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
 	 */
 	onlineGameId: string | null,
+	/**
+	 *  An online game's board name on this computer; `None` for every other
+	 *  game, and for an online game saved before 0.8.0.
+	 */
+	name: string | null,
 };
 
 /**
@@ -1898,8 +1914,8 @@ export type MockCommandHandlers = {
     settingsSet: (args: { key: string; valueJson: string }) => null | Promise<null>,
     enginesList: () => EngineRecord[] | Promise<EngineRecord[]>,
     gamesSave: (args: { input: GameInput_Deserialize }) => string | Promise<string>,
-    gamesSaveOnline: (args: { input: GameInput_Deserialize; onlineGameId: string }) => string | Promise<string>,
-    gamesList: (args: { limit: number; offset: number }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
+    gamesSaveOnline: (args: { input: GameInput_Deserialize; onlineGameId: string; board: GameId; name: string }) => string | Promise<string>,
+    gamesList: (args: { limit: number; offset: number; search: string | null }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
     gamesGet: (args: { id: string }) => GameRecord_Serialize | Promise<GameRecord_Serialize>,
     gamesLatestUnfinished: () => GameRecord_Serialize | null | Promise<GameRecord_Serialize | null>,
     gamesDelete: (args: { id: string }) => boolean | Promise<boolean>,

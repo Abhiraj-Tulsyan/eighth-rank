@@ -1,4 +1,4 @@
--- Schema 6 (0.8.0): an online game's Games row carries the game's own id.
+-- Schema 6 (0.8.0): an online game's Games row carries the game's own id and its board's name.
 --
 -- online_game_id: for an online game, the id both apps derive from the secret
 -- they share for that game (docs/online-play.md, "Keys": the HKDF label
@@ -19,6 +19,16 @@ UPDATE games
 
 -- One row per online game. NULLs (every game that is not online) never clash.
 CREATE UNIQUE INDEX games_by_online_game_id ON games (online_game_id);
+
+-- An online game's board on this computer, which only this computer knows
+-- (never sent to the relay or the friend). name: the board's name ("Tuesday
+-- blitz"; the code's first group unless renamed), shown and searched in Games.
+-- online_board: the board's own id (32 lowercase hex digits), the same for
+-- every game played on it, a rematch included, so renaming the board renames
+-- each of its games. NULL for every other game, and for one saved before 0.8.0.
+ALTER TABLE games ADD COLUMN name TEXT;
+ALTER TABLE games ADD COLUMN online_board TEXT;
+CREATE INDEX games_by_online_board ON games (online_board);
 
 -- The database itself refuses a row whose id and kind disagree: an online game
 -- without its id, another game with one, or an id that is not 32 lowercase hex
