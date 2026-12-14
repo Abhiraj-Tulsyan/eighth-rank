@@ -128,7 +128,7 @@ pub enum CallPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CallNotice {
-    /// "Voice is not available this month."
+    /// "Voice hours are finished for this month. …" (with Support 8th Rank)
     NotThisMonth,
     /// "Voice is not available right now."
     NotNow,

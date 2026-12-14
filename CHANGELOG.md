@@ -34,6 +34,9 @@ All notable changes are listed here. The format follows
   without hanging up; your friend sees "On hold" and only you can turn it back on with **Voice
   on** (no new Accept). A small board shows when its call is paused. A ring plays once when a
   friend asks to talk (as your sounds are set).
+- **When the month's voice hours are used up**, the note says why (8th Rank is free and open
+  source, and calls have network costs) and offers **Support 8th Rank**: donations help raise the
+  limit for everyone.
 
 ### Changed
 

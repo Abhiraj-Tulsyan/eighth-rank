@@ -1029,7 +1029,10 @@ describe("the voice call", () => {
     await openApp();
     await startGame();
     const cases: [Parameters<OnlineHooks["callFails"]>[0], string][] = [
-      ["notThisMonth", "Voice is not available this month."],
+      [
+        "notThisMonth",
+        "Voice hours are finished for this month. 8th Rank is free and open source, and calls have network costs, so we can't offer unlimited voice yet. Your donation helps us raise the limit for everyone.",
+      ],
       ["notNow", "Voice is not available right now."],
       [
         "network",
@@ -1051,7 +1054,9 @@ describe("the voice call", () => {
     await friendDoes(() => hooks.refuseNextCall("notThisMonth"));
     fireEvent.click(screen.getByTestId("online-call-talk"));
     await settle();
-    expect(notice()).toBe("Voice is not available this month.");
+    expect(notice()).toBe(
+      "Voice hours are finished for this month. 8th Rank is free and open source, and calls have network costs, so we can't offer unlimited voice yet. Your donation helps us raise the limit for everyone.",
+    );
     expect(screen.queryByTestId("online-call-calling")).toBeNull();
     // The friend declines.
     fireEvent.click(screen.getByTestId("online-call-talk"));
@@ -1159,6 +1164,28 @@ describe("the voice call", () => {
     fireEvent.click(within(screen.getByTestId("call-device-notice")).getByRole("button"));
     await settle();
     expect(screen.queryByTestId("call-device-notice")).toBeNull();
+  });
+
+  it("the month's voice hours used up: Support 8th Rank under the note opens the support page; no other notice has it", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.refuseNextCall("notThisMonth"));
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    expect(notice()).toMatch(/^Voice hours are finished for this month\./);
+    fireEvent.click(screen.getByTestId("online-call-support"));
+    await settle();
+    expect(opened).toEqual(["https://buymeacoffee.com/abhiraj_tulsyan"]);
+    // Closed with the note.
+    fireEvent.click(screen.getByTestId("online-call-dismiss"));
+    await settle();
+    expect(screen.queryByTestId("online-call-support")).toBeNull();
+    // Any other reason: no Support button.
+    for (const reason of ["notNow", "network", "lost"] as const) {
+      await friendDoes(() => hooks.callFails(reason));
+      expect(screen.getByTestId("online-call-notice")).toBeVisible();
+      expect(screen.queryByTestId("online-call-support")).toBeNull();
+    }
   });
 
   it("offers no Talk with an old friend's app (and says so) or when calls are off", async () => {

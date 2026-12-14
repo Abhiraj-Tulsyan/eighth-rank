@@ -200,7 +200,7 @@ test.describe("voice calls", () => {
     // Refused when Talk is pressed: nothing rings.
     await friend(page, "refuseNextCall", "notThisMonth");
     await page.getByTestId("online-call-talk").click();
-    await expect(notice(page)).toContainText("Voice is not available this month.");
+    await expect(notice(page)).toContainText("Voice hours are finished for this month.");
     await friend(page, "refuseNextCall", "notNow");
     await page.getByTestId("online-call-talk").click();
     await expect(notice(page)).toContainText("Voice is not available right now.");
@@ -348,6 +348,25 @@ test.describe("voice calls", () => {
     await page.getByTestId("call-device-notice").getByRole("button", { name: "Close this message" }).click();
     await expect(page.getByTestId("call-device-notice")).toHaveCount(0);
     await expect(page.getByTestId("online-call-on")).toBeVisible();
+  });
+
+  test("the month's voice hours used up: the note and Support 8th Rank fit the panel; the button opens the support page", async ({
+    page,
+  }) => {
+    await startGame(page);
+    await friend(page, "refuseNextCall", "notThisMonth");
+    await page.getByTestId("online-call-talk").click();
+    await expect(notice(page)).toContainText("Your donation helps us raise the limit for everyone.");
+    const support = page.getByTestId("online-call-support");
+    await expect(support).toHaveText("Support 8th Rank");
+    await expect(support).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("online-call-dismiss")).toBeInViewport({ ratio: 1 });
+    await support.click();
+    const opened = () =>
+      page.evaluate(() =>
+        (window as unknown as { __eighthRankE2e: { openedUrls(): string[] } }).__eighthRankE2e.openedUrls(),
+      );
+    await expect.poll(opened).toEqual(["https://buymeacoffee.com/abhiraj_tulsyan"]);
   });
 
   for (const [width, height] of [

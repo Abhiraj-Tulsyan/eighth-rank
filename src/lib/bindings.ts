@@ -448,7 +448,7 @@ export type CallDevices_Serialize = {
  *  next call or dismissed).
  */
 export type CallNotice = 
-/**  "Voice is not available this month." */
+/**  "Voice hours are finished for this month. …" (with Support 8th Rank) */
 "notThisMonth" | 
 /**  "Voice is not available right now." */
 "notNow" | 

@@ -1,6 +1,14 @@
 import { ActionIcon, Button, Group, Text, Tooltip } from "@mantine/core";
-import { IconMicrophone, IconMicrophoneOff, IconPhone, IconPhoneOff, IconX } from "@tabler/icons-react";
+import {
+  IconHeart,
+  IconMicrophone,
+  IconMicrophoneOff,
+  IconPhone,
+  IconPhoneOff,
+  IconX,
+} from "@tabler/icons-react";
 import type { CSSProperties } from "react";
+import { openLink, SUPPORT_URL } from "@/lib/links";
 import type { CallAction, GameId } from "./backend";
 import { CallDeviceNotice } from "./CallDevices";
 import type { Level } from "./callStore";
@@ -260,6 +268,21 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
         </Text>
       )}
       {noticeLine}
+      {/* The month's voice hours are used up: a donation helps raise the limit for everyone
+          (it never brings voice back for one person). */}
+      {view.notice === "notThisMonth" && (
+        <Group px="sm" gap={6}>
+          <Button
+            size="compact-sm"
+            variant="light"
+            leftSection={<IconHeart size={14} />}
+            onClick={() => void openLink(SUPPORT_URL)}
+            data-testid="online-call-support"
+          >
+            Support 8th Rank
+          </Button>
+        </Group>
+      )}
       {errorLine}
     </section>
   );
