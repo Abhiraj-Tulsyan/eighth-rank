@@ -512,7 +512,7 @@ export const scenarios: Scenario[] = [
   {
     name: "the budget is full: create is refused 4503 with the next 00:00 UTC",
     async run(relay) {
-      await relay.report({ connections: 70_000 });
+      await relay.report({ connections: 85_000 });
       const app = new App(await relay.open(`/v2/create/${newRoom()}`));
       const error = await app.refused("full");
       expect(error.reason).toBe("requests");

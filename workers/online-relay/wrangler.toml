@@ -37,8 +37,8 @@ enabled = false
 # Games that may start in one UTC day (owner, 2026-12-11).
 DAILY_GAME_CAP = "5000"
 # Durable Object requests a day the relay may use. Workers Paid since 2026-12-15
-# (owner): 1 million a month included, then $0.15 per million; 70% of this a day
-# is at most about 2.1 million a month, about $0.30 above the plan.
+# (owner): 1 million a month included, then $0.15 per million; 85% of this a day
+# is at most about 2.6 million a month, about $0.30 above the plan.
 DAILY_REQUEST_ALLOWANCE = "100000"
 # Requests one 15-minute game uses on Workers Paid: 2 connections + budget calls +
 # ~130 messages at 20:1 (design §14); 2026-12-14's games measured about 14.

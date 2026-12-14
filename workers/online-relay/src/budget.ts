@@ -2,20 +2,19 @@
  * The Budget object (design §14): one for the whole relay. It keeps one row
  * per UTC day, and decides whether a new game may start today.
  *
- * Why: on the free plan Durable Objects get 100,000 requests a day (opening a
- * WebSocket is one, and so is each incoming message unless Cloudflare's 20:1
- * counting applies on the free plan, which its pricing page does not say). Past
- * the limit, running games would fail. So a new game is refused when either
+ * Why: the relay may use DAILY_REQUEST_ALLOWANCE Durable Object requests a day
+ * (opening a WebSocket is one; incoming messages count MESSAGES_PER_REQUEST to a
+ * request: 20 on Workers Paid, the account's plan since 2026-12-15). Past what
+ * the plan includes, requests cost money (on the free plan running games would
+ * fail). So a new game is refused when either
  *
  *   cap:      games started today >= DAILY_GAME_CAP (owner: 5,000), or
  *   requests: measured requests today + GAME_REQUEST_ESTIMATE × (games still
- *             running + this new one) >= 70% of DAILY_REQUEST_ALLOWANCE.
+ *             running + this new one) >= 85% of DAILY_REQUEST_ALLOWANCE (owner).
  *
- * With the default numbers (100,000 a day, 135 requests a game at 1:1), the
- * second rule stops new games at about 70,000 / 135 ≈ 518 games' worth of
- * requests, well before the cap; with 20:1 (about 10 requests a game, set
- * GAME_REQUEST_ESTIMATE and MESSAGES_PER_REQUEST) the cap comes first. The 30%
- * left over is for the games that are still running: they always finish.
+ * With 100,000 a day and about 15 requests a game (20:1), the second rule stops
+ * new games at about 85,000 / 15 ≈ 5,600 games' worth, so the cap comes first.
+ * The 15% left over is for the games that are still running: they always finish.
  *
  * "Measured" is what the rooms report (connections, incoming messages), plus
  * every call to this object, which is itself a request. A game still running
@@ -111,8 +110,8 @@ import {
   type VoiceSettings,
 } from "./voice";
 
-/** New games stop when the projected use reaches this share of the day's allowance. */
-export const STOP_AT = 0.7;
+/** New games stop when the projected use reaches this share of the day's allowance (owner). */
+export const STOP_AT = 0.85;
 /** Rows (budget and health numbers) older than this many days are deleted. */
 export const KEEP_DAYS = 90;
 const DAY_MS = 86_400_000;

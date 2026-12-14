@@ -433,7 +433,7 @@ refused when either:
 
 - **cap:** games started today (UTC) ≥ `DAILY_GAME_CAP` (5,000), or
 - **requests:** measured Durable Object requests today + the estimate for the games
-  still running and for this new game ≥ 70% of `DAILY_REQUEST_ALLOWANCE`
+  still running and for this new game ≥ 85% of `DAILY_REQUEST_ALLOWANCE` (owner, 2026-12-15)
   (100,000).
 
 The refusal is `{"type":"error","code":"full","reason":"cap"|"requests","opensAt":<next 00:00 UTC in ms>,"now":…}`

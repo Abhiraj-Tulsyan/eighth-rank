@@ -1,8 +1,8 @@
 /**
  * The Budget object (design §14; src/budget.ts) on real SQLite (node:sqlite),
  * as Durable Objects' SQL storage is. Numbers come from the design: the owner's
- * cap of 5,000 games, the free plan's 100,000 requests a day, 70% of it for new
- * games, 135 requests per game at 1:1.
+ * cap of 5,000 games, 100,000 requests a day, 85% of it for new games (owner), and
+ * 135 requests per game (the logic is the same at any estimate).
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -112,14 +112,14 @@ describe("the decision (design §14)", () => {
     });
   });
 
-  test("the measured budget stops new games when measured + estimates reach 70% of 100,000", () => {
-    expect(STOP_AT * LIMITS.allowance).toBe(70_000);
+  test("the measured budget stops new games when measured + estimates reach 85% of 100,000", () => {
+    expect(STOP_AT * LIMITS.allowance).toBe(85_000);
     // Nothing running: this game's own estimate (135) is added.
-    expect(decide(day({ connections: 69_864 }), LIMITS, T0).ok).toBe(true); // 69,999
-    expect(decide(day({ connections: 69_865 }), LIMITS, T0)).toMatchObject({ ok: false, reason: "requests" });
+    expect(decide(day({ connections: 84_864 }), LIMITS, T0).ok).toBe(true); // 84,999
+    expect(decide(day({ connections: 84_865 }), LIMITS, T0)).toMatchObject({ ok: false, reason: "requests" });
     // 6 games still running (10 started, 4 ended): 7 × 135 = 945 more.
-    expect(decide(day({ games: 10, ended: 4, connections: 69_054 }), LIMITS, T0).ok).toBe(true); // 69,999
-    expect(decide(day({ games: 10, ended: 4, connections: 69_055 }), LIMITS, T0).ok).toBe(false);
+    expect(decide(day({ games: 10, ended: 4, connections: 84_054 }), LIMITS, T0).ok).toBe(true); // 84,999
+    expect(decide(day({ games: 10, ended: 4, connections: 84_055 }), LIMITS, T0).ok).toBe(false);
   });
 
   test("measured requests: connections + budget calls + messages ÷ messages-per-request", () => {
@@ -130,8 +130,8 @@ describe("the decision (design §14)", () => {
   });
 
   test("more games ended than started (games from yesterday): none running, not fewer", () => {
-    expect(decide(day({ games: 1, ended: 5, connections: 69_865 }), LIMITS, T0).ok).toBe(false);
-    expect(decide(day({ games: 1, ended: 5, connections: 69_864 }), LIMITS, T0).ok).toBe(true);
+    expect(decide(day({ games: 1, ended: 5, connections: 84_865 }), LIMITS, T0).ok).toBe(false);
+    expect(decide(day({ games: 1, ended: 5, connections: 84_864 }), LIMITS, T0).ok).toBe(true);
   });
 });
 
@@ -206,7 +206,7 @@ describe("the Budget object", () => {
 
   test("the measured budget refuses new games but never a report", async () => {
     const { call } = setUpBudget();
-    await call("/report", { connections: 69_900 }); // + its call: 69,901; + check's call and 135: 70,037
+    await call("/report", { connections: 84_900 }); // + its call: 84,901; + check's call and 135: 85,037
     expect((await call("/check")).body).toMatchObject({ ok: false, reason: "requests" });
     expect((await call("/start")).body).toMatchObject({ ok: false, reason: "requests" });
     expect((await call("/report", { messages: 10 })).body).toEqual({ ok: true });
