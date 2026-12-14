@@ -67,7 +67,7 @@ pub const RESTART_DELAYS: [Duration; RESTARTS_MAX] = [
 pub const COMMAND_QUEUE: usize = 32;
 /// A name is 1–40 characters.
 pub const NAME_MAX: usize = 40;
-/// How long a device switch waits for each game's answer.
+/// How long a device switch waits for the games' answers (all of them together).
 const DEVICE_WAIT: Duration = Duration::from_secs(5);
 
 pub const NOT_RUNNING: &str = "No online game is running.";
@@ -1285,8 +1285,10 @@ impl Online {
                 answers.push(answer);
             }
         }
+        // One wait for all of them: a few busy games never add their waits up.
+        let deadline = tokio::time::Instant::now() + DEVICE_WAIT;
         for answer in answers {
-            let _ = tokio::time::timeout(DEVICE_WAIT, answer).await;
+            let _ = tokio::time::timeout_at(deadline, answer).await;
         }
     }
 

@@ -105,39 +105,52 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       commands.gamesSaveOnline(input, onlineGameId, board, name));
   const store = useOnlineStore;
 
-  // --- Saving: one at a time per board; what changed meanwhile is saved right after. ---
+  // --- Saving: one at a time per board. Each change notes its game's newest state at once, by
+  // its online game id, so a game's end is still saved when a rematch starts on the board while
+  // the save before it is still on its way (the board then holds the new game). ---
+  type Pending = { input: GameInput; name: string; json: string };
   const saves = new Map<
     GameId,
-    { saving: boolean; again: boolean; last: { onlineGameId: string; json: string } | null }
+    { saving: boolean; pending: Map<string, Pending>; saved: Map<string, string> }
   >();
-  async function flush(id: GameId): Promise<void> {
-    const state = saves.get(id) ?? { saving: false, again: false, last: null };
-    saves.set(id, state);
-    if (state.saving) {
-      state.again = true;
-      return;
-    }
+  function note(id: GameId): void {
     const board = store.getState().boards[id];
     const session = board?.session;
-    if (!session) return;
+    if (!board || !session) return;
     const input = onlineGameInput(session);
     if (!input) return;
-    const { onlineGameId } = session;
+    const state = saves.get(id) ?? { saving: false, pending: new Map(), saved: new Map() };
+    saves.set(id, state);
     // Its board's name is saved with it: a rename saves it again.
     const json = JSON.stringify({ input, name: board.name });
-    if (state.last?.onlineGameId === onlineGameId && state.last.json === json) return;
+    if (state.saved.get(session.onlineGameId) === json) {
+      state.pending.delete(session.onlineGameId);
+      return;
+    }
+    state.pending.set(session.onlineGameId, { input, name: board.name, json });
+    void flush(id);
+  }
+  async function flush(id: GameId): Promise<void> {
+    const state = saves.get(id);
+    if (!state || state.saving) return;
     state.saving = true;
     try {
-      await save(input, onlineGameId, id, board.name);
-      state.last = { onlineGameId, json };
-    } catch (err) {
-      console.warn("the online game could not be saved:", err);
+      // Oldest game first; each game's newest state (a later change replaces it while it waits).
+      for (let next = state.pending.entries().next(); !next.done; next = state.pending.entries().next()) {
+        const [onlineGameId, pending] = next.value;
+        state.pending.delete(onlineGameId);
+        // Noted again while the same state was being saved: nothing new.
+        if (state.saved.get(onlineGameId) === pending.json) continue;
+        try {
+          await save(pending.input, onlineGameId, id, pending.name);
+          state.saved.set(onlineGameId, pending.json);
+        } catch (err) {
+          // Tried again with the game's next change.
+          console.warn("the online game could not be saved:", err);
+        }
+      }
     } finally {
       state.saving = false;
-      if (state.again) {
-        state.again = false;
-        void flush(id);
-      }
     }
   }
 
@@ -200,7 +213,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     if (state.boards === previous.boards) return;
     for (const [id, board] of Object.entries(state.boards)) {
       const before = previous.boards[id];
-      if (board.session !== before?.session || board.name !== before?.name) void flush(id);
+      if (board.session !== before?.session || board.name !== before?.name) note(id);
       if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
     }
     // Boards gone: nothing of theirs is kept.

@@ -290,6 +290,44 @@ describe("saving", () => {
     release();
   });
 
+  it("a game's end is saved even when a rematch starts while the save before it is still on its way (#26)", async () => {
+    const saved: [string, string, number][] = [];
+    let release: () => void = () => undefined;
+    let hold = true;
+    stops.push(
+      startOnlineService({
+        save: (input, onlineGameId) =>
+          new Promise<string>((done) => {
+            saved.push([onlineGameId, input.status, input.plyCount]);
+            if (hold) release = () => done("row");
+            else done("row");
+          }),
+      }),
+    );
+    await createdGame();
+    const first = session().onlineGameId;
+    // The save of the second move is held (a slow disk)…
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved).toEqual([[first, "in_progress", 2]]);
+    // …while the game ends and a rematch starts on the board.
+    hooks.friendResigns();
+    await settle();
+    hooks.friendOffersRematch();
+    await settle();
+    await store().answerRematch(true);
+    await settle();
+    expect(session().game).toBe(2);
+    hold = false;
+    release();
+    await settle();
+    // The first game's end is saved after all, under its own id.
+    expect(saved).toEqual([
+      [first, "in_progress", 2],
+      [first, "finished", 2],
+    ]);
+  });
+
   it("keeps going when a save fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     stops.push(startOnlineService({ save: () => Promise.reject(new Error("disk full")) }));

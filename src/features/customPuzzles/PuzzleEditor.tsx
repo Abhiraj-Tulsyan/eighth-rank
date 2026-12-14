@@ -209,7 +209,13 @@ function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
                 <Text size="sm" fw={600}>
                   Clicks put a {pieceName(draft.picked)} on the board (click it again to take it off).
                 </Text>
-                <Button size="compact-xs" variant="default" onClick={() => store().pick(null)}>
+                {/* Never squeezed by the sentence beside it (it read "Sto": #11). */}
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  onClick={() => store().pick(null)}
+                  style={{ flexShrink: 0 }}
+                >
                   Stop
                 </Button>
               </Group>

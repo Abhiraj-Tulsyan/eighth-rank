@@ -1683,9 +1683,63 @@ async fn a_room_that_keeps_dropping_backs_off_and_holds_back_no_other() {
     .await;
 }
 
+/// #21: a device switch is sent to every game at once and waits for their
+/// answers together, so a few busy games never add their waits up.
+#[tokio::test]
+async fn a_device_switch_waits_once_however_many_games_are_busy() {
+    within("the test", 60_000, async {
+        let relay = MemoryRelay::new();
+        let disk = Arc::new(TestDisk::default());
+        let a = App::with_config(
+            &relay,
+            0,
+            Config {
+                disk: disk.clone(),
+                ..Config::default()
+            },
+        );
+        let b = App::new(&relay, 1);
+        let pairs = games(&a, &b, 2).await;
+        // Both of A's games sit in their next save far longer than a switch waits.
+        for (id, _) in &pairs {
+            disk.stall_next
+                .lock()
+                .unwrap()
+                .insert(id.clone(), Duration::from_secs(12));
+        }
+        let switch = async {
+            // Both games are in their saves by now.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let started = std::time::Instant::now();
+            a.online
+                .call_device(
+                    crate::online::media::DeviceKind::Microphone,
+                    Some("usb".into()),
+                )
+                .await;
+            started.elapsed()
+        };
+        let (_, _, took) = tokio::join!(
+            a.online.send(&pairs[0].0, mv(0, "e2e4")),
+            a.online.send(&pairs[1].0, mv(0, "e2e4")),
+            switch
+        );
+        // It waited for the busy games, once: about 5 s, not 5 s for each.
+        assert!(
+            took >= Duration::from_millis(4_500),
+            "the switch took {took:?}"
+        );
+        assert!(
+            took < Duration::from_millis(7_000),
+            "the switch took {took:?}"
+        );
+    })
+    .await;
+}
+
 /// Real time, one thread: a game whose disk and line are slow delays no
-/// other game's moves by more than 100 ms (it would by a second or more if
-/// its save ran on the runtime's thread, or if a queue were shared).
+/// other game's moves by anything like its own 1 s waits (it would if its
+/// save ran on the runtime's thread, or if a queue were shared).
 #[tokio::test]
 async fn a_slow_disk_and_a_slow_line_in_one_game_delay_no_other() {
     within("the test", 120_000, async {

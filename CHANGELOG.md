@@ -78,6 +78,11 @@ All notable changes are listed here. The format follows
 - **Your unfinished game against the computer comes back when 8th Rank starts**, even if you
   played a friend (here or online) after it; until now a newer unfinished game of another kind
   hid it.
+- **A finished online game no longer stays "In progress" in Games** when a rematch started while
+  its last save was still being written: each save now keeps the game it belongs to.
+- **Choosing another microphone or speaker answers in a few seconds** however many online games
+  are busy (it used to wait for each in turn).
+- **Puzzle editor: the Stop button** next to a picked piece shows its whole name (it read "Sto").
 
 ## [0.7.0] — 2026-12-13
 
