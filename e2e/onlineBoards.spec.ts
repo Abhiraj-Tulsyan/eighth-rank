@@ -1068,6 +1068,10 @@ test.describe("Parallel view", () => {
         }),
       );
     const whole = async (min: number, max: number) => {
+      // The view measures its space a moment after it appears (the boards start at the smallest
+      // size): wait for the size to settle.
+      await expect.poll(async () => Math.min(...(await sizes()).map((b) => b.w))).toBeGreaterThanOrEqual(min);
+      await expect.poll(async () => Math.max(...(await sizes()).map((b) => b.w))).toBeLessThanOrEqual(max);
       const height = page.viewportSize()?.height ?? 0;
       for (const b of await sizes()) {
         expect(b.w, "square").toBe(b.h);
