@@ -345,6 +345,31 @@ test.describe("joining a game", () => {
 });
 
 test.describe("the online game", () => {
+  test("Left, Right, Home and End step through the moves, as the buttons under the board do (#29)", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page, "5+3", "White");
+    await play(page, "e2", "e4");
+    await friend(page, "friendMove", "e7e5");
+    await expect.poll(async () => (await moves(page)).length).toBe(2);
+    await play(page, "g1", "f3");
+    await friend(page, "friendMove", "b8c6");
+    await expect.poll(async () => (await moves(page)).length).toBe(4);
+    const forward = page.getByRole("button", { name: "Forward" });
+    const first = page.getByRole("button", { name: "First move" });
+    await expect(forward).toBeDisabled();
+    await page.keyboard.press("ArrowLeft");
+    await expect(forward).toBeEnabled();
+    await page.keyboard.press("Home");
+    await expect(first).toBeDisabled();
+    await page.keyboard.press("ArrowRight");
+    await expect(first).toBeEnabled();
+    await expect(forward).toBeEnabled();
+    await page.keyboard.press("End");
+    await expect(forward).toBeDisabled();
+  });
+
   test("moves and clocks from the relay's stamps; the connection line with its latency, and slow", async ({
     page,
   }) => {

@@ -16,7 +16,15 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { Board } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
-import { type Step, shownPosition, stepsAvailable, stepView, useBoardView } from "@/features/game/boardView";
+import {
+  keyIsForOthers,
+  type Step,
+  shownPosition,
+  stepOfKey,
+  stepsAvailable,
+  stepView,
+  useBoardView,
+} from "@/features/game/boardView";
 import { ClockBar } from "@/features/game/ClockBar";
 import { timeControlName } from "@/features/game/clock";
 import { GameOverCard, type GameOverText } from "@/features/game/GameOverCard";
@@ -300,6 +308,17 @@ export function OnlineGame({ id, header }: { id: GameId; header?: ReactNode }) {
   const shown = useMemo(() => shownPosition(game, view), [game, view]);
   const shownPos = useMemo(() => positionFromFen(shown.fen), [shown.fen]);
   const steps = stepsAvailable(game, view);
+  // Left, Right, Home and End step through the moves, as the buttons under the board do.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const step = keyIsForOthers(e) ? null : stepOfKey(e.key);
+      if (!step) return;
+      e.preventDefault();
+      stepView(game, step);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [game]);
   const you = session.you;
   const friend = opposite(you);
   const clock = clockShown(session);

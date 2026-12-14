@@ -105,6 +105,24 @@ export function shownPosition(game: Game, view: Pick<BoardViewState, "ply" | "li
 
 export type Step = "first" | "back" | "forward" | "last";
 
+const STEP_KEYS: Record<string, Step> = {
+  ArrowLeft: "back",
+  ArrowRight: "forward",
+  Home: "first",
+  End: "last",
+};
+
+/** Whether a key press belongs to something else than the board: a text box, a slider or an open window. */
+export function keyIsForOthers(e: KeyboardEvent): boolean {
+  const target = e.target instanceof Element ? e.target : null;
+  return target?.closest("input, textarea, [role=slider], [role=dialog]") != null;
+}
+
+/** The step Left, Right, Home or End asks for (as the buttons under the board); null for any other key. */
+export function stepOfKey(key: string): Step | null {
+  return STEP_KEYS[key] ?? null;
+}
+
 /** Moves the view one step (or to an end), through the engine line when one is open. */
 export function stepView(game: Game, step: Step): void {
   const { ply, line } = useBoardView.getState();

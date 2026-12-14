@@ -2,10 +2,12 @@
 // stood in for by the browser tests' mock (src/test/e2e/onlineMock.ts). Moves are made through the
 // store (jsdom cannot drag pieces); the browser tests (e2e/online.spec.ts) play them on the board.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetAppStore } from "@/app/appStore";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { useBoardView } from "@/features/game/boardView";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -1277,6 +1279,38 @@ describe("more of the game screen", () => {
     const card = await screen.findByTestId("game-over");
     fireEvent.click(within(card).getByRole("button", { name: "Analyse" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/analysis"));
+  });
+
+  it("Left, Right, Home and End step through the moves as the buttons do; not while typing in the chat (#29)", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    await move("g1", "f3");
+    await friendDoes(() => hooks.friendMove("b8c6"));
+    const ply = () => useBoardView.getState().ply;
+    expect(ply()).toBeNull(); // the live position
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(ply()).toBe(3);
+    expect(screen.getByRole("button", { name: "Forward" })).toBeEnabled();
+    await userEvent.keyboard("{Home}");
+    expect(ply()).toBe(0);
+    expect(screen.getByRole("button", { name: "First move" })).toBeDisabled();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(ply()).toBe(1);
+    await userEvent.keyboard("x"); // other keys do nothing
+    expect(ply()).toBe(1);
+    await userEvent.keyboard("{End}");
+    expect(ply()).toBeNull();
+    expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled();
+    // In the chat box the arrows move the cursor, never the board.
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersChat(true));
+    const input = await screen.findByTestId("online-chat-input");
+    input.focus();
+    await userEvent.keyboard("{ArrowLeft}{Home}");
+    expect(ply()).toBeNull();
   });
 
   it("your own flag waiting for confirmation, and your time up on this computer", async () => {
