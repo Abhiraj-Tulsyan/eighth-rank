@@ -23,6 +23,12 @@ use super::runner::Env;
 use super::sim::{RelayModel, RelayOut, VoiceModel};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
+/// How long a test waits for something from the other app. A game saves,
+/// flushed to disk, before it sends anything, and where a test's data cannot
+/// be kept in memory (Windows, macOS) one flush can take seconds while other
+/// tests write: a wait that fails says how slow the saves were.
+pub const WAIT_MS: u64 = 10_000;
+
 /// Every async test's hard limit: a deadlock fails the test instead of
 /// hanging it (in paused time this is virtual time).
 pub async fn within<T>(what: &str, ms: u64, f: impl std::future::Future<Output = T>) -> T {
@@ -739,6 +745,80 @@ impl super::runner::Disk for TestDisk {
     }
 }
 
+/// An app's disk, timed: how long its slowest save took (the real time, also
+/// under paused time).
+pub struct TimedDisk {
+    inner: Arc<dyn super::runner::Disk>,
+    slowest: Mutex<Duration>,
+    /// When each save still being written began.
+    running: Mutex<Vec<std::time::Instant>>,
+}
+
+impl TimedDisk {
+    pub fn new(inner: Arc<dyn super::runner::Disk>) -> TimedDisk {
+        TimedDisk {
+            inner,
+            slowest: Mutex::default(),
+            running: Mutex::default(),
+        }
+    }
+
+    /// The slowest save so far, a save still being written included.
+    pub fn slowest_save(&self) -> Duration {
+        let now = std::time::Instant::now();
+        let running = self.running.lock().unwrap().iter().map(|s| now - *s).max();
+        (*self.slowest.lock().unwrap()).max(running.unwrap_or_default())
+    }
+}
+
+/// A save being written: off the running list when it ends, a panic too.
+struct Running<'a>(&'a Mutex<Vec<std::time::Instant>>, std::time::Instant);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut running = self.0.lock().unwrap();
+        if let Some(i) = running.iter().position(|s| *s == self.1) {
+            running.swap_remove(i);
+        }
+    }
+}
+
+impl super::runner::Disk for TimedDisk {
+    fn save(
+        &self,
+        data_dir: &std::path::Path,
+        file: &super::saved::GameFile,
+    ) -> Result<(), super::saved::SavedError> {
+        let start = std::time::Instant::now();
+        self.running.lock().unwrap().push(start);
+        let _running = Running(&self.running, start);
+        let saved = self.inner.save(data_dir, file);
+        let mut slowest = self.slowest.lock().unwrap();
+        *slowest = (*slowest).max(start.elapsed());
+        saved
+    }
+    fn delete(
+        &self,
+        data_dir: &std::path::Path,
+        id: &GameId,
+    ) -> Result<(), super::saved::SavedError> {
+        self.inner.delete(data_dir, id)
+    }
+    fn load(
+        &self,
+        data_dir: &std::path::Path,
+        id: &GameId,
+    ) -> Result<Option<super::saved::GameFile>, super::saved::SavedError> {
+        self.inner.load(data_dir, id)
+    }
+    fn lock(
+        &self,
+        data_dir: &std::path::Path,
+    ) -> Result<Option<super::saved::AppLock>, super::saved::SavedError> {
+        self.inner.lock(data_dir)
+    }
+}
+
 /// A data folder for a test app: in memory where the system has one
 /// (saves flush to disk; there that costs nothing), else the temp folder.
 pub fn data_folder() -> tempfile::TempDir {
@@ -778,6 +858,8 @@ pub struct App {
     pub game: Mutex<Option<GameId>>,
     pub connector: Option<Arc<dyn Connector>>,
     pub version: String,
+    /// The disk the manager was given, timed.
+    pub disk: Arc<TimedDisk>,
 }
 
 /// A manager whose games' timing and codes come from fixed seeds (so two
@@ -817,9 +899,12 @@ impl App {
         App::with_config(relay, index, Config::default())
     }
 
-    pub fn with_config(relay: &Arc<MemoryRelay>, index: usize, config: Config) -> App {
+    pub fn with_config(relay: &Arc<MemoryRelay>, index: usize, mut config: Config) -> App {
+        let disk = Arc::new(TimedDisk::new(config.disk.clone()));
+        config.disk = disk.clone();
         App {
             online: Online::with_config(config),
+            disk,
             dir: data_folder(),
             all: Arc::default(),
             events: Arc::default(),
@@ -977,7 +1062,7 @@ impl App {
     }
 
     pub async fn wait_for(&self, what: &str, f: impl Fn(&[OnlineEvent]) -> bool) {
-        self.wait_long(what, 4_000, f).await;
+        self.wait_long(what, WAIT_MS, f).await;
     }
 
     pub async fn wait_long(&self, what: &str, ms: u64, f: impl Fn(&[OnlineEvent]) -> bool) {
@@ -988,8 +1073,9 @@ impl App {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!(
-            "app {} never saw {what}: {:?}",
+            "app {} never saw {what} (its slowest save took {:?}): {:?}",
             self.index,
+            self.disk.slowest_save(),
             self.events.lock().unwrap()
         );
     }
@@ -1002,17 +1088,25 @@ impl App {
         ms: u64,
         f: impl Fn(&[OnlineEvent]) -> bool,
     ) {
+        if !self.saw_game(id, ms, f).await {
+            panic!(
+                "app {} game {id:?} never saw {what} (its slowest save took {:?}): {:?}",
+                self.index,
+                self.disk.slowest_save(),
+                self.events_of(id)
+            );
+        }
+    }
+
+    /// Whether game `id`'s events say `f` within `ms`.
+    pub async fn saw_game(&self, id: &GameId, ms: u64, f: impl Fn(&[OnlineEvent]) -> bool) -> bool {
         for _ in 0..ms / 10 {
             if f(&self.events_of(id)) {
-                return;
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!(
-            "app {} game {id:?} never saw {what}: {:?}",
-            self.index,
-            self.events_of(id)
-        );
+        false
     }
 
     pub fn last_log(&self, game: u32) -> Vec<super::events::OnlineLogEntry> {
@@ -1054,7 +1148,7 @@ pub fn code_of(events: &[OnlineEvent]) -> Option<GameCode> {
 pub async fn start_game(a: &App, b: &App) -> (GameId, GameId) {
     let ia = a.create(setup()).await.unwrap();
     let mut code = None;
-    for _ in 0..400 {
+    for _ in 0..WAIT_MS / 10 {
         code = code_of(&a.events_of(&ia));
         if code.is_some() {
             break;
@@ -1063,17 +1157,37 @@ pub async fn start_game(a: &App, b: &App) -> (GameId, GameId) {
     }
     let code = code.expect("a code");
     let ib = b.join(code).await.unwrap();
-    b.wait_game(&ib, "the invitation", 4_000, |e| {
+    // Each side saves before it says anything: either side's disk can hold the start up.
+    let saves = || {
+        format!(
+            "slowest saves: A {:?}, B {:?}",
+            a.disk.slowest_save(),
+            b.disk.slowest_save()
+        )
+    };
+    let invited = |e: &[OnlineEvent]| {
         e.iter()
             .any(|e| matches!(e, OnlineEvent::Invitation { .. }))
-    })
-    .await;
+    };
+    if !b.saw_game(&ib, WAIT_MS, invited).await {
+        panic!(
+            "B never saw the invitation ({}): {:?}",
+            saves(),
+            b.events_of(&ib)
+        );
+    }
     b.online.accept(&ib).await.unwrap();
     for (app, id) in [(a, &ia), (b, &ib)] {
-        app.wait_game(id, "the start", 4_000, |e| {
-            e.iter().any(|e| matches!(e, OnlineEvent::Started { .. }))
-        })
-        .await;
+        let started =
+            |e: &[OnlineEvent]| e.iter().any(|e| matches!(e, OnlineEvent::Started { .. }));
+        if !app.saw_game(id, WAIT_MS, started).await {
+            panic!(
+                "app {} never saw the start ({}): {:?}",
+                app.index,
+                saves(),
+                app.events_of(id)
+            );
+        }
     }
     (ia, ib)
 }
