@@ -19,7 +19,7 @@ import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
 import { callOf, useCallStore } from "./callStore";
-import { PULSE_MS, summarize } from "./OnlineBoards";
+import { summarize } from "./OnlineBoards";
 import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
@@ -1510,33 +1510,28 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     );
   });
 
-  it("pulses softly when it turns to Your move, for about 2 s; never when first drawn so, nor for the main board", async () => {
+  it("a small board where it is your move is marked to glow until it is opened, also when drawn already waiting; never on the friend's move (#30)", async () => {
     await openApp();
     await startGame("black");
     await anotherBoard("black");
-    const pulsing = () => document.querySelectorAll("[data-pulse]").length;
+    const glowing = () =>
+      document.querySelectorAll('[data-testid="online-thumbnail"][data-your-move]').length;
     expect(state()).toHaveTextContent("Friend's move");
-    // Real time (no fake timers: faked in this file, they once left every later test here with
-    // dialogs that never opened, on Windows CI).
-    // The friend moves on the main board: its own sounds, no pulse anywhere.
+    expect(glowing()).toBe(0);
+    // The friend moves on the main board: no small board glows.
     hooks.select(2);
     await act(async () => hooks.friendMove("e2e4"));
-    expect(pulsing()).toBe(0);
-    // The friend moves on the small board: it turns to Your move and pulses…
+    expect(glowing()).toBe(0);
+    // The friend moves on the small board: it turns to Your move and glows (the glow is the
+    // stylesheet's, on data-your-move: the browser tests check it keeps going).
     hooks.select(1);
     await act(async () => hooks.friendMove("d2d4"));
-    const turned = Date.now();
     expect(state()).toHaveTextContent("Your move");
-    expect(thumbnail()).toHaveAttribute("data-pulse");
-    // …for about 2 s, then the ring stays, steady.
-    await waitFor(() => expect(thumbnail()).not.toHaveAttribute("data-pulse"), { timeout: PULSE_MS + 2_000 });
-    expect(Date.now() - turned).toBeGreaterThanOrEqual(PULSE_MS - 100);
     expect(thumbnail()).toHaveAttribute("data-your-move");
-    // Drawn again (it was the main board meanwhile), already waiting: steady from the start.
+    // Opened, it is the main board; the board it replaced waits for you too, and glows from the start.
     fireEvent.click(thumbnail());
-    fireEvent.click(thumbnail());
-    expect(state()).toHaveTextContent("Your move");
-    expect(pulsing()).toBe(0);
+    expect(thumbnail()).toHaveAttribute("data-your-move");
+    expect(glowing()).toBe(1);
   });
 
   it("shows its state in words; only Your move gets the ring", async () => {
@@ -1625,28 +1620,21 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.getByTestId("online-new-board")).toBeEnabled();
   });
 
-  it("a narrow window: the Boards drop-down lists every board, the main one marked; Next: your move goes to the next waiting one", async () => {
+  it("a narrow window: the Boards drop-down lists every board, the main one marked; no Next: your move button (#30)", async () => {
     await openApp();
     await board("black");
     await board("black");
     await board("white");
-    const next = screen.getByTestId("online-next-your-move");
-    expect(next).toBeDisabled();
-    hooks.select(2);
-    await friendDoes(() => hooks.friendMove("e2e4"));
-    hooks.select(1);
-    await friendDoes(() => hooks.friendMove("d2d4"));
-    // After the third (the main one), round to the first.
-    fireEvent.click(next);
-    expect(mainName()).toBe(nameOf(1));
-    fireEvent.click(next);
-    expect(mainName()).toBe(nameOf(2));
+    expect(screen.queryByTestId("online-next-your-move")).toBeNull();
     fireEvent.click(screen.getByTestId("online-boards-menu"));
     const items = await screen.findAllByTestId("online-menu-board");
-    expect(items.map((i) => i.getAttribute("aria-current"))).toEqual([null, "true", null]);
-    fireEvent.click(items[2] as HTMLElement);
+    const marked = items.map((i) => i.getAttribute("aria-current"));
+    expect(marked.filter((m) => m === "true")).toHaveLength(1);
+    expect(mainName()).toBe(nameOf(marked.indexOf("true") + 1));
+    const other = marked.indexOf("true") === 2 ? 0 : 2;
+    fireEvent.click(items[other] as HTMLElement);
     await settle();
-    expect(mainName()).toBe(nameOf(3));
+    expect(mainName()).toBe(nameOf(other + 1));
   });
 
   it("a code made while a board is played waits in the list at the top right (Copy or Done closes the window): Cancel gives it up, one that ran out says so and Close takes it away; a friend who joins is said, and the game joins the boards", async () => {

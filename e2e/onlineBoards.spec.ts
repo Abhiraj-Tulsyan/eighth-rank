@@ -169,9 +169,17 @@ test.describe("several boards", () => {
 
     // The friend moves on Rahul 2: its small board shows it, a chime, Your move with the green ring.
     await on(page, 1, "friendMove", "e2e4");
-    // The ring pulses softly as it turns, then stays.
-    await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-pulse");
-    await expect(thumb(page, "Rahul 2")).not.toHaveAttribute("data-pulse", { timeout: 4_000 });
+    // The ring glows, and keeps glowing while the game waits for you (#30).
+    const glow = (name: string) =>
+      thumb(page, name).evaluate((el) => {
+        const c = getComputedStyle(el);
+        return { animation: c.animationName, times: c.animationIterationCount, shadow: c.boxShadow };
+      });
+    await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-your-move");
+    expect(await glow("Rahul 2")).toMatchObject({
+      animation: expect.stringMatching(/yourMoveGlow/),
+      times: "infinite",
+    });
     await expect(thumb(page, "Rahul 2").getByTestId("mini-board")).toHaveAttribute("data-fen", /4P3/);
     await expect(thumb(page, "Rahul 2").getByTestId("online-thumbnail-state")).toHaveText("Your move");
     await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-your-move");
@@ -182,12 +190,14 @@ test.describe("several boards", () => {
     await clickMove(page, "e2", "e4");
     await expect.poll(() => moves(page)).toEqual(["e4"]);
     await expect(badge(page)).toHaveText("1");
-    // With reduced motion the ring turns green without pulsing.
+    // With reduced motion the glow is as strong, and still.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await on(page, 2, "friendMove", "d2d4");
     await expect(thumb(page, "Mira").getByTestId("online-thumbnail-state")).toHaveText("Your move");
-    await expect(thumb(page, "Mira")).toHaveAttribute("data-pulse");
-    expect(await thumb(page, "Mira").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    await expect(thumb(page, "Mira")).toHaveAttribute("data-your-move");
+    const still = await glow("Mira");
+    expect(still.animation).toBe("none");
+    expect(still.shadow).toMatch(/0px 0px 12px 4px/); // the still glow's outer light
     await on(page, 3, "friendMove", "e7e5");
     await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
     await expect(mainName(page)).toHaveText("Tuesday");
@@ -203,19 +213,19 @@ test.describe("several boards", () => {
 test.describe("switching boards", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("by a click and by Next: your move, in order; a finished board stays until closed, then the next one is main", async ({
+  test("by a click (no Next: your move button, #30); a finished board stays until closed, then the next one is main", async ({
     page,
   }) => {
     await openApp(page);
     await threeBoards(page);
-    await expect(page.getByTestId("online-next-your-move")).toBeDisabled();
+    await expect(page.getByTestId("online-next-your-move")).toHaveCount(0);
     await on(page, 1, "friendMove", "e2e4");
     await on(page, 2, "friendMove", "d2d4");
-    // Next goes to the next board after the main one, in order, where it is your move.
-    await page.getByTestId("online-next-your-move").click();
+    // A click on a small board that waits for you makes it the main board.
+    await thumb(page, "Rahul 2").click();
     await expect(mainName(page)).toHaveText("Rahul 2");
     await expect.poll(() => moves(page)).toEqual(["e4"]);
-    await page.getByTestId("online-next-your-move").click();
+    await thumb(page, "Mira").click();
     await expect(mainName(page)).toHaveText("Mira");
     // A click anywhere on a small board makes it the main board; the rail keeps the order made.
     await thumb(page, "Tuesday").click();

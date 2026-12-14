@@ -344,8 +344,6 @@ interface OnlineStore {
 
   /** Makes a board on the screen the main board; a half-made move on the one left is dropped. */
   show(id: GameId): void;
-  /** Next: your move: the next board after the main one, in order, where it is your move. */
-  showNextYourMove(): void;
   rename(id: GameId, name: string | null): Promise<void>;
 
   tryMove(id: GameId, from: SquareName, to: SquareName): MoveAttempt;
@@ -516,17 +514,6 @@ export function yourMove(board: Board | undefined): boolean {
 /** How many boards wait for your move (the Online menu's badge). */
 export const yourMoveCount = (s: Pick<OnlineStore, "boards" | "order">): number =>
   s.order.filter((id) => yourMove(s.boards[id])).length;
-
-/** The board Next: your move goes to: the next after the main one, in order, where it is your move. */
-export function nextYourMove(s: Pick<OnlineStore, "boards" | "order" | "main">): GameId | null {
-  const { order, main } = s;
-  const from = main === null ? -1 : order.indexOf(main);
-  for (let i = 1; i <= order.length; i++) {
-    const id = order[(from + i) % order.length] as GameId;
-    if (id !== main && yourMove(s.boards[id])) return id;
-  }
-  return null;
-}
 
 /** The screen shows the boards (some are open, and it was not left). */
 export const boardsShown = (s: Pick<OnlineStore, "order" | "hidden">): boolean =>
@@ -1327,11 +1314,6 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       }
       set({ main: id, confirmLeave: false });
       chatSeen(id);
-    },
-
-    showNextYourMove() {
-      const id = nextYourMove(get());
-      if (id !== null) get().show(id);
     },
 
     async rename(id, name) {

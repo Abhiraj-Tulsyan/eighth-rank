@@ -429,21 +429,40 @@
   outline-color: var(--mantine-color-green-6);
 }
 
-/* It has just turned to Your move: the ring glows softly, twice, then stays steady. */
-.thumb[data-pulse] {
-  animation: turnPulse 1s ease-in-out 2;
+/* A small board waiting for your move glows, and keeps glowing until it is opened or it is no
+   longer your move: seen from the corner of the eye (owner, #30). No sound. */
+.thumb[data-your-move] {
+  animation: yourMoveGlow 1.6s ease-in-out infinite;
 }
 
-@keyframes turnPulse {
+@keyframes yourMoveGlow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--mantine-color-green-6) 40%, transparent),
+      0 0 6px 2px color-mix(in srgb, var(--mantine-color-green-6) 35%, transparent);
+  }
   50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mantine-color-green-6) 30%, transparent);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--mantine-color-green-6) 70%, transparent),
+      0 0 12px 5px color-mix(in srgb, var(--mantine-color-green-6) 60%, transparent);
   }
 }
 
+/* Reduced motion: the same strong glow, still. */
 @media (prefers-reduced-motion: reduce) {
-  .thumb[data-pulse] {
+  .thumb[data-your-move] {
     animation: none;
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--mantine-color-green-6) 60%, transparent),
+      0 0 12px 4px color-mix(in srgb, var(--mantine-color-green-6) 50%, transparent);
   }
+}
+
+/* Focused from the keyboard: the focus ring shows, not the glow. */
+.thumb[data-your-move]:focus-visible {
+  animation: none;
+  box-shadow: 0 0 0 2px var(--mantine-primary-color-filled);
 }
 
 .thumb[data-compact] {

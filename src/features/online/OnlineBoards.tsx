@@ -15,7 +15,6 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import {
   IconChevronDown,
-  IconChevronRight,
   IconHourglass,
   IconMessage,
   IconPencil,
@@ -26,7 +25,7 @@ import {
   IconScale,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
 import { useSettingsStore } from "@/features/settings/settingsStore";
@@ -47,7 +46,6 @@ import {
   clockShown,
   isFinal,
   MAX_BOARDS,
-  nextYourMove,
   type Session,
   shownState,
   stampedState,
@@ -159,27 +157,6 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
   };
 }
 
-/** How long a small board's ring pulses when it turns to Your move. */
-export const PULSE_MS = 2_000;
-
-/**
- * True for PULSE_MS after the board turns to Your move (the friend's move has
- * just come), to draw the eye to it; never when it is first drawn so.
- */
-function useTurnPulse(yourMove: boolean): boolean {
-  const [pulse, setPulse] = useState(false);
-  const was = useRef(yourMove);
-  useEffect(() => {
-    const turned = yourMove && !was.current;
-    was.current = yourMove;
-    if (!turned) return;
-    setPulse(true);
-    const timer = setTimeout(() => setPulse(false), PULSE_MS);
-    return () => clearTimeout(timer);
-  }, [yourMove]);
-  return pulse && yourMove;
-}
-
 /** One board, small and read-only: a click anywhere makes it the main board. */
 function BoardButton({
   board,
@@ -196,13 +173,11 @@ function BoardButton({
   onShow(id: GameId): void;
 }) {
   const sum = summarize(board, call, now);
-  const pulse = useTurnPulse(sum.state === "yourMove");
   return (
     <UnstyledButton
       className={classes.thumb}
       data-compact={compact || undefined}
       data-your-move={sum.state === "yourMove" || undefined}
-      data-pulse={pulse || undefined}
       aria-label={sum.label}
       onClick={() => onShow(board.id)}
       data-testid="online-thumbnail"
@@ -325,24 +300,6 @@ function NewBoard() {
   );
 }
 
-/** Next: your move: the next board (in order) waiting for your move. */
-function NextYourMove() {
-  const next = useOnlineStore((s) => nextYourMove(s) !== null);
-  const go = useOnlineStore((s) => s.showNextYourMove);
-  return (
-    <Button
-      size="compact-sm"
-      variant="default"
-      rightSection={<IconChevronRight size={14} />}
-      disabled={!next}
-      onClick={go}
-      data-testid="online-next-your-move"
-    >
-      Next: your move
-    </Button>
-  );
-}
-
 /**
  * A soft chime when the friend moves on a board that is not the main one (the
  * main board plays its own move sounds). One move at a time: a board catching
@@ -409,7 +366,6 @@ function Switcher({ layout }: { layout: Layout }) {
   const tools = (
     <>
       {layout !== "rail" && <WaitingCodes />}
-      <NextYourMove />
       <NewBoard />
     </>
   );
@@ -418,7 +374,9 @@ function Switcher({ layout }: { layout: Layout }) {
       <nav className={classes.rail} aria-label="Other boards" data-testid="online-rail">
         <WaitingCodes className={classes.railPill} />
         <ScrollArea className={classes.railList} type="auto" offsetScrollbars="y">
-          <Stack gap={6}>{others.map(button)}</Stack>
+          <Stack gap={8} p={8}>
+            {others.map(button)}
+          </Stack>
         </ScrollArea>
         <Stack gap={6} className={classes.railTools}>
           {tools}
@@ -430,7 +388,7 @@ function Switcher({ layout }: { layout: Layout }) {
     return (
       <nav className={classes.cards} aria-label="Other boards" data-testid="online-cards">
         <ScrollArea type="auto" offsetScrollbars="x" className={classes.cardList}>
-          <Group gap={6} wrap="nowrap">
+          <Group gap={8} p={8} wrap="nowrap">
             {others.map(button)}
           </Group>
         </ScrollArea>
