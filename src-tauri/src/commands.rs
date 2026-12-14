@@ -1302,7 +1302,8 @@ pub async fn online_rename<R: tauri::Runtime>(
         .rename(env.clone(), &id, name.as_deref())
         .await
         .map_err(online_error)?;
-    // The name it has now (the code's first group when cleared).
+    // The name it has now (the code's first group when cleared): its games in Games take it too.
+    // The board is renamed either way; each later save of its game carries the name.
     let named = state
         .online
         .games(&env)
@@ -1310,7 +1311,12 @@ pub async fn online_rename<R: tauri::Runtime>(
         .into_iter()
         .find(|g| g.id == id);
     if let Some(board) = named {
-        games::rename_board(&state.db()?.lock(), id.as_str(), &board.name)?;
+        let rows = state.db().and_then(|db| {
+            games::rename_board(&db.lock(), id.as_str(), &board.name).map_err(CommandError::from)
+        });
+        if let Err(err) = rows {
+            log::warn!("a renamed board's games keep their old name in Games: {err}");
+        }
     }
     Ok(())
 }

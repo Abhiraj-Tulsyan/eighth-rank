@@ -140,7 +140,15 @@ describe("the search", () => {
     await userEvent.type(box, "zzz");
     expect(await screen.findByTestId("games-none")).toHaveTextContent("No games match “zzz”.");
     expect(screen.getByTestId("games-search")).toBeInTheDocument();
-    // Cleared: every game again.
+    // Emptied with the keyboard: the box stays, with the focus, and every game comes back.
+    await userEvent.clear(box);
+    expect(screen.getByRole("textbox", { name: "Search your games" })).toBe(box);
+    expect(box).toHaveFocus();
+    await waitFor(async () => expect(await rows()).toHaveLength(2));
+    expect(box).toHaveFocus();
+    // Cleared with its button: every game again.
+    await userEvent.type(box, "zzz");
+    expect(await screen.findByTestId("games-none")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear the search" }));
     await waitFor(async () => expect(await rows()).toHaveLength(2));
     expect(asked.at(-1)?.search).toBeNull();

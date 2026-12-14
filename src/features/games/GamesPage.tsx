@@ -82,6 +82,9 @@ export function GamesPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<GameSummary | null>(null);
   const [search, setSearch] = useState("");
+  // Whether there is no game at all (known from a list without a search): only then no search box,
+  // so the box never disappears while a search finds nothing or is being cleared.
+  const [noGames, setNoGames] = useState<boolean | null>(null);
   // Looked for a moment after typing stops; blank is every game.
   const [query] = useDebouncedValue(search.trim(), 250);
   // Only the answer to the latest request is shown (an older search can answer last).
@@ -94,6 +97,7 @@ export function GamesPage() {
     try {
       const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null);
       if (asked !== latest.current) return;
+      if (offset === 0 && !wanted) setNoGames(page.length === 0);
       setGames((prev) => (offset === 0 ? page : [...prev, ...page]));
       setMore(page.length === PAGE_SIZE);
       setError(null);
@@ -147,7 +151,7 @@ export function GamesPage() {
     <ScrollArea h="100%">
       <Stack p="lg" gap="md" maw={1280}>
         <Title order={2}>Games</Title>
-        {(games.length > 0 || search !== "") && (
+        {noGames === false && (
           <TextInput
             placeholder="Search by name or id"
             aria-label="Search your games"
