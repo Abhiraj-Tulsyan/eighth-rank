@@ -86,6 +86,10 @@ export default defineConfig({
     // The online-play integration tests start a relay each (`pnpm online:integration`).
     exclude: ["**/node_modules/**", "workers/online-relay/test/workerd/**", "**/*.integration.test.ts"],
     restoreMocks: true,
+    // GitHub's runners, with coverage, run a test several times slower than a developer's computer:
+    // there "for a rook and a queen" took 5.26 s (Windows) and "ten boards: Add board is greyed
+    // out" 5.05 s (macOS), past Vitest's default 5 s. A test stuck for good still fails, at 20 s.
+    testTimeout: 20_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
