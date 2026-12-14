@@ -100,6 +100,23 @@ async function dragOff(page: Page, square: string): Promise<void> {
 /** The board part of the editor's FEN (what is on the board now). */
 const boardFen = (page: Page) => page.getByTestId("board");
 
+test.describe("the editor's picked piece", () => {
+  for (const width of [1440, 1280, 1100]) {
+    test(`at ${width} px: the line and its Stop button fit, nothing cut (#11)`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openMadeByYou(page);
+      await page.getByRole("button", { name: "New puzzle" }).click();
+      await page.getByRole("button", { name: "Black pawn", exact: true }).click();
+      const stop = page.getByTestId("editor-picked").getByRole("button", { name: "Stop" });
+      await expect(stop).toBeVisible();
+      const label = stop.locator(".mantine-Button-label");
+      const [scroll, client] = await label.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      expect(scroll, "the Stop label is cut").toBeLessThanOrEqual(client + 1);
+      await expect(label).toHaveText("Stop");
+    });
+  }
+});
+
 test.describe("create your own puzzle", () => {
   test("set up by dragging, record the solution, name it, save, see it listed, try it, edit it, delete it", async ({
     page,

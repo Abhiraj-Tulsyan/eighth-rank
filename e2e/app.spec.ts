@@ -298,8 +298,10 @@ test.describe("sound and branding", () => {
       "castle",
       "check",
       "checkmate",
+      "chime",
       "gameOver",
       "move",
+      "ring",
       "wrongMove",
     ]);
     for (const [kind, { seconds, peak }] of Object.entries(decoded)) {

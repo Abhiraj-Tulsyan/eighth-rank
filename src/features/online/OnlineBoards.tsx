@@ -1,0 +1,772 @@
+import {
+  ActionIcon,
+  Alert,
+  Button,
+  Group,
+  Menu,
+  Modal,
+  Popover,
+  ScrollArea,
+  Stack,
+  Text,
+  TextInput,
+  UnstyledButton,
+} from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconHourglass,
+  IconMessage,
+  IconPencil,
+  IconPhone,
+  IconPhoneCall,
+  IconPlayerPause,
+  IconPlus,
+  IconScale,
+} from "@tabler/icons-react";
+import { opposite } from "chessops/util";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { formatClock, timeLeft } from "@/features/game/clock";
+import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { playSound } from "@/features/sound/player";
+import { copyText } from "@/lib/clipboard";
+import { errorOf, type GameId } from "./backend";
+import { CodeShown, useTick } from "./CreateGame";
+import { type Call, callOf, useCallStore } from "./callStore";
+import { codeLife, endMessage } from "./messages";
+import classes from "./Online.module.css";
+import { OnlineDialog } from "./OnlineDialog";
+import { OnlineGame, onlineOverText } from "./OnlineGame";
+import { OnlineButton, ReturnToOnlineGame } from "./OnlineStart";
+import {
+  BOARDS_FULL,
+  type Board,
+  boardsShown,
+  clockShown,
+  isFinal,
+  MAX_BOARDS,
+  nextYourMove,
+  type Session,
+  shownState,
+  stampedState,
+  useOnlineStore,
+  yourMove,
+} from "./onlineStore";
+
+/** How the other boards are shown: a rail of thumbnails, a row of cards, or a drop-down (by the window's width). */
+export type Layout = "rail" | "cards" | "menu";
+
+/** The window's width decides: thumbnails above 1200 px, cards down to 800 px, then a drop-down. */
+function useLayout(): Layout {
+  const wide = useMediaQuery("(min-width: 1201px)", false, { getInitialValueInEffect: false });
+  const medium = useMediaQuery("(min-width: 801px)", false, { getInitialValueInEffect: false });
+  return wide ? "rail" : medium ? "cards" : "menu";
+}
+
+/** "9 minutes 10", "45 seconds": a clock as a screen reader says it. */
+function spokenTime(ms: number): string {
+  const s = Math.ceil(Math.max(0, ms) / 1000);
+  const m = Math.floor(s / 60);
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  return m === 0 ? unit(s, "second") : s % 60 === 0 ? unit(m, "minute") : `${unit(m, "minute")} ${s % 60}`;
+}
+
+/** What a small board shows: its state in words, the clocks, the position and the small marks. */
+export interface BoardSummary {
+  state: "yourMove" | "friendsMove" | "waiting" | "reconnecting" | "friendAway" | "confirming" | "over";
+  words: string;
+  /** A second line: the code's time left, or why it ended. */
+  detail: string | null;
+  /** Your clock and your friend's, as shown (ms left); null before a game. */
+  clocks: { you: number; friend: number } | null;
+  /** The position from your side, with the last move. */
+  fen: string | null;
+  lastMove: string | null;
+  orientation: "white" | "black";
+  drawOffered: boolean;
+  ringing: boolean;
+  inCall: boolean;
+  /** In a call that either side paused. */
+  paused: boolean;
+  unread: number;
+  /** "Board Rahul 2, your move, 9 minutes 10 left". */
+  label: string;
+}
+
+/** A board, summed up at `now` (computer ms). */
+export function summarize(board: Board, call: Call, now: number): BoardSummary {
+  const s: Session | null = board.session;
+  const phase = call.view?.phase;
+  const base = {
+    clocks: null,
+    fen: null,
+    lastMove: null,
+    orientation: s?.you ?? "white",
+    drawOffered: false,
+    ringing: phase === "ringing",
+    inCall: phase === "connecting" || phase === "inCall" || phase === "reconnecting",
+    paused:
+      (phase === "connecting" || phase === "inCall" || phase === "reconnecting") &&
+      Boolean(call.view?.paused || call.view?.friendPaused),
+    unread: s?.chat.unread ?? 0,
+  } as const;
+  const label = (words: string, extra?: string) =>
+    [`Board ${board.name}`, words.toLowerCase(), extra].filter(Boolean).join(", ");
+  if (!s) {
+    const w = board.waiting;
+    const words = w?.end ? "Code ended" : "Waiting for a friend";
+    const detail = w
+      ? w.end
+        ? endMessage(w.end, false)
+        : `Code works ${codeLife(w.expiresAt, now)} more`
+      : null;
+    return { ...base, state: "waiting", words, detail, label: label(words, detail ?? undefined) };
+  }
+  const state = shownState(s);
+  const stamped = stampedState(s);
+  const clock = clockShown(s);
+  const clocks = { you: timeLeft(clock, s.you, now), friend: timeLeft(clock, opposite(s.you), now) };
+  const position = {
+    clocks,
+    fen: state.game.moves.at(-1)?.fenAfter ?? state.game.startFen,
+    lastMove: state.game.moves.at(-1)?.uci ?? null,
+    drawOffered: state.drawOffer !== null && state.drawOffer.by !== s.role && !state.end,
+  };
+  const over = isFinal(s) ? onlineOverText(stamped, s) : null;
+  const [kind, words]: [BoardSummary["state"], string] = over
+    ? ["over", over.title.replace(/!$/, "")]
+    : s.ended
+      ? ["over", "Ended"]
+      : stamped.end
+        ? ["confirming", "Result being confirmed"]
+        : board.connection.state !== "connected"
+          ? ["reconnecting", "Reconnecting"]
+          : !s.friendHere || s.friendLostSince !== null
+            ? ["friendAway", "Friend away"]
+            : yourMove(board)
+              ? ["yourMove", "Your move"]
+              : ["friendsMove", "Friend's move"];
+  const going = kind !== "over" && kind !== "confirming";
+  return {
+    ...base,
+    ...position,
+    state: kind,
+    words,
+    detail: null,
+    label: label(words, going ? `${spokenTime(clocks.you)} left` : undefined),
+  };
+}
+
+/** How long a small board's ring pulses when it turns to Your move. */
+export const PULSE_MS = 2_000;
+
+/**
+ * True for PULSE_MS after the board turns to Your move (the friend's move has
+ * just come), to draw the eye to it; never when it is first drawn so.
+ */
+function useTurnPulse(yourMove: boolean): boolean {
+  const [pulse, setPulse] = useState(false);
+  const was = useRef(yourMove);
+  useEffect(() => {
+    const turned = yourMove && !was.current;
+    was.current = yourMove;
+    if (!turned) return;
+    setPulse(true);
+    const timer = setTimeout(() => setPulse(false), PULSE_MS);
+    return () => clearTimeout(timer);
+  }, [yourMove]);
+  return pulse && yourMove;
+}
+
+/** One board, small and read-only: a click anywhere makes it the main board. */
+function BoardButton({
+  board,
+  call,
+  now,
+  compact,
+  onShow,
+}: {
+  board: Board;
+  call: Call;
+  now: number;
+  /** A card without the small board (small windows). */
+  compact: boolean;
+  onShow(id: GameId): void;
+}) {
+  const sum = summarize(board, call, now);
+  const pulse = useTurnPulse(sum.state === "yourMove");
+  return (
+    <UnstyledButton
+      className={classes.thumb}
+      data-compact={compact || undefined}
+      data-your-move={sum.state === "yourMove" || undefined}
+      data-pulse={pulse || undefined}
+      aria-label={sum.label}
+      onClick={() => onShow(board.id)}
+      data-testid="online-thumbnail"
+    >
+      {!compact && sum.fen && (
+        <span className={classes.thumbBoard}>
+          <MiniBoard fen={sum.fen} orientation={sum.orientation} lastMove={sum.lastMove} label="" size={84} />
+        </span>
+      )}
+      <BoardText board={board} sum={sum} ringInCorner />
+      {sum.ringing && <RingCorner />}
+    </UnstyledButton>
+  );
+}
+
+/** A board's name, state, clocks and marks, as its thumbnail, card and menu item show them. */
+function BoardText({
+  board,
+  sum,
+  ringInCorner = false,
+}: {
+  board: Board;
+  sum: BoardSummary;
+  /** A ringing call is shown in the board's corner, not among the marks. */
+  ringInCorner?: boolean;
+}) {
+  return (
+    <span className={classes.thumbText}>
+      <span className={classes.thumbName}>
+        <span className={classes.boardDot} data-color={board.color} aria-hidden />
+        <span className={classes.thumbNameText}>{board.name}</span>
+      </span>
+      <span className={classes.thumbState} data-testid="online-thumbnail-state">
+        {sum.words}
+      </span>
+      {sum.detail && <span className={classes.thumbDetail}>{sum.detail}</span>}
+      {sum.clocks && (
+        <span className={classes.thumbClocks}>
+          <span>You {formatClock(sum.clocks.you)}</span>
+          <span>Friend {formatClock(sum.clocks.friend)}</span>
+        </span>
+      )}
+      <Marks sum={sum} ringInCorner={ringInCorner} />
+    </span>
+  );
+}
+
+/**
+ * The small marks: a draw offer, a ringing call, a call on or paused, unread chat. A ringing call
+ * is red and flashes; a small board or card shows it in its own corner instead (`ringInCorner`).
+ */
+function Marks({ sum, ringInCorner = false }: { sum: BoardSummary; ringInCorner?: boolean }) {
+  const marks: [string, ReactNode][] = [];
+  if (sum.drawOffered) marks.push(["Draw offered", <IconScale key="draw" size={14} />]);
+  if (sum.ringing) {
+    if (!ringInCorner)
+      marks.push([
+        RINGING,
+        <IconPhoneCall key="ring" size={14} className={classes.ringingMark} data-testid="online-ringing" />,
+      ]);
+  } else if (sum.paused) marks.push(["Call paused", <IconPlayerPause key="call" size={14} />]);
+  else if (sum.inCall) marks.push(["In a call", <IconPhone key="call" size={14} />]);
+  if (sum.unread > 0)
+    marks.push([
+      `${sum.unread} unread chat ${sum.unread === 1 ? "message" : "messages"}`,
+      <IconMessage key="chat" size={14} />,
+    ]);
+  if (marks.length === 0) return null;
+  return (
+    <span className={classes.thumbMarks}>
+      {marks.map(([label, icon]) => (
+        <span key={label} role="img" aria-label={label} title={label} data-testid="online-thumbnail-mark">
+          {icon}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const RINGING = "Your friend is calling";
+
+/** A ringing call on a small board or card: a red phone in its top right corner, flashing gently. */
+function RingCorner() {
+  return (
+    <span
+      className={classes.ringCorner}
+      role="img"
+      aria-label={RINGING}
+      title={RINGING}
+      data-testid="online-ringing"
+    >
+      <IconPhoneCall size={13} />
+    </span>
+  );
+}
+
+/** + Add board: Create or Join. Greyed out at ten boards, saying why. */
+function NewBoard() {
+  const open = useOnlineStore((s) => s.openDialog);
+  // As Rust counts them: every board, and the games kept to return to.
+  const full = useOnlineStore((s) => s.order.length + s.kept.filter((k) => !k.running).length >= MAX_BOARDS);
+  return (
+    <Stack gap={2}>
+      <Button
+        size="compact-sm"
+        variant="default"
+        leftSection={<IconPlus size={14} />}
+        disabled={full}
+        onClick={open}
+        data-testid="online-new-board"
+      >
+        Add board
+      </Button>
+      {full && (
+        <Text size="xs" c="dimmed" data-testid="online-boards-full">
+          {BOARDS_FULL}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+/** Next: your move: the next board (in order) waiting for your move. */
+function NextYourMove() {
+  const next = useOnlineStore((s) => nextYourMove(s) !== null);
+  const go = useOnlineStore((s) => s.showNextYourMove);
+  return (
+    <Button
+      size="compact-sm"
+      variant="default"
+      rightSection={<IconChevronRight size={14} />}
+      disabled={!next}
+      onClick={go}
+      data-testid="online-next-your-move"
+    >
+      Next: your move
+    </Button>
+  );
+}
+
+/**
+ * A soft chime when the friend moves on a board that is not the main one (the
+ * main board plays its own move sounds). One move at a time: a board catching
+ * up on several (it reconnected) is quiet.
+ */
+function useChime(): void {
+  useEffect(() => {
+    const heard = new Map<GameId, { game: number; moves: number }>();
+    const hear = (b: Board | undefined) => {
+      const s = b?.session;
+      if (!b || !s) return null;
+      const before = heard.get(b.id);
+      const now = {
+        game: s.game,
+        moves: s.log.filter((e) => e.sender !== s.role && e.body.type === "move").length,
+      };
+      heard.set(b.id, now);
+      return before?.game === now.game && now.moves === before.moves + 1;
+    };
+    for (const b of Object.values(useOnlineStore.getState().boards)) hear(b);
+    return useOnlineStore.subscribe((state) => {
+      for (const id of state.order) {
+        if (!hear(state.boards[id]) || id === state.main) continue;
+        const { soundEnabled, soundVolume } = useSettingsStore.getState().settings;
+        if (soundEnabled) void playSound("chime", soundVolume);
+      }
+    });
+  }, []);
+}
+
+/** The boards with a game (a code still waiting for its friend is in the waiting list instead). */
+const playing = (s: { order: GameId[]; boards: Record<string, Board> }): GameId[] =>
+  s.order.filter((id) => s.boards[id]?.session);
+
+/** The other boards with a game: a rail of thumbnails, a row of cards, or a drop-down; with the
+ * codes waiting, Next and Add board. */
+function Switcher({ layout }: { layout: Layout }) {
+  const order = useOnlineStore((s) => s.order);
+  const boards = useOnlineStore((s) => s.boards);
+  const main = useOnlineStore((s) => s.main);
+  const show = useOnlineStore((s) => s.show);
+  const calls = useCallStore((s) => s.calls);
+  // One timer for every clock on the screen (each drawing reads the time it is drawn at).
+  useTick(1_000);
+  const now = Date.now();
+  useChime();
+  const games = playing({ order, boards });
+  const others = games.filter((id) => id !== main);
+  const button = (id: GameId) => {
+    const board = boards[id];
+    return (
+      board && (
+        <BoardButton
+          key={id}
+          board={board}
+          call={callOf({ calls }, id)}
+          now={now}
+          compact={layout !== "rail"}
+          onShow={show}
+        />
+      )
+    );
+  };
+  const tools = (
+    <>
+      {layout !== "rail" && <WaitingCodes />}
+      <NextYourMove />
+      <NewBoard />
+    </>
+  );
+  if (layout === "rail") {
+    return (
+      <nav className={classes.rail} aria-label="Other boards" data-testid="online-rail">
+        <WaitingCodes className={classes.railPill} />
+        <ScrollArea className={classes.railList} type="auto" offsetScrollbars="y">
+          <Stack gap={6}>{others.map(button)}</Stack>
+        </ScrollArea>
+        <Stack gap={6} className={classes.railTools}>
+          {tools}
+        </Stack>
+      </nav>
+    );
+  }
+  if (layout === "cards") {
+    return (
+      <nav className={classes.cards} aria-label="Other boards" data-testid="online-cards">
+        <ScrollArea type="auto" offsetScrollbars="x" className={classes.cardList}>
+          <Group gap={6} wrap="nowrap">
+            {others.map(button)}
+          </Group>
+        </ScrollArea>
+        <Group gap={6} wrap="nowrap" align="flex-start" className={classes.cardTools}>
+          {tools}
+        </Group>
+      </nav>
+    );
+  }
+  const shown = main ? boards[main] : undefined;
+  return (
+    <nav className={classes.cards} aria-label="Other boards" data-testid="online-menu">
+      <Menu position="bottom-start" shadow="md" withinPortal>
+        <Menu.Target>
+          <Button
+            size="compact-sm"
+            variant="default"
+            rightSection={<IconChevronDown size={14} />}
+            data-testid="online-boards-menu"
+          >
+            Boards ({games.length})
+          </Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {games.map((id) => {
+            const board = boards[id];
+            if (!board) return null;
+            const sum = summarize(board, callOf({ calls }, id), now);
+            return (
+              <Menu.Item
+                key={id}
+                onClick={() => show(id)}
+                aria-label={sum.label}
+                aria-current={id === main || undefined}
+                data-your-move={sum.state === "yourMove" || undefined}
+                className={classes.menuItem}
+                data-testid="online-menu-board"
+              >
+                <BoardText board={board} sum={sum} />
+              </Menu.Item>
+            );
+          })}
+        </Menu.Dropdown>
+      </Menu>
+      {shown && (
+        <Text size="sm" fw={600} truncate className={classes.menuShown}>
+          {shown.name}
+        </Text>
+      )}
+      <Group gap={6} wrap="nowrap" align="flex-start" className={classes.cardTools}>
+        {tools}
+      </Group>
+    </nav>
+  );
+}
+
+/** Renaming a board: only this computer knows its name; empty goes back to the code's first group. */
+function RenameBoard({ board, onClose }: { board: Board; onClose(): void }) {
+  const rename = useOnlineStore((s) => s.rename);
+  const [name, setName] = useState(board.name);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    try {
+      await rename(board.id, name);
+      onClose();
+    } catch (err) {
+      setError(errorOf(err).message);
+    }
+  };
+  return (
+    <Modal opened onClose={onClose} title="Rename this board" centered data-testid="online-rename">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <Stack gap="sm">
+          <TextInput
+            label="Name (only you see it)"
+            description="Leave it empty for the code's first four letters."
+            value={name}
+            maxLength={40}
+            error={error}
+            onChange={(e) => setName(e.currentTarget.value)}
+            data-autofocus
+            data-testid="online-rename-input"
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" data-testid="online-rename-save">
+              Save
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}
+
+/** The main board's name line: its colour dot and name, Rename, and (while it is the only board
+ * with a game) the codes waiting and Add board. */
+function BoardHeader({ board, alone }: { board: Board; alone: boolean }) {
+  const [renaming, setRenaming] = useState(false);
+  return (
+    <Group justify="space-between" wrap="nowrap" gap="xs" className={classes.boardHeader}>
+      <Group gap={6} wrap="nowrap" miw={0}>
+        <span className={classes.boardDot} data-color={board.color} aria-hidden />
+        <Text size="sm" fw={600} truncate data-testid="online-board-name">
+          {board.name}
+        </Text>
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size="sm"
+          aria-label="Rename this board"
+          onClick={() => setRenaming(true)}
+          data-testid="online-rename-board"
+        >
+          <IconPencil size={14} />
+        </ActionIcon>
+      </Group>
+      {alone && (
+        <Group gap={6} wrap="nowrap" align="flex-start">
+          <WaitingCodes />
+          <NewBoard />
+        </Group>
+      )}
+      {renaming && <RenameBoard board={board} onClose={() => setRenaming(false)} />}
+    </Group>
+  );
+}
+
+/**
+ * The codes waiting for their friend (not the main board): a small pill at the top right, "2
+ * waiting"; open, each code's name, the code, its time left, Copy and Cancel (or why it ended, and
+ * Close). Nothing here covers the board being played; a friend who joins is said by a notice, and
+ * the game joins the boards.
+ */
+function WaitingCodes({ className }: { className?: string }) {
+  const order = useOnlineStore((s) => s.order);
+  const boards = useOnlineStore((s) => s.boards);
+  const main = useOnlineStore((s) => s.main);
+  const leave = useOnlineStore((s) => s.leave);
+  const [open, setOpen] = useState(false);
+  // The code last copied (or not: the clipboard can refuse, and the code is then copied by hand).
+  const [copied, setCopied] = useState<{ id: GameId; ok: boolean } | null>(null);
+  // Redrawn every 5 s; the time is read when drawn (a tick from before a code was made would
+  // show a new code with "31 min left").
+  useTick(5_000);
+  const now = Date.now();
+  const codes = order.filter((id) => id !== main && boards[id]?.waiting && !boards[id]?.session);
+  if (codes.length === 0) return null;
+  // A code that ended (it ran out…) is not waiting any more: counted apart, in orange, until closed.
+  const ended = codes.filter((id) => boards[id]?.waiting?.end).length;
+  const live = codes.length - ended;
+  const label = [live > 0 && `${live} waiting`, ended > 0 && `${ended} ended`].filter(Boolean).join(", ");
+  return (
+    <Popover
+      opened={open}
+      onChange={setOpen}
+      position="bottom-end"
+      shadow="md"
+      width={340}
+      trapFocus
+      returnFocus
+      transitionProps={{ transition: "pop-top-right" }}
+    >
+      <Popover.Target>
+        <Button
+          size="compact-sm"
+          variant="light"
+          color={ended > 0 ? "orange" : "blue"}
+          leftSection={<IconHourglass size={14} />}
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className={className}
+          data-ended={ended > 0 || undefined}
+          data-testid="online-waiting-codes"
+        >
+          {label}
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown data-testid="online-waiting-list">
+        <Stack gap="sm">
+          <Text size="sm" fw={600}>
+            Waiting for your friend
+          </Text>
+          {codes.map((id) => {
+            const board = boards[id];
+            const w = board?.waiting;
+            if (!board || !w) return null;
+            return (
+              <Stack key={id} gap={2} data-testid="online-waiting-code">
+                <Group justify="space-between" wrap="nowrap" gap="xs">
+                  <Text size="sm" fw={600} truncate>
+                    {board.name}
+                  </Text>
+                  <Text
+                    size="xs"
+                    c={w.friendJoining && !w.end ? "teal" : "dimmed"}
+                    className={classes.noShrink}
+                  >
+                    {w.end
+                      ? "Ended"
+                      : w.friendJoining
+                        ? "Your friend is entering it…"
+                        : `${codeLife(w.expiresAt, now)} left`}
+                  </Text>
+                </Group>
+                {w.end ? (
+                  <Group justify="space-between" wrap="nowrap" gap="xs">
+                    <Text size="xs" c="dimmed">
+                      {endMessage(w.end, false)}
+                    </Text>
+                    <Button size="compact-xs" variant="default" onClick={() => void leave(id)}>
+                      Close
+                    </Button>
+                  </Group>
+                ) : (
+                  <>
+                    <Group justify="space-between" wrap="nowrap" gap="xs">
+                      <span className={classes.listCode}>{w.code}</span>
+                      <Group gap={6} wrap="nowrap">
+                        <Button
+                          size="compact-xs"
+                          variant="default"
+                          onClick={() =>
+                            copyText(w.code).then(
+                              () => setCopied({ id, ok: true }),
+                              () => setCopied({ id, ok: false }),
+                            )
+                          }
+                        >
+                          {copied?.id === id && copied.ok ? "Copied" : "Copy"}
+                        </Button>
+                        <Button size="compact-xs" variant="default" onClick={() => void leave(id)}>
+                          Cancel
+                        </Button>
+                      </Group>
+                    </Group>
+                    {copied?.id === id && !copied.ok && (
+                      <Text size="xs" c="red">
+                        The code could not be copied. Select it and copy it by hand.
+                      </Text>
+                    )}
+                  </>
+                )}
+              </Stack>
+            );
+          })}
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+/** A code on the main board, waiting for its friend: the code to send, or why it ended. */
+function WaitingBoard({ board, header }: { board: Board; header: ReactNode }) {
+  const leave = useOnlineStore((s) => s.leave);
+  const w = board.waiting;
+  return (
+    <div className={classes.waitingBoard} data-testid="online-waiting-board">
+      <Stack gap="md" className={classes.waitingCard}>
+        {header}
+        {w?.end ? (
+          <>
+            <Alert color="yellow" variant="light">
+              {endMessage(w.end, false)}
+            </Alert>
+            <Group justify="flex-end">
+              <Button onClick={() => void leave(board.id)}>Close</Button>
+            </Group>
+          </>
+        ) : (
+          w && <CodeShown {...w} onCancel={() => void leave(board.id)} />
+        )}
+      </Stack>
+    </div>
+  );
+}
+
+/** The boards: the main one (where moves are made) and, from the second on, the others small. */
+function Boards() {
+  const layout = useLayout();
+  const main = useOnlineStore((s) => s.boards[s.main ?? ""]);
+  // The other boards with a game (codes waiting are listed apart, at the top right).
+  const others = useOnlineStore((s) => playing(s).filter((id) => id !== s.main).length);
+  if (!main) return null;
+  const header = <BoardHeader board={main} alone={others === 0} />;
+  const switcher = others > 0 && <Switcher layout={layout} />;
+  return (
+    <div className={classes.screen} data-layout={layout} data-testid="online-boards">
+      {layout !== "rail" && switcher}
+      <div className={classes.mainBoard}>
+        {main.session ? (
+          // Drawn anew for each board: a picked piece, a drag or a promotion choice never carries over,
+          // and a move released on this board keeps this board's id.
+          <OnlineGame key={main.id} id={main.id} header={header} />
+        ) : (
+          <WaitingBoard key={main.id} board={main} header={header} />
+        )}
+      </div>
+      {layout === "rail" && switcher}
+    </div>
+  );
+}
+
+/**
+ * Online (the left menu): the boards, or, with none shown, the way back to
+ * games going on and Play a friend online.
+ */
+export function OnlineScreen() {
+  const shown = useOnlineStore(boardsShown);
+  if (shown) {
+    return (
+      <>
+        <Boards />
+        <OnlineDialog />
+      </>
+    );
+  }
+  return (
+    <div className={classes.home} data-testid="online-home">
+      <Stack gap="md" maw={420}>
+        <Text fw={700} size="lg">
+          Play a friend online
+        </Text>
+        <Text size="sm" c="dimmed">
+          Make a code and send it to your friend, or join with theirs. You can play up to ten boards at once.
+        </Text>
+        <ReturnToOnlineGame />
+        <OnlineButton />
+      </Stack>
+    </div>
+  );
+}

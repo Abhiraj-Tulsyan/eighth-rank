@@ -347,6 +347,38 @@ describe("offline", () => {
   });
 });
 
+describe("offline for one room", () => {
+  /** An app's connection to a room: its upgrade request names it, as the relay's path does. */
+  async function toRoom(proxy: Proxy, server: { ends: End[] }, room: string) {
+    const end = await pair(proxy, server);
+    end.app.socket.write(`GET /v2/resume/${room} HTTP/1.1\r\nHost: relay\r\n\r\n`);
+    await until(() => proxy.status().links.some((l) => l.room === room), `the proxy read room ${room}`);
+    return end;
+  }
+
+  it("resets only that room's connections and refuses its new ones; the other rooms go on", async () => {
+    const server = await relay();
+    const proxy = await proxyTo(server.port);
+    const cut = await toRoom(proxy, server, "7KQ2M9XA");
+    const other = await toRoom(proxy, server, "9XQ1ABCD");
+    proxy.offline(0.4, { room: "7KQ2" });
+    await until(() => cut.app.closed && cut.relayEnd.closed, "that room's connection ended");
+    // A new connection to that room is refused as soon as it names the room; another room's works.
+    const again = await pair(proxy, server);
+    again.app.socket.write("GET /v2/resume/7KQ2M9XA HTTP/1.1\r\n\r\n");
+    await until(() => again.app.closed, "that room is refused");
+    other.app.socket.write("still here");
+    await until(() => other.relayEnd.received.toString().endsWith("still here"), "the other room goes on");
+    expect(other.app.closed).toBe(false);
+    expect(proxy.status().refusing).toBe(false);
+    // Back after its time: the room connects again.
+    await sleep(450);
+    const back = await toRoom(proxy, server, "7KQ2M9XA");
+    back.app.socket.write("back");
+    await until(() => back.relayEnd.received.toString().endsWith("back"), "the room is back");
+  });
+});
+
 describe("random drops", () => {
   it("resets connections at random at the given rate, the same way for the same seed", async () => {
     const server = await relay();

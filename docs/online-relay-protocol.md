@@ -77,14 +77,27 @@ Everything else gets a WebSocket, and a refusal is a WebSocket close with a code
 from [§7](#7-close-codes-and-errors).
 
 **Order of checks** (the first that fails decides): path shape → method → upgrade →
-**per-address limit** (4429) → **version** (any `/v<n>/` other than `v2`, `v1`
+**per-address limit** (4429; `/resume` has a limit of its own) → **version** (any `/v<n>/` other than `v2`, `v1`
 too: close 4426; the relay echoes an offered `eighth-rank.<n>` subprotocol so
 the client's handshake completes and it can read the close code) → subprotocol
 (400) → endpoint and room (404) → relay configured (4500) → the room.
 
-**Per-address limit:** 30 new connections a minute per address, counted by
-Cloudflare's Rate Limiting binding under a salted SHA-256 of the address (as the
-error relay does). Counts are per Cloudflare location and approximate.
+**Per-address limits** (0.8.0, the multi-game design §7): 30 new connections a
+minute per address to `/create` and `/join` (and any other path), and **120 a
+minute to `/resume`**, apart, so that a network's games that all reconnect at once
+(up to 10 games each for two players behind one address, even after a failed
+round) are never refused. Each is counted by a Rate Limiting binding of its own
+(`RATE_LIMITER`, `RESUME_LIMITER`: its own namespace, so its own counters) under a
+salted SHA-256 of the address (as the error relay does); the endpoint is read
+from the path whatever its version, so an old app is limited the same way.
+Without the `RESUME_LIMITER` binding, a resume is checked against `RATE_LIMITER`
+under a key of its own (never refused for the missing setting) and counted
+`errors.noResumeLimiter`.
+Counts are per Cloudflare location and approximate. A refusal is counted in all
+(`closes.4429`) and by endpoint (`closes.4429.create`, `.join`, `.resume`,
+`.other`; [online-relay-stats.md](online-relay-stats.md)). The relay keeps
+nothing about players: one person's several games are several ordinary rooms,
+and nothing in a room depends on another.
 
 ## 2. Messages on a socket
 
@@ -323,8 +336,8 @@ Examples:
    noticed yet): if those attempts are **all used** (joins the creator never saw
    counted too), the resume gets `error` `used-up` and close **4410**, as when the
    third attempt's joiner leaves, and the app ends the code (offering a new one).
-   Once the relay has closed or dropped the old connection, the room is empty and
-   **keeps nothing** (no storage): the resume starts the code again from its
+   Once the relay has closed or dropped the old connection (and the room has
+   handled its close), the room is empty and **keeps nothing** (no storage): the resume starts the code again from its
    ticket, with no attempts used and the same 30 minutes.
 
 ### 5.2 Join and the handshake
@@ -383,7 +396,8 @@ Examples:
    One older than its life (30 min code / 12 h seat): **4410** `expired`.
 3. **Seat ticket:** if the room holds a game with another session: **4409**
    `in-use`. Otherwise the socket takes the seat; any older socket on that seat
-   is closed **4001** `replaced`; the app gets `resumed` (`state: "started"`),
+   is closed **4001** `replaced` (also one whose connection has closed while its
+   close has not reached the room yet: its close then changes nothing, §10 item 29); the app gets `resumed` (`state: "started"`),
    the other seat gets `peer here`. This also works when the room's object was
    restarted and is empty: the ticket alone rebuilds the seat. If the room holds
    a waiting creator (it came back first after a restart, with its code ticket)
@@ -392,8 +406,9 @@ Examples:
    ticket), then `peer here`. Any other waiting session: **4409**.
 4. **Code ticket, creator:** if the creator is waiting in this same room session
    (or the room is empty), the socket becomes the waiting creator (`resumed`,
-   `state: "waiting"`, `peer: "none"`); an older creator socket is closed 4001,
-   and a join in progress is closed 4402. If the game already started from this
+   `state: "waiting"`, `peer: "none"`); an older creator socket is closed 4001
+   (also one whose close has not reached the room yet: the code keeps its join
+   attempts, §10 item 29), and a join in progress is closed 4402. If the game already started from this
    code, the socket takes the creator's seat and gets `ticket`, then `resumed`.
    In a room rebuilt from the joiner's seat ticket (the relay no longer knows the
    code), "from this code" means the game began within the code's 30 minutes
@@ -453,7 +468,7 @@ without a close is `rate` (§2).
 | 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
 | 4424 | `started` | `/join` after the game started | "This game has already started." |
 | 4426 | `version` | any `/v<n>/` other than `v2` (`v1`, 0.6.0's, too) | "Update to play online" |
-| 4429 | `rate-limited` | more than 30 new connections a minute from the address | "Too many attempts from your network. Try again in a minute." |
+| 4429 | `rate-limited` | more than 30 new connections a minute to `/create` and `/join`, or more than 120 to `/resume`, from the address (§1) | "Too many attempts from your network. Try again in a minute." |
 | 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes, but the third 4500 within 10 minutes ends it (kept to return to later: "You can return to this game later.") |
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
 
@@ -598,6 +613,23 @@ the app must not count on 1001.
     of when it arrived, even if its seat has left since (the leaving's end of the
     call comes after it). Every call to the Budget object gives up after 3 s
     (`errors.budgetTimeout`); `create` and `start` then refuse 4500 as before.
+
+**Several games at once (0.8.0, 2026-12-13; the multi-game design §7 and the
+isolation tests, [online-testing.md](online-testing.md) §8):**
+
+28. **`/resume` has its own per-address limit**, 120 new connections a minute,
+    apart from `/create` and `/join` (30): a reconnect of every game on one
+    network never uses up the limit of new games, or the other way round.
+    Refusals are counted by endpoint. The ticket comes in the first message, so
+    the Worker cannot check it first; a `/resume` without one costs one room
+    request and is closed within 10 s (4408), as a `/join` flood costs today.
+29. **A connection that closed but whose close the room has not handled yet**
+    (the runtime marks the socket closed at once, and tells the room after the
+    events already on their way) is replaced by a resume of its seat, or of its
+    waiting code, as an open one would be. Before, its close came next: it told
+    the friend `peer away` although the seat was back (the friend's last word was
+    "away"), and a code's join attempts started again from 0. Both were found by
+    the isolation tests.
 
 ## 11. Voice (calls)
 

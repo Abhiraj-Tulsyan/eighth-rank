@@ -20,8 +20,8 @@ this. How it works in detail: [online-play.md](online-play.md).
 ## Voice calls
 
 A call starts only when you press **Talk** and your friend presses **Accept** (or you both press
-Talk). Your microphone is not opened before that, and either of you can mute or hang up at any
-time. Calls are never recorded or saved.
+Talk). Your microphone is not opened before that, and either of you can pause the call (Voice off:
+silent both ways) or hang up at any time. Calls are never recorded or saved.
 
 Your voice is encrypted on your computer, frame by frame, with a key made fresh for each call from
 your game's own secret, and only your friend's app can open it. The sound travels through

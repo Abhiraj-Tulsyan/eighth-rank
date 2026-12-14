@@ -103,6 +103,9 @@ pub struct Core {
     encoder: Encoder,
     decoder: Decoder,
     muted: bool,
+    /// Off: the friend's voice is still decoded (so it comes back smoothly)
+    /// but played as silence (the call is paused).
+    listening: bool,
     /// 20 ms frames since we connected (the RTP time of the next one, in frames).
     frame_index: u64,
     jitter: Jitter,
@@ -158,6 +161,7 @@ impl Core {
             encoder: Encoder::new().map_err(internal)?,
             decoder: Decoder::new().map_err(internal)?,
             muted: false,
+            listening: true,
             frame_index: 0,
             jitter: Jitter::new(),
             play_at: None,
@@ -436,6 +440,11 @@ impl Core {
         self.muted = muted;
     }
 
+    /// Off, nothing of the friend reaches the speaker (silence is played).
+    pub fn set_listening(&mut self, on: bool) {
+        self.listening = on;
+    }
+
     /// 20 ms from the microphone.
     pub fn mic(&mut self, now: Instant, frame: &[f32]) {
         if self.state == ChannelState::Closed || frame.len() != FRAME {
@@ -537,6 +546,11 @@ impl Core {
         };
         let _ = now;
         self.stats.frames_played += 1;
+        let pcm = if self.listening {
+            pcm
+        } else {
+            vec![0.0; pcm.len()]
+        };
         if let Some((level, speaking)) = self.friend.frame(&pcm) {
             self.event(Event::Level {
                 who: Who::Friend,

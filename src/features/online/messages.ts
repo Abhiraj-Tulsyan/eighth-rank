@@ -147,6 +147,10 @@ export function endMessage(end: OnlineEnd, inGame: boolean): string {
       return "This game's 12 hours are over. It is saved in Games, unfinished.";
     case "protocolError":
       return `Online play stopped: your friend's app or the server sent something it should not have (${end.detail}).`;
+    case "stopped":
+      return inGame
+        ? "This game stopped because of a problem in 8th Rank. It is saved: you can return to it later."
+        : "This game stopped because of a problem in 8th Rank. Try again.";
   }
 }
 
@@ -183,7 +187,9 @@ export function codeHint(reading: CodeReading): string | null {
  * owner's own words for the first four).
  */
 export const CALL_NOTICES: Record<CallNotice, string> = {
-  notThisMonth: "Voice is not available this month.",
+  // The month's voice hours used up (the relay's limit): why, and how to help (owner, 2026-12-14).
+  notThisMonth:
+    "Voice hours are finished for this month. 8th Rank is free and open source, and calls have network costs, so we can't offer unlimited voice yet. Your donation helps us raise the limit for everyone.",
   notNow: "Voice is not available right now.",
   network:
     "Voice could not connect: this network may block calls (some office, college or hotel Wi-Fi do). The game goes on.",

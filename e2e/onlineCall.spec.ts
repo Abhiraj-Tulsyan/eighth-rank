@@ -1,6 +1,6 @@
 // Voice calls in an online game (docs/voice-channel-plan.md): the Talk section below the chat,
 // Invite to talk, the friend's request with Accept and Decline, the in-call row (who speaks,
-// Mute, Hang up: the same layout muted or not) and every message, with Rust's
+// Voice off, Hang up: the same layout paused or not) and every message, with Rust's
 // call machine stood in for by the mock (src/test/e2e/onlineMock.ts). The friend is played
 // through window.__eighthRankE2e.online. No sound is made or recorded here: the audio itself is
 // tested in Rust (crates/talk) and in the real-app tests.
@@ -37,7 +37,7 @@ async function startGame(page: Page) {
   await expect(page.getByTestId("online-call-talk")).toBeVisible();
 }
 
-/** Where the in-call row and its buttons (Microphone and speaker, Mute, Hang up) are, rounded to the pixel. */
+/** Where the in-call row and its buttons (Voice off, Hang up) are, rounded to the pixel. */
 async function rowLayout(page: Page) {
   const box = async (id: string) => {
     const b = await page.getByTestId(id).boundingBox();
@@ -45,8 +45,7 @@ async function rowLayout(page: Page) {
   };
   return {
     row: await box("online-call-row"),
-    devices: await box("online-call-devices"),
-    mute: await box("online-call-mute"),
+    voice: await box("online-call-voice"),
     hangUp: await box("online-call-hang-up"),
   };
 }
@@ -90,44 +89,37 @@ test.describe("voice calls", () => {
     [1280, 800],
     [900, 600],
   ] as const) {
-    test(`Mute and Unmute keep the in-call row as it was at ${width}×${height}`, async ({ page }) => {
+    test(`Voice off and Voice on keep the in-call row as it was at ${width}×${height}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await startGame(page);
-      // Before a call: Invite to talk and the microphone and speaker button on one line.
-      const talkBox = await page.getByTestId("online-call-talk").boundingBox();
-      const gearBox = await page.getByTestId("online-call-devices").boundingBox();
-      const centre = (b: { y: number; height: number } | null) => (b ? b.y + b.height / 2 : 0);
-      expect(Math.abs(centre(talkBox) - centre(gearBox))).toBeLessThanOrEqual(2);
-      expect(gearBox?.x ?? 0).toBeGreaterThanOrEqual((talkBox?.x ?? 0) + (talkBox?.width ?? 0) - 1);
-      await expect(page.getByTestId("online-call-devices")).toBeInViewport({ ratio: 1 });
+      // Before a call: Invite to talk fits (the microphone and speaker are chosen in Settings now).
+      await expect(page.getByTestId("online-call-talk")).toBeInViewport({ ratio: 1 });
       await inCall(page);
       const before = await rowLayout(page);
-      expect(before.row && before.devices && before.mute && before.hangUp).toBeTruthy();
-      // One row: Mute and Hang up side by side, level with each other.
-      expect(before.mute?.y).toBe(before.hangUp?.y);
-      expect(before.hangUp?.x ?? 0).toBeGreaterThan((before.mute?.x ?? 0) + (before.mute?.w ?? 0) - 1);
-      // The microphone and speaker button just before Mute, on the same line (nothing wraps).
-      const middle = (b: { y: number; h: number } | null) => (b ? b.y + b.h / 2 : 0);
-      expect(Math.abs(middle(before.devices) - middle(before.mute))).toBeLessThanOrEqual(2);
-      expect((before.devices?.x ?? 0) + (before.devices?.w ?? 0)).toBeLessThanOrEqual(
-        (before.mute?.x ?? 0) + 1,
+      expect(before.row && before.voice && before.hangUp).toBeTruthy();
+      // One row: Voice off and Hang up side by side, level with each other.
+      expect(before.voice?.y).toBe(before.hangUp?.y);
+      expect(before.hangUp?.x ?? 0).toBeGreaterThan((before.voice?.x ?? 0) + (before.voice?.w ?? 0) - 1);
+      expect(before.row?.h ?? 0).toBeLessThan(2 * (before.voice?.h ?? 0));
+      await page.getByTestId("online-call-voice").click();
+      await expect(page.getByTestId("online-call-voice")).toHaveText("Voice on");
+      expect(await rowLayout(page), "paused").toEqual(before);
+      await friend(page, "friendPauses", true);
+      await expect(page.getByTestId("online-call-paused")).toHaveText(
+        "You paused this call. Your friend paused it too.",
       );
-      expect(before.row?.h ?? 0).toBeLessThan(2 * (before.mute?.h ?? 0));
-      await page.getByTestId("online-call-mute").click();
-      await expect(page.getByTestId("online-call-mute")).toHaveText("Unmute");
-      expect(await rowLayout(page), "muted").toEqual(before);
-      await friend(page, "friendMutes", true);
-      await expect(page.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
-      expect(await rowLayout(page), "both muted").toEqual(before);
-      await page.getByTestId("online-call-mute").click();
-      await expect(page.getByTestId("online-call-mute")).toHaveText("Mute");
-      expect(await rowLayout(page), "unmuted").toEqual(before);
+      expect(await rowLayout(page), "both paused").toEqual(before);
+      await page.getByTestId("online-call-voice").click();
+      await expect(page.getByTestId("online-call-voice")).toHaveText("Voice off");
+      expect(await rowLayout(page), "on again").toEqual(before);
       // The row fits the panel.
       await expect(page.getByTestId("online-call-hang-up")).toBeInViewport({ ratio: 1 });
     });
   }
 
-  test("Invite to talk calls the friend; in the call, who speaks, Mute and Hang up", async ({ page }) => {
+  test("Invite to talk calls the friend; in the call, who speaks, Voice off and Hang up", async ({
+    page,
+  }) => {
     await startGame(page);
     await page.getByTestId("online-call-talk").click();
     await expect(page.getByTestId("online-call-calling")).toHaveText("Calling your friend…");
@@ -151,19 +143,21 @@ test.describe("voice calls", () => {
     );
     await friend(page, "friendNotArriving", false);
     await expect(page.getByTestId("online-call-not-hearing")).toHaveCount(0);
-    // Mute, then the friend mutes.
-    await page.getByTestId("online-call-mute").click();
-    await expect(page.getByTestId("online-call-mute")).toHaveText("Unmute");
-    await expect(page.getByRole("img", { name: "You: muted" })).toBeVisible();
-    await friend(page, "friendMutes", true);
-    await expect(page.getByRole("img", { name: "Your friend: muted" })).toBeVisible();
-    await page.getByTestId("online-call-mute").click();
-    await expect(page.getByTestId("online-call-mute")).toHaveText("Mute");
+    // Voice off, then the friend pauses too.
+    await page.getByTestId("online-call-voice").click();
+    await expect(page.getByTestId("online-call-voice")).toHaveText("Voice on");
+    await expect(page.getByTestId("online-call-paused")).toHaveText("You paused this call.");
+    await friend(page, "friendPauses", true);
+    await expect(page.getByTestId("online-call-paused")).toHaveText(
+      "You paused this call. Your friend paused it too.",
+    );
+    await page.getByTestId("online-call-voice").click();
+    await expect(page.getByTestId("online-call-voice")).toHaveText("Voice off");
     // The Talk section fits the panel.
     await expect(bar(page)).toBeInViewport();
     await page.getByTestId("online-call-hang-up").click();
     await expect(notice(page)).toContainText("Call ended.");
-    expect(await presses(page)).toEqual(["talk", "mute", "unmute", "hangUp"]);
+    expect(await presses(page)).toEqual(["talk", "voiceOff", "voiceOn", "hangUp"]);
     // Close the message; Invite to talk is back.
     await page.getByTestId("online-call-dismiss").click();
     await expect(notice(page)).toHaveCount(0);
@@ -187,14 +181,14 @@ test.describe("voice calls", () => {
     await page.keyboard.press("Space");
     await expect(page.getByTestId("online-call-on")).toBeVisible();
     // The bar's buttons are reached with Tab too.
-    await page.getByTestId("online-call-mute").focus();
+    await page.getByTestId("online-call-voice").focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("online-call-mute")).toHaveText("Unmute");
+    await expect(page.getByTestId("online-call-voice")).toHaveText("Voice on");
     await page.keyboard.press("Tab");
     await expect(page.getByTestId("online-call-hang-up")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(notice(page)).toContainText("Call ended.");
-    expect(await presses(page)).toEqual(["decline", "accept", "mute", "hangUp"]);
+    expect(await presses(page)).toEqual(["decline", "accept", "voiceOff", "hangUp"]);
     // A call missed: the friend gave up.
     await friend(page, "friendCalls");
     await friend(page, "friendHangsUp");
@@ -206,7 +200,7 @@ test.describe("voice calls", () => {
     // Refused when Talk is pressed: nothing rings.
     await friend(page, "refuseNextCall", "notThisMonth");
     await page.getByTestId("online-call-talk").click();
-    await expect(notice(page)).toContainText("Voice is not available this month.");
+    await expect(notice(page)).toContainText("Voice hours are finished for this month.");
     await friend(page, "refuseNextCall", "notNow");
     await page.getByTestId("online-call-talk").click();
     await expect(notice(page)).toContainText("Voice is not available right now.");
@@ -265,9 +259,9 @@ test.describe("voice calls", () => {
     await friend(page, "voiceLost");
     await expect(bar(page)).toHaveAttribute("data-phase", "reconnecting");
     await expect(page.getByTestId("online-call-reconnecting")).toHaveText("Reconnecting voice…");
-    // No new Accept; Mute and Hang up stay.
+    // No new Accept; Voice off and Hang up stay.
     await expect(page.getByTestId("online-call-accept")).toHaveCount(0);
-    await expect(page.getByTestId("online-call-mute")).toBeVisible();
+    await expect(page.getByTestId("online-call-voice")).toBeVisible();
     await expect(page.getByTestId("online-call-hang-up")).toBeVisible();
     await expect(bar(page)).toBeInViewport();
     await friend(page, "voiceBack");
@@ -287,18 +281,20 @@ test.describe("voice calls", () => {
     await expect(notice(page)).toHaveText("Call ended.");
   });
 
-  test("Microphone and speaker: a popover with two lists, the default first; a choice is kept and passed on, before and during a call", async ({
+  test("Microphone and speaker: two lists in Settings, Voice, the default first; a choice is kept and passed on, before and during a call", async ({
     page,
   }) => {
     await startGame(page);
-    const button = page.getByTestId("online-call-devices");
-    await expect(button).toHaveAttribute("aria-label", "Microphone and speaker");
-    await button.hover();
-    await expect(page.getByRole("tooltip", { name: "Microphone and speaker" })).toBeVisible();
-    await button.click();
-    const popover = page.getByTestId("online-call-devices-popover");
-    await expect(popover).toBeVisible();
-    await expect(popover).toBeInViewport();
+    // Chosen in Settings, Voice only (the call row has no button for them any more).
+    const voiceSettings = async () => {
+      await page.getByRole("link", { name: "Settings" }).click();
+      await page.getByRole("tab", { name: "Voice" }).click();
+      await expect(page.getByTestId("call-devices")).toBeVisible();
+    };
+    const backToTheGame = () => page.getByRole("link", { name: /^Online/ }).click();
+    await voiceSettings();
+    const panel = page.getByTestId("call-devices");
+    await expect(panel).toBeInViewport();
     const microphone = page.getByTestId("call-device-microphone");
     await expect(microphone).toHaveValue("Default (Laptop microphone)");
     await expect(page.getByTestId("call-device-speaker")).toHaveValue("Default (Laptop speakers)");
@@ -311,10 +307,9 @@ test.describe("voice calls", () => {
     await expect(microphone).toHaveValue("USB headset microphone");
     const choices = () => page.evaluate(() => window.__eighthRankE2e?.online.deviceChoices() ?? []);
     expect(await choices()).toEqual([["microphone", "mock:usb-headset-mic"]]);
-    // Closed and opened again (and after a reload of the list): the choice is kept.
-    await page.keyboard.press("Escape");
-    await expect(popover).toBeHidden();
-    await button.click();
+    // Away and back (and after a reload of the list): the choice is kept.
+    await backToTheGame();
+    await voiceSettings();
     await expect(microphone).toHaveValue("USB headset microphone");
     // The headset is unplugged: the list says so, the default is used.
     await friend(page, "setDevices", {
@@ -327,12 +322,12 @@ test.describe("voice calls", () => {
       "Your saved microphone is not connected: using the default one.",
     );
     await expect(microphone).toHaveValue("Your saved microphone (not connected)");
-    await page.keyboard.press("Escape");
-    // During a call: the button is in the call bar too; a switch is passed on at once.
+    // During a call: a switch in Settings is passed on at once, and the call goes on.
+    await backToTheGame();
     await page.getByTestId("online-call-talk").click();
     await friend(page, "friendAnswersCall", true);
     await expect(page.getByTestId("online-call-on")).toBeVisible();
-    await bar(page).getByTestId("online-call-devices").click();
+    await voiceSettings();
     await page.getByTestId("call-device-speaker").click();
     await page.getByRole("option", { name: "Default (Laptop speakers)" }).click();
     expect(await choices()).toEqual([["microphone", "mock:usb-headset-mic"]]);
@@ -342,7 +337,8 @@ test.describe("voice calls", () => {
       ["microphone", "mock:usb-headset-mic"],
       ["microphone", null],
     ]);
-    await page.keyboard.press("Escape");
+    await backToTheGame();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
     // Rust used the default speaker after the chosen one stopped working.
     await friend(page, "deviceNotice", "speaker", "lost");
     await expect(page.getByTestId("call-device-notice")).toHaveText(
@@ -353,6 +349,48 @@ test.describe("voice calls", () => {
     await expect(page.getByTestId("call-device-notice")).toHaveCount(0);
     await expect(page.getByTestId("online-call-on")).toBeVisible();
   });
+
+  test("the month's voice hours used up: the note and Support 8th Rank fit the panel; the button opens the support page", async ({
+    page,
+  }) => {
+    await startGame(page);
+    await friend(page, "refuseNextCall", "notThisMonth");
+    await page.getByTestId("online-call-talk").click();
+    await expect(notice(page)).toContainText("Your donation helps us raise the limit for everyone.");
+    const support = page.getByTestId("online-call-support");
+    await expect(support).toHaveText("Support 8th Rank");
+    await expect(support).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("online-call-dismiss")).toBeInViewport({ ratio: 1 });
+    await support.click();
+    const opened = () =>
+      page.evaluate(() =>
+        (window as unknown as { __eighthRankE2e: { openedUrls(): string[] } }).__eighthRankE2e.openedUrls(),
+      );
+    await expect.poll(opened).toEqual(["https://buymeacoffee.com/abhiraj_tulsyan"]);
+  });
+
+  for (const [width, height] of [
+    [1440, 900],
+    [1100, 700],
+  ] as const) {
+    test(`the call row shows You and Friend in full at ${width}×${height} (no device button takes the room)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height });
+      await startGame(page);
+      await inCall(page);
+      await expect(page.getByTestId("online-call-level-friend")).toHaveText("Friend");
+      const cut = await page
+        .getByTestId("online-call-row")
+        .evaluate((row) =>
+          [row, ...row.querySelectorAll("*")]
+            .filter((el) => el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1)
+            .map((el) => (el as HTMLElement).dataset.testid ?? el.tagName),
+        );
+      expect(cut, "nothing in the row is cut off").toEqual([]);
+      await expect(page.getByTestId("online-call-hang-up")).toBeInViewport({ ratio: 1 });
+    });
+  }
 
   test("no Talk with an old friend's app (it says so) or with calls off", async ({ page }) => {
     await startGame(page);

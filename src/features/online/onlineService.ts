@@ -10,17 +10,18 @@
  *   this computer: a "two_player" row whose setup says
  *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
  *   and Black stored as "You" and "Friend", the PGN with TimeControl and the
- *   clocks. No database change. Aborted games are not kept; a game decided by
- *   a flag or an abort is saved finished only once that is final.
- * - At start: whether a game is saved to return to.
+ *   clocks. Every save names the game by its online game id (from Rust, the
+ *   same on both apps), so a game has one row, after a restart too
+ *   (docs/database.md, schema 6). Aborted games are not kept; a game decided
+ *   by a flag or an abort is saved finished only once that is final.
+ * - At start: the games saved to return to.
  * - Closing the window during an online game: Rust holds it and tells the
  *   window, which asks first (`OnlineCloseConfirm`).
  */
 import { describeOutcome, outcomeOf, resultOf } from "@/features/game/game";
 import { gameToPgn } from "@/features/game/pgn";
-import { useSettingsStore } from "@/features/settings/settingsStore";
 import { commands, type GameInput } from "@/lib/bindings";
-import { online } from "./backend";
+import { type GameId, online } from "./backend";
 import { sideToMove } from "./log";
 import { endMessage } from "./messages";
 import { deadline } from "./onlineClock";
@@ -61,7 +62,8 @@ export function onlineGameInput(session: Session): GameInput | null {
           ? endMessage(session.ended, true)
           : null;
   return {
-    id: session.savedId,
+    // Never a row's id: the row is found by the game's online game id.
+    id: null,
     status: outcome ? "finished" : "in_progress",
     mode: "two_player",
     white: players.white,
@@ -87,108 +89,140 @@ export function onlineGameInput(session: Session): GameInput | null {
 }
 
 export interface OnlineServiceDeps {
-  save?: (input: GameInput) => Promise<string>;
+  /** Saves a game under its online game id, with its board and the board's name (shown in Games). */
+  save?: (input: GameInput, onlineGameId: string, board: GameId, name: string) => Promise<string>;
 }
 
-/** Starts the flag claims and the saving; returns how to stop them. */
+/**
+ * Starts the flag claims and the saving, for every board (shown or
+ * not: a friend's flag on a board not shown is still claimed, its moves still
+ * saved); returns how to stop them.
+ */
 export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
-  const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
+  const save =
+    deps.save ??
+    ((input: GameInput, onlineGameId: string, board: GameId, name: string) =>
+      commands.gamesSaveOnline(input, onlineGameId, board, name));
   const store = useOnlineStore;
 
-  // --- Saving: one at a time; what changed meanwhile is saved right after. ---
-  let saving = false;
-  let again = false;
-  let lastSaved: { game: number; json: string } | null = null;
-  async function flush(): Promise<void> {
-    if (saving) {
-      again = true;
-      return;
-    }
-    const session = store.getState().session;
-    if (!session) return;
+  // --- Saving: one at a time per board. Each change notes its game's newest state at once, by
+  // its online game id, so a game's end is still saved when a rematch starts on the board while
+  // the save before it is still on its way (the board then holds the new game). ---
+  type Pending = { input: GameInput; name: string; json: string };
+  const saves = new Map<
+    GameId,
+    { saving: boolean; pending: Map<string, Pending>; saved: Map<string, string> }
+  >();
+  function note(id: GameId): void {
+    const board = store.getState().boards[id];
+    const session = board?.session;
+    if (!board || !session) return;
     const input = onlineGameInput(session);
     if (!input) return;
-    const json = JSON.stringify({ ...input, id: null });
-    if (lastSaved?.game === session.game && lastSaved.json === json) return;
-    saving = true;
+    const state = saves.get(id) ?? { saving: false, pending: new Map(), saved: new Map() };
+    saves.set(id, state);
+    // Its board's name is saved with it: a rename saves it again.
+    const json = JSON.stringify({ input, name: board.name });
+    if (state.saved.get(session.onlineGameId) === json) {
+      state.pending.delete(session.onlineGameId);
+      return;
+    }
+    state.pending.set(session.onlineGameId, { input, name: board.name, json });
+    void flush(id);
+  }
+  async function flush(id: GameId): Promise<void> {
+    const state = saves.get(id);
+    if (!state || state.saving) return;
+    state.saving = true;
     try {
-      const id = await save(input);
-      lastSaved = { game: session.game, json };
-      if (session.savedId === null) {
-        store.getState().setSavedId(session.game, id);
-        if (session.roomStartedAt !== null) {
-          void useSettingsStore
-            .getState()
-            .update("onlineSavedGame", { startedAt: session.roomStartedAt, game: session.game, id });
+      // Oldest game first; each game's newest state (a later change replaces it while it waits).
+      for (let next = state.pending.entries().next(); !next.done; next = state.pending.entries().next()) {
+        const [onlineGameId, pending] = next.value;
+        state.pending.delete(onlineGameId);
+        // Noted again while the same state was being saved: nothing new.
+        if (state.saved.get(onlineGameId) === pending.json) continue;
+        try {
+          await save(pending.input, onlineGameId, id, pending.name);
+          state.saved.set(onlineGameId, pending.json);
+        } catch (err) {
+          // Tried again with the game's next change.
+          console.warn("the online game could not be saved:", err);
         }
       }
-    } catch (err) {
-      console.warn("the online game could not be saved:", err);
     } finally {
-      saving = false;
-      if (again) {
-        again = false;
-        void flush();
-      }
+      state.saving = false;
     }
   }
 
-  // --- Flag claims ---
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  /** When the timer fires (local ms), to keep it while nothing that decides it changed. */
-  let armedAt: number | null = null;
-  let lastClaim = Number.NEGATIVE_INFINITY;
-  const disarm = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    armedAt = null;
+  // --- Flag claims, per board ---
+  const flags = new Map<
+    GameId,
+    { timer: ReturnType<typeof setTimeout> | null; armedAt: number | null; lastClaim: number }
+  >();
+  const disarm = (id: GameId) => {
+    const f = flags.get(id);
+    if (f?.timer) clearTimeout(f.timer);
+    if (f) Object.assign(f, { timer: null, armedAt: null });
   };
-  function arm(): void {
-    const { session, connection } = store.getState();
-    if (!session || session.ended || connection.state !== "connected") {
-      disarm();
+  function arm(id: GameId): void {
+    const board = store.getState().boards[id];
+    const session = board?.session;
+    if (!session || session.ended || board.connection.state !== "connected") {
+      disarm(id);
       return;
     }
     const state = stampedState(session);
     const toMove = sideToMove(state);
     // Only the friend's flag is claimed (their app is the one to move).
     if (toMove === null || toMove === session.you) {
-      disarm();
+      disarm(id);
       return;
     }
     const due = deadline(state.clock, toMove);
     if (due === null) {
-      disarm();
+      disarm(id);
       return;
     }
     // A claim on its way: wait for its stamp.
     if ([...session.unstamped, ...session.local.map((p) => p.body)].some((b) => b.type === "flagClaim")) {
-      disarm();
+      disarm(id);
       return;
     }
+    const f = flags.get(id) ?? { timer: null, armedAt: null, lastClaim: Number.NEGATIVE_INFINITY };
+    flags.set(id, f);
     // When the estimate of relay time passes the deadline; again a second after a claim stamped too early.
-    const at = Math.max(due - session.offset, lastClaim + 1000);
-    if (timer && armedAt === at) return;
-    disarm();
-    armedAt = at;
+    const at = Math.max(due - session.offset, f.lastClaim + 1000);
+    if (f.timer && f.armedAt === at) return;
+    disarm(id);
+    f.armedAt = at;
     const game = session.game;
-    timer = setTimeout(
+    f.timer = setTimeout(
       () => {
-        timer = null;
-        armedAt = null;
-        const current = store.getState().session;
-        if (!current || current.game !== game) return;
-        lastClaim = Date.now();
-        store.getState().claimFlag();
-        arm();
+        f.timer = null;
+        f.armedAt = null;
+        if (store.getState().boards[id]?.session?.game !== game) return;
+        f.lastClaim = Date.now();
+        store.getState().claimFlag(id);
+        arm(id);
       },
       Math.max(0, at - Date.now()),
     );
   }
 
   const unsubscribe = store.subscribe((state, previous) => {
-    if (state.session !== previous.session) void flush();
-    if (state.session !== previous.session || state.connection !== previous.connection) arm();
+    if (state.boards === previous.boards) return;
+    for (const [id, board] of Object.entries(state.boards)) {
+      const before = previous.boards[id];
+      if (board.session !== before?.session || board.name !== before?.name) note(id);
+      if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
+    }
+    // Boards gone: nothing of theirs is kept.
+    for (const id of Object.keys(previous.boards)) {
+      if (state.boards[id]) continue;
+      disarm(id);
+      flags.delete(id);
+      saves.delete(id);
+    }
   });
   void store.getState().loadSaved();
   // Closing the window during an online game: Rust holds it, and the window asks first.
@@ -206,7 +240,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
   return () => {
     stopped = true;
     unsubscribe();
-    disarm();
+    for (const id of flags.keys()) disarm(id);
     stopListening?.();
   };
 }

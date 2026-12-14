@@ -57,10 +57,44 @@ pub enum Outgoing {
     },
 }
 
+/// How many messages may wait to be written to one connection. A game sends
+/// a handful at a time (a frame, its resends, a sync); a queue this full means
+/// the line is not taking anything: the game drops it and reconnects
+/// (docs/online-testing.md C5), and no other game is held up by it.
+pub const WRITER_QUEUE: usize = 64;
+/// How many messages from the relay may wait for the game's task. The
+/// transport waits (and so stops reading the socket) while it is full: TCP
+/// slows the relay down for this one connection only.
+pub const READER_QUEUE: usize = 64;
+
 /// One connection: send on `tx`, read from `rx` (`Opened` first, `Closed` last).
 pub struct Link {
-    pub tx: mpsc::UnboundedSender<Outgoing>,
-    pub rx: mpsc::UnboundedReceiver<Incoming>,
+    pub tx: mpsc::Sender<Outgoing>,
+    pub rx: mpsc::Receiver<Incoming>,
+}
+
+/// The far ends of a [`Link`]: what a connector reads from and writes to.
+pub struct LinkEnds {
+    pub out: mpsc::Receiver<Outgoing>,
+    pub incoming: mpsc::Sender<Incoming>,
+}
+
+impl Link {
+    /// A link and its far ends, with the bounded queues above.
+    pub fn pair() -> (Link, LinkEnds) {
+        let (out_tx, out_rx) = mpsc::channel(WRITER_QUEUE);
+        let (in_tx, in_rx) = mpsc::channel(READER_QUEUE);
+        (
+            Link {
+                tx: out_tx,
+                rx: in_rx,
+            },
+            LinkEnds {
+                out: out_rx,
+                incoming: in_tx,
+            },
+        )
+    }
 }
 
 /// Opens connections. The app's is [`WsConnector`]; tests plug in their own.
@@ -110,14 +144,17 @@ impl WsConnector {
 
 impl Connector for WsConnector {
     fn connect(&self, url: &str) -> Link {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (link, ends) = Link::pair();
+        let LinkEnds {
+            out: out_rx,
+            incoming: in_tx,
+        } = ends;
         let url = url.to_owned();
         let me = self.clone();
         tokio::spawn(async move {
             let closed = match me.open(&url).await {
                 Ok(ws) => {
-                    let _ = in_tx.send(Incoming::Opened);
+                    let _ = in_tx.send(Incoming::Opened).await;
                     run(ws, out_rx, &in_tx, me.timings).await
                 }
                 Err(err) => {
@@ -128,12 +165,9 @@ impl Connector for WsConnector {
                     }
                 }
             };
-            let _ = in_tx.send(closed);
+            let _ = in_tx.send(closed).await;
         });
-        Link {
-            tx: out_tx,
-            rx: in_rx,
-        }
+        link
     }
 }
 
@@ -203,11 +237,17 @@ impl WsConnector {
         if let Ok(agent) = HeaderValue::from_str(&self.user_agent) {
             request.headers_mut().insert("User-Agent", agent);
         }
-        // Looked up again on every attempt (addresses change).
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|e| e.to_string())?
-            .collect();
+        // Looked up again on every attempt (addresses change), within the
+        // connect time: a resolver that never answers fails this attempt
+        // only, and never holds the next game's turn to connect.
+        let addrs: Vec<SocketAddr> = tokio::time::timeout(
+            self.timings.connect,
+            tokio::net::lookup_host((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| "the relay's name was not found in time".to_owned())?
+        .map_err(|e| e.to_string())?
+        .collect();
         let tcp = connect_split(&addrs, self.timings.connect)
             .await
             .map_err(|e| e.to_string())?;
@@ -244,8 +284,8 @@ fn wall_ms() -> i128 {
 /// Runs an open connection until it ends; returns how it ended.
 async fn run(
     mut ws: Ws,
-    mut out: mpsc::UnboundedReceiver<Outgoing>,
-    to_session: &mpsc::UnboundedSender<Incoming>,
+    mut out: mpsc::Receiver<Outgoing>,
+    to_session: &mpsc::Sender<Incoming>,
     timings: Timings,
 ) -> Incoming {
     let mut pinger = tokio::time::interval(timings.ping_every);
@@ -259,12 +299,19 @@ async fn run(
         let deadline =
             pong_due.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(3600));
         tokio::select! {
+            // What came is read first: a game slow to take its frames can
+            // hold this socket past the pong's deadline, and the pong may
+            // be waiting behind them.
+            biased;
             incoming = ws.next() => match incoming {
+                // A full queue waits here: this socket is read no further
+                // until its game has taken what came (backpressure on this
+                // connection only).
                 Some(Ok(Message::Binary(bytes))) => {
-                    let _ = to_session.send(Incoming::Binary(bytes.to_vec()));
+                    let _ = to_session.send(Incoming::Binary(bytes.to_vec())).await;
                 }
                 Some(Ok(Message::Text(text))) => {
-                    let _ = to_session.send(Incoming::Text(text.as_str().to_owned()));
+                    let _ = to_session.send(Incoming::Text(text.as_str().to_owned())).await;
                 }
                 Some(Ok(Message::Pong(_))) => pong_due = None,
                 Some(Ok(Message::Ping(_) | Message::Frame(_))) => {}
@@ -421,9 +468,10 @@ mod tests {
             seen.await.unwrap(),
             (SUBPROTOCOL.to_owned(), "8th Rank/test".to_owned())
         );
-        link.tx.send(Outgoing::Binary(vec![1, 2, 3])).unwrap();
+        link.tx.send(Outgoing::Binary(vec![1, 2, 3])).await.unwrap();
         link.tx
             .send(Outgoing::Text("{\"type\":\"start\"}".into()))
+            .await
             .unwrap();
         assert_eq!(link.rx.recv().await, Some(Incoming::Binary(vec![1, 2, 3])));
         assert_eq!(
@@ -475,13 +523,57 @@ mod tests {
         .await;
         let mut link = connector().connect(&url);
         assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
-        link.tx.send(Outgoing::Ping).unwrap();
+        link.tx.send(Outgoing::Ping).await.unwrap();
         tokio::time::sleep(Duration::from_millis(900)).await;
-        link.tx.send(Outgoing::Text("still here".into())).unwrap();
+        link.tx
+            .send(Outgoing::Text("still here".into()))
+            .await
+            .unwrap();
         assert_eq!(
             link.rx.recv().await,
             Some(Incoming::Text("still here".into()))
         );
+    }
+
+    /// Review 2, item 3: a game slow to take its frames holds this socket
+    /// past the pong's deadline while the relay's pong waits behind them.
+    /// Once the game takes them, the frames and the pong are read first: an
+    /// expired deadline never closes a line whose pong has come.
+    #[tokio::test]
+    async fn a_pong_that_waited_behind_a_full_queue_still_counts() {
+        const AFTER: u8 = 11;
+        let (url, _) = relay(|mut ws| async move {
+            use tokio::io::AsyncWriteExt;
+            for n in 0..READER_QUEUE as u8 {
+                ws.send(Message::Binary(vec![n].into())).await.unwrap();
+            }
+            // The app's ping, then (written by hand, so the pong comes after
+            // them) more frames than the full queue takes, then the pong.
+            while !matches!(ws.next().await, Some(Ok(Message::Ping(_)))) {}
+            let mut raw = Vec::new();
+            for n in 0..AFTER {
+                raw.extend_from_slice(&[0x82, 0x01, 100 + n]);
+            }
+            raw.extend_from_slice(&[0x8A, 0x00]);
+            ws.get_mut().write_all(&raw).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        })
+        .await;
+        let mut link = connector().connect(&url);
+        assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
+        // The game's queue is full, and the app pings.
+        while link.rx.len() < READER_QUEUE {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        link.tx.send(Outgoing::Ping).await.unwrap();
+        // The game takes nothing for three times the pong's deadline.
+        tokio::time::sleep(quick().pong_within * 3).await;
+        for _ in 0..READER_QUEUE + AFTER as usize {
+            assert!(
+                matches!(link.rx.recv().await, Some(Incoming::Binary(_))),
+                "a frame, not a close for a pong that came"
+            );
+        }
     }
 
     #[tokio::test]
@@ -501,7 +593,7 @@ mod tests {
             .await;
             let mut link = connector().connect(&url);
             assert_eq!(link.rx.recv().await, Some(Incoming::Opened));
-            link.tx.send(Outgoing::Close { for_good }).unwrap();
+            link.tx.send(Outgoing::Close { for_good }).await.unwrap();
             assert_eq!(code_rx.await.unwrap(), Some(want));
             assert_eq!(
                 link.rx.recv().await,

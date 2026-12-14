@@ -30,12 +30,6 @@ export interface Settings {
   onlineTimeControl: TimeControl;
   /** …and the colour asked for. */
   onlineColor: "white" | "black" | "random";
-  /**
-   * The Games row of the online game going on, so a game returned to after a
-   * restart keeps its row: the game's start (ms) and number in its room, and
-   * the row's id. Null when none.
-   */
-  onlineSavedGame: { startedAt: number; game: number; id: string } | null;
   /** Display only: shown or hidden at any time, never part of a game. */
   showEvalBar: boolean;
   showEngineLines: boolean;
@@ -94,7 +88,6 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   friendTurnBoard: false,
   onlineTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
   onlineColor: "random",
-  onlineSavedGame: null,
   showEvalBar: true,
   showEngineLines: false,
   engineLineCount: 3,
@@ -170,12 +163,9 @@ export const SETTING_DEFINITIONS: Definitions = {
     key: "play.online.color",
     parse: (v) => (v === "white" || v === "black" || v === "random" ? v : undefined),
   },
-  onlineSavedGame: {
-    key: "play.online.savedGame",
-    parse: parseOnlineSavedGame,
-  },
   // Retired keys must never be reused (an old stored value would be misread):
-  // "play.opponent".
+  // "play.opponent", "play.online.savedGame" (0.7.0: an online game's Games row;
+  // 0.8.0 finds it by the game's online game id).
   showEvalBar: {
     key: "display.evalBar",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
@@ -259,16 +249,6 @@ export const SETTING_DEFINITIONS: Definitions = {
 function parseDeviceId(v: unknown): string | null | undefined {
   if (v === null) return null;
   return typeof v === "string" && v !== "" && v.length <= 512 ? v : undefined;
-}
-
-function parseOnlineSavedGame(v: unknown): Settings["onlineSavedGame"] | undefined {
-  if (v === null) return null;
-  if (typeof v !== "object") return undefined;
-  const { startedAt, game, id } = v as Record<string, unknown>;
-  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return undefined;
-  if (typeof game !== "number" || !Number.isInteger(game) || game < 1) return undefined;
-  if (typeof id !== "string" || id === "" || id.length > 64) return undefined;
-  return { startedAt, game, id };
 }
 
 /**

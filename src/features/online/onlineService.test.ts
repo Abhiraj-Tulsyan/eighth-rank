@@ -2,15 +2,16 @@
 // saving, and the flag claims. Rows are checked against §12; times against the §6 deadline.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gameFromPgn } from "@/features/game/pgn";
-import { useSettingsStore } from "@/features/settings/settingsStore";
 import { type GameInput, mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import { setOnlineBackend } from "./backend";
 import { boardOfFen } from "./board";
 import { ONLINE_PLAYERS, onlineGameInput, startOnlineService } from "./onlineService";
 import { type Session, setMonotonicClock, stampedState, useOnlineStore } from "./onlineStore";
 
-const store = () => useOnlineStore.getState();
+/** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
+const store = oneBoard;
 const session = (): Session => {
   const s = store().session;
   if (!s) throw new Error("no session");
@@ -213,8 +214,10 @@ describe("the Games row (§12)", () => {
 describe("saving", () => {
   it("saves from the second move, keeps the row and names it for a return after a restart", async () => {
     const saved: GameInput[] = [];
-    const save = async (input: GameInput) => {
+    const ids: string[] = [];
+    const save = async (input: GameInput, onlineGameId: string) => {
       saved.push(input);
+      ids.push(onlineGameId);
       return "row-1";
     };
     stops.push(startOnlineService({ save }));
@@ -224,20 +227,48 @@ describe("saving", () => {
     await play(["e7e5"]);
     await settle();
     expect(saved).toHaveLength(1);
-    expect(session().savedId).toBe("row-1");
-    expect(useSettingsStore.getState().settings.onlineSavedGame).toEqual({
-      startedAt: session().roomStartedAt,
-      game: 1,
-      id: "row-1",
-    });
+    expect(ids).toEqual([session().onlineGameId]);
     await play(["g1f3"]);
     await settle();
-    expect(saved.at(-1)).toMatchObject({ id: "row-1", plyCount: 3 });
+    expect(saved.at(-1)).toMatchObject({ id: null, plyCount: 3 });
+    expect(ids.at(-1)).toBe(ids[0]);
     // Nothing changed in the game: not saved again.
     hooks.latency(300);
     hooks.friendAway();
     await settle();
     expect(saved).toHaveLength(2);
+  });
+
+  it("saves each game with its board and the board's name (shown in Games); a rename saves it again under the new name", async () => {
+    const saved: [string, string, number][] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input, _onlineGameId, board, name) => {
+          saved.push([board, name, input.plyCount]);
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    const board = useOnlineStore.getState().main as string;
+    const first = useOnlineStore.getState().boards[board]?.name as string;
+    expect(first).toMatch(/^[0-9A-Z]{4}$/);
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved).toEqual([[board, first, 2]]);
+    await useOnlineStore.getState().rename(board, "Tuesday blitz");
+    await settle();
+    expect(saved).toEqual([
+      [board, first, 2],
+      [board, "Tuesday blitz", 2],
+    ]);
+    // The same name again: nothing new to save. Cleared: back to the code's first group, saved.
+    await useOnlineStore.getState().rename(board, "Tuesday blitz");
+    await settle();
+    expect(saved).toHaveLength(2);
+    await useOnlineStore.getState().rename(board, "");
+    await settle();
+    expect(saved.at(-1)).toEqual([board, first, 2]);
   });
 
   it("saves one at a time; what changed meanwhile is saved right after", async () => {
@@ -259,6 +290,44 @@ describe("saving", () => {
     release();
   });
 
+  it("a game's end is saved even when a rematch starts while the save before it is still on its way (#26)", async () => {
+    const saved: [string, string, number][] = [];
+    let release: () => void = () => undefined;
+    let hold = true;
+    stops.push(
+      startOnlineService({
+        save: (input, onlineGameId) =>
+          new Promise<string>((done) => {
+            saved.push([onlineGameId, input.status, input.plyCount]);
+            if (hold) release = () => done("row");
+            else done("row");
+          }),
+      }),
+    );
+    await createdGame();
+    const first = session().onlineGameId;
+    // The save of the second move is held (a slow disk)…
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved).toEqual([[first, "in_progress", 2]]);
+    // …while the game ends and a rematch starts on the board.
+    hooks.friendResigns();
+    await settle();
+    hooks.friendOffersRematch();
+    await settle();
+    await store().answerRematch(true);
+    await settle();
+    expect(session().game).toBe(2);
+    hold = false;
+    release();
+    await settle();
+    // The first game's end is saved after all, under its own id.
+    expect(saved).toEqual([
+      [first, "in_progress", 2],
+      [first, "finished", 2],
+    ]);
+  });
+
   it("keeps going when a save fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     stops.push(startOnlineService({ save: () => Promise.reject(new Error("disk full")) }));
@@ -266,7 +335,87 @@ describe("saving", () => {
     await play(["e2e4", "e7e5"]);
     await settle();
     expect(warn).toHaveBeenCalledWith("the online game could not be saved:", expect.any(Error));
-    expect(session().savedId).toBeNull();
+  });
+
+  it("tries a failed save again with the next change", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const saved: GameInput[] = [];
+    let fail = true;
+    stops.push(
+      startOnlineService({
+        save: async (input) => {
+          if (fail) throw new Error("disk full");
+          saved.push(input);
+          return "row-1";
+        },
+      }),
+    );
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    fail = false;
+    await play(["g1f3"]);
+    await settle();
+    // The next change (the move sent) saves what failed, then the move itself.
+    expect(saved.map((g) => g.plyCount)).toEqual([2, 3]);
+  });
+
+  it("saves each game under the id Rust gave it, never a row's id; a rematch under its own", async () => {
+    const saved: [string, GameInput][] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input, onlineGameId) => {
+          saved.push([onlineGameId, input]);
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    const first = session().onlineGameId;
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    await play(["e2e4", "e7e5"]);
+    hooks.friendResigns();
+    await settle();
+    hooks.friendOffersRematch();
+    await settle();
+    await store().answerRematch(true);
+    await settle();
+    expect(session().game).toBe(2);
+    const second = session().onlineGameId;
+    expect(second).toMatch(/^[0-9a-f]{32}$/);
+    expect(second).not.toBe(first);
+    await play(["d2d4", "d7d5"]);
+    await settle();
+    expect(saved.map(([id, g]) => [id, g.id, g.status, g.plyCount])).toEqual([
+      [first, null, "in_progress", 2],
+      [first, null, "finished", 2],
+      [second, null, "in_progress", 2],
+    ]);
+  });
+
+  it("saves a game returned to after a restart under the id Rust gives for it", async () => {
+    const mock = installOnlineMock(new URLSearchParams("online=saved"));
+    hooks = mock.hooks;
+    setOnlineBackend(mock.backend);
+    const saved: [string, GameInput][] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input, onlineGameId) => {
+          saved.push([onlineGameId, input]);
+          return "row";
+        },
+      }),
+    );
+    await settle(40);
+    const kept = store().saved?.onlineGameId;
+    expect(kept).toMatch(/^[0-9a-f]{32}$/);
+    await store().returnToGame();
+    await settle(40);
+    await play(["g1f3"]);
+    await settle();
+    expect(saved.length).toBeGreaterThan(0);
+    expect(saved.every(([id, g]) => id === kept && g.id === null)).toBe(true);
+    expect(saved.at(-1)?.[1].plyCount).toBe(3);
   });
 
   it("never saves chat: not in the Games row or its PGN, and a chat message alone saves nothing", async () => {

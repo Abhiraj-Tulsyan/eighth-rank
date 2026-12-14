@@ -18,6 +18,9 @@ use rusqlite::types::Value;
 
 use super::*;
 
+/// A board as Rust names them, for the online games saved here.
+const BOARD: &str = "0123456789abcdef0123456789abcdef";
+
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/db")
 }
@@ -52,6 +55,14 @@ fn seed(conn: &Connection, version: usize) {
             seed_v3(conn);
             seed_v4(conn);
             seed_v5(conn);
+        }
+        6 => {
+            seed_v1(conn);
+            seed_v2(conn);
+            seed_v3(conn);
+            seed_v4(conn);
+            seed_v5(conn);
+            seed_v6(conn);
         }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
@@ -170,6 +181,25 @@ fn seed_v5(conn: &Connection) {
           ('01938a6b-0000-7000-8000-0000000000f4', 1, 'Back rank', 'Black this time',
            '3r2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 30', 'black', '{"v":1,"line":["d8d1"]}',
            1765000013000, 1765000013000);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v6(conn: &Connection) {
+    // Online games with their online game ids: a game and its rematch, on one
+    // board (its id and its name, which only this computer knows).
+    conn.execute_batch(
+        r#"
+        INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, online_game_id, online_board, name, created_at, updated_at) VALUES
+          ('01938a6b-0000-7000-8000-0000000000e1', 'finished', 'two_player', 'You', 'Friend',
+           '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}', NULL,
+           '[TimeControl "300+3"] 1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0', '1-0', 'Checkmate — White wins', 7,
+           '9f86d081884c7d659a2feaa0c55ad015', '6b86b273ff34fce19d6b804eff5a3f57', 'Tuesday blitz ♞', 1765000300000, 1765000360000),
+          ('01938a6b-0000-7000-8000-0000000000e2', 'in_progress', 'two_player', 'Friend', 'You',
+           '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"black","protocol":2}', NULL,
+           '[TimeControl "300+3"] 1. d4 d5 *', '*', NULL, 2,
+           '3e23e8160039594a33894f6564e1b134', '6b86b273ff34fce19d6b804eff5a3f57', 'Tuesday blitz ♞', 1765000370000, 1765000380000);
         "#,
     )
     .unwrap();
@@ -586,5 +616,130 @@ fn puzzles_made_with_schema_v5_are_listed() {
     assert_eq!(
         all[3].note.as_deref(),
         Some("Scholar's mate: the queen and the bishop aim at f7.")
+    );
+}
+
+#[test]
+fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game() {
+    // What 0.7.0 saved (schema 5): two online games (with no id then), a game
+    // here, a game against the computer and a free board.
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        migrations::migrations().to_version(&mut conn, 5).unwrap();
+        conn.execute_batch(
+            r#"
+            INSERT INTO games (id, status, mode, white, black, engine_setup, pgn, result, ply_count, created_at, updated_at) VALUES
+              ('01938a6b-0000-7000-8000-0000000000a1', 'finished', 'two_player', 'You', 'Friend',
+               '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}',
+               '1. e4 e5 0-1', '0-1', 2, 1, 2),
+              ('01938a6b-0000-7000-8000-0000000000a2', 'in_progress', 'two_player', 'Friend', 'You',
+               '{"opponent":"online","timeControl":{"minutes":3,"increment":2},"color":"black","protocol":1}',
+               '1. d4 *', '*', 1, 3, 4),
+              ('01938a6b-0000-7000-8000-0000000000a3', 'finished', 'two_player', 'Alice', 'Bob',
+               '{"opponent":"friend","timeControl":null,"turnBoard":false}', '1. f3 e5 2. g4 Qh4# 0-1', '0-1', 4, 5, 6),
+              ('01938a6b-0000-7000-8000-0000000000a4', 'in_progress', 'vs_engine', 'You', 'Stockfish 19 · Level 4',
+               '{"level":4,"playerColor":"white"}', '1. e4 *', '*', 1, 7, 8),
+              ('01938a6b-0000-7000-8000-0000000000a5', 'in_progress', 'two_player', 'White', 'Black', NULL, '*', '*', 0, 9, 10);
+            "#,
+        )
+        .unwrap();
+    }
+    let before = snapshot(&Connection::open(&db_path).unwrap());
+    let (conn, report) = open(
+        &db_path,
+        &dir.path().join(BACKUPS_DIR_NAME),
+        1_765_372_500_042,
+    )
+    .unwrap();
+    assert_eq!(report.migrated_from, Some(5));
+    // Every game is there as it was.
+    let (columns, rows) = &before["games"];
+    assert_eq!(&select_columns(&conn, "games", Some(columns)).1, rows);
+    // The two online games have a placeholder each; no other game has an id.
+    let mut stmt = conn
+        .prepare("SELECT id, online_game_id FROM games ORDER BY id")
+        .unwrap();
+    let ids: Vec<(String, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let game = |n: u32| format!("01938a6b-0000-7000-8000-0000000000a{n}");
+    assert_eq!(
+        ids,
+        vec![
+            (game(1), Some(format!("legacy-{}", game(1)))),
+            (game(2), Some(format!("legacy-{}", game(2)))),
+            (game(3), None),
+            (game(4), None),
+            (game(5), None),
+        ]
+    );
+    // Listed as before: the online games marked online (the newest first).
+    let marks: Vec<bool> = super::games::list(&conn, 10, 0, None)
+        .unwrap()
+        .iter()
+        .map(|g| g.online)
+        .collect();
+    assert_eq!(marks, [false, false, false, true, true]);
+    // No board on this computer is known for them: no name.
+    let names: Vec<Option<String>> = super::games::list(&conn, 10, 0, None)
+        .unwrap()
+        .into_iter()
+        .map(|g| g.name)
+        .collect();
+    assert_eq!(names, [None, None, None, None, None]);
+    // A game half played in 0.7.0 is never taken over: a 0.8.0 save is a game of
+    // its own, and a placeholder can neither be saved under nor changed.
+    let new_game = super::games::GameInput {
+        id: None,
+        status: "in_progress".into(),
+        mode: "two_player".into(),
+        white: "Friend".into(),
+        black: "You".into(),
+        engine_setup_json: Some(
+            r#"{"opponent":"online","timeControl":{"minutes":3,"increment":2},"color":"black","protocol":2}"#.into(),
+        ),
+        start_fen: None,
+        pgn: "1. d4 d5 *".into(),
+        result: "*".into(),
+        termination: None,
+        ply_count: 2,
+    };
+    let placeholder = format!("legacy-{}", game(2));
+    assert!(super::games::save_online(&conn, &new_game, &placeholder, BOARD, "Rahul", 11).is_err());
+    let row = super::games::save_online(
+        &conn,
+        &new_game,
+        "9f86d081884c7d659a2feaa0c55ad015",
+        BOARD,
+        "Rahul",
+        11,
+    )
+    .unwrap();
+    assert!(!row.ends_with("a2"));
+    // The new game has its board's name; the old ones keep none.
+    let found = super::games::list(&conn, 10, 0, Some("rahul")).unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|g| (g.id.as_str(), g.name.as_deref()))
+            .collect::<Vec<_>>(),
+        [(row.as_str(), Some("Rahul"))]
+    );
+    assert!(
+        conn.execute(
+            "UPDATE games SET online_game_id = '9f86d081884c7d659a2feaa0c55ad01f' WHERE id = ?1",
+            [game(2)],
+        )
+        .is_err()
+    );
+    assert_eq!(super::games::count(&conn).unwrap(), 6);
+    // The game continued at start is still the one against the computer.
+    assert_eq!(
+        super::games::latest_unfinished(&conn).unwrap().unwrap().id,
+        game(4)
     );
 }

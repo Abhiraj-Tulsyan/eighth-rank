@@ -37,7 +37,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
-import { online } from "./backend";
+import { type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { canAbort, type OnlineGameState } from "./log";
 import {
@@ -54,6 +54,7 @@ import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
 import { Beta } from "./OnlineDialog";
 import {
+  CONNECTING,
   clockShown,
   isFinal,
   type Session,
@@ -131,12 +132,12 @@ function pendingText(state: OnlineGameState, session: Session): string | null {
   return "The game is over. Waiting for your friend's app to confirm the result.";
 }
 
-/** "Copy diagnostics": what Rust knows about the connection (never moves, the code or keys). */
-export function CopyDiagnostics() {
+/** "Copy diagnostics" of a game: what Rust knows about its connection (never moves, the code or keys). */
+export function CopyDiagnostics({ game }: { game: GameId }) {
   const [done, setDone] = useState<string | null>(null);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics());
+      await copyText(await online().diagnostics(game));
       setDone("Diagnostics copied. Paste them into a message or an issue.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
@@ -166,11 +167,11 @@ export function CopyDiagnostics() {
 }
 
 /** The game's menu: diagnostics (with its confirmation below the status) and flipping the board. */
-function GameMenu({ onFlip }: { onFlip(): void }) {
+function GameMenu({ game, onFlip }: { game: GameId; onFlip(): void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const copy = async () => {
     try {
-      await copyText(await online().diagnostics());
+      await copyText(await online().diagnostics(game));
       setCopied("Diagnostics copied.");
     } catch (err) {
       const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
@@ -221,8 +222,8 @@ function GameMenu({ onFlip }: { onFlip(): void }) {
  * friend has been away, or that their connection seems lost; and under it how
  * far your latest move got (only while it is the last move).
  */
-function ConnectionLine({ session, lastPly }: { session: Session; lastPly: number }) {
-  const connection = useOnlineStore((s) => s.connection);
+function ConnectionLine({ id, session, lastPly }: { id: GameId; session: Session; lastPly: number }) {
+  const connection = useOnlineStore((s) => s.boards[id]?.connection ?? CONNECTING);
   const now = useTick(1_000);
   const [, redraw] = useState(0);
   const move = session.lastMove;
@@ -265,13 +266,15 @@ function ConnectionLine({ session, lastPly }: { session: Session; lastPly: numbe
 }
 
 /**
- * An online game: the board with both clocks, the move list, a line about the
- * connection, the chat, Talk, and what can be done (offer a draw, resign or abort,
- * answer the friend, rematch, leave). Everything shown comes from the log
- * (`log.ts`); the chat is beside the game, never part of it.
+ * An online game, the main board: the board with both clocks, the move list,
+ * a line about the connection, the chat, Talk, and what can be done (offer a
+ * draw, resign or abort, answer the friend, rematch, leave). Everything shown
+ * comes from the log (`log.ts`); the chat is beside the game, never part of
+ * it. Drawn for one board (`id`): every press goes to that game, so a move
+ * keeps the id of the board it was made on.
  */
-export function OnlineGame() {
-  const session = useOnlineStore((s) => s.session) as Session;
+export function OnlineGame({ id, header }: { id: GameId; header?: ReactNode }) {
+  const session = useOnlineStore((s) => s.boards[id]?.session) as Session;
   const store = useOnlineStore();
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const view = useBoardView();
@@ -351,7 +354,7 @@ export function OnlineGame() {
           <Group gap={6} wrap="nowrap">
             <Button
               size="compact-sm"
-              onClick={() => store.answerRematch(true)}
+              onClick={() => store.answerRematch(id, true)}
               data-testid="online-rematch-accept"
             >
               Accept
@@ -359,7 +362,7 @@ export function OnlineGame() {
             <Button
               size="compact-sm"
               variant="default"
-              onClick={() => store.answerRematch(false)}
+              onClick={() => store.answerRematch(id, false)}
               data-testid="online-rematch-decline"
             >
               Decline
@@ -388,10 +391,10 @@ export function OnlineGame() {
     over && shown.live && closedCardFor !== game.moves.length ? (
       <GameOverCard
         text={over}
-        onPlayAgain={canRematch ? store.offerRematch : undefined}
+        onPlayAgain={canRematch ? () => store.offerRematch(id) : undefined}
         playAgainLabel={rematch.offer && rematch.offer.by !== session.role ? "Accept rematch" : "Rematch"}
         onAnalyse={() => openInAnalysis(stamped.game, stamped.game.moves.length, orientation)}
-        onLeave={() => void store.askLeave()}
+        onLeave={() => store.askLeave(id)}
         onClose={() => setClosedCardFor(game.moves.length)}
         testIds={{ playAgain: "online-card-rematch", leave: "online-card-leave" }}
       >
@@ -436,7 +439,7 @@ export function OnlineGame() {
             coordinates={coordinates}
             interactive={canMove}
             syncToken={session.boardSync}
-            onMove={store.tryMove}
+            onMove={(from, to) => store.tryMove(id, from, to)}
             above={clockBar(opposite(orientation))}
             below={clockBar(orientation)}
             overlay={card}
@@ -472,8 +475,9 @@ export function OnlineGame() {
               </span>
               <Beta />
             </div>
-            <GameMenu onFlip={() => setOrientation((o) => opposite(o))} />
+            <GameMenu game={id} onFlip={() => setOrientation((o) => opposite(o))} />
           </Group>
+          {header}
 
           <div className={playClasses.status} data-testid="game-status">
             {statusText}
@@ -482,7 +486,7 @@ export function OnlineGame() {
                 The clocks start after White's first move.
               </Text>
             )}
-            {!state.end && <ConnectionLine session={session} lastPly={game.moves.length - 1} />}
+            {!state.end && <ConnectionLine id={id} session={session} lastPly={game.moves.length - 1} />}
             {friendOffers && !state.end && (
               <div className={classes.question} data-testid="online-draw-offer">
                 <Text size="sm" fw={600}>
@@ -491,7 +495,7 @@ export function OnlineGame() {
                 <Group gap={6} wrap="nowrap">
                   <Button
                     size="compact-sm"
-                    onClick={() => store.answerDraw(true)}
+                    onClick={() => store.answerDraw(id, true)}
                     data-testid="online-draw-accept"
                   >
                     Accept draw
@@ -499,7 +503,7 @@ export function OnlineGame() {
                   <Button
                     size="compact-sm"
                     variant="default"
-                    onClick={() => store.answerDraw(false)}
+                    onClick={() => store.answerDraw(id, false)}
                     data-testid="online-draw-decline"
                   >
                     Decline
@@ -520,7 +524,7 @@ export function OnlineGame() {
                 color="gray"
                 variant="light"
                 withCloseButton
-                onClose={store.dismissFlagCancelled}
+                onClose={() => store.dismissFlagCancelled(id)}
                 data-testid="online-flag-cancelled"
               >
                 Your friend's move had reached the server in time, so the game goes on.
@@ -542,7 +546,7 @@ export function OnlineGame() {
                     The two apps no longer play the same game, so neither result would be right. Copy the
                     diagnostics and send them with a report, please: this should never happen.
                   </Text>
-                  <CopyDiagnostics />
+                  <CopyDiagnostics game={id} />
                 </Stack>
               </Alert>
             )}
@@ -551,7 +555,7 @@ export function OnlineGame() {
                 <Stack gap="xs">
                   <Text size="sm">{endMessage(session.ended, !final)}</Text>
                   {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
-                    <CopyDiagnostics />
+                    <CopyDiagnostics game={id} />
                   )}
                 </Stack>
               </Alert>
@@ -560,10 +564,10 @@ export function OnlineGame() {
 
           <MoveList game={game} shownPly={shown.ply - 1} onSelect={(i) => view.showPly(i + 1)} />
 
-          <OnlineChat session={session} />
+          <OnlineChat id={id} session={session} />
 
           {/* Talk goes under the chat (owner, 2026-12-12), above the game's buttons. */}
-          <OnlineCall ended={session.ended !== null} />
+          <OnlineCall game={id} ended={session.ended !== null} />
 
           <Group gap="xs" p="sm" justify="space-between" className={playClasses.actions}>
             <Group gap="xs" wrap="nowrap">
@@ -573,7 +577,7 @@ export function OnlineGame() {
                     size="xs"
                     variant="default"
                     disabled={youOffered || state.drawBlocked[session.role]}
-                    onClick={store.offerDraw}
+                    onClick={() => store.offerDraw(id)}
                     data-testid="online-offer-draw"
                   >
                     {friendOffers ? "Accept draw" : "Offer draw"}
@@ -583,7 +587,7 @@ export function OnlineGame() {
                       size="xs"
                       variant="default"
                       leftSection={<IconX size={14} />}
-                      onClick={store.abort}
+                      onClick={() => store.abort(id)}
                       data-testid="online-abort"
                     >
                       Abort
@@ -602,7 +606,11 @@ export function OnlineGame() {
                       </Menu.Target>
                       <Menu.Dropdown>
                         <Menu.Label>Resign this game?</Menu.Label>
-                        <Menu.Item color="red" onClick={store.resign} data-testid="online-resign-confirm">
+                        <Menu.Item
+                          color="red"
+                          onClick={() => store.resign(id)}
+                          data-testid="online-resign-confirm"
+                        >
                           Resign
                         </Menu.Item>
                       </Menu.Dropdown>
@@ -611,7 +619,7 @@ export function OnlineGame() {
                 </>
               )}
               {canRematch && !card && (
-                <Button size="xs" onClick={store.offerRematch} data-testid="online-rematch">
+                <Button size="xs" onClick={() => store.offerRematch(id)} data-testid="online-rematch">
                   {rematch.offer ? "Accept rematch" : "Rematch"}
                 </Button>
               )}
@@ -620,7 +628,7 @@ export function OnlineGame() {
               size="xs"
               variant="default"
               leftSection={<IconDoorExit size={14} />}
-              onClick={store.askLeave}
+              onClick={() => store.askLeave(id)}
               data-testid="online-leave"
             >
               Leave
@@ -632,8 +640,8 @@ export function OnlineGame() {
       <PromotionDialog
         opened={session.promotion !== null}
         color={you}
-        onChoose={(role) => store.promote(role)}
-        onCancel={store.cancelPromotion}
+        onChoose={(role) => store.promote(id, role)}
+        onCancel={() => store.cancelPromotion(id)}
       />
       <Modal
         opened={store.confirmLeave}
@@ -650,7 +658,7 @@ export function OnlineGame() {
           <Button variant="default" onClick={store.cancelLeave}>
             Stay
           </Button>
-          <Button color="red" onClick={() => void store.leave()} data-testid="online-leave-confirm-button">
+          <Button color="red" onClick={() => void store.leave(id)} data-testid="online-leave-confirm-button">
             Leave
           </Button>
         </Group>

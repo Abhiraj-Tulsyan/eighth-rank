@@ -151,6 +151,8 @@ test.describe("starting online play", () => {
     const gate = dialogOf(page).getByTestId("online-gate");
     await expect(gate).toContainText("only your system's package manager can update");
     await expect(gate.getByRole("button", { name: "Update" })).toHaveCount(0);
+    // Clicked once the dialog has finished opening (it grows in; a click before lands beside the link).
+    await expect(dialogOf(page)).toHaveCSS("opacity", "1");
     await gate.getByRole("link", { name: "Open the page of version 0.3.1" }).click();
     await expect
       .poll(() => page.evaluate(() => window.__eighthRankE2e?.openedUrls()))
@@ -789,6 +791,38 @@ test.describe("leaving and coming back", () => {
       .getByRole("button", { name: "Leave it" })
       .click();
     await expect(page.getByTestId("online-return")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Play a friend online/ })).toBeEnabled();
+  });
+
+  test("a game Rust reconnected at start: the window follows it unseen, Return shows it as it is, Leave it leaves it", async ({
+    page,
+  }) => {
+    await openApp(page, "/?online=running");
+    const back = page.getByTestId("online-return");
+    await expect(back.getByRole("button", { name: "Return to your online game" })).toBeVisible();
+    // Already followed (once), not shown until Return.
+    await expect.poll(async () => (await calls(page)).resume).toBe(1);
+    await expect(page.getByTestId("online-game")).toHaveCount(0);
+    await back.getByRole("button", { name: "Return to your online game" }).click();
+    await expect(page.getByTestId("online-game")).toBeVisible();
+    await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
+    await expect(status(page)).toContainText("Your move");
+    expect((await calls(page)).resume).toBe(1);
+    await play(page, "g1", "f3");
+    await expect
+      .poll(async () => (await sent(page)).flatMap((m) => (m.type === "move" ? [m.uci] : [])))
+      .toEqual(["g1f3"]);
+
+    // After a reload the window follows it again; Leave it leaves the running game.
+    await page.reload();
+    await expect(page.getByTestId("engine-status")).toHaveText("Stockfish 19 ready");
+    await page.getByTestId("online-return").getByRole("button", { name: "Leave it" }).click();
+    await page
+      .getByRole("dialog", { name: "Leave your online game?" })
+      .getByRole("button", { name: "Leave it" })
+      .click();
+    await expect(page.getByTestId("online-return")).toHaveCount(0);
+    await expect.poll(async () => (await calls(page)).leave).toBe(1);
     await expect(page.getByRole("button", { name: /^Play a friend online/ })).toBeEnabled();
   });
 

@@ -145,7 +145,17 @@ describe("the end of a game", () => {
 
 describe("sound files", () => {
   it("has its own built-in file for each of the seven kinds", () => {
-    expect(SOUND_KINDS).toEqual(["move", "capture", "castle", "check", "checkmate", "wrongMove", "gameOver"]);
+    expect(SOUND_KINDS).toEqual([
+      "move",
+      "capture",
+      "castle",
+      "check",
+      "checkmate",
+      "wrongMove",
+      "gameOver",
+      "chime",
+      "ring",
+    ]);
     expect(SOUND_FILES.wrongMove).toBe("wrong_move_puzzle"); // the owner's name for it
     expect(SOUND_FILES.gameOver).toBe("game_over"); // the owner's name for it
     for (const kind of SOUND_KINDS)

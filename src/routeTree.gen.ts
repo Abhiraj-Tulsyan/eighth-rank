@@ -15,6 +15,7 @@ import { Route as CreditsRouteImport } from './routes/credits'
 import { Route as EnginesRouteImport } from './routes/engines'
 import { Route as GamesRouteImport } from './routes/games'
 import { Route as LearnRouteImport } from './routes/learn'
+import { Route as OnlineRouteImport } from './routes/online'
 import { Route as PuzzlesRouteImport } from './routes/puzzles'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as LearnIndexRouteImport } from './routes/learn/index'
@@ -54,6 +55,11 @@ const GamesRoute = GamesRouteImport.update({
 const LearnRoute = LearnRouteImport.update({
   id: '/learn',
   path: '/learn',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OnlineRoute = OnlineRouteImport.update({
+  id: '/online',
+  path: '/online',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PuzzlesRoute = PuzzlesRouteImport.update({
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
   '/learn': typeof LearnRouteWithChildren
+  '/online': typeof OnlineRoute
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
   '/learn/basics': typeof LearnBasicsRoute
@@ -131,6 +138,7 @@ export interface FileRoutesByTo {
   '/credits': typeof CreditsRoute
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
+  '/online': typeof OnlineRoute
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
   '/learn/basics': typeof LearnBasicsRoute
@@ -150,6 +158,7 @@ export interface FileRoutesById {
   '/engines': typeof EnginesRoute
   '/games': typeof GamesRoute
   '/learn': typeof LearnRouteWithChildren
+  '/online': typeof OnlineRoute
   '/puzzles': typeof PuzzlesRoute
   '/settings': typeof SettingsRoute
   '/learn/basics': typeof LearnBasicsRoute
@@ -170,6 +179,7 @@ export interface FileRouteTypes {
     | '/engines'
     | '/games'
     | '/learn'
+    | '/online'
     | '/puzzles'
     | '/settings'
     | '/learn/basics'
@@ -187,6 +197,7 @@ export interface FileRouteTypes {
     | '/credits'
     | '/engines'
     | '/games'
+    | '/online'
     | '/puzzles'
     | '/settings'
     | '/learn/basics'
@@ -205,6 +216,7 @@ export interface FileRouteTypes {
     | '/engines'
     | '/games'
     | '/learn'
+    | '/online'
     | '/puzzles'
     | '/settings'
     | '/learn/basics'
@@ -224,6 +236,7 @@ export interface RootRouteChildren {
   EnginesRoute: typeof EnginesRoute
   GamesRoute: typeof GamesRoute
   LearnRoute: typeof LearnRouteWithChildren
+  OnlineRoute: typeof OnlineRoute
   PuzzlesRoute: typeof PuzzlesRoute
   SettingsRoute: typeof SettingsRoute
 }
@@ -270,6 +283,13 @@ declare module '@tanstack/react-router' {
       path: '/learn'
       fullPath: '/learn'
       preLoaderRoute: typeof LearnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/online': {
+      id: '/online'
+      path: '/online'
+      fullPath: '/online'
+      preLoaderRoute: typeof OnlineRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/puzzles': {
@@ -376,6 +396,7 @@ const rootRouteChildren: RootRouteChildren = {
   EnginesRoute: EnginesRoute,
   GamesRoute: GamesRoute,
   LearnRoute: LearnRouteWithChildren,
+  OnlineRoute: OnlineRoute,
   PuzzlesRoute: PuzzlesRoute,
   SettingsRoute: SettingsRoute,
 }

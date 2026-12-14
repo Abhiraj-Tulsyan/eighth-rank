@@ -13,6 +13,9 @@ import {
   setOnlineBackend,
 } from "./backend";
 
+/** The game the calls name (0.8.0: every command names its game). */
+const ID = "0123456789abcdef0123456789abcdef";
+
 describe("the commands", () => {
   it("calls each command by its Rust name with the doc's arguments", async () => {
     const seen: { cmd: string; args: unknown }[] = [];
@@ -29,13 +32,13 @@ describe("the commands", () => {
       events.push(e),
     );
     await nativeOnline.join("03RJ-0XDW-T5HA", (e) => events.push(e));
-    await nativeOnline.accept();
-    await expect(nativeOnline.send({ type: "resign" })).resolves.toEqual({ game: 1, seq: 4 });
-    await nativeOnline.call("talk");
-    await nativeOnline.chat("invite");
-    await nativeOnline.leave();
-    await nativeOnline.resume((e) => events.push(e));
-    await expect(nativeOnline.diagnostics()).resolves.toBe("8th Rank 0.6.0");
+    await nativeOnline.accept(ID);
+    await expect(nativeOnline.send(ID, { type: "resign" })).resolves.toEqual({ game: 1, seq: 4 });
+    await nativeOnline.call(ID, "talk");
+    await nativeOnline.chat(ID, "invite");
+    await nativeOnline.leave(ID);
+    await nativeOnline.resume(ID, (e) => events.push(e));
+    await expect(nativeOnline.diagnostics(ID)).resolves.toBe("8th Rank 0.6.0");
     expect(seen.map((s) => s.cmd)).toEqual([
       "online_gate",
       "online_create",
@@ -52,9 +55,9 @@ describe("the commands", () => {
       setup: { timeControl: { minutes: 5, increment: 3 }, color: "random" },
     });
     expect(seen[2]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA" });
-    expect(seen[4]?.args).toEqual({ message: { type: "resign" } });
-    expect(seen[5]?.args).toEqual({ action: "talk" });
-    expect(seen[6]?.args).toEqual({ action: "invite" });
+    expect(seen[4]?.args).toEqual({ id: ID, message: { type: "resign" } });
+    expect(seen[5]?.args).toEqual({ id: ID, action: "talk" });
+    expect(seen[6]?.args).toEqual({ id: ID, action: "invite" });
     // Each session's events come on a channel of its own.
     for (const i of [1, 2, 8])
       expect((seen[i]?.args as { onEvent?: unknown } | undefined)?.onEvent).toBeDefined();
@@ -68,8 +71,8 @@ describe("the commands", () => {
       seen.push(cmd);
       return null;
     });
-    await expect(nativeOnline.saved()).resolves.toBeNull();
-    expect(seen).toEqual(["online_saved"]);
+    await expect(nativeOnline.games()).resolves.toBeNull();
+    expect(seen).toEqual(["online_games"]);
   });
 
   it("is swapped by tests and put back", () => {
@@ -123,5 +126,26 @@ describe("errors", () => {
     expect(errorOf(new Error("boom"))).toEqual({ kind: null, message: "boom" });
     expect(errorOf({ kind: "invalidInput" })).toEqual({ kind: "invalidInput", message: "[object Object]" });
     expect(errorOf("plain")).toEqual({ kind: null, message: "plain" });
+  });
+
+  it("names the game in every command, hands back the id of a new game, and sends no name yet", async () => {
+    const seen: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      seen.push({ cmd, args });
+      return cmd === "online_create" || cmd === "online_join" ? ID : null;
+    });
+    const setup = { timeControl: { minutes: 5, increment: 3 }, color: "random" } as const;
+    await expect(nativeOnline.create(setup, () => undefined)).resolves.toBe(ID);
+    await expect(nativeOnline.join("03RJ-0XDW-T5HA", () => undefined)).resolves.toBe(ID);
+    await nativeOnline.accept(ID);
+    await nativeOnline.leave(ID);
+    await nativeOnline.resume(ID, () => undefined);
+    await nativeOnline.diagnostics(ID);
+    expect(seen[0]?.args).toMatchObject({ setup, name: null });
+    expect(seen[1]?.args).toMatchObject({ code: "03RJ-0XDW-T5HA", name: null });
+    expect(seen[2]?.args).toEqual({ id: ID });
+    expect(seen[3]?.args).toEqual({ id: ID });
+    expect((seen[4]?.args as { id?: unknown } | undefined)?.id).toBe(ID);
+    expect(seen[5]?.args).toEqual({ id: ID });
   });
 });

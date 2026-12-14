@@ -11,7 +11,7 @@
 import { writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeWindowByTitle } from "../scripts/online/x11.mjs";
-import { moves, playMove, text } from "./driver";
+import { clickButton, moves, playMove, text } from "./driver";
 import {
   type ClockEstimate,
   type ClockPair,
@@ -36,6 +36,7 @@ import {
   sayInChat,
   startGame,
   startOnline,
+  typeInto,
   waitForChat,
   waitForMoves,
   waitForTestId,
@@ -275,6 +276,134 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     await waitForText(A.app, "online-result", /^You won!: Your friend resigned · 0-1/);
     await waitForText(B.app, "online-result", /^Your friend won: You resigned · 0-1/);
   }, 180_000);
+
+  it("each game has one Games row on each app, under the same online game id on both: through a restart and a rematch", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    await startGame(online);
+    await playLine(online, RUY_LOPEZ.slice(0, 4));
+    // B is closed mid-game and opened again: its row must be found again, never doubled.
+    await restart(B);
+    await waitForTestId(B.app, "online-return", 30_000);
+    await clickTestId(B.app, "online-return-button");
+    await waitForTestId(B.app, "online-game");
+    await waitForMoves(B.app, 4);
+    await playLine(online, RUY_LOPEZ.slice(4, 6));
+    await clickTestId(A.app, "online-offer-draw");
+    await waitForTestId(B.app, "online-draw-offer");
+    await clickTestId(B.app, "online-draw-accept");
+    await waitForText(A.app, "online-result", /^Draw: .*½-½/);
+    await waitForText(B.app, "online-result", /^Draw: .*½-½/);
+    // The rematch is another game: a row of its own.
+    await clickTestId(A.app, "online-card-rematch");
+    await waitForTestId(B.app, "online-rematch-offer");
+    await clickTestId(B.app, "online-rematch-accept");
+    await A.app.waitUntil(async () => (await moves(A.app)).length === 0, {
+      timeout: 30_000,
+      timeoutMsg: "the rematch did not start",
+    });
+    await playLine(online, RUY_LOPEZ.slice(0, 2), "B");
+    await clickTestId(B.app, "online-resign");
+    await clickTestId(B.app, "online-resign-confirm");
+    await waitForText(A.app, "online-result", /0-1/);
+    type Row = {
+      id: string;
+      onlineGameId: string | null;
+      status: string;
+      result: string;
+      plyCount: number;
+      name: string | null;
+      updatedAt: number;
+    };
+    const onlineRows = async (seat: typeof A) => {
+      let rows: Row[] = [];
+      // Saving follows the game by a moment: wait for both games' last state.
+      await seat.app.waitUntil(
+        async () => {
+          rows = ((await invoke<Row[]>(seat.app, "games_list", { limit: 50, offset: 0 })) ?? []).filter(
+            (r) => r.onlineGameId !== null,
+          );
+          return rows.length >= 2 && rows.every((r) => r.status === "finished");
+        },
+        { timeout: 20_000, timeoutMsg: "the two games were not saved finished" },
+      );
+      return new Map(rows.map((r) => [r.onlineGameId as string, r]));
+    };
+    const [a, b] = [await onlineRows(A), await onlineRows(B)];
+    // Exactly one row per game on each app, and the same two ids on both.
+    expect(a.size).toBe(2);
+    expect([...b.keys()].sort()).toEqual([...a.keys()].sort());
+    for (const [id, row] of a) {
+      expect(id).toMatch(/^[0-9a-f]{32}$/);
+      const theirs = b.get(id);
+      expect([theirs?.result, theirs?.plyCount]).toEqual([row.result, row.plyCount]);
+    }
+    expect([...a.values()].map((r) => [r.result, r.plyCount]).sort()).toEqual([
+      ["0-1", 2],
+      ["1/2-1/2", 6],
+    ]);
+    // Each game has its board's name (only this computer knows it; by default the code's first
+    // group, the same on both apps).
+    const named = (rows: Map<string, Row>) => [...new Set([...rows.values()].map((r) => r.name))];
+    const before = named(a)[0] as string;
+    expect(named(a)).toEqual([expect.stringMatching(/^[0-9A-Z]{4}$/)]);
+    expect(named(b)).toEqual([before]);
+    // A renames its board with the pencil: both its games take the new name, in A only, and keep
+    // when they were played.
+    await clickStill(A.app, '[aria-label="Rename this board"]', "the pencil");
+    await typeInto(A.app, await A.app.$('[data-testid="online-rename"] input'), "Tuesday blitz");
+    await clickButton(A.app, "Save");
+    let renamed = a;
+    await A.app.waitUntil(
+      async () => {
+        renamed = await onlineRows(A);
+        return named(renamed)[0] === "Tuesday blitz" && named(renamed).length === 1;
+      },
+      { timeout: 20_000, timeoutMsg: "A's games did not take the board's new name" },
+    );
+    for (const [id, row] of a) expect(renamed.get(id)?.updatedAt).toBe(row.updatedAt);
+    expect(named(await onlineRows(B))).toEqual([before]);
+    // The real database finds them by the name, by a piece of an online game id, or by a game id.
+    const found = async (seat: typeof A, search: string) =>
+      ((await invoke<Row[]>(seat.app, "games_list", { limit: 50, offset: 0, search })) ?? [])
+        .map((r) => r.id)
+        .sort();
+    expect(await found(A, "tuesday")).toEqual([...renamed.values()].map((r) => r.id).sort());
+    expect(await found(B, "tuesday")).toEqual([]);
+    const [someId, someRow] = [...renamed][0] as [string, Row];
+    expect(await found(A, someId.slice(8, 20))).toEqual([someRow.id]);
+    expect(await found(B, someId.slice(8, 20))).toEqual([(b.get(someId) as Row).id]);
+    expect(await found(A, someRow.id)).toEqual([someRow.id]);
+    // Through the real app's IPC: an older save never undoes the newer one, and the plain
+    // save never takes an online game.
+    const [drawId, drawRow] = [...a].find(([, r]) => r.result === "1/2-1/2") as [string, Row];
+    const older = {
+      id: null,
+      status: "in_progress",
+      mode: "two_player",
+      white: "You",
+      black: "Friend",
+      engineSetupJson:
+        '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"white","protocol":2}',
+      startFen: null,
+      pgn: "1. e4 e5 *",
+      result: "*",
+      termination: null,
+      plyCount: 2,
+    };
+    const [board] = (await invoke<{ id: string }[]>(A.app, "online_games")) ?? [];
+    expect(
+      await invoke(A.app, "games_save_online", {
+        input: older,
+        onlineGameId: drawId,
+        board: board?.id,
+        name: "Tuesday blitz",
+      }),
+    ).toBe(drawRow.id);
+    expect((await onlineRows(A)).get(drawId)).toMatchObject({ status: "finished", plyCount: 6 });
+    await expect(invoke(A.app, "games_save", { input: older })).rejects.toThrow(/online game id/);
+    expect((await onlineRows(A)).size).toBe(2);
+  }, 240_000);
 
   it("a flag falls while A's connection is slow: both apps agree A lost on time", async () => {
     online = await startOnline();

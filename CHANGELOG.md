@@ -4,6 +4,86 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.8.0] — 2026-12-14
+
+### Required
+
+- **This update is needed to keep playing online.** Online play needs both of you on the same
+  version, and 0.8.0 changes how online games are played and saved: several boards at once, and
+  each game saved under an id both computers share.
+
+### Added
+
+- **Play several online games at once: up to ten boards.** A new **Online** item in the left
+  menu shows them, with a badge counting the boards that wait for your move. You play on one
+  main board; every other board shows on the right as a small live board (its name, whose move
+  it is in words, both clocks, the last move, and small marks for a draw offer, a call or unread
+  chat), with a green ring when it is your move (it glows softly for a moment as your friend's move comes,
+  unless your system asks for reduced motion). A friend calling on a board you are not looking at
+  shows as a red phone flashing in that board's corner. A click on one makes it the main board; **Next:
+  your move** goes to the next board waiting for you. Nothing ever moves or switches by itself,
+  and a move always goes to the board you made it on. A soft chime says your friend moved on a
+  board you are not looking at. **+ Add board** makes or joins another game, with a name only you
+  see (rename it with the pencil; the default is the code's first four letters, which Join shows
+  in its name box from the first game on, to keep or change). While you play, a
+  new code waits in a small list at the top right (**Copy** or **Done** closes the window), where
+  you can copy it again or cancel it; a short note says when your friend joins, and the game shows
+  as a small board. A finished board stays with its
+  result until you leave it. In smaller windows the boards show as a row of cards, then as a
+  **Boards** drop-down. With one board the screen looks as before.
+
+- **Voice on several boards, one call at a time.** Each board can have its own call, and one is
+  on at a time: while one call has your voice, Invite to talk and Accept on the other boards are
+  greyed out, saying which board has it. **Voice off** pauses a call, silent both ways at once,
+  without hanging up; your friend sees "On hold" and only you can turn it back on with **Voice
+  on** (no new Accept). A small board shows when its call is paused. A ring plays once when a
+  friend asks to talk (as your sounds are set).
+- **When the month's voice hours are used up**, the note says why (8th Rank is free and open
+  source, and calls have network costs) and offers **Support 8th Rank**: donations help raise the
+  limit for everyone.
+- **Search your games.** Games has a search box: by a board's name, a game's id, an online game's
+  id or a player's name. Each game shows its board's name (renaming a board renames its games) and
+  its ids, short; the whole id shows when you point at it, and a click copies it. Your friend has
+  the same online game id for the same game.
+
+### Changed
+
+- **Voice off replaces Mute** in calls: it pauses the whole call, both ways, so no sound from one
+  friend can reach another through your speakers.
+- **The microphone and speaker for calls are chosen in Settings, Voice**, for every call; a change
+  applies at once, during a call too. The call row has no button for them any more.
+- **Online play is ready for several games at once.** Each online game now runs on its own,
+  with its own connection, file and timers, so a slow or broken connection, a slow disk or a
+  problem in one game never holds up another.
+- **Your online game comes back by itself.** When 8th Rank starts, a game you were playing
+  reconnects at once, so your friend sees you back without you pressing anything; **Return to
+  your online game** shows it.
+- **A bug in one online game no longer closes 8th Rank.** The game starts again from its last
+  save (your friend sees a short reconnect); if that keeps happening it stops, stays saved to
+  return to later, and the app offers to send us a report.
+- **Each online game is saved once, under its own id.** Both computers give a game the same
+  id and save it under that id, so a game always has exactly one row in Games, after a restart
+  or a rematch too. A game left half played in 0.7.0 stays in Games as it was.
+- **"Too many attempts from your network"** now makes that game wait a minute before it tries
+  again (it used to try again sooner, which kept the network over the server's limit), and a
+  code waiting for your friend is no longer given up because of it.
+
+### Fixed
+
+- **An online game you left just before 8th Rank closed, or while its connection was away,** no
+  longer comes back as a game when 8th Rank starts again; it finishes leaving. (A Leave made
+  while the connection was away was kept only in memory until the connection was back.)
+- **The Talk row shows "Friend" in full** (it was cut to "Frie" when the microphone and speaker
+  button took the room).
+- **Your unfinished game against the computer comes back when 8th Rank starts**, even if you
+  played a friend (here or online) after it; until now a newer unfinished game of another kind
+  hid it.
+- **A finished online game no longer stays "In progress" in Games** when a rematch started while
+  its last save was still being written: each save now keeps the game it belongs to.
+- **Choosing another microphone or speaker answers in a few seconds** however many online games
+  are busy (it used to wait for each in turn).
+- **Puzzle editor: the Stop button** next to a picked piece shows its whole name (it read "Sto").
+
 ## [0.7.0] — 2026-12-13
 
 ### Critical

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * The real-app tests of online play (e2e-app/online.test.ts, and the voice
+ * The real-app tests of online play (e2e-app/online.test.ts, several boards in
+ * e2e-app/onlineBoards.test.ts, and the voice
  * calls of e2e-app/onlineVoice.test.ts: run them inside the private PipeWire,
  * `pnpm virtual-audio pnpm e2e:online`, for the sound checks): builds the
  * online-test app (scripts/online/build.mjs), then runs those tests headless
  * through scripts/e2e-app.mjs, on the online tests' own driver ports
- * (4460–4463), never the main tests' 4444/4445.
+ * (4460–4465), never the main tests' 4444/4445.
  *
  *   pnpm e2e:online              build, then test
  *   pnpm e2e:online --no-build   test the last online-test build
@@ -17,7 +18,7 @@ import { portOpen } from "./processes.mjs";
 
 const args = process.argv.slice(2);
 const busy = [];
-for (const port of [4460, 4461, 4462, 4463]) if (await portOpen(port)) busy.push(port);
+for (const port of [4460, 4461, 4462, 4463, 4464, 4465]) if (await portOpen(port)) busy.push(port);
 if (busy.length > 0) {
   console.error(
     `port ${busy.join(", ")} is in use: another online real-app test is running. Never run two at once.`,
@@ -39,6 +40,7 @@ const result = spawnSync(
     "scripts/e2e-app.mjs",
     "--no-build",
     "e2e-app/online.test.ts",
+    "e2e-app/onlineBoards.test.ts",
     "e2e-app/onlineVoice.test.ts",
     "e2e-app/onlineVersions.test.ts",
     ...rest,

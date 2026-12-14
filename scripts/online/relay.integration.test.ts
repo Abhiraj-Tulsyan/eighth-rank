@@ -8,7 +8,9 @@
  * Run with `pnpm online:integration` (not part of `pnpm test`: each test
  * starts a workerd). Skipped when this checkout has no relay.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,7 +25,7 @@ import {
   stampFloor,
   startGame,
 } from "./fake-app.mjs";
-import { groupMembers } from "./processes.mjs";
+import { freePorts, groupMembers } from "./processes.mjs";
 import { relayAvailable, startRelay } from "./relay.mjs";
 
 type Relay = Awaited<ReturnType<typeof startRelay>>;
@@ -54,6 +56,55 @@ async function setUp(): Promise<{ relay: Relay; a: Proxy; b: Proxy; viaA: string
   );
   return { relay, a, b, viaA: `ws://127.0.0.1:${a.port}`, viaB: `ws://127.0.0.1:${b.port}` };
 }
+
+/**
+ * Ports another program holds, answering every request Forbidden as one of
+ * wrangler's own servers does (closed after the test, with its connections).
+ */
+async function takenPorts(count: number): Promise<number[]> {
+  const holders: Server[] = [];
+  for (const port of await freePorts(count)) {
+    const server = createServer((_req, res) => res.writeHead(403).end("Forbidden"));
+    await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+    holders.push(server);
+  }
+  cleanups.push(async () => {
+    for (const s of holders) s.closeAllConnections();
+    await Promise.all(holders.map((s) => new Promise<void>((done) => s.close(() => done()))));
+  });
+  return holders.map((s) => (s.address() as AddressInfo).port);
+}
+
+describe.runIf(relayAvailable())("starting the relay on ports picked free", () => {
+  it("ports picked free but taken before wrangler opens them: it starts again on others, and works", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "eighth-rank-online-relay-"));
+    cleanups.push(() => rmSync(runDir, { recursive: true, force: true }));
+    const taken = await takenPorts(2);
+    let picks = 0;
+    const relay = await startRelay({
+      runDir,
+      pickPorts: async (n) => (picks++ === 0 ? taken.slice(0, n) : freePorts(n)),
+    });
+    cleanups.push(async () => {
+      const pid = relay.pid;
+      await relay.stop();
+      if (pid) expect(groupMembers(pid)).toEqual([]);
+    });
+    expect(picks).toBe(2);
+    expect(taken).not.toContain(relay.port);
+    expect(readFileSync(relay.logFile, "utf8")).toContain("Address already in use");
+    // It works: two fake apps start a game through it.
+    const game = await startGame(relay.url, relay.url);
+    expect(game.creatorTicket.started).toBe(game.joinerTicket.started);
+  });
+
+  it("a port given that another program answers on: never taken for the relay, and the error says why", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "eighth-rank-online-relay-"));
+    cleanups.push(() => rmSync(runDir, { recursive: true, force: true }));
+    const [port] = await takenPorts(1);
+    await expect(startRelay({ runDir, port, readyMs: 20_000 })).rejects.toThrow(/Address already in use/);
+  });
+});
 
 describe.runIf(relayAvailable())("the relay, the chaos proxies and two fake apps", () => {
   it("start a game through both proxies; frames get receipts and arrive stamped", async () => {

@@ -629,11 +629,25 @@ thread_local! {
 }
 
 /// Runs `f` with `lines` added to the report of a panic inside it.
+///
+/// The lines are taken off again however `f` ends, a panic included: release
+/// builds unwind (one online game's panic stops only that game), and the
+/// thread then runs other games' tasks, whose reports must never carry this
+/// game's diary.
 pub fn with_panic_context<T>(lines: std::sync::Arc<Vec<String>>, f: impl FnOnce() -> T) -> T {
-    let before = PANIC_CONTEXT.with(|c| c.replace(Some(lines)));
-    let result = f();
-    PANIC_CONTEXT.with(|c| *c.borrow_mut() = before);
-    result
+    struct Restore(Option<std::sync::Arc<Vec<String>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            let _ = PANIC_CONTEXT.try_with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    *c = before;
+                }
+            });
+        }
+    }
+    let _restore = Restore(PANIC_CONTEXT.with(|c| c.replace(Some(lines))));
+    f()
 }
 
 fn panic_context() -> Option<std::sync::Arc<Vec<String>>> {

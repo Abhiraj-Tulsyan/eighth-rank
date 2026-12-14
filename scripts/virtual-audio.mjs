@@ -7,7 +7,7 @@
  *   pnpm virtual-audio pnpm coverage:rust
  *
  * It starts a new PipeWire and WirePlumber on a new, empty runtime folder,
- * with three virtual devices and nothing else (no sound card, camera or
+ * with these virtual devices and nothing else (no sound card, camera or
  * Bluetooth device is ever opened):
  *
  * - "8th Rank test speaker" (eighth-rank-test-speaker): a null sink and the
@@ -20,6 +20,9 @@
  *   switch devices during a call: "8th Rank test microphone 2"
  *   (eighth-rank-test-microphone-2, fed through eighth-rank-test-mic2-feed)
  *   and "8th Rank test speaker 2" (eighth-rank-test-speaker-2).
+ * - A third microphone, never the default, so three apps in one test each
+ *   have their own voice: "8th Rank test microphone 3"
+ *   (eighth-rank-test-microphone-3, fed through eighth-rank-test-mic3-feed).
  *
  * When pipewire-pulse is installed, it also starts a private PulseAudio
  * server on that PipeWire (its socket in the same folder), as desktops run
@@ -57,6 +60,8 @@ const MICROPHONE = "eighth-rank-test-microphone";
 const FEED_2 = "eighth-rank-test-mic2-feed";
 const MICROPHONE_2 = "eighth-rank-test-microphone-2";
 const SPEAKER_2 = "eighth-rank-test-speaker-2";
+const FEED_3 = "eighth-rank-test-mic3-feed";
+const MICROPHONE_3 = "eighth-rank-test-microphone-3";
 const TOOLS = ["pipewire", "wireplumber", "wpctl", "pw-play", "pw-record", "pw-link"];
 
 const command = process.argv.slice(2);
@@ -156,6 +161,23 @@ context.modules = [
             }
         }
     }
+    { name = libpipewire-module-loopback
+        args = {
+            node.description = "8th Rank test microphone 3"
+            audio.position = [ MONO ]
+            capture.props = {
+                node.name = "${MICROPHONE_3}.feed"
+                target.object = "${FEED_3}"
+                stream.capture.sink = true
+            }
+            playback.props = {
+                node.name = "${MICROPHONE_3}"
+                node.description = "8th Rank test microphone 3"
+                media.class = "Audio/Source"
+                priority.session = 900
+            }
+        }
+    }
 ]
 context.objects = [
     { factory = spa-node-factory
@@ -205,6 +227,17 @@ context.objects = [
             media.class = Audio/Sink
             audio.position = [ MONO ]
             priority.session = 90
+            object.linger = true
+        }
+    }
+    { factory = adapter
+        args = {
+            factory.name = support.null-audio-sink
+            node.name = "${FEED_3}"
+            node.description = "8th Rank test microphone 3 feed"
+            media.class = Audio/Sink
+            audio.position = [ MONO ]
+            priority.session = 80
             object.linger = true
         }
     }

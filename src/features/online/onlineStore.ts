@@ -1,9 +1,13 @@
 /**
  * Online play in the window (docs/online-play.md, docs/online-bindings.md):
  * the "Play a friend online" dialog (the version gate, making a code, joining
- * with one) and the game being played.
+ * with one) and the boards: every online game Rust runs (up to ten), each
+ * with its own game, connection, chat and call (docs/online-multi-game-plan.md
+ * §15). One board is the main board, the only one a move can be made on; the
+ * others are shown small. Their order never changes, and the main board
+ * changes only when the person picks another one.
  *
- * The game itself is never kept here as a board: the session holds the log
+ * A game itself is never kept here as a position: its session holds the log
  * Rust sends (the whole ordered log, again each time it changes), and the
  * game, the clocks, the offers and the result are worked out from it
  * (`log.ts`), so this app and the friend's always show the same game. Your
@@ -16,6 +20,8 @@
  * message be sent; the friend's messages that come while it is not open never
  * reach the window (Rust drops their words).
  */
+
+import { notifications } from "@mantine/notifications";
 import { opposite } from "chessops/util";
 import { create } from "zustand";
 import { type Clock, timeLeft } from "@/features/game/clock";
@@ -35,8 +41,11 @@ import {
   type ChatView,
   type ConnectionState,
   errorOf,
+  type GameEvent,
+  type GameId,
   type OnlineEnd,
   type OnlineEvent,
+  type OnlineGameInfo,
   type OnlineGate,
   type OnlineLogEntry,
   type OnlineMessage,
@@ -153,8 +162,10 @@ export interface Session {
   you: Color;
   /** This game's setup (the creator's colour in this game). */
   setup: GameSetup;
-  /** When the room's first game started (relay ms), from the saved session: names the Games row. */
+  /** When the room's first game started (relay ms; the same on both apps): tells this room from another. */
   roomStartedAt: number | null;
+  /** This game's own id, from Rust (the same on both apps): its Games row is saved under it. */
+  onlineGameId: string;
   /** When this game began on this computer (ms), for the date in Games. */
   startedAt: number;
   /** The log's stamped messages. */
@@ -193,14 +204,10 @@ export interface Session {
   promotion: { from: SquareName; to: SquareName } | null;
   /** The last message could not be sent. */
   sendError: string | null;
-  /** The Games row, once saved. */
-  savedId: string | null;
   /** Bumped when the board must be redrawn though the position did not change. */
   boardSync: number;
   /** Online play in the room is over (nothing more comes): why. */
   ended: OnlineEnd | null;
-  /** Left the view mid-game: the game goes on (Return to your online game). */
-  hidden: boolean;
   /** A flag that was waiting for confirmation was cancelled: a move had come in time. */
   flagCancelled: boolean;
   /** How many of the friend's messages the log held last time (chat too): something new means they are there. */
@@ -213,17 +220,90 @@ export interface Session {
   finalEnd: string | null;
 }
 
+/** A code on the screen waiting for its friend (Done in the dialog): no game yet. */
+export interface WaitingCode {
+  code: string;
+  expiresAt: number;
+  reason: WaitingReason;
+  friendJoining: boolean;
+  /** What was chosen for it: "5+3, you play White". */
+  setup: OnlineSetup;
+  /** The code ended before a friend came (it ran out…): why. */
+  end: OnlineEnd | null;
+}
+
+/** One online board: a game Rust runs, as this window shows it. */
+export interface Board {
+  id: GameId;
+  /** Only this computer knows it: the code's first group unless renamed. */
+  name: string;
+  /** Its colour dot (0–9), kept while it is open: never the same as another open board's. */
+  color: number;
+  /** The life of its task heard from (a higher one: Rust restarted it from its file). */
+  life: number;
+  /** The channel its events come on: events of any other channel are not its. */
+  flow: number;
+  waiting: WaitingCode | null;
+  /** The game, once it started (null while a code waits). */
+  session: Session | null;
+  connection: Connection;
+  /** Chat's consent, as Rust's chat machine last said (null before it said anything in this room). */
+  chatConsent: ChatView | null;
+}
+
+/** A press on a board's chat header: on its way to Rust, or refused (in Rust's words). */
+export interface ChatPress {
+  busy: boolean;
+  error: string | null;
+}
+
+/** A game saved on this computer that the screen does not show yet (found at start): "Return to your online game". */
+export interface KeptGame {
+  id: GameId;
+  name: string;
+  saved: SavedOnline;
+  /** Rust runs it (it reconnected by itself at start): its board is followed already, hidden. */
+  running: boolean;
+}
+
+/** At most this many boards, as Rust (`MAX_GAMES`): waiting codes and finished boards count. */
+export const MAX_BOARDS = 10;
+export const BOARDS_FULL = "You have 10 online boards. Finish or leave one first.";
+
+/** The code's first group ("7KQ2"): a game's name until it is renamed, the same on both apps. */
+export const codeGroup = (code: string): string => code.slice(0, 4);
+
+/** The chat press of a board (none: idle). */
+export const chatPressOf = (s: Pick<OnlineStore, "chatPresses">, id: GameId | null): ChatPress =>
+  s.chatPresses[id ?? ""] ?? { busy: false, error: null };
+
+export const CONNECTING: Connection = { state: "connecting", retryAt: null, latencyMs: null };
+
 interface OnlineStore {
   dialogOpen: boolean;
   tab: "create" | "join";
   gate: GateState;
   create: CreateStep;
   join: JoinStep;
-  connection: Connection;
-  session: Session | null;
-  /** A session saved on this computer that is not open: "Return to your online game". */
-  saved: SavedOnline | null;
-  /** Returning to, or leaving, the saved game did not work. */
+  /** The game the dialog's create or join made (its board is not on the screen yet). */
+  dialogGame: GameId | null;
+  /** The name typed for it (null: the code's first group). */
+  dialogName: string | null;
+  /** Every board, by id: on the screen (`order`) and the dialog's. */
+  boards: Record<GameId, Board>;
+  /** The boards on the screen, in the order they were made: it never changes. */
+  order: GameId[];
+  /** The main board: the only one a move can be made on. */
+  main: GameId | null;
+  /** The screen was left mid-game (Leave): the games go on, Return shows them again. */
+  hidden: boolean;
+  /** Games found at start, not returned to yet. */
+  kept: KeptGame[];
+  /** The chat presses, by board ("" holds a press made with no board). */
+  chatPresses: Record<string, ChatPress>;
+  /** Events dropped: of a channel given up, a game not shown, or an older life (tests). */
+  dropped: number;
+  /** Returning to, or leaving, a saved game did not work. */
   error: string | null;
   /** Leaving mid-game was asked for: "Leave the game? Your clock keeps running." */
   confirmLeave: boolean;
@@ -231,69 +311,71 @@ interface OnlineStore {
   confirmClose: boolean;
   /** The last game made, to try again when the relay could not be reached. */
   lastCreate: OnlineSetup | null;
-  /** Bumped whenever a create, join or return starts or is given up: older events are not ours. */
+  /** The dialog's channel: bumped whenever a create or join starts or is given up (older events are not its). */
   flow: number;
-  /** Chat's consent, as Rust's chat machine last said (null before it said anything in this room). */
-  chatConsent: ChatView | null;
-  /** A press on the chat's header is on its way to Rust. */
-  chatBusy: boolean;
-  /** A press Rust refused, in its words. */
-  chatPressError: string | null;
 
   openDialog(): void;
   closeDialog(): void;
   setTab(tab: "create" | "join"): void;
   /** Asks Rust's version gate (§11): only `ok` opens Create and Join. */
   checkGate(): Promise<void>;
-  createGame(setup: OnlineSetup): Promise<void>;
+  createGame(setup: OnlineSetup, name?: string | null): Promise<void>;
   /** After a code ended or failed: back to the choices. */
   createAgain(): void;
   /** Create again with the same choices (after the relay could not be reached). */
   retryCreate(): Promise<void>;
-  joinGame(input: string): Promise<void>;
+  /** The code is sent: the dialog closes and the code waits on its own board. */
+  keepWaiting(): void;
+  joinGame(input: string, name?: string | null): Promise<void>;
   /** Join pressed after seeing the setup. */
   acceptJoin(): Promise<void>;
   /** Back from the invitation (declined) or from a failure to the code box. */
   joinAgain(): void;
   /** Join again with the same code (after the relay could not be reached). */
   retryJoin(): Promise<void>;
-  /** Whether a session is saved on this computer (at start). */
+  /** The games saved on this computer (at start): the running ones are followed at once, hidden. */
   loadSaved(): Promise<void>;
+  /** Shows the boards again, and opens the saved games not running. */
   returnToGame(): Promise<void>;
-  /** Gives up the saved game for good (the start screen's "Leave it"). */
+  /** Gives up the saved games for good (the start screen's "Leave it"). */
   leaveSaved(): Promise<void>;
-  /** Everything Rust says on the channel of a create, join or resume. */
-  handle(event: OnlineEvent, flow: number): void;
+  /** An event as it comes on a channel: applied to the board of its game (its channel, its life). */
+  take(event: GameEvent, flow: number): void;
 
-  tryMove(from: SquareName, to: SquareName): MoveAttempt;
-  promote(role: Role): boolean;
-  cancelPromotion(): void;
-  offerDraw(): void;
-  answerDraw(accept: boolean): void;
-  resign(): void;
-  abort(): void;
-  claimFlag(): void;
-  offerRematch(): void;
-  answerRematch(accept: boolean): void;
-  /** Leave: mid-game asks first, then only the view closes; after the game, the room is left. */
-  askLeave(): void;
+  /** Makes a board on the screen the main board; a half-made move on the one left is dropped. */
+  show(id: GameId): void;
+  /** Next: your move: the next board after the main one, in order, where it is your move. */
+  showNextYourMove(): void;
+  rename(id: GameId, name: string | null): Promise<void>;
+
+  tryMove(id: GameId, from: SquareName, to: SquareName): MoveAttempt;
+  promote(id: GameId, role: Role): boolean;
+  cancelPromotion(id: GameId): void;
+  offerDraw(id: GameId): void;
+  answerDraw(id: GameId, accept: boolean): void;
+  resign(id: GameId): void;
+  abort(id: GameId): void;
+  claimFlag(id: GameId): void;
+  offerRematch(id: GameId): void;
+  answerRematch(id: GameId, accept: boolean): void;
+  /** Leave: mid-game asks first, then only the screen closes; after the game (or a code), the board closes. */
+  askLeave(id: GameId): void;
   cancelLeave(): void;
-  leave(): Promise<void>;
-  dismissFlagCancelled(): void;
+  leave(id: GameId): Promise<void>;
+  dismissFlagCancelled(id: GameId): void;
   /** Sends a chat message (trimmed); false when nothing went (empty, chat not open, or within a second of the last). */
-  sendChat(text: string): boolean;
+  sendChat(id: GameId | null, text: string): boolean;
   /** A press on the chat's header: Invite to chat, Accept, Decline, Cancel, End chat, or closing the notice. */
-  pressChat(action: ChatAction): Promise<void>;
+  pressChat(id: GameId | null, action: ChatAction): Promise<void>;
   /** Folds the chat away or unfolds it. */
-  setChatExpanded(expanded: boolean): void;
+  setChatExpanded(id: GameId, expanded: boolean): void;
   /** The words of a message that did not go are back in the box. */
-  takeUnsentChat(): void;
+  takeUnsentChat(id: GameId): void;
   /** Rust held the window's closing during an online game: ask first. */
   askClose(): void;
   cancelClose(): void;
-  /** The person agreed: the window closes, the session stays saved and the friend sees you away. */
+  /** The person agreed: the window closes, the games stay saved and the friends see you away. */
   closeWindow(): Promise<void>;
-  setSavedId(game: number, id: string): void;
 }
 
 /** The monotonic clock think time is measured with (swappable in tests). */
@@ -415,11 +497,44 @@ export function confirmedEnd(session: GameFacts, before: string | null): string 
   return endIsFinal(state, evidenceOf(session)) ? endKey(state) : null;
 }
 
-/** An online game is being played (not over, the room open): updates wait for it. */
-export function onlineGameInProgress(s: Pick<OnlineStore, "session">): boolean {
-  const session = s.session;
-  return session !== null && session.ended === null && !isFinal(session);
+/** A game is going on (not over, the room open). */
+const inProgress = (session: Session): boolean => session.ended === null && !isFinal(session);
+
+/** An online game is being played on any board (shown or not): updates wait for it. */
+export function onlineGameInProgress(s: Pick<OnlineStore, "boards">): boolean {
+  return Object.values(s.boards).some((b) => b.session !== null && inProgress(b.session));
 }
+
+/** It is your move on this board (the game going on). */
+export function yourMove(board: Board | undefined): boolean {
+  const session = board?.session;
+  if (!session || session.ended) return false;
+  const state = shownState(session);
+  return state.end === null && sideToMove(state) === session.you;
+}
+
+/** How many boards wait for your move (the Online menu's badge). */
+export const yourMoveCount = (s: Pick<OnlineStore, "boards" | "order">): number =>
+  s.order.filter((id) => yourMove(s.boards[id])).length;
+
+/** The board Next: your move goes to: the next after the main one, in order, where it is your move. */
+export function nextYourMove(s: Pick<OnlineStore, "boards" | "order" | "main">): GameId | null {
+  const { order, main } = s;
+  const from = main === null ? -1 : order.indexOf(main);
+  for (let i = 1; i <= order.length; i++) {
+    const id = order[(from + i) % order.length] as GameId;
+    if (id !== main && yourMove(s.boards[id])) return id;
+  }
+  return null;
+}
+
+/** The screen shows the boards (some are open, and it was not left). */
+export const boardsShown = (s: Pick<OnlineStore, "order" | "hidden">): boolean =>
+  s.order.length > 0 && !s.hidden;
+
+/** Games to return to: the boards left mid-game, or games saved on this computer. */
+export const toReturnTo = (s: Pick<OnlineStore, "order" | "hidden" | "kept">): number =>
+  (s.hidden ? s.order.length : 0) + s.kept.filter((k) => !k.running).length;
 
 /** The turn a game is at: its ply count and the side to move. */
 const turnKeyOf = (state: OnlineGameState) => `${state.game.moves.length}:${sideToMove(state) ?? "-"}`;
@@ -434,7 +549,7 @@ function markTurn(session: Session): Session {
     : { ...session, turnKey: key };
 }
 
-function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Session {
+function newSession(game: number, role: Seat, you: Color, room: RoomSetup, onlineGameId: string): Session {
   const setup = gameSetup(room, game);
   const session: Session = {
     game,
@@ -442,6 +557,7 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     you,
     setup,
     roomStartedAt: null,
+    onlineGameId,
     startedAt: Date.now(),
     log: [],
     unstamped: [],
@@ -460,10 +576,8 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     turnKey: "",
     promotion: null,
     sendError: null,
-    savedId: null,
     boardSync: 0,
     ended: null,
-    hidden: false,
     flagCancelled: false,
     friendFrames: 0,
     chat: newChat(),
@@ -472,9 +586,6 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
   };
   return markTurn(session);
 }
-
-/** Whether the chat panel is in view: unfolded, and the game shown. */
-const chatInView = (session: Session) => session.chat.expanded && !session.hidden;
 
 /** Whether chat is open (both agreed, or the friend's app is older): messages can be sent. */
 export const chatIsOpen = (consent: ChatView | null): boolean => consent?.phase === "open";
@@ -586,12 +697,13 @@ export function readLog(
   return { log, unstamped };
 }
 
-/** The log Rust sent, read into the session. */
+/** The log Rust sent, read into the session (`inView`: its chat panel is seen). */
 function withLog(
   session: Session,
   entries: readonly OnlineLogEntry[],
   settled: boolean,
   horizon: number | null,
+  inView: boolean,
 ): Session {
   const { log, unstamped } = readLog(entries, session.role);
   // What we sent is in the log now: by its number, or (a move) by its ply.
@@ -616,7 +728,7 @@ function withLog(
     lastMove: lastMoveOf(session, entries, local),
     friendLostSince: heard ? null : session.friendLostSince,
     friendFrames,
-    chat: chatWithLog(session.chat, session.game, entries, chatInView(session)),
+    chat: chatWithLog(session.chat, session.game, entries, inView),
     finalEnd: confirmedEnd(read, session.finalEnd),
   });
   // A flag that waited for confirmation, gone: a move had reached the relay in time.
@@ -631,27 +743,90 @@ let chatKeys = 0;
 onTestReset(() => {
   chatKeys = 0;
 });
+/** Numbers the channels (each create, join and return has its own). */
+let channels = 0;
+onTestReset(() => {
+  channels = 0;
+});
 
 export const useOnlineStore = create<OnlineStore>()((set, get) => {
-  /** Changes the session if it is still game `game`. */
-  const updateSession = (game: number, change: (s: Session) => Session) => {
-    const s = get().session;
-    if (s && s.game === game) set({ session: change(s) });
+  /** Changes a board, if it is still there. */
+  const patch = (id: GameId, change: (b: Board) => Partial<Board> | null) => {
+    const b = get().boards[id];
+    const p = b && change(b);
+    if (b && p) set({ boards: { ...get().boards, [id]: { ...b, ...p } } });
+  };
+  const setChatPress = (id: GameId | null, change: Partial<ChatPress>) =>
+    set({ chatPresses: { ...get().chatPresses, [id ?? ""]: { ...chatPressOf(get(), id), ...change } } });
+  const sessionOf = (id: GameId | null) => (id === null ? null : (get().boards[id]?.session ?? null));
+  const setSession = (id: GameId, session: Session) => patch(id, () => ({ session }));
+  /** Changes a board's session if it is still game `game` (the one shown when it was asked). */
+  const updateSession = (id: GameId, game: number, change: (s: Session) => Session) =>
+    patch(id, (b) => (b.session?.game === game ? { session: change(b.session) } : null));
+  /** Whether a board's chat panel is in view: the main board, shown, unfolded. */
+  const chatInView = (id: GameId, session: Session) =>
+    get().main === id && !get().hidden && session.chat.expanded;
+  /** The board's chat is in view now: what came meanwhile has been seen. */
+  const chatSeen = (id: GameId) =>
+    patch(id, (b) =>
+      b.session && chatInView(id, b.session) && b.session.chat.unread > 0
+        ? { session: { ...b.session, chat: { ...b.session.chat, unread: 0 } } }
+        : null,
+    );
+
+  const addBoard = (id: GameId, fields: Pick<Board, "name" | "life" | "flow"> & Partial<Board>) => {
+    const used = new Set(Object.values(get().boards).map((b) => b.color));
+    const color = [...Array(MAX_BOARDS).keys()].find((c) => !used.has(c)) ?? 0;
+    const board: Board = {
+      id,
+      color,
+      waiting: null,
+      session: null,
+      connection: CONNECTING,
+      chatConsent: null,
+      ...fields,
+    };
+    set({ boards: { ...get().boards, [id]: board } });
+  };
+  /** The board goes on the screen, last; it becomes the main board when asked, or when there is none. */
+  const putOnScreen = (id: GameId, makeMain: boolean) => {
+    const { order, main } = get();
+    set({ order: order.includes(id) ? order : [...order, id], main: makeMain || main === null ? id : main });
+  };
+  /** The board goes; closing the main board makes the next one (in order) the main one. */
+  const removeBoard = (id: GameId) => {
+    const { boards, order, main, dialogGame } = get();
+    if (!boards[id]) return;
+    const { [id]: _gone, ...rest } = boards;
+    const { [id]: _press, ...presses } = get().chatPresses;
+    const at = order.indexOf(id);
+    const left = order.filter((x) => x !== id);
+    const next = main !== id ? main : (left[at] ?? left[0] ?? null);
+    set({
+      boards: rest,
+      chatPresses: presses,
+      order: left,
+      main: next,
+      dialogGame: dialogGame === id ? null : dialogGame,
+      hidden: get().hidden && left.length > 0,
+    });
+    useCallStore.getState().forget(id);
+    if (next !== null && next !== main) chatSeen(next);
   };
 
-  /** Sends one message of the game shown, showing it at once. */
-  const send = (body: OnlineMessage) => {
-    const s = get().session;
+  /** Sends one message of a board's game, showing it at once. */
+  const send = (id: GameId, body: OnlineMessage) => {
+    const s = sessionOf(id);
     if (!s || s.ended) return;
     const entry: Pending = { body, seq: null };
     const lastMove =
       body.type === "move" ? { ply: body.ply, state: "sending" as const, since: Date.now() } : s.lastMove;
-    set({ session: markTurn({ ...s, local: [...s.local, entry], sendError: null, lastMove }) });
+    setSession(id, markTurn({ ...s, local: [...s.local, entry], sendError: null, lastMove }));
     online()
-      .send(body)
+      .send(id, body)
       .then(
         ({ seq }) =>
-          updateSession(s.game, (now) => {
+          updateSession(id, s.game, (now) => {
             // Already in the log (it came before this answer): nothing is waiting any more.
             const logged =
               now.log.some((e) => e.sender === now.role && e.seq === seq) ||
@@ -662,7 +837,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
             return markTurn({ ...now, local });
           }),
         (err: unknown) =>
-          updateSession(s.game, (now) =>
+          updateSession(id, s.game, (now) =>
             markTurn({
               ...now,
               local: now.local.filter((p) => p !== entry),
@@ -673,21 +848,63 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       );
   };
 
-  /** The game as shown, for the player's own actions. */
-  const shown = () => {
-    const s = get().session;
+  /** A board's game as shown, for the player's own actions. */
+  const shown = (id: GameId) => {
+    const s = sessionOf(id);
     return s && !s.ended ? { session: s, state: shownState(s) } : null;
   };
 
   const startFlow = () => {
-    const flow = get().flow + 1;
-    set({ flow });
-    return flow;
+    channels += 1;
+    set({ flow: channels });
+    return channels;
   };
-  const listener = (flow: number) => (event: OnlineEvent) => get().handle(event, flow);
+  const listener = (flow: number) => (event: GameEvent) => get().take(event, flow);
+  /** The dialog's create or join has its game's id: its board, not on the screen yet. */
+  const adopt = (id: GameId, life: number, flow: number) => {
+    addBoard(id, { name: get().dialogName ?? "", life, flow });
+    set({ dialogGame: id });
+  };
+  /** The dialog's game is given up (its board goes; the room is left if it is still open). */
+  const dropDialogGame = (leave: boolean, what: string) => {
+    const id = get().dialogGame;
+    if (id === null) return;
+    removeBoard(id);
+    if (leave) giveUp(id, what);
+  };
+  /** Follows a saved game: its state now, then its events. */
+  const attach = async (g: Pick<KeptGame, "id" | "name" | "saved">, hidden: boolean) => {
+    channels += 1;
+    const flow = channels;
+    const { saved } = g;
+    // Its Games row is found again by the game's id, which Rust works out again from the game's keys.
+    const session = {
+      ...newSession(saved.game, saved.role, saved.you, saved.setup, saved.onlineGameId),
+      roomStartedAt: saved.startedAt,
+    };
+    removeBoard(g.id);
+    addBoard(g.id, { name: g.name, life: 0, flow, session });
+    putOnScreen(g.id, false);
+    set({ hidden, error: null });
+    try {
+      await online().resume(g.id, listener(flow));
+      return true;
+    } catch (err) {
+      if (get().boards[g.id]?.flow === flow) removeBoard(g.id);
+      set({ error: `Your online game could not be opened: ${message(err)}` });
+      return false;
+    }
+  };
+  /** Leaves a game this window no longer follows (its create or join was given up). */
+  const giveUp = (id: GameId, what: string) => {
+    online()
+      .leave(id)
+      .catch((err: unknown) => console.warn(`could not give up ${what}:`, message(err)));
+  };
 
-  /** Plays a move from the game shown (the think time measured since your turn began). */
+  /** Plays a move on a board (the think time measured since your turn began). */
   const sendMove = (
+    id: GameId,
     session: Session,
     state: OnlineGameState,
     from: SquareName,
@@ -697,7 +914,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     const next = playMove(state.game, from, to, role);
     const played = next?.moves.at(-1);
     if (!next || !played) return false;
-    send({
+    send(id, {
       type: "move",
       ply: state.game.moves.length,
       uci: played.uci,
@@ -714,15 +931,15 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
    * difference stops the game on both sides: this app says so to the friend
    * (once), and its window shows it at once. Never mended silently.
    */
-  const checkBoards = () => {
-    const s = get().session;
+  const checkBoards = (id: GameId) => {
+    const s = sessionOf(id);
     if (!s || s.ended) return;
     const said = (b: EventBody) => b.type === "boardMismatch";
     if (s.log.some((e) => said(e.body)) || s.unstamped.some(said) || s.local.some((p) => said(p.body)))
       return;
     const game = stampedState(s).game;
     const found = moveMismatch(game, s.log) ?? syncMismatch(game, s.friendBoard);
-    if (found) send({ type: "boardMismatch", ply: found.ply, on: found.on });
+    if (found) send(id, { type: "boardMismatch", ply: found.ply, on: found.on });
   };
 
   /**
@@ -733,12 +950,167 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
    * accept of either side is in the log or on its way), only once the game is
    * final, and never after either player left.
    */
-  const acceptCrossedRematch = () => {
-    const s = get().session;
+  const acceptCrossedRematch = (id: GameId) => {
+    const s = sessionOf(id);
     if (!s || s.ended || !isFinal(s) || !stampedState(s).rematch.agreed) return;
     const said = [...s.log.map((e) => e.body), ...s.unstamped, ...s.local.map((p) => p.body)];
     if (said.some((b) => b.type === "rematchAccept" || b.type === "leave")) return;
-    send({ type: "rematchAccept" });
+    send(id, { type: "rematchAccept" });
+  };
+
+  /** Everything Rust says about one board's game. */
+  const handle = (id: GameId, event: OnlineEvent) => {
+    const { create, join, dialogGame } = get();
+    const inDialog = dialogGame === id;
+    const board = get().boards[id] as Board;
+    const session = board.session;
+    switch (event.type) {
+      case "waiting": {
+        const step = {
+          code: event.code,
+          expiresAt: event.expiresAt,
+          reason: event.reason,
+          friendJoining: false,
+        };
+        if (inDialog) set({ create: { step: "waiting", ...step } });
+        else patch(id, (b) => (b.waiting ? { waiting: { ...b.waiting, ...step } } : null));
+        patch(id, (b) => (b.name ? null : { name: codeGroup(event.code) }));
+        return;
+      }
+      case "joining":
+        if (inDialog && create.step === "waiting") set({ create: { ...create, friendJoining: true } });
+        else if (!inDialog)
+          patch(id, (b) => (b.waiting ? { waiting: { ...b.waiting, friendJoining: true } } : null));
+        return;
+      case "invitation":
+        if (inDialog && join.step === "connecting") {
+          set({
+            join: { step: "invitation", code: join.code, setup: gameSetup(event.setup, 1), you: event.you },
+          });
+        }
+        return;
+      case "started": {
+        if (session?.game === event.game && session.role === event.role) return;
+        // A code that waited in the list at the top right: its friend is here (said below).
+        const joined = !session && !inDialog && get().main !== id && get().boards[id]?.waiting != null;
+        // A new room: the last room's device notice is not shown (a rematch keeps it).
+        if (!session) useCallDevicesStore.getState().dismiss();
+        // Each game its own id from Rust (a rematch a new one): its Games row is saved under it.
+        const next = {
+          ...newSession(event.game, event.role, event.you, event.setup, event.onlineGameId),
+          roomStartedAt: event.startedAt,
+        };
+        patch(id, () => ({
+          waiting: null,
+          session: session
+            ? // A rematch: the same room, its connection, friend and clock.
+              {
+                ...next,
+                offset: session.offset,
+                rtt: session.rtt,
+                up: session.up,
+                friendHere: session.friendHere,
+                friendSince: session.friendSince,
+                friendLostSince: session.friendLostSince,
+                // The conversation goes on in the rematch (in memory, as before).
+                chat: session.chat,
+              }
+            : next,
+        }));
+        if (get().main === id) set({ confirmLeave: false });
+        // The game the dialog was waiting for: the dialog closes and it is the main board (the
+        // person was looking at it). A code waiting on the screen starts where it is.
+        if (inDialog) {
+          set({
+            dialogGame: null,
+            dialogOpen: false,
+            create: { step: "form" },
+            join: { step: "form", error: null },
+            hidden: false,
+          });
+          putOnScreen(id, true);
+        }
+        // Said for a few seconds at the top right, as narrow as the rail of small boards (never over
+        // the board being played); the game joins the boards (the main board stays).
+        if (joined)
+          notifications.show({
+            id: `joined-${id}`,
+            message: `Your friend joined ${get().boards[id]?.name ?? "a board"}.`,
+            autoClose: 4_000,
+            position: "top-right",
+            style: { width: 210, marginLeft: "auto" },
+          });
+        return;
+      }
+      case "log":
+        if (session && event.game === session.game) {
+          setSession(id, {
+            ...withLog(session, event.entries, event.settled, event.horizon, chatInView(id, session)),
+            friendBoard: event.friendBoard,
+          });
+          checkBoards(id);
+          acceptCrossedRematch(id);
+        } else if (session && event.game < session.game) {
+          // The last game's late messages (a chat sent as the rematch began): chat only.
+          setSession(id, {
+            ...session,
+            chat: chatWithLog(session.chat, event.game, event.entries, chatInView(id, session)),
+          });
+        }
+        return;
+      case "connection":
+        patch(id, () => ({
+          connection: { state: event.state, retryAt: event.retryAt, latencyMs: event.latencyMs ?? null },
+        }));
+        return;
+      case "friend":
+        if (session) {
+          setSession(id, {
+            ...session,
+            friendHere: event.here,
+            friendSince: event.here ? null : event.since,
+            friendLostSince: event.here && event.lost ? event.since : null,
+          });
+        }
+        return;
+      case "clock":
+        if (session) setSession(id, { ...session, offset: event.offsetMs, rtt: event.rttMs, up: event.upMs });
+        return;
+      case "call":
+        useCallStore.getState().take(id, event.call);
+        return;
+      case "chat": {
+        const opened = chatIsOpen(event.chat) && !chatIsOpen(board.chatConsent);
+        patch(id, () => ({ chatConsent: event.chat }));
+        setChatPress(id, { error: null });
+        // Chat has just opened (both agreed): unfold it, so the box is there to type in.
+        if (opened && session && !session.chat.expanded) {
+          setSession(id, { ...session, chat: { ...session.chat, expanded: true, unread: 0 } });
+        }
+        return;
+      }
+      case "callLevel":
+        useCallStore.getState().level(id, event.me, event.level, event.speaking);
+        return;
+      case "callDevice":
+        useCallDevicesStore.getState().takeNotice(event.notice);
+        return;
+      case "ended":
+        if (session) {
+          // After a problem at the relay the game stays saved: it can be returned to later.
+          setSession(id, { ...session, ended: event.reason, promotion: null });
+        } else if (inDialog && (create.step === "creating" || create.step === "waiting")) {
+          set({ create: { step: "ended", end: event.reason } });
+        } else if (
+          inDialog &&
+          (join.step === "connecting" || join.step === "invitation" || join.step === "starting")
+        ) {
+          set({ join: { step: "ended", code: join.code, end: event.reason } });
+        } else if (!inDialog) {
+          patch(id, (b) => (b.waiting ? { waiting: { ...b.waiting, end: event.reason } } : null));
+        }
+        return;
+    }
   };
 
   return {
@@ -747,17 +1119,20 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     gate: { kind: "checking" },
     create: { step: "form" },
     join: { step: "form", error: null },
-    connection: { state: "connecting", retryAt: null, latencyMs: null },
-    session: null,
-    saved: null,
+    dialogGame: null,
+    dialogName: null,
+    boards: {},
+    order: [],
+    main: null,
+    hidden: false,
+    kept: [],
+    chatPresses: {},
+    dropped: 0,
     error: null,
     confirmLeave: false,
     confirmClose: false,
     lastCreate: null,
     flow: 0,
-    chatConsent: null,
-    chatBusy: false,
-    chatPressError: null,
 
     openDialog() {
       set({ dialogOpen: true, create: { step: "form" }, join: { step: "form", error: null }, error: null });
@@ -771,11 +1146,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       const joining = join.step === "connecting" || join.step === "invitation";
       startFlow();
       set({ dialogOpen: false, create: { step: "form" }, join: { step: "form", error: null } });
-      if (waiting || joining) {
-        online()
-          .leave()
-          .catch((err: unknown) => console.warn("could not give up the code:", message(err)));
-      }
+      // A game whose id is not known yet is given up when its id comes (createGame, joinGame).
+      dropDialogGame(waiting || joining, "the code");
     },
 
     setTab(tab) {
@@ -792,18 +1164,19 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       }
     },
 
-    async createGame(setup) {
+    async createGame(setup, name = null) {
       const flow = startFlow();
-      set({
-        lastCreate: setup,
-        create: { step: "creating" },
-        connection: { state: "connecting", retryAt: null, latencyMs: null },
-      });
+      dropDialogGame(false, "the code");
+      const named = name?.trim() || null;
+      set({ lastCreate: setup, dialogName: named, create: { step: "creating" } });
       const settings = useSettingsStore.getState();
       void settings.update("onlineTimeControl", setup.timeControl);
       void settings.update("onlineColor", setup.color);
       try {
-        await online().create(setup, listener(flow));
+        const id = await online().create(setup, listener(flow), named);
+        // Given up while Rust made it (the dialog closed): leave it.
+        if (get().flow !== flow) giveUp(id, "the code");
+        else if (get().dialogGame === null) adopt(id, 0, flow);
       } catch (err) {
         if (get().flow !== flow) return;
         set({ create: { step: "failed", message: message(err) } });
@@ -812,24 +1185,35 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
 
     createAgain() {
       startFlow();
+      dropDialogGame(false, "the code");
       set({ create: { step: "form" } });
     },
 
     async retryCreate() {
       const setup = get().lastCreate;
-      if (setup) await get().createGame(setup);
+      if (setup) await get().createGame(setup, get().dialogName);
     },
 
-    async joinGame(input) {
+    keepWaiting() {
+      const { create, dialogGame: id, lastCreate } = get();
+      if (create.step !== "waiting" || id === null || !lastCreate) return;
+      const { step: _step, ...code } = create;
+      patch(id, () => ({ waiting: { ...code, setup: lastCreate, end: null } }));
+      set({ dialogGame: null, dialogOpen: false, create: { step: "form" } });
+      putOnScreen(id, false);
+    },
+
+    async joinGame(input, name = null) {
       const reading = readCode(input);
       if (reading.kind !== "ok") return;
       const flow = startFlow();
-      set({
-        join: { step: "connecting", code: reading.code },
-        connection: { state: "connecting", retryAt: null, latencyMs: null },
-      });
+      dropDialogGame(false, "the invitation");
+      const named = name?.trim() || null;
+      set({ dialogName: named ?? codeGroup(reading.code), join: { step: "connecting", code: reading.code } });
       try {
-        await online().join(reading.code, listener(flow));
+        const id = await online().join(reading.code, listener(flow), named);
+        if (get().flow !== flow) giveUp(id, "the invitation");
+        else if (get().dialogGame === null) adopt(id, 0, flow);
       } catch (err) {
         if (get().flow !== flow) return;
         const { kind, message: text } = errorOf(err);
@@ -843,330 +1227,247 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       const join = get().join;
       if (join.step !== "invitation") return;
       const flow = get().flow;
+      const id = get().dialogGame;
       set({ join: { ...join, step: "starting" } });
       try {
-        await online().accept();
+        if (id === null) throw new Error("No online game is running.");
+        await online().accept(id);
       } catch (err) {
-        if (get().flow !== flow || get().session) return;
+        if (get().flow !== flow || sessionOf(id)) return;
         set({ join: { step: "failed", code: join.code, message: message(err) } });
       }
     },
 
     async retryJoin() {
       const join = get().join;
-      if (join.step === "ended" || join.step === "failed") await get().joinGame(join.code);
+      if (join.step === "ended" || join.step === "failed") await get().joinGame(join.code, get().dialogName);
     },
 
     joinAgain() {
       const join = get().join;
       startFlow();
       set({ join: { step: "form", error: null } });
-      if (join.step === "invitation" || join.step === "connecting") {
-        online()
-          .leave()
-          .catch((err: unknown) => console.warn("could not decline the invitation:", message(err)));
-      }
+      dropDialogGame(join.step === "invitation" || join.step === "connecting", "the invitation");
     },
 
     async loadSaved() {
       try {
-        const saved = await online().saved();
-        if (!get().session) set({ saved });
+        const games = await online().games();
+        if (Object.keys(get().boards).length > 0) return;
+        // A code still waiting for its friend has nothing to return to.
+        const kept = games.flatMap((g: OnlineGameInfo): KeptGame[] =>
+          g.saved ? [{ id: g.id, name: g.name, saved: g.saved, running: g.running || g.over }] : [],
+        );
+        set({ kept });
+        // Rust reconnected them at start (or they ended since): followed at once, hidden until
+        // Return, so nothing plays unseen (their moves are saved to Games, a flag is claimed, an
+        // update waits).
+        for (const g of kept) if (g.running) await attach(g, true);
       } catch (err) {
-        console.warn("could not read the saved online game:", message(err));
+        console.warn("could not read the saved online games:", message(err));
       }
     },
 
     async returnToGame() {
-      const { session, saved } = get();
-      if (session?.hidden) {
-        const unread = session.chat.expanded ? 0 : session.chat.unread;
-        set({ session: { ...session, hidden: false, chat: { ...session.chat, unread } } });
-        return;
+      if (get().hidden) {
+        set({ hidden: false });
+        const main = get().main;
+        if (main !== null) chatSeen(main);
       }
-      if (!saved || session) return;
-      const flow = startFlow();
-      const resumed = newSession(saved.game, saved.role, saved.you, saved.setup);
-      // A game returned to after a restart keeps its Games row.
-      const row = useSettingsStore.getState().settings.onlineSavedGame;
-      const savedId = row && row.startedAt === saved.startedAt && row.game === saved.game ? row.id : null;
-      set({
-        session: { ...resumed, roomStartedAt: saved.startedAt, savedId },
-        error: null,
-        connection: { state: "connecting", retryAt: null, latencyMs: null },
-      });
-      try {
-        await online().resume(listener(flow));
-      } catch (err) {
-        if (get().flow !== flow) return;
-        set({ session: null, error: `Your online game could not be opened: ${message(err)}` });
-      }
+      const failed: KeptGame[] = [];
+      for (const k of get().kept) if (!k.running && !(await attach(k, false))) failed.push(k);
+      set({ kept: failed });
     },
 
     async leaveSaved() {
-      const { saved, session } = get();
-      if (!saved || session) return;
-      startFlow();
+      const { kept, hidden, order } = get();
+      // Only games found at start: a game left mid-game is returned to, never given up from here.
+      if (kept.length === 0 || (order.length > 0 && !hidden)) return;
       try {
-        await online().leave();
-        set({ saved: null, error: null });
+        for (const k of kept) {
+          await online().leave(k.id);
+          removeBoard(k.id);
+          set({ kept: get().kept.filter((x) => x.id !== k.id) });
+        }
+        set({ error: null });
       } catch (err) {
         set({ error: `The online game could not be left: ${message(err)}` });
       }
     },
 
-    handle(event, flow) {
-      if (flow !== get().flow) return;
-      const { create, join, session } = get();
-      switch (event.type) {
-        case "waiting":
-          set({
-            create: {
-              step: "waiting",
-              code: event.code,
-              expiresAt: event.expiresAt,
-              reason: event.reason,
-              friendJoining: false,
-            },
-          });
-          return;
-        case "joining":
-          if (create.step === "waiting") set({ create: { ...create, friendJoining: true } });
-          return;
-        case "invitation":
-          if (join.step === "connecting") {
-            set({
-              join: { step: "invitation", code: join.code, setup: gameSetup(event.setup, 1), you: event.you },
-            });
-          }
-          return;
-        case "started": {
-          if (session?.game === event.game && session.role === event.role) return;
-          // A new room: the last room's call and chat are not shown (a rematch keeps both).
-          if (!session) {
-            useCallStore.getState().reset();
-            useCallDevicesStore.getState().dismiss();
-            set({ chatConsent: null, chatBusy: false, chatPressError: null });
-          }
-          // The room's start (the same on both apps) names its Games row, so a game returned to
-          // after a restart keeps it.
-          const next = {
-            ...newSession(event.game, event.role, event.you, event.setup),
-            roomStartedAt: event.startedAt,
-          };
-          set({
-            session: session
-              ? // A rematch: the same room, its connection, friend and clock.
-                {
-                  ...next,
-                  offset: session.offset,
-                  rtt: session.rtt,
-                  up: session.up,
-                  friendHere: session.friendHere,
-                  friendSince: session.friendSince,
-                  friendLostSince: session.friendLostSince,
-                  // The conversation goes on in the rematch (in memory, as before).
-                  chat: session.chat,
-                }
-              : next,
-            saved: null,
-            dialogOpen: false,
-            create: { step: "form" },
-            join: { step: "form", error: null },
-            confirmLeave: false,
-          });
-          return;
-        }
-        case "log":
-          if (session && event.game === session.game) {
-            set({
-              session: {
-                ...withLog(session, event.entries, event.settled, event.horizon),
-                friendBoard: event.friendBoard,
-              },
-            });
-            checkBoards();
-            acceptCrossedRematch();
-          } else if (session && event.game < session.game) {
-            // The last game's late messages (a chat sent as the rematch began): chat only.
-            set({
-              session: {
-                ...session,
-                chat: chatWithLog(session.chat, event.game, event.entries, chatInView(session)),
-              },
-            });
-          }
-          return;
-        case "connection":
-          set({
-            connection: { state: event.state, retryAt: event.retryAt, latencyMs: event.latencyMs ?? null },
-          });
-          return;
-        case "friend":
-          if (session) {
-            set({
-              session: {
-                ...session,
-                friendHere: event.here,
-                friendSince: event.here ? null : event.since,
-                friendLostSince: event.here && event.lost ? event.since : null,
-              },
-            });
-          }
-          return;
-        case "clock":
-          if (session)
-            set({ session: { ...session, offset: event.offsetMs, rtt: event.rttMs, up: event.upMs } });
-          return;
-        case "call":
-          useCallStore.getState().take(event.call);
-          return;
-        case "chat": {
-          const opened = chatIsOpen(event.chat) && !chatIsOpen(get().chatConsent);
-          set({ chatConsent: event.chat, chatPressError: null });
-          // Chat has just opened (both agreed): unfold it, so the box is there to type in.
-          if (opened && session && !session.chat.expanded) {
-            set({ session: { ...session, chat: { ...session.chat, expanded: true, unread: 0 } } });
-          }
-          return;
-        }
-        case "callLevel":
-          useCallStore.getState().level(event.me, event.level, event.speaking);
-          return;
-        case "callDevice":
-          useCallDevicesStore.getState().takeNotice(event.notice);
-          return;
-        case "ended":
-          if (session) {
-            // After a problem at the relay the game stays saved: it can be returned to later.
-            set({ session: { ...session, ended: event.reason, promotion: null } });
-          } else if (create.step === "creating" || create.step === "waiting") {
-            set({ create: { step: "ended", end: event.reason } });
-          } else if (join.step === "connecting" || join.step === "invitation" || join.step === "starting") {
-            set({ join: { step: "ended", code: join.code, end: event.reason } });
-          }
-          return;
+    take({ game, life, event }, flow) {
+      let board = get().boards[game];
+      // The first event of the dialog's new game can come before Rust's answer: its board.
+      const { create, join, dialogGame } = get();
+      const dialogBusy = create.step !== "form" || join.step !== "form";
+      if (!board && flow === get().flow && dialogGame === null && dialogBusy) {
+        adopt(game, life, flow);
+        board = get().boards[game];
       }
+      // A channel given up, a game no longer shown, or an event from before its task was restarted.
+      if (!board || board.flow !== flow || life < board.life) {
+        set({ dropped: get().dropped + 1 });
+        return;
+      }
+      if (life > board.life) patch(game, () => ({ life }));
+      handle(game, event);
     },
 
-    tryMove(from, to) {
-      const now = shown();
+    show(id) {
+      const { main, order } = get();
+      if (main === id || !order.includes(id)) return;
+      // A half-made move on the board left is dropped: its promotion choice (a picked piece or a
+      // drag goes with that board's drawing).
+      if (main !== null) {
+        patch(main, (b) =>
+          b.session?.promotion
+            ? { session: { ...b.session, promotion: null, boardSync: b.session.boardSync + 1 } }
+            : null,
+        );
+      }
+      set({ main: id, confirmLeave: false });
+      chatSeen(id);
+    },
+
+    showNextYourMove() {
+      const id = nextYourMove(get());
+      if (id !== null) get().show(id);
+    },
+
+    async rename(id, name) {
+      await online().rename(id, name?.trim() || null);
+      // As Rust has it now (back to the code's first group when cleared).
+      const named = (await online().games()).find((g) => g.id === id)?.name;
+      if (named) patch(id, () => ({ name: named }));
+    },
+
+    tryMove(id, from, to) {
+      const now = shown(id);
       if (!now) return "illegal";
       const { session, state } = now;
       const redraw = () => {
-        set({ session: { ...session, boardSync: session.boardSync + 1 } });
+        setSession(id, { ...session, boardSync: session.boardSync + 1 });
         return "illegal" as const;
       };
       if (session.promotion || sideToMove(state) !== session.you) return redraw();
       // Your own clock has run out: a move now would not count.
       if ((yourTimeLeft(session, Date.now()) ?? 1) <= 0) return redraw();
       if (needsPromotion(currentPosition(state.game), from, to)) {
-        set({ session: { ...session, promotion: { from, to } } });
+        setSession(id, { ...session, promotion: { from, to } });
         return "promotion";
       }
-      return sendMove(session, state, from, to) ? "played" : redraw();
+      return sendMove(id, session, state, from, to) ? "played" : redraw();
     },
 
-    promote(role) {
-      const now = shown();
+    promote(id, role) {
+      const now = shown(id);
       const promotion = now?.session.promotion;
       if (!now || !promotion) return false;
       const { session, state } = now;
-      set({ session: { ...session, promotion: null, boardSync: session.boardSync + 1 } });
+      setSession(id, { ...session, promotion: null, boardSync: session.boardSync + 1 });
       if (sideToMove(state) !== session.you) return false;
-      return sendMove(session, state, promotion.from, promotion.to, role);
+      return sendMove(id, session, state, promotion.from, promotion.to, role);
     },
 
-    cancelPromotion() {
-      const s = get().session;
-      if (s) set({ session: { ...s, promotion: null, boardSync: s.boardSync + 1 } });
+    cancelPromotion(id) {
+      const s = sessionOf(id);
+      if (s) setSession(id, { ...s, promotion: null, boardSync: s.boardSync + 1 });
     },
 
-    offerDraw() {
-      const now = shown();
+    offerDraw(id) {
+      const now = shown(id);
       if (!now || now.state.end) return;
       const { session, state } = now;
       const offer = state.drawOffer;
       // The friend's offer is open: offering back accepts it.
-      if (offer && offer.by !== session.role) send({ type: "drawAccept", offerSeq: offer.seq });
+      if (offer && offer.by !== session.role) send(id, { type: "drawAccept", offerSeq: offer.seq });
       else if (!offer && !state.drawBlocked[session.role]) {
-        send({ type: "drawOffer", ply: state.game.moves.length });
+        send(id, { type: "drawOffer", ply: state.game.moves.length });
       }
     },
 
-    answerDraw(accept) {
-      const now = shown();
+    answerDraw(id, accept) {
+      const now = shown(id);
       const offer = now?.state.drawOffer;
       if (!now || now.state.end || !offer || offer.by === now.session.role) return;
       send(
+        id,
         accept ? { type: "drawAccept", offerSeq: offer.seq } : { type: "drawDecline", offerSeq: offer.seq },
       );
     },
 
-    resign() {
-      const now = shown();
-      if (now && !now.state.end) send({ type: "resign" });
+    resign(id) {
+      const now = shown(id);
+      if (now && !now.state.end) send(id, { type: "resign" });
     },
 
-    abort() {
-      const now = shown();
-      if (now && canAbort(now.state)) send({ type: "abort" });
+    abort(id) {
+      const now = shown(id);
+      if (now && canAbort(now.state)) send(id, { type: "abort" });
     },
 
-    claimFlag() {
-      const now = shown();
-      if (now && !now.state.end) send({ type: "flagClaim" });
+    claimFlag(id) {
+      const now = shown(id);
+      if (now && !now.state.end) send(id, { type: "flagClaim" });
     },
 
-    offerRematch() {
-      const now = shown();
+    offerRematch(id) {
+      const now = shown(id);
       const end = now?.state.end;
       if (!now || !end || end.kind === "illegal" || end.kind === "mismatch" || !isFinal(now.session)) return;
       const { session, state } = now;
       const r = state.rematch;
       if (r.left || r.mismatch || r.agreed) return;
-      if (r.offer && r.offer.by !== session.role) send({ type: "rematchAccept" });
-      else if (!r.offer) send({ type: "rematchOffer" });
+      if (r.offer && r.offer.by !== session.role) send(id, { type: "rematchAccept" });
+      else if (!r.offer) send(id, { type: "rematchOffer" });
     },
 
-    answerRematch(accept) {
-      const now = shown();
+    answerRematch(id, accept) {
+      const now = shown(id);
       const offer = now?.state.rematch.offer;
       if (!now?.state.end || !offer || offer.by === now.session.role) return;
-      send(accept ? { type: "rematchAccept" } : { type: "rematchDecline" });
+      send(id, accept ? { type: "rematchAccept" } : { type: "rematchDecline" });
     },
 
-    askLeave() {
-      if (!get().session) return;
-      if (onlineGameInProgress(get())) set({ confirmLeave: true });
-      else void get().leave();
+    askLeave(id) {
+      const b = get().boards[id];
+      if (!b) return;
+      if (b.session && inProgress(b.session)) set({ confirmLeave: true });
+      else void get().leave(id);
     },
 
     cancelLeave() {
       set({ confirmLeave: false });
     },
 
-    async leave() {
-      const s = get().session;
-      if (!s) return;
-      // Mid-game only the view closes: the game goes on and your clock keeps running.
-      if (onlineGameInProgress(get())) {
-        set({ session: { ...s, hidden: true, promotion: null }, confirmLeave: false });
+    async leave(id) {
+      const b = get().boards[id];
+      if (!b) return;
+      const s = b.session;
+      // Mid-game only the screen closes: the games go on and your clocks keep running.
+      if (s && inProgress(s)) {
+        setSession(id, { ...s, promotion: null });
+        set({ hidden: true, confirmLeave: false });
         return;
       }
-      startFlow();
-      // After a problem at the relay the game stays saved, to return to later.
-      const keep = s.ended?.kind === "relayError";
-      set({
-        session: null,
-        confirmLeave: false,
-        saved: keep
-          ? { role: s.role, game: s.game, setup: roomOf(s), you: s.you, startedAt: s.roomStartedAt ?? 0 }
-          : null,
-      });
-      if (s.ended) return; // nothing more to tell Rust: the room is over
+      removeBoard(id);
+      set({ confirmLeave: false });
+      // After a problem at the relay (or in 8th Rank) the game stays saved, to return to later.
+      if (s && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped")) {
+        const saved = {
+          role: s.role,
+          game: s.game,
+          setup: roomOf(s),
+          you: s.you,
+          startedAt: s.roomStartedAt ?? 0,
+          onlineGameId: s.onlineGameId,
+        };
+        set({ kept: [...get().kept, { id, name: b.name, saved, running: false }] });
+      }
+      // Nothing more to tell Rust when the room is over.
+      if (s ? s.ended : b.waiting?.end) return;
       await online()
-        .leave()
+        .leave(id)
         .catch((err: unknown) => console.warn("could not leave the online game:", message(err)));
     },
 
@@ -1185,45 +1486,43 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         .catch((err: unknown) => console.warn("could not close the window:", message(err)));
     },
 
-    dismissFlagCancelled() {
-      const s = get().session;
-      if (s) set({ session: { ...s, flagCancelled: false } });
+    dismissFlagCancelled(id) {
+      const s = sessionOf(id);
+      if (s) setSession(id, { ...s, flagCancelled: false });
     },
 
-    sendChat(typed) {
-      const s = get().session;
-      if (!s || s.ended || !chatIsOpen(get().chatConsent)) return false;
+    sendChat(id, typed) {
+      const s = sessionOf(id);
+      if (id === null || !s || s.ended || !chatIsOpen(get().boards[id]?.chatConsent ?? null)) return false;
       const text = chatToSend(typed);
       if (text === null) return false;
       const last = s.chat.lastSentAt;
       if (last !== null && monotonic() - last < CHAT_GAP_MS) {
-        set({ session: { ...s, chat: { ...s.chat, error: "Wait a second between chat messages." } } });
+        setSession(id, { ...s, chat: { ...s.chat, error: "Wait a second between chat messages." } });
         return false;
       }
       chatKeys += 1;
       const key = chatKeys;
       const game = s.game;
       /** Changes the chat of the room still open (whatever game it is at now). */
-      const update = (change: (c: ChatState) => ChatState) => {
-        const now = get().session;
-        if (now && now.role === s.role && now.roomStartedAt === s.roomStartedAt) {
-          set({ session: { ...now, chat: change(now.chat) } });
-        }
-      };
-      set({
-        session: {
-          ...s,
-          chat: {
-            ...s.chat,
-            pending: [...s.chat.pending, { key, game, text, seq: null }],
-            error: null,
-            unsent: null,
-            lastSentAt: monotonic(),
-          },
+      const update = (change: (c: ChatState) => ChatState) =>
+        patch(id, (b) =>
+          b.session && b.session.role === s.role && b.session.roomStartedAt === s.roomStartedAt
+            ? { session: { ...b.session, chat: change(b.session.chat) } }
+            : null,
+        );
+      setSession(id, {
+        ...s,
+        chat: {
+          ...s.chat,
+          pending: [...s.chat.pending, { key, game, text, seq: null }],
+          error: null,
+          unsent: null,
+          lastSentAt: monotonic(),
         },
       });
       online()
-        .send({ type: "chat", text })
+        .send(id, { type: "chat", text })
         .then(
           ({ seq }) =>
             update((c) => {
@@ -1249,28 +1548,25 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       return true;
     },
 
-    async pressChat(action) {
-      set({ chatBusy: true, chatPressError: null });
+    async pressChat(id, action) {
+      setChatPress(id, { busy: true, error: null });
       try {
-        await online().chat(action);
-        set({ chatBusy: false });
+        if (id === null || !get().boards[id]) throw new Error("No online game is running.");
+        await online().chat(id, action);
+        setChatPress(id, { busy: false });
       } catch (err) {
-        set({ chatBusy: false, chatPressError: message(err) });
+        setChatPress(id, { busy: false, error: message(err) });
       }
     },
 
-    setChatExpanded(expanded) {
-      const s = get().session;
-      if (s) set({ session: { ...s, chat: { ...s.chat, expanded, unread: expanded ? 0 : s.chat.unread } } });
+    setChatExpanded(id, expanded) {
+      const s = sessionOf(id);
+      if (s) setSession(id, { ...s, chat: { ...s.chat, expanded, unread: expanded ? 0 : s.chat.unread } });
     },
 
-    takeUnsentChat() {
-      const s = get().session;
-      if (s?.chat.unsent) set({ session: { ...s, chat: { ...s.chat, unsent: null } } });
-    },
-
-    setSavedId(game, id) {
-      updateSession(game, (s) => ({ ...s, savedId: id }));
+    takeUnsentChat(id) {
+      const s = sessionOf(id);
+      if (s?.chat.unsent) setSession(id, { ...s, chat: { ...s.chat, unsent: null } });
     },
   };
 });

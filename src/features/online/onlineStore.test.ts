@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { mockCommands } from "@/lib/bindings";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
+import { oneBoard } from "@/test/onlineOneBoard";
 import {
   type OnlineBackend,
   type OnlineEvent,
@@ -16,23 +17,29 @@ import { boardOfFen } from "./board";
 
 const FEN_AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
 
-import { codeHint } from "./messages";
+import { codeHint, endMessage } from "./messages";
+import { onlineGameInput } from "./onlineService";
 import {
+  type Board,
   chatShown,
   chatWithLog,
   clockShown,
   gameSetup,
   isFinal,
   newChat,
+  nextYourMove,
   onlineGameInProgress,
+  type Session,
   setMonotonicClock,
   shownState,
   stampedState,
   useOnlineStore,
+  yourMoveCount,
   yourTimeLeft,
 } from "./onlineStore";
 
-const store = () => useOnlineStore.getState();
+/** The store as one game sees it (the main board): only the calls are mapped (src/test/onlineOneBoard.ts). */
+const store = oneBoard;
 const session = () => {
   const s = store().session;
   if (!s) throw new Error("no session");
@@ -489,7 +496,7 @@ describe("the game", () => {
     // Rust takes each message and never answers: what the window sends stays on its way.
     setOnlineBackend({
       ...backend,
-      send: (m) => {
+      send: (_id, m) => {
         said.push(m);
         return new Promise<never>(() => {});
       },
@@ -774,6 +781,7 @@ describe("the game", () => {
         you: "white",
         setup: { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" },
         startedAt: 1,
+        onlineGameId: "9f86d081884c7d659a2feaa0c55ad015",
       },
       store().flow,
     );
@@ -867,12 +875,11 @@ describe("leaving and coming back", () => {
     await store().loadSaved();
     const saved = store().saved;
     expect(saved).toMatchObject({ role: "creator", game: 1, you: "white" });
-    await useSettingsStore
-      .getState()
-      .update("onlineSavedGame", { startedAt: saved?.startedAt ?? 0, game: 1, id: "row-7" });
     await store().returnToGame();
     await settle(40);
-    expect(session().savedId).toBe("row-7");
+    // Its row is found again by the game's id, as Rust gives it.
+    expect(saved?.onlineGameId).toMatch(/^[0-9a-f]{32}$/);
+    expect(session().onlineGameId).toBe(saved?.onlineGameId);
     expect(sans()).toEqual(["e4", "e5"]);
     expect(store().connection.state).toBe("connected");
     expect(hooks.calls().resume).toBe(1);
@@ -901,7 +908,7 @@ describe("leaving and coming back", () => {
     await store().loadSaved();
     expect(store().saved).toBeNull();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    setOnlineBackend({ ...backend, saved: () => Promise.reject(new Error("disk")) });
+    setOnlineBackend({ ...backend, games: () => Promise.reject(new Error("disk")) });
     await store().loadSaved();
     expect(warn).toHaveBeenCalled();
   });
@@ -1238,5 +1245,464 @@ describe("helpers", () => {
     const event: OnlineEvent = { type: "joining" };
     store().handle(event, store().flow - 1);
     expect(store().create).toEqual({ step: "form" });
+  });
+});
+
+describe("several games in Rust, one shown here (docs/online-multi-game-plan.md, phase 1)", () => {
+  const OTHER = "ffffffffffffffffffffffffffffffff";
+  const SETUP = { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" as const };
+
+  /** A stand-in whose `create` hands back its channel, to speak on it as Rust would. */
+  function capturing(): {
+    channel: () => (e: import("./backend").GameEvent) => void;
+    ids: string[];
+    left: string[];
+  } {
+    let channel: ((e: import("./backend").GameEvent) => void) | null = null;
+    const ids: string[] = [];
+    const left: string[] = [];
+    let n = 0;
+    setOnlineBackend({
+      ...backend,
+      create: async (_setup, onEvent) => {
+        channel = onEvent;
+        n += 1;
+        const id = n.toString(16).padStart(32, "a");
+        ids.push(id);
+        return id;
+      },
+      leave: async (id) => {
+        left.push(id);
+      },
+    });
+    return {
+      channel: () => {
+        if (!channel) throw new Error("no channel");
+        return channel;
+      },
+      ids,
+      left,
+    };
+  }
+
+  it("follows the game it made: events of another game or of an older life are dropped, a newer life is taken", async () => {
+    const rust = capturing();
+    store().openDialog();
+    await settle(40);
+    await store().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    const id = rust.ids[0] as string;
+    expect(store().gameId).toBe(id);
+    const send = rust.channel();
+    send({
+      game: id,
+      life: 1,
+      event: { type: "waiting", code: "7KQ2-M9XA-3FD8", expiresAt: 1, reason: "new" },
+    });
+    expect(store().create).toMatchObject({ step: "waiting", code: "7KQ2-M9XA-3FD8" });
+    // A late event of another game (one this window no longer shows): dropped, nothing changes.
+    send({
+      game: OTHER,
+      life: 1,
+      event: { type: "waiting", code: "0000-0000-0000", expiresAt: 2, reason: "wrongCode" },
+    });
+    expect(store().create).toMatchObject({ step: "waiting", code: "7KQ2-M9XA-3FD8", reason: "new" });
+    expect(store().dropped).toBe(1);
+    // Rust restarted the game's task from its file: life 2 is taken, life 1 is then old.
+    send({
+      game: id,
+      life: 2,
+      event: { type: "waiting", code: "7KQ2-M9XA-3FD8", expiresAt: 3, reason: "friendLeft" },
+    });
+    expect(store().life).toBe(2);
+    expect(store().create).toMatchObject({ reason: "friendLeft" });
+    send({
+      game: id,
+      life: 1,
+      event: { type: "waiting", code: "1111-1111-1111", expiresAt: 4, reason: "new" },
+    });
+    expect(store().create).toMatchObject({ code: "7KQ2-M9XA-3FD8", reason: "friendLeft" });
+    expect(store().dropped).toBe(2);
+  });
+
+  it("takes the first event's game as its own when it comes before Rust's answer", async () => {
+    let channel: ((e: import("./backend").GameEvent) => void) | null = null;
+    const id = "1".repeat(32);
+    setOnlineBackend({
+      ...backend,
+      create: (_setup, onEvent) => {
+        channel = onEvent;
+        // Rust's first event (the code) comes before the command's answer.
+        onEvent({
+          game: id,
+          life: 1,
+          event: { type: "waiting", code: "7KQ2-M9XA-3FD8", expiresAt: 1, reason: "new" },
+        });
+        return Promise.resolve(id);
+      },
+    });
+    store().openDialog();
+    await settle(40);
+    await store().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    expect(store().gameId).toBe(id);
+    expect(store().create).toMatchObject({ step: "waiting", code: "7KQ2-M9XA-3FD8" });
+    expect(channel).not.toBeNull();
+  });
+
+  it("gives up a game whose id came only after the dialog closed", async () => {
+    let answer: (id: string) => void = () => undefined;
+    const left: string[] = [];
+    setOnlineBackend({
+      ...backend,
+      create: () => new Promise((done) => (answer = done)),
+      leave: async (id) => {
+        left.push(id);
+      },
+    });
+    store().openDialog();
+    await settle(40);
+    const making = store().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    store().closeDialog();
+    // Nothing to leave yet: Rust has not said which game.
+    expect(left).toEqual([]);
+    answer("2".repeat(32));
+    await making;
+    expect(left).toEqual(["2".repeat(32)]);
+    expect(store().gameId).toBeNull();
+  });
+
+  it("names its game in every command, and drops what comes for a game it left", async () => {
+    await createdGame();
+    const id = store().gameId as string;
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    const seen: [string, string][] = [];
+    setOnlineBackend({
+      ...backend,
+      send: (gid, m) => {
+        seen.push([gid, m.type]);
+        return backend.send(gid, m);
+      },
+      chat: (gid, a) => {
+        seen.push([gid, `chat:${a}`]);
+        return backend.chat(gid, a);
+      },
+      leave: (gid) => {
+        seen.push([gid, "leave"]);
+        return backend.leave(gid);
+      },
+    });
+    expect(store().tryMove("e2", "e4")).toBe("played");
+    await store().pressChat("invite");
+    store().resign();
+    await settle();
+    const flow = store().flow;
+    await store().leave();
+    expect(seen.map(([gid]) => gid)).toEqual([id, id, id, id]);
+    expect(seen.map(([, what]) => what)).toEqual(["move", "chat:invite", "resign", "leave"]);
+    expect(store().gameId).toBeNull();
+    // A late event of the game left, on its old channel: dropped.
+    const before = store().dropped;
+    store().take({ game: id, life: 1, event: { type: "friend", here: false, lost: false, since: 1 } }, flow);
+    store().take({ game: id, life: 1, event: { type: "ended", reason: { kind: "friendLeft" } } }, flow);
+    expect(store().session).toBeNull();
+    expect(store().gameId).toBeNull();
+    expect(store().dropped).toBe(before + 2);
+  });
+
+  it("follows the game Rust reconnected at start, hidden, with its own Games row; Return shows it", async () => {
+    install("online=running");
+    const asked: string[] = [];
+    const real = backend;
+    const [game] = await real.games();
+    const id = game?.id as string;
+    setOnlineBackend({
+      ...real,
+      games: async () => [
+        // A code still waiting for its friend has nothing to return to: not followed.
+        { id: "3".repeat(32), name: "7KQ2", running: true, over: false, saved: null, life: 1 },
+        ...(await real.games()),
+      ],
+      resume: (gid, onEvent) => {
+        asked.push(gid);
+        return real.resume(gid, onEvent);
+      },
+    });
+    await store().loadSaved();
+    await settle(60);
+    // Followed at once, hidden: its moves, its row, and an update waits for it.
+    expect(asked).toEqual([id]);
+    expect(store().gameId).toBe(id);
+    expect(session().hidden).toBe(true);
+    // Its own Games row: found by the game's id, as Rust gives it.
+    expect(game?.saved?.onlineGameId).toMatch(/^[0-9a-f]{32}$/);
+    expect(session().onlineGameId).toBe(game?.saved?.onlineGameId);
+    expect(sans()).toEqual(["e4", "e5"]);
+    expect(onlineGameInProgress(store())).toBe(true);
+    await store().returnToGame();
+    expect(session().hidden).toBe(false);
+    expect(store().saved).toBeNull();
+    // Shown, not resumed again.
+    expect(asked).toEqual([id]);
+  });
+
+  it("takes the end of a game that ended before the window looked: its Games row says how it ended", async () => {
+    install("online=saved");
+    const real = backend;
+    const [game] = await real.games();
+    const id = game?.id as string;
+    setOnlineBackend({
+      ...real,
+      // Rust lists it over, with what its file held (review 2).
+      games: async () => [{ ...(game as NonNullable<typeof game>), running: false, over: true }],
+      resume: async (gid, onEvent) => {
+        await real.resume(gid, onEvent);
+        onEvent({ game: gid, life: 1, event: { type: "ended", reason: { kind: "friendLeft" } } });
+      },
+    });
+    await store().loadSaved();
+    await settle(60);
+    expect(store().gameId).toBe(id);
+    expect(session().hidden).toBe(true);
+    expect(session().ended).toEqual({ kind: "friendLeft" });
+    const row = onlineGameInput(session());
+    expect(row?.plyCount).toBe(2);
+    expect(row?.termination).toBe(endMessage({ kind: "friendLeft" }, true));
+  });
+
+  it("Leave it gives up the game Rust reconnected at start, by its id", async () => {
+    install("online=running");
+    const [game] = await backend.games();
+    await store().loadSaved();
+    await settle(60);
+    await store().leaveSaved();
+    expect(hooks.calls().leave).toBe(1);
+    expect(store().session).toBeNull();
+    expect(store().saved).toBeNull();
+    expect(store().gameId).toBeNull();
+    expect(game?.id).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("gives up a join whose id came after the box was left, and says so when no game is followed", async () => {
+    let answer: (id: string) => void = () => undefined;
+    const left: string[] = [];
+    setOnlineBackend({
+      ...backend,
+      join: () => new Promise((done) => (answer = done)),
+      leave: async (id) => {
+        left.push(id);
+      },
+    });
+    store().openDialog();
+    await settle(40);
+    const joining = store().joinGame("03RJ-0XDW-T5HA");
+    store().joinAgain();
+    answer("4".repeat(32));
+    await joining;
+    expect(left).toEqual(["4".repeat(32)]);
+    expect(store().gameId).toBeNull();
+    // With no game followed, presses that need one say so and ask Rust nothing.
+    await store().pressChat("invite");
+    expect(store().chatPressError).toBe("No online game is running.");
+    expect(store().sendChat("hello")).toBe(false);
+  });
+
+  it("leaves a code the dialog closes on, by its id, once and no more", async () => {
+    const rust = capturing();
+    store().openDialog();
+    await settle(40);
+    await store().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    const id = rust.ids[0] as string;
+    rust.channel()({
+      game: id,
+      life: 1,
+      event: { type: "waiting", code: "7KQ2-M9XA-3FD8", expiresAt: 1, reason: "new" },
+    });
+    store().closeDialog();
+    await settle();
+    expect(rust.left).toEqual([id]);
+    expect(store().gameId).toBeNull();
+    // Its late events are not this window's any more.
+    rust.channel()({ game: id, life: 1, event: { type: "ended", reason: { kind: "left" } } });
+    expect(store().create).toEqual({ step: "form" });
+  });
+
+  it("an invitation's Join with no game followed fails plainly", async () => {
+    useOnlineStore.setState({
+      join: { step: "invitation", code: "03RJ-0XDW-T5HA", setup: gameSetup(SETUP, 1), you: "black" },
+      dialogGame: null,
+    });
+    await store().acceptJoin();
+    expect(store().join).toMatchObject({ step: "failed", message: "No online game is running." });
+  });
+});
+
+describe("several boards (docs/online-multi-game-plan.md §15)", () => {
+  const s = () => useOnlineStore.getState();
+  /** Makes a board through the dialog (5+3, you `color`) that the friend joins: its id. */
+  async function board(color: "white" | "black", name: string | null = null): Promise<string> {
+    s().openDialog();
+    await settle(40);
+    await s().createGame({ timeControl: { minutes: 5, increment: 3 }, color }, name);
+    await settle();
+    hooks.friendJoins();
+    await settle();
+    return hooks.ids().at(-1) as string;
+  }
+  /** The friend of board `n` (the order they were made) moves. */
+  async function friendMoves(n: number, uci: string): Promise<void> {
+    hooks.select(n);
+    hooks.friendMove(uci);
+    await settle();
+  }
+
+  it("counts the boards waiting for your move", async () => {
+    await board("white");
+    await board("black");
+    await board("black");
+    expect(yourMoveCount(s())).toBe(1);
+    await friendMoves(2, "e2e4");
+    expect(yourMoveCount(s())).toBe(2);
+    // Your move made on the first: one fewer; a finished board never counts.
+    s().tryMove(hooks.ids()[0] as string, "e2", "e4");
+    await settle();
+    expect(yourMoveCount(s())).toBe(1);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    expect(yourMoveCount(s())).toBe(0);
+  });
+
+  it("keeps the order: making, finishing and closing boards never moves the others, nor the main board", async () => {
+    const [a, b, c] = [await board("white"), await board("white"), await board("white")];
+    expect(s().order).toEqual([a, b, c]);
+    s().show(a);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    expect(s().order).toEqual([a, b, c]);
+    expect(s().main).toBe(a);
+    // A code kept waiting on its board (Done), whose friend comes later: it starts where it is.
+    s().openDialog();
+    await settle(40);
+    await s().createGame({ timeControl: { minutes: 5, increment: 3 }, color: "white" });
+    await settle();
+    s().keepWaiting();
+    const d = hooks.ids().at(-1) as string;
+    expect(s().order).toEqual([a, b, c, d]);
+    hooks.friendJoins();
+    await settle();
+    expect(s().boards[d]?.session).not.toBeNull();
+    expect(s().main).toBe(a);
+    await s().leave(b);
+    expect(s().order).toEqual([a, c, d]);
+    expect(s().main).toBe(a);
+  });
+
+  it("Next: your move goes to the next board after the main one, in order, round to the first", async () => {
+    const [a, b, c, d] = [
+      await board("black"),
+      await board("white"),
+      await board("black"),
+      await board("white"),
+    ];
+    s().show(c);
+    expect(nextYourMove(s())).toBe(d);
+    s().showNextYourMove();
+    expect(s().main).toBe(d);
+    expect(nextYourMove(s())).toBe(b);
+    await friendMoves(1, "e2e4");
+    expect(nextYourMove(s())).toBe(a);
+    s().show(b);
+    s().tryMove(b, "e2", "e4");
+    await settle();
+    s().tryMove(d, "e2", "e4");
+    await settle();
+    // Only the main board waits for you: Next has nowhere to go.
+    s().show(a);
+    expect(nextYourMove(s())).toBeNull();
+    s().showNextYourMove();
+    expect(s().main).toBe(a);
+  });
+
+  it("closing the main board makes the next one in order the main one (after the last: the first)", async () => {
+    const [a, b, c] = [await board("white"), await board("white"), await board("white")];
+    for (const n of [1, 2, 3]) {
+      hooks.select(n);
+      hooks.friendResigns();
+    }
+    await settle();
+    s().show(b);
+    await s().leave(b);
+    expect(s().main).toBe(c);
+    await s().leave(c);
+    expect(s().main).toBe(a);
+    await s().leave(a);
+    expect(s().main).toBeNull();
+    expect(s().order).toEqual([]);
+  });
+
+  it("drops what comes late for a closed board: no board comes back, nothing is shown", async () => {
+    const [a, b] = [await board("white"), await board("white")];
+    const channel: { send?: (e: import("./backend").GameEvent) => void } = {};
+    // Rust's channel of board b, as it was: a late event of its game after it was closed.
+    const flow = s().boards[b]?.flow ?? -1;
+    channel.send = (e) => s().take(e, flow);
+    hooks.select(2);
+    hooks.friendResigns();
+    await settle();
+    await s().leave(b);
+    const dropped = s().dropped;
+    channel.send({ game: b, life: 1, event: { type: "friend", here: false, lost: false, since: 1 } });
+    channel.send({
+      game: b,
+      life: 1,
+      event: { type: "log", game: 1, entries: [], settled: true, horizon: 1, friendBoard: null },
+    });
+    expect(s().boards[b]).toBeUndefined();
+    expect(s().order).toEqual([a]);
+    expect(s().dropped).toBe(dropped + 2);
+  });
+
+  it("a move keeps the id of the board it was made on, even when another board is picked right after", async () => {
+    const [a, b] = [await board("white"), await board("white")];
+    const sentTo: string[] = [];
+    setOnlineBackend({
+      ...backend,
+      send: (id, m) => {
+        sentTo.push(id);
+        return backend.send(id, m);
+      },
+    });
+    expect(s().main).toBe(b);
+    expect(s().tryMove(b, "e2", "e4")).toBe("played");
+    s().show(a);
+    await settle();
+    expect(sentTo).toEqual([b]);
+    expect(shownState(s().boards[b]?.session as Session).game.moves.map((m) => m.san)).toEqual(["e4"]);
+    expect(shownState(s().boards[a]?.session as Session).game.moves).toEqual([]);
+    // A promotion choice open on a board is dropped when another is picked: nothing is sent.
+    useOnlineStore.setState({
+      boards: {
+        ...s().boards,
+        [a]: {
+          ...(s().boards[a] as Board),
+          session: { ...(s().boards[a]?.session as Session), promotion: { from: "b7", to: "b8" } },
+        },
+      },
+    });
+    s().show(a);
+    s().show(b);
+    expect(s().boards[a]?.session?.promotion).toBeNull();
+    expect(sentTo).toEqual([b]);
+  });
+
+  it("names a board as typed, else by the code's first group; a rename shows at once", async () => {
+    const named = await board("white", "  Tuesday blitz ");
+    expect(s().boards[named]?.name).toBe("Tuesday blitz");
+    const plain = await board("white");
+    expect(s().boards[plain]?.name).toMatch(/^[0-9A-Z]{4}$/);
+    await s().rename(plain, "Rahul 2");
+    expect(s().boards[plain]?.name).toBe("Rahul 2");
+    await expect(s().rename(plain, "x".repeat(41))).rejects.toMatchObject({ message: /at most 40/ });
+    expect(s().boards[plain]?.name).toBe("Rahul 2");
   });
 });

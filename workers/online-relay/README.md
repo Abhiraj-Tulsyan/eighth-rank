@@ -10,7 +10,8 @@ daily health numbers it keeps are in
 [docs/online-relay-stats.md](../../docs/online-relay-stats.md).
 
 - `src/index.ts`: the Worker: checks each connection (path, method, upgrade,
-  per-address limit, protocol version, subprotocol), `GET /v1/stats`.
+  per-address limits: `/resume` has its own, protocol version, subprotocol),
+  `GET /v1/stats`.
 - `src/room.ts`: the `Room` Durable Object, one per room: seats, code life, join
   attempts, frame sizes and rate, stamps, receipts, tickets, resume. No storage,
   no alarms: everything lives in the WebSockets' attachments (hibernation API).
@@ -45,6 +46,13 @@ pnpm exec biome check workers
   about 10 s), the Rate Limiting binding and SQLite. Nothing reaches Cloudflare.
 - `test/client.ts` is a small fake app that speaks the contract; the Rust client
   can be checked against the same scenarios.
+- **Isolation between rooms** (several games at once, 0.8.0): `test/isolation.ts`
+  (on the model and in workerd, names starting `isolation:`) and
+  `test/isolation-model.test.ts` inject one problem into ONE room (a dead or slow
+  socket, a restart, an unexpected error, a race for a seat, a close) or into
+  what rooms share (the Budget, the per-address limits, the Worker) and check
+  that every other room carries on exactly. The problems come from what others
+  hit in the field: [docs/online-testing.md](../../docs/online-testing.md) §8.
 
 Why Miniflare and not `@cloudflare/vitest-pool-workers`: the pool's newest version
 (0.23.0) needs Vitest 4, while this repository runs Vitest 5, and it bundles an
@@ -128,6 +136,16 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   new `RELAY_SECRET`; after 12 hours (the longest room life) delete
   `RELAY_SECRET_OLD`. Running games keep their tickets and receipts.
 - A new `RATE_SALT` only restarts the per-address counts.
+- **Per-address limits** (`[[ratelimits]]` in `wrangler.toml`, nothing to create
+  on Cloudflare: a `namespace_id` is any number not used by another rate limit
+  in the account): `RATE_LIMITER` (namespace 1002) allows 30 new connections a
+  minute per address to `/create` and `/join`, `RESUME_LIMITER` (1003) 120 to
+  `/resume`. The error relay uses 1001; keep each number to one binding
+  (bindings that share a namespace share their counters). Deploy the relay with
+  `RESUME_LIMITER` before an app that plays several games at once (older apps
+  are not affected). `closes.4429.resume` in the daily numbers shows whether the
+  `/resume` limit is ever reached; `errors.noResumeLimiter` that the binding is
+  missing (resumes then use `RATE_LIMITER`'s limit, on a key of their own).
 - Limits: `DAILY_GAME_CAP` and the request budget are `[vars]` in `wrangler.toml`.
   When Cloudflare confirms that 20 incoming WebSocket messages count as one
   request on the free plan (design decision 7), set `MESSAGES_PER_REQUEST = "20"`

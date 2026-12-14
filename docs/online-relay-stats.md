@@ -71,6 +71,7 @@ number it keeps, how they are counted, and how to read them.
 | `resumes.replaced` | old connections replaced by a resume (4001) |
 | `closes.1000`, `closes.1001`, `closes.1005`, `closes.1006`, `closes.other` | sockets closed by the app or the network, by code (1000 also when the relay closes after `cancel` or `failed`) |
 | `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
+| `closes.4429.create`, `closes.4429.join`, `closes.4429.resume`, `closes.4429.other` | of `closes.4429`, by the endpoint the per-address limit refused: `/create` and `/join` share a limit of 30 a minute, `/resume` has its own of 120 (so reconnects of several games at once are not refused); `other` is any other path (on the limit of create and join). They add up to `closes.4429`; days before this split was deployed have only the total. A `closes.4429.resume` above 0 means some network reconnected more than 120 times in a minute. |
 | **Frames** | |
 | `frames.handshake` | handshake frames forwarded |
 | `frames.late` | a creator's handshake frames, `start` or `failed` for a join attempt that had just ended (dropped quietly) |
@@ -104,6 +105,7 @@ number it keeps, how they are counted, and how to read them.
 | `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
 | `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused the question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s: the meter alone decides until a fresh measure |
 | `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
+| `errors.noResumeLimiter` | a resume checked against `RATE_LIMITER` (under a key of its own) because the `RESUME_LIMITER` binding is missing: games in play still come back, at that limit; add the binding (`wrangler.toml`) |
 
 ## Reading them
 
@@ -121,8 +123,9 @@ pnpm relay:stats --from 2026-12-01 --to 2026-12-12
 (default `~/.secrets/eighth-rank/online-relay-stats-token`, or `--key-file`),
 never contains or prints one, and prints one line per UTC day (games, ended,
 connections, messages, calls, measured requests, share of the allowance), then
-each day's closes by code and errors by kind (`--help` for the rest). The raw
-answer:
+each day's closes by code and errors by kind (`--help` for the rest). A close
+code counted by endpoint too shows its split after it, as in
+`4429×3 (create×1 join×1 resume×1)`. The raw answer:
 
 ```sh
 curl -H "Authorization: Bearer $STATS_TOKEN" \

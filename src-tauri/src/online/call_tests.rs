@@ -256,9 +256,9 @@ fn replayed_late_or_foreign_call_messages_change_nothing() {
             call: HIGHER,
             why: CallEndWhy::HangUp,
         },
-        CallMessage::Mute {
+        CallMessage::Pause {
             call: HIGHER,
-            muted: true,
+            paused: true,
         },
         // Our own call's accept again (a resend that came twice).
         CallMessage::Accept { call: A },
@@ -269,9 +269,9 @@ fn replayed_late_or_foreign_call_messages_change_nothing() {
         let out = peer(&mut c, 100, m);
         assert_eq!(acts(&out), vec![], "{m:?}");
         assert_eq!(phase(&c), CallPhase::InCall, "{m:?}");
-        assert!(!c.view().friend_muted, "{m:?}");
+        assert!(!c.view().friend_paused, "{m:?}");
     }
-    // Idle: accept, decline, end and mute of a call that is over do nothing.
+    // Idle: accept, decline, end and pause of a call that is over do nothing.
     let mut c = ready();
     for m in [
         CallMessage::Decline { call: A },
@@ -279,9 +279,9 @@ fn replayed_late_or_foreign_call_messages_change_nothing() {
             call: A,
             why: CallEndWhy::Failed,
         },
-        CallMessage::Mute {
+        CallMessage::Pause {
             call: A,
-            muted: true,
+            paused: true,
         },
     ] {
         let out = peer(&mut c, 0, m);
@@ -510,34 +510,107 @@ fn signals_go_between_the_voice_channel_and_the_relay_under_the_calls_tag() {
 }
 
 #[test]
-fn mute_keeps_the_call_and_tells_the_friend() {
+fn voice_off_keeps_the_call_and_tells_the_friend() {
     let mut c = in_call();
-    let out = press(&mut c, 40, CallAction::Mute);
+    let out = press(&mut c, 40, CallAction::VoiceOff);
     assert_eq!(
         acts(&out),
         vec![
-            CallOutput::Mute(true),
-            CallOutput::SendPeer(CallMessage::Mute {
+            CallOutput::Silent(true),
+            CallOutput::SendPeer(CallMessage::Pause {
                 call: A,
-                muted: true
+                paused: true
             })
         ]
     );
-    assert!(c.view().muted);
+    assert!(c.view().paused);
     // Pressing it twice sends nothing more.
-    assert_eq!(acts(&press(&mut c, 41, CallAction::Mute)), vec![]);
-    press(&mut c, 42, CallAction::Unmute);
-    assert!(!c.view().muted);
+    assert_eq!(acts(&press(&mut c, 41, CallAction::VoiceOff)), vec![]);
+    press(&mut c, 42, CallAction::VoiceOn);
+    assert!(!c.view().paused);
     peer(
         &mut c,
         43,
-        CallMessage::Mute {
+        CallMessage::Pause {
             call: A,
-            muted: true,
+            paused: true,
         },
     );
-    assert!(c.view().friend_muted);
+    assert!(c.view().friend_paused);
     assert_eq!(phase(&c), CallPhase::InCall);
+}
+
+#[test]
+fn the_call_sounds_only_while_both_sides_have_their_voice_on() {
+    let mut c = in_call();
+    let pause = |paused| CallMessage::Pause { call: A, paused };
+    // The friend pauses: silent both ways here too, at once.
+    assert_eq!(
+        acts(&peer(&mut c, 40, pause(true))),
+        vec![CallOutput::Silent(true)]
+    );
+    assert!(c.view().friend_paused && !c.view().paused);
+    // We pause as well: already silent; the friend is told.
+    assert_eq!(
+        acts(&press(&mut c, 41, CallAction::VoiceOff)),
+        vec![CallOutput::SendPeer(pause(true))]
+    );
+    // The friend comes back: still silent, ours is off (only we turn it on).
+    assert_eq!(acts(&peer(&mut c, 42, pause(false))), vec![]);
+    assert!(c.view().paused && !c.view().friend_paused);
+    // Ours back on: sound both ways.
+    assert_eq!(
+        acts(&press(&mut c, 43, CallAction::VoiceOn)),
+        vec![
+            CallOutput::Silent(false),
+            CallOutput::SendPeer(pause(false))
+        ]
+    );
+    assert!(!c.view().paused && !c.view().friend_paused);
+    // Voice on when it is on already: nothing.
+    assert_eq!(acts(&press(&mut c, 44, CallAction::VoiceOn)), vec![]);
+    // A pause stays through the friend's state messages repeated (a resend).
+    peer(&mut c, 45, pause(true));
+    assert_eq!(acts(&peer(&mut c, 46, pause(true))), vec![]);
+    assert_eq!(phase(&c), CallPhase::InCall);
+    // Hanging up while paused ends the call as ever.
+    let out = press(&mut c, 47, CallAction::HangUp);
+    assert!(acts(&out).contains(&CallOutput::Leave));
+    assert_eq!(phase(&c), CallPhase::Idle);
+}
+
+#[test]
+fn what_a_call_holds_of_the_apps_one_voice() {
+    use crate::online::call::VoiceHold;
+    let mut c = ready();
+    assert_eq!(c.voice_hold(), VoiceHold::None);
+    press(&mut c, 0, CallAction::Talk);
+    assert_eq!(c.voice_hold(), VoiceHold::Calling, "asking the relay");
+    relay(&mut c, 10, VoiceIn::Ready { tag: tag(&A) });
+    assert_eq!(c.voice_hold(), VoiceHold::Calling, "ringing at the friend");
+    let mut c = in_call();
+    assert_eq!(c.voice_hold(), VoiceHold::On);
+    // Paused by the friend: our voice is still on (only we can turn it off).
+    peer(
+        &mut c,
+        40,
+        CallMessage::Pause {
+            call: A,
+            paused: true,
+        },
+    );
+    assert_eq!(c.voice_hold(), VoiceHold::On);
+    press(&mut c, 41, CallAction::VoiceOff);
+    assert_eq!(c.voice_hold(), VoiceHold::None);
+    press(&mut c, 42, CallAction::HangUp);
+    assert_eq!(c.voice_hold(), VoiceHold::None);
+    // A call ringing here holds nothing until Accept.
+    let mut c = ready();
+    peer(&mut c, 0, CallMessage::Request { call: B });
+    assert_eq!(phase(&c), CallPhase::Ringing);
+    assert_eq!(c.voice_hold(), VoiceHold::None);
+    press(&mut c, 1, CallAction::Accept);
+    assert_eq!(c.voice_hold(), VoiceHold::On);
 }
 
 #[test]
@@ -705,9 +778,9 @@ fn a_dropped_relay_link_keeps_the_call_and_its_messages_wait() {
     assert_eq!(c.view().notice, None);
     // Talk is not offered meanwhile (a new call needs the relay)…
     assert_eq!(c.view().available, CallAvailability::No);
-    // …but Mute works (sealed messages are resent when the link is back).
-    let out = press(&mut c, 61, CallAction::Mute);
-    assert!(acts(&out).contains(&CallOutput::Mute(true)));
+    // …but Voice off works (sealed messages are resent when the link is back).
+    let out = press(&mut c, 61, CallAction::VoiceOff);
+    assert!(acts(&out).contains(&CallOutput::Silent(true)));
     // Hanging up while the link is down: the channel closes now, the
     // relay is told when it is back.
     let out = press(&mut c, 62, CallAction::HangUp);
@@ -952,16 +1025,16 @@ fn the_friends_voice_not_arriving_is_said_and_the_friend_reconnects() {
     // Heard again: the line goes.
     media(&mut c, now + 1, MediaEvent::Hearing(true));
     assert!(!c.view().not_arriving);
-    // A muted friend's app still sends a small update every 400 ms: nothing
+    // A paused friend's app still sends a small update every 400 ms: nothing
     // arriving then is a fault too, and the friend is asked; the window
-    // shows "muted", not "not arriving".
+    // shows "paused", not "not arriving".
     let mut c = in_call();
     peer(
         &mut c,
         100,
-        CallMessage::Mute {
+        CallMessage::Pause {
             call: A,
-            muted: true,
+            paused: true,
         },
     );
     media(&mut c, 101, MediaEvent::Hearing(false));
@@ -971,7 +1044,7 @@ fn the_friends_voice_not_arriving_is_said_and_the_friend_reconnects() {
         vec![CallOutput::SendPeer(CallMessage::Reconnect { call: A })]
     );
     assert!(!c.view().not_arriving);
-    assert!(c.view().friend_muted);
+    assert!(c.view().friend_paused);
     // The friend's side: asked, it makes a new session at once.
     let mut f = in_call();
     let out = peer(&mut f, 300, CallMessage::Reconnect { call: A });
@@ -1137,8 +1210,8 @@ fn presses_that_do_not_fit_are_refused_and_change_nothing() {
         (CallAction::Accept, "There is no call to answer."),
         (CallAction::Decline, "There is no call to answer."),
         (CallAction::HangUp, "There is no call to hang up."),
-        (CallAction::Mute, "There is no call to mute."),
-        (CallAction::Unmute, "There is no call to mute."),
+        (CallAction::VoiceOff, "There is no call to turn on or off."),
+        (CallAction::VoiceOn, "There is no call to turn on or off."),
     ] {
         assert_eq!(c.handle(0, CallInput::Press(a)), Err(err.into()));
     }
@@ -1225,8 +1298,8 @@ fn any_input() -> impl Strategy<Value = CallInput> {
         Just(CallAction::Accept),
         Just(CallAction::Decline),
         Just(CallAction::HangUp),
-        Just(CallAction::Mute),
-        Just(CallAction::Unmute),
+        Just(CallAction::VoiceOff),
+        Just(CallAction::VoiceOn),
         Just(CallAction::Dismiss),
     ];
     let why = prop_oneof![
@@ -1240,7 +1313,7 @@ fn any_input() -> impl Strategy<Value = CallInput> {
         any_call().prop_map(|call| CallMessage::Accept { call }),
         any_call().prop_map(|call| CallMessage::Decline { call }),
         (any_call(), why).prop_map(|(call, why)| CallMessage::End { call, why }),
-        (any_call(), any::<bool>()).prop_map(|(call, muted)| CallMessage::Mute { call, muted }),
+        (any_call(), any::<bool>()).prop_map(|(call, paused)| CallMessage::Pause { call, paused }),
         any_call().prop_map(|call| CallMessage::Reconnect { call }),
     ];
     let voice = prop_oneof![

@@ -3,120 +3,78 @@
 > **Name.** The project is called **8th Rank**: the rank where a pawn becomes a queen, which
 > is also what the logo shows. Code identifiers can't start with a digit, so in code it is
 > `eighth-rank` (repository, package, binary) and the app identifier is `org.eighthrank.chess`.
-> The identifier decides where user data is stored, so it must never change after the first
-> public release.
+> The identifier decides where user data is stored, so it must never change.
 
 ## Goal
 
-The best open-source chess learning app: play, analyse and learn on your own
-computer, with no account and no server.
+The best open-source chess learning app: play, analyse and learn on your own computer, with
+no account, and play a friend online when you want to.
 
 ## Principles
 
-1. **Offline first.** Everything runs on the user's machine. There is no
-   telemetry. If any is ever added, it must be opt-in.
-2. **Any engine.** Stockfish ships with the app, and any UCI engine can be added.
-3. **User data is never lost.** Upgrades, migrations and crashes must not
-   destroy games or progress. See [database.md](database.md).
-4. **Every feature ships with tests.** See [testing.md](testing.md).
-5. **Desktop first** (Windows, macOS, Linux), then Android. iOS is undecided.
+1. **Offline first.** Everything but online play and calls runs on your computer. There is no
+   telemetry; error reports are sent only when you choose to.
+2. **Private online play.** No accounts. Games and chat with a friend go through a small relay
+   that only passes them on; calls go through Cloudflare Realtime. All of it is encrypted end
+   to end, so neither can read or hear it, and nothing is recorded.
+3. **Any engine.** Stockfish ships with the app, and any UCI engine can be added.
+4. **Your data is never lost.** Upgrades, migrations and crashes must not destroy games or
+   progress; a backup is made before every update. See [database.md](database.md).
+5. **Free.** Nothing is ever paid; donations help the project and unlock nothing.
+6. **Every feature ships with its tests**, including tests of the real app on every system.
+   See [testing.md](testing.md).
+7. **Desktop first** (Windows, macOS, Linux), then Android.
 
-## Version 1
+## What 8th Rank does today
 
-Each milestone ends with a working app and its own tests.
+Every release is on [GitHub](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases); the
+details are in the [CHANGELOG](../CHANGELOG.md).
 
-| Milestone | Contents | Status |
-|---|---|---|
-| **M1 Skeleton** | Repo, app shell, two-player board, Stockfish handshake, database with migration system and upgrade safety, all test layers, CI. See [milestones/M1.md](milestones/M1.md). | Done |
-| **M2 Play the computer** | 8 strength levels, colour choice, take-back, resign, draws by rule, game-over card. Two-step hints, eval bar, engine lines (1–5, depth 5–40) with a line preview, move feedback (best to blunder). Autosave and resume, saved games list, retention in years. Free board, step through moves. Sounds for moves, captures, castling, check and mate. Real-app tests (WebKitGTK, WebView2), Docker test image. | Done |
-| **M3 Game** | Move tree with side lines, PGN import, start from FEN, translation setup (i18n, English first) | Planned |
-| **M4 Analysis** | Analysis board page, review a saved game with feedback for every move, best-move arrows, coach mode | Planned |
-| **M5 Data** | Scheduled backups with rotation and restore | Planned |
-| **M6 Polish** | Focus / full-screen board, themes and piece sets, keyboard shortcuts, installers, auto-update, a download website (GitHub Pages) with the latest release | Planned |
+| Version | What it brought |
+|---|---|
+| **0.1.0** | Play Stockfish at 8 levels, a free board, two players on one board, an analysis board with engine lines and an eval bar, move feedback from best to blunder, saved games, sounds, a local database that upgrades safely. |
+| **0.3.0** | Updates from inside the app, with a backup first. About 290,000 puzzles by level and theme. Learn: board vision drills, the opening list, endgames to play out, the World Championship games. Blindfold mode, and moves spoken and heard, with voice models that run on your computer. |
+| **0.3.1, 0.3.2** | Error reports you choose to send; a faster, steadier connection for updates. |
+| **0.4.0** | Learn the basics (16 lessons on the rules, done on the board). Your mistakes become your puzzles, with spaced repetition. The safety view, and a coach that says in plain words why a move was a mistake. A review offered after each game. |
+| **0.4.1** | Learn in the menu: tactics and mates, checks and captures, remember a position, moves in your head, theoretical draws. |
+| **0.5.0** | A clear update dialog, critical updates, and play a friend on one computer, with clocks. |
+| **0.6.0** | **Play a friend online**: a code to share, end-to-end encrypted, no account; chat. Try moves on a Theoretical draws question; Report an issue. |
+| **0.7.0** | **Voice calls** in online games (echo cancelling, reconnects by itself, your choice of microphone and speaker). The board checked after every online move. Create your own puzzles. The 2026 World Championship match; World Rapid and Blitz. Request a feature; required updates; a Credits page. |
+| **0.8.0** *(ready, being tested)* | **Several online boards at once**, up to ten, with a live small board for each, "Next: your move", and a red phone when a friend calls on another board. **One call at a time**, with Voice off and Voice on. Each online game has an id both computers share. Games: search by name or id. |
 
-## After version 1 (order not decided)
+## Next
 
-- **Human-like opponents (Maia).** There are 9 levels from 1100 to 1900, each
-  about 1.3 MB, under GPL-3.0. They run on the Lc0 engine. Lc0 publishes
-  builds for Windows and (since v0.32.0) a universal macOS binary, but none for
-  Linux, so CI would have to build it there. This would be an optional in-app
-  download.
-- **Leela (Lc0) at full strength.** An optional download for users with a GPU.
-  Its networks are large and it is slow on a CPU.
-- **Game review.** Inaccuracy, mistake and blunder labels, plus an accuracy
-  score.
-- **Puzzles.** The Lichess puzzle database (CC0, public domain), stored in a
-  separate read-only `content/puzzles.db`. Attempts, puzzle rating and spaced
-  repetition are stored in the user database. Puzzles from books can be
-  shipped only if the book is in the public domain. Otherwise users import
-  their own copies. Book collections are protected by copyright. *Shipped in
-  0.3.0:* about 290,000 lichess puzzles by level, phase and theme; progress
-  per level. *Shipped in 0.4.0:* your mistakes become your puzzles (the review
-  after a game against the computer, puzzles from its turning points with the
-  coach's reason, spaced repetition in Puzzles → My puzzles). Puzzle rating is
-  still to come.
-- **Learn section.** Basics, tactics by theme, checkmate patterns, openings
-  (repertoire plus spaced repetition), endgames (practice against Stockfish),
-  strategy. *Shipped in 0.3.0:* Board vision drills (squares, colours, piece
-  moves, diagonals, piece distance) with saved progress, the lichess opening
-  list (browse, search, practise a line), 14 standard endgame positions to
-  play out against Stockfish, and the World Championship games from 1886 to
-  2024. Next for Board vision: attack maps with blockers, the knight tour,
-  checks and captures, the square of the pawn. *Done for the next release:*
-  remember a position (put the pieces back from memory) and moves in your head
-  (questions after opening moves read with the board covered, the number of
-  moves growing as you get them right). *Shipped in 0.4.0:* Learn the basics, 16 interactive
-  lessons on the rules (each piece, capturing, check, mate, castling, en
-  passant, promotion, stalemate, draws), every step done on the board and
-  every mistake explained with its FIDE article; progress kept in a setting.
-  *Done for the next release:* the 2026 World Championship match (Sindarov – Gukesh, 13 games),
-  so the World Championship games now run from 1886 to 2026; Learn → Championships with World
-  Rapid and World Blitz 2024 and 2025 (every board, each result checked against the official one;
-  2023 and earlier later, see src/features/learn/data/README.md); a Credits page in the status bar.
-- **Safety view and a coach in plain words.** *Shipped in 0.4.0:* a switch next to the
-  board marks your pieces that can be taken for free and draws the opponent's threats; after an
-  inaccuracy or worse, one sentence says why (mate allowed or missed, a piece left hanging, a
-  free piece not taken, a fork, pin, skewer, discovered attack or trapped piece, the back rank),
-  from exact chess logic checked against the engine's line (`src/features/coach/`), also in the
-  game review and My puzzles. Next: the threats confirmed by a short engine search.
-- **Voice.** *Shipped in 0.3.0:* blindfold play by voice with local models on
-  ONNX Runtime: Kokoro speaks, Cohere Transcribe 2.0 Nano listens, and
-  misheard words are matched to the legal moves by sound. Still to come:
-  listening on Intel Macs.
-- **Several online games at once.** Planned, after the work on making online play robust: up
-  to five live games at a time, a **Live games** list showing for each game whose move it is
-  and both clocks, display names sent inside the encryption, and one voice call at a time.
-- **Android.** Stockfish runs as a native library or WASM, behind the same
-  engine interface.
-- **Public website.** Next.js. It can reuse the app's design.
+Not in a fixed order, except that live lessons come first.
 
-## Before the first public release
+- **0.9: live lessons.** A teacher and students on one board: write access for a student, a
+  puzzle whose solution only the teacher sees until revealed, a board for each student that
+  the teacher watches live, and a voice channel for the lesson. Never paid.
+- **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.
+- **Human-like opponents** (Maia, 1100 to 1900) and **Leela** at full strength, as optional
+  downloads.
+- **Progress**: a rating estimate, accuracy over time, your strong and weak themes, a puzzle
+  rating.
+- **Openings by idea**, and practising your own repertoire with spaced repetition.
+- **Endgame methods**, step by step (the queen and rook mates first).
+- **Android.**
+- **More ways to install**: Flathub, winget, Homebrew, AUR.
 
-- [x] Final public name and app identifier: 8th Rank, `org.eighthrank.chess` (the identifier can never change afterwards).
-- [x] Own app icon: half pawn, half queen (`src/assets/logo.svg`).
-- [ ] A conduct contact address in CODE_OF_CONDUCT.md, and GitHub's social preview image set to `docs/assets/social-preview.png`.
-- [ ] Third-party notices shipped in the app: Stockfish (GPL-3.0, with a link to
-      the exact source we ship, as the GPL requires), chessground and chessops
-      (GPL-3.0), the cburnett piece set (GPL-2.0-or-later), and Mantine, React
-      and the other MIT/BSD libraries.
-- [x] The GPL licence text inside the Linux packages (done in M1).
-- [x] Checksums, GitHub build attestations and an ad-hoc macOS signature for every release.
-- [ ] Code signing: an Apple Developer ID (macOS) and a Windows certificate
-      (owner's steps in docs/signing.md).
-- [x] Auto-update (Tauri updater plugin with a signing key): in 0.3.0, with a verified backup
-  before each update and an end-to-end update test on all three systems.
+## Open items
+
+- [ ] Signed installers: a Windows certificate (SignPath Foundation) and macOS notarization
+      (owner's steps in [signing.md](signing.md)).
+- [ ] A conduct contact address in CODE_OF_CONDUCT.md, and GitHub's social preview image set to
+      `docs/assets/social-preview.png`.
 
 ## Decided against (for now)
 
-- **Syzygy endgame tablebases.** Too large to download. Stockfish is
-  strong enough for endgame practice. Decided 2026-12-10, and again for
-  Learn → Theoretical draws (0.4.1): its moves are judged by Stockfish's
-  evaluation, as the eval bar shows it, not by the 38.8 MB of tables its
-  lessons would need.
-- **Local HTTP server.** Security risks, port conflicts, problems on Android.
-  The app uses Tauri's in-process channel instead. See
-  [architecture.md](architecture.md).
+- **Syzygy endgame tablebases.** Too large to download. Stockfish is strong enough for
+  endgame practice, and Learn → Theoretical draws judges moves by Stockfish's evaluation.
+- **A local HTTP server.** Security risks, port conflicts, problems on Android. The app uses
+  Tauri's in-process channel instead. See [architecture.md](architecture.md).
 - **Telemetry on by default.**
+- **Peer-to-peer online play.** It would show each player's address to the other and fails
+  behind many home and mobile networks; games go through the relay instead.
 
 ## Engine sizes (checked 2026-12-10)
 

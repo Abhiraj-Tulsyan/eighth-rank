@@ -207,6 +207,12 @@ pub enum Problem {
     SavedDamaged,
     /// The two apps' boards differed (a fingerprint did not match): the game stopped.
     BoardMismatch,
+    /// A game's task failed (panicked) more often than it may be restarted:
+    /// it stopped, kept on disk (the panics themselves are reported as panics).
+    GameStopped,
+    /// More saved games than the limit were found at start: the extra ones
+    /// were not started (they stay on disk).
+    TooManySaved,
 }
 
 impl Problem {
@@ -222,6 +228,8 @@ impl Problem {
             Problem::RelayError => "relay-error",
             Problem::SavedDamaged => "session-file-damaged",
             Problem::BoardMismatch => "board-mismatch",
+            Problem::GameStopped => "game-stopped",
+            Problem::TooManySaved => "too-many-saved-games",
         }
     }
 }
@@ -248,6 +256,7 @@ pub enum EndLabel {
     CannotResume,
     RoomExpired,
     ProtocolError,
+    Stopped,
 }
 
 /// One diary line.

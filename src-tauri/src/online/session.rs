@@ -91,6 +91,23 @@ pub const SAVE_RETRY: u64 = 5_000;
 /// returned to later.
 pub const RELAY_ERRORS_MAX: usize = 3;
 pub const RELAY_ERROR_WINDOW: u64 = 600_000;
+/// After the relay refused this address for too many new connections
+/// (4429), the next try waits at least this long, plus up to
+/// [`RATE_LIMITED_JITTER`] (docs/online-testing.md R4): the relay counts a
+/// minute, and trying sooner only keeps the address over its limit, for
+/// this game and every other game on the same network. A code waiting for
+/// its friend waits too: one 4429 never ends it.
+pub const RATE_LIMITED_WAIT: u64 = 60_000;
+pub const RATE_LIMITED_JITTER: u64 = 10_000;
+/// The backoff starts again from its first step only after a connection
+/// stayed seated this long: a room that seats and drops at once keeps
+/// backing off (0.5, 1, 2, 4, 8, then 10 s) instead of retrying every 0.6 s.
+pub const STABLE_LINK: u64 = 10_000;
+/// Leaving while the connection is down: the app reconnects at once (and
+/// again after an attempt that failed), and waits this long (instead of
+/// [`LEAVE_WAIT`]) for the friend's acknowledgement, so the friend is told
+/// even when the line was away.
+pub const LEAVE_WAIT_RECONNECTING: u64 = 15_000;
 /// Resends: at most 4 a second.
 pub const RESEND_BURST: f64 = 1.0;
 pub const RESEND_RATE: f64 = 4.0;
@@ -300,6 +317,11 @@ pub struct Session {
     horizon_given: BTreeMap<u32, u64>,
     attempt: u32,
     reconnect_at: Option<u64>,
+    /// When the current connection was seated (this computer's time): the
+    /// backoff starts again only once it stayed up [`STABLE_LINK`].
+    seated_since: Option<u64>,
+    /// The next try waits out a 4429: nothing shortens it.
+    rate_limited: bool,
     /// When the relay last closed us with 4400 (resumed once; a second
     /// within 10 minutes ends the session).
     protocol_closed_at: Option<u64>,
@@ -434,6 +456,8 @@ impl Session {
             horizon_given: BTreeMap::new(),
             attempt: 0,
             reconnect_at: None,
+            seated_since: None,
+            rate_limited: false,
             protocol_closed_at: None,
             relay_errors: VecDeque::new(),
             friend_here: false,
@@ -582,15 +606,30 @@ impl Session {
                 s.emit_log(game);
             }
         }
+        // Our Leave was saved (and maybe sent) before the app stopped: the
+        // game goes on leaving, as `leave` does while the line is away; it
+        // never comes back as a game whose friend was told it is over.
+        if s.phase == Phase::Playing
+            && s.logs[&s.game]
+                .own
+                .iter()
+                .any(|e| e.message == Message::Game(OnlineMessage::Leave))
+        {
+            s.phase = Phase::Leaving;
+            s.leave_by = Some(now + LEAVE_WAIT_RECONNECTING);
+        }
         s.connect(now, Endpoint::Resume);
         let actions = s.finish(now);
         Ok((s, actions))
     }
 
-    /// What `online_saved` shows for a saved session.
+    /// What `online_saved` shows for a saved session (none for a file whose
+    /// room or key could not be restored either).
     pub fn summary(saved: &SavedSession) -> Option<SavedOnline> {
         let setup = saved.setup?;
         let game = saved.game.max(1);
+        let room = Room::parse(&saved.room)?;
+        let shared: [u8; 32] = saved.shared_key.as_slice().try_into().ok()?;
         let creator = setup.creator_color_in(game);
         Some(SavedOnline {
             role: saved.role,
@@ -601,6 +640,7 @@ impl Session {
                 Role::Joiner => creator.other(),
             },
             started_at: saved.started_at.unwrap_or(0),
+            online_game_id: RoomKeys::derive(&shared, &room).online_game_id(game),
         })
     }
 
@@ -628,6 +668,45 @@ impl Session {
 
     pub fn ended(&self) -> bool {
         self.phase == Phase::Ended
+    }
+
+    /// Leave was pressed: its connection goes first (the connection spacer).
+    pub fn is_leaving(&self) -> bool {
+        self.phase == Phase::Leaving
+    }
+
+    /// The network is back (another game's connection just opened after
+    /// openings that failed): a reconnect waiting out its backoff goes now.
+    /// A wait after a 4429 is not shortened.
+    pub fn network_back(&mut self, now: u64) -> Vec<Action> {
+        if self.link == Link::Down
+            && !self.rate_limited
+            && self.reconnect_at.is_some_and(|t| t > now)
+        {
+            self.reconnect_at = Some(now);
+        }
+        self.handle(now, Input::Tick)
+    }
+
+    /// Whether this app holds a seat in a room with its friend (a game being
+    /// played, or about to start), rather than a code still waiting: such a
+    /// game reconnects first (the connection spacer).
+    pub fn holds_seat(&self) -> bool {
+        self.seat_ticket.is_some()
+            || matches!(
+                self.phase,
+                Phase::Starting
+                    | Phase::AwaitHello
+                    | Phase::Invited
+                    | Phase::AwaitReady
+                    | Phase::Playing
+                    | Phase::Leaving
+            )
+    }
+
+    /// The room this session is in now (a creator's changes with a new code).
+    pub fn room(&self) -> Room {
+        self.room
     }
 
     /// The connection, as the summary says it.
@@ -1007,7 +1086,24 @@ impl Session {
                         .is_ok()
                 {
                     self.phase = Phase::Leaving;
-                    self.leave_by = Some(now + LEAVE_WAIT);
+                    if self.is_seated() {
+                        self.leave_by = Some(now + LEAVE_WAIT);
+                    } else {
+                        // The line is away: back at once (no backoff), and
+                        // long enough to reach the relay through the spacer;
+                        // after a 4429, once its wait is over (going now would
+                        // only be refused again).
+                        let refused = self.reconnect_at.filter(|_| self.rate_limited);
+                        self.leave_by = Some(refused.unwrap_or(now) + LEAVE_WAIT_RECONNECTING);
+                        // Saved now, not when the line is back: a Leave the
+                        // app closed (or failed) on goes on from the file.
+                        if let Some(snapshot) = self.snapshot() {
+                            self.out.push(Action::Save(Box::new(snapshot)));
+                        }
+                        if self.link == Link::Down && refused.is_none() {
+                            self.reconnect(now);
+                        }
+                    }
                 } else {
                     self.end(now, OnlineEnd::Left);
                 }
@@ -1087,8 +1183,12 @@ impl Session {
             };
             self.seated_at = Some(relay_now);
         }
-        self.attempt = 0;
+        self.seated_since = Some(now);
         self.ever_seated = true;
+        // Leaving: the line is back, so the usual wait for the acknowledgement.
+        if self.phase == Phase::Leaving {
+            self.leave_by = self.leave_by.map(|t| t.min(now + LEAVE_WAIT));
+        }
         self.note(now, DiaryEvent::Seated { resumed });
         self.emit(OnlineEvent::Connection {
             state: ConnectionState::Connected,
@@ -1103,6 +1203,14 @@ impl Session {
         }
         let never_opened = matches!(self.link, Link::Connecting(_)) && code.is_none();
         self.link = Link::Down;
+        // A connection that stayed up: the backoff starts again from its first step.
+        if self
+            .seated_since
+            .take()
+            .is_some_and(|t| now >= t + STABLE_LINK)
+        {
+            self.attempt = 0;
+        }
         self.outbox.clear();
         self.resend_queue.clear();
         self.receipt_due = None;
@@ -1110,7 +1218,26 @@ impl Session {
         let closed = Closed::from_code(code);
         let opens = self.last_error.take();
         if self.phase == Phase::Leaving {
-            self.end(now, OnlineEnd::Left);
+            // A line that failed before the friend was told tries again (at
+            // the backoff; after a 4429, once its minute is over, which the
+            // leave waits out too) until the leave's deadline. The creator's
+            // cancel, a closed room and a passed deadline end it here.
+            let again = !self.cancelling
+                && self.leave_by.is_some_and(|t| now < t)
+                && matches!(
+                    closed,
+                    Closed::Lost | Closed::Timeout | Closed::RelayError | Closed::RateLimited
+                );
+            if !again {
+                return self.end(now, OnlineEnd::Left);
+            }
+            if closed == Closed::RateLimited {
+                self.schedule_after_rate_limit(now);
+                let after = self.reconnect_at.map(|t| t + LEAVE_WAIT_RECONNECTING);
+                self.leave_by = self.leave_by.max(after);
+            } else {
+                self.schedule_reconnect(now);
+            }
             return;
         }
         // Create or Join that never reached the relay: try three times.
@@ -1141,7 +1268,7 @@ impl Session {
         if in_room {
             match closed {
                 Closed::Lost | Closed::Timeout | Closed::Done => self.schedule_reconnect(now),
-                Closed::RateLimited => self.schedule_reconnect(now),
+                Closed::RateLimited => self.schedule_after_rate_limit(now),
                 Closed::RelayError => {
                     self.report(now, Problem::RelayError);
                     if self.relay_error_again(now) {
@@ -1199,6 +1326,11 @@ impl Session {
                 if starting && matches!(closed, Closed::Lost | Closed::Timeout) {
                     return self.schedule_reconnect(now);
                 }
+                // Confirmed and holding the code's ticket: the creator may
+                // have started the game, so a 4429 waits rather than ends it.
+                if starting && closed == Closed::RateLimited {
+                    return self.schedule_after_rate_limit(now);
+                }
                 let reason = match closed {
                     Closed::WrongCode => OnlineEnd::WrongCode,
                     Closed::CreatorAway => OnlineEnd::CreatorAway,
@@ -1249,7 +1381,15 @@ impl Session {
                         self.schedule_reconnect(now);
                     }
                     Closed::Expired => self.end(now, OnlineEnd::CodeExpired),
-                    Closed::RateLimited => self.end(now, OnlineEnd::RateLimited),
+                    // The code keeps waiting (its 30 minutes are the relay's to end).
+                    Closed::RateLimited => {
+                        if self.phase == Phase::Exchanging {
+                            self.reset_exchange();
+                            self.phase = Phase::Waiting;
+                            self.waiting_reason = WaitingReason::FriendLeft;
+                        }
+                        self.schedule_after_rate_limit(now);
+                    }
                     Closed::RelayError => {
                         self.report(now, Problem::RelayError);
                         self.end(now, OnlineEnd::RelayError)
@@ -1317,19 +1457,32 @@ impl Session {
             .get(self.attempt as usize)
             .copied()
             .unwrap_or(BACKOFF_LAST);
-        let backoff = base * self.jitter.between(80, 121) / 100;
+        let wait = base * self.jitter.between(80, 121) / 100;
+        self.rate_limited = false;
+        self.retry_in(now, wait);
+    }
+
+    /// After a 4429: the next try in 60–70 s (R4), whatever the backoff says.
+    fn schedule_after_rate_limit(&mut self, now: u64) {
+        let wait = RATE_LIMITED_WAIT + self.jitter.between(0, RATE_LIMITED_JITTER + 1);
+        self.rate_limited = true;
+        self.retry_in(now, wait);
+    }
+
+    /// The next try, `wait` ms from now: noted and shown.
+    fn retry_in(&mut self, now: u64, wait: u64) {
         self.attempt += 1;
-        self.reconnect_at = Some(now + backoff);
+        self.reconnect_at = Some(now + wait);
         self.note(
             now,
             DiaryEvent::Reconnect {
                 attempt: self.attempt,
-                backoff_ms: backoff,
+                backoff_ms: wait,
             },
         );
         self.emit(OnlineEvent::Connection {
             state: ConnectionState::Reconnecting,
-            retry_at: Some(now + backoff),
+            retry_at: Some(now + wait),
             latency_ms: self.latency.recent(),
         });
     }
@@ -2818,13 +2971,16 @@ impl Session {
     }
 
     fn emit_started(&mut self) {
-        if let Some(setup) = self.setup {
+        // The keys are always there once a game is on: they seal its frames.
+        let id = self.keys.as_ref().map(|k| k.online_game_id(self.game));
+        if let (Some(setup), Some(online_game_id)) = (self.setup, id) {
             self.emit(OnlineEvent::Started {
                 game: self.game,
                 role: self.me,
                 you: self.color_in(self.game, &setup),
                 setup,
                 started_at: self.started_at.unwrap_or(0),
+                online_game_id,
             });
             // The window keeps the estimate with its game: give it again (one
             // may have come before the window had a game to keep it in).
@@ -3005,6 +3161,7 @@ pub fn end_label(reason: &OnlineEnd) -> EndLabel {
         OnlineEnd::CannotResume => EndLabel::CannotResume,
         OnlineEnd::RoomExpired => EndLabel::RoomExpired,
         OnlineEnd::ProtocolError { .. } => EndLabel::ProtocolError,
+        OnlineEnd::Stopped => EndLabel::Stopped,
     }
 }
 

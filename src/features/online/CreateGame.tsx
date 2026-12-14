@@ -1,11 +1,11 @@
-import { Alert, Button, Group, Loader, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Loader, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
 import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { timeControlName } from "@/features/game/clock";
 import { choiceFor, controlFor, TimeControlTiles } from "@/features/play/TimeControlTiles";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { copyText } from "@/lib/clipboard";
-import type { ColorChoice } from "./backend";
+import type { ColorChoice, OnlineSetup } from "./backend";
 import { codeLife, endMessage } from "./messages";
 import classes from "./Online.module.css";
 import { useOnlineStore } from "./onlineStore";
@@ -26,6 +26,36 @@ export function useTick(ms: number): number {
   return now;
 }
 
+/**
+ * The board's name, only this computer knows it (empty: the code's first
+ * group, as the friend's app names it); the pencil renames a board later.
+ * Join asks for every game (`always`) and shows that group as soon as the code
+ * is typed; Create asks once there are other boards (the first game's window
+ * has no room for it in the smallest windows).
+ */
+export function BoardName({
+  value,
+  onChange,
+  always = false,
+}: {
+  value: string;
+  onChange(name: string): void;
+  always?: boolean;
+}) {
+  const others = useOnlineStore((s) => s.order.length > 0);
+  if (!others && !always) return null;
+  return (
+    <TextInput
+      label="Name (only you see it)"
+      placeholder="The code's first four letters"
+      value={value}
+      maxLength={40}
+      onChange={(e) => onChange(e.currentTarget.value)}
+      data-testid="online-board-name-input"
+    />
+  );
+}
+
 function CreateForm() {
   const saved = useSettingsStore((s) => s.settings);
   const createGame = useOnlineStore((s) => s.createGame);
@@ -34,6 +64,7 @@ function CreateForm() {
   const [minutes, setMinutes] = useState<number | string>(saved.onlineTimeControl.minutes);
   const [increment, setIncrement] = useState<number | string>(saved.onlineTimeControl.increment);
   const [color, setColor] = useState<ColorChoice>(saved.onlineColor);
+  const [name, setName] = useState("");
   const control = controlFor(choice, minutes, increment);
 
   return (
@@ -61,13 +92,14 @@ function CreateForm() {
           data={COLORS}
         />
       </div>
+      <BoardName value={name} onChange={setName} />
       <Group justify="flex-end">
         <Button variant="default" onClick={close}>
           Cancel
         </Button>
         <Button
           disabled={!control}
-          onClick={() => control && void createGame({ timeControl: control, color })}
+          onClick={() => control && void createGame({ timeControl: control, color }, name)}
           data-testid="online-create"
         >
           Create game
@@ -77,25 +109,40 @@ function CreateForm() {
   );
 }
 
-function CodeShown({
+/**
+ * The code to send, its life, and the friend entering it: in the dialog (Done
+ * keeps it waiting, in the list at the top right; so does Copy when there is a
+ * board to go back to), or on its own board. Cancel gives it up.
+ */
+export function CodeShown({
   code,
   expiresAt,
   reason,
   friendJoining,
+  setup,
+  onCancel,
+  onDone,
+  onCopied,
 }: {
   code: string;
   expiresAt: number;
   reason: "new" | "wrongCode" | "friendLeft";
   friendJoining: boolean;
+  setup: OnlineSetup;
+  onCancel(): void;
+  onDone?: () => void;
+  /** After the code is copied (the window gets out of the way). */
+  onCopied?: () => void;
 }) {
-  const close = useOnlineStore((s) => s.closeDialog);
-  const control = useSettingsStore((s) => s.settings.onlineTimeControl);
-  const color = useSettingsStore((s) => s.settings.onlineColor);
+  const { timeControl: control, color } = setup;
   const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
   const now = useTick(5_000);
   const copy = () =>
     copyText(code).then(
-      () => setCopied("yes"),
+      () => {
+        setCopied("yes");
+        onCopied?.();
+      },
       () => setCopied("failed"),
     );
 
@@ -142,9 +189,14 @@ function CodeShown({
         </Text>
       </Group>
       <Group justify="flex-end">
-        <Button variant="default" onClick={close}>
+        <Button variant="default" onClick={onCancel}>
           Cancel
         </Button>
+        {onDone && (
+          <Button onClick={onDone} data-testid="online-code-done">
+            Done
+          </Button>
+        )}
       </Group>
     </Stack>
   );
@@ -155,6 +207,11 @@ export function CreateGame() {
   const step = useOnlineStore((s) => s.create);
   const again = useOnlineStore((s) => s.createAgain);
   const retry = useOnlineStore((s) => s.retryCreate);
+  const close = useOnlineStore((s) => s.closeDialog);
+  const keepWaiting = useOnlineStore((s) => s.keepWaiting);
+  const setup = useOnlineStore((s) => s.lastCreate);
+  // A board with a game to go back to: copying the code closes the window (the code waits at the top right).
+  const elsewhere = useOnlineStore((s) => s.order.some((id) => id !== s.dialogGame && s.boards[id]?.session));
   switch (step.step) {
     case "form":
       return <CreateForm />;
@@ -168,7 +225,17 @@ export function CreateGame() {
         </Stack>
       );
     case "waiting":
-      return <CodeShown {...step} />;
+      return (
+        setup && (
+          <CodeShown
+            {...step}
+            setup={setup}
+            onCancel={close}
+            onDone={keepWaiting}
+            onCopied={elsewhere ? keepWaiting : undefined}
+          />
+        )
+      );
     case "ended":
     case "failed":
       return (

@@ -24,6 +24,7 @@ import { OPEN } from "../src/protocol";
 import { Room } from "../src/room";
 import { FakeGraphql, GRAPHQL_TEST_URL } from "./fake-graphql";
 import { FakeRealtime, VOICE_ENV } from "./fake-realtime";
+import { wranglerSettings } from "./wrangler";
 
 const CONNECTING = 0;
 const CLOSING = 2;
@@ -97,6 +98,15 @@ export class ClientSocket {
   protocol = "";
   readonly events: ClientEvent[] = [];
   private waiters: (() => void)[] = [];
+  /**
+   * False while the app does not read (a stalled or vanished app, its TCP
+   * connection still up): a close from the relay waits unread, the app has
+   * not answered it, so the object hears of it only once the app reads
+   * again; what the app sends meanwhile still reaches the object, as workerd
+   * delivers it (test/workerd checks the same scenarios).
+   */
+  private reading = true;
+  private heldClose: { code: number; reason: string } | null = null;
 
   constructor(
     readonly server: ServerSocket,
@@ -129,17 +139,40 @@ export class ClientSocket {
   /** The server closed: the client answers with the same close (RFC 6455 §5.5.1). */
   closedByServer(code: number, reason: string): void {
     this.receive({ kind: "close", code, reason });
-    this.readyState = CLOSED;
     this.server.readyState = CLOSED;
+    if (!this.reading) {
+      this.heldClose = { code, reason }; // answered when the app reads again
+      return;
+    }
+    this.readyState = CLOSED;
+    this.answerClose(code, reason);
+  }
+
+  private answerClose(code: number, reason: string): void {
     // The runtime tells the object of the client's answer as of any close.
     if (this.runtime.closeEventsForServerCloses) this.runtime.deliverClose(this.server, code, reason, true);
     else this.server.removed = true;
   }
 
+  stopReading(): void {
+    this.reading = false;
+  }
+
+  startReading(): void {
+    this.reading = true;
+    const held = this.heldClose;
+    if (!held) return;
+    this.heldClose = null;
+    this.readyState = CLOSED;
+    this.answerClose(held.code, held.reason);
+  }
+
   send(data: string | Uint8Array | ArrayBuffer): void {
     if (this.readyState !== OPEN) throw new Error("client send() after close");
     const host = this.server.owner;
-    if (!host || this.server.readyState !== OPEN) return; // nobody is listening any more
+    // Nobody is listening any more; but a message the app sent before it read the relay's close
+    // still reaches the object (workerd delivers it).
+    if (!host || (this.server.readyState !== OPEN && !this.heldClose)) return;
     if (typeof data === "string" && host.autoResponse && data === host.autoResponse.request) {
       // Answered by the runtime itself: the object is not woken.
       this.receive({ kind: "text", text: host.autoResponse.response });
@@ -158,6 +191,21 @@ export class ClientSocket {
       this.events.push({ kind: "close", code, reason });
       this.wake();
     });
+  }
+
+  /**
+   * The runtime reports an error on the connection and no close (a peer that
+   * broke the WebSocket protocol: workerd issue 8068); `close` also delivers a
+   * close event for it afterwards, as a runtime may.
+   */
+  fail({ close = false } = {}): void {
+    if (this.readyState !== OPEN) return;
+    this.readyState = CLOSED;
+    this.server.readyState = CLOSED;
+    const host = this.server.owner;
+    if (!host) return;
+    this.runtime.dispatch(host, (room) => room.webSocketError(this.server, new Error("protocol error")));
+    if (close) this.runtime.deliverClose(this.server, 1006, "", false);
   }
 
   /** The connection is lost without a close frame. */
@@ -214,7 +262,7 @@ export class ObjectHost {
   room(): Room {
     if (!this.instance) {
       this.constructions += 1;
-      this.instance = new Room(this.state(), this.runtime.env);
+      this.instance = new Room(this.state(), this.runtime.envOf(this.name));
     }
     return this.instance;
   }
@@ -248,7 +296,7 @@ class AutoResponsePair {
   ) {}
 }
 
-/** The Rate Limiting binding: `limit` calls per key per period; a refused call does not count. */
+/** The Rate Limiting binding: `limit` calls per key per period; a refused call does not count (Cloudflare's docs). */
 export class FakeRateLimiter implements RateLimit {
   readonly keys: string[] = [];
   private readonly counts = new Map<string, { since: number; n: number }>();
@@ -301,8 +349,10 @@ export class FakeStorage {
 
 export interface RuntimeOptions {
   env?: Partial<Env>;
-  /** New connections per address per minute (wrangler.toml: 30). */
+  /** New connections per address per minute to /create and /join (wrangler.toml's RATE_LIMITER). */
   perAddress?: number;
+  /** New connections per address per minute to /resume (wrangler.toml's RESUME_LIMITER). */
+  perAddressResume?: number;
   /** Whether a close the object started also reaches its webSocketClose (see test/workerd). */
   closeEventsForServerCloses?: boolean;
 }
@@ -316,6 +366,11 @@ export class Runtime {
   readonly worker = createRelay();
   readonly rooms = new Map<string, ObjectHost>();
   readonly limiter: FakeRateLimiter;
+  readonly resumeLimiter: FakeRateLimiter;
+  /** Rooms whose object fails at every event (`failRoom`). */
+  readonly failing = new Set<string>();
+  /** While the Budget is stalled: what releases the calls that wait. */
+  private stall: { released: Promise<void>; release: () => void } | null = null;
   readonly budgetStorage = new FakeStorage();
   readonly budgetSql = this.budgetStorage.sql;
   /** Cloudflare Realtime's API, faked: with the GraphQL API below, the only addresses the relay may fetch. */
@@ -336,7 +391,9 @@ export class Runtime {
 
   constructor(options: RuntimeOptions = {}) {
     this.closeEventsForServerCloses = options.closeEventsForServerCloses ?? true;
-    this.limiter = new FakeRateLimiter(options.perAddress ?? 30);
+    const settings = wranglerSettings();
+    this.limiter = new FakeRateLimiter(options.perAddress ?? settings.rateLimit.limit);
+    this.resumeLimiter = new FakeRateLimiter(options.perAddressResume ?? settings.resumeLimit.limit);
     const rooms: ObjectNamespace = {
       idFromName: (name) => name,
       get: (id) => ({
@@ -372,6 +429,7 @@ export class Runtime {
       ROOM: rooms,
       BUDGET: budgets,
       RATE_LIMITER: this.limiter,
+      RESUME_LIMITER: this.resumeLimiter,
       RATE_SALT: SALT,
       RELAY_SECRET: SECRET,
       DAILY_GAME_CAP: "5000",
@@ -418,6 +476,36 @@ export class Runtime {
     this.budgetStorage.alarm = null; // the runtime clears it before the handler runs
     await this.track(this.budget().alarm());
     return true;
+  }
+
+  /**
+   * The env a room's object gets: the relay's, except that in a failing room
+   * reading RELAY_SECRET throws, so every event there fails as a bug would.
+   */
+  envOf(name: string): Env {
+    const failing = this.failing;
+    return new Proxy(this.env, {
+      get(target, key, receiver) {
+        if (key === "RELAY_SECRET" && failing.has(name)) throw new Error(`test: room ${name} fails`);
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  }
+
+  /** The Budget object stops answering (until `false`): calls to it wait. */
+  stallBudget(stalled: boolean): void {
+    if (stalled && !this.stall) {
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      this.stall = { released, release };
+      this.budgetWaits = () => this.stall?.released ?? null;
+    } else if (!stalled && this.stall) {
+      this.stall.release();
+      this.stall = null;
+      this.budgetWaits = () => null;
+    }
   }
 
   host(name: string): ObjectHost {
@@ -504,17 +592,22 @@ export class Runtime {
 
   /** Cloudflare restarts the objects: every socket is closed (1006) without telling them. */
   restart(): void {
-    for (const host of this.rooms.values()) {
-      for (const socket of host.sockets) {
-        if (socket.client.readyState === OPEN) {
-          socket.client.receive({ kind: "close", code: 1006, reason: "" });
-          socket.client.readyState = CLOSED;
-        }
-        socket.readyState = CLOSED;
-      }
-    }
-    this.rooms.clear();
+    for (const name of [...this.rooms.keys()]) this.restartRoom(name);
     this.budgetInstance = null;
+  }
+
+  /** Cloudflare restarts (evicts) one room's object: its sockets close (1006), it starts empty; nothing else changes. */
+  restartRoom(name: string): void {
+    const host = this.rooms.get(name);
+    if (!host) return;
+    for (const socket of host.sockets) {
+      if (socket.client.readyState === OPEN) {
+        socket.client.receive({ kind: "close", code: 1006, reason: "" });
+        socket.client.readyState = CLOSED;
+      }
+      socket.readyState = CLOSED;
+    }
+    this.rooms.delete(name);
   }
 
   /** A request to the Worker, as Cloudflare would pass it. */

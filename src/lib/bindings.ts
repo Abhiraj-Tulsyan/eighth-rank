@@ -20,8 +20,18 @@ export const commands = {
 	enginesList: (options?: InvokeOptions) => __TAURI_INVOKE<EngineRecord[]>("engines_list", undefined, options),
 	/** Saves a game (new when `id` is empty) and returns its id. */
 	gamesSave: (input: GameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save", { input }, options),
-	/** Saved games, most recently played first. */
-	gamesList: (limit: number, offset: number, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset }, options),
+	/**
+	 * Saves an online game under its online game id (the same on both apps)
+	 * and returns its row's id: the game's one row, made by the first save.
+	 * `board` and `name`: the board it is played on, and the board's name, which
+	 * only this computer knows (shown and searched in Games).
+	 */
+	gamesSaveOnline: (input: GameInput_Deserialize, onlineGameId: string, board: GameId, name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save_online", { input, onlineGameId, board, name }, options),
+	/**
+	 * Saved games, most recently played first; with `search`, only those whose
+	 * board name, game id, online game id or a player's name holds it.
+	 */
+	gamesList: (limit: number, offset: number, search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset, search }, options),
 	/** One saved game with its moves (PGN). */
 	gamesGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<GameRecord_Serialize>("games_get", { id }, options),
 	/** The most recent unfinished game, to continue it. */
@@ -196,24 +206,28 @@ export const commands = {
 	 * latest.json); refused when GitHub cannot be reached.
 	 */
 	onlineGate: (options?: InvokeOptions) => __TAURI_INVOKE<OnlineGate_Serialize>("online_gate", undefined, options),
-	/** Makes a code and waits for the friend; events follow on `on_event`. */
-	onlineCreate: (setup: OnlineSetup, onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_create", { setup, onEvent }, options),
-	/** Joins with a typed code (a typing mistake fails at once). */
-	onlineJoin: (code: string, onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_join", { code, onEvent }, options),
-	/** The joiner pressed Join. */
-	onlineAccept: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_accept", undefined, options),
-	/** Sends one message of the current game. */
-	onlineSend: (message: OnlineMessage, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("online_send", { message }, options),
 	/**
-	 * A press on the online game's call bar: Talk, Accept, Decline, Hang up,
-	 * Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+	 * Makes a code and waits for the friend; the new game's id. Its events
+	 * follow on `on_event`. `name`: only this computer knows it (none: the
+	 * code's first group).
 	 */
-	onlineCall: (action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { action }, options),
+	onlineCreate: (setup: OnlineSetup, name: string | null, onEvent: Channel<GameEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<GameId>("online_create", { setup, name, onEvent }, options),
+	/** Joins with a typed code (a typing mistake fails at once); the new game's id. */
+	onlineJoin: (code: string, name: string | null, onEvent: Channel<GameEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<GameId>("online_join", { code, name, onEvent }, options),
+	/** The joiner pressed Join. */
+	onlineAccept: (id: GameId, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_accept", { id }, options),
+	/** Sends one message of a game. */
+	onlineSend: (id: GameId, message: OnlineMessage, options?: InvokeOptions) => __TAURI_INVOKE<SentMessage>("online_send", { id, message }, options),
 	/**
-	 * A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+	 * A press on a game's call bar: Talk, Accept, Decline, Hang up, Mute,
+	 * Unmute, or closing the last notice (docs/voice-channel-plan.md).
+	 */
+	onlineCall: (id: GameId, action: CallAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call", { id, action }, options),
+	/**
+	 * A press on a game's chat header: Invite to chat, Accept, Decline, Cancel,
 	 * End chat, or closing the last notice (chat asks first; online/chat.rs).
 	 */
-	onlineChat: (action: ChatAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_chat", { action }, options),
+	onlineChat: (id: GameId, action: ChatAction, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_chat", { id, action }, options),
 	/**
 	 * A microphone or speaker was chosen (the window saved it already): a call
 	 * on switches to it at once, without dropping (None: the system's default).
@@ -226,20 +240,32 @@ export const commands = {
 	 */
 	callDevices: (options?: InvokeOptions) => __TAURI_INVOKE<CallDevices_Serialize>("call_devices", undefined, options),
 	/**
-	 * Leaves the room (cancel, decline or leave); with no session running but
-	 * one saved, comes back to it only to tell the friend, then forgets it.
+	 * Leaves a game's room (cancel, decline or leave); a game kept on disk is
+	 * started only to tell the friend, then forgotten.
 	 */
-	onlineLeave: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_leave", undefined, options),
-	/** The online game that can be returned to after a restart, if any. */
-	onlineSaved: (options?: InvokeOptions) => __TAURI_INVOKE<SavedOnline | null>("online_saved", undefined, options),
-	/** Back to the saved online game; events follow on `on_event`. */
-	onlineResume: (onEvent: Channel<OnlineEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_resume", { onEvent }, options),
-	/** "Copy diagnostics": the connection's summary and diary, as text. */
-	onlineDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<string>("online_diagnostics", undefined, options),
+	onlineLeave: (id: GameId, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_leave", { id }, options),
 	/**
-	 * The person confirmed closing the window during an online game ("Leave
-	 * the game? Your clock keeps running."): the window closes; the game stays
-	 * saved, and the next start offers to return to it.
+	 * Every online game on this computer (running, or kept to return to), in
+	 * the order they were made. Saved games reconnect by themselves at start.
+	 */
+	onlineGames: (options?: InvokeOptions) => __TAURI_INVOKE<OnlineGameInfo_Serialize[]>("online_games", undefined, options),
+	/**
+	 * Back to a game; its events follow on `on_event`, starting with the game
+	 * as it is now (a running game), or as its file holds it (a kept one).
+	 */
+	onlineResume: (id: GameId, onEvent: Channel<GameEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_resume", { id, onEvent }, options),
+	/**
+	 * Renames a game (1–40 characters; empty: back to the code's first group).
+	 * Only this computer knows names: never sent to the relay or the friend.
+	 * Every game saved from that board in Games takes the new name too.
+	 */
+	onlineRename: (id: GameId, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_rename", { id, name }, options),
+	/** "Copy diagnostics": a game's connection summary and diary, as text. */
+	onlineDiagnostics: (id: GameId, options?: InvokeOptions) => __TAURI_INVOKE<string>("online_diagnostics", { id }, options),
+	/**
+	 * The person confirmed closing the window during online games ("Leave the
+	 * game? Your clock keeps running."): the window closes; the games stay
+	 * saved, and reconnect by themselves at the next start.
 	 */
 	onlineCloseWindow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("online_close_window", undefined, options),
 };
@@ -378,7 +404,11 @@ export type BoardAt = {
 };
 
 /**  What the person pressed (the window's `online_call` command). */
-export type CallAction = "talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | 
+export type CallAction = "talk" | "accept" | "decline" | "hangUp" | 
+/**  This side's voice off: silent both ways, the call stays. */
+"voiceOff" | 
+/**  This side's voice on again. */
+"voiceOn" | 
 /**  Close the last notice. */
 "dismiss";
 
@@ -424,7 +454,7 @@ export type CallDevices_Serialize = {
  *  next call or dismissed).
  */
 export type CallNotice = 
-/**  "Voice is not available this month." */
+/**  "Voice hours are finished for this month. …" (with Support 8th Rank) */
 "notThisMonth" | 
 /**  "Voice is not available right now." */
 "notNow" | 
@@ -471,12 +501,14 @@ export type CallView = CallView_Serialize | CallView_Deserialize;
 export type CallView_Deserialize = {
 	available: CallAvailability,
 	phase: CallPhase,
-	muted: boolean,
-	friendMuted: boolean,
+	/**  This side turned its voice off: "You paused this call". */
+	paused: boolean,
+	/**  The friend turned theirs off: "On hold: your friend paused this call". */
+	friendPaused: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
 	/**
-	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  In a call, nobody paused, and nothing of the friend's voice
 	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
 	 */
 	notArriving: boolean,
@@ -487,12 +519,14 @@ export type CallView_Deserialize = {
 export type CallView_Serialize = {
 	available: CallAvailability,
 	phase: CallPhase,
-	muted: boolean,
-	friendMuted: boolean,
+	/**  This side turned its voice off: "You paused this call". */
+	paused: boolean,
+	/**  The friend turned theirs off: "On hold: your friend paused this call". */
+	friendPaused: boolean,
 	/**  The friend's audio is arriving (only in a call). */
 	hearing: boolean,
 	/**
-	 *  In a call, the friend not muted, and nothing of the friend's voice
+	 *  In a call, nobody paused, and nothing of the friend's voice
 	 *  for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
 	 */
 	notArriving: boolean,
@@ -722,6 +756,50 @@ export type EngineRecord = {
 
 export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport" | "online";
 
+/**
+ *  Every event Rust sends the window about online play: which game (its id),
+ *  which life of that game's task (1, then 2 after it was restarted from its
+ *  file), and the event. The window applies an event only to the game of its
+ *  id, and drops one of an older life than the game's (the "join reference"
+ *  of Phoenix channels).
+ */
+export type GameEvent = GameEvent_Serialize | GameEvent_Deserialize;
+
+/**
+ *  Every event Rust sends the window about online play: which game (its id),
+ *  which life of that game's task (1, then 2 after it was restarted from its
+ *  file), and the event. The window applies an event only to the game of its
+ *  id, and drops one of an older life than the game's (the "join reference"
+ *  of Phoenix channels).
+ */
+export type GameEvent_Deserialize = {
+	game: GameId,
+	life: number,
+	event: OnlineEvent_Deserialize,
+};
+
+/**
+ *  Every event Rust sends the window about online play: which game (its id),
+ *  which life of that game's task (1, then 2 after it was restarted from its
+ *  file), and the event. The window applies an event only to the game of its
+ *  id, and drops one of an older life than the game's (the "join reference"
+ *  of Phoenix channels).
+ */
+export type GameEvent_Serialize = {
+	game: GameId,
+	life: number,
+	event: OnlineEvent_Serialize,
+};
+
+/**
+ *  Names one online game on this computer: 128 random bits, as 32 lowercase
+ *  hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create
+ *  or Join; it names the game's file and keys every
+ *  map. Never sent to the relay or the friend, never in a report; not a
+ *  secret, and not the room (rooms are freed and come back; an id never does).
+ */
+export type GameId = string;
+
 /**  A game as the frontend sends it to be saved. */
 export type GameInput = GameInput_Serialize | GameInput_Deserialize;
 
@@ -826,11 +904,18 @@ export type GameSummary_Deserialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
-	/**
-	 *  A game with a friend online (its setup says `"opponent":"online"`,
-	 *  docs/online-play.md §12; no migration).
-	 */
+	/**  A game with a friend online: it has an online game id. */
 	online: boolean,
+	/**
+	 *  The id both players' apps have for this online game (32 hex digits;
+	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
+	 */
+	onlineGameId?: string | null,
+	/**
+	 *  An online game's board name on this computer; `None` for every other
+	 *  game, and for an online game saved before 0.8.0.
+	 */
+	name?: string | null,
 };
 
 /**  A row of the games list (no moves). */
@@ -845,11 +930,18 @@ export type GameSummary_Serialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
-	/**
-	 *  A game with a friend online (its setup says `"opponent":"online"`,
-	 *  docs/online-play.md §12; no migration).
-	 */
+	/**  A game with a friend online: it has an online game id. */
 	online: boolean,
+	/**
+	 *  The id both players' apps have for this online game (32 hex digits;
+	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
+	 */
+	onlineGameId: string | null,
+	/**
+	 *  An online game's board name on this computer; `None` for every other
+	 *  game, and for an online game saved before 0.8.0.
+	 */
+	name: string | null,
 };
 
 /**
@@ -1039,7 +1131,13 @@ export type NewPersonalPuzzle_Serialize = {
 /**  Why online play in this room is over. */
 export type OnlineEnd = { kind: "left" } | { kind: "friendLeft" } | { kind: "codeExpired" } | { kind: "wrongCode" } | { kind: "notFound" } | { kind: "busy" } | { kind: "alreadyStarted" } | { kind: "creatorAway" } | { kind: "connectionLost" } | 
 /**  The relay could not be reached (three tries) before the game began. */
-{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string };
+{ kind: "unreachable" } | { kind: "full"; opensAt: number; now: number } | { kind: "updateNeeded" } | { kind: "rateLimited" } | { kind: "relayError" } | { kind: "replaced" } | { kind: "cannotResume" } | { kind: "roomExpired" } | { kind: "protocolError"; detail: string } | 
+/**
+ *  This game's task failed (a bug in 8th Rank) more often than it may be
+ *  restarted (3 times in 10 minutes): it stopped, the other games go on,
+ *  and it stays saved to return to later.
+ */
+{ kind: "stopped" };
 
 /**  Everything Rust tells the window about online play. */
 export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
@@ -1048,9 +1146,14 @@ export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
 export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
- *  apps; keys the Games row).
+ *  apps).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
+startedAt: number; 
+/**
+ *  This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+ *  its Games row is saved under it.
+ */
+onlineGameId: string } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
 /**
  *  The friend's position in its latest `sync` of this game (protocol
  *  2): the window compares it with its own board after as many moves.
@@ -1098,9 +1201,14 @@ lost: boolean; since: number } |
 export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
- *  apps; keys the Games row).
+ *  apps).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
+startedAt: number; 
+/**
+ *  This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+ *  its Games row is saved under it.
+ */
+onlineGameId: string } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
 /**
  *  The friend's position in its latest `sync` of this game (protocol
  *  2): the window compares it with its own board after as many moves.
@@ -1143,6 +1251,55 @@ lost: boolean; since: number } |
  *  working): the call goes on.
  */
 { type: "callDevice"; notice: DeviceNotice };
+
+/**  One online game on this computer, for the window's list (`online_games`). */
+export type OnlineGameInfo = OnlineGameInfo_Serialize | OnlineGameInfo_Deserialize;
+
+/**  One online game on this computer, for the window's list (`online_games`). */
+export type OnlineGameInfo_Deserialize = {
+	id: GameId,
+	/**  The name only this computer knows (the code's first group unless renamed). */
+	name: string,
+	/**
+	 *  Its task runs (connected or reconnecting by itself); otherwise it is
+	 *  kept on disk to return to (stopped after a problem, or after the relay's).
+	 */
+	running: boolean,
+	/**
+	 *  It ended while no window had its events (the friend left, its room
+	 *  expired): its end waits for the window ([`online_resume`] sends it).
+	 */
+	over: boolean,
+	/**
+	 *  What a saved game holds, or held last for one that is over (None for
+	 *  a code still waiting for its friend).
+	 */
+	saved?: SavedOnline | null,
+	life: number,
+};
+
+/**  One online game on this computer, for the window's list (`online_games`). */
+export type OnlineGameInfo_Serialize = {
+	id: GameId,
+	/**  The name only this computer knows (the code's first group unless renamed). */
+	name: string,
+	/**
+	 *  Its task runs (connected or reconnecting by itself); otherwise it is
+	 *  kept on disk to return to (stopped after a problem, or after the relay's).
+	 */
+	running: boolean,
+	/**
+	 *  It ended while no window had its events (the friend left, its room
+	 *  expired): its end waits for the window ([`online_resume`] sends it).
+	 */
+	over: boolean,
+	/**
+	 *  What a saved game holds, or held last for one that is over (None for
+	 *  a code still waiting for its friend).
+	 */
+	saved: SavedOnline | null,
+	life: number,
+};
 
 /**  What the gate says. */
 export type OnlineGate = OnlineGate_Serialize | OnlineGate_Deserialize;
@@ -1485,6 +1642,8 @@ export type SavedOnline = {
 	setup: GameSetup,
 	you: Color,
 	startedAt: number,
+	/**  The current game's own id, as its `started` event gives it. */
+	onlineGameId: string,
 };
 
 /**  Where a sent message went. */
@@ -1755,7 +1914,8 @@ export type MockCommandHandlers = {
     settingsSet: (args: { key: string; valueJson: string }) => null | Promise<null>,
     enginesList: () => EngineRecord[] | Promise<EngineRecord[]>,
     gamesSave: (args: { input: GameInput_Deserialize }) => string | Promise<string>,
-    gamesList: (args: { limit: number; offset: number }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
+    gamesSaveOnline: (args: { input: GameInput_Deserialize; onlineGameId: string; board: GameId; name: string }) => string | Promise<string>,
+    gamesList: (args: { limit: number; offset: number; search: string | null }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
     gamesGet: (args: { id: string }) => GameRecord_Serialize | Promise<GameRecord_Serialize>,
     gamesLatestUnfinished: () => GameRecord_Serialize | null | Promise<GameRecord_Serialize | null>,
     gamesDelete: (args: { id: string }) => boolean | Promise<boolean>,
@@ -1805,18 +1965,19 @@ export type MockCommandHandlers = {
     userReportAbout: () => UserReportApp | Promise<UserReportApp>,
     userReportSend: (args: { title: string; description: string; kind: UserReportKind }) => UserReportOutcome | Promise<UserReportOutcome>,
     onlineGate: () => OnlineGate_Serialize | Promise<OnlineGate_Serialize>,
-    onlineCreate: (args: { setup: OnlineSetup; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
-    onlineJoin: (args: { code: string; onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
-    onlineAccept: () => null | Promise<null>,
-    onlineSend: (args: { message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
-    onlineCall: (args: { action: CallAction }) => null | Promise<null>,
-    onlineChat: (args: { action: ChatAction }) => null | Promise<null>,
+    onlineCreate: (args: { setup: OnlineSetup; name: string | null; onEvent: Channel<GameEvent_Serialize> }) => GameId | Promise<GameId>,
+    onlineJoin: (args: { code: string; name: string | null; onEvent: Channel<GameEvent_Serialize> }) => GameId | Promise<GameId>,
+    onlineAccept: (args: { id: GameId }) => null | Promise<null>,
+    onlineSend: (args: { id: GameId; message: OnlineMessage }) => SentMessage | Promise<SentMessage>,
+    onlineCall: (args: { id: GameId; action: CallAction }) => null | Promise<null>,
+    onlineChat: (args: { id: GameId; action: ChatAction }) => null | Promise<null>,
     onlineCallDevice: (args: { kind: DeviceKind; device: string | null }) => null | Promise<null>,
     callDevices: () => CallDevices_Serialize | Promise<CallDevices_Serialize>,
-    onlineLeave: () => null | Promise<null>,
-    onlineSaved: () => SavedOnline | null | Promise<SavedOnline | null>,
-    onlineResume: (args: { onEvent: Channel<OnlineEvent_Serialize> }) => null | Promise<null>,
-    onlineDiagnostics: () => string | Promise<string>,
+    onlineLeave: (args: { id: GameId }) => null | Promise<null>,
+    onlineGames: () => OnlineGameInfo_Serialize[] | Promise<OnlineGameInfo_Serialize[]>,
+    onlineResume: (args: { id: GameId; onEvent: Channel<GameEvent_Serialize> }) => null | Promise<null>,
+    onlineRename: (args: { id: GameId; name: string | null }) => null | Promise<null>,
+    onlineDiagnostics: (args: { id: GameId }) => string | Promise<string>,
     onlineCloseWindow: () => null | Promise<null>,
 };
 
@@ -1907,6 +2068,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "settings_set": calls.push({ command: "settingsSet", args }); return mockCommandHandler(mockHandlers.settingsSet, "settings_set", args);
             case "engines_list": calls.push({ command: "enginesList", args }); return mockCommandHandler(mockHandlers.enginesList, "engines_list", args);
             case "games_save": calls.push({ command: "gamesSave", args }); return mockCommandHandler(mockHandlers.gamesSave, "games_save", args);
+            case "games_save_online": calls.push({ command: "gamesSaveOnline", args }); return mockCommandHandler(mockHandlers.gamesSaveOnline, "games_save_online", args);
             case "games_list": calls.push({ command: "gamesList", args }); return mockCommandHandler(mockHandlers.gamesList, "games_list", args);
             case "games_get": calls.push({ command: "gamesGet", args }); return mockCommandHandler(mockHandlers.gamesGet, "games_get", args);
             case "games_latest_unfinished": calls.push({ command: "gamesLatestUnfinished", args }); return mockCommandHandler(mockHandlers.gamesLatestUnfinished, "games_latest_unfinished", args);
@@ -1966,8 +2128,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_call_device": calls.push({ command: "onlineCallDevice", args }); return mockCommandHandler(mockHandlers.onlineCallDevice, "online_call_device", args);
             case "call_devices": calls.push({ command: "callDevices", args }); return mockCommandHandler(mockHandlers.callDevices, "call_devices", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
-            case "online_saved": calls.push({ command: "onlineSaved", args }); return mockCommandHandler(mockHandlers.onlineSaved, "online_saved", args);
+            case "online_games": calls.push({ command: "onlineGames", args }); return mockCommandHandler(mockHandlers.onlineGames, "online_games", args);
             case "online_resume": calls.push({ command: "onlineResume", args }); return mockCommandHandler(mockHandlers.onlineResume, "online_resume", args);
+            case "online_rename": calls.push({ command: "onlineRename", args }); return mockCommandHandler(mockHandlers.onlineRename, "online_rename", args);
             case "online_diagnostics": calls.push({ command: "onlineDiagnostics", args }); return mockCommandHandler(mockHandlers.onlineDiagnostics, "online_diagnostics", args);
             case "online_close_window": calls.push({ command: "onlineCloseWindow", args }); return mockCommandHandler(mockHandlers.onlineCloseWindow, "online_close_window", args);
             default:

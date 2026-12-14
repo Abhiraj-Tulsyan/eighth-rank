@@ -18,7 +18,7 @@ afterEach(tearDown);
 const keyFor = (scope: string, ip: string) =>
   createHash("sha256").update(`${SALT}\n${scope}\n${ip}`).digest("hex");
 
-describe("the per-address limit: 30 new connections a minute (Rate Limiting binding)", () => {
+describe("the per-address limit of /create and /join: 30 new connections a minute (Rate Limiting binding)", () => {
   test("the 31st connection in a minute from one address is refused 4429; another address is not", async () => {
     const relay = setUp();
     for (let i = 0; i < 30; i++) await create(relay, newRoom());
@@ -42,6 +42,69 @@ describe("the per-address limit: 30 new connections a minute (Rate Limiting bind
     await new App(await relay.open(`/v3/create/${newRoom()}`, { protocols: ["eighth-rank.3"] })).refused(
       "rate-limited",
     );
+  });
+});
+
+describe("/resume: a per-address limit of its own (120 a minute: wrangler.toml, config.test.ts)", () => {
+  test("a resume is counted under its own salted key, never the address, and not on the create and join limit", async () => {
+    const relay = setUp();
+    const app = new App(await relay.open(`/v2/resume/${newRoom()}`));
+    app.sendJson({ type: "resume", ticket: "AAAA" });
+    await app.refused("bad-ticket");
+    expect(relay.runtime.resumeLimiter.keys).toEqual([keyFor("resume", IP)]);
+    expect(relay.runtime.resumeLimiter.keys.join()).not.toContain(IP);
+    expect(relay.runtime.limiter.keys).toEqual([]);
+    await create(relay, newRoom());
+    expect(relay.runtime.limiter.keys).toEqual([keyFor("connect", IP)]);
+    expect(relay.runtime.resumeLimiter.keys).toHaveLength(1);
+  });
+
+  test.each([
+    ["/create", "/v2/create/ABCDE", "closes.4429.create"],
+    ["/join", "/v2/join/ABCDE", "closes.4429.join"],
+    ["/resume", "/v2/resume/ABCDE", "closes.4429.resume"],
+    ["another endpoint (create and join's limit)", "/v2/other/ABCDE", "closes.4429.other"],
+    ["an old app's /resume (before the version check)", "/v1/resume/ABCDE", "closes.4429.resume"],
+  ])("a refusal on %s is counted in all and by endpoint", async (_, path, key) => {
+    const relay = setUp({ perAddress: 0, perAddressResume: 0 });
+    const app = new App(await relay.open(path, { protocols: ["eighth-rank.2", "eighth-rank.1"] }));
+    await app.refused("rate-limited");
+    expect(relay.runtime.worker.waiting()).toEqual({ "closes.4429": 1, [key]: 1 });
+  });
+
+  test("each limit refuses only its own endpoints: a full /resume limit leaves create and join, and the other way round", async () => {
+    const relay = setUp({ perAddress: 1, perAddressResume: 1 });
+    const room = newRoom();
+    const c = await create(relay, room);
+    await new App(await relay.open(`/v2/join/${room}`)).refused("rate-limited");
+    const first = new App(await relay.open(`/v2/resume/${room}`));
+    first.sendJson({ type: "resume", ticket: c.ticket });
+    expect(await first.json("resumed")).toMatchObject({ state: "waiting" });
+    await new App(await relay.open(`/v2/resume/${room}`)).refused("rate-limited");
+    // Wherever they wait (the Worker hands its counts on with the next connection).
+    const counts = await counted(relay);
+    expect(counts).toMatchObject({ "closes.4429": 2, "closes.4429.join": 1, "closes.4429.resume": 1 });
+    expect(counts["closes.4429.create"]).toBeUndefined();
+  });
+
+  test("without the RESUME_LIMITER binding a resume is checked against RATE_LIMITER under its own key, and counted", async () => {
+    const relay = setUp({ env: { RESUME_LIMITER: undefined }, perAddress: 1 });
+    const room = newRoom();
+    const c = await create(relay, room);
+    // Back in: not refused for the missing setting (games in play still come back).
+    const back = new App(await relay.open(`/v2/resume/${room}`));
+    back.sendJson({ type: "resume", ticket: c.ticket });
+    expect(await back.json("resumed")).toMatchObject({ state: "waiting" });
+    // RATE_LIMITER's limit, on a counter of resumes' own (not create and join's).
+    await new App(await relay.open(`/v2/resume/${room}`)).refused("rate-limited");
+    expect(relay.runtime.limiter.keys).toEqual([
+      keyFor("connect", IP),
+      keyFor("resume", IP),
+      keyFor("resume", IP),
+    ]);
+    const counts = await counted(relay);
+    expect(counts).toMatchObject({ "errors.noResumeLimiter": 2, "closes.4429.resume": 1 });
+    expect(counts["closes.4500"]).toBeUndefined();
   });
 });
 
@@ -312,6 +375,7 @@ describe("requests that are not the app", () => {
     expect(error).toBeInstanceOf(HttpRefusal);
     expect((error as HttpRefusal).status).toBe(404);
     expect(relay.runtime.limiter.keys).toEqual([]);
+    expect(relay.runtime.resumeLimiter.keys).toEqual([]);
   });
 });
 

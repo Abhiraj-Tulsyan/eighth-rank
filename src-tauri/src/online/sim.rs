@@ -634,6 +634,29 @@ impl RelayModel {
         out
     }
 
+    /// One room's object was restarted (evicted, or moved to another
+    /// machine): that room and its connections are gone; every other room
+    /// is as it was (one Durable Object per room).
+    pub fn restart_room(&mut self, room: &str) -> Vec<ConnId> {
+        self.stats.restarts += 1;
+        self.rooms.remove(room);
+        let conns: Vec<ConnId> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.room == room)
+            .map(|(id, _)| *id)
+            .collect();
+        for c in &conns {
+            self.conns.remove(c);
+        }
+        conns
+    }
+
+    /// The room a connection is in.
+    pub fn room_of(&self, conn: ConnId) -> Option<&str> {
+        self.conns.get(&conn).map(|c| c.room.as_str())
+    }
+
     /// The relay was restarted: every room and connection is gone.
     pub fn restart(&mut self) -> Vec<ConnId> {
         self.stats.restarts += 1;
@@ -1373,6 +1396,10 @@ pub struct Net {
     /// The impolite players' own dice, and what they did.
     rude: Dice,
     pub rudeness: impolite::Rudeness,
+    /// Several rooms at once (`sim_rooms.rs`): the door every connection of
+    /// this room's apps goes through (the app's spacer, the relay's limit per
+    /// address), and this room's number there.
+    pub door: Option<(std::sync::Arc<std::sync::Mutex<rooms::Door>>, usize)>,
 }
 
 fn setup() -> GameSetup {
@@ -1547,6 +1574,7 @@ impl Net {
             time_control: setup().time_control,
             rude: Dice::new(seed ^ 0x5255_4445),
             rudeness: impolite::Rudeness::default(),
+            door: None,
         }
     }
 
@@ -1652,16 +1680,29 @@ impl Net {
                 let conn = self.next_conn;
                 self.next_conn += 1;
                 self.apps[app].conn = Some(conn);
-                let at = self.now + self.delay();
-                self.at(
-                    at,
-                    Event::Open {
-                        app,
-                        conn,
-                        endpoint,
-                        room: room.as_str().to_owned(),
-                    },
-                );
+                let delay = self.delay();
+                let (at, refused) = match &self.door {
+                    Some((door, index)) => {
+                        door.lock().unwrap().connect(*index, app, self.now, delay)
+                    }
+                    None => (self.now + delay, false),
+                };
+                if refused {
+                    // Refused at the Worker's door (4429): the room never sees it.
+                    self.trace(format!("app {app} conn {conn} refused 4429"));
+                    self.at(at, Event::ToAppConnected(app, conn));
+                    self.at(at + 1, Event::ToAppClosed(app, conn, Some(4429), false));
+                } else {
+                    self.at(
+                        at,
+                        Event::Open {
+                            app,
+                            conn,
+                            endpoint,
+                            room: room.as_str().to_owned(),
+                        },
+                    );
+                }
             }
             Action::Disconnect { for_good } => {
                 if let Some(conn) = self.apps[app].conn.take() {
@@ -2956,7 +2997,7 @@ impl Net {
                         }
                     }
                 }
-                CallOutput::Mute(_) => {}
+                CallOutput::Silent(_) => {}
                 CallOutput::Leave => {
                     let c = &mut self.apps[app].call;
                     c.media = None;
@@ -3078,6 +3119,21 @@ impl Net {
             .iter()
             .position(|a| a.conn == Some(conn))
             .or_else(|| self.relay.app_of(conn))
+    }
+
+    /// When the next event is due (several rooms run in one time order).
+    pub fn next_at(&self) -> Option<u64> {
+        self.queue.peek().map(|Reverse((at, _, _))| *at)
+    }
+
+    /// Runs the next event only.
+    pub fn step_one(&mut self) {
+        if let Some(Reverse((at, _, idx))) = self.queue.pop() {
+            self.now = self.now.max(at);
+            if let Some(event) = self.events.remove(&idx) {
+                self.step(event);
+            }
+        }
     }
 
     /// Runs until `until` (simulated ms) or nothing is left to do.
@@ -3652,6 +3708,9 @@ mod call_sim_tests;
 
 #[path = "sim_impolite.rs"]
 pub mod impolite;
+
+#[path = "sim_rooms.rs"]
+pub mod rooms;
 
 #[cfg(test)]
 mod tests {

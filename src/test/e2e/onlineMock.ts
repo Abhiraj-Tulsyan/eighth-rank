@@ -18,9 +18,16 @@
  * connection and reconnect, slow it down, hold the horizon (a flag then waits
  * for confirmation), deliver a resent move with its old stamp.
  *
+ * Several games run at once, as in Rust (up to ten, each with its own id,
+ * channel, room, connection, chat and call). The hooks act on the latest game
+ * made, joined or returned to, or on the one `select` picks (by the order the
+ * games were made); `sends` says which game each message went to.
+ *
  * URL switches (before the #):
  *   ?onlineGate=update|manual|unreachable|failed   what the version gate says (default ok)
  *   ?online=saved      a game is saved to return to: 5+3, you White, 1. e4 e5 played, your move
+ *                      (kept on disk: it runs once Return is pressed)
+ *   ?online=running    the same game, which Rust reconnected by itself at start (0.8.0)
  */
 import { opposite } from "chessops/util";
 import type { Color } from "@/features/game/game";
@@ -38,9 +45,12 @@ import type {
   ConnectionState,
   DeviceKind,
   DeviceNotice,
+  GameEvent,
+  GameId,
   OnlineBackend,
   OnlineEnd,
   OnlineEvent,
+  OnlineGameInfo,
   OnlineGate,
   OnlineLogEntry,
   OnlineMessage,
@@ -138,7 +148,8 @@ export interface OnlineHooks {
   /** The friend answers our call. */
   friendAnswersCall(accept: boolean): void;
   friendHangsUp(): void;
-  friendMutes(muted: boolean): void;
+  /** The friend turns their voice off (true) or on again: "On hold" here while off. */
+  friendPauses(paused: boolean): void;
   /** The next Talk is refused by the server with this (not available this month, right now…). */
   refuseNextCall(notice: CallNotice): void;
   /** The call ends here with this notice (no microphone, network, voice lost…). */
@@ -168,6 +179,12 @@ export interface OnlineHooks {
   callPresses(): CallAction[];
   /** What this app sent, in order. */
   sent(): OnlineMessage[];
+  /** What this app sent, in order, with the id of the game each went to. */
+  sends(): { game: GameId; message: OnlineMessage }[];
+  /** The hooks act on the `n`-th game made from now on (1: the first). */
+  select(n: number): void;
+  /** The ids of the games made, in order (left ones too). */
+  ids(): GameId[];
   /** How often each command was called. */
   calls(): Record<string, number>;
 }
@@ -221,44 +238,69 @@ interface Room {
   seq: Record<Seat, number>;
 }
 
-export function installOnlineMock(params: URLSearchParams): { backend: OnlineBackend; hooks: OnlineHooks } {
-  let onEvent: ((e: OnlineEvent) => void) | null = null;
-  let room: Room | null = null;
-  let saved: Room | null = null;
+/**
+ * A game's online game id, as Rust derives it from the room's secret and the
+ * game's number: here from the board's id and the number (32 hex digits, one
+ * per game, a rematch a new one).
+ */
+function onlineGameIdOf(board: GameId, room: Room): string {
+  return `${room.game.toString(16).padStart(8, "0")}${board.slice(8)}`;
+}
+
+/** One game, as Rust's task for it holds it. */
+interface MockGame {
+  id: GameId;
+  name: string;
+  /** The code's first group: its name when not renamed. */
+  group: string;
+  /** The channel of the create, join or return that follows it. */
+  onEvent: ((e: GameEvent) => void) | null;
+  room: Room | null;
+  /** What its file holds (null: a code, nothing played yet). */
+  saved: Room | null;
+  /** Rust runs it (a game saved at start reconnected by itself); after a relay problem it is only kept. */
+  running: boolean;
+  chosen: { setup: RoomSetup; creatorColor: Color } | null;
+  waitingCode: string | null;
+  connection: ConnectionState;
+  friendHere: boolean;
+  receiptsHeld: boolean;
+  lastFromFriend: number;
+  heldHorizon: number | null | undefined; // undefined: not held
+  reconnects: number;
+  resends: number;
+  lastChat: number | null;
+  wrongBoardNext: boolean;
+  friendBoard: { plies: number; board: string } | null;
+  connectionLog: string[];
+  latencies: number[];
+  call: CallView;
+  refusal: CallNotice | null;
+  voiceHeld: boolean;
+  chatView: ChatView;
+  left: boolean;
+}
+
+export function installOnlineMock(
+  params: URLSearchParams,
+  deps: {
+    /** A board was renamed (to its name as it is now): its saved games take the name too. */
+    onRenamed?: (board: GameId, name: string) => void;
+  } = {},
+): { backend: OnlineBackend; hooks: OnlineHooks } {
+  const games: MockGame[] = [];
+  /** The game the hooks act on: the latest made, joined or returned to, or the one `select` picked. */
+  let current: MockGame | null = null;
   let createOutcome: CreateOutcome = "waiting";
   let joinOutcome: JoinOutcome = "invitation";
   let invitation: { setup: RoomSetup; you: Color } = { setup: SETUP_5_3, you: "black" };
   let randomColor: Color = "white";
-  let chosen: { setup: RoomSetup; creatorColor: Color } | null = null;
-  let waitingCode: string | null = null;
-  let connection: ConnectionState = "connecting";
   let latencyMs = 120;
-  const latencies: number[] = [];
   let skewMs = 0;
-  let friendHere = true;
-  let receiptsHeld = false;
   const closeHandlers = new Set<() => void>();
   let windowsClosed = 0;
-  let lastFromFriend = Date.now();
   let lastStamp = 0;
-  let heldHorizon: number | null | undefined; // undefined: not held
-  let reconnects = 0;
-  let resends = 0;
-  let lastChat: number | null = null;
-  let wrongBoardNext = false;
-  let friendBoard: { plies: number; board: string } | null = null;
-  const connectionLog: string[] = [];
-  const sent: OnlineMessage[] = [];
-  // The call, as Rust's call machine would hold it.
-  const idleCall = (available: CallAvailability): CallView => ({
-    available,
-    phase: "idle",
-    muted: false,
-    friendMuted: false,
-    hearing: false,
-    notArriving: false,
-    notice: null,
-  });
+  const sent: { game: GameId; message: OnlineMessage }[] = [];
   // The computer's devices, as Rust would list them (default first).
   let devices: CallDevices = {
     microphones: [
@@ -273,10 +315,17 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     defaultSpeaker: { id: "mock:laptop-speakers", name: "Laptop speakers" },
   };
   const deviceChoices: [DeviceKind, string | null][] = [];
-  let call: CallView = idleCall("no");
+  // The call, as Rust's call machine would hold it.
+  const idleCall = (available: CallAvailability): CallView => ({
+    available,
+    phase: "idle",
+    paused: false,
+    friendPaused: false,
+    hearing: false,
+    notArriving: false,
+    notice: null,
+  });
   let callAvailability: CallAvailability = "yes";
-  let refusal: CallNotice | null = null;
-  let voiceHeld = false;
   const presses: CallAction[] = [];
   // Chat's consent, as Rust's chat machine would hold it.
   let chatAvailability: ChatAvailability = "yes";
@@ -285,7 +334,6 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     phase: available === "friendOld" ? "open" : "idle",
     notice: null,
   });
-  let chatView: ChatView = idleChat("no");
   const chatPresses: ChatAction[] = [];
   const calls: Record<string, number> = {};
   const count = (name: string) => {
@@ -298,27 +346,75 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       return codeSeed / 233280;
     });
 
+  /** A new game (Rust gives it an id); the hooks act on it from now on. */
+  const newGameOf = (name: string, group: string): MockGame => {
+    const g: MockGame = {
+      id: (games.length + 1).toString(16).padStart(32, "0"),
+      name: name || group,
+      group,
+      onEvent: null,
+      room: null,
+      saved: null,
+      running: true,
+      chosen: null,
+      waitingCode: null,
+      connection: "connecting",
+      friendHere: true,
+      receiptsHeld: false,
+      lastFromFriend: Date.now(),
+      heldHorizon: undefined,
+      reconnects: 0,
+      resends: 0,
+      lastChat: null,
+      wrongBoardNext: false,
+      friendBoard: null,
+      connectionLog: [],
+      latencies: [],
+      call: idleCall("no"),
+      refusal: null,
+      voiceHeld: false,
+      chatView: idleChat("no"),
+      left: false,
+    };
+    games.push(g);
+    current = g;
+    return g;
+  };
+  /** The game the hooks act on (a test about one game never says which). */
+  const cur = (): MockGame => {
+    if (!current) throw new Error("no online game in the mock");
+    return current;
+  };
+  /** The games Rust holds (not left). */
+  const held = () => games.filter((g) => !g.left);
+  /** As Rust: a command for a game it does not hold says so. */
+  const check = (id: GameId): MockGame => {
+    const g = held().find((x) => x.id === id);
+    if (!g) throw { kind: "online", message: "No online game is running." };
+    return g;
+  };
+
   const relayNow = () => Date.now() + skewMs;
   /** The relay's stamps only go up (online-play.md §5.3). */
   const stamp = () => {
     lastStamp = Math.max(lastStamp + 1, relayNow());
     return lastStamp;
   };
-  const emit = (event: OnlineEvent) => {
-    const target = onEvent;
+  const emit = (g: MockGame, event: OnlineEvent) => {
+    const target = g.onEvent;
     // Rust's events come on a channel: never inside the command's own call (and with no timer,
-    // so a test's stopped clock does not hold them).
-    if (target) queueMicrotask(() => target(event));
+    // so a test's stopped clock does not hold them), each saying which game it is about.
+    if (target) queueMicrotask(() => target({ game: g.id, life: 1, event }));
   };
-  const note = (what: string) => {
-    connectionLog.push(`${new Date().toISOString().slice(11, 19)} ${what}`);
-    if (connectionLog.length > 20) connectionLog.shift();
+  const note = (g: MockGame, what: string) => {
+    g.connectionLog.push(`${new Date().toISOString().slice(11, 19)} ${what}`);
+    if (g.connectionLog.length > 20) g.connectionLog.shift();
   };
-  const setConnection = (state: ConnectionState, retryAt: number | null = null) => {
-    connection = state;
-    note(state);
-    if (state === "connected") latencies.push(latencyMs);
-    emit({ type: "connection", state, retryAt, latencyMs: state === "connected" ? latencyMs : null });
+  const setConnection = (g: MockGame, state: ConnectionState, retryAt: number | null = null) => {
+    g.connection = state;
+    note(g, state);
+    if (state === "connected") g.latencies.push(latencyMs);
+    emit(g, { type: "connection", state, retryAt, latencyMs: state === "connected" ? latencyMs : null });
   };
   const you = (r: Room): Color => {
     const creator = r.game % 2 === 1 ? r.setup.creatorColor : opposite(r.setup.creatorColor);
@@ -326,8 +422,8 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
   };
 
   /** The log as Rust sends it (online-bindings.md, "The log"). */
-  const emitLog = () => {
-    const r = room;
+  const emitLog = (g: MockGame) => {
+    const r = g.room;
     if (!r) return;
     const order = { creator: 0, joiner: 1 };
     const stamped = r.entries
@@ -342,101 +438,132 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       message: e.message,
     }));
     // The friend's messages arrive at once here, so everything up to now is known.
-    const horizon = heldHorizon === undefined ? relayNow() : heldHorizon;
-    emit({ type: "log", game: r.game, entries, settled: unstamped.length === 0, horizon, friendBoard });
+    const horizon = g.heldHorizon === undefined ? relayNow() : g.heldHorizon;
+    emit(g, {
+      type: "log",
+      game: r.game,
+      entries,
+      settled: unstamped.length === 0,
+      horizon,
+      friendBoard: g.friendBoard,
+    });
   };
   /** Like the relay's next message: the horizon moves past what was just stamped. */
-  const emitLogSoon = () => {
-    emitLog();
-    setTimeout(emitLog, 5);
+  const emitLogSoon = (g: MockGame) => {
+    emitLog(g);
+    setTimeout(() => emitLog(g), 5);
   };
 
-  const setCall = (next: Partial<CallView>) => {
-    call = { ...call, ...next };
-    emit({ type: "call", call: { ...call } });
+  const setCall = (g: MockGame, next: Partial<CallView>) => {
+    g.call = { ...g.call, ...next };
+    emit(g, { type: "call", call: { ...g.call } });
   };
   /** Both agreed: the voice connects (unless held). */
-  const goLive = () => {
-    setCall({ phase: "connecting", notice: null, muted: false, friendMuted: false, hearing: false });
-    if (!voiceHeld) setCall({ phase: "inCall", hearing: true });
+  const goLive = (g: MockGame) => {
+    setCall(g, { phase: "connecting", notice: null, paused: false, friendPaused: false, hearing: false });
+    if (!g.voiceHeld) setCall(g, { phase: "inCall", hearing: true });
   };
-  const live = () => call.phase === "connecting" || call.phase === "inCall" || call.phase === "reconnecting";
-  const callError = (message: string) => ({ kind: "online", message });
-  const setChat = (next: Partial<ChatView>) => {
-    chatView = { ...chatView, ...next };
-    emit({ type: "chat", chat: { ...chatView } });
-  };
-  const chatNotice = (phase: ChatView["phase"], notice: ChatNotice | null) => setChat({ phase, notice });
-
-  const startGame = (r: Room) => {
-    friendBoard = null;
-    if (!room) {
-      call = idleCall(callAvailability);
-      chatView = idleChat(chatAvailability);
+  const live = (g: MockGame) =>
+    g.call.phase === "connecting" || g.call.phase === "inCall" || g.call.phase === "reconnecting";
+  /** As Rust's manager: another game whose call holds the app's one voice refuses Talk, Accept and Voice on. */
+  const voiceRule = (g: MockGame) => {
+    for (const other of held()) {
+      if (other === g) continue;
+      const p = other.call.phase;
+      if (p === "checking" || p === "calling") throw callError(`Cancel your call in '${other.name}' first.`);
+      if (live(other) && !other.call.paused) throw callError(`Turn off voice in '${other.name}' first.`);
     }
-    room = r;
-    saved = r;
-    emit({
+  };
+  const callError = (message: string) => ({ kind: "online", message });
+  const setChat = (g: MockGame, next: Partial<ChatView>) => {
+    g.chatView = { ...g.chatView, ...next };
+    emit(g, { type: "chat", chat: { ...g.chatView } });
+  };
+  const chatNotice = (g: MockGame, phase: ChatView["phase"], notice: ChatNotice | null) =>
+    setChat(g, { phase, notice });
+
+  const startGame = (g: MockGame, r: Room) => {
+    g.friendBoard = null;
+    if (!g.room) {
+      g.call = idleCall(callAvailability);
+      g.chatView = idleChat(chatAvailability);
+    }
+    g.room = r;
+    g.saved = r;
+    emit(g, {
       type: "started",
       game: r.game,
       role: r.role,
       you: you(r),
       setup: r.setup,
       startedAt: r.startedAt,
+      onlineGameId: onlineGameIdOf(g.id, r),
     });
-    emitLog();
-    emit({ type: "call", call: { ...call } });
-    emit({ type: "chat", chat: { ...chatView } });
+    emitLog(g);
+    emit(g, { type: "call", call: { ...g.call } });
+    emit(g, { type: "chat", chat: { ...g.chatView } });
   };
 
-  const friendSends = (message: OnlineMessage, at?: number) => {
-    const r = room;
+  const friendSends = (g: MockGame, message: OnlineMessage, at?: number) => {
+    const r = g.room;
     if (!r) throw new Error("no online game in the mock");
     const friend = r.role === "creator" ? "joiner" : "creator";
-    lastFromFriend = Date.now();
+    g.lastFromFriend = Date.now();
     r.seq[friend] += 1;
     r.entries.push({ sender: friend, seq: r.seq[friend], stamp: at ?? stamp(), delivered: true, message });
-    emitLogSoon();
+    emitLogSoon(g);
     // As Rust (session.rs `check_rematch`): the next game starts only on an accept. Two offers that
     // crossed agree in the log, and the window then sends the accept.
-    if (message.type === "rematchAccept") nextGame(r);
+    if (message.type === "rematchAccept") nextGame(g, r);
   };
 
-  const nextGame = (r: Room) => {
-    startGame({ ...r, game: r.game + 1, entries: [], seq: { creator: 0, joiner: 0 } });
+  const nextGame = (g: MockGame, r: Room) => {
+    startGame(g, { ...r, game: r.game + 1, entries: [], seq: { creator: 0, joiner: 0 } });
   };
 
-  const lastOf = (sender: Seat, type: OnlineMessage["type"]) =>
-    room?.entries.filter((e) => e.sender === sender && e.message.type === type).at(-1);
+  const lastOf = (g: MockGame, sender: Seat, type: OnlineMessage["type"]) =>
+    g.room?.entries.filter((e) => e.sender === sender && e.message.type === type).at(-1);
 
   /** What waited is sent (again) now; it is stamped as it reaches the relay. */
-  const stampWaiting = () => {
-    const r = room;
+  const stampWaiting = (g: MockGame) => {
+    const r = g.room;
     if (!r) return;
     for (const e of r.entries) {
       if (e.stamp === null) {
-        resends += 1;
+        g.resends += 1;
         e.stamp = stamp();
-        e.delivered = friendHere;
+        e.delivered = g.friendHere;
       }
     }
-    emitLogSoon();
+    emitLogSoon(g);
   };
 
-  const endRoom = (reason: OnlineEnd) => {
-    call = idleCall("no");
-    emit({ type: "call", call: { ...call } });
-    chatView = idleChat("no");
-    emit({ type: "chat", chat: { ...chatView } });
-    emit({ type: "ended", reason });
-    if (reason.kind !== "relayError") saved = null;
-    room = null;
+  const endRoom = (g: MockGame, reason: OnlineEnd) => {
+    g.call = idleCall("no");
+    emit(g, { type: "call", call: { ...g.call } });
+    g.chatView = idleChat("no");
+    emit(g, { type: "chat", chat: { ...g.chatView } });
+    emit(g, { type: "ended", reason });
+    if (reason.kind !== "relayError") {
+      g.saved = null;
+      g.left = true;
+    }
+    g.running = false;
+    g.room = null;
+  };
+
+  /** As Rust: an 11th game is refused (waiting codes and finished games count). */
+  const roomForOneMore = () => {
+    if (held().length >= 10)
+      throw { kind: "online", message: "You have 10 online games. Finish or leave one first." };
   };
 
   // A game saved to return to (after a restart): 5+3, you White, 1. e4 e5 played.
-  if (params.get("online") === "saved") {
+  if (params.get("online") === "saved" || params.get("online") === "running") {
     const start = Date.now() - 60_000;
-    saved = {
+    const g = newGameOf("", "7KQ2");
+    g.running = params.get("online") === "running";
+    g.saved = {
       role: "creator",
       setup: SETUP_5_3,
       game: 1,
@@ -461,6 +588,30 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     };
     lastStamp = start + 4_000;
   }
+
+  /** A create or join that does not get its code or invitation: why online play there ended. */
+  const failed = (g: MockGame, outcome: CreateOutcome | JoinOutcome): boolean => {
+    if (outcome === "unreachable") {
+      // Three tries, then online play in this room is over (Rust: OnlineEnd "unreachable").
+      setConnection(g, "connecting", Date.now() + 1_000);
+      emit(g, { type: "ended", reason: { kind: "unreachable" } });
+      g.left = true;
+      return true;
+    }
+    if (outcome === "waiting" || outcome === "invitation") return false;
+    const now = relayNow();
+    emit(g, {
+      type: "ended",
+      reason:
+        outcome === "full"
+          ? { kind: "full", opensAt: now + (3 * 60 + 12) * 60_000, now }
+          : outcome === "protocolError"
+            ? { kind: "protocolError", detail: "test" }
+            : ({ kind: outcome } as OnlineEnd),
+    });
+    g.left = true;
+    return true;
+  };
 
   const gateMode = params.get("onlineGate");
   const backend: OnlineBackend = {
@@ -494,72 +645,38 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       }
     },
 
-    async create(setup, listener) {
+    async create(setup, listener, name) {
       count("create");
-      if (room || saved) throw { kind: "online", message: "online: one game at a time" };
-      onEvent = listener;
-      chosen = {
-        setup: {
-          timeControl: setup.timeControl,
-          creatorColor: setup.color === "random" ? randomColor : setup.color,
-        },
-        creatorColor: setup.color === "random" ? randomColor : setup.color,
-      };
-      if (createOutcome === "unreachable") {
-        // Three tries, then online play in this room is over (Rust: OnlineEnd "unreachable").
-        setConnection("connecting", Date.now() + 1_000);
-        emit({ type: "ended", reason: { kind: "unreachable" } });
-        return;
-      }
-      if (createOutcome !== "waiting") {
-        const now = relayNow();
-        emit({
-          type: "ended",
-          reason:
-            createOutcome === "full"
-              ? { kind: "full", opensAt: now + (3 * 60 + 12) * 60_000, now }
-              : createOutcome === "protocolError"
-                ? { kind: "protocolError", detail: "test" }
-                : ({ kind: createOutcome } as OnlineEnd),
-        });
-        return;
-      }
-      setConnection("connected");
-      waitingCode = nextCode();
-      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "new" });
+      roomForOneMore();
+      const g = newGameOf(name ?? "", "");
+      g.onEvent = listener;
+      const creatorColor = setup.color === "random" ? randomColor : setup.color;
+      g.chosen = { setup: { timeControl: setup.timeControl, creatorColor }, creatorColor };
+      if (failed(g, createOutcome)) return g.id;
+      setConnection(g, "connected");
+      g.waitingCode = nextCode();
+      g.group = g.waitingCode.slice(0, 4);
+      g.name = name || g.group;
+      emit(g, { type: "waiting", code: g.waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "new" });
+      return g.id;
     },
 
-    async join(code, listener) {
+    async join(code, listener, name) {
       count("join");
-      if (room || saved) throw { kind: "online", message: "online: one game at a time" };
-      onEvent = listener;
-      if (joinOutcome === "unreachable") {
-        setConnection("connecting", Date.now() + 1_000);
-        emit({ type: "ended", reason: { kind: "unreachable" } });
-        return;
-      }
-      if (joinOutcome !== "invitation") {
-        const now = relayNow();
-        emit({
-          type: "ended",
-          reason:
-            joinOutcome === "full"
-              ? { kind: "full", opensAt: now + (3 * 60 + 12) * 60_000, now }
-              : joinOutcome === "protocolError"
-                ? { kind: "protocolError", detail: "test" }
-                : ({ kind: joinOutcome } as OnlineEnd),
-        });
-        return;
-      }
-      void code;
-      setConnection("connected");
-      emit({ type: "invitation", setup: invitation.setup, you: invitation.you });
+      roomForOneMore();
+      const g = newGameOf(name ?? "", code.slice(0, 4));
+      g.onEvent = listener;
+      if (failed(g, joinOutcome)) return g.id;
+      setConnection(g, "connected");
+      emit(g, { type: "invitation", setup: invitation.setup, you: invitation.you });
+      return g.id;
     },
 
-    async accept() {
+    async accept(id) {
       count("accept");
+      const g = check(id);
       const creatorColor = opposite(invitation.you);
-      startGame({
+      startGame(g, {
         role: "joiner",
         setup: { ...invitation.setup, creatorColor },
         game: 1,
@@ -567,13 +684,14 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
         entries: [],
         seq: { creator: 0, joiner: 0 },
       });
-      emit({ type: "friend", here: true, lost: false, since: Date.now() });
-      emit({ type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+      emit(g, { type: "friend", here: true, lost: false, since: Date.now() });
+      emit(g, { type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
     },
 
-    async send(message) {
+    async send(id, message) {
       count("send");
-      const r = room;
+      const g = check(id);
+      const r = g.room;
       if (!r) throw { kind: "online", message: "online: no game is running" };
       if (message.type === "move" && !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(message.uci)) {
         throw { kind: "online", message: "online: a move must be UCI" };
@@ -584,104 +702,108 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       }
       if (message.type === "chat") {
         // As Rust (session.rs): nothing goes before both agreed to chat.
-        if (chatView.phase !== "open") {
+        if (g.chatView.phase !== "open") {
           throw { kind: "online", message: "Chat is not open. Invite your friend to chat first." };
         }
         // As Rust (message.rs `chat_ok`, session.rs): one line of text within both limits, one a second.
         if (message.text.trim() === "" || !chatFits(message.text) || /\p{Cc}/u.test(message.text)) {
           throw { kind: "online", message: "malformed message: a chat message out of bounds" };
         }
-        if (lastChat !== null && Date.now() - lastChat < CHAT_GAP_MS) {
+        if (g.lastChat !== null && Date.now() - g.lastChat < CHAT_GAP_MS) {
           throw { kind: "online", message: "Wait a second between chat messages." };
         }
-        lastChat = Date.now();
+        g.lastChat = Date.now();
       }
       const friend = r.role === "creator" ? "joiner" : "creator";
-      const friendOffer = lastOf(friend, "rematchOffer");
+      const friendOffer = lastOf(g, friend, "rematchOffer");
       if (message.type === "rematchAccept" && !friendOffer) {
         throw { kind: "online", message: "online: no rematch offer to accept" };
       }
-      sent.push(message);
+      sent.push({ game: id, message });
       r.seq[r.role] += 1;
       const seq = r.seq[r.role];
-      const waits = connection !== "connected" || receiptsHeld;
+      const waits = g.connection !== "connected" || g.receiptsHeld;
       r.entries.push({
         sender: r.role,
         seq,
         stamp: waits ? null : stamp(),
-        delivered: friendHere && !waits,
+        delivered: g.friendHere && !waits,
         message,
       });
-      emitLogSoon();
-      if (message.type === "rematchAccept") nextGame(r);
+      emitLogSoon(g);
+      if (message.type === "rematchAccept") nextGame(g, r);
       return { game: r.game, seq };
     },
 
-    async call(action) {
+    async call(id, action) {
       count("call");
       presses.push(action);
-      if (!room) throw callError("No online game is running.");
+      const g = held().find((x) => x.id === id);
+      if (!g?.room) throw callError("No online game is running.");
+      if (action === "talk" || action === "accept" || action === "voiceOn") voiceRule(g);
       switch (action) {
         case "talk":
-          if (call.phase === "ringing") return goLive();
-          if (call.phase !== "idle") throw callError("A call is already on.");
-          if (call.available === "friendTooOld") throw callError("Your friend's app is too old for calls.");
-          if (call.available !== "yes") throw callError("Voice is not available right now.");
-          setCall({ phase: "checking", notice: null });
-          if (refusal) {
-            const notice = refusal;
-            refusal = null;
-            setCall({ phase: "idle", notice });
-          } else setCall({ phase: "calling" });
+          if (g.call.phase === "ringing") return goLive(g);
+          if (g.call.phase !== "idle") throw callError("A call is already on.");
+          if (g.call.available === "friendTooOld") throw callError("Your friend's app is too old for calls.");
+          if (g.call.available !== "yes") throw callError("Voice is not available right now.");
+          setCall(g, { phase: "checking", notice: null });
+          if (g.refusal) {
+            const notice = g.refusal;
+            g.refusal = null;
+            setCall(g, { phase: "idle", notice });
+          } else setCall(g, { phase: "calling" });
           return;
         case "accept":
-          if (call.phase !== "ringing") throw callError("There is no call to answer.");
-          return goLive();
+          if (g.call.phase !== "ringing") throw callError("There is no call to answer.");
+          return goLive(g);
         case "decline":
-          if (call.phase !== "ringing") throw callError("There is no call to answer.");
-          return setCall({ phase: "idle" });
+          if (g.call.phase !== "ringing") throw callError("There is no call to answer.");
+          return setCall(g, { phase: "idle" });
         case "hangUp":
-          if (call.phase === "ringing") return setCall({ phase: "idle" });
-          if (call.phase === "checking" || call.phase === "calling") return setCall({ phase: "idle" });
-          if (live()) return setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+          if (g.call.phase === "ringing") return setCall(g, { phase: "idle" });
+          if (g.call.phase === "checking" || g.call.phase === "calling") return setCall(g, { phase: "idle" });
+          if (live(g))
+            return setCall(g, { phase: "idle", notice: "ended", paused: false, friendPaused: false });
           throw callError("There is no call to hang up.");
-        case "mute":
-        case "unmute":
-          if (!live()) throw callError("There is no call to mute.");
-          return setCall({ muted: action === "mute" });
+        case "voiceOff":
+        case "voiceOn":
+          if (!live(g)) throw callError("There is no call to turn on or off.");
+          return setCall(g, { paused: action === "voiceOff" });
         case "dismiss":
-          return setCall({ notice: null });
+          return setCall(g, { notice: null });
       }
     },
 
-    async chat(action) {
+    async chat(id, action) {
       count("chat");
       chatPresses.push(action);
-      if (!room) throw callError("No online game is running.");
-      if (action === "dismiss") return setChat({ notice: null });
-      if (chatView.available === "friendOld")
+      const g = held().find((x) => x.id === id);
+      if (!g?.room) throw callError("No online game is running.");
+      if (action === "dismiss") return setChat(g, { notice: null });
+      if (g.chatView.available === "friendOld")
         throw callError("Your friend's app is older, so chat is open without asking.");
-      if (chatView.available !== "yes") throw callError("Chat is not available now.");
-      const phase = chatView.phase;
+      if (g.chatView.available !== "yes") throw callError("Chat is not available now.");
+      const phase = g.chatView.phase;
       switch (action) {
         case "invite":
-          if (phase === "invited") return chatNotice("open", null);
+          if (phase === "invited") return chatNotice(g, "open", null);
           if (phase === "open") throw callError("Chat is already open.");
           if (phase === "inviting") throw callError("Your invitation is waiting for your friend's answer.");
-          return chatNotice("inviting", null);
+          return chatNotice(g, "inviting", null);
         case "accept":
           if (phase !== "invited") throw callError("There is no invitation to answer.");
-          return chatNotice("open", null);
+          return chatNotice(g, "open", null);
         case "decline":
           if (phase !== "invited") throw callError("There is no invitation to answer.");
-          return setChat({ phase: "idle" });
+          return setChat(g, { phase: "idle" });
         case "cancel":
           if (phase !== "inviting") throw callError("There is no invitation to take back.");
-          return setChat({ phase: "idle" });
+          return setChat(g, { phase: "idle" });
         case "end":
-          if (phase === "inviting" || phase === "invited") return setChat({ phase: "idle" });
+          if (phase === "inviting" || phase === "invited") return setChat(g, { phase: "idle" });
           if (phase !== "open") throw callError("Chat is not open.");
-          return chatNotice("idle", "ended");
+          return chatNotice(g, "idle", "ended");
       }
     },
 
@@ -695,35 +817,68 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       deviceChoices.push([kind, device]);
     },
 
-    async leave() {
+    async leave(id) {
       count("leave");
-      saved = null;
-      call = idleCall("no");
-      chatView = idleChat("no");
-      if (room || waitingCode || onEvent) {
-        emit({ type: "ended", reason: { kind: "left" } });
+      // As Rust: leaving a game it does not hold does nothing.
+      const g = held().find((x) => x.id === id);
+      if (!g) return;
+      g.saved = null;
+      g.left = true;
+      g.call = idleCall("no");
+      g.chatView = idleChat("no");
+      if (g.room || g.waitingCode || g.onEvent) {
+        emit(g, { type: "ended", reason: { kind: "left" } });
       }
-      room = null;
-      waitingCode = null;
+      g.room = null;
+      g.waitingCode = null;
     },
 
-    async saved(): Promise<SavedOnline | null> {
-      count("saved");
-      const r = room ?? saved;
-      return r ? { role: r.role, game: r.game, setup: r.setup, you: you(r), startedAt: r.startedAt } : null;
+    async games(): Promise<OnlineGameInfo[]> {
+      count("games");
+      return held().map((g) => {
+        const r = g.room ?? g.saved;
+        const summary: SavedOnline | null = r && {
+          role: r.role,
+          game: r.game,
+          setup: r.setup,
+          you: you(r),
+          startedAt: r.startedAt,
+          onlineGameId: onlineGameIdOf(g.id, r),
+        };
+        // A game saved at start reconnects by itself in Rust (running); a kept one does not.
+        return {
+          id: g.id,
+          name: g.name,
+          running: g.room !== null || g.running,
+          over: false,
+          saved: summary,
+          life: 1,
+        };
+      });
     },
 
-    async resume(listener) {
+    async resume(id, listener) {
       count("resume");
-      if (!saved) throw { kind: "online", message: "online: nothing is saved" };
-      onEvent = listener;
-      startGame(saved);
-      setConnection("connecting");
+      const g = held().find((x) => x.id === id);
+      if (!g?.saved) throw { kind: "online", message: "online: nothing is saved" };
+      g.onEvent = listener;
+      current = g;
+      startGame(g, g.saved);
+      setConnection(g, "connecting");
       setTimeout(() => {
-        setConnection("connected");
-        emit({ type: "friend", here: friendHere, lost: false, since: Date.now() });
-        emitLogSoon();
+        setConnection(g, "connected");
+        emit(g, { type: "friend", here: g.friendHere, lost: false, since: Date.now() });
+        emitLogSoon(g);
       }, 20);
+    },
+
+    async rename(id, name) {
+      count("rename");
+      const g = check(id);
+      const named = name?.trim() ?? "";
+      if (named.length > 40) throw { kind: "online", message: "A name is at most 40 characters." };
+      g.name = named || g.group;
+      deps.onRenamed?.(id, g.name);
     },
 
     async onCloseRequested(handler) {
@@ -736,18 +891,20 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       windowsClosed += 1;
     },
 
-    async diagnostics() {
+    async diagnostics(id) {
       count("diagnostics");
-      const sorted = [...latencies].sort((a, b) => a - b);
+      const g = held().find((x) => x.id === id);
+      if (!g) return "8th Rank 0.1.0 (online protocol 2)\nstate: no online game";
+      const sorted = [...g.latencies].sort((a, b) => a - b);
       const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
       return [
         "8th Rank 0.1.0 (online protocol 2)",
         "System: browser test build",
-        `Connection: ${connection}`,
+        `Connection: ${g.connection}`,
         `Latency: median ${at(0.5)} ms, 90th percentile ${at(0.9)} ms`,
-        `Reconnects: ${reconnects} · Resends: ${resends} · Gaps: 0`,
+        `Reconnects: ${g.reconnects} · Resends: ${g.resends} · Gaps: 0`,
         "Last connection events:",
-        ...connectionLog.map((line) => `  ${line}`),
+        ...g.connectionLog.map((line) => `  ${line}`),
       ].join("\n");
     },
   };
@@ -770,220 +927,271 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
     },
     requestClose() {
       // Rust holds the close only while a session runs; otherwise the window just closes.
-      if (room) for (const handler of closeHandlers) handler();
+      if (held().some((g) => g.room)) for (const handler of closeHandlers) handler();
       else windowsClosed += 1;
     },
     windowsClosed: () => windowsClosed,
     friendEntering() {
-      emit({ type: "joining" });
+      emit(cur(), { type: "joining" });
     },
     friendJoins() {
-      if (!chosen) throw new Error("no code is waiting in the mock");
-      waitingCode = null;
-      startGame({
+      const g = cur();
+      if (!g.chosen) throw new Error("no code is waiting in the mock");
+      g.waitingCode = null;
+      startGame(g, {
         role: "creator",
-        setup: chosen.setup,
+        setup: g.chosen.setup,
         game: 1,
         startedAt: relayNow(),
         entries: [],
         seq: { creator: 0, joiner: 0 },
       });
-      emit({ type: "friend", here: true, lost: false, since: Date.now() });
-      emit({ type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
+      emit(g, { type: "friend", here: true, lost: false, since: Date.now() });
+      emit(g, { type: "clock", offsetMs: skewMs, rttMs: latencyMs, upMs: latencyMs / 2 });
     },
     wrongCodeTried() {
-      waitingCode = nextCode();
-      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 30 * 60_000, reason: "wrongCode" });
+      const g = cur();
+      g.waitingCode = nextCode();
+      emit(g, {
+        type: "waiting",
+        code: g.waitingCode,
+        expiresAt: Date.now() + 30 * 60_000,
+        reason: "wrongCode",
+      });
     },
     friendLeftBeforeStart() {
-      if (!waitingCode) return;
-      emit({ type: "waiting", code: waitingCode, expiresAt: Date.now() + 25 * 60_000, reason: "friendLeft" });
+      const g = cur();
+      if (!g.waitingCode) return;
+      emit(g, {
+        type: "waiting",
+        code: g.waitingCode,
+        expiresAt: Date.now() + 25 * 60_000,
+        reason: "friendLeft",
+      });
     },
-    friendSends: (message, at) => friendSends(message, at),
+    friendSends: (message, at) => friendSends(cur(), message, at),
     friendMove(uci, thinkMs = 1_000, at) {
-      const r = room;
+      const g = cur();
+      const r = g.room;
       if (!r) throw new Error("no online game in the mock");
       const plies = r.entries.filter((e) => e.message.type === "move").length;
-      const board = wrongBoardNext ? "0000000000000000" : boardAfterMove(r, uci);
-      wrongBoardNext = false;
-      friendSends({ type: "move", ply: plies, uci, thinkMs, board }, at);
+      const board = g.wrongBoardNext ? "0000000000000000" : boardAfterMove(r, uci);
+      g.wrongBoardNext = false;
+      friendSends(g, { type: "move", ply: plies, uci, thinkMs, board }, at);
     },
     friendWrongBoard() {
-      wrongBoardNext = true;
+      cur().wrongBoardNext = true;
     },
     friendSyncs(plies, board) {
-      const r = room;
+      const g = cur();
+      const r = g.room;
       if (!r) throw new Error("no online game in the mock");
-      friendBoard = {
+      g.friendBoard = {
         plies,
         board: board ?? boardOfFen(gameOf(r).moves[plies - 1]?.fenAfter ?? INITIAL_FEN),
       };
-      emitLog();
+      emitLog(g);
     },
     friendFindsMismatch(on) {
-      const r = room;
-      const plies = r ? gameOf(r).moves.length : 0;
-      friendSends({ type: "boardMismatch", ply: plies, on });
+      const g = cur();
+      const plies = g.room ? gameOf(g.room).moves.length : 0;
+      friendSends(g, { type: "boardMismatch", ply: plies, on });
     },
     friendOffersDraw() {
-      const plies = room?.entries.filter((e) => e.message.type === "move").length ?? 0;
-      friendSends({ type: "drawOffer", ply: plies });
+      const g = cur();
+      const plies = g.room?.entries.filter((e) => e.message.type === "move").length ?? 0;
+      friendSends(g, { type: "drawOffer", ply: plies });
     },
     friendAnswersDraw(accept) {
-      const r = room;
-      const offer = r && lastOf(r.role, "drawOffer");
+      const g = cur();
+      const offer = g.room && lastOf(g, g.room.role, "drawOffer");
       if (!offer) throw new Error("no draw offer of ours in the mock");
       friendSends(
+        g,
         accept ? { type: "drawAccept", offerSeq: offer.seq } : { type: "drawDecline", offerSeq: offer.seq },
       );
     },
-    friendResigns: () => friendSends({ type: "resign" }),
+    friendResigns: () => friendSends(cur(), { type: "resign" }),
     // A line that comes while chat is not open keeps its place in the log, without its words.
-    friendChats: (text) => friendSends({ type: "chat", text: chatView.phase === "open" ? text : "" }),
+    friendChats: (text) =>
+      friendSends(cur(), { type: "chat", text: cur().chatView.phase === "open" ? text : "" }),
     chatAvailable(available) {
       chatAvailability = available;
-      if (room) {
-        chatView = idleChat(available);
-        emit({ type: "chat", chat: { ...chatView } });
+      const g = current;
+      if (g?.room) {
+        g.chatView = idleChat(available);
+        emit(g, { type: "chat", chat: { ...g.chatView } });
       }
     },
     friendInvitesChat() {
-      if (chatView.available !== "yes") return;
+      const g = cur();
+      if (g.chatView.available !== "yes") return;
       // Both invited: the invitations cross and both agreed.
-      if (chatView.phase === "inviting") chatNotice("open", null);
-      else if (chatView.phase !== "open") chatNotice("invited", null);
+      if (g.chatView.phase === "inviting") chatNotice(g, "open", null);
+      else if (g.chatView.phase !== "open") chatNotice(g, "invited", null);
     },
     friendAnswersChat(accept) {
-      if (chatView.phase !== "inviting") return;
-      if (accept) chatNotice("open", null);
-      else chatNotice("idle", "declined");
+      const g = cur();
+      if (g.chatView.phase !== "inviting") return;
+      if (accept) chatNotice(g, "open", null);
+      else chatNotice(g, "idle", "declined");
     },
     friendEndsChat() {
-      if (chatView.phase === "invited") chatNotice("idle", "missed");
-      else if (chatView.phase === "open" && chatView.available === "yes") chatNotice("idle", "ended");
+      const g = cur();
+      if (g.chatView.phase === "invited") chatNotice(g, "idle", "missed");
+      else if (g.chatView.phase === "open" && g.chatView.available === "yes") chatNotice(g, "idle", "ended");
     },
     chatTimesOut() {
-      if (chatView.phase === "inviting") chatNotice("idle", "noAnswer");
-      else if (chatView.phase === "invited") chatNotice("idle", "missed");
+      const g = cur();
+      if (g.chatView.phase === "inviting") chatNotice(g, "idle", "noAnswer");
+      else if (g.chatView.phase === "invited") chatNotice(g, "idle", "missed");
     },
     chatOpens() {
-      if (chatView.available === "yes") chatNotice("open", null);
+      const g = cur();
+      if (g.chatView.available === "yes") chatNotice(g, "open", null);
     },
     chatPresses: () => [...chatPresses],
-    friendAborts: () => friendSends({ type: "abort" }),
-    friendOffersRematch: () => friendSends({ type: "rematchOffer" }),
+    friendAborts: () => friendSends(cur(), { type: "abort" }),
+    friendOffersRematch: () => friendSends(cur(), { type: "rematchOffer" }),
     friendAnswersRematch: (accept) =>
-      friendSends(accept ? { type: "rematchAccept" } : { type: "rematchDecline" }),
+      friendSends(cur(), accept ? { type: "rematchAccept" } : { type: "rematchDecline" }),
     friendLeaves() {
-      if (room) friendSends({ type: "leave" });
-      setTimeout(() => endRoom({ kind: "friendLeft" }), 10);
+      const g = cur();
+      if (g.room) friendSends(g, { type: "leave" });
+      setTimeout(() => endRoom(g, { kind: "friendLeft" }), 10);
     },
     friendAway() {
-      friendHere = false;
-      emit({ type: "friend", here: false, lost: false, since: Date.now() });
+      const g = cur();
+      g.friendHere = false;
+      emit(g, { type: "friend", here: false, lost: false, since: Date.now() });
     },
     friendBack() {
-      friendHere = true;
-      emit({ type: "friend", here: true, lost: false, since: Date.now() });
-      if (room) for (const e of room.entries) e.delivered = true;
-      emitLog();
+      const g = cur();
+      g.friendHere = true;
+      emit(g, { type: "friend", here: true, lost: false, since: Date.now() });
+      if (g.room) for (const e of g.room.entries) e.delivered = true;
+      emitLog(g);
     },
     friendSilent() {
-      emit({ type: "friend", here: true, lost: true, since: lastFromFriend });
+      const g = cur();
+      emit(g, { type: "friend", here: true, lost: true, since: g.lastFromFriend });
     },
     holdReceipts() {
-      receiptsHeld = true;
+      cur().receiptsHeld = true;
     },
     releaseReceipts() {
-      receiptsHeld = false;
-      stampWaiting();
+      const g = cur();
+      g.receiptsHeld = false;
+      stampWaiting(g);
     },
     drop() {
-      setConnection("reconnecting", Date.now() + 1_000);
+      setConnection(cur(), "reconnecting", Date.now() + 1_000);
     },
     reconnect() {
-      reconnects += 1;
-      setConnection("connected");
-      stampWaiting();
+      const g = cur();
+      g.reconnects += 1;
+      setConnection(g, "connected");
+      stampWaiting(g);
     },
     latency(ms) {
+      const g = cur();
       latencyMs = ms;
-      if (connection === "connected") setConnection("connected");
+      if (g.connection === "connected") setConnection(g, "connected");
       // Rust's estimate of the relay's clock comes from the same round trips.
-      emit({ type: "clock", offsetMs: skewMs, rttMs: ms, upMs: ms / 2 });
+      emit(g, { type: "clock", offsetMs: skewMs, rttMs: ms, upMs: ms / 2 });
     },
     skew(ms, tell = true) {
       skewMs = ms;
-      if (tell) emit({ type: "clock", offsetMs: ms, rttMs: latencyMs, upMs: latencyMs / 2 });
+      if (tell && current)
+        emit(current, { type: "clock", offsetMs: ms, rttMs: latencyMs, upMs: latencyMs / 2 });
     },
     holdHorizon() {
-      heldHorizon = lastStamp;
+      cur().heldHorizon = lastStamp;
     },
     releaseHorizon() {
-      heldHorizon = undefined;
-      emitLog();
+      const g = cur();
+      g.heldHorizon = undefined;
+      emitLog(g);
     },
-    end: (reason) => endRoom(reason),
+    end: (reason) => endRoom(cur(), reason),
     callAvailable(available) {
       callAvailability = available;
-      if (room) setCall({ available });
+      const g = current;
+      if (g?.room) setCall(g, { available });
     },
     friendCalls() {
-      if (call.phase === "idle") setCall({ phase: "ringing", notice: null });
+      const g = cur();
+      if (g.call.phase === "idle") setCall(g, { phase: "ringing", notice: null });
     },
     friendAnswersCall(accept) {
-      if (call.phase !== "calling") return;
-      if (accept) goLive();
-      else setCall({ phase: "idle", notice: "declined" });
+      const g = cur();
+      if (g.call.phase !== "calling") return;
+      if (accept) goLive(g);
+      else setCall(g, { phase: "idle", notice: "declined" });
     },
     friendHangsUp() {
-      if (call.phase === "ringing") setCall({ phase: "idle", notice: "missed" });
-      else if (live()) setCall({ phase: "idle", notice: "ended", muted: false, friendMuted: false });
+      const g = cur();
+      if (g.call.phase === "ringing") setCall(g, { phase: "idle", notice: "missed" });
+      else if (live(g)) setCall(g, { phase: "idle", notice: "ended", paused: false, friendPaused: false });
     },
-    friendMutes(muted) {
-      if (live()) setCall({ friendMuted: muted });
+    friendPauses(paused) {
+      const g = cur();
+      if (live(g)) setCall(g, { friendPaused: paused });
     },
     refuseNextCall(notice) {
-      refusal = notice;
+      cur().refusal = notice;
     },
     callFails(notice) {
-      setCall({ phase: "idle", notice, muted: false, friendMuted: false, hearing: false });
+      setCall(cur(), { phase: "idle", notice, paused: false, friendPaused: false, hearing: false });
     },
     callLevel(me, level, speaking) {
-      emit({ type: "callLevel", me, level, speaking });
+      emit(cur(), { type: "callLevel", me, level, speaking });
     },
     holdVoice() {
-      voiceHeld = true;
+      cur().voiceHeld = true;
     },
     releaseVoice() {
-      voiceHeld = false;
-      if (call.phase === "connecting") setCall({ phase: "inCall", hearing: true });
+      const g = cur();
+      g.voiceHeld = false;
+      if (g.call.phase === "connecting") setCall(g, { phase: "inCall", hearing: true });
     },
     friendHeard(ok) {
-      if (live()) setCall({ hearing: ok });
+      const g = cur();
+      if (live(g)) setCall(g, { hearing: ok });
     },
     friendNotArriving(on) {
-      if (call.phase === "inCall") setCall({ notArriving: on, hearing: !on });
+      const g = cur();
+      if (g.call.phase === "inCall") setCall(g, { notArriving: on, hearing: !on });
     },
     voiceLost() {
-      if (live()) setCall({ phase: "reconnecting", hearing: false, notArriving: false });
+      const g = cur();
+      if (live(g)) setCall(g, { phase: "reconnecting", hearing: false, notArriving: false });
     },
     voiceBack() {
-      if (call.phase === "reconnecting") setCall({ phase: "inCall", hearing: true });
+      const g = cur();
+      if (g.call.phase === "reconnecting") setCall(g, { phase: "inCall", hearing: true });
     },
     voiceGone() {
-      if (live())
-        setCall({ phase: "idle", notice: "lost", muted: false, friendMuted: false, hearing: false });
+      const g = cur();
+      if (live(g))
+        setCall(g, { phase: "idle", notice: "lost", paused: false, friendPaused: false, hearing: false });
     },
     setDevices(next) {
       devices = structuredClone(next);
     },
     deviceNotice(kind, why) {
-      emit({ type: "callDevice", notice: { kind, why } });
+      emit(cur(), { type: "callDevice", notice: { kind, why } });
     },
     deviceChoices: () => deviceChoices.map(([k, d]) => [k, d]),
     callPresses: () => [...presses],
-    sent: () => [...sent],
+    sent: () => sent.map((s) => s.message),
+    sends: () => sent.map((s) => ({ ...s })),
+    select(n) {
+      const g = games[n - 1];
+      if (!g) throw new Error(`the mock has no game ${n}`);
+      current = g;
+    },
+    ids: () => games.map((g) => g.id),
     calls: () => ({ ...calls }),
   };
 

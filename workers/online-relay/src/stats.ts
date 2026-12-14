@@ -69,6 +69,11 @@ export const STAT_KEYS = [
   "closes.4424",
   "closes.4426",
   "closes.4429",
+  // Of those, by the endpoint whose per-address limit refused it (resume has a limit of its own).
+  "closes.4429.create",
+  "closes.4429.join",
+  "closes.4429.resume",
+  "closes.4429.other",
   "closes.4500",
   "closes.4503",
   // Frames.
@@ -137,6 +142,8 @@ export const STAT_KEYS = [
   "errors.analyticsTimeout",
   // A voice setting the relay cannot use: only one of CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN, or one not valid.
   "errors.badSetting",
+  // The RESUME_LIMITER binding is missing: a resume was checked against RATE_LIMITER instead.
+  "errors.noResumeLimiter",
 ] as const;
 
 export type StatKey = (typeof STAT_KEYS)[number];
@@ -199,7 +206,7 @@ export function mergeCountries(into: Countries, from: Countries): Countries {
 
 // ---------------------------------------------------------------- the names of some counters
 
-const CLOSE_KEYS = new Set<string>(STAT_KEYS.filter((k) => k.startsWith("closes.")));
+const CLOSE_KEYS = new Set<string>(STAT_KEYS.filter((k) => /^closes\.[^.]+$/.test(k)));
 
 /** The counter of a close code (closes.other for codes not in the list). */
 export function closeKey(code: number): StatKey {

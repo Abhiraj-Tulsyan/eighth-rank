@@ -17,6 +17,7 @@ use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
+use crate::online::events::GameId;
 use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleRound, PuzzleStore, RoundFilter, ThemeCount};
 
 /// Everything the commands share. Created once at startup.
@@ -38,7 +39,7 @@ pub struct AppState {
     /// The update found by the last check, and whether one is being installed.
     pub updates: crate::updates::UpdateState,
     /// Online play with a friend: the running session, if any.
-    pub online: crate::online::runner::Online,
+    pub online: crate::online::manager::Online,
     /// Where error reports go (the relay's `/report`; "Report an issue" uses
     /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
     pub report_relay: String,
@@ -112,7 +113,7 @@ impl AppState {
             voice: crate::voice::VoiceState::default(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             updates: crate::updates::UpdateState::default(),
-            online: crate::online::runner::Online::default(),
+            online: crate::online::manager::Online::default(),
             report_relay: crate::error_reports::relay_url(),
         }
     }
@@ -218,14 +219,43 @@ pub async fn games_save(
     Ok(games::save(&state.db()?.lock(), &input, now_ms())?)
 }
 
-/// Saved games, most recently played first.
+/// Saves an online game under its online game id (the same on both apps)
+/// and returns its row's id: the game's one row, made by the first save.
+/// `board` and `name`: the board it is played on, and the board's name, which
+/// only this computer knows (shown and searched in Games).
+#[tauri::command]
+pub async fn games_save_online(
+    state: State<'_, AppState>,
+    input: games::GameInput,
+    online_game_id: String,
+    board: GameId,
+    name: String,
+) -> Result<String, CommandError> {
+    Ok(games::save_online(
+        &state.db()?.lock(),
+        &input,
+        &online_game_id,
+        board.as_str(),
+        &name,
+        now_ms(),
+    )?)
+}
+
+/// Saved games, most recently played first; with `search`, only those whose
+/// board name, game id, online game id or a player's name holds it.
 #[tauri::command]
 pub async fn games_list(
     state: State<'_, AppState>,
     limit: u32,
     offset: u32,
+    search: Option<String>,
 ) -> Result<Vec<games::GameSummary>, CommandError> {
-    Ok(games::list(&state.db()?.lock(), limit, offset)?)
+    Ok(games::list(
+        &state.db()?.lock(),
+        limit,
+        offset,
+        search.as_deref(),
+    )?)
 }
 
 /// One saved game with its moves (PGN).
@@ -1031,11 +1061,10 @@ async fn online_gate_for<R: tauri::Runtime>(
     found
 }
 
-/// The pieces a running session needs from the app.
-fn online_env<R: tauri::Runtime>(
+/// The pieces a running game needs from the app (the same for every game).
+pub fn online_env<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
-    on_event: Channel<crate::online::events::OnlineEvent>,
 ) -> crate::online::runner::Env {
     use crate::error_reports as reports;
     let data_dir = state.data_dir.clone();
@@ -1046,9 +1075,6 @@ fn online_env<R: tauri::Runtime>(
         version: state.version.clone(),
         relay_base: relay_base(),
         connector: Arc::new(crate::online::transport::WsConnector::new(&state.version)),
-        events: Arc::new(move |event| {
-            let _ = on_event.send(event);
-        }),
         report: Arc::new(move |problem, diary| {
             let report = crate::online::report(
                 reports::app_info(&version, crate::updates::InstallKind::current()),
@@ -1073,6 +1099,15 @@ fn online_env<R: tauri::Runtime>(
             })
         },
     }
+}
+
+/// A game's events, sent on the window's Channel for it.
+fn online_sink(
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> crate::online::runner::EventSink {
+    Arc::new(move |event| {
+        let _ = on_event.send(event);
+    })
 }
 
 /// The call's microphone and speaker saved in the settings (None: the default).
@@ -1131,135 +1166,164 @@ pub async fn online_gate<R: tauri::Runtime>(
     Ok(online_gate_for(&app, &state, false).await)
 }
 
-/// Makes a code and waits for the friend; events follow on `on_event`.
+/// Makes a code and waits for the friend; the new game's id. Its events
+/// follow on `on_event`. `name`: only this computer knows it (none: the
+/// code's first group).
 #[tauri::command]
 pub async fn online_create<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     setup: crate::online::events::OnlineSetup,
-    on_event: Channel<crate::online::events::OnlineEvent>,
-) -> Result<(), CommandError> {
+    name: Option<String>,
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> Result<GameId, CommandError> {
     let gate = online_gate_for(&app, &state, true).await;
     crate::online::gate::require(&gate)?;
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Create(setup))
+        .create(env, online_sink(on_event), setup, name.as_deref())
+        .await
         .map_err(online_error)
 }
 
-/// Joins with a typed code (a typing mistake fails at once).
+/// Joins with a typed code (a typing mistake fails at once); the new game's id.
 #[tauri::command]
 pub async fn online_join<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     code: String,
-    on_event: Channel<crate::online::events::OnlineEvent>,
-) -> Result<(), CommandError> {
+    name: Option<String>,
+    on_event: Channel<crate::online::events::GameEvent>,
+) -> Result<GameId, CommandError> {
     let code = crate::online::code::GameCode::parse(&code)
         .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()))?;
     let gate = online_gate_for(&app, &state, true).await;
     crate::online::gate::require(&gate)?;
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Join(code))
+        .join(env, online_sink(on_event), code, name.as_deref())
+        .await
         .map_err(online_error)
 }
 
 /// The joiner pressed Join.
 #[tauri::command]
-pub async fn online_accept(state: State<'_, AppState>) -> Result<(), CommandError> {
-    state.online.accept().await.map_err(online_error)
+pub async fn online_accept(state: State<'_, AppState>, id: GameId) -> Result<(), CommandError> {
+    state.online.accept(&id).await.map_err(online_error)
 }
 
-/// A press on the online game's call bar: Talk, Accept, Decline, Hang up,
-/// Mute, Unmute, or closing the last notice (docs/voice-channel-plan.md).
+/// A press on a game's call bar: Talk, Accept, Decline, Hang up, Mute,
+/// Unmute, or closing the last notice (docs/voice-channel-plan.md).
 #[tauri::command]
 pub async fn online_call(
     state: State<'_, AppState>,
+    id: GameId,
     action: crate::online::call::CallAction,
 ) -> Result<(), CommandError> {
-    state.online.call(action).await.map_err(online_error)
+    state.online.call(&id, action).await.map_err(online_error)
 }
 
-/// A press on the chat's header: Invite to chat, Accept, Decline, Cancel,
+/// A press on a game's chat header: Invite to chat, Accept, Decline, Cancel,
 /// End chat, or closing the last notice (chat asks first; online/chat.rs).
 #[tauri::command]
 pub async fn online_chat(
     state: State<'_, AppState>,
+    id: GameId,
     action: crate::online::chat::ChatAction,
 ) -> Result<(), CommandError> {
-    state.online.chat(action).await.map_err(online_error)
+    state.online.chat(&id, action).await.map_err(online_error)
 }
 
-/// Sends one message of the current game.
+/// Sends one message of a game.
 #[tauri::command]
 pub async fn online_send(
     state: State<'_, AppState>,
+    id: GameId,
     message: crate::online::message::OnlineMessage,
 ) -> Result<crate::online::events::SentMessage, CommandError> {
-    state.online.send(message).await.map_err(online_error)
+    state.online.send(&id, message).await.map_err(online_error)
 }
 
-/// Leaves the room (cancel, decline or leave); with no session running but
-/// one saved, comes back to it only to tell the friend, then forgets it.
+/// Leaves a game's room (cancel, decline or leave); a game kept on disk is
+/// started only to tell the friend, then forgotten.
 #[tauri::command]
 pub async fn online_leave<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
+    id: GameId,
 ) -> Result<(), CommandError> {
-    if state.online.leave().await {
-        return Ok(());
-    }
-    if crate::online::saved::load(&state.data_dir)
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return Ok(());
-    }
-    let env = online_env(&app, &state, Channel::new(|_| Ok(())));
-    if state
-        .online
-        .start(env, crate::online::runner::Start::Leave)
-        .is_err()
-    {
-        crate::online::saved::delete(&state.data_dir).map_err(|e| online_error(e.to_string()))?;
-    }
-    Ok(())
+    let env = online_env(&app, &state);
+    state.online.leave(env, &id).await.map_err(online_error)
 }
 
-/// The online game that can be returned to after a restart, if any.
+/// Every online game on this computer (running, or kept to return to), in
+/// the order they were made. Saved games reconnect by themselves at start.
 #[tauri::command]
-pub async fn online_saved<R: tauri::Runtime>(
+pub async fn online_games<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-) -> Result<Option<crate::online::events::SavedOnline>, CommandError> {
-    crate::online::runner::saved_summary(&state.data_dir).map_err(|e| {
-        let env = online_env(&app, &state, Channel::new(|_| Ok(())));
-        (env.report)(crate::online::diary::Problem::SavedDamaged, Vec::new());
-        online_error(e)
-    })
+) -> Result<Vec<crate::online::events::OnlineGameInfo>, CommandError> {
+    let env = online_env(&app, &state);
+    Ok(state.online.games(&env).await)
 }
 
-/// Back to the saved online game; events follow on `on_event`.
+/// Back to a game; its events follow on `on_event`, starting with the game
+/// as it is now (a running game), or as its file holds it (a kept one).
 #[tauri::command]
 pub async fn online_resume<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
-    on_event: Channel<crate::online::events::OnlineEvent>,
+    id: GameId,
+    on_event: Channel<crate::online::events::GameEvent>,
 ) -> Result<(), CommandError> {
-    let env = online_env(&app, &state, on_event);
+    let env = online_env(&app, &state);
     state
         .online
-        .start(env, crate::online::runner::Start::Resume)
+        .resume(env, online_sink(on_event), &id)
+        .await
         .map_err(online_error)
 }
 
-/// The person confirmed closing the window during an online game ("Leave
-/// the game? Your clock keeps running."): the window closes; the game stays
-/// saved, and the next start offers to return to it.
+/// Renames a game (1–40 characters; empty: back to the code's first group).
+/// Only this computer knows names: never sent to the relay or the friend.
+/// Every game saved from that board in Games takes the new name too.
+#[tauri::command]
+pub async fn online_rename<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    id: GameId,
+    name: Option<String>,
+) -> Result<(), CommandError> {
+    let env = online_env(&app, &state);
+    state
+        .online
+        .rename(env.clone(), &id, name.as_deref())
+        .await
+        .map_err(online_error)?;
+    // The name it has now (the code's first group when cleared): its games in Games take it too.
+    // The board is renamed either way; each later save of its game carries the name.
+    let named = state
+        .online
+        .games(&env)
+        .await
+        .into_iter()
+        .find(|g| g.id == id);
+    if let Some(board) = named {
+        let rows = state.db().and_then(|db| {
+            games::rename_board(&db.lock(), id.as_str(), &board.name).map_err(CommandError::from)
+        });
+        if let Err(err) = rows {
+            log::warn!("a renamed board's games keep their old name in Games: {err}");
+        }
+    }
+    Ok(())
+}
+
+/// The person confirmed closing the window during online games ("Leave the
+/// game? Your clock keeps running."): the window closes; the games stay
+/// saved, and reconnect by themselves at the next start.
 #[tauri::command]
 pub async fn online_close_window<R: tauri::Runtime>(
     window: tauri::Window<R>,
@@ -1271,28 +1335,30 @@ pub async fn online_close_window<R: tauri::Runtime>(
         .map_err(|e| crate::error::AppError::Online(e.to_string()).into())
 }
 
-/// "Copy diagnostics": the connection's summary and diary, as text.
+/// "Copy diagnostics": a game's connection summary and diary, as text.
 #[tauri::command]
-pub async fn online_diagnostics(state: State<'_, AppState>) -> Result<String, CommandError> {
-    if let Some(text) = state.online.diagnostics().await {
-        return Ok(text);
-    }
-    let saved = crate::online::saved::load(&state.data_dir).ok().flatten();
-    Ok(crate::online::runner::diagnostics_text(
-        &state.version,
-        None,
-        saved.as_ref(),
-    ))
+pub async fn online_diagnostics<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    id: GameId,
+) -> Result<String, CommandError> {
+    let env = online_env(&app, &state);
+    Ok(state.online.diagnostics(&env, &id).await)
 }
 
-/// Online-test builds only: the current game's ordered log, for comparing
-/// two apps (docs/online-bindings.md, "Test builds").
+/// Online-test builds only: a game's ordered log, for comparing two apps
+/// (docs/online-bindings.md, "Test builds"). Without an id: the only running game.
 #[cfg(feature = "online-test")]
 #[tauri::command]
 pub async fn online_test_log(
     state: State<'_, AppState>,
+    id: Option<GameId>,
 ) -> Result<serde_json::Value, CommandError> {
-    state.online.test_log().await.map_err(online_error)
+    let id = match id {
+        Some(id) => id,
+        None => state.online.only_running().map_err(online_error)?,
+    };
+    state.online.test_log(&id).await.map_err(online_error)
 }
 
 /// Online-test builds only: the next move this app sends carries a wrong
@@ -1300,10 +1366,17 @@ pub async fn online_test_log(
 /// board check). Never in a release: scripts/check-no-test-hooks.mjs.
 #[cfg(feature = "online-test")]
 #[tauri::command]
-pub async fn online_test_corrupt_board(state: State<'_, AppState>) -> Result<(), CommandError> {
+pub async fn online_test_corrupt_board(
+    state: State<'_, AppState>,
+    id: Option<GameId>,
+) -> Result<(), CommandError> {
+    let id = match id {
+        Some(id) => id,
+        None => state.online.only_running().map_err(online_error)?,
+    };
     state
         .online
-        .test_corrupt_board()
+        .test_corrupt_board(&id)
         .await
         .map_err(online_error)
 }
@@ -1480,7 +1553,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 5);
+        assert_eq!(info["database"]["schemaVersion"], 6);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1811,6 +1884,100 @@ mod ipc_tests {
         assert_eq!(
             invoke(&app, "games_get", json!({ "id": id })).unwrap_err()["kind"],
             "notFound"
+        );
+    }
+
+    #[test]
+    fn an_online_game_is_saved_under_its_online_game_id_through_ipc() {
+        let app = app();
+        let game = |plies: u32, status: &str, result: &str| {
+            json!({
+                "id": null, "status": status, "mode": "two_player", "white": "You",
+                "black": "Friend",
+                "engineSetupJson": "{\"opponent\":\"online\",\"timeControl\":{\"minutes\":5,\"increment\":3},\"color\":\"white\",\"protocol\":2}",
+                "startFen": null, "pgn": "1. e4 e5 *", "result": result, "termination": null,
+                "plyCount": plies
+            })
+        };
+        let id = "9f86d081884c7d659a2feaa0c55ad015";
+        let board = "0123456789abcdef0123456789abcdef";
+        let first = invoke(
+            &app,
+            "games_save_online",
+            json!({ "input": game(2, "in_progress", "*"), "onlineGameId": id, "board": board, "name": "Rahul" }),
+        )
+        .unwrap();
+        let again = invoke(
+            &app,
+            "games_save_online",
+            json!({ "input": game(3, "finished", "1-0"), "onlineGameId": id, "board": board, "name": "Rahul" }),
+        )
+        .unwrap();
+        assert_eq!(first, again, "one row for the game");
+        let list = invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 })).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["onlineGameId"], id);
+        assert_eq!(list[0]["online"], true);
+        assert_eq!(list[0]["status"], "finished");
+        assert_eq!(list[0]["name"], "Rahul");
+        // Searched by its board's name or a piece of its online game id; nothing else matches.
+        for (search, found) in [("rahul", 1), ("884c7d", 1), ("nobody", 0)] {
+            let list = invoke(
+                &app,
+                "games_list",
+                json!({ "limit": 10, "offset": 0, "search": search }),
+            )
+            .unwrap();
+            assert_eq!(list.as_array().unwrap().len(), found, "{search}");
+        }
+        // A board is named by Rust's id for it, refused by its shape when it is not one.
+        assert!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": game(4, "finished", "1-0"), "onlineGameId": id, "board": "../x", "name": "Rahul" }),
+            )
+            .is_err()
+        );
+        // The plain save never takes an online game, and an id must be well made.
+        assert_eq!(
+            invoke(
+                &app,
+                "games_save",
+                json!({ "input": game(2, "in_progress", "*") })
+            )
+            .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        assert_eq!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": game(2, "in_progress", "*"), "onlineGameId": "ABC", "board": board, "name": "Rahul" }),
+            )
+            .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        // A game against the computer is never "online", even with an id.
+        let mut computer = game(2, "in_progress", "*");
+        computer["mode"] = json!("vs_engine");
+        computer["engineSetupJson"] = json!("{\"level\":3}");
+        assert_eq!(
+            invoke(
+                &app,
+                "games_save_online",
+                json!({ "input": computer, "onlineGameId": "3e23e8160039594a33894f6564e1b134", "board": board, "name": "Rahul" }),
+            )
+            .unwrap_err()["kind"],
+            "invalidInput"
+        );
+        assert_eq!(
+            invoke(&app, "games_list", json!({ "limit": 10, "offset": 0 }))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
         );
     }
 
@@ -2572,22 +2739,23 @@ mod ipc_tests {
     #[test]
     fn online_commands_without_a_game() {
         let app = app();
+        let id = "0123456789abcdef0123456789abcdef";
         let err = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "resign" } }),
+            json!({ "id": id, "message": { "type": "resign" } }),
         )
         .unwrap_err();
         assert_eq!(err["kind"], "online");
         assert_eq!(
-            invoke(&app, "online_accept", json!({})).unwrap_err()["kind"],
+            invoke(&app, "online_accept", json!({ "id": id })).unwrap_err()["kind"],
             "online"
         );
         // No call without a game; an action that does not exist is refused by its shape.
-        let call = invoke(&app, "online_call", json!({ "action": "talk" })).unwrap_err();
+        let call = invoke(&app, "online_call", json!({ "id": id, "action": "talk" })).unwrap_err();
         assert_eq!(call["kind"], "online");
         assert_eq!(call["message"], "No online game is running.");
-        assert!(invoke(&app, "online_call", json!({ "action": "shout" })).is_err());
+        assert!(invoke(&app, "online_call", json!({ "id": id, "action": "shout" })).is_err());
         // A device chosen with no game: nothing to switch (it is saved by the window).
         assert_eq!(
             invoke(
@@ -2632,15 +2800,12 @@ mod ipc_tests {
         let devices = invoke(&app, "call_devices", json!({})).unwrap();
         assert!(devices["microphones"].is_array() && devices["speakers"].is_array());
         assert!(devices.get("defaultMicrophone").is_some());
+        assert_eq!(invoke(&app, "online_games", json!({})).unwrap(), json!([]));
         assert_eq!(
-            invoke(&app, "online_saved", json!({})).unwrap(),
+            invoke(&app, "online_leave", json!({ "id": id })).unwrap(),
             json!(null)
         );
-        assert_eq!(
-            invoke(&app, "online_leave", json!({})).unwrap(),
-            json!(null)
-        );
-        let text = invoke(&app, "online_diagnostics", json!({})).unwrap();
+        let text = invoke(&app, "online_diagnostics", json!({ "id": id })).unwrap();
         assert!(text.as_str().unwrap().contains("no online game"));
         // A typing mistake is caught before anything else.
         let typo = invoke(
@@ -2655,7 +2820,7 @@ mod ipc_tests {
         let bad = invoke(
             &app,
             "online_send",
-            json!({ "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
+            json!({ "id": id, "message": { "type": "move", "ply": 0, "uci": "e2e9", "thinkMs": 1, "board": "0123456789abcdef" } }),
         )
         .unwrap_err();
         assert_eq!(bad["kind"], "online");
@@ -2664,9 +2829,62 @@ mod ipc_tests {
             invoke(
                 &app,
                 "online_send",
-                json!({ "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
+                json!({ "id": id, "message": { "type": "move", "ply": 0, "uci": "e2e4", "thinkMs": 1 } }),
             )
             .is_err()
+        );
+    }
+
+    /// 0.8.0: every online command names its game by an id, which is refused
+    /// by its shape when it is not one (it never reaches a file name); with
+    /// no game, renaming and returning say so.
+    #[test]
+    fn online_commands_name_their_game_by_an_id() {
+        let app = app();
+        let id = "0123456789abcdef0123456789abcdef";
+        let err = invoke(
+            &app,
+            "online_send",
+            json!({ "id": id, "message": { "type": "resign" } }),
+        )
+        .unwrap_err();
+        assert_eq!(err["message"], "No online game is running.");
+        for bad in [
+            "../../etc/passwd",
+            "0123",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "",
+        ] {
+            assert!(
+                invoke(&app, "online_accept", json!({ "id": bad })).is_err(),
+                "{bad}"
+            );
+            assert!(
+                invoke(&app, "online_leave", json!({ "id": bad })).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            invoke(
+                &app,
+                "online_send",
+                json!({ "message": { "type": "resign" } })
+            )
+            .is_err()
+        );
+        let rename = invoke(&app, "online_rename", json!({ "id": id, "name": "x" })).unwrap_err();
+        assert_eq!(rename["kind"], "online");
+        let resume = invoke(
+            &app,
+            "online_resume",
+            json!({ "id": id, "onEvent": "__CHANNEL__:1" }),
+        )
+        .unwrap_err();
+        assert!(
+            resume["message"]
+                .as_str()
+                .unwrap()
+                .contains("no online game")
         );
     }
 }

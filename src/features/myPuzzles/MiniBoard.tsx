@@ -19,9 +19,11 @@ export interface MiniBoardProps {
   arrow?: string | null;
   /** Read by screen readers (the board itself is a picture). */
   label: string;
+  /** Its width and height in pixels (default 148). */
+  size?: number;
 }
 
-export function MiniBoard({ fen, orientation, lastMove, arrow, label }: MiniBoardProps) {
+export function MiniBoard({ fen, orientation, lastMove, arrow, label, size }: MiniBoardProps) {
   const element = useRef<HTMLDivElement>(null);
   const api = useRef<Api | null>(null);
 
@@ -51,7 +53,14 @@ export function MiniBoard({ fen, orientation, lastMove, arrow, label }: MiniBoar
   }, [fen, orientation, lastMove, arrow]);
 
   return (
-    <div className={classes.mini} role="img" aria-label={label} data-testid="mini-board" data-fen={fen}>
+    <div
+      className={classes.mini}
+      style={size ? { width: size, height: size } : undefined}
+      role="img"
+      aria-label={label}
+      data-testid="mini-board"
+      data-fen={fen}
+    >
       <div ref={element} className={classes.miniBoard} />
     </div>
   );

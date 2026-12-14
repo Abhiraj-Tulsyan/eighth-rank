@@ -176,7 +176,7 @@ left to each test file:
     mess everywhere, its second fails if anything is left.
   - A test that starts the whole app mocks the backend with
     `mockAppCommands` (`src/test/appCommands.ts`): the commands the app sends
-    by itself at start (`online_saved`, `error_reports_pending`,
+    by itself at start (`online_games`, `error_reports_pending`,
     `update_check`) are answered as a fresh real app answers them, under the
     test's own handlers, so the output has no "No mock handler registered"
     lines from them.
@@ -411,6 +411,17 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   4000, an address that does not answer), **runner** with two runners through the relay model
   (a game, a restart and resume, the lock), the session file (atomic, 0600, a crash before the
   rename), and the version gate against a local `latest.json`.
+- **Several games at once** (0.8.0, docs/online-testing.md §9): `manager_tests.rs` runs real
+  runners and the manager through the relay model (`testkit.rs`), with faults that can be put
+  on one game only (a cut, a half-open or slow line, refusals 4429 and 4500, a room's object
+  restarting, frames doubled, a slow, failing or panicking disk, a full queue, a panic), mostly
+  in Tokio's paused time. The isolation tests run four games and a waiting code twice, without
+  and with a fault in one game: every other game must end byte for byte as without it. Also the
+  limit of 10, codes, names, the files and the move from 0.7.0, the supervisor, the spacer's
+  order and bounds, races and deadlocks (every async test runs under a hard time limit), and chat
+  kept to its own game with the same friend. `sim_rooms.rs` runs the simulator with N rooms
+  (each its own relay object and dice) through a shared door (the spacer, the relay's 30 a
+  minute per address), with faults for all (a redeploy, a network change, a sleep, a crash).
 
 ### Two real apps on one computer
 
@@ -433,8 +444,11 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   never gets the owner's Cloudflare settings).
 - `pnpm online:integration`: the real relay, two proxies and two fake apps (a game through both
   proxies with receipts and stamps, a receipt lost with its connection, offline and back with
-  the original stamp, half-open, a relay restart, codes not found and busy). Each test starts its
-  own relay on a free port.
+  the original stamp, half-open, a relay restart, codes not found and busy; ports taken by another
+  program). Each test starts its own relay on a free port, picked between 20000 and 32000: below
+  the system's automatic ports, which wrangler's own servers and every outgoing connection draw
+  from, so none of them takes it before wrangler opens it. A start that still finds a port taken
+  tries again with others, and only the relay's own answer (its 404 for `/`) counts as started.
 - `pnpm e2e:online` builds the online-test app and runs `e2e-app/online.test.ts` headless (Xvfb in
   the private D-Bus session, through `scripts/e2e-app.mjs`): two apps, each driven by its own
   `tauri-driver` on ports **4460/4461 (A) and 4462/4463 (B)**, never the main tests' 4444/4445
@@ -457,6 +471,14 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   show the same moves and the same `online_test_log` (entries and hash, settled, everything
   acknowledged), and no app or Stockfish of the build may be left running (checked by program
   path in `/proc`). `pnpm e2e:app` skips this file (it needs `E2E_APP_ONLINE=1`).
+  It also runs `e2e-app/onlineBoards.test.ts`, several boards at once (docs/online-testing.md
+  §6.5, flows E1, E2, E3, E4, E5, E7, E8, E9, E10, E11, E14): three boards between A and B, two
+  apps and a third (C, on **4464/4465**), one room cut by its proxy while the others play, every
+  room cut at once (a network change) with a move made on each side meanwhile, a resignation, a
+  draw and a rematch on three boards within seconds, a flag falling on a board not shown, A
+  restarted with three boards, A's window closed and reopened with three boards, the board check
+  failing on one board only, the relay restarted with three boards, and ten boards with Add
+  board greyed out; each pair of apps' logs is compared per game.
 - `pnpm online:soak [--minutes 10] [--seed N] [--app-a <binary> --app-b <binary>]`: two apps play
   random legal games for the given time while the proxies break their connections at random
   (seeded); after each game and at the end both apps must agree. A and B can be two different
@@ -521,7 +543,7 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
   and chat-invitation message, the `calls` and `chat` marks in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
   the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
 - **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
-  (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
+  (ring, accept, keys that match on both sides, Voice off, hang up), refusals that never ring, an old
   relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
   relay connection while ringing and during a call (both go on), lost voice replaced through the
   relay (`voice-replace`), the chosen devices reaching the channel (at the start and during a
@@ -564,15 +586,25 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
   private PulseAudio server).
 - **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `callDevicesStore.test.ts`,
   `e2e/onlineCall.spec.ts` in Chromium and WebKit): Talk, "Your friend wants to talk." with
-  Accept and Decline (also with the keyboard), who is speaking, Mute, Hang up, "Reconnecting
-  voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network notices,
-  the "Microphone and speaker" popover (the default first, a choice saved and passed on, a saved
-  device not connected, a device notice during a call), and every message.
+  Accept and Decline (also with the keyboard), who is speaking, Voice off and Voice on (the row
+  never moves; "You paused this call", "On hold: your friend paused this call"), Hang up,
+  "Reconnecting voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network
+  notices, the microphone and speaker in Settings, Voice (the default first, a choice saved and
+  passed on, a saved device not connected, a device notice during a call), "You" and "Friend" in
+  full at 1440 and 1100 px, the ring (once, as the sounds are set), and every message. Several
+  boards (`OnlineScreens.test.tsx`, `e2e/onlineBoards.spec.ts`): one call at a time (Talk and
+  Accept greyed out elsewhere, saying which board; Voice off frees them; a paused mark on the
+  small board). Rust: the call machine (sound only while both sides are on; what a call holds of
+  the voice), the manager (the rule; two Accepts at the same moment; a crashed game gives the
+  voice back at once), `talk` (`set_paused` silent both ways at once, `set_listening`).
 - **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
   relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
-  computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
-  microphone and the test speaker is recorded: muting one side at a time proves each direction,
-  and the speaker is silent after Hang up. Also: the stand-in's UDP blocked for a few seconds
+  computer). Under `pnpm virtual-audio pnpm e2e:online` each app speaks into its own virtual
+  microphone at its own pitch (A 1 kHz, B 600 Hz, C 1.5 kHz) and the test speaker is recorded:
+  the pitch says whose voice is played, so each direction is proven, and the speaker is silent
+  after Hang up. Voice off: nobody hears anybody, then both again with no new Accept. Three
+  apps (B on its own speaker): A with B, A pauses B and talks to C (B hears nothing, nobody
+  hears B), then back to B (nobody hears C). Also: the stand-in's UDP blocked for a few seconds
   ("Reconnecting voice…" on both, new sessions, heard both ways again), the second virtual
   microphone chosen during a call (its tone reaches the friend at once), and an app with no
   sound device at all (`PULSE_SERVER` to nowhere and an ALSA with no card, as CI's runner had):

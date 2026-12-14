@@ -1,19 +1,29 @@
-//! The live session's file (docs/online-play.md §12): everything needed to
-//! come back to a game after a crash or a restart.
+//! The saved games (docs/online-play.md §12, docs/online-multi-game-plan.md
+//! §5.4): everything needed to come back to each online game after a crash
+//! or a restart.
 //!
-//! - It lives in the app data folder as `online-session.json`, outside the
-//!   database, so it is never in a backup, and it is never sent to the window.
+//! - **One file per game**, `online-games/<id>.json` in the app data folder,
+//!   outside the database, so it is never in a backup, and never sent to the
+//!   window. The file holds its own id: a file whose id is not its name is
+//!   refused as damaged (a copied file must not become a second game on the
+//!   same seat).
 //! - It holds the keys and the seat ticket, so it is readable by this user
 //!   only (mode 0600 on Linux and macOS; the data folder is the user's own on
-//!   Windows), and nothing in it is logged.
+//!   Windows), and nothing in it is logged. The game's name is in it too
+//!   (names stay on this computer).
 //! - **Written atomically, before any frame leaves:** a temporary file is
 //!   written and flushed to disk, the folder too, then renamed over the old
 //!   file, and the folder flushed again. A crash at any point leaves either
 //!   the old file or the new one, never half of one.
-//! - **One app at a time:** a running session holds `online-session.lock`
-//!   (an OS file lock, released when the app exits or crashes). The session
-//!   file itself is not locked, because on Windows a locked file cannot be
+//! - **One app at a time:** while any game runs, the app holds
+//!   `online-session.lock` (an OS file lock, released when the app exits or
+//!   crashes), the same lock 0.7.0 held for its one game, so an older and a
+//!   newer copy on one data folder keep out of each other's games too. The
+//!   game files are not locked, because on Windows a locked file cannot be
 //!   replaced by a rename.
+//! - **A game half played in 0.7.0** is not opened again: 0.7.0's one file,
+//!   `online-session.json`, is never read, and the game stays in Games,
+//!   unfinished, with its moves.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -23,13 +33,18 @@ use serde::{Deserialize, Serialize};
 
 use super::Role;
 use super::diary::Diary;
+use super::events::GameId;
 use super::log::{SavedLog, hex_bytes};
 use super::message::GameSetup;
 
-pub const FILE_NAME: &str = "online-session.json";
-pub const TEMP_NAME: &str = "online-session.json.tmp";
+/// The app-wide lock: held while any online game runs.
 pub const LOCK_NAME: &str = "online-session.lock";
+/// The session snapshot's format (as 0.7.0 wrote it).
 pub const FORMAT: u32 = 1;
+/// The folder of the games' files, one `<id>.json` each.
+pub const GAMES_DIR: &str = "online-games";
+/// The game file's own format (its id, name and the session snapshot).
+pub const GAME_FORMAT: u32 = 1;
 
 /// Where the session stood when saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,12 +107,29 @@ pub enum SavedError {
     TooNew,
 }
 
-pub fn path(data_dir: &Path) -> PathBuf {
-    data_dir.join(FILE_NAME)
+/// One game's file: its id (the file's name), the name only this computer
+/// knows, when it was made, and the session as it last saved itself.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GameFile {
+    pub format: u32,
+    pub id: GameId,
+    /// The name the person gave it; none: the code's first group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// This computer's time (ms) when the game was made: the list keeps this order.
+    pub created: u64,
+    pub session: SavedSession,
 }
 
-fn temp_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(TEMP_NAME)
+/// Never shows the keys, tickets or the name.
+impl std::fmt::Debug for GameFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GameFile")
+            .field("id", &self.id)
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
 }
 
 fn open_private(path: &Path) -> std::io::Result<File> {
@@ -125,35 +157,35 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The steps of a save, so tests can stop between them.
-pub(crate) fn write_temp(data_dir: &Path, session: &SavedSession) -> Result<(), SavedError> {
-    std::fs::create_dir_all(data_dir)?;
-    let json = serde_json::to_vec(session).map_err(|e| SavedError::Damaged(e.to_string()))?;
-    let temp = temp_path(data_dir);
-    let mut file = open_private(&temp)?;
-    file.write_all(&json)?;
+/// The first step of an atomic save: the temporary file, flushed to disk.
+fn write_temp_at(dir: &Path, temp: &Path, bytes: &[u8]) -> Result<(), SavedError> {
+    let mut file = open_private(temp)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    sync_dir(data_dir)?;
+    sync_dir(dir)?;
     Ok(())
 }
 
-pub(crate) fn commit_temp(data_dir: &Path) -> Result<(), SavedError> {
-    std::fs::rename(temp_path(data_dir), path(data_dir))?;
-    sync_dir(data_dir)?;
+/// The second step: renamed over the old file, and the folder flushed.
+fn commit_at(dir: &Path, temp: &Path, path: &Path) -> Result<(), SavedError> {
+    std::fs::rename(temp, path)?;
+    sync_dir(dir)?;
     Ok(())
 }
 
-/// Saves the session atomically, on disk before this returns.
-pub fn save(data_dir: &Path, session: &SavedSession) -> Result<(), SavedError> {
-    write_temp(data_dir, session)?;
-    commit_temp(data_dir)
+fn remove_if_there(p: &Path) -> Result<(), SavedError> {
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// The saved session, if there is one. A leftover temporary file (a crash
-/// during a save) is ignored: the last complete save is the one that counts.
-pub fn load(data_dir: &Path) -> Result<Option<SavedSession>, SavedError> {
-    let bytes = match std::fs::read(path(data_dir)) {
+/// Reads a JSON file that may not be there; a format newer than `format` is
+/// [`SavedError::TooNew`].
+fn read_json(path: &Path, format: u32) -> Result<Option<serde_json::Value>, SavedError> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -163,36 +195,111 @@ pub fn load(data_dir: &Path) -> Result<Option<SavedSession>, SavedError> {
     if value
         .get("format")
         .and_then(serde_json::Value::as_u64)
-        .is_some_and(|f| f > u64::from(FORMAT))
+        .is_some_and(|f| f > u64::from(format))
     {
         return Err(SavedError::TooNew);
     }
-    let session: SavedSession =
-        serde_json::from_value(value).map_err(|e| SavedError::Damaged(e.to_string()))?;
-    Ok(Some(session))
+    Ok(Some(value))
 }
 
-/// Removes the session file (and any leftover temporary file).
-pub fn delete(data_dir: &Path) -> Result<(), SavedError> {
-    for p in [path(data_dir), temp_path(data_dir)] {
-        match std::fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+// ---------------------------------------------------------------------------
+// One file per game
+// ---------------------------------------------------------------------------
+
+pub fn games_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(GAMES_DIR)
+}
+
+pub fn game_path(data_dir: &Path, id: &GameId) -> PathBuf {
+    games_dir(data_dir).join(format!("{id}.json"))
+}
+
+fn game_temp_path(data_dir: &Path, id: &GameId) -> PathBuf {
+    games_dir(data_dir).join(format!("{id}.json.tmp"))
+}
+
+/// The games' folder, made (and its making flushed to disk) if needed.
+fn ensure_games_dir(data_dir: &Path) -> Result<PathBuf, SavedError> {
+    let dir = games_dir(data_dir);
+    if !dir.is_dir() {
+        std::fs::create_dir_all(&dir)?;
+        sync_dir(data_dir)?;
     }
-    sync_dir(data_dir).ok();
+    Ok(dir)
+}
+
+/// The steps of a game's save, so tests can stop between them.
+pub(crate) fn write_game_temp(data_dir: &Path, file: &GameFile) -> Result<(), SavedError> {
+    let dir = ensure_games_dir(data_dir)?;
+    let json = serde_json::to_vec(file).map_err(|e| SavedError::Damaged(e.to_string()))?;
+    write_temp_at(&dir, &game_temp_path(data_dir, &file.id), &json)
+}
+
+pub(crate) fn commit_game_temp(data_dir: &Path, id: &GameId) -> Result<(), SavedError> {
+    commit_at(
+        &games_dir(data_dir),
+        &game_temp_path(data_dir, id),
+        &game_path(data_dir, id),
+    )
+}
+
+/// Saves one game atomically, on disk before this returns.
+pub fn save_game(data_dir: &Path, file: &GameFile) -> Result<(), SavedError> {
+    write_game_temp(data_dir, file)?;
+    commit_game_temp(data_dir, &file.id)
+}
+
+/// The game saved under `id`, if there is one. A leftover temporary file (a
+/// crash during a save) is ignored: the last complete save is the one that
+/// counts. A file whose id is not its name is damaged.
+pub fn load_game(data_dir: &Path, id: &GameId) -> Result<Option<GameFile>, SavedError> {
+    let Some(value) = read_json(&game_path(data_dir, id), GAME_FORMAT)? else {
+        return Ok(None);
+    };
+    let file: GameFile =
+        serde_json::from_value(value).map_err(|e| SavedError::Damaged(e.to_string()))?;
+    if &file.id != id {
+        return Err(SavedError::Damaged("the file's id is not its name".into()));
+    }
+    Ok(Some(file))
+}
+
+/// Removes a game's file (and any leftover temporary file).
+pub fn delete_game(data_dir: &Path, id: &GameId) -> Result<(), SavedError> {
+    remove_if_there(&game_path(data_dir, id))?;
+    remove_if_there(&game_temp_path(data_dir, id))?;
+    sync_dir(&games_dir(data_dir)).ok();
     Ok(())
 }
 
-/// The lock that lets only one copy of the app run the session.
+/// The ids of the games saved on this computer (files named `<id>.json`;
+/// anything else in the folder is left alone), in order.
+pub fn saved_game_ids(data_dir: &Path) -> Result<Vec<GameId>, SavedError> {
+    let entries = match std::fs::read_dir(games_dir(data_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut ids: Vec<GameId> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name();
+            let name = name.to_str()?;
+            GameId::parse(name.strip_suffix(".json")?)
+        })
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// The lock that lets only one copy of the app run online games on a data folder.
 #[derive(Debug)]
-pub struct SessionLock {
+pub struct AppLock {
     _file: File,
 }
 
 /// Takes the lock, or `None` when another copy of the app holds it.
-pub fn lock(data_dir: &Path) -> Result<Option<SessionLock>, SavedError> {
+pub fn lock(data_dir: &Path) -> Result<Option<AppLock>, SavedError> {
     std::fs::create_dir_all(data_dir)?;
     let file = OpenOptions::new()
         .read(true)
@@ -201,7 +308,7 @@ pub fn lock(data_dir: &Path) -> Result<Option<SessionLock>, SavedError> {
         .truncate(false)
         .open(data_dir.join(LOCK_NAME))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(SessionLock { _file: file })),
+        Ok(()) => Ok(Some(AppLock { _file: file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -237,6 +344,48 @@ mod tests {
         }
     }
 
+    /// The one game these tests save: 0.7.0 had one session file, 0.8.0 has
+    /// one file per game, so the old calls map to that game's.
+    fn id() -> GameId {
+        GameId::from_bytes([0x5A; 16])
+    }
+
+    fn game(session: SavedSession) -> GameFile {
+        GameFile {
+            format: GAME_FORMAT,
+            id: id(),
+            name: None,
+            created: 1,
+            session,
+        }
+    }
+
+    fn save(dir: &Path, session: &SavedSession) -> Result<(), SavedError> {
+        save_game(dir, &game(session.clone()))
+    }
+
+    fn load(dir: &Path) -> Result<Option<SavedSession>, SavedError> {
+        Ok(load_game(dir, &id())?.map(|f| f.session))
+    }
+
+    fn delete(dir: &Path) -> Result<(), SavedError> {
+        delete_game(dir, &id())
+    }
+
+    /// The game's file (its folder made, as the data folder was for the one file).
+    fn path(dir: &Path) -> PathBuf {
+        ensure_games_dir(dir).unwrap();
+        game_path(dir, &id())
+    }
+
+    fn temp_path(dir: &Path) -> PathBuf {
+        game_temp_path(dir, &id())
+    }
+
+    fn write_temp(dir: &Path, session: &SavedSession) -> Result<(), SavedError> {
+        write_game_temp(dir, &game(session.clone()))
+    }
+
     #[test]
     fn chats_consent_is_kept_without_words_and_a_file_without_it_reads_as_idle() {
         use crate::online::chat::ChatState;
@@ -268,8 +417,8 @@ mod tests {
             "{text}"
         );
         // A chat id that is not 16 bytes: damaged.
-        let mut v = serde_json::to_value(session(1)).unwrap();
-        v["chat"] = serde_json::json!({"state":"open","chat":"3333"});
+        let mut v = serde_json::to_value(game(session(1))).unwrap();
+        v["session"]["chat"] = serde_json::json!({"state":"open","chat":"3333"});
         std::fs::write(path(dir.path()), v.to_string()).unwrap();
         assert!(matches!(load(dir.path()), Err(SavedError::Damaged(_))));
     }
@@ -317,7 +466,7 @@ mod tests {
         assert!(matches!(load(dir.path()), Err(SavedError::Damaged(_))));
         std::fs::write(path(dir.path()), br#"{"format":2,"anything":true}"#).unwrap();
         assert!(matches!(load(dir.path()), Err(SavedError::TooNew)));
-        let mut extra = serde_json::to_value(session(1)).unwrap();
+        let mut extra = serde_json::to_value(game(session(1))).unwrap();
         extra["surprise"] = 1.into();
         std::fs::write(path(dir.path()), extra.to_string()).unwrap();
         assert!(matches!(load(dir.path()), Err(SavedError::Damaged(_))));
@@ -339,8 +488,13 @@ mod tests {
     #[test]
     fn it_lives_in_the_data_folder_outside_the_database_and_backups() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(path(dir.path()), dir.path().join("online-session.json"));
-        assert_ne!(FILE_NAME, crate::db::DB_FILE_NAME);
+        assert_eq!(
+            path(dir.path()),
+            dir.path()
+                .join("online-games")
+                .join(format!("{}.json", id()))
+        );
+        assert_ne!(path(dir.path()), dir.path().join(crate::db::DB_FILE_NAME));
         assert!(!path(dir.path()).starts_with(dir.path().join(crate::db::BACKUPS_DIR_NAME)));
     }
 
@@ -365,5 +519,78 @@ mod tests {
         save(dir.path(), &session(1)).unwrap();
         save(dir.path(), &session(2)).unwrap();
         assert_eq!(load(dir.path()).unwrap().unwrap().game, 2);
+    }
+
+    // ------------------------------------------------------------------
+    // One file per game (0.8.0)
+    // ------------------------------------------------------------------
+
+    fn other(n: u8, game: u32) -> GameFile {
+        GameFile {
+            format: GAME_FORMAT,
+            id: GameId::from_bytes([n; 16]),
+            name: None,
+            created: u64::from(n),
+            session: session(game),
+        }
+    }
+
+    #[test]
+    fn each_game_has_its_own_file_and_a_leftover_temporary_file_is_no_game() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(saved_game_ids(dir.path()).unwrap().is_empty());
+        save(dir.path(), &session(2)).unwrap();
+        let mut second = other(1, 5);
+        second.name = Some("Tuesday blitz".into());
+        save_game(dir.path(), &second).unwrap();
+        assert_eq!(
+            load_game(dir.path(), &second.id).unwrap(),
+            Some(second.clone())
+        );
+        assert_eq!(
+            load(dir.path()).unwrap().unwrap().game,
+            2,
+            "the first is untouched"
+        );
+        std::fs::write(
+            game_temp_path(dir.path(), &second.id),
+            b"{\"format\":1,\"ro",
+        )
+        .unwrap();
+        assert_eq!(
+            saved_game_ids(dir.path()).unwrap(),
+            vec![second.id.clone(), id()]
+        );
+        delete_game(dir.path(), &second.id).unwrap();
+        assert_eq!(saved_game_ids(dir.path()).unwrap(), vec![id()]);
+    }
+
+    #[test]
+    fn a_copied_file_or_a_file_not_named_as_a_game_is_not_a_game() {
+        let dir = tempfile::tempdir().unwrap();
+        save_game(dir.path(), &other(2, 1)).unwrap();
+        // Game 2's file copied under game 3's name: not a second game on that seat.
+        let three = GameId::from_bytes([3; 16]);
+        std::fs::copy(
+            game_path(dir.path(), &other(2, 1).id),
+            game_path(dir.path(), &three),
+        )
+        .unwrap();
+        let err = load_game(dir.path(), &three).unwrap_err();
+        assert!(err.to_string().contains("id is not its name"), "{err}");
+        std::fs::write(games_dir(dir.path()).join("notes.json"), b"{}").unwrap();
+        std::fs::write(games_dir(dir.path()).join("ABCDEF.json"), b"{}").unwrap();
+        assert_eq!(
+            saved_game_ids(dir.path()).unwrap(),
+            vec![other(2, 1).id, three]
+        );
+    }
+
+    #[test]
+    fn the_debug_output_of_a_game_file_hides_its_name_too() {
+        let mut f = game(session(1));
+        f.name = Some("Rahul 2".into());
+        let shown = format!("{f:?}");
+        assert!(!shown.contains("Rahul") && !shown.contains("TICKET") && !shown.contains("7KQ2M"));
     }
 }

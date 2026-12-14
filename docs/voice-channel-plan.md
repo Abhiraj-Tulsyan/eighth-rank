@@ -5,6 +5,18 @@ date the page itself gives. This plan replaces §9 (Voice) of `online-tutor-plan
 where they differ; that section was re-checked here, and corrections are marked
 **(correction)**.
 
+> **Since 0.8.0** (owner, 2026-12-14; docs/online-bindings.md, `online_call`): Mute is
+> gone. Each call has **Voice off / Voice on**, a switch per side: off is silent both ways (the
+> microphone sends silence and the friend is played as silence, `talk::Channel::set_paused`),
+> the call stays, the friend sees "On hold", and only the side that paused turns its own side on
+> again. One call per app holds the voice (several boards: Talk, Accept and Voice on elsewhere
+> are refused, saying which board). A ring plays once when a call comes in. The microphone and
+> speaker are chosen in Settings, Voice only. At the monthly limit the note reads "Voice hours are
+> finished for this month. 8th Rank is free and open source, and calls have network costs, so we
+> can't offer unlimited voice yet. Your donation helps us raise the limit for everyone." with a
+> Support 8th Rank button (a donation never brings voice back for one person). Where this plan
+> says "mute" or "Voice is not available this month" below, that is 0.7.0.
+
 ## Summary for the owner
 
 - **Voice is its own feature.** You call the person you are playing. They see "Friend wants to talk:

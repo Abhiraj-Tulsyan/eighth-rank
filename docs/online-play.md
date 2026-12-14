@@ -157,7 +157,9 @@ creator plays side A and the joiner side B. The identities are
    `"8th Rank online 1" ‖ room`; the input is the SPAKE2 key. Four labels give four
    keys: `confirm creator`, `confirm joiner`, `game <n> creator to joiner` and
    `game <n> joiner to creator`, where `n` is the game number in the room
-   (rematches).
+   (rematches). A fifth label, `game <n> id`, gives the game's own id (16
+   bytes, in hex): the same on both apps and never sent; each app saves its
+   Games row of the game under it (§12).
 3. **Key confirmation, as RFC 9382 does it (V17):** the joiner sends an HMAC of the
    transcript (both SPAKE2 messages, the room and the protocol version) under its
    confirmation key. The creator checks it.
@@ -474,7 +476,7 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
 | `0x40–0x5F` | reserved: lobby |
 | `0x60–0x7F` | chat: `0x60` `chat` (a text message, below); `0x61` invite, `0x62` accept, `0x63` decline, `0x64` end (chat asks first, below; each names the chat by its 16 random bytes, nothing after them); `0x65–0x7F` reserved (for example preset phrases for a lobby) |
-| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed, lost), `0x84` mute, `0x85` reconnect ("your voice is not arriving here: connect again"); each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries the `calls` mark; never part of the game's log the window sees |
+| `0x80–0x8F` | calls ([voice-channel-plan.md](voice-channel-plan.md)): `0x80` request, `0x81` accept, `0x82` decline, `0x83` end (with why: hang-up, no answer, failed, lost), `0x84` pause (since 0.8.0: the sender's Voice off, which makes the call silent both ways until it is on again; before, its microphone muted), `0x85` reconnect ("your voice is not arriving here: connect again"); each names the call by its 16 random bytes. Sent only to an app whose `hello` version carries the `calls` mark; never part of the game's log the window sees |
 | `0x90–0xFF` | reserved |
 
 - Both apps must run the same protocol version: the URL carries it and `hello`
@@ -583,7 +585,7 @@ after every move"; `src/features/online/board.ts`):
 - **Resent until acknowledged.**
   - Every frame carries the sender's highest in-order sequence number received, so
     every frame is also an acknowledgement.
-  - A frame stays pending, saved before it is sent ([§12](#12-saved-locally-no-migration)),
+  - A frame stays pending, saved before it is sent ([§12](#12-saved-locally)),
     until the other side acknowledges it.
   - It is sent again when: the receipt said `peer: away` and the relay later reports
     the friend back; the app reconnects; or no acknowledgement came within 35 s.
@@ -696,7 +698,7 @@ and no take-backs.
   still running when the new relay is deployed end there. `hello` checks that both apps
   run the same protocol.
 
-## 12. Saved locally (no migration)
+## 12. Saved locally
 
 - **The game** goes into `games` like a game against a friend on this computer: mode
   `two_player`, with `engine_setup` set to
@@ -707,6 +709,9 @@ and no take-backs.
   - Migration 0001 already allows this: `mode` includes `two_player`, and
     `engine_setup` is any JSON. **No migration.**
   - An older version opens such a game as a free-board game with its moves intact.
+  - Since 0.8.0 (schema 6) the row also holds the game's online game id (§4), the same
+    on both apps; every save finds the row by it, so a game never has two rows
+    (docs/database.md, "Online games").
 - **The live session**, which is needed to resume, goes in a file of its own in the
   app data folder (built with `Path::join`), readable only by the user.
   - It holds the room, the role, the keys, the ticket, the sequence numbers, the

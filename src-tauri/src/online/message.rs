@@ -132,7 +132,7 @@ pub mod kind {
     pub const CALL_ACCEPT: u8 = 0x81;
     pub const CALL_DECLINE: u8 = 0x82;
     pub const CALL_END: u8 = 0x83;
-    pub const CALL_MUTE: u8 = 0x84;
+    pub const CALL_PAUSE: u8 = 0x84;
     pub const CALL_RECONNECT: u8 = 0x85;
 }
 
@@ -255,12 +255,13 @@ pub enum CallMessage {
         call: CallId,
         why: CallEndWhy,
     },
-    /// The sender's microphone is muted (or not).
-    Mute {
+    /// The sender turned its voice off (Voice off: the call is silent both
+    /// ways, and on hold for the friend), or on again.
+    Pause {
         call: CallId,
-        muted: bool,
+        paused: bool,
     },
-    /// "Your voice has not been arriving here (and you are not muted):
+    /// "Your voice has not been arriving here (and nobody paused the call):
     /// make a new voice connection." (docs/voice-channel-plan.md §4.6)
     Reconnect {
         call: CallId,
@@ -274,7 +275,7 @@ impl CallMessage {
             | CallMessage::Accept { call }
             | CallMessage::Decline { call }
             | CallMessage::End { call, .. }
-            | CallMessage::Mute { call, .. }
+            | CallMessage::Pause { call, .. }
             | CallMessage::Reconnect { call } => call,
         }
     }
@@ -285,7 +286,7 @@ impl CallMessage {
             CallMessage::Accept { .. } => kind::CALL_ACCEPT,
             CallMessage::Decline { .. } => kind::CALL_DECLINE,
             CallMessage::End { .. } => kind::CALL_END,
-            CallMessage::Mute { .. } => kind::CALL_MUTE,
+            CallMessage::Pause { .. } => kind::CALL_PAUSE,
             CallMessage::Reconnect { .. } => kind::CALL_RECONNECT,
         }
     }
@@ -653,7 +654,7 @@ impl Message {
                         CallEndWhy::Failed => 2,
                         CallEndWhy::Lost => 3,
                     }),
-                    CallMessage::Mute { muted, .. } => w.u8(u8::from(*muted)),
+                    CallMessage::Pause { paused, .. } => w.u8(u8::from(*paused)),
                     _ => {}
                 }
             }
@@ -808,9 +809,9 @@ impl Message {
                             _ => return Err(MessageError::BadBody("not a reason to end a call")),
                         },
                     },
-                    _ => CallMessage::Mute {
+                    _ => CallMessage::Pause {
                         call,
-                        muted: match r.u8()? {
+                        paused: match r.u8()? {
                             0 => false,
                             1 => true,
                             _ => return Err(MessageError::BadBody("not a mute state")),
@@ -992,8 +993,11 @@ mod tests {
                 call,
                 why: CallEndWhy::Lost,
             },
-            CallMessage::Mute { call, muted: true },
-            CallMessage::Mute { call, muted: false },
+            CallMessage::Pause { call, paused: true },
+            CallMessage::Pause {
+                call,
+                paused: false,
+            },
             CallMessage::Reconnect { call },
         ] {
             all.push(Message::Call(c));
@@ -1210,9 +1214,9 @@ mod tests {
                 "000102030405060708090a0b0c0d0e0f 02",
             ),
             (
-                Message::Call(CallMessage::Mute {
+                Message::Call(CallMessage::Pause {
                     call: CALL,
-                    muted: true,
+                    paused: true,
                 }),
                 0x84,
                 "000102030405060708090a0b0c0d0e0f 01",
@@ -1253,7 +1257,7 @@ mod tests {
             Err(MessageError::BadBody("not a reason to end a call"))
         );
         body[16] = 2;
-        assert!(Message::decode(kind::CALL_MUTE, &body).is_err());
+        assert!(Message::decode(kind::CALL_PAUSE, &body).is_err());
         // A request has nothing after the call.
         body[16] = 1;
         assert!(Message::decode(kind::CALL_REQUEST, &body).is_err());

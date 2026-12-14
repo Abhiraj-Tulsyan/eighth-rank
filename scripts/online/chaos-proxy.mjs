@@ -18,6 +18,7 @@
  * | stall            | all traffic is held (not lost) until the stall ends, then delivered      |
  * | random drops     | each connection is reset at random times, `perMinute` on average        |
  * | offline N s      | the current connections are reset (or go silent), new ones are refused for N s |
+ * | offline N s room | the same for one room only (a game: its code's first symbols), the others untouched |
  * | cut after send   | the app's next sealed frame reaches the relay, then the connection is cut before the receipt comes back |
  * | cut before send  | the app's next sealed frame never reaches the relay; the connection is cut |
  *
@@ -32,7 +33,9 @@
  * Control API (HTTP on 127.0.0.1): `GET /status`; `POST /faults` with a JSON
  * object merged into the faults; `POST /drop` `{mode}`; `POST /offline`
  * `{seconds, silent}`; `POST /halfopen`; `POST /stall` `{seconds}`;
- * `POST /cut` `{when: "after-send" | "before-send"}`; `POST /clear`.
+ * `POST /cut` `{when: "after-send" | "before-send"}`; `POST /clear`. `{room}` in
+ * `/offline` limits it to the connections of that room (read from the
+ * upgrade request, `/v2/<way in>/<room>`).
  * `pnpm online:chaos` (scripts/online/chaos.mjs) is its command line.
  *
  * As a program: node scripts/online/chaos-proxy.mjs --listen 8801 --target 127.0.0.1:8799 --control 8811 [--seed 1]
@@ -355,6 +358,8 @@ class Link {
     this.id = id;
     this.client = client;
     this.since = Date.now();
+    /** Its room, from the upgrade request's path (null until it is read). */
+    this.room = null;
     this.silent = false;
     this.closed = false;
     this.cutting = false;
@@ -384,6 +389,15 @@ class Link {
 
   fromApp(chunk) {
     if (this.cutting) return;
+    if (this.room === null) {
+      this.room = /^GET \/v\d+\/\w+\/([0-9A-Za-z]+)/.exec(chunk.toString("latin1"))?.[1] ?? "";
+      // Its room is offline: refused as soon as it says which room it is for.
+      if (this.proxy.roomOffline(this.room)) {
+        this.proxy.counters.refused++;
+        this.reset();
+        return;
+      }
+    }
     const { starts, ends } = this.trackers.up.push(chunk);
     const cut = this.proxy.pendingCut;
     if (cut === "before-send") {
@@ -461,6 +475,7 @@ class Link {
   status() {
     return {
       id: this.id,
+      room: this.room,
       ageMs: Date.now() - this.since,
       silent: this.silent,
       up: { ...this.pipes.up.status(), frames: this.trackers.up.frames },
@@ -492,6 +507,13 @@ export async function startChaosProxy({
     stalled: false,
     stallTimer: null,
     refuseUntil: 0,
+    /** Rooms offline (by the start of their name), and until when. */
+    roomsOffline: new Map(),
+    roomOffline(room) {
+      for (const [start, until] of this.roomsOffline)
+        if (room.startsWith(start) && Date.now() < until) return true;
+      return false;
+    },
     offlineTimer: null,
     pendingCut: null,
     cutGraceMs,
@@ -570,8 +592,19 @@ export async function startChaosProxy({
      * `silent`, they go silent instead, as when Wi-Fi drops without a word),
      * and new ones are refused until it is back.
      */
-    offline(seconds, { silent = false } = {}) {
+    offline(seconds, { silent = false, room = null } = {}) {
       number("seconds", seconds);
+      if (room !== null) {
+        if (typeof room !== "string" || !/^[0-9A-Za-z]+$/.test(room))
+          throw new Error("room must be letters and digits");
+        proxy.roomsOffline.set(room.toUpperCase(), Date.now() + seconds * 1000);
+        for (const link of [...proxy.links.values()]) {
+          if (!link.room?.startsWith(room.toUpperCase())) continue;
+          proxy.counters.drops++;
+          link.reset();
+        }
+        return api.status();
+      }
       proxy.refuseUntil = Date.now() + seconds * 1000;
       if (silent) api.halfOpen();
       else api.drop("reset");
@@ -597,6 +630,7 @@ export async function startChaosProxy({
     clear() {
       proxy.faults = normalFaults();
       proxy.refuseUntil = 0;
+      proxy.roomsOffline.clear();
       proxy.pendingCut = null;
       if (proxy.offlineTimer) clearTimeout(proxy.offlineTimer);
       proxy.offlineTimer = null;
@@ -659,7 +693,10 @@ export function handleControl(api, method, path, input) {
       case "POST /stall":
         return { status: 200, body: api.stall(input.seconds ?? null) };
       case "POST /offline":
-        return { status: 200, body: api.offline(input.seconds, { silent: input.silent === true }) };
+        return {
+          status: 200,
+          body: api.offline(input.seconds, { silent: input.silent === true, room: input.room ?? null }),
+        };
       case "POST /refuse":
         return { status: 200, body: api.refuse(input.on !== false) };
       case "POST /cut":

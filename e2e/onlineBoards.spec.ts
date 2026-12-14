@@ -1,0 +1,781 @@
+// Several online boards at once (docs/online-multi-game-plan.md §15): one main board, the only one a
+// move can be made on, and the others small and read-only in a rail (cards, or a drop-down, in
+// smaller windows). Rust's side is stood in for by src/test/e2e/onlineMock.ts, which runs several
+// games at once; its hooks act on the game `select` picks (by the order the boards were made).
+import { expect, type Locator, type Page } from "@playwright/test";
+import { test } from "./fixtures";
+import { clickMove, clickSquare, moves, openApp } from "./helpers";
+
+type Hooks = NonNullable<Window["__eighthRankE2e"]>["online"];
+
+/** Plays a friend (or the network) on game `n` through the mock's hooks. */
+async function on<K extends keyof Hooks>(page: Page, n: number, name: K, ...args: Parameters<Hooks[K]>) {
+  await page.evaluate(
+    ([board, hook, a]) => {
+      const hooks = window.__eighthRankE2e?.online as unknown as Record<string, (...x: unknown[]) => unknown>;
+      hooks.select?.(board);
+      hooks[hook as string]?.(...(a as unknown[]));
+    },
+    [n, name, args] as const,
+  );
+}
+
+const ids = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.online.ids() ?? []);
+const sends = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.online.sends() ?? []);
+const chimes = (page: Page) =>
+  page.evaluate(
+    () => (window.__eighthRankE2e?.soundsPlayed() ?? []).filter((s) => s.kind === "chime").length,
+  );
+const mainName = (page: Page) => page.getByTestId("online-board-name");
+const thumb = (page: Page, name: string) =>
+  page.getByTestId("online-thumbnail").filter({ has: page.getByText(name, { exact: true }) });
+const badge = (page: Page) => page.getByTestId("nav-online-your-move");
+const copied = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.copied() ?? []);
+
+/** Waits until `el` has stopped moving (a notice slides in, a list pops open). */
+async function still(el: Locator): Promise<void> {
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const box = JSON.stringify(await el.boundingBox());
+        const same = box === last;
+        last = box;
+        return same;
+      },
+      { intervals: [100] },
+    )
+    .toBe(true);
+}
+
+/**
+ * What `el` covers that it must not: the board being played (the chessboard, both clocks and the
+ * line saying whose move it is), or anything outside the window.
+ */
+async function covers(page: Page, el: Locator): Promise<string[]> {
+  const box = await el.boundingBox();
+  const size = page.viewportSize();
+  if (!box || !size) return ["not shown"];
+  const out: string[] = [];
+  if (box.x < -1 || box.y < -1 || box.x + box.width > size.width + 1 || box.y + box.height > size.height + 1)
+    out.push("outside the window");
+  const game = page.getByTestId("online-game");
+  for (const id of ["board-above", "board", "board-below", "game-status"]) {
+    const part = await game.getByTestId(id).first().boundingBox();
+    if (
+      part &&
+      box.x < part.x + part.width - 1 &&
+      part.x < box.x + box.width - 1 &&
+      box.y < part.y + part.height - 1 &&
+      part.y < box.y + box.height - 1
+    )
+      out.push(`over the board being played (${id})`);
+  }
+  return out;
+}
+
+/** Opens Create or Join: Play a friend online with no board, Add board from the boards. */
+async function openNewBoard(page: Page): Promise<Locator> {
+  const button = page.getByTestId("online-new-board").or(page.getByTestId("online-open"));
+  await button.first().click();
+  const dialog = page.getByRole("dialog", { name: /^Play a friend online/ });
+  await expect(dialog.getByText("Create a game", { exact: true })).toBeVisible();
+  return dialog;
+}
+
+/** Makes a board (you play `color`, 5+3) that the friend joins: it opens as the main board. */
+async function makeBoard(page: Page, name: string, color: "White" | "Black"): Promise<void> {
+  const dialog = await openNewBoard(page);
+  await dialog.getByText(color, { exact: true }).click();
+  const box = dialog.getByRole("textbox", { name: "Name (only you see it)" });
+  if (await box.count()) await box.fill(name);
+  await dialog.getByRole("button", { name: "Create game" }).click();
+  await expect(dialog.getByTestId("online-code-text")).toBeVisible();
+  const n = (await ids(page)).length;
+  await on(page, n, "friendJoins");
+  await expect(dialog).toBeHidden();
+  // The first board keeps its default name (the code's first group) until renamed.
+  if (n === 1) await rename(page, name);
+  await expect(mainName(page)).toHaveText(name);
+}
+
+/** Renames the main board with its pencil. */
+async function rename(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Rename this board" }).click();
+  const modal = page.getByRole("dialog", { name: "Rename this board" });
+  await modal.getByRole("textbox").fill(name);
+  await modal.getByRole("button", { name: "Save" }).click();
+  await expect(modal).toBeHidden();
+}
+
+/** Three boards: Rahul 2 and Mira (you Black: the friend moves first), then Tuesday (you White, main). */
+async function threeBoards(page: Page): Promise<void> {
+  await makeBoard(page, "Rahul 2", "Black");
+  await makeBoard(page, "Mira", "Black");
+  await makeBoard(page, "Tuesday", "White");
+}
+
+/** Anything that sticks out of the window sideways, or overlaps the rail / cards / main board. */
+async function layoutProblems(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const out: string[] = [];
+    const doc = document.documentElement;
+    if (doc.scrollWidth > doc.clientWidth + 1) out.push(`the page scrolls sideways (${doc.scrollWidth})`);
+    const boxes = [
+      '[data-testid="online-rail"]',
+      '[data-testid="online-cards"]',
+      '[data-testid="online-menu"]',
+    ]
+      .map((sel) => document.querySelector(sel)?.getBoundingClientRect())
+      .filter((r): r is DOMRect => Boolean(r));
+    const main = document.querySelector('[data-testid="online-game"]')?.getBoundingClientRect();
+    for (const r of boxes) {
+      if (
+        main &&
+        r.left < main.right - 1 &&
+        main.left < r.right - 1 &&
+        r.top < main.bottom - 1 &&
+        main.top < r.bottom - 1
+      )
+        out.push("the other boards overlap the main board");
+      if (r.right > window.innerWidth + 1) out.push("the other boards stick out of the window");
+    }
+    for (const el of document.querySelectorAll<HTMLElement>(
+      '[data-testid="online-thumbnail"] *, [data-testid="play-panel"] [data-testid="players"] *',
+    )) {
+      const style = getComputedStyle(el);
+      if (style.overflowX !== "visible" && el.scrollWidth > el.clientWidth + 1 && !el.closest("cg-container"))
+        out.push(`cut off: "${el.textContent?.slice(0, 30)}"`);
+    }
+    return out;
+  });
+}
+
+test.describe("several boards", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("three boards: moves on the main one; friends move on the others, their boards update and chime; the badge counts your moves", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await threeBoards(page);
+    // One board: no rail. From the second on, the others show small, in the order they were made.
+    await expect(page.getByTestId("online-rail").getByTestId("online-thumbnail")).toHaveCount(2);
+    await expect(page.getByTestId("online-thumbnail").nth(0)).toContainText("Rahul 2");
+    await expect(page.getByTestId("online-thumbnail").nth(1)).toContainText("Mira");
+    // Tuesday (White) waits for your move; on the others it is the friend's move.
+    await expect(badge(page)).toHaveText("1");
+    await expect(thumb(page, "Rahul 2").getByTestId("online-thumbnail-state")).toHaveText("Friend's move");
+
+    // The friend moves on Rahul 2: its small board shows it, a chime, Your move with the green ring.
+    await on(page, 1, "friendMove", "e2e4");
+    // The ring pulses softly as it turns, then stays.
+    await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-pulse");
+    await expect(thumb(page, "Rahul 2")).not.toHaveAttribute("data-pulse", { timeout: 4_000 });
+    await expect(thumb(page, "Rahul 2").getByTestId("mini-board")).toHaveAttribute("data-fen", /4P3/);
+    await expect(thumb(page, "Rahul 2").getByTestId("online-thumbnail-state")).toHaveText("Your move");
+    await expect(thumb(page, "Rahul 2")).toHaveAttribute("data-your-move");
+    await expect.poll(() => chimes(page)).toBe(1);
+    await expect(badge(page)).toHaveText("2");
+
+    // A move on the main board: its own sounds, no chime; the main board never changes by itself.
+    await clickMove(page, "e2", "e4");
+    await expect.poll(() => moves(page)).toEqual(["e4"]);
+    await expect(badge(page)).toHaveText("1");
+    // With reduced motion the ring turns green without pulsing.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await on(page, 2, "friendMove", "d2d4");
+    await expect(thumb(page, "Mira").getByTestId("online-thumbnail-state")).toHaveText("Your move");
+    await expect(thumb(page, "Mira")).toHaveAttribute("data-pulse");
+    expect(await thumb(page, "Mira").evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+    await on(page, 3, "friendMove", "e7e5");
+    await expect.poll(() => moves(page)).toEqual(["e4", "e5"]);
+    await expect(mainName(page)).toHaveText("Tuesday");
+    await expect.poll(() => chimes(page)).toBe(2);
+    await expect(badge(page)).toHaveText("3");
+    // Each move went to its own game.
+    const [, , tuesday] = await ids(page);
+    expect((await sends(page)).map((s) => [s.game, s.message.type])).toEqual([[tuesday, "move"]]);
+    expect(await layoutProblems(page)).toEqual([]);
+  });
+});
+
+test.describe("switching boards", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("by a click and by Next: your move, in order; a finished board stays until closed, then the next one is main", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await threeBoards(page);
+    await expect(page.getByTestId("online-next-your-move")).toBeDisabled();
+    await on(page, 1, "friendMove", "e2e4");
+    await on(page, 2, "friendMove", "d2d4");
+    // Next goes to the next board after the main one, in order, where it is your move.
+    await page.getByTestId("online-next-your-move").click();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    await expect.poll(() => moves(page)).toEqual(["e4"]);
+    await page.getByTestId("online-next-your-move").click();
+    await expect(mainName(page)).toHaveText("Mira");
+    // A click anywhere on a small board makes it the main board; the rail keeps the order made.
+    await thumb(page, "Tuesday").click();
+    await expect(mainName(page)).toHaveText("Tuesday");
+    await expect(page.getByTestId("online-thumbnail")).toHaveText([/Rahul 2/, /Mira/]);
+
+    // Rahul 2's friend resigns: its board stays, with the result, until it is closed.
+    await on(page, 1, "friendResigns");
+    await expect(thumb(page, "Rahul 2").getByTestId("online-thumbnail-state")).toHaveText("You won");
+    await expect(mainName(page)).toHaveText("Tuesday");
+    await thumb(page, "Rahul 2").click();
+    await expect(page.getByTestId("online-result")).toContainText("You won!");
+    // Closing the main board makes the next one (in order) the main one.
+    await page.getByTestId("play-panel").getByRole("button", { name: "Leave" }).click();
+    await expect(mainName(page)).toHaveText("Mira");
+    await expect(page.getByTestId("online-thumbnail")).toHaveText([/Tuesday/]);
+  });
+
+  test("a name only this computer knows: renamed at once on the board and its thumbnail; empty goes back to the code's group", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    await thumb(page, "Rahul 2").click();
+    await rename(page, "Tuesday blitz");
+    await expect(mainName(page)).toHaveText("Tuesday blitz");
+    await thumb(page, "Mira").click();
+    await expect(thumb(page, "Tuesday blitz")).toBeVisible();
+    await rename(page, "");
+    await expect(mainName(page)).toHaveText(/^[0-9A-Z]{4}$/);
+  });
+
+  test("Done keeps a code waiting in the list at the top right; the main board stays; when the friend comes it starts where it is, said for a few seconds", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    const dialog = await openNewBoard(page);
+    await dialog.getByRole("textbox", { name: "Name (only you see it)" }).fill("Mira");
+    await dialog.getByRole("button", { name: "Create game" }).click();
+    const code = (await dialog.getByTestId("online-code-text").textContent()) ?? "";
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    // Not a small board: a pill at the top right, which opens the list.
+    await expect(page.getByTestId("online-thumbnail")).toHaveCount(0);
+    const pill = page.getByTestId("online-waiting-codes");
+    await expect(pill).toHaveText("1 waiting");
+    await pill.click();
+    const row = (name: string) => page.getByTestId("online-waiting-code").filter({ hasText: name });
+    await expect(row("Mira")).toContainText(code);
+    await expect(row("Mira")).toContainText("30 min left");
+    await page.clock.fastForward(61_000);
+    await expect(row("Mira")).toContainText("29 min left");
+    await row("Mira").getByRole("button", { name: "Copy" }).click();
+    await expect(row("Mira").getByRole("button", { name: "Copied" })).toBeVisible();
+    expect(await copied(page)).toEqual([code]);
+    await pill.click();
+    await expect(page.getByTestId("online-waiting-list")).toBeHidden();
+    // A second code, copied in the window: the window gets out of the way (there is a board to go back to).
+    const second = await openNewBoard(page);
+    await second.getByRole("textbox", { name: "Name (only you see it)" }).fill("Tuesday");
+    await second.getByRole("button", { name: "Create game" }).click();
+    await second.getByRole("button", { name: "Copy" }).click();
+    await expect(second).toBeHidden();
+    await expect(pill).toHaveText("2 waiting");
+    expect((await copied(page)).length).toBe(2);
+    // Mira's friend comes: said for a few seconds at the top right, never over the board being played.
+    await on(page, 2, "friendJoins");
+    const notice = page.locator(".mantine-Notification-root").filter({ hasText: "Your friend joined Mira." });
+    await expect(notice).toBeVisible();
+    // You play White there (the colour last chosen): your move, on a board that stays small.
+    await expect(thumb(page, "Mira").getByTestId("online-thumbnail-state")).toHaveText("Your move");
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    await expect(pill).toHaveText("1 waiting");
+    await still(notice);
+    expect(await covers(page, notice)).toEqual([]);
+    await expect(notice).toBeHidden({ timeout: 8_000 });
+    // From the keyboard: the list takes the focus, Esc gives it back to the pill.
+    await pill.focus();
+    await page.keyboard.press("Enter");
+    await expect(row("Tuesday").getByRole("button", { name: "Copy" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("online-waiting-list")).toBeHidden();
+    await expect(pill).toBeFocused();
+    // Cancel gives the other code up: nothing waits any more.
+    await page.keyboard.press("Enter");
+    await expect(row("Tuesday").getByRole("button", { name: "Copy" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(row("Tuesday").getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(pill).toHaveCount(0);
+    expect((await page.evaluate(() => window.__eighthRankE2e?.online.calls() ?? {})).leave).toBe(1);
+    await expect(page.getByTestId("online-thumbnail")).toHaveCount(1);
+  });
+
+  test("a promotion choice open on the main board is dropped when another board is picked; nothing is sent", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Mira", "White");
+    await makeBoard(page, "Rahul 2", "White");
+    // 1. e4 d5 2. exd5 c6 3. dxc6 Nf6 4. cxb7 Nbd7: b7-b8 promotes.
+    for (const [mine, theirs] of [
+      ["e2e4", "d7d5"],
+      ["e4d5", "c7c6"],
+      ["d5c6", "g8f6"],
+      ["c6b7", "b8d7"],
+    ] as const) {
+      const before = (await moves(page)).length;
+      await clickMove(page, mine.slice(0, 2), mine.slice(2, 4));
+      await expect.poll(async () => (await moves(page)).length).toBe(before + 1);
+      await on(page, 2, "friendMove", theirs);
+      await expect.poll(async () => (await moves(page)).length).toBe(before + 2);
+    }
+    const sent = (await sends(page)).length;
+    await clickMove(page, "b7", "b8");
+    const choice = page.getByRole("dialog", { name: "Promote pawn to…" });
+    await expect(choice).toBeVisible();
+    // A click on Mira's small board: the choice is over everything, so this click closes it (no move)…
+    const box = await thumb(page, "Mira").boundingBox();
+    if (!box) throw new Error("no small board");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(choice).toBeHidden();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    // …and the next one picks the board.
+    await thumb(page, "Mira").click();
+    await expect(mainName(page)).toHaveText("Mira");
+    // Back on Rahul 2: no choice open, the pawn still on b7, nothing sent.
+    await thumb(page, "Rahul 2").click();
+    await expect(page.getByRole("dialog", { name: "Promote pawn to…" })).toHaveCount(0);
+    expect(await moves(page)).toHaveLength(8);
+    expect((await sends(page)).length).toBe(sent);
+    // The board takes moves again: b8 is promoted after a fresh choice.
+    await clickMove(page, "b7", "b8");
+    await choice.getByRole("button", { name: "Promote to queen" }).click();
+    await expect.poll(() => moves(page)).toHaveLength(9);
+  });
+
+  test("a move released just before another board is picked goes to the board it was made on", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await openApp(page);
+    await makeBoard(page, "Mira", "White");
+    await makeBoard(page, "Rahul 2", "White");
+    const [mira, rahul] = await ids(page);
+    // The board reports a move about a millisecond after the release: the clock stops in between.
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(now + 1000);
+    await clickMove(page, "e2", "e4");
+    await thumb(page, "Mira").click();
+    await page.clock.runFor(5);
+    await page.clock.resume();
+    await expect(mainName(page)).toHaveText("Mira");
+    await expect.poll(async () => (await sends(page)).map((s) => s.game)).toEqual([rahul]);
+    expect(rahul).not.toBe(mira);
+    await expect(thumb(page, "Rahul 2").getByTestId("mini-board")).toHaveAttribute("data-fen", /4P3/);
+    expect(await moves(page)).toEqual([]);
+  });
+});
+
+test.describe("ten boards", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("Add board is greyed out at ten, saying why; the ten go on", async ({ page }) => {
+    test.slow();
+    await openApp(page);
+    for (let i = 1; i <= 10; i++) await makeBoard(page, `Board ${i}`, i % 2 === 0 ? "White" : "Black");
+    await expect(page.getByTestId("online-thumbnail")).toHaveCount(9);
+    const button = page.getByTestId("online-new-board");
+    await expect(button).toBeDisabled();
+    await expect(page.getByTestId("online-boards-full")).toHaveText(
+      "You have 10 online boards. Finish or leave one first.",
+    );
+    expect((await page.evaluate(() => window.__eighthRankE2e?.online.calls() ?? {})).create).toBe(10);
+    // Five boards wait for your move (the ones where you play White).
+    await expect(badge(page)).toHaveText("5");
+    expect(await layoutProblems(page)).toEqual([]);
+    // Leaving one frees a place.
+    await on(page, 10, "friendResigns");
+    await page.getByTestId("play-panel").getByRole("button", { name: "Leave" }).click();
+    await expect(button).toBeEnabled();
+    await expect(page.getByTestId("online-boards-full")).toHaveCount(0);
+  });
+});
+
+test.describe("the layout", () => {
+  test("rail at 1440, cards at 1200, a drop-down at 800: nothing overlaps, nothing scrolls sideways", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page);
+    await threeBoards(page);
+    await expect(page.getByTestId("online-rail")).toBeVisible();
+    expect(await layoutProblems(page)).toEqual([]);
+
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.getByTestId("online-cards")).toBeVisible();
+    await expect(page.getByTestId("online-rail")).toHaveCount(0);
+    await expect(page.getByTestId("online-cards").getByTestId("mini-board")).toHaveCount(0);
+    await expect(page.getByTestId("online-thumbnail")).toHaveCount(2);
+    expect(await layoutProblems(page)).toEqual([]);
+    await thumb(page, "Mira").click();
+    await expect(mainName(page)).toHaveText("Mira");
+
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect(page.getByTestId("online-menu")).toBeVisible();
+    expect(await layoutProblems(page)).toEqual([]);
+    await page.getByTestId("online-boards-menu").click();
+    await expect(page.getByTestId("online-menu-board")).toHaveCount(3);
+    await page.getByTestId("online-menu-board").filter({ hasText: "Rahul 2" }).click();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    expect(await layoutProblems(page)).toEqual([]);
+  });
+
+  test("the codes waiting: a pill at the top right in each layout, its list inside the window, the friend's coming said away from the board being played", async ({
+    page,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    /** Makes a code and keeps it waiting (Done). */
+    const waitingCode = async (name: string) => {
+      const dialog = await openNewBoard(page);
+      await dialog.getByRole("textbox", { name: "Name (only you see it)" }).fill(name);
+      await dialog.getByRole("button", { name: "Create game" }).click();
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await expect(dialog).toBeHidden();
+    };
+    const pill = page.getByTestId("online-waiting-codes");
+    const list = page.getByTestId("online-waiting-list");
+    /** The pill and its open list fit, by the name line (one board) or the other boards (more). */
+    const fits = async (where: string, shot: string) => {
+      await expect(pill).toBeVisible();
+      expect(await covers(page, pill), `${where}: the pill`).toEqual([]);
+      const box = await pill.boundingBox();
+      const size = page.viewportSize();
+      if (!box || !size) throw new Error("no pill");
+      // At the top right: in the window's top part, in its right half.
+      expect(box.y + box.height, `${where}: the pill is at the top`).toBeLessThan(size.height / 4);
+      // On the right: it ends well into the right half (with wider fonts the tools start further left).
+      expect(box.x + box.width, `${where}: the pill is on the right`).toBeGreaterThan(size.width * 0.55);
+      await pill.click();
+      await still(list);
+      // Opened by you: it may lie over the board, never outside the window.
+      expect(
+        (await covers(page, list)).filter((p) => !p.startsWith("over")),
+        `${where}: the list`,
+      ).toEqual([]);
+      await page.screenshot({ path: testInfo.outputPath(`${shot}.png`) });
+      await pill.click();
+      await expect(list).toBeHidden();
+      expect(await layoutProblems(page), where).toEqual([]);
+    };
+    // One board with a game: the pill sits by its name line, with Add board.
+    await waitingCode("Mira");
+    await expect(page.getByTestId("online-thumbnail")).toHaveCount(0);
+    await fits("one board", "one-board");
+    // The friend comes: now two boards with a game, a rail; two more codes wait.
+    await on(page, 2, "friendJoins");
+    await expect(thumb(page, "Mira")).toBeVisible();
+    await waitingCode("Tuesday");
+    await waitingCode("Sunday");
+    await expect(pill).toHaveText("2 waiting");
+    await expect(page.getByTestId("online-rail").getByTestId("online-waiting-codes")).toBeVisible();
+    await fits("rail at 1440", "rail");
+    // A small pill at the rail's right, not a bar across it.
+    const pillBox = await pill.boundingBox();
+    const rail = await page.getByTestId("online-rail").boundingBox();
+    if (!pillBox || !rail) throw new Error("no rail");
+    expect(pillBox.width, "the pill's width").toBeLessThan(rail.width / 2);
+    expect(rail.x + rail.width - (pillBox.x + pillBox.width), "the pill sits at the right").toBeLessThan(16);
+    // The friend's coming, said at the top right, over the rail: never over the board being played.
+    await on(page, 3, "friendJoins");
+    const notice = page
+      .locator(".mantine-Notification-root")
+      .filter({ hasText: "Your friend joined Tuesday." });
+    await still(notice);
+    expect(await covers(page, notice), "the notice at 1440").toEqual([]);
+    // As wide as the rail, over it alone: the game's panel stays in view.
+    const noticeBox = await notice.boundingBox();
+    const railBox = await page.getByTestId("online-rail").boundingBox();
+    expect(noticeBox && railBox && noticeBox.x >= railBox.x - 1, "the notice lies over the rail").toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("notice-rail.png") });
+    // It stays while the pointer is on it (time to read it), and goes a few seconds after.
+    await notice.hover();
+    await page.waitForTimeout(5_000);
+    await expect(notice).toBeVisible();
+    await page.mouse.move(5, 5);
+    await expect(notice).toBeHidden({ timeout: 8_000 });
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.getByTestId("online-cards").getByTestId("online-waiting-codes")).toBeVisible();
+    await fits("cards at 1200", "cards");
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect(page.getByTestId("online-menu").getByTestId("online-waiting-codes")).toBeVisible();
+    await fits("drop-down at 800", "menu");
+    // The drop-down lists the boards with a game only: Rahul 2, Mira, Tuesday.
+    await page.getByTestId("online-boards-menu").click();
+    await expect(page.getByTestId("online-menu-board")).toHaveCount(3);
+    await page.keyboard.press("Escape");
+    // The last code's friend comes in the smallest window: said, not over the board.
+    await on(page, 4, "friendJoins");
+    const last = page.locator(".mantine-Notification-root").filter({ hasText: "Your friend joined Sunday." });
+    await still(last);
+    expect(await covers(page, last), "the notice at 800").toEqual([]);
+    await page.screenshot({ path: testInfo.outputPath("notice-menu.png") });
+    await expect(pill).toHaveCount(0);
+  });
+
+  test("every board can be reached and picked with the keyboard, in each layout", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page);
+    await threeBoards(page);
+    /** Tabs until a small board has the focus, then picks it with Enter. */
+    const pickByKeyboard = async (name: string) => {
+      for (let i = 0; i < 80; i++) {
+        const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+        if (label.startsWith(`Board ${name},`)) break;
+        await page.keyboard.press("Tab");
+      }
+      await page.keyboard.press("Enter");
+      await expect(mainName(page)).toHaveText(name);
+    };
+    await pickByKeyboard("Rahul 2");
+    await pickByKeyboard("Mira");
+    await pickByKeyboard("Tuesday");
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await expect(page.getByTestId("online-cards")).toBeVisible();
+    await pickByKeyboard("Rahul 2");
+    // The drop-down: opened, walked and chosen from the keyboard.
+    await page.setViewportSize({ width: 780, height: 600 });
+    await page.getByTestId("online-boards-menu").focus();
+    await page.keyboard.press("Enter");
+    const tuesday = page.getByRole("menuitem", { name: /^Board Tuesday,/ });
+    for (let i = 0; i < 4 && !(await tuesday.evaluate((el) => el === document.activeElement)); i++)
+      await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(mainName(page)).toHaveText("Tuesday");
+  });
+});
+
+test.describe("a small board is read-only", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("clicking or dragging its pieces never makes a move: it only makes it the main board", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Mira", "White");
+    await makeBoard(page, "Rahul 2", "White");
+    const mini = thumb(page, "Mira").getByTestId("mini-board");
+    const box = await mini.boundingBox();
+    if (!box) throw new Error("no small board");
+    const square = box.width / 8;
+    // e2 to e4 on Mira's small board (White at the bottom).
+    await page.mouse.move(box.x + 4.5 * square, box.y + 6.5 * square);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 4.5 * square, box.y + 4.5 * square, { steps: 6 });
+    await page.mouse.up();
+    await expect(mainName(page)).toHaveText("Mira");
+    expect(await sends(page)).toEqual([]);
+    expect(await moves(page)).toEqual([]);
+    await clickSquare(page, "e2");
+    await clickSquare(page, "e4");
+    await expect.poll(() => moves(page)).toEqual(["e4"]);
+  });
+});
+
+test.describe("voice on several boards", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a friend calling on a board not shown: a red phone flashes in its small board's top right corner, and on its card in a smaller window; answered, it goes", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    // Rahul 2's friend calls while Mira is the main board.
+    await on(page, 1, "friendCalls");
+    const phone = thumb(page, "Rahul 2").getByTestId("online-ringing");
+    await expect(phone).toBeVisible();
+    await expect(phone).toHaveAttribute("aria-label", "Your friend is calling");
+    await expect(thumb(page, "Mira").getByTestId("online-ringing")).toHaveCount(0);
+    // In the top right corner of its small board, red, flashing.
+    const corner = async () => {
+      const [box, card] = [await phone.boundingBox(), await thumb(page, "Rahul 2").boundingBox()];
+      if (!box || !card) throw new Error("no phone");
+      return { right: card.x + card.width - (box.x + box.width), top: box.y - card.y };
+    };
+    const at = await corner();
+    expect(at.right).toBeLessThan(8);
+    expect(at.top).toBeLessThan(8);
+    const look = await phone.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { background: style.backgroundColor, animation: style.animationName };
+    });
+    expect(look.animation).toMatch(/ringFlash/);
+    const [r, g, b] = (look.background.match(/\d+/g) ?? []).map(Number) as [number, number, number];
+    expect(r).toBeGreaterThan(180);
+    expect(g + b).toBeLessThan(200);
+    // A smaller window: the card has it in its corner too.
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.getByTestId("online-cards").getByTestId("online-ringing")).toBeVisible();
+    expect((await corner()).right).toBeLessThan(8);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Shown and answered: the phone goes.
+    await thumb(page, "Rahul 2").click();
+    await page.getByTestId("online-call-accept").click();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    await thumb(page, "Mira").click();
+    await expect(thumb(page, "Rahul 2").getByTestId("online-ringing")).toHaveCount(0);
+  });
+
+  test("with reduced motion the calling phone does not flash: red, still", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    await on(page, 1, "friendCalls");
+    const phone = thumb(page, "Rahul 2").getByTestId("online-ringing");
+    await expect(phone).toBeVisible();
+    expect(await phone.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  });
+
+  test("one call at a time: a call on one board greys out Talk and Accept on the others, saying which; Voice off frees them; the paused board is marked", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    // A call on Mira (the main board).
+    await page.getByTestId("online-call-talk").click();
+    await on(page, 2, "friendAnswersCall", true);
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    // Rahul 2: Talk greyed out, saying which board has your voice.
+    await thumb(page, "Rahul 2").click();
+    await expect(mainName(page)).toHaveText("Rahul 2");
+    await expect(page.getByTestId("online-call-talk")).toBeDisabled();
+    await expect(page.getByTestId("online-call-blocked")).toHaveText("Turn off voice in 'Mira' first.");
+    // Rahul 2's friend calls: it rings; Accept is greyed out, Decline is not.
+    await on(page, 1, "friendCalls");
+    await expect(page.getByTestId("online-call-accept")).toBeDisabled();
+    await expect(page.getByTestId("online-call-decline")).toBeEnabled();
+    await expect(page.getByTestId("online-call-blocked")).toBeInViewport();
+    // Voice off on Mira: its small board says the call is paused; Accept works on Rahul 2.
+    await thumb(page, "Mira").click();
+    await page.getByTestId("online-call-voice").click();
+    await expect(page.getByTestId("online-call-paused")).toHaveText("You paused this call.");
+    await thumb(page, "Rahul 2").click();
+    await expect(thumb(page, "Mira").getByRole("img", { name: "Call paused" })).toBeVisible();
+    await page.getByTestId("online-call-accept").click();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    // Mira cannot come back on now.
+    await thumb(page, "Mira").click();
+    await expect(page.getByTestId("online-call-voice")).toHaveText("Voice on");
+    await expect(page.getByTestId("online-call-voice")).toBeDisabled();
+    await expect(page.getByTestId("online-call-blocked")).toHaveText("Turn off voice in 'Rahul 2' first.");
+    expect(await page.evaluate(() => window.__eighthRankE2e?.online.callPresses() ?? [])).toEqual([
+      "talk",
+      "voiceOff",
+      "accept",
+    ]);
+  });
+});
+
+test.describe("the Games list", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("each board's games under its name with both ids; the search finds them by name or id; a rename renames them, keeping when they were played", async ({
+    page,
+  }, testInfo) => {
+    await openApp(page);
+    // A game against the computer first (its row has no name, and a Continue button); while online
+    // boards are open, Play shows them.
+    await page.getByRole("button", { name: "Play the computer" }).click();
+    const vsComputer = page.getByRole("dialog", { name: "Play the computer" });
+    await vsComputer.getByText("White", { exact: true }).click();
+    await vsComputer.getByRole("button", { name: "Start game" }).click();
+    await expect(vsComputer).toBeHidden();
+    await clickMove(page, "e2", "e4");
+    await expect.poll(() => moves(page)).toHaveLength(2);
+    await page.getByRole("link", { name: /^Online/ }).click();
+    // Two boards, each with two moves (a game is saved from its second move).
+    // Your move first, then the friend's (as it is played: the friend answers a move it has).
+    const twoMoves = async (n: number, mine: [string, string], theirs: string) => {
+      await clickMove(page, ...mine);
+      await expect.poll(() => moves(page)).toHaveLength(1);
+      await on(page, n, "friendMove", theirs);
+      await expect.poll(() => moves(page)).toHaveLength(2);
+    };
+    await makeBoard(page, "Rahul 2", "White");
+    await twoMoves(1, ["e2", "e4"], "e7e5");
+    await makeBoard(page, "Mira", "White");
+    await twoMoves(2, ["d2", "d4"], "d7d5");
+    await page.getByRole("link", { name: "Games" }).click();
+    const computerRow = page
+      .getByRole("table", { name: "Saved games" })
+      .getByRole("row", { name: /Stockfish/ });
+    await expect(computerRow.getByRole("button", { name: "Continue" })).toBeVisible();
+    await expect(computerRow.getByTestId("games-online-id")).toHaveCount(0);
+    const table = page.getByRole("table", { name: "Saved games" });
+    const names = table.getByTestId("games-name");
+    // Newest first: Mira, then Rahul 2.
+    await expect(names).toHaveText(["Mira", "Rahul 2"]);
+    const rowOf = (name: string) =>
+      table.getByRole("row").filter({ has: page.getByTestId("games-name").filter({ hasText: name }) });
+    // Both ids, short (their last 8 characters); the whole id in each button's name.
+    const onlineId = rowOf("Mira").getByTestId("games-online-id");
+    const full = ((await onlineId.getAttribute("aria-label")) ?? "").replace("Copy the online game ID ", "");
+    expect(full).toMatch(/^[0-9a-f]{32}$/);
+    await expect(onlineId).toHaveText(`online …${full.slice(-8)}`);
+    const gameId = rowOf("Mira").getByTestId("games-id");
+    const row = ((await gameId.getAttribute("aria-label")) ?? "").replace("Copy the game ID ", "");
+    await expect(gameId).toHaveText(`game …${row.slice(-8)}`);
+    // A click copies the whole id.
+    await onlineId.click();
+    await expect(page.getByText("Online game ID copied.")).toBeVisible();
+    expect(await copied(page)).toEqual([full]);
+    // The search: by name, by a piece of the online game id, by the game id; clearing shows both.
+    const search = page.getByRole("textbox", { name: "Search your games" });
+    await search.fill("mira");
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill(full.slice(4, 16));
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill(row);
+    await expect(names).toHaveText(["Mira"]);
+    await search.fill("nobody");
+    await expect(page.getByTestId("games-none")).toHaveText("No games match “nobody”.");
+    await page.getByRole("button", { name: "Clear the search" }).click();
+    await expect(names).toHaveText(["Mira", "Rahul 2"]);
+    // Rahul 2 renamed on its board: its game in Games takes the name, and keeps its place (when it was played).
+    await page.getByRole("link", { name: /^Online/ }).click();
+    await thumb(page, "Rahul 2").click();
+    await rename(page, "Tuesday blitz");
+    await page.getByRole("link", { name: "Games" }).click();
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    await search.fill("tuesday");
+    await expect(names).toHaveText(["Tuesday blitz"]);
+    await search.fill("");
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    await page.screenshot({ path: testInfo.outputPath("games-1440.png") });
+    // The window as it first opens (1280 wide): every column and button in view, nothing scrolls.
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    const fits = await page.evaluate(() => {
+      const box = document.querySelector('[aria-label="Saved games"]')?.parentElement;
+      return box ? box.scrollWidth <= box.clientWidth + 1 : false;
+    });
+    expect(fits, "the table fits the window as it first opens").toBe(true);
+    await page.screenshot({ path: testInfo.outputPath("games-1280.png") });
+    // The page fits a smaller window: nothing cut off, the table scrolls sideways if it must.
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await expect(names).toHaveText(["Mira", "Tuesday blitz"]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(
+      true,
+    );
+    await page.screenshot({ path: testInfo.outputPath("games-1100.png") });
+  });
+});

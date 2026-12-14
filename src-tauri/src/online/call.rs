@@ -9,7 +9,15 @@
 //! the friend's own Accept (or both pressed Talk at once) does either app
 //! open its microphone: each joins the voice channel for itself, and the
 //! relay subscribes each side to the other only when both have joined. Either
-//! side can mute or hang up at any time.
+//! side can hang up at any time.
+//!
+//! **Voice on / Voice off** (owner, 2026-12-14): each side has a switch only it
+//! controls. Off, the call is silent both ways but stays connected: this side
+//! sends silence and plays nothing of the friend at once, and tells the friend
+//! ([`CallMessage::Pause`]), whose app goes silent too and shows "On hold".
+//! Sound flows only while both sides are on; only the side that turned its
+//! voice off can turn it on again (no new Accept). The app lets one call at a
+//! time hold its voice ([`Call::voice_hold`], the manager's rule).
 //!
 //! - A request stamped more than [`STALE`] before the relay's time now is
 //!   ignored, so one resent after a reconnect cannot ring late.
@@ -26,7 +34,7 @@
 //!   each of [`RECONNECT_WAITS`] (the last one again), and gives up at
 //!   [`RECONNECT_FOR`]: "Voice was lost." on both sides. The consent of the
 //!   call stands: nobody accepts again.
-//! - The friend's voice not arriving while the friend is not muted, for
+//! - The friend's voice not arriving (a paused app still sends a little), for
 //!   [`NOT_ARRIVING`]: "Your friend's voice is not arriving", and the
 //!   friend's side is asked to make a new session ([`CallMessage::Reconnect`]).
 //! - The relay link dropping (the game resumes it) does not end a call: the
@@ -60,7 +68,7 @@ pub const RECONNECT_FIRST: u64 = 2_000;
 pub const RECONNECT_WAITS: [u64; 3] = [4_000, 8_000, 16_000];
 /// Reconnecting gives up this long after the loss: "Voice was lost."
 pub const RECONNECT_FOR: u64 = 60_000;
-/// The friend's voice not arriving (and not muted) this long: said, and the
+/// The friend's voice not arriving this long: said (unless the call is paused), and the
 /// friend's side is asked to connect again…
 pub const NOT_ARRIVING: u64 = 10_000;
 /// …again this long after, at most [`MAX_ASKS`] times while it lasts.
@@ -77,8 +85,10 @@ pub enum CallAction {
     Accept,
     Decline,
     HangUp,
-    Mute,
-    Unmute,
+    /// This side's voice off: silent both ways, the call stays.
+    VoiceOff,
+    /// This side's voice on again.
+    VoiceOn,
     /// Close the last notice.
     Dismiss,
 }
@@ -118,7 +128,7 @@ pub enum CallPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CallNotice {
-    /// "Voice is not available this month."
+    /// "Voice hours are finished for this month. …" (with Support 8th Rank)
     NotThisMonth,
     /// "Voice is not available right now."
     NotNow,
@@ -152,14 +162,28 @@ pub enum CallNotice {
 pub struct CallView {
     pub available: CallAvailability,
     pub phase: CallPhase,
-    pub muted: bool,
-    pub friend_muted: bool,
+    /// This side turned its voice off: "You paused this call".
+    pub paused: bool,
+    /// The friend turned theirs off: "On hold: your friend paused this call".
+    pub friend_paused: bool,
     /// The friend's audio is arriving (only in a call).
     pub hearing: bool,
-    /// In a call, the friend not muted, and nothing of the friend's voice
+    /// In a call, nobody paused, and nothing of the friend's voice
     /// for [`NOT_ARRIVING`]: "Your friend's voice is not arriving".
     pub not_arriving: bool,
     pub notice: Option<CallNotice>,
+}
+
+/// What a call holds of the app's one voice (the manager lets one call at a
+/// time hold it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VoiceHold {
+    None = 0,
+    /// Our Talk is being asked or rings at the friend.
+    Calling = 1,
+    /// A call with our voice on (whether the friend paused or not).
+    On = 2,
 }
 
 /// Why the relay refused (`voice-unavailable`).
@@ -284,7 +308,9 @@ pub enum CallOutput {
         call: CallId,
     },
     Signal(MediaSignalIn),
-    Mute(bool),
+    /// Silent both ways (either side paused): the microphone sends silence
+    /// and the friend's voice is not played; or both back.
+    Silent(bool),
     /// The voice connection was lost: make a new one (a new session's offer
     /// comes back as [`MediaSignalOut::Replace`]).
     Replace,
@@ -316,12 +342,12 @@ enum State {
         since: u64,
         connected: bool,
         offered: bool,
-        muted: bool,
-        friend_muted: bool,
+        paused: bool,
+        friend_paused: bool,
         hearing: bool,
         /// Our media was lost and is being replaced.
         lost: Option<Lost>,
-        /// Since when the friend's voice has not been arriving (in a call, not muted).
+        /// Since when the friend's voice has not been arriving (in a call nobody paused).
         silent_since: Option<u64>,
         not_arriving: bool,
         /// Asks to the friend to connect again, and when the next may go.
@@ -413,7 +439,7 @@ impl Call {
     }
 
     pub fn view(&self) -> CallView {
-        let (phase, muted, friend_muted, hearing, not_arriving) = match self.state {
+        let (phase, paused, friend_paused, hearing, not_arriving) = match self.state {
             State::Idle => (CallPhase::Idle, false, false, false, false),
             State::Checking { .. } => (CallPhase::Checking, false, false, false, false),
             State::Calling { .. } => (CallPhase::Calling, false, false, false, false),
@@ -421,8 +447,8 @@ impl Call {
             State::Live {
                 connected,
                 offered,
-                muted,
-                friend_muted,
+                paused,
+                friend_paused,
                 hearing,
                 lost,
                 not_arriving,
@@ -438,19 +464,19 @@ impl Call {
                 let in_call = phase == CallPhase::InCall;
                 (
                     phase,
-                    muted,
-                    friend_muted,
+                    paused,
+                    friend_paused,
                     in_call && hearing,
-                    // A muted friend is shown as muted.
-                    in_call && not_arriving && !friend_muted,
+                    // A paused call shows that, not "not arriving".
+                    in_call && not_arriving && !paused && !friend_paused,
                 )
             }
         };
         CallView {
             available: self.available(),
             phase,
-            muted,
-            friend_muted,
+            paused,
+            friend_paused,
             hearing,
             not_arriving,
             notice: self.notice,
@@ -471,6 +497,42 @@ impl Call {
     /// Whether the voice channel is (or should be) open.
     pub fn live(&self) -> bool {
         matches!(self.state, State::Live { .. })
+    }
+
+    /// What this call holds of the app's one voice: our Talk being asked or
+    /// ringing at the friend, or a call with our voice on (paused by the
+    /// friend or not). A call ringing here holds nothing: Accept takes it.
+    pub fn voice_hold(&self) -> VoiceHold {
+        match self.state {
+            State::Checking { .. } | State::Calling { .. } => VoiceHold::Calling,
+            State::Live { paused: false, .. } => VoiceHold::On,
+            State::Live { paused: true, .. } | State::Idle | State::Ringing { .. } => {
+                VoiceHold::None
+            }
+        }
+    }
+
+    /// Silent both ways: a call where either side turned its voice off.
+    fn silent(&self) -> bool {
+        matches!(self.state, State::Live { paused, friend_paused, .. } if paused || friend_paused)
+    }
+
+    /// Changes this side's or the friend's switch; the channel follows when
+    /// the call turns silent or sounds again.
+    fn set_paused(&mut self, ours: bool, to: bool) {
+        let was = self.silent();
+        if let State::Live {
+            paused,
+            friend_paused,
+            ..
+        } = &mut self.state
+        {
+            *(if ours { paused } else { friend_paused }) = to;
+        }
+        let now = self.silent();
+        if now != was {
+            self.out.push(CallOutput::Silent(now));
+        }
     }
 
     /// When [`CallInput::Tick`] is due.
@@ -553,9 +615,10 @@ impl Call {
     }
 
     /// In a call where the friend should be heard but is not: since when.
-    /// (A muted friend's app still sends a small update about every 400 ms,
-    /// so the friend's track is "arriving" while muted too.) Heard again:
-    /// forgotten.
+    /// (A paused app still sends a small update about every 400 ms, so the
+    /// friend's track is "arriving" while either side has paused too: nothing
+    /// arriving then is a fault as well, found before the call goes on.)
+    /// Heard again: forgotten.
     fn watch_hearing(&mut self, now: u64) {
         if let State::Live {
             connected,
@@ -646,15 +709,14 @@ impl Call {
             (CallAction::HangUp, State::Live { call, .. }) => {
                 self.stop(call, Some(CallNotice::Ended), Some(CallEndWhy::HangUp));
             }
-            (CallAction::Mute | CallAction::Unmute, State::Live { call, .. }) => {
-                let muted = action == CallAction::Mute;
-                if let State::Live { muted: m, .. } = &mut self.state
-                    && *m != muted
-                {
-                    *m = muted;
-                    self.out.push(CallOutput::Mute(muted));
-                    self.out
-                        .push(CallOutput::SendPeer(CallMessage::Mute { call, muted }));
+            (CallAction::VoiceOff | CallAction::VoiceOn, State::Live { call, paused, .. }) => {
+                let off = action == CallAction::VoiceOff;
+                if paused != off {
+                    self.set_paused(true, off);
+                    self.out.push(CallOutput::SendPeer(CallMessage::Pause {
+                        call,
+                        paused: off,
+                    }));
                 }
             }
             (CallAction::Dismiss, _) => self.notice = None,
@@ -663,8 +725,8 @@ impl Call {
                 return Err("There is no call to answer.".into());
             }
             (CallAction::HangUp, _) => return Err("There is no call to hang up.".into()),
-            (CallAction::Mute | CallAction::Unmute, _) => {
-                return Err("There is no call to mute.".into());
+            (CallAction::VoiceOff | CallAction::VoiceOn, _) => {
+                return Err("There is no call to turn on or off.".into());
             }
         }
         Ok(())
@@ -678,8 +740,8 @@ impl Call {
             since: now,
             connected: false,
             offered: false,
-            muted: false,
-            friend_muted: false,
+            paused: false,
+            friend_paused: false,
             hearing: false,
             lost: None,
             silent_since: None,
@@ -789,11 +851,7 @@ impl Call {
                     why: CallEndWhy::HangUp,
                 }));
             }
-            CallMessage::Mute { muted, .. } if ours => {
-                if let State::Live { friend_muted, .. } = &mut self.state {
-                    *friend_muted = muted;
-                }
-            }
+            CallMessage::Pause { paused, .. } if ours => self.set_paused(false, paused),
             // About another call (an old one, or one that lost a crossing).
             _ => {}
         }

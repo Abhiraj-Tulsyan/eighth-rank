@@ -1,12 +1,12 @@
-import { ActionIcon, Popover, Select, Stack, Text, Tooltip } from "@mantine/core";
-import { IconSettings, IconX } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { ActionIcon, Select, Stack, Text } from "@mantine/core";
+import { IconX } from "@tabler/icons-react";
+import { useEffect } from "react";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import type { DeviceKind } from "./backend";
 import { DEVICE_NOTICES, listOf, SETTING_OF, savedIsMissing, useCallDevicesStore } from "./callDevicesStore";
 import classes from "./Online.module.css";
 
-/** How often the list is read again while the popover is open (a headset plugged in). */
+/** How often the list is read again while Settings shows it (a headset plugged in). */
 const REFRESH_MS = 3_000;
 const DEFAULT = "default";
 
@@ -53,57 +53,29 @@ function DeviceSelect({ kind, label }: { kind: DeviceKind; label: string }) {
 }
 
 /**
- * The call's microphone and speaker (owner's choice, 2026-12-12): a small
- * settings button next to Talk (and Mute in a call) opens two lists, the
- * system's default first. A choice is saved for the next call and, during a
- * call, switches the device at once without dropping it.
+ * The calls' microphone and speaker, chosen in Settings → Voice only (owner,
+ * 2026-12-13): two lists, the system's default first. A choice is saved for
+ * every call and, during a call (on or paused), switches the device at once
+ * without dropping it.
  */
-export function CallDevices() {
-  const [open, setOpen] = useState(false);
+export function CallDeviceSettings() {
   const refresh = useCallDevicesStore((s) => s.refresh);
   const error = useCallDevicesStore((s) => s.error);
   useEffect(() => {
-    if (!open) return;
     void refresh();
     const timer = setInterval(() => void refresh(), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [open, refresh]);
+  }, [refresh]);
   return (
-    <Popover
-      opened={open}
-      onChange={setOpen}
-      position="bottom-end"
-      shadow="md"
-      width={280}
-      withinPortal={false}
-    >
-      <Popover.Target>
-        <Tooltip label="Microphone and speaker" openDelay={300} disabled={open}>
-          <ActionIcon
-            variant="subtle"
-            color="gray"
-            size="md"
-            aria-label="Microphone and speaker"
-            aria-expanded={open}
-            onClick={() => setOpen((o) => !o)}
-            data-testid="online-call-devices"
-          >
-            <IconSettings size={16} />
-          </ActionIcon>
-        </Tooltip>
-      </Popover.Target>
-      <Popover.Dropdown data-testid="online-call-devices-popover">
-        <Stack gap="xs">
-          <DeviceSelect kind="microphone" label="Microphone" />
-          <DeviceSelect kind="speaker" label="Speaker" />
-          {error && (
-            <Text size="xs" c="orange" role="alert">
-              The microphones and speakers could not be listed: {error}
-            </Text>
-          )}
-        </Stack>
-      </Popover.Dropdown>
-    </Popover>
+    <Stack gap="xs" maw={360} data-testid="call-devices">
+      <DeviceSelect kind="microphone" label="Microphone" />
+      <DeviceSelect kind="speaker" label="Speaker" />
+      {error && (
+        <Text size="xs" c="orange" role="alert">
+          The microphones and speakers could not be listed: {error}
+        </Text>
+      )}
+    </Stack>
   );
 }
 

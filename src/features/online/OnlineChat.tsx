@@ -1,10 +1,11 @@
 import { ActionIcon, Badge, Button, Group, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { IconChevronDown, IconChevronRight, IconMessage, IconX } from "@tabler/icons-react";
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import type { ChatAction, GameId } from "./backend";
 import { CHAT_MAX_CHARS, chatLeft, fitChat } from "./chat";
 import { CHAT_NOTICES, FRIEND_OLD_CHAT } from "./messages";
 import classes from "./Online.module.css";
-import { chatIsOpen, chatShown, type Session, useOnlineStore } from "./onlineStore";
+import { chatIsOpen, chatPressOf, chatShown, type Session, useOnlineStore } from "./onlineStore";
 
 /**
  * The chat below the move list (owner, 2026-12-12). Chat asks first, as Talk
@@ -18,14 +19,15 @@ import { chatIsOpen, chatShown, type Session, useOnlineStore } from "./onlineSto
  * meanwhile). Nothing here is saved: it goes with the room. Rust decides
  * whether chat is open; this shows it and passes the presses on.
  */
-export function OnlineChat({ session }: { session: Session }) {
-  const sendChat = useOnlineStore((s) => s.sendChat);
-  const setExpanded = useOnlineStore((s) => s.setChatExpanded);
-  const takeUnsent = useOnlineStore((s) => s.takeUnsentChat);
-  const consent = useOnlineStore((s) => s.chatConsent);
-  const press = useOnlineStore((s) => s.pressChat);
-  const busy = useOnlineStore((s) => s.chatBusy);
-  const pressError = useOnlineStore((s) => s.chatPressError);
+export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
+  const store = useOnlineStore.getState;
+  const sendChat = (text: string) => store().sendChat(id, text);
+  const setExpanded = (expanded: boolean) => store().setChatExpanded(id, expanded);
+  const takeUnsent = useCallback(() => useOnlineStore.getState().takeUnsentChat(id), [id]);
+  const consent = useOnlineStore((s) => s.boards[id]?.chatConsent ?? null);
+  const press = (action: ChatAction) => store().pressChat(id, action);
+  const busy = useOnlineStore((s) => chatPressOf(s, id).busy);
+  const pressError = useOnlineStore((s) => chatPressOf(s, id).error);
   const chat = session.chat;
   const [draft, setDraft] = useState("");
   const lines = chatShown(chat);

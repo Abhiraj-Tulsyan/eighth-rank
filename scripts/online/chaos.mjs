@@ -21,9 +21,11 @@ export const HELP = `usage: pnpm online:chaos <A|B|both> <command> [values]
        pnpm online:chaos --port <control port> <command> [values]   (a proxy started on its own)
 
   drop [close]             cut the connection now: reset (default) or a clean close
-  offline <seconds> [silent]
+  offline <seconds> [silent] [board <name>]
                            no network for that long: the connection is cut (with "silent" it
-                           just goes quiet) and new connections are refused until it is back
+                           just goes quiet) and new connections are refused until it is back;
+                           with "board 7KQ2", only that board's (its default name: the code's
+                           first group), the other boards go on
   slow <ms> [jitter-ms]    every message takes this much longer each way (also: delay)
   bandwidth <bytes/s>      at most this many bytes a second each way
   loss <percent>           this share of packets is lost and sent again (late, never missing)
@@ -57,7 +59,11 @@ export function requestFor(command, values) {
       return {
         method: "POST",
         path: "/offline",
-        body: { seconds: n(0, "a number of seconds"), silent: values[1] === "silent" },
+        body: {
+          seconds: n(0, "a number of seconds"),
+          silent: values[1] === "silent",
+          ...(values.includes("board") ? { room: values[values.indexOf("board") + 1] ?? "" } : {}),
+        },
       };
     case "slow":
     case "delay":

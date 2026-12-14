@@ -471,8 +471,8 @@ fn press_at_random(net: &mut Net, dice: &mut Dice) {
         3..=4 => CallAction::Accept,
         5 => CallAction::Decline,
         6..=7 => CallAction::HangUp,
-        8 => CallAction::Mute,
-        _ => CallAction::Unmute,
+        8 => CallAction::VoiceOff,
+        _ => CallAction::VoiceOn,
     };
     let _ = net.call_press(app, action);
 }

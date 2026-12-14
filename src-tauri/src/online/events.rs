@@ -31,6 +31,99 @@ pub struct SentMessage {
     pub seq: u64,
 }
 
+/// Names one online game on this computer: 128 random bits, as 32 lowercase
+/// hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create
+/// or Join; it names the game's file and keys every
+/// map. Never sent to the relay or the friend, never in a report; not a
+/// secret, and not the room (rooms are freed and come back; an id never does).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(try_from = "String", into = "String")]
+#[specta(transparent)]
+pub struct GameId(String);
+
+impl GameId {
+    /// A new id from the operating system's random numbers.
+    pub fn random() -> GameId {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).expect("the operating system's random numbers");
+        GameId::from_bytes(b)
+    }
+
+    pub fn from_bytes(b: [u8; 16]) -> GameId {
+        GameId(b.iter().map(|x| format!("{x:02x}")).collect())
+    }
+
+    /// An id as the window or a file name gives it: exactly 32 lowercase hex digits.
+    pub fn parse(text: &str) -> Option<GameId> {
+        (text.len() == 32
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+        .then(|| GameId(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for GameId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GameId({})", self.0)
+    }
+}
+
+impl std::fmt::Display for GameId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for GameId {
+    type Error = String;
+    fn try_from(text: String) -> Result<GameId, String> {
+        GameId::parse(&text).ok_or_else(|| "a game id is 32 lowercase hex digits".to_owned())
+    }
+}
+
+impl From<GameId> for String {
+    fn from(id: GameId) -> String {
+        id.0
+    }
+}
+
+/// Every event Rust sends the window about online play: which game (its id),
+/// which life of that game's task (1, then 2 after it was restarted from its
+/// file), and the event. The window applies an event only to the game of its
+/// id, and drops one of an older life than the game's (the "join reference"
+/// of Phoenix channels).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameEvent {
+    pub game: GameId,
+    pub life: u32,
+    pub event: OnlineEvent,
+}
+
+/// One online game on this computer, for the window's list (`online_games`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineGameInfo {
+    pub id: GameId,
+    /// The name only this computer knows (the code's first group unless renamed).
+    pub name: String,
+    /// Its task runs (connected or reconnecting by itself); otherwise it is
+    /// kept on disk to return to (stopped after a problem, or after the relay's).
+    pub running: bool,
+    /// It ended while no window had its events (the friend left, its room
+    /// expired): its end waits for the window ([`online_resume`] sends it).
+    pub over: bool,
+    /// What a saved game holds, or held last for one that is over (None for
+    /// a code still waiting for its friend).
+    pub saved: Option<SavedOnline>,
+    pub life: u32,
+}
+
 /// A game that can be returned to after a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +133,8 @@ pub struct SavedOnline {
     pub setup: GameSetup,
     pub you: Color,
     pub started_at: u64,
+    /// The current game's own id, as its `started` event gives it.
+    pub online_game_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -98,6 +193,10 @@ pub enum OnlineEnd {
     ProtocolError {
         detail: String,
     },
+    /// This game's task failed (a bug in 8th Rank) more often than it may be
+    /// restarted (3 times in 10 minutes): it stopped, the other games go on,
+    /// and it stays saved to return to later.
+    Stopped,
 }
 
 /// A position as a `sync` states it: the moves played and the board's fingerprint.
@@ -130,9 +229,13 @@ pub enum OnlineEvent {
         you: Color,
         setup: GameSetup,
         /// Relay ms when the room's first game started (the same on both
-        /// apps; keys the Games row).
+        /// apps).
         #[serde(rename = "startedAt")]
         started_at: u64,
+        /// This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+        /// its Games row is saved under it.
+        #[serde(rename = "onlineGameId")]
+        online_game_id: String,
     },
     Log {
         game: u32,
@@ -238,8 +341,9 @@ mod tests {
                     you: Color::White,
                     setup,
                     started_at: 77,
+                    online_game_id: "9f86d081884c7d659a2feaa0c55ad015".into(),
                 },
-                json!({"type":"started","game":2,"role":"joiner","you":"white","setup":{"timeControl":{"minutes":5,"increment":3},"creatorColor":"white"},"startedAt":77}),
+                json!({"type":"started","game":2,"role":"joiner","you":"white","setup":{"timeControl":{"minutes":5,"increment":3},"creatorColor":"white"},"startedAt":77,"onlineGameId":"9f86d081884c7d659a2feaa0c55ad015"}),
             ),
             (
                 OnlineEvent::Log {
@@ -353,28 +457,28 @@ mod tests {
                     call: crate::online::call::CallView {
                         available: crate::online::call::CallAvailability::Yes,
                         phase: crate::online::call::CallPhase::InCall,
-                        muted: true,
-                        friend_muted: false,
+                        paused: true,
+                        friend_paused: false,
                         hearing: true,
                         not_arriving: false,
                         notice: Some(crate::online::call::CallNotice::NotThisMonth),
                     },
                 },
-                json!({"type":"call","call":{"available":"yes","phase":"inCall","muted":true,"friendMuted":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
+                json!({"type":"call","call":{"available":"yes","phase":"inCall","paused":true,"friendPaused":false,"hearing":true,"notArriving":false,"notice":"notThisMonth"}}),
             ),
             (
                 OnlineEvent::Call {
                     call: crate::online::call::CallView {
                         available: crate::online::call::CallAvailability::Yes,
                         phase: crate::online::call::CallPhase::Reconnecting,
-                        muted: false,
-                        friend_muted: false,
+                        paused: false,
+                        friend_paused: false,
                         hearing: false,
                         not_arriving: false,
                         notice: None,
                     },
                 },
-                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","muted":false,"friendMuted":false,"hearing":false,"notArriving":false,"notice":null}}),
+                json!({"type":"call","call":{"available":"yes","phase":"reconnecting","paused":false,"friendPaused":false,"hearing":false,"notArriving":false,"notice":null}}),
             ),
             (
                 OnlineEvent::CallDevice {
@@ -431,9 +535,10 @@ mod tests {
                 },
                 you: Color::White,
                 started_at: 11,
+                online_game_id: "9f86d081884c7d659a2feaa0c55ad015".into(),
             })
             .unwrap(),
-            json!({"role":"creator","game":3,"setup":{"timeControl":{"minutes":3,"increment":2},"creatorColor":"black"},"you":"white","startedAt":11})
+            json!({"role":"creator","game":3,"setup":{"timeControl":{"minutes":3,"increment":2},"creatorColor":"black"},"you":"white","startedAt":11,"onlineGameId":"9f86d081884c7d659a2feaa0c55ad015"})
         );
     }
 }
