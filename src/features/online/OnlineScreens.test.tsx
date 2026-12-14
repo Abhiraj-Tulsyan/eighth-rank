@@ -1939,9 +1939,13 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
       );
       setOnlineBackend(backend);
       // The second: our move's receipt is late and the friend resigns meanwhile: Game over, waiting
-      // for the result, and no glow.
+      // for the result, and no glow. (A move that reached the friend's app adds no line: a tile keeps
+      // its height as the game goes, so the boards in the next row stay where they are.)
       await act(async () => void useOnlineStore.getState().tryMove(second, "e2", "e4"));
       await settle();
+      expect(useOnlineStore.getState().boards[second]?.session?.lastMove?.state).toBe("delivered");
+      expect(inTile(second).queryByTestId("online-connection")).toBeNull();
+      expect(inTile(second).queryByTestId("online-sending")).toBeNull();
       hooks.select(2);
       await friendDoes(() => hooks.friendMove("e7e5"));
       hooks.holdReceipts();

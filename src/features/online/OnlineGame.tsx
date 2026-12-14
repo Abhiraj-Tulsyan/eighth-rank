@@ -284,7 +284,7 @@ function ConnectionLine({
   id: GameId;
   session: Session;
   lastPly: number;
-  /** A tile: nothing while the connection is fine and no move of yours is on its way. */
+  /** A tile: nothing while the connection is fine and no move of yours is still being sent. */
   quiet?: boolean;
 }) {
   const connection = useOnlineStore((s) => s.boards[id]?.connection ?? CONNECTING);
@@ -309,7 +309,9 @@ function ConnectionLine({
     move && move.ply === lastPly
       ? sendingLine(move, connection.state === "connected", session.friendHere, Math.max(now, Date.now()))
       : null;
-  if (quiet && line.tone === "ok" && !sending) return null;
+  // A tile says only what is off, so it keeps its height as the game goes (a tile that grew would
+  // move every board in the next row): not Sent, nor that your friend's app has your move.
+  if (quiet && line.tone === "ok" && (move?.state !== "sending" || !sending)) return null;
   return (
     <>
       <div
