@@ -1025,8 +1025,13 @@ test.describe("Parallel view", () => {
     const names = ["Rahul 2", "Mira", "Tuesday", "Asha", "Club"];
     for (const name of names) await makeBoard(page, name, "White");
     await pick(page, "Parallel view");
-    await expect.poll(() => rows(page)).toEqual([4, 1]);
     const club = tile(page, "Club");
+    // Club is in a row below Mira's.
+    await expect
+      .poll(
+        async () => ((await club.boundingBox())?.y ?? 0) - ((await tile(page, "Mira").boundingBox())?.y ?? 0),
+      )
+      .toBeGreaterThan(100);
     const before = await club.getByTestId("board").boundingBox();
     // Mira's friend offers a draw: the first row grows, and Club's board goes down with it.
     await on(page, 2, "friendOffersDraw");
@@ -1043,7 +1048,57 @@ test.describe("Parallel view", () => {
     await expect.poll(() => boardPlacement(page, club)).toBe("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR");
   });
 
-  test("the boards keep their size: 3 in a row at 1248 and 1280, 4 at 1440, 5 at 1920, the rest a scroll away; nothing overlaps or sticks out", async ({
+  test("the boards fit the window: two share it, three stand in a row, square and whole; they follow the window; a move still lands where it is made", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    await pick(page, "Parallel view");
+    /** Each tile's board [width, height] and how far the tile reaches down the window. */
+    const sizes = () =>
+      page.getByTestId("online-tile").evaluateAll((els) =>
+        els.map((t) => {
+          const b = (t.querySelector('[data-testid="board"]') as HTMLElement).getBoundingClientRect();
+          return {
+            w: Math.round(b.width),
+            h: Math.round(b.height),
+            bottom: t.getBoundingClientRect().bottom,
+          };
+        }),
+      );
+    const whole = async (min: number, max: number) => {
+      const height = page.viewportSize()?.height ?? 0;
+      for (const b of await sizes()) {
+        expect(b.w, "square").toBe(b.h);
+        expect(b.w).toBeGreaterThanOrEqual(min);
+        expect(b.w).toBeLessThanOrEqual(max);
+        expect(b.bottom, "the whole tile in the window").toBeLessThanOrEqual(height);
+      }
+      expect(await layoutProblems(page)).toEqual([]);
+    };
+    // Two games share the window, side by side, far bigger than 0.8.1's 256 px.
+    await expect.poll(() => rows(page)).toEqual([2]);
+    await whole(480, 640);
+    // A third game: three in a row, smaller, still whole.
+    await pick(page, "Main board");
+    await makeBoard(page, "Tuesday", "White");
+    await pick(page, "Parallel view");
+    await expect.poll(() => rows(page)).toEqual([3]);
+    await whole(300, 480);
+    // A smaller window: smaller boards, still whole; a move on one lands where it is made.
+    const before = (await sizes())[0]?.w ?? 0;
+    await page.setViewportSize({ width: 1248, height: 820 });
+    await expect.poll(async () => (await sizes())[0]?.w ?? 0).toBeLessThan(before);
+    await whole(256, before);
+    await clickMove(page, "e2", "e4", tile(page, "Mira"));
+    const mira = (await ids(page))[1];
+    await expect
+      .poll(async () => (await sends(page)).map((s) => [s.game, (s.message as { uci?: string }).uci]))
+      .toEqual([[mira, "e2e4"]]);
+  });
+
+  test("with six games the boards keep the smallest size: 3 in a row at 1248 and 1280, 4 at 1440, 5 at 1920, the rest a scroll away; nothing overlaps or sticks out", async ({
     page,
   }) => {
     test.slow(); // six boards

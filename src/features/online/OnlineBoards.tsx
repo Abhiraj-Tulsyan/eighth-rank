@@ -13,7 +13,7 @@ import {
   TextInput,
   UnstyledButton,
 } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
+import { useElementSize, useMediaQuery } from "@mantine/hooks";
 import {
   IconChevronDown,
   IconHourglass,
@@ -26,7 +26,7 @@ import {
   IconScale,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
@@ -721,13 +721,57 @@ function TileName({ id }: { id: GameId }) {
   );
 }
 
+/** A tile around its board (Online.module.css): 11 px padding and a 1 px border on each side; its
+ * name, the two clock bars, the tools and the padding above and below. */
+const TILE_SIDES = 24;
+const TILE_ROOM = 186;
+/** The grid's gap and padding (Online.module.css, .parallelGrid). */
+const TILE_GAP = 12;
+const GRID_PAD_X = 32;
+const GRID_PAD_Y = 28;
+/** A board is never smaller than this (0.8.1's size) nor bigger than the largest. */
+export const TILE_BOARD_MIN = 256;
+const TILE_BOARD_MAX = 640;
+
 /**
- * Parallel view (#32): every game a playable board of a fixed size, side by side, as many in a
- * row as fit, the rest a scroll away. The same game as on the main board (OnlineGame), drawn as a
- * tile; the arrow keys do nothing here (no one game is the one looked at).
+ * The boards fit the space (#32): the biggest square board with which every game shows at once,
+ * and in how many columns. Below the smallest size the boards keep it, as many in a row as fit
+ * (`columns` null), the others a scroll away. On a tie, more in a row.
+ */
+export function fitBoards(
+  width: number,
+  height: number,
+  games: number,
+): { board: number; columns: number | null } {
+  let best: { board: number; columns: number | null } = { board: TILE_BOARD_MIN, columns: null };
+  for (let columns = 1; columns <= games; columns++) {
+    const rows = Math.ceil(games / columns);
+    const side = Math.floor(
+      Math.min(
+        (width - GRID_PAD_X - (columns - 1) * TILE_GAP) / columns - TILE_SIDES,
+        (height - GRID_PAD_Y - (rows - 1) * TILE_GAP) / rows - TILE_ROOM,
+      ),
+    );
+    const board = Math.min(side, TILE_BOARD_MAX);
+    if (board > best.board || (board === best.board && board > TILE_BOARD_MIN)) best = { board, columns };
+  }
+  return best;
+}
+
+/**
+ * Parallel view (#32): every game a playable board, side by side, as big as the space lets every
+ * game show at once (fitBoards); with many games, as many in a row as fit, the rest a scroll away.
+ * The same game as on the main board (OnlineGame), drawn as a tile; the arrow keys do nothing here
+ * (no one game is the one looked at).
  */
 function ParallelView() {
   const ids = useOnlineStore(useShallow(playing));
+  const { ref, width, height } = useElementSize();
+  const fit = fitBoards(width, height, ids.length);
+  const grid = {
+    "--tile-board": `${fit.board}px`,
+    ...(fit.columns && { gridTemplateColumns: `repeat(${fit.columns}, ${fit.board + TILE_SIDES}px)` }),
+  } as CSSProperties;
   // A chat pop-up open when the view goes (another page, the main board, Leave) is closed with it.
   useEffect(() => () => useOnlineStore.getState().setChatPopup(null), []);
   return (
@@ -739,8 +783,8 @@ function ParallelView() {
           <NewBoard />
         </Group>
       </div>
-      <ScrollArea className={classes.parallelScroll} type="auto">
-        <div className={classes.parallelGrid}>
+      <ScrollArea ref={ref} className={classes.parallelScroll} type="auto">
+        <div className={classes.parallelGrid} style={grid} data-testid="online-parallel-grid">
           {ids.map((id) => (
             <OnlineGame key={id} id={id} tile header={<TileName id={id} />} />
           ))}

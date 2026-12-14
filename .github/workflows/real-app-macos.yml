@@ -30,8 +30,9 @@ env:
 
 jobs:
   real-app:
-    name: Real app (macos-latest, Appium Mac2)
-    runs-on: macos-latest
+    name: Real app (macos-15, Appium Mac2)
+    # macos-15, not macos-latest: its machines are given when macos-latest's are backed up.
+    runs-on: macos-15
     # A Rust build, Mac2's XCTest runner build, then six tests of a few minutes each at most.
     timeout-minutes: 90
     steps:

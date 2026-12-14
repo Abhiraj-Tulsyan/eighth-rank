@@ -4,6 +4,15 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.8.2] — 2026-12-14
+
+### Changed
+
+- **Parallel view fits the window.** The boards grow to fill the space, as big as they can be
+  while every game stays in view: two games share the window side by side, three stand in a row.
+  With many games the boards keep 0.8.1's size, as many in a row as fit, the others a scroll
+  away. They follow the window as it is resized, and stay square.
+
 ## [0.8.1] — 2026-12-14
 
 ### Added

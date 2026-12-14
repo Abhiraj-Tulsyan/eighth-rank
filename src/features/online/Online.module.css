@@ -654,9 +654,10 @@
   min-height: 0;
 }
 
+/* --tile-board: the boards' size, set by the view to fit the space (fitBoards, OnlineBoards.tsx). */
 .parallelGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, 280px);
+  grid-template-columns: repeat(auto-fill, calc(var(--tile-board, 256px) + 24px));
   gap: 12px;
   justify-content: center;
   align-content: start;
@@ -665,8 +666,8 @@
 
 .tile {
   position: relative;
-  width: 280px;
-  /* 1 + 11 + 256 + 11 + 1: the board fills the tile's width inside its border. */
+  width: calc(var(--tile-board, 256px) + 24px);
+  /* 1 + 11 + the board + 11 + 1: the board fills the tile's width inside its border. */
   padding: 8px 11px 10px;
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-md);
@@ -720,12 +721,12 @@
   background: var(--mantine-color-green-6);
 }
 
-/* The board fits itself into its box (Board.module.css): 256 px square, with a clock bar (2.5rem and
-   an 8 px gap) above and below it. */
+/* The board fits itself into its box (Board.module.css): square, with a clock bar (2.5rem and an
+   8 px gap) above and below it. */
 .tileBoard {
   position: relative;
-  width: 256px;
-  height: calc(256px + 2 * (2.5rem + 8px));
+  width: var(--tile-board, 256px);
+  height: calc(var(--tile-board, 256px) + 2 * (2.5rem + 8px));
   margin: 2px auto 0;
 }
 

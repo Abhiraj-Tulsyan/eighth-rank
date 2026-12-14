@@ -36,7 +36,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # macos-15, not macos-latest: its machines are given when macos-latest's are backed up.
+        os: [ubuntu-24.04, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     # Two release builds and the update itself.
     timeout-minutes: 120

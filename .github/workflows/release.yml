@@ -25,10 +25,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # macos-15, not macos-latest: when macos-latest's machines are backed up, jobs
+          # pinned to macos-15 still get one (0.8.1's Mac builds waited 15 minutes for
+          # macos-latest and were cancelled, twice).
+          - os: macos-15
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles app,dmg
-          - os: macos-latest
+          - os: macos-15
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin --bundles app,dmg
           # Ubuntu 24.04: the voice's ONNX Runtime comes as a prebuilt library
