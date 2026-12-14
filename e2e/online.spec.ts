@@ -151,6 +151,8 @@ test.describe("starting online play", () => {
     const gate = dialogOf(page).getByTestId("online-gate");
     await expect(gate).toContainText("only your system's package manager can update");
     await expect(gate.getByRole("button", { name: "Update" })).toHaveCount(0);
+    // Clicked once the dialog has finished opening (it grows in; a click before lands beside the link).
+    await expect(dialogOf(page)).toHaveCSS("opacity", "1");
     await gate.getByRole("link", { name: "Open the page of version 0.3.1" }).click();
     await expect
       .poll(() => page.evaluate(() => window.__eighthRankE2e?.openedUrls()))

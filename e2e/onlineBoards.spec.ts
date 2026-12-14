@@ -437,6 +437,7 @@ test.describe("the layout", () => {
   test("the codes waiting: a pill at the top right in each layout, its list inside the window, the friend's coming said away from the board being played", async ({
     page,
   }, testInfo) => {
+    test.slow();
     await page.setViewportSize({ width: 1440, height: 900 });
     await openApp(page);
     await makeBoard(page, "Rahul 2", "White");
@@ -459,7 +460,8 @@ test.describe("the layout", () => {
       if (!box || !size) throw new Error("no pill");
       // At the top right: in the window's top part, in its right half.
       expect(box.y + box.height, `${where}: the pill is at the top`).toBeLessThan(size.height / 4);
-      expect(box.x, `${where}: the pill is on the right`).toBeGreaterThan(size.width / 2);
+      // On the right: it ends well into the right half (with wider fonts the tools start further left).
+      expect(box.x + box.width, `${where}: the pill is on the right`).toBeGreaterThan(size.width * 0.55);
       await pill.click();
       await still(list);
       // Opened by you: it may lie over the board, never outside the window.

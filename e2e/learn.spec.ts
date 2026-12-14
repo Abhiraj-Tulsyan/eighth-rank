@@ -431,9 +431,22 @@ test.describe("learn: board vision", () => {
       .allTextContents();
     const place = labels.findIndex((l) => l.startsWith(target)) + 1;
     expect(place).toBeGreaterThan(0);
+    // The right answer is marked on the board until the drill goes on by itself (0.7 s later): every
+    // square marked right is noted from before the key, so a slow browser cannot miss it.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      Object.assign(window, { rightMarks: seen });
+      const note = () => {
+        for (const el of document.querySelectorAll('[data-testid="board"] [data-mark="right"]'))
+          seen.push(el.getAttribute("data-square") ?? "");
+      };
+      new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
     await page.keyboard.press(String(place));
     await expect(feedback(page)).toHaveAttribute("data-correct", "true");
-    await expect(mark(page, "right")).toHaveAttribute("data-square", target);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { rightMarks: string[] }).rightMarks))
+      .toContain(target);
   });
 
   test("light or dark: the board stays covered until the answer (L or D)", async ({ page }) => {
