@@ -591,6 +591,59 @@ test.describe("a small board is read-only", () => {
 test.describe("voice on several boards", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
+  test("a friend calling on a board not shown: a red phone flashes in its small board's top right corner, and on its card in a smaller window; answered, it goes", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    // Rahul 2's friend calls while Mira is the main board.
+    await on(page, 1, "friendCalls");
+    const phone = thumb(page, "Rahul 2").getByTestId("online-ringing");
+    await expect(phone).toBeVisible();
+    await expect(phone).toHaveAttribute("aria-label", "Your friend is calling");
+    await expect(thumb(page, "Mira").getByTestId("online-ringing")).toHaveCount(0);
+    // In the top right corner of its small board, red, flashing.
+    const corner = async () => {
+      const [box, card] = [await phone.boundingBox(), await thumb(page, "Rahul 2").boundingBox()];
+      if (!box || !card) throw new Error("no phone");
+      return { right: card.x + card.width - (box.x + box.width), top: box.y - card.y };
+    };
+    const at = await corner();
+    expect(at.right).toBeLessThan(8);
+    expect(at.top).toBeLessThan(8);
+    const look = await phone.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { background: style.backgroundColor, animation: style.animationName };
+    });
+    expect(look.animation).toMatch(/ringFlash/);
+    const [r, g, b] = (look.background.match(/\d+/g) ?? []).map(Number) as [number, number, number];
+    expect(r).toBeGreaterThan(180);
+    expect(g + b).toBeLessThan(200);
+    // A smaller window: the card has it in its corner too.
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.getByTestId("online-cards").getByTestId("online-ringing")).toBeVisible();
+    expect((await corner()).right).toBeLessThan(8);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Shown and answered: the phone goes.
+    await thumb(page, "Rahul 2").click();
+    await page.getByTestId("online-call-accept").click();
+    await expect(page.getByTestId("online-call-on")).toBeVisible();
+    await thumb(page, "Mira").click();
+    await expect(thumb(page, "Rahul 2").getByTestId("online-ringing")).toHaveCount(0);
+  });
+
+  test("with reduced motion the calling phone does not flash: red, still", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openApp(page);
+    await makeBoard(page, "Rahul 2", "White");
+    await makeBoard(page, "Mira", "White");
+    await on(page, 1, "friendCalls");
+    const phone = thumb(page, "Rahul 2").getByTestId("online-ringing");
+    await expect(phone).toBeVisible();
+    expect(await phone.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  });
+
   test("one call at a time: a call on one board greys out Talk and Accept on the others, saying which; Voice off frees them; the paused board is marked", async ({
     page,
   }) => {

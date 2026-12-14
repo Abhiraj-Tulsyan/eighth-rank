@@ -212,13 +212,23 @@ function BoardButton({
           <MiniBoard fen={sum.fen} orientation={sum.orientation} lastMove={sum.lastMove} label="" size={84} />
         </span>
       )}
-      <BoardText board={board} sum={sum} />
+      <BoardText board={board} sum={sum} ringInCorner />
+      {sum.ringing && <RingCorner />}
     </UnstyledButton>
   );
 }
 
 /** A board's name, state, clocks and marks, as its thumbnail, card and menu item show them. */
-function BoardText({ board, sum }: { board: Board; sum: BoardSummary }) {
+function BoardText({
+  board,
+  sum,
+  ringInCorner = false,
+}: {
+  board: Board;
+  sum: BoardSummary;
+  /** A ringing call is shown in the board's corner, not among the marks. */
+  ringInCorner?: boolean;
+}) {
   return (
     <span className={classes.thumbText}>
       <span className={classes.thumbName}>
@@ -235,17 +245,25 @@ function BoardText({ board, sum }: { board: Board; sum: BoardSummary }) {
           <span>Friend {formatClock(sum.clocks.friend)}</span>
         </span>
       )}
-      <Marks sum={sum} />
+      <Marks sum={sum} ringInCorner={ringInCorner} />
     </span>
   );
 }
 
-/** The small marks: a draw offer, a ringing call, a call on or paused, unread chat. */
-function Marks({ sum }: { sum: BoardSummary }) {
+/**
+ * The small marks: a draw offer, a ringing call, a call on or paused, unread chat. A ringing call
+ * is red and flashes; a small board or card shows it in its own corner instead (`ringInCorner`).
+ */
+function Marks({ sum, ringInCorner = false }: { sum: BoardSummary; ringInCorner?: boolean }) {
   const marks: [string, ReactNode][] = [];
   if (sum.drawOffered) marks.push(["Draw offered", <IconScale key="draw" size={14} />]);
-  if (sum.ringing) marks.push(["Your friend is calling", <IconPhoneCall key="ring" size={14} />]);
-  else if (sum.paused) marks.push(["Call paused", <IconPlayerPause key="call" size={14} />]);
+  if (sum.ringing) {
+    if (!ringInCorner)
+      marks.push([
+        RINGING,
+        <IconPhoneCall key="ring" size={14} className={classes.ringingMark} data-testid="online-ringing" />,
+      ]);
+  } else if (sum.paused) marks.push(["Call paused", <IconPlayerPause key="call" size={14} />]);
   else if (sum.inCall) marks.push(["In a call", <IconPhone key="call" size={14} />]);
   if (sum.unread > 0)
     marks.push([
@@ -260,6 +278,23 @@ function Marks({ sum }: { sum: BoardSummary }) {
           {icon}
         </span>
       ))}
+    </span>
+  );
+}
+
+const RINGING = "Your friend is calling";
+
+/** A ringing call on a small board or card: a red phone in its top right corner, flashing gently. */
+function RingCorner() {
+  return (
+    <span
+      className={classes.ringCorner}
+      role="img"
+      aria-label={RINGING}
+      title={RINGING}
+      data-testid="online-ringing"
+    >
+      <IconPhoneCall size={13} />
     </span>
   );
 }

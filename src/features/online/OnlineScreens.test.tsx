@@ -1542,7 +1542,15 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     const marks = within(thumbnail())
       .getAllByTestId("online-thumbnail-mark")
       .map((m) => m.getAttribute("aria-label"));
-    expect(marks).toEqual(["Draw offered", "Your friend is calling", "1 unread chat message"]);
+    // The call is not among the marks: a red phone in the small board's own corner says it.
+    expect(marks).toEqual(["Draw offered", "1 unread chat message"]);
+    expect(within(thumbnail()).getByTestId("online-ringing")).toHaveAttribute(
+      "aria-label",
+      "Your friend is calling",
+    );
+    // The friend stops calling: the phone goes.
+    await friendDoes(() => hooks.friendHangsUp());
+    expect(within(thumbnail()).queryByTestId("online-ringing")).toBeNull();
     await friendDoes(() => hooks.friendResigns());
     expect(state()).toHaveTextContent("You won");
     expect(ring()).toBe(false);

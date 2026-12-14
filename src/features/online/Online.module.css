@@ -400,6 +400,8 @@
 
 /* A small board: one button; its pieces take no clicks or drags (read-only). */
 .thumb {
+  /* Holds a ringing call's red phone in its corner. */
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -447,6 +449,42 @@
 .thumb[data-compact] {
   width: 156px;
   flex-shrink: 0;
+}
+
+/* A friend is calling on this board: a red phone in its top right corner, flashing gently. */
+.ringCorner {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--mantine-color-red-6);
+  color: var(--mantine-color-white);
+  box-shadow: 0 0 0 2px var(--mantine-color-body);
+  animation: ringFlash 1.2s ease-in-out infinite;
+}
+
+/* The same in a drop-down's list: the phone red, flashing. */
+.ringingMark {
+  color: var(--mantine-color-red-6);
+  animation: ringFlash 1.2s ease-in-out infinite;
+}
+
+@keyframes ringFlash {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ringCorner,
+  .ringingMark {
+    animation: none;
+  }
 }
 
 .thumbBoard {
