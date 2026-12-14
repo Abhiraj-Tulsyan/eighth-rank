@@ -9,10 +9,12 @@
  * The sound is the private, silent PipeWire of scripts/virtual-audio.mjs
  * (`pnpm virtual-audio pnpm e2e:online`): never the computer's own devices.
  * Both apps hear the same test microphone (a 1 kHz tone played into its feed)
- * and play into the same test speaker (recorded from its monitor), so each
- * direction is proven by muting the other side: with B muted, a tone in the
- * speaker can only be A's voice played by B, and the other way round.
- * Without the virtual devices only the call's screens are checked.
+ * and play into the same test speaker (recorded from its monitor). Each app
+ * speaks into its own virtual microphone at its own pitch (A 1 kHz, B 600 Hz,
+ * C 1.5 kHz), so a pitch in the speaker says whose voice is played: who hears
+ * whom is proven by the pitch (Mute, which did it before, is gone since
+ * 0.8.0's Voice off silences both ways). Without the virtual devices only the
+ * call's screens are checked.
  *
  * Also: voice lost for a few seconds (the stand-in's UDP blocked) comes back
  * by itself on new sessions; a microphone chosen during a call is used at
@@ -29,10 +31,14 @@ import { buildFakeRealtime, startFakeRealtime } from "../scripts/online/fake-rea
 import {
   clickTestId,
   exists,
+  invoke,
   type Online,
   openChat,
   playLine,
+  type Seat,
   sayInChat,
+  showBoard,
+  startBoard,
   startGame,
   startOnline,
   visibleText,
@@ -53,6 +59,15 @@ const MIC_FEED = "eighth-rank-test-mic-feed";
 /** The second virtual microphone's feed and the name the app lists it by (scripts/virtual-audio.mjs). */
 const MIC2_FEED = "eighth-rank-test-mic2-feed";
 const MIC2_NAME = "8th Rank test microphone 2";
+/** The third microphone, and the second speaker (what one app plays, alone). */
+const MIC3_FEED = "eighth-rank-test-mic3-feed";
+const MIC3_NAME = "8th Rank test microphone 3";
+const SPEAKER_2 = "eighth-rank-test-speaker-2";
+const SPEAKER_2_NAME = "8th Rank test speaker 2";
+/** Each app's pitch: A's (the default microphone), B's and C's. */
+const A_HZ = 1_000;
+const B_HZ = 600;
+const C_HZ = 1_500;
 const dir = mkdtempSync(join(tmpdir(), "eighth-rank-voice-"));
 
 let online: Online | undefined;
@@ -130,10 +145,10 @@ function toneLevel(x: Float64Array, rate: number, hz: number): number {
   return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (x.length * x.length);
 }
 
-/** Plays a 1 kHz tone into a virtual microphone's feed for a minute (stopped after the test). */
-function playTone(feed: string): void {
-  const tone = join(dir, "tone.wav");
-  toneWav(tone, 1_000, 60);
+/** Plays a tone (1 kHz unless said) into a virtual microphone's feed for a minute (stopped after the test). */
+function playTone(feed: string, hz = 1_000): void {
+  const tone = join(dir, `tone-${hz}.wav`);
+  toneWav(tone, hz, 60);
   children.push(spawn("pw-play", ["--target", feed, tone]));
 }
 
@@ -152,13 +167,13 @@ interface Heard {
   share: number;
 }
 
-function heardTone(x: Float64Array, rate: number): Heard {
+function heardTone(x: Float64Array, rate: number, hz = 1_000): Heard {
   const piece = Math.round(rate / 50);
   let sum = 0;
   let withTone = 0;
   let pieces = 0;
   for (let at = 0; at + piece <= x.length; at += piece) {
-    const p = toneLevel(x.subarray(at, at + piece), rate, 1_000);
+    const p = toneLevel(x.subarray(at, at + piece), rate, hz);
     sum += p;
     pieces += 1;
     if (p > 1e-5) withTone += 1;
@@ -176,12 +191,17 @@ function expectHeard(h: Heard, quiet: Heard, what: string): void {
 
 /** Records the test speaker for `ms` and says how much 1 kHz it held (the last second). */
 async function speakerTone(ms: number): Promise<Heard> {
+  return (await speakerTones(ms, [1_000]))[1_000] as Heard;
+}
+
+/** Records a speaker (the test speaker unless said) for `ms`: how much of each pitch it held (the last second). */
+async function speakerTones(ms: number, pitches: number[], sink = SPEAKER): Promise<Record<number, Heard>> {
   const file = join(mkdtempSync(join(dir, "rec-")), "out.wav");
   const recorder = spawn("pw-record", [
     "-P",
     "{ stream.capture.sink=true }",
     "--target",
-    SPEAKER,
+    sink,
     "--rate",
     "48000",
     "--channels",
@@ -195,7 +215,44 @@ async function speakerTone(ms: number): Promise<Heard> {
   recorder.kill("SIGINT");
   await exited;
   const { data, rate } = samples(file);
-  return heardTone(data.subarray(Math.max(0, data.length - rate)), rate);
+  const last = data.subarray(Math.max(0, data.length - rate));
+  return Object.fromEntries(pitches.map((hz) => [hz, heardTone(last, rate, hz)]));
+}
+
+/** Nothing of a pitch: in under a tenth of the second, and far below a tone played (about 1e-3). */
+function expectQuiet(h: Heard, what: string): void {
+  expect(h.share, what).toBeLessThan(0.1);
+  expect(h.level, what).toBeLessThan(1e-5);
+}
+
+/**
+ * Gives an app its own microphone (and speaker) for its calls, by the names
+ * the computer lists them by (the settings the window would save). False
+ * where the system has no names of its own for them (ALSA only).
+ */
+async function ownDevices(seat: Seat, microphone: string | null, speaker?: string): Promise<boolean> {
+  type Device = { id: string; name: string };
+  const devices = await invoke<{ microphones: Device[]; speakers: Device[] }>(seat.app, "call_devices");
+  const mic = microphone === null ? null : devices?.microphones.find((d) => d.name === microphone);
+  const out = speaker ? devices?.speakers.find((d) => d.name === speaker) : null;
+  if (mic === undefined || out === undefined) return false;
+  if (mic)
+    await invoke(seat.app, "settings_set", { key: "call.microphone", valueJson: JSON.stringify(mic.id) });
+  if (out) await invoke(seat.app, "settings_set", { key: "call.speaker", valueJson: JSON.stringify(out.id) });
+  return true;
+}
+
+/** Opens Settings, Voice in `seat`'s window (the microphone and speaker are chosen there). */
+async function voiceSettings(seat: Seat): Promise<void> {
+  await (await seat.app.$('//nav//a[normalize-space(.)="Settings"]')).click();
+  await (await seat.app.$('//button[@role="tab" and normalize-space(.)="Voice"]')).click();
+  await waitForTestId(seat.app, "call-devices", 10_000);
+}
+
+/** Back to the online board from another page. */
+async function backToTheGame(seat: Seat): Promise<void> {
+  await (await seat.app.$('//nav//a[starts-with(normalize-space(.), "Online")]')).click();
+  await waitForTestId(seat.app, "online-game", 10_000);
 }
 
 /** Both apps in a game, A calls, B accepts: both in the call. Screenshots go to `shots`. */
@@ -223,45 +280,39 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     expect(await exists(online.B.app, "online-call-ringing")).toBe(false);
   }, 180_000);
 
-  it("a call through a local stand-in for Cloudflare: Talk, Accept, Mute, Hang up", async () => {
+  it("a call through a local stand-in for Cloudflare: Talk, Accept, each heard, Hang up", async () => {
     buildFakeRealtime();
     fake = await startFakeRealtime();
     online = await startOnline({ voice: fake.voice });
     const shots = mkdtempSync(join(dir, "shots-"));
+    // B speaks into its own microphone at its own pitch: the pitch says whose voice is played.
+    const pitched = canRecord && (await ownDevices(online.B, MIC2_NAME));
     await callBetween(online, shots);
     await online.A.app.saveScreenshot(join(shots, "a-in-call.png"));
     await online.B.app.saveScreenshot(join(shots, "b-in-call.png"));
     console.warn(`[real-app] voice call screenshots: ${shots}`);
 
-    if (canRecord) {
-      const tone = join(dir, "tone.wav");
-      toneWav(tone, 1_000, 60);
-      const player = spawn("pw-play", ["--target", MIC_FEED, tone]);
-      children.push(player);
+    let heard: Record<number, Heard> = {};
+    if (pitched) {
+      playTone(MIC_FEED, A_HZ);
+      playTone(MIC2_FEED, B_HZ);
       await new Promise((r) => setTimeout(r, 1_500));
-      // A → B: B muted, so only B plays (A's voice).
-      await clickTestId(online.B.app, "online-call-mute");
-      const aToB = await speakerTone(3_000);
-      // B → A: A muted, B speaking.
-      await clickTestId(online.B.app, "online-call-mute");
-      await clickTestId(online.A.app, "online-call-mute");
-      const bToA = await speakerTone(3_000);
-      // Both muted: nothing.
-      await clickTestId(online.B.app, "online-call-mute");
-      const muted = await speakerTone(3_000);
-      console.warn(
-        `[real-app] 1 kHz in the speaker: A to B ${said(aToB)}, B to A ${said(bToA)}, both muted ${said(muted)}`,
-      );
-      expectHeard(aToB, muted, "A's voice reached B's speaker");
-      expectHeard(bToA, muted, "B's voice reached A's speaker");
+      // A's pitch played means B plays A's voice; B's pitch, A plays B's.
+      heard = await speakerTones(3_000, [A_HZ, B_HZ]);
     }
 
     await clickTestId(online.A.app, "online-call-hang-up");
     for (const app of [online.A.app, online.B.app])
       await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
-    if (canRecord) {
-      // After the hang-up the speaker is silent although the microphone still hears the tone.
-      expect((await speakerTone(2_000)).level).toBeLessThan(1e-4);
+    if (pitched) {
+      const quiet = await speakerTones(2_000, [A_HZ, B_HZ]);
+      console.warn(
+        `[real-app] in the speaker: A to B ${said(heard[A_HZ] as Heard)}, B to A ${said(heard[B_HZ] as Heard)}, after the hang-up ${said(quiet[A_HZ] as Heard)}`,
+      );
+      expectHeard(heard[A_HZ] as Heard, quiet[A_HZ] as Heard, "A's voice reached B's speaker");
+      expectHeard(heard[B_HZ] as Heard, quiet[B_HZ] as Heard, "B's voice reached A's speaker");
+      // After the hang-up the speaker is silent although the microphones still hear the tones.
+      expect((quiet[A_HZ] as Heard).level).toBeLessThan(1e-4);
     }
   }, 300_000);
 
@@ -298,10 +349,10 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     await sayInChat(B.app, "yes, loud and clear");
     await waitForChat(A.app, ["You: can you hear me?", "Friend: yes, loud and clear"]);
     await A.app.saveScreenshot(join(shots, "4-chat-and-call.png"));
-    // Mute keeps the row as it was (checked in the browser tests); here, its picture.
-    await clickTestId(A.app, "online-call-mute");
-    await waitForText(A.app, "online-call-mute", "Unmute");
-    await A.app.saveScreenshot(join(shots, "5-muted.png"));
+    // Voice off keeps the row as it was (checked in the browser tests); here, its picture.
+    await clickTestId(A.app, "online-call-voice");
+    await waitForText(A.app, "online-call-voice", "Voice on");
+    await A.app.saveScreenshot(join(shots, "5-paused.png"));
     console.warn(`[real-app] chat and talk screenshots: ${shots}`);
     // B ends the chat: both told; the call goes on.
     await clickTestId(B.app, "online-chat-end");
@@ -328,6 +379,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     fake = await startFakeRealtime();
     online = await startOnline({ voice: fake.voice });
     const shots = mkdtempSync(join(dir, "shots-"));
+    const pitched = canRecord && (await ownDevices(online.B, MIC2_NAME));
     await callBetween(online, shots);
     const newSessions = async () =>
       (await fake?.stats())?.requests.filter((r) => r === "POST sessions/new").length ?? 0;
@@ -352,25 +404,24 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     expect(await newSessions()).toBeGreaterThan(2);
     // The game is untouched.
     await playLine(online, [["e2", "e4"]]);
-    if (canRecord) {
-      playTone(MIC_FEED);
+    let heard: Record<number, Heard> = {};
+    if (pitched) {
+      playTone(MIC_FEED, A_HZ);
+      playTone(MIC2_FEED, B_HZ);
       await new Promise((r) => setTimeout(r, 1_500));
-      await clickTestId(online.B.app, "online-call-mute");
-      const aToB = await speakerTone(3_000);
-      await clickTestId(online.B.app, "online-call-mute");
-      await clickTestId(online.A.app, "online-call-mute");
-      const bToA = await speakerTone(3_000);
-      await clickTestId(online.B.app, "online-call-mute");
-      const muted = await speakerTone(3_000);
-      console.warn(
-        `[real-app] after reconnecting, 1 kHz: A to B ${said(aToB)}, B to A ${said(bToA)}, both muted ${said(muted)}`,
-      );
-      expectHeard(aToB, muted, "A's voice reached B's speaker again");
-      expectHeard(bToA, muted, "B's voice reached A's speaker again");
+      heard = await speakerTones(3_000, [A_HZ, B_HZ]);
     }
     await clickTestId(online.A.app, "online-call-hang-up");
     for (const app of [online.A.app, online.B.app])
       await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
+    if (pitched) {
+      const quiet = await speakerTones(2_000, [A_HZ, B_HZ]);
+      console.warn(
+        `[real-app] after reconnecting: A to B ${said(heard[A_HZ] as Heard)}, B to A ${said(heard[B_HZ] as Heard)}, after the hang-up ${said(quiet[A_HZ] as Heard)}`,
+      );
+      expectHeard(heard[A_HZ] as Heard, quiet[A_HZ] as Heard, "A's voice reached B's speaker again");
+      expectHeard(heard[B_HZ] as Heard, quiet[B_HZ] as Heard, "B's voice reached A's speaker again");
+    }
   }, 300_000);
 
   it("a microphone chosen during a call is used at once, without dropping the call", async () => {
@@ -379,8 +430,8 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     online = await startOnline({ voice: fake.voice });
     const shots = mkdtempSync(join(dir, "shots-"));
     await callBetween(online, shots);
-    await clickTestId(online.B.app, "online-call-devices");
-    await waitForTestId(online.B.app, "online-call-devices-popover", 10_000);
+    // Chosen in Settings, Voice (the call row has no button for them any more), the call going on.
+    await voiceSettings(online.B);
     await clickTestId(online.B.app, "call-device-microphone");
     const options = await online.B.app.$$('[role="option"]');
     const names: string[] = [];
@@ -399,6 +450,7 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     await new Promise((r) => setTimeout(r, 1_500));
     const before = canRecord ? await speakerTone(3_000) : { level: 0, share: 0 };
     await options[second]?.click();
+    await backToTheGame(online.B);
     await waitForTestId(online.B.app, "online-call-on", 10_000);
     if (canRecord) {
       // A plays B's voice: the second microphone's tone.
@@ -411,6 +463,135 @@ describe.runIf(ONLINE)("voice calls between two real apps", () => {
     expect(await exists(online.A.app, "online-call-on")).toBe(true);
     expect(await exists(online.B.app, "online-call-on")).toBe(true);
   }, 300_000);
+
+  it("Voice off: silent both ways at once, the friend sees On hold and cannot turn it on; Voice on: both heard again, no new Accept", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    online = await startOnline({ voice: fake.voice });
+    const { A, B } = online;
+    const shots = mkdtempSync(join(dir, "shots-"));
+    const pitched = canRecord && (await ownDevices(B, MIC2_NAME));
+    await callBetween(online, shots);
+    if (pitched) {
+      playTone(MIC_FEED, A_HZ);
+      playTone(MIC2_FEED, B_HZ);
+      await new Promise((r) => setTimeout(r, 1_500));
+    }
+    const on = pitched ? await speakerTones(3_000, [A_HZ, B_HZ]) : {};
+    // A turns its voice off: A sees it paused, B sees it on hold, and the call stays.
+    await clickTestId(A.app, "online-call-voice");
+    await waitForText(A.app, "online-call-paused", "You paused this call.", 30_000);
+    await waitForText(B.app, "online-call-paused", "On hold: your friend paused this call.", 30_000);
+    await A.app.saveScreenshot(join(shots, "a-paused.png"));
+    await B.app.saveScreenshot(join(shots, "b-on-hold.png"));
+    console.warn(`[real-app] pause screenshots: ${shots}`);
+    // B's own switch is still on: B has nothing that turns A's side on.
+    await waitForText(B.app, "online-call-voice", "Voice off");
+    const off = pitched ? await speakerTones(3_000, [A_HZ, B_HZ]) : {};
+    // A turns it on again: both heard, nobody asked to accept again.
+    await clickTestId(A.app, "online-call-voice");
+    await waitForText(A.app, "online-call-voice", "Voice off", 30_000);
+    await B.app.waitUntil(async () => !(await exists(B.app, "online-call-paused")), {
+      timeout: 30_000,
+      timeoutMsg: "B still shows the call on hold",
+    });
+    expect(await exists(B.app, "online-call-accept")).toBe(false);
+    if (pitched) {
+      const again = await speakerTones(3_000, [A_HZ, B_HZ]);
+      console.warn(
+        `[real-app] A's pitch: on ${said(on[A_HZ] as Heard)}, paused ${said(off[A_HZ] as Heard)}, on again ${said(again[A_HZ] as Heard)}; B's: ${said(on[B_HZ] as Heard)}, ${said(off[B_HZ] as Heard)}, ${said(again[B_HZ] as Heard)}`,
+      );
+      // Paused: nobody hears anybody, either way.
+      expectQuiet(off[A_HZ] as Heard, "B hears nothing of A while A paused");
+      expectQuiet(off[B_HZ] as Heard, "A hears nothing of B while A paused");
+      expectHeard(again[A_HZ] as Heard, off[A_HZ] as Heard, "B hears A again");
+      expectHeard(again[B_HZ] as Heard, off[B_HZ] as Heard, "A hears B again");
+    }
+    await clickTestId(A.app, "online-call-hang-up");
+    for (const app of [A.app, B.app]) await waitForText(app, "online-call-notice", /Call ended\./, 30_000);
+  }, 300_000);
+
+  it("three apps: A talks to B, pauses B, then talks to C: B hears nothing and nobody hears B; back to B, C hears nothing", async () => {
+    buildFakeRealtime();
+    fake = await startFakeRealtime();
+    online = await startOnline({ voice: fake.voice, third: true });
+    const { A, B } = online;
+    const C = online.C as Seat;
+    // Each app its own microphone and pitch; B its own speaker, so what B plays is heard alone.
+    const pitched =
+      canRecord && (await ownDevices(B, MIC2_NAME, SPEAKER_2_NAME)) && (await ownDevices(C, MIC3_NAME));
+    const ab = await startBoard(A, B);
+    const ac = await startBoard(A, C);
+    if (pitched) {
+      playTone(MIC_FEED, A_HZ);
+      playTone(MIC2_FEED, B_HZ);
+      playTone(MIC3_FEED, C_HZ);
+    }
+    const talk = async (caller: Seat, friend: Seat, board: string) => {
+      await Promise.all([showBoard(caller.app, board), showBoard(friend.app, board)]);
+      await clickTestId(caller.app, "online-call-talk");
+      await waitForTestId(friend.app, "online-call-ringing", 30_000);
+      await clickTestId(friend.app, "online-call-accept");
+      await Promise.all([
+        waitForTestId(caller.app, "online-call-on", 30_000),
+        waitForTestId(friend.app, "online-call-on", 30_000),
+      ]);
+    };
+    /** What the shared speaker (A and C) and B's own speaker hold now. */
+    const listen = async () =>
+      pitched
+        ? {
+            shared: await speakerTones(3_000, [A_HZ, B_HZ, C_HZ]),
+            b: await speakerTones(3_000, [A_HZ, C_HZ], SPEAKER_2),
+          }
+        : null;
+    // A and B in a call on their board.
+    await talk(A, B, ab);
+    await new Promise((r) => setTimeout(r, 1_500));
+    const first = await listen();
+    // On the A–C board, A cannot call while its voice is on with B: it says so.
+    await showBoard(A.app, ac);
+    expect(await exists(A.app, "online-call-talk")).toBe(true);
+    expect(await (await A.app.$('[data-testid="online-call-talk"]')).isEnabled()).toBe(false);
+    await waitForText(A.app, "online-call-blocked", `Turn off voice in '${ab}' first.`);
+    // A pauses B, then calls C.
+    await showBoard(A.app, ab);
+    await clickTestId(A.app, "online-call-voice");
+    await waitForText(B.app, "online-call-paused", "On hold: your friend paused this call.", 30_000);
+    await talk(A, C, ac);
+    await new Promise((r) => setTimeout(r, 1_500));
+    const second = await listen();
+    // Back to B: A pauses C and turns B on again (no new Accept).
+    await clickTestId(A.app, "online-call-voice");
+    await waitForText(C.app, "online-call-paused", "On hold: your friend paused this call.", 30_000);
+    await showBoard(A.app, ab);
+    await clickTestId(A.app, "online-call-voice");
+    await B.app.waitUntil(async () => !(await exists(B.app, "online-call-paused")), {
+      timeout: 30_000,
+      timeoutMsg: "B still shows the call on hold",
+    });
+    await new Promise((r) => setTimeout(r, 1_500));
+    const third = await listen();
+    if (first && second && third) {
+      const at = (r: Record<number, Heard>, hz: number) => r[hz] as Heard;
+      console.warn(
+        `[real-app] B's speaker, A's pitch: ${said(at(first.b, A_HZ))} / ${said(at(second.b, A_HZ))} / ${said(at(third.b, A_HZ))}; shared speaker, B's pitch: ${said(at(first.shared, B_HZ))} / ${said(at(second.shared, B_HZ))} / ${said(at(third.shared, B_HZ))}; C's pitch: ${said(at(first.shared, C_HZ))} / ${said(at(second.shared, C_HZ))} / ${said(at(third.shared, C_HZ))}`,
+      );
+      // 1. A and B talk: B hears A; A hears B; nobody hears C.
+      expectHeard(at(first.b, A_HZ), at(second.b, A_HZ), "B hears A");
+      expectHeard(at(first.shared, B_HZ), at(second.shared, B_HZ), "A hears B");
+      expectQuiet(at(first.shared, C_HZ), "nobody hears C before C's call");
+      // 2. B on hold, A and C talk: B hears nothing at all; nobody hears B; A and C hear each other.
+      expectQuiet(at(second.b, A_HZ), "B hears nothing of A while on hold");
+      expectQuiet(at(second.b, C_HZ), "B never hears C");
+      expectQuiet(at(second.shared, B_HZ), "nobody hears B while on hold");
+      expectHeard(at(second.shared, C_HZ), at(first.shared, C_HZ), "A hears C");
+      // 3. Back to B: B hears A again, A hears B; C on hold is heard by nobody.
+      expectHeard(at(third.b, A_HZ), at(second.b, A_HZ), "B hears A again");
+      expectHeard(at(third.shared, B_HZ), at(second.shared, B_HZ), "A hears B again");
+      expectQuiet(at(third.shared, C_HZ), "nobody hears C while on hold");
+    }
+  }, 420_000);
 
   it("a computer with no sound device: No microphone found., the friend's call ends, and the game goes on", async () => {
     buildFakeRealtime();

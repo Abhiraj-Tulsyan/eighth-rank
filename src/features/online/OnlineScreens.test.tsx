@@ -1464,7 +1464,8 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     await anotherBoard("black");
     const pulsing = () => document.querySelectorAll("[data-pulse]").length;
     expect(state()).toHaveTextContent("Friend's move");
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    // Real time (no fake timers: faked in this file, they once left every later test here with
+    // dialogs that never opened, on Windows CI).
     // The friend moves on the main board: its own sounds, no pulse anywhere.
     hooks.select(2);
     await act(async () => hooks.friendMove("e2e4"));
@@ -1472,13 +1473,12 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     // The friend moves on the small board: it turns to Your move and pulses…
     hooks.select(1);
     await act(async () => hooks.friendMove("d2d4"));
+    const turned = Date.now();
     expect(state()).toHaveTextContent("Your move");
     expect(thumbnail()).toHaveAttribute("data-pulse");
-    act(() => vi.advanceTimersByTime(PULSE_MS - 100));
-    expect(thumbnail()).toHaveAttribute("data-pulse");
     // …for about 2 s, then the ring stays, steady.
-    act(() => vi.advanceTimersByTime(200));
-    expect(thumbnail()).not.toHaveAttribute("data-pulse");
+    await waitFor(() => expect(thumbnail()).not.toHaveAttribute("data-pulse"), { timeout: PULSE_MS + 2_000 });
+    expect(Date.now() - turned).toBeGreaterThanOrEqual(PULSE_MS - 100);
     expect(thumbnail()).toHaveAttribute("data-your-move");
     // Drawn again (it was the main board meanwhile), already waiting: steady from the start.
     fireEvent.click(thumbnail());

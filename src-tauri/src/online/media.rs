@@ -212,8 +212,7 @@ impl MediaCall for TalkCall {
     }
 
     fn set_silent(&self, silent: bool) {
-        self.0.set_muted(silent);
-        self.0.set_listening(!silent);
+        self.0.set_paused(silent);
     }
 
     fn replace(&self) {

@@ -47,6 +47,7 @@ enum Command {
     Signal(SignalIn),
     Mute(bool),
     Listen(bool),
+    Pause(bool),
     Replace,
     Device(Which, Option<String>),
     Leave,
@@ -185,6 +186,13 @@ impl Channel {
         let _ = self.tx.send(Command::Listen(on));
     }
 
+    /// Paused, silent both ways in one step: our microphone sends silence
+    /// (the track stays) and the friend is played as silence, at once and
+    /// whatever the friend's app does; false: both back.
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.tx.send(Command::Pause(paused));
+    }
+
     /// The connection was lost ([`crate::ChannelState::Reconnecting`]): a
     /// new socket on this computer's address now and a new peer connection,
     /// whose offer goes out as [`SignalOut::Replace`]. Nothing happens when
@@ -246,6 +254,10 @@ impl ChannelHandle {
         let _ = self.0.send(Command::Listen(on));
     }
 
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.0.send(Command::Pause(paused));
+    }
+
     pub fn replace(&self) {
         let _ = self.0.send(Command::Replace);
     }
@@ -294,6 +306,10 @@ impl Runner {
                     Ok(Command::Signal(s)) => self.core.signal(now, s),
                     Ok(Command::Mute(m)) => self.core.set_muted(m),
                     Ok(Command::Listen(on)) => self.core.set_listening(on),
+                    Ok(Command::Pause(p)) => {
+                        self.core.set_muted(p);
+                        self.core.set_listening(!p);
+                    }
                     Ok(Command::Replace) => self.replace(now),
                     Ok(Command::Device(which, device)) => {
                         self.device(which, device.as_deref(), Fallback::Missing);

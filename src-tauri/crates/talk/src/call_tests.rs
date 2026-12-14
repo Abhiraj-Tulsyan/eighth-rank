@@ -266,6 +266,38 @@ fn not_listening_plays_silence_while_the_friends_voice_still_arrives() {
     b.channel.leave();
 }
 
+/// Paused (a call put on hold here): nothing of ours goes out but small
+/// silence updates, and nothing of the friend is played, at once and without
+/// the friend's app doing anything; on again, both ways at once.
+#[test]
+fn paused_is_silent_both_ways_at_once_and_back_on_both_ways() {
+    let (_sfu, _board, a, b) = call();
+    wait("both heard", Duration::from_secs(10), || {
+        hears(&a, B_HZ) && hears(&b, A_HZ)
+    });
+    a.channel.set_paused(true);
+    wait("silent both ways", Duration::from_secs(3), || {
+        !hears(&a, B_HZ) && !hears(&b, A_HZ)
+    });
+    let received = a.channel.stats().packets_received;
+    std::thread::sleep(Duration::from_millis(1500));
+    // B is not paused: its voice still reaches A, which plays exact silence.
+    assert!(a.channel.stats().packets_received > received + 20);
+    assert!(a.heard.last(9_600).iter().all(|v| *v == 0.0), "A played B");
+    // What B gets from A is (almost) silence.
+    let last = b.heard.last(9_600);
+    let rms = (last.iter().map(|v| v * v).sum::<f32>() / last.len() as f32).sqrt();
+    assert!(rms < 0.01, "{rms}");
+    let back = Instant::now();
+    a.channel.handle().set_paused(false);
+    wait("both heard again", Duration::from_secs(3), || {
+        hears(&a, B_HZ) && hears(&b, A_HZ)
+    });
+    assert!(back.elapsed() < Duration::from_millis(1500));
+    a.channel.leave();
+    b.channel.leave();
+}
+
 /// After leave nothing more goes out; the friend notices the silence.
 #[test]
 fn leave_stops_every_packet_and_the_friend_hears_it_stop() {

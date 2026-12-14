@@ -941,8 +941,7 @@ impl MediaCall for ToneCall {
         self.channel.signal(crate::online::media::to_talk(signal));
     }
     fn set_silent(&self, silent: bool) {
-        self.channel.set_muted(silent);
-        self.channel.set_listening(!silent);
+        self.channel.set_paused(silent);
     }
     fn replace(&self) {
         self.channel.replace();
