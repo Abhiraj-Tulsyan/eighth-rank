@@ -41,6 +41,7 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | **0.6.0** | **Play a friend online**: a code to share, end-to-end encrypted, no account; chat. Try moves on a Theoretical draws question; Report an issue. |
 | **0.7.0** | **Voice calls** in online games (echo cancelling, reconnects by itself, your choice of microphone and speaker). The board checked after every online move. Create your own puzzles. The 2026 World Championship match; World Rapid and Blitz. Request a feature; required updates; a Credits page. |
 | **0.8.0** | **Play online chess with up to ten friends at once**: one game with each, the others in view and live, "Next: your move", and a red phone when a friend calls in another game. **Talk to one friend at a time**, with Voice off and Voice on. Each online game has an id both computers share. Games: search by name or id. |
+| **0.8.1** | **Parallel view**: every online game a board you can play on, side by side. A board waiting for your move glows until you look at it; the arrow keys step through an online game's moves. |
 
 ## Next
 

@@ -2,10 +2,12 @@
 // stood in for by the browser tests' mock (src/test/e2e/onlineMock.ts). Moves are made through the
 // store (jsdom cannot drag pieces); the browser tests (e2e/online.spec.ts) play them on the board.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetAppStore } from "@/app/appStore";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { useBoardView } from "@/features/game/boardView";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
@@ -19,7 +21,7 @@ import { oneBoard } from "@/test/onlineOneBoard";
 import { renderApp } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
 import { callOf, useCallStore } from "./callStore";
-import { PULSE_MS, summarize } from "./OnlineBoards";
+import { summarize } from "./OnlineBoards";
 import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
@@ -704,7 +706,7 @@ describe("the online game", () => {
     fireEvent.click(screen.getByTestId("online-leave"));
     const confirm = await screen.findByRole("dialog", { name: "Leave the game? Your clock keeps running." });
     fireEvent.click(within(confirm).getByRole("button", { name: "Stay" }));
-    await waitFor(() => expect(store().confirmLeave).toBe(false));
+    await waitFor(() => expect(store().confirmLeave).toBeNull());
     fireEvent.click(screen.getByTestId("online-leave"));
     fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
     await waitFor(() => expect(screen.queryByTestId("online-game")).toBeNull());
@@ -1279,6 +1281,38 @@ describe("more of the game screen", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/analysis"));
   });
 
+  it("Left, Right, Home and End step through the moves as the buttons do; not while typing in the chat (#29)", async () => {
+    await openApp();
+    await startGame();
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    await move("g1", "f3");
+    await friendDoes(() => hooks.friendMove("b8c6"));
+    const ply = () => useBoardView.getState().ply;
+    expect(ply()).toBeNull(); // the live position
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(ply()).toBe(3);
+    expect(screen.getByRole("button", { name: "Forward" })).toBeEnabled();
+    await userEvent.keyboard("{Home}");
+    expect(ply()).toBe(0);
+    expect(screen.getByRole("button", { name: "First move" })).toBeDisabled();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(ply()).toBe(1);
+    await userEvent.keyboard("x"); // other keys do nothing
+    expect(ply()).toBe(1);
+    await userEvent.keyboard("{End}");
+    expect(ply()).toBeNull();
+    expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled();
+    // In the chat box the arrows move the cursor, never the board.
+    fireEvent.click(screen.getByTestId("online-chat-invite"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersChat(true));
+    const input = await screen.findByTestId("online-chat-input");
+    input.focus();
+    await userEvent.keyboard("{ArrowLeft}{Home}");
+    expect(ply()).toBeNull();
+  });
+
   it("your own flag waiting for confirmation, and your time up on this computer", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000_000);
@@ -1510,33 +1544,28 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
     );
   });
 
-  it("pulses softly when it turns to Your move, for about 2 s; never when first drawn so, nor for the main board", async () => {
+  it("a small board where it is your move is marked to glow until it is opened, also when drawn already waiting; never on the friend's move (#30)", async () => {
     await openApp();
     await startGame("black");
     await anotherBoard("black");
-    const pulsing = () => document.querySelectorAll("[data-pulse]").length;
+    const glowing = () =>
+      document.querySelectorAll('[data-testid="online-thumbnail"][data-your-move]').length;
     expect(state()).toHaveTextContent("Friend's move");
-    // Real time (no fake timers: faked in this file, they once left every later test here with
-    // dialogs that never opened, on Windows CI).
-    // The friend moves on the main board: its own sounds, no pulse anywhere.
+    expect(glowing()).toBe(0);
+    // The friend moves on the main board: no small board glows.
     hooks.select(2);
     await act(async () => hooks.friendMove("e2e4"));
-    expect(pulsing()).toBe(0);
-    // The friend moves on the small board: it turns to Your move and pulses…
+    expect(glowing()).toBe(0);
+    // The friend moves on the small board: it turns to Your move and glows (the glow is the
+    // stylesheet's, on data-your-move: the browser tests check it keeps going).
     hooks.select(1);
     await act(async () => hooks.friendMove("d2d4"));
-    const turned = Date.now();
     expect(state()).toHaveTextContent("Your move");
-    expect(thumbnail()).toHaveAttribute("data-pulse");
-    // …for about 2 s, then the ring stays, steady.
-    await waitFor(() => expect(thumbnail()).not.toHaveAttribute("data-pulse"), { timeout: PULSE_MS + 2_000 });
-    expect(Date.now() - turned).toBeGreaterThanOrEqual(PULSE_MS - 100);
     expect(thumbnail()).toHaveAttribute("data-your-move");
-    // Drawn again (it was the main board meanwhile), already waiting: steady from the start.
+    // Opened, it is the main board; the board it replaced waits for you too, and glows from the start.
     fireEvent.click(thumbnail());
-    fireEvent.click(thumbnail());
-    expect(state()).toHaveTextContent("Your move");
-    expect(pulsing()).toBe(0);
+    expect(thumbnail()).toHaveAttribute("data-your-move");
+    expect(glowing()).toBe(1);
   });
 
   it("shows its state in words; only Your move gets the ring", async () => {
@@ -1625,28 +1654,21 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.getByTestId("online-new-board")).toBeEnabled();
   });
 
-  it("a narrow window: the Boards drop-down lists every board, the main one marked; Next: your move goes to the next waiting one", async () => {
+  it("a narrow window: the Boards drop-down lists every board, the main one marked; no Next: your move button (#30)", async () => {
     await openApp();
     await board("black");
     await board("black");
     await board("white");
-    const next = screen.getByTestId("online-next-your-move");
-    expect(next).toBeDisabled();
-    hooks.select(2);
-    await friendDoes(() => hooks.friendMove("e2e4"));
-    hooks.select(1);
-    await friendDoes(() => hooks.friendMove("d2d4"));
-    // After the third (the main one), round to the first.
-    fireEvent.click(next);
-    expect(mainName()).toBe(nameOf(1));
-    fireEvent.click(next);
-    expect(mainName()).toBe(nameOf(2));
+    expect(screen.queryByTestId("online-next-your-move")).toBeNull();
     fireEvent.click(screen.getByTestId("online-boards-menu"));
     const items = await screen.findAllByTestId("online-menu-board");
-    expect(items.map((i) => i.getAttribute("aria-current"))).toEqual([null, "true", null]);
-    fireEvent.click(items[2] as HTMLElement);
+    const marked = items.map((i) => i.getAttribute("aria-current"));
+    expect(marked.filter((m) => m === "true")).toHaveLength(1);
+    expect(mainName()).toBe(nameOf(marked.indexOf("true") + 1));
+    const other = marked.indexOf("true") === 2 ? 0 : 2;
+    fireEvent.click(items[other] as HTMLElement);
     await settle();
-    expect(mainName()).toBe(nameOf(3));
+    expect(mainName()).toBe(nameOf(other + 1));
   });
 
   it("a code made while a board is played waits in the list at the top right (Copy or Done closes the window): Cancel gives it up, one that ran out says so and Close takes it away; a friend who joins is said, and the game joins the boards", async () => {
@@ -1777,5 +1799,171 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.getByTestId("online-boards-full")).toHaveTextContent(
       "You have 10 online boards. Finish or leave one first.",
     );
+  });
+
+  describe("Parallel view (#32)", () => {
+    const tiles = () => screen.getAllByTestId("online-tile");
+    const tileOf = (id: string) => tiles().find((t) => t.dataset.board === id) as HTMLElement;
+    const inTile = (id: string) => within(tileOf(id));
+    const stateOf = (id: string) => inTile(id).getByTestId("online-tile-state");
+    const parallel = async () => {
+      fireEvent.click(within(screen.getByTestId("online-view-switch")).getByText("Parallel view"));
+      await settle();
+    };
+    /**
+     * Opens a tile's ⋯ menu and clicks one of its items, in that tile's own menu (a menu just
+     * closed elsewhere stays on the page while it fades out).
+     */
+    const fromMenu = async (id: string, item: string) => {
+      const button = inTile(id).getByTestId("online-tile-menu");
+      fireEvent.click(button);
+      const menu = await waitFor(() => {
+        const m = document.getElementById(button.getAttribute("aria-controls") ?? "");
+        if (!m) throw new Error("the menu is not open");
+        return m;
+      });
+      fireEvent.click(within(menu).getByTestId(item));
+      await settle();
+    };
+    const lastSent = () => hooks.sends().at(-1);
+
+    it("with two games or more: every game a tile with its state; moves, draws and a resignation each on its own game; Flip, the end of a room, and back to the main board; the choice is kept", async () => {
+      await openApp();
+      await board("white");
+      // One game: nothing to put side by side.
+      expect(screen.queryByTestId("online-view-switch")).toBeNull();
+      await board("black");
+      const [first, second] = hooks.ids() as [string, string];
+      await parallel();
+      expect(useSettingsStore.getState().settings.onlineView).toBe("parallel");
+      expect(screen.queryByTestId("online-game")).toBeNull();
+      expect(tiles().map((t) => t.dataset.board)).toEqual([first, second]);
+      // Whose move it is on each; the one waiting for you is marked to glow.
+      expect(stateOf(first)).toHaveTextContent("Your move");
+      expect(tileOf(first)).toHaveAttribute("data-your-move");
+      expect(stateOf(second)).toHaveTextContent("Friend's move");
+      expect(tileOf(second)).not.toHaveAttribute("data-your-move");
+      // A move on the first; the second's friend moves and offers a draw: asked on the second only.
+      await act(async () => void useOnlineStore.getState().tryMove(first, "e2", "e4"));
+      await settle();
+      expect(stateOf(first)).toHaveTextContent("Friend's move");
+      hooks.select(2);
+      await friendDoes(() => hooks.friendMove("e2e4"));
+      await friendDoes(() => hooks.friendOffersDraw());
+      expect(inTile(second).getByTestId("online-draw-offer")).toHaveTextContent("Draw offered");
+      expect(inTile(first).queryByTestId("online-draw-offer")).toBeNull();
+      // Its menu says Accept draw meanwhile; Decline answers it.
+      const menuButton = inTile(second).getByTestId("online-tile-menu");
+      fireEvent.click(menuButton);
+      const menu = await waitFor(
+        () => document.getElementById(menuButton.getAttribute("aria-controls") ?? "") ?? Promise.reject(),
+      );
+      expect(within(menu).getByTestId("online-offer-draw")).toHaveTextContent("Accept draw");
+      fireEvent.click(menuButton);
+      fireEvent.click(inTile(second).getByTestId("online-draw-decline"));
+      await settle();
+      expect(lastSent()).toMatchObject({ game: second, message: { type: "drawDecline" } });
+      // Before your first move a game can be aborted; then a draw offered from the menu, said.
+      await act(async () => void useOnlineStore.getState().tryMove(second, "e7", "e5"));
+      await settle();
+      hooks.select(1);
+      await friendDoes(() => hooks.friendMove("e7e5"));
+      await fromMenu(first, "online-offer-draw");
+      expect(lastSent()).toMatchObject({ game: first, message: { type: "drawOffer" } });
+      expect(inTile(first).getByTestId("online-your-offer")).toHaveTextContent("You offered a draw.");
+      // Resign is asked first: Keep playing keeps the game; Resign ends it, with the result.
+      await fromMenu(first, "online-resign");
+      fireEvent.click(await screen.findByRole("button", { name: "Keep playing" }));
+      await settle();
+      expect(hooks.sends().filter((s) => s.message.type === "resign")).toEqual([]);
+      await fromMenu(first, "online-resign");
+      fireEvent.click(await screen.findByTestId("online-resign-confirm"));
+      await settle();
+      expect(lastSent()).toMatchObject({ game: first, message: { type: "resign" } });
+      expect(inTile(first).getByTestId("online-result")).toHaveTextContent(
+        "Your friend won: You resigned · 0-1",
+      );
+      expect(stateOf(first)).toHaveTextContent("Your friend won");
+      fireEvent.click(inTile(first).getByTestId("online-rematch"));
+      await settle();
+      expect(lastSent()).toMatchObject({ game: first, message: { type: "rematchOffer" } });
+      // Flip turns that board only.
+      const orientation = (id: string) => inTile(id).getByTestId("board").getAttribute("data-orientation");
+      expect(orientation(second)).toBe("black");
+      await fromMenu(second, "online-flip-board");
+      expect(orientation(second)).toBe("white");
+      expect(orientation(first)).toBe("white");
+      // The second room ends (a problem at the relay): said on its tile.
+      hooks.select(2);
+      await friendDoes(() => hooks.end({ kind: "relayError" }));
+      expect(stateOf(second)).toHaveTextContent("Stopped");
+      expect(inTile(second).getByTestId("online-ended")).toBeInTheDocument();
+      // Open as the main board: the main board view, with that board; the choice is saved.
+      await fromMenu(second, "online-tile-open");
+      expect(screen.queryByTestId("online-parallel")).toBeNull();
+      expect(useOnlineStore.getState().main).toBe(second);
+      expect(useSettingsStore.getState().settings.onlineView).toBe("main");
+    });
+
+    it("each tile's chat (a red dot for new words) and call (Call, In call, On hold); its name renamed there; the arrow keys step through nothing", async () => {
+      await openApp();
+      await board("white");
+      await board("white");
+      const [first, second] = hooks.ids() as [string, string];
+      await parallel();
+      // The second's friend writes: a red dot on its Chat, none on the first's; opened, the dot goes.
+      hooks.select(2);
+      await friendDoes(() => hooks.chatOpens());
+      await friendDoes(() => hooks.friendChats("good luck"));
+      expect(inTile(second).getByTestId("online-tile-chat")).toHaveAttribute("data-unread");
+      expect(inTile(first).getByTestId("online-tile-chat")).not.toHaveAttribute("data-unread");
+      fireEvent.click(inTile(second).getByTestId("online-tile-chat"));
+      await settle();
+      expect(useOnlineStore.getState().chatPopup).toBe(second);
+      expect(await screen.findByText("good luck")).toBeInTheDocument();
+      expect(inTile(second).getByTestId("online-tile-chat")).not.toHaveAttribute("data-unread");
+      fireEvent.click(inTile(second).getByTestId("online-tile-chat"));
+      await settle();
+      expect(useOnlineStore.getState().chatPopup).toBeNull();
+      // A pop-up open when the view goes does not stay "in view": words then are new.
+      fireEvent.click(inTile(second).getByTestId("online-tile-chat"));
+      await settle();
+      fireEvent.click(within(screen.getByTestId("online-view-switch")).getByText("Main board"));
+      await settle();
+      await act(async () => useOnlineStore.getState().show(first));
+      await friendDoes(() => hooks.friendChats("are you there?"));
+      expect(useOnlineStore.getState().boards[second]?.session?.chat.unread).toBe(1);
+      await parallel();
+      // The first's friend calls: a red phone on its board, Call on its button; accepted there: In call.
+      const talk = (id: string) => inTile(id).getByTestId("online-tile-talk");
+      expect(talk(first)).toHaveTextContent("Talk");
+      hooks.select(1);
+      await friendDoes(() => hooks.friendCalls());
+      expect(inTile(first).getByTestId("online-ringing")).toBeInTheDocument();
+      expect(talk(first)).toHaveTextContent("Call");
+      fireEvent.click(talk(first));
+      fireEvent.click(await screen.findByTestId("online-call-accept"));
+      await settle();
+      expect(talk(first)).toHaveTextContent("In call");
+      expect(inTile(first).queryByTestId("online-ringing")).toBeNull();
+      // Voice off: On hold.
+      fireEvent.click(await screen.findByTestId("online-call-voice"));
+      await settle();
+      expect(talk(first)).toHaveTextContent("On hold");
+      // A name only you see, renamed from the tile.
+      fireEvent.click(inTile(second).getByTestId("online-rename-board"));
+      const rename = await screen.findByRole("dialog", { name: "Rename this board" });
+      fireEvent.change(within(rename).getByRole("textbox"), { target: { value: "Club night" } });
+      fireEvent.click(within(rename).getByRole("button", { name: "Save" }));
+      await settle();
+      expect(inTile(second).getByTestId("online-tile-name")).toHaveTextContent("Club night");
+      // Left, Right, Home and End: nothing takes them, nothing steps back.
+      for (const key of ["ArrowLeft", "Home", "ArrowRight", "End"]) {
+        const press = new KeyboardEvent("keydown", { key, cancelable: true, bubbles: true });
+        document.body.dispatchEvent(press);
+        expect(press.defaultPrevented, key).toBe(false);
+      }
+      expect(useBoardView.getState().ply).toBeNull();
+    });
   });
 });

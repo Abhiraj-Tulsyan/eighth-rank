@@ -757,10 +757,19 @@ main board stays), E9 (ten boards: Add board greyed out with its message; the te
 playing), E10 (A's window closed with its close button, three boards going: it asks for all
 three; reopened, they reconnect and go on), E11 (the board check fails on one board, by the
 online-test build's hook: only that board stops, on both apps, and each asks to send a report;
-the others go on) and E14 (the relay restarts with three boards in play: each app opens every
-room again by itself; the games go on with the same clocks on both apps). Still to build:
-E6 (chat on two boards at once), E13 (one call cut while another is on hold) and E15 (a long
-soak with three apps and ten boards). Boards are told apart by their
+the others go on), E14 (the relay restarts with three boards in play: each app opens every
+room again by itself; the games go on with the same clocks on both apps), E6 (chat on two
+boards with the same friend at the same moment: each board's chat holds only its own lines;
+ending one leaves the other open), E15 (a soak: three apps, ten boards, random legal moves,
+single rooms cut at random, seeded by `E2E_SOAK_SEED` and as long as `E2E_SOAK_STEPS`; at the
+end every board is the same on both of its apps, with exactly the moves played on it) and a
+code waiting for its friend when the app closes (gone after the restart: the friend who types
+it is told "This code is not in use", and the game goes on). Calls are in
+`e2e-app/onlineVoice.test.ts`: E12 (three apps: A talks to B, pauses B, then talks to C; each
+app's microphone has its own pitch, so who hears whom is measured), E13 (voice blocked for a
+few seconds with two calls, one on and one on hold: both come back by themselves, the held one
+still on hold, nobody accepting again) and the relay restarting during a call (the game and
+the call come back by themselves, heard both ways). Boards are told apart by their
 default names (the code's first group, the same on both apps), and each pair of apps' logs is
 compared per game (`online_test_log` with the game's id). A third app (C) gets the driver
 ports 4464/4465. E3 uses the proxy's offline for one room: `offline(seconds, {room})`

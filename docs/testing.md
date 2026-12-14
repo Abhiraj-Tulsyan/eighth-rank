@@ -472,13 +472,17 @@ Nothing reaches Cloudflare, and nothing touches the owner's data or Cloudflare l
   acknowledged), and no app or Stockfish of the build may be left running (checked by program
   path in `/proc`). `pnpm e2e:app` skips this file (it needs `E2E_APP_ONLINE=1`).
   It also runs `e2e-app/onlineBoards.test.ts`, several boards at once (docs/online-testing.md
-  §6.5, flows E1, E2, E3, E4, E5, E7, E8, E9, E10, E11, E14): three boards between A and B, two
+  §6.5, flows E1 to E11, E14 and E15): three boards between A and B, two
   apps and a third (C, on **4464/4465**), one room cut by its proxy while the others play, every
-  room cut at once (a network change) with a move made on each side meanwhile, a resignation, a
-  draw and a rematch on three boards within seconds, a flag falling on a board not shown, A
-  restarted with three boards, A's window closed and reopened with three boards, the board check
-  failing on one board only, the relay restarted with three boards, and ten boards with Add
-  board greyed out; each pair of apps' logs is compared per game.
+  room cut at once (a network change) with a move made on each side meanwhile, chat on two
+  boards at the same moment, a resignation, a draw and a rematch on three boards within
+  seconds, a flag falling on a board not shown, A restarted with three boards, A's window
+  closed and reopened with three boards, the board check failing on one board only, the relay
+  restarted with three boards, ten boards with Add board greyed out, a code waiting through a
+  restart, and a soak of three apps and ten boards with random moves and rooms cut at random
+  (`E2E_SOAK_SEED`, `E2E_SOAK_STEPS`); each pair of apps' logs is compared per game. Calls
+  across boards (E12, E13, and the relay restarting during a call) are in
+  `e2e-app/onlineVoice.test.ts`.
 - `pnpm online:soak [--minutes 10] [--seed N] [--app-a <binary> --app-b <binary>]`: two apps play
   random legal games for the given time while the proxies break their connections at random
   (seeded); after each game and at the end both apps must agree. A and B can be two different

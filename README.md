@@ -81,7 +81,8 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Play online chess with up to ten friends at once:** make a game, send your friend its code,
   and play with a clock; press **+ Add board** to play more friends at the same time, one game
   with each. You play one game in the middle, and the others stay in view on the right, live,
-  with a green ring wherever it is your move and **Next: your move** to go to the next one. Each
+  with a green ring that glows wherever it is your move; or see every game side by side in
+  **Parallel view**, each a board you can play on. Each
   game has its own chat (by invitation, never saved) and its own voice call; you talk to one
   friend at a time, and **Voice off** pauses a call without hanging up. Draw offers, resign,
   rematch, and a line that says how the connection is doing. Moves, messages and voice are

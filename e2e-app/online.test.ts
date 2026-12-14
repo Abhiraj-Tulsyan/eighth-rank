@@ -144,6 +144,32 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     await waitForText(B.app, "online-sending", "Your friend's app has your move");
   }, 120_000);
 
+  it("Left, Right, Home and End step through an online game's moves in the real app (#29)", async () => {
+    online = await startOnline();
+    const { A } = online;
+    await startGame(online);
+    await playLine(online, RUY_LOPEZ.slice(0, 4));
+    const enabled = async (label: string) => (await A.app.$(`[aria-label="${label}"]`)).isEnabled();
+    expect(await enabled("Forward")).toBe(false); // the live position
+    await A.app.keys("ArrowLeft");
+    await A.app.waitUntil(() => enabled("Forward"), { timeout: 5_000, timeoutMsg: "Left did not step back" });
+    await A.app.keys("Home");
+    await A.app.waitUntil(async () => !(await enabled("First move")), {
+      timeout: 5_000,
+      timeoutMsg: "Home did not go to the start",
+    });
+    await A.app.keys("ArrowRight");
+    await A.app.waitUntil(() => enabled("First move"), {
+      timeout: 5_000,
+      timeoutMsg: "Right did not step on",
+    });
+    await A.app.keys("End");
+    await A.app.waitUntil(async () => !(await enabled("Forward")), {
+      timeout: 5_000,
+      timeoutMsg: "End did not go back to the game",
+    });
+  }, 120_000);
+
   it("A's connection is cut mid-move, after and before the relay has it: no move is lost or doubled", async () => {
     online = await startOnline();
     const { A, B } = online;

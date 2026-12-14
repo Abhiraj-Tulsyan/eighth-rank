@@ -34,7 +34,7 @@ import {
   type SquareName,
 } from "@/features/game/game";
 import type { MoveAttempt } from "@/features/game/gameStore";
-import { useSettingsStore } from "@/features/settings/settingsStore";
+import { type OnlineView, useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
 import {
   type ChatAction,
@@ -306,7 +306,10 @@ interface OnlineStore {
   /** Returning to, or leaving, a saved game did not work. */
   error: string | null;
   /** Leaving mid-game was asked for: "Leave the game? Your clock keeps running." */
-  confirmLeave: boolean;
+  /** The game whose Leave waits for "Leave the game?" to be answered (one at a time). */
+  confirmLeave: GameId | null;
+  /** Parallel view: the game whose chat is open in its tile's pop-up (its messages are seen). */
+  chatPopup: GameId | null;
   /** The window was closed during an online game: Rust holds it until the person answers. */
   confirmClose: boolean;
   /** The last game made, to try again when the relay could not be reached. */
@@ -344,8 +347,6 @@ interface OnlineStore {
 
   /** Makes a board on the screen the main board; a half-made move on the one left is dropped. */
   show(id: GameId): void;
-  /** Next: your move: the next board after the main one, in order, where it is your move. */
-  showNextYourMove(): void;
   rename(id: GameId, name: string | null): Promise<void>;
 
   tryMove(id: GameId, from: SquareName, to: SquareName): MoveAttempt;
@@ -369,6 +370,10 @@ interface OnlineStore {
   pressChat(id: GameId | null, action: ChatAction): Promise<void>;
   /** Folds the chat away or unfolds it. */
   setChatExpanded(id: GameId, expanded: boolean): void;
+  /** Parallel view: a tile's chat pop-up opened (the game's id) or closed (null). */
+  setChatPopup(id: GameId | null): void;
+  /** Main board or Parallel view (#32), kept as a setting; back on the main board its chat is in view. */
+  setView(view: OnlineView): void;
   /** The words of a message that did not go are back in the box. */
   takeUnsentChat(id: GameId): void;
   /** Rust held the window's closing during an online game: ask first. */
@@ -517,20 +522,17 @@ export function yourMove(board: Board | undefined): boolean {
 export const yourMoveCount = (s: Pick<OnlineStore, "boards" | "order">): number =>
   s.order.filter((id) => yourMove(s.boards[id])).length;
 
-/** The board Next: your move goes to: the next after the main one, in order, where it is your move. */
-export function nextYourMove(s: Pick<OnlineStore, "boards" | "order" | "main">): GameId | null {
-  const { order, main } = s;
-  const from = main === null ? -1 : order.indexOf(main);
-  for (let i = 1; i <= order.length; i++) {
-    const id = order[(from + i) % order.length] as GameId;
-    if (id !== main && yourMove(s.boards[id])) return id;
-  }
-  return null;
-}
-
 /** The screen shows the boards (some are open, and it was not left). */
 export const boardsShown = (s: Pick<OnlineStore, "order" | "hidden">): boolean =>
   s.order.length > 0 && !s.hidden;
+
+/** The boards with a game (a code still waiting for its friend is in the waiting list instead). */
+export const playing = (s: Pick<OnlineStore, "order" | "boards">): GameId[] =>
+  s.order.filter((id) => s.boards[id]?.session);
+
+/** Parallel view (#32) is what the boards look like: chosen, with two games or more. */
+export const parallelShown = (s: Pick<OnlineStore, "order" | "boards">, view: OnlineView): boolean =>
+  view === "parallel" && playing(s).length >= 2;
 
 /** Games to return to: the boards left mid-game, or games saved on this computer. */
 export const toReturnTo = (s: Pick<OnlineStore, "order" | "hidden" | "kept">): number =>
@@ -764,8 +766,12 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
   const updateSession = (id: GameId, game: number, change: (s: Session) => Session) =>
     patch(id, (b) => (b.session?.game === game ? { session: change(b.session) } : null));
   /** Whether a board's chat panel is in view: the main board, shown, unfolded. */
-  const chatInView = (id: GameId, session: Session) =>
-    get().main === id && !get().hidden && session.chat.expanded;
+  // In Parallel view no board is the main one shown: a chat is in view only in its pop-up.
+  const chatInView = (id: GameId, session: Session) => {
+    const s = get();
+    const onMain = s.main === id && !parallelShown(s, useSettingsStore.getState().settings.onlineView);
+    return !s.hidden && (onMain || s.chatPopup === id) && session.chat.expanded;
+  };
   /** The board's chat is in view now: what came meanwhile has been seen. */
   const chatSeen = (id: GameId) =>
     patch(id, (b) =>
@@ -1017,7 +1023,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
               }
             : next,
         }));
-        if (get().main === id) set({ confirmLeave: false });
+        if (get().confirmLeave === id) set({ confirmLeave: null });
         // The game the dialog was waiting for: the dialog closes and it is the main board (the
         // person was looking at it). A code waiting on the screen starts where it is.
         if (inDialog) {
@@ -1129,7 +1135,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     chatPresses: {},
     dropped: 0,
     error: null,
-    confirmLeave: false,
+    confirmLeave: null,
+    chatPopup: null,
     confirmClose: false,
     lastCreate: null,
     flow: 0,
@@ -1325,13 +1332,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
             : null,
         );
       }
-      set({ main: id, confirmLeave: false });
+      set({ main: id, confirmLeave: null });
       chatSeen(id);
-    },
-
-    showNextYourMove() {
-      const id = nextYourMove(get());
-      if (id !== null) get().show(id);
     },
 
     async rename(id, name) {
@@ -1432,12 +1434,12 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     askLeave(id) {
       const b = get().boards[id];
       if (!b) return;
-      if (b.session && inProgress(b.session)) set({ confirmLeave: true });
+      if (b.session && inProgress(b.session)) set({ confirmLeave: id });
       else void get().leave(id);
     },
 
     cancelLeave() {
-      set({ confirmLeave: false });
+      set({ confirmLeave: null });
     },
 
     async leave(id) {
@@ -1447,11 +1449,11 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       // Mid-game only the screen closes: the games go on and your clocks keep running.
       if (s && inProgress(s)) {
         setSession(id, { ...s, promotion: null });
-        set({ hidden: true, confirmLeave: false });
+        set({ hidden: true, confirmLeave: null });
         return;
       }
       removeBoard(id);
-      set({ confirmLeave: false });
+      set({ confirmLeave: null });
       // After a problem at the relay (or in 8th Rank) the game stays saved, to return to later.
       if (s && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped")) {
         const saved = {
@@ -1562,6 +1564,17 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     setChatExpanded(id, expanded) {
       const s = sessionOf(id);
       if (s) setSession(id, { ...s, chat: { ...s.chat, expanded, unread: expanded ? 0 : s.chat.unread } });
+    },
+
+    setChatPopup(id) {
+      set({ chatPopup: id });
+      if (id !== null) get().setChatExpanded(id, true);
+    },
+
+    setView(view) {
+      void useSettingsStore.getState().update("onlineView", view);
+      const { main } = get();
+      if (main !== null) chatSeen(main);
     },
 
     takeUnsentChat(id) {

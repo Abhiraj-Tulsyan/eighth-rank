@@ -7,6 +7,7 @@ import {
   Modal,
   Popover,
   ScrollArea,
+  SegmentedControl,
   Stack,
   Text,
   TextInput,
@@ -15,7 +16,6 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import {
   IconChevronDown,
-  IconChevronRight,
   IconHourglass,
   IconMessage,
   IconPencil,
@@ -26,10 +26,11 @@ import {
   IconScale,
 } from "@tabler/icons-react";
 import { opposite } from "chessops/util";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
-import { useSettingsStore } from "@/features/settings/settingsStore";
+import { type OnlineView, useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { copyText } from "@/lib/clipboard";
 import { errorOf, type GameId } from "./backend";
@@ -47,7 +48,8 @@ import {
   clockShown,
   isFinal,
   MAX_BOARDS,
-  nextYourMove,
+  parallelShown,
+  playing,
   type Session,
   shownState,
   stampedState,
@@ -159,27 +161,6 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
   };
 }
 
-/** How long a small board's ring pulses when it turns to Your move. */
-export const PULSE_MS = 2_000;
-
-/**
- * True for PULSE_MS after the board turns to Your move (the friend's move has
- * just come), to draw the eye to it; never when it is first drawn so.
- */
-function useTurnPulse(yourMove: boolean): boolean {
-  const [pulse, setPulse] = useState(false);
-  const was = useRef(yourMove);
-  useEffect(() => {
-    const turned = yourMove && !was.current;
-    was.current = yourMove;
-    if (!turned) return;
-    setPulse(true);
-    const timer = setTimeout(() => setPulse(false), PULSE_MS);
-    return () => clearTimeout(timer);
-  }, [yourMove]);
-  return pulse && yourMove;
-}
-
 /** One board, small and read-only: a click anywhere makes it the main board. */
 function BoardButton({
   board,
@@ -196,13 +177,11 @@ function BoardButton({
   onShow(id: GameId): void;
 }) {
   const sum = summarize(board, call, now);
-  const pulse = useTurnPulse(sum.state === "yourMove");
   return (
     <UnstyledButton
       className={classes.thumb}
       data-compact={compact || undefined}
       data-your-move={sum.state === "yourMove" || undefined}
-      data-pulse={pulse || undefined}
       aria-label={sum.label}
       onClick={() => onShow(board.id)}
       data-testid="online-thumbnail"
@@ -325,24 +304,6 @@ function NewBoard() {
   );
 }
 
-/** Next: your move: the next board (in order) waiting for your move. */
-function NextYourMove() {
-  const next = useOnlineStore((s) => nextYourMove(s) !== null);
-  const go = useOnlineStore((s) => s.showNextYourMove);
-  return (
-    <Button
-      size="compact-sm"
-      variant="default"
-      rightSection={<IconChevronRight size={14} />}
-      disabled={!next}
-      onClick={go}
-      data-testid="online-next-your-move"
-    >
-      Next: your move
-    </Button>
-  );
-}
-
 /**
  * A soft chime when the friend moves on a board that is not the main one (the
  * main board plays its own move sounds). One move at a time: a board catching
@@ -373,12 +334,8 @@ function useChime(): void {
   }, []);
 }
 
-/** The boards with a game (a code still waiting for its friend is in the waiting list instead). */
-const playing = (s: { order: GameId[]; boards: Record<string, Board> }): GameId[] =>
-  s.order.filter((id) => s.boards[id]?.session);
-
 /** The other boards with a game: a rail of thumbnails, a row of cards, or a drop-down; with the
- * codes waiting, Next and Add board. */
+ * view switch, the codes waiting and Add board. */
 function Switcher({ layout }: { layout: Layout }) {
   const order = useOnlineStore((s) => s.order);
   const boards = useOnlineStore((s) => s.boards);
@@ -408,17 +365,20 @@ function Switcher({ layout }: { layout: Layout }) {
   };
   const tools = (
     <>
+      {layout !== "rail" && <ViewSwitch />}
       {layout !== "rail" && <WaitingCodes />}
-      <NextYourMove />
       <NewBoard />
     </>
   );
   if (layout === "rail") {
     return (
       <nav className={classes.rail} aria-label="Other boards" data-testid="online-rail">
+        <ViewSwitch />
         <WaitingCodes className={classes.railPill} />
         <ScrollArea className={classes.railList} type="auto" offsetScrollbars="y">
-          <Stack gap={6}>{others.map(button)}</Stack>
+          <Stack gap={8} p={8}>
+            {others.map(button)}
+          </Stack>
         </ScrollArea>
         <Stack gap={6} className={classes.railTools}>
           {tools}
@@ -430,7 +390,7 @@ function Switcher({ layout }: { layout: Layout }) {
     return (
       <nav className={classes.cards} aria-label="Other boards" data-testid="online-cards">
         <ScrollArea type="auto" offsetScrollbars="x" className={classes.cardList}>
-          <Group gap={6} wrap="nowrap">
+          <Group gap={8} p={8} wrap="nowrap">
             {others.map(button)}
           </Group>
         </ScrollArea>
@@ -715,12 +675,91 @@ function WaitingBoard({ board, header }: { board: Board; header: ReactNode }) {
   );
 }
 
-/** The boards: the main one (where moves are made) and, from the second on, the others small. */
+/** Main board or Parallel view (#32): shown with two games or more; the choice is kept. */
+function ViewSwitch() {
+  const view = useSettingsStore((s) => s.settings.onlineView);
+  const setView = useOnlineStore((s) => s.setView);
+  return (
+    <SegmentedControl
+      size="xs"
+      value={view}
+      onChange={(v) => setView(v as OnlineView)}
+      data={[
+        { label: "Main board", value: "main" },
+        { label: "Parallel view", value: "parallel" },
+      ]}
+      aria-label="How the games are shown"
+      className={classes.viewSwitch}
+      data-testid="online-view-switch"
+    />
+  );
+}
+
+/** A tile's name: its colour, the name only you see, and the pencil to rename it. */
+function TileName({ id }: { id: GameId }) {
+  const board = useOnlineStore((s) => s.boards[id]);
+  const [renaming, setRenaming] = useState(false);
+  if (!board) return null;
+  return (
+    <>
+      <span className={classes.boardDot} data-color={board.color} aria-hidden />
+      <Text size="sm" fw={700} truncate className={classes.tileName} data-testid="online-tile-name">
+        {board.name}
+      </Text>
+      <ActionIcon
+        variant="subtle"
+        color="gray"
+        size="xs"
+        aria-label="Rename this board"
+        onClick={() => setRenaming(true)}
+        data-testid="online-rename-board"
+      >
+        <IconPencil size={12} />
+      </ActionIcon>
+      {renaming && <RenameBoard board={board} onClose={() => setRenaming(false)} />}
+    </>
+  );
+}
+
+/**
+ * Parallel view (#32): every game a playable board of a fixed size, side by side, as many in a
+ * row as fit, the rest a scroll away. The same game as on the main board (OnlineGame), drawn as a
+ * tile; the arrow keys do nothing here (no one game is the one looked at).
+ */
+function ParallelView() {
+  const ids = useOnlineStore(useShallow(playing));
+  // A chat pop-up open when the view goes (another page, the main board, Leave) is closed with it.
+  useEffect(() => () => useOnlineStore.getState().setChatPopup(null), []);
+  return (
+    <div className={classes.parallel} data-testid="online-parallel">
+      <div className={classes.parallelBar}>
+        <ViewSwitch />
+        <Group gap={6} wrap="nowrap" ml="auto" align="flex-start">
+          <WaitingCodes />
+          <NewBoard />
+        </Group>
+      </div>
+      <ScrollArea className={classes.parallelScroll} type="auto">
+        <div className={classes.parallelGrid}>
+          {ids.map((id) => (
+            <OnlineGame key={id} id={id} tile header={<TileName id={id} />} />
+          ))}
+        </div>
+      </ScrollArea>
+    </div>
+  );
+}
+
+/** The boards: the main one (where moves are made) and, from the second on, the others small; or,
+ * in Parallel view, every game side by side. */
 function Boards() {
   const layout = useLayout();
+  const view = useSettingsStore((s) => s.settings.onlineView);
+  const parallel = useOnlineStore((s) => parallelShown(s, view));
   const main = useOnlineStore((s) => s.boards[s.main ?? ""]);
   // The other boards with a game (codes waiting are listed apart, at the top right).
   const others = useOnlineStore((s) => playing(s).filter((id) => id !== s.main).length);
+  if (parallel) return <ParallelView />;
   if (!main) return null;
   const header = <BoardHeader board={main} alone={others === 0} />;
   const switcher = others > 0 && <Switcher layout={layout} />;

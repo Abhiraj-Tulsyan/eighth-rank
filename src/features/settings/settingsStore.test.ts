@@ -159,6 +159,7 @@ describe("settingsFromEntries", () => {
       // Read by Rust too (src-tauri/src/commands.rs, CALL_MICROPHONE_SETTING).
       callMicrophone: "call.microphone",
       callSpeaker: "call.speaker",
+      onlineView: "online.view",
     });
   });
 

@@ -429,21 +429,40 @@
   outline-color: var(--mantine-color-green-6);
 }
 
-/* It has just turned to Your move: the ring glows softly, twice, then stays steady. */
-.thumb[data-pulse] {
-  animation: turnPulse 1s ease-in-out 2;
+/* A small board waiting for your move glows, and keeps glowing until it is opened or it is no
+   longer your move: seen from the corner of the eye (owner, #30). No sound. */
+.thumb[data-your-move] {
+  animation: yourMoveGlow 1.6s ease-in-out infinite;
 }
 
-@keyframes turnPulse {
+@keyframes yourMoveGlow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--mantine-color-green-6) 40%, transparent),
+      0 0 6px 2px color-mix(in srgb, var(--mantine-color-green-6) 35%, transparent);
+  }
   50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--mantine-color-green-6) 30%, transparent);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--mantine-color-green-6) 70%, transparent),
+      0 0 12px 5px color-mix(in srgb, var(--mantine-color-green-6) 60%, transparent);
   }
 }
 
+/* Reduced motion: the same strong glow, still. */
 @media (prefers-reduced-motion: reduce) {
-  .thumb[data-pulse] {
+  .thumb[data-your-move] {
     animation: none;
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--mantine-color-green-6) 60%, transparent),
+      0 0 12px 4px color-mix(in srgb, var(--mantine-color-green-6) 50%, transparent);
   }
+}
+
+/* Focused from the keyboard: the focus ring shows, not the glow. */
+.thumb[data-your-move]:focus-visible {
+  animation: none;
+  box-shadow: 0 0 0 2px var(--mantine-primary-color-filled);
 }
 
 .thumb[data-compact] {
@@ -606,4 +625,137 @@
   display: flex;
   justify-content: center;
   padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+}
+
+/* Parallel view (#32): every game a playable board of a fixed size (never a share of the
+   window), side by side, as many in a row as fit; the rest a scroll away. */
+.viewSwitch {
+  flex-shrink: 0;
+}
+
+.parallel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.parallelBar {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  flex-shrink: 0;
+}
+
+.parallelScroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.parallelGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 280px);
+  gap: 12px;
+  justify-content: center;
+  align-content: start;
+  padding: 14px 16px;
+}
+
+.tile {
+  position: relative;
+  width: 280px;
+  /* 1 + 11 + 256 + 11 + 1: the board fills the tile's width inside its border. */
+  padding: 8px 11px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  /* The ring's room is always kept: Your move never moves anything. */
+  outline: 2px solid transparent;
+  outline-offset: -1px;
+  background: var(--mantine-color-body);
+}
+
+/* Waiting for your move: the same glow as a small board's (#30). */
+.tile[data-your-move] {
+  outline-color: var(--mantine-color-green-6);
+  animation: yourMoveGlow 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile[data-your-move] {
+    animation: none;
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--mantine-color-green-6) 60%, transparent),
+      0 0 12px 4px color-mix(in srgb, var(--mantine-color-green-6) 50%, transparent);
+  }
+}
+
+.tileHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  min-width: 0;
+}
+
+.tileName {
+  min-width: 0;
+}
+
+.tileState {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--mantine-color-dimmed);
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+}
+
+.tileState[data-your-move] {
+  color: var(--mantine-color-white);
+  background: var(--mantine-color-green-6);
+}
+
+/* The board fits itself into its box (Board.module.css): 256 px square, with a clock bar (2.5rem and
+   an 8 px gap) above and below it. */
+.tileBoard {
+  position: relative;
+  width: 256px;
+  height: calc(256px + 2 * (2.5rem + 8px));
+  margin: 2px auto 0;
+}
+
+.tileLine {
+  margin-top: 6px;
+}
+
+.tileTools {
+  margin-top: 6px;
+}
+
+/* A new chat message: a small red dot on Chat. */
+.tileButton[data-unread] {
+  position: relative;
+}
+
+.tileButton[data-unread]::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--mantine-color-red-6);
+  border: 2px solid var(--mantine-color-body);
+}
+
+.tileMoves {
+  max-height: 320px;
+  overflow-y: auto;
+  min-width: 220px;
 }

@@ -10,11 +10,12 @@
 
 import fc from "fast-check";
 import { afterEach, expect, test } from "vitest";
-import { Budget } from "../src/budget";
+import { Budget, MID, SESSION_ID } from "../src/budget";
 import type { Env } from "../src/env";
-import { fromBase64url, handshakeAttempt, readControl, readSealed } from "../src/protocol";
+import { fromBase64url, handshakeAttempt, ROOM_PATTERN, readControl, readSealed } from "../src/protocol";
 import { readFloor, readReceipt, readTicket } from "../src/signing";
 import { countryOf, readCountries, readStats } from "../src/stats";
+import { CALL_PATTERN } from "../src/voice";
 import {
   type App,
   type ClientEvent,
@@ -293,12 +294,32 @@ test("whatever a report sends, the Budget stores only the date and whole numbers
     MESSAGES_PER_REQUEST: "1",
     ...VOICE_ENV,
   } as Env;
+  // The planted room, call, session and tracks are the only good ones: a random one of the right
+  // shape (a random "00000" is a well-formed room code) is left out.
+  const [room, call] = ["7KQ2M", "call0001xxxxxxxxxxxxxx"];
+  const goodMids = (m: unknown) =>
+    Array.isArray(m) &&
+    m.length >= 1 &&
+    m.length <= 4 &&
+    m.every((x) => typeof x === "string" && MID.test(x));
   const voiceBody = fc.record({
-    room: fc.oneof(fc.constant("7KQ2M"), fc.string({ maxLength: 6 })),
-    call: fc.oneof(fc.constant("call0001xxxxxxxxxxxxxx"), fc.string({ maxLength: 24 })),
+    room: fc.oneof(
+      fc.constant(room),
+      fc.string({ maxLength: 6 }).filter((r) => !ROOM_PATTERN.test(r)),
+    ),
+    call: fc.oneof(
+      fc.constant(call),
+      fc.string({ maxLength: 24 }).filter((c) => !CALL_PATTERN.test(c)),
+    ),
     seat: fc.oneof(fc.constantFrom(0, 1), fc.anything()),
-    session: fc.oneof(fc.constant("5e55"), fc.anything()),
-    mids: fc.oneof(fc.constant(["0", "r1"]), fc.anything()),
+    session: fc.oneof(
+      fc.constant("5e55"),
+      fc.anything().filter((v) => !(typeof v === "string" && SESSION_ID.test(v))),
+    ),
+    mids: fc.oneof(
+      fc.constant(["0", "r1"]),
+      fc.anything().filter((m) => !goodMids(m)),
+    ),
   });
   await fc.assert(
     fc.asyncProperty(
@@ -341,8 +362,8 @@ test("whatever a report sends, the Budget stores only the date and whole numbers
             expect(Number.isInteger(row[column]), column).toBe(true);
         }
         for (const row of sql.db.prepare("SELECT * FROM voice_lease").all() as Record<string, unknown>[]) {
-          expect(row.room).toBe("7KQ2M");
-          expect(row.call).toBe("call0001xxxxxxxxxxxxxx");
+          expect(row.room).toBe(room);
+          expect(row.call).toBe(call);
           const sessions = JSON.parse(String(row.sessions)) as Record<
             string,
             { session: string; mids: string[] }

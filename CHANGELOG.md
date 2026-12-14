@@ -4,6 +4,32 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.8.1] — 2026-12-14
+
+### Added
+
+- **Parallel view: every online game side by side.** With two games or more, a switch above the
+  boards picks **Main board** or **Parallel view**, and the choice is kept. Parallel view shows
+  every game as a board of its own, always the same size, as many in a row as the window fits
+  (three in the usual window, five on a wide screen), the others a scroll away. Each is the whole
+  game: move on any of them, with its clocks, whose move it is, a draw offer to answer, and the
+  result with Rematch. Its ⋯ menu offers or accepts a draw, aborts or resigns (asked first),
+  flips the board, opens it as the main board, or leaves. Its moves, chat and call open in small
+  pop-ups: a red dot on Chat says your friend wrote, and Talk says **Call** while your friend
+  calls, then **In call** or **On hold**. The arrow keys step through no game there.
+
+### Changed
+
+- **A board waiting for your move glows until you look at it**, more strongly than before (on
+  the right, on its card in a smaller window, and in Parallel view), and stays lit, without
+  moving, when your system asks for reduced motion. **Next: your move** is gone: the glow shows
+  where to go.
+
+### Fixed
+
+- **The arrow keys step through an online game's moves**: Left, Right, Home and End, as in every
+  other game.
+
 ## [0.8.0] — 2026-12-14
 
 ### Required

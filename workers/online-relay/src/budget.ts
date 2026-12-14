@@ -290,8 +290,8 @@ type VoiceVerdict =
   | { ok: true; leaseEnd?: number; call?: string; session?: string; mids?: string[] }
   | { ok: false; reason: "off" | "month" | "expired" | "max-length" | "none" };
 
-const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const MID = /^[A-Za-z0-9_-]{1,32}$/;
+export const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const MID = /^[A-Za-z0-9_-]{1,32}$/;
 
 /** A `{room, call}` body, or null. */
 function readCall(body: unknown): { room: string; call: string } | null {

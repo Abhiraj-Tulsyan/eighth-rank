@@ -27,7 +27,6 @@ import {
   gameSetup,
   isFinal,
   newChat,
-  nextYourMove,
   onlineGameInProgress,
   type Session,
   setMonotonicClock,
@@ -835,9 +834,10 @@ describe("leaving and coming back", () => {
     store().tryMove("e2", "e4");
     await settle();
     store().askLeave();
-    expect(store().confirmLeave).toBe(true);
+    // The question is for this game (each game's own; one at a time).
+    expect(store().confirmLeave).toBe(useOnlineStore.getState().main);
     store().cancelLeave();
-    expect(store().confirmLeave).toBe(false);
+    expect(store().confirmLeave).toBeNull();
     await store().leave();
     expect(session().hidden).toBe(true);
     expect(hooks.calls().leave).toBeUndefined();
@@ -1594,32 +1594,6 @@ describe("several boards (docs/online-multi-game-plan.md §15)", () => {
     expect(s().main).toBe(a);
     await s().leave(b);
     expect(s().order).toEqual([a, c, d]);
-    expect(s().main).toBe(a);
-  });
-
-  it("Next: your move goes to the next board after the main one, in order, round to the first", async () => {
-    const [a, b, c, d] = [
-      await board("black"),
-      await board("white"),
-      await board("black"),
-      await board("white"),
-    ];
-    s().show(c);
-    expect(nextYourMove(s())).toBe(d);
-    s().showNextYourMove();
-    expect(s().main).toBe(d);
-    expect(nextYourMove(s())).toBe(b);
-    await friendMoves(1, "e2e4");
-    expect(nextYourMove(s())).toBe(a);
-    s().show(b);
-    s().tryMove(b, "e2", "e4");
-    await settle();
-    s().tryMove(d, "e2", "e4");
-    await settle();
-    // Only the main board waits for you: Next has nowhere to go.
-    s().show(a);
-    expect(nextYourMove(s())).toBeNull();
-    s().showNextYourMove();
     expect(s().main).toBe(a);
   });
 

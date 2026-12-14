@@ -73,7 +73,12 @@ export interface Settings {
    */
   callMicrophone: string | null;
   callSpeaker: string | null;
+  /** Online with several games: the main board with the others small, or every game side by side. */
+  onlineView: OnlineView;
 }
+
+/** How the online games are shown: one main board, or all of them side by side (Parallel view). */
+export type OnlineView = "main" | "parallel";
 
 /** Used for any setting that was never stored (or is unreadable). */
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
@@ -110,6 +115,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   reviewOfferAfterGame: true,
   callMicrophone: null,
   callSpeaker: null,
+  onlineView: "main",
 });
 
 type Definitions = {
@@ -242,6 +248,10 @@ export const SETTING_DEFINITIONS: Definitions = {
   callSpeaker: {
     key: "call.speaker",
     parse: parseDeviceId,
+  },
+  onlineView: {
+    key: "online.view",
+    parse: (v) => (v === "main" || v === "parallel" ? v : undefined),
   },
 };
 

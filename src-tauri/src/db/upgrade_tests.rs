@@ -719,7 +719,9 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
         11,
     )
     .unwrap();
-    assert!(!row.ends_with("a2"));
+    // A new row, not the 0.7.0 game's: compared whole (a new id is random, and one in 256
+    // ends in "a2" too: this test once failed so on Windows).
+    assert_ne!(row, "01938a6b-0000-7000-8000-0000000000a2");
     // The new game has its board's name; the old ones keep none.
     let found = super::games::list(&conn, 10, 0, Some("rahul")).unwrap();
     assert_eq!(

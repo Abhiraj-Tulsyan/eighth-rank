@@ -1,8 +1,8 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** Centre of a square on screen, honouring the board's orientation. */
-async function squareCenter(page: Page, square: string): Promise<{ x: number; y: number }> {
-  const board = page.getByTestId("board");
+async function squareCenter(page: Page, square: string, within?: Locator): Promise<{ x: number; y: number }> {
+  const board = (within ?? page).getByTestId("board");
   const box = await board.boundingBox();
   if (!box) throw new Error("board is not visible");
   const flipped = (await board.getAttribute("data-orientation")) === "black";
@@ -20,10 +20,10 @@ export async function clickSquare(page: Page, square: string): Promise<void> {
   await page.mouse.click(x, y);
 }
 
-/** Moves by clicking the piece, then its destination. */
-export async function clickMove(page: Page, from: string, to: string): Promise<void> {
+/** Moves by clicking the piece, then its destination (on the board inside `within`, if given). */
+export async function clickMove(page: Page, from: string, to: string, within?: Locator): Promise<void> {
   for (const square of [from, to]) {
-    const { x, y } = await squareCenter(page, square);
+    const { x, y } = await squareCenter(page, square, within);
     await page.mouse.click(x, y);
   }
 }
@@ -79,10 +79,12 @@ export async function moves(page: Page): Promise<string[]> {
 
 /**
  * The pieces on the board as the first part of a FEN ("r6k/pp2r2p/…"), read
- * from chessground's pieces (a captured piece fading away is not counted).
+ * from chessground's pieces (a captured piece fading away is not counted); the board inside
+ * `within`, if given.
  */
-export async function boardPlacement(page: Page): Promise<string> {
-  return page.locator('[data-testid="board"] cg-board piece:not(.ghost):not(.fading)').evaluateAll((els) => {
+export async function boardPlacement(page: Page, within?: Locator): Promise<string> {
+  const pieces = (within ?? page).locator('[data-testid="board"] cg-board piece:not(.ghost):not(.fading)');
+  return pieces.evaluateAll((els) => {
     const letters: Record<string, string> = {
       king: "k",
       queen: "q",

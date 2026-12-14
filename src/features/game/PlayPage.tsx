@@ -59,7 +59,15 @@ import { computerLevel } from "@/features/play/levels";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
-import { type Step, shownPosition, stepsAvailable, stepView, useBoardView } from "./boardView";
+import {
+  keyIsForOthers,
+  type Step,
+  shownPosition,
+  stepOfKey,
+  stepsAvailable,
+  stepView,
+  useBoardView,
+} from "./boardView";
 import { ClockBar } from "./ClockBar";
 import { timeControlName } from "./clock";
 import { GameOverCard, gameOverText } from "./GameOverCard";
@@ -201,20 +209,13 @@ export function PlayPage() {
 
   // Arrow keys step through the game (or the open engine line); Escape closes the line.
   useEffect(() => {
-    const keys: Record<string, Step> = {
-      ArrowLeft: "back",
-      ArrowRight: "forward",
-      Home: "first",
-      End: "last",
-    };
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
+      if (keyIsForOthers(e)) return;
       if (e.key === "Escape" && useBoardView.getState().line) {
         useBoardView.getState().closeLine();
         return;
       }
-      const step = keys[e.key];
+      const step = stepOfKey(e.key);
       if (!step) return;
       e.preventDefault();
       stepView(useGameStore.getState().game, step);
