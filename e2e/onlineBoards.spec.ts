@@ -947,6 +947,12 @@ test.describe("Parallel view", () => {
   test("each board's draw offer, resignation, chat and call from its own tile; Leave asks once, for that game", async ({
     page,
   }) => {
+    // All three boards wait for your move at once here, so all three would glow. Drawn still (reduced
+    // motion): in WebKit with no graphics card (GitHub's machines) three pulsing glows redraw the
+    // boards every frame, and the page stopped drawing for 25 s, so a click waited for the page in
+    // vain. Measured on a fast computer: 4.8 s of the page's work in 6 s, against 0.1 s still. The
+    // glow itself, pulsing and still, is checked by the other Parallel view tests.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await openApp(page);
     await makeBoard(page, "Rahul 2", "White");
     await makeBoard(page, "Mira", "White");
