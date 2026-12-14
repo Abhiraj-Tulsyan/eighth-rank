@@ -794,6 +794,9 @@ test.describe("the Games list", () => {
 // on the main board, drawn as a tile.
 test.describe("Parallel view", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
+  // Three boards or more take 8 to 16 s each in WebKit here (4 to 7 s in Chromium): near the 30 s a
+  // test gets on GitHub's slower runners, where the call test ran out of time at its last steps.
+  test.slow(({ browserName }) => browserName === "webkit", "three boards or more, in WebKit");
 
   /** A tile, by its board's name. */
   const tile = (page: Page, name: string) =>
