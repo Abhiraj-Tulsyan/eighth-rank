@@ -5,7 +5,7 @@
 <h1 align="center">8th Rank</h1>
 
 <p align="center">
-  <b>A free chess learning app and trainer for beginners and learners up to advanced players</b><br/>
+  <b>A free chess learning app and trainer for beginners and advanced players.</b><br/>
   Learn the rules step by step, solve 250,000+ chess puzzles, and play Stockfish at eight levels.<br/>
   Play online chess with up to ten friends at once, with chat and voice calls.<br/>
   A coach tells you in plain words why a move went wrong.<br/>
@@ -39,7 +39,7 @@
 
 ## Why 8th Rank
 
-- **Learning first.** For beginners and learners up to advanced players: lessons on the rules,
+- **Learning first.** For beginners and advanced players alike: lessons on the rules,
   a puzzle path, 250,000+ puzzles, a coach that explains every mistake, openings, endgames and
   championship games, all built for getting better. ([Roadmap](docs/ROADMAP.md))
 - **Play together.** Play online chess with up to ten friends at once, one game with each, with

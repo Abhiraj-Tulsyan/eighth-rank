@@ -33,7 +33,7 @@ test("GitHub social preview (1280×640)", async ({ page }) => {
   await page.setContent(`<html><body style="margin:0;width:1280px;height:640px;display:flex;align-items:center;gap:64px;padding:0 110px;box-sizing:border-box;background:linear-gradient(135deg,#f4fbf9,#e3f4ef);font-family:Inter,system-ui,sans-serif">
     <div style="width:300px;height:300px;flex-shrink:0">${logo.replace("<svg ", '<svg style="width:300px;height:300px" ')}</div>
     <div><div style="font-size:96px;font-weight:800;color:#0b5d52;letter-spacing:-2px">8th Rank</div>
-    <div style="font-size:38px;color:#234;margin-top:8px;line-height:1.25">Open-source chess learning.<br/>Play, analyse and learn, offline.</div>
-    <div style="font-size:24px;color:#4b6b66;margin-top:28px">Stockfish 19 · any UCI engine · Windows · macOS · Linux</div></div></body></html>`);
+    <div style="font-size:38px;color:#234;margin-top:8px;line-height:1.25">A free chess learning app and trainer<br/>for beginners and advanced players</div>
+    <div style="font-size:24px;color:#4b6b66;margin-top:28px">250,000+ puzzles · ten friends online at once · Stockfish 19</div></div></body></html>`);
   await page.screenshot({ path: "docs/assets/social-preview.png" });
 });
