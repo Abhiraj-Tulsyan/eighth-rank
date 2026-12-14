@@ -282,6 +282,45 @@ describe("Create a game", () => {
       "The game could not be made: online: one game at a time",
     );
   });
+
+  it("online play full for today, on Create and on Join: when it opens again, how a donation helps, and Support 8th Rank under it; no Support for other ends", async () => {
+    // The relay's next opening is 3 h 12 min away (the mock's).
+    const full =
+      /^Online play is full for today\. It opens again at .+ \(in 3 h 12 min\)\. 8th Rank is free and open source, and online games have network costs\. Your donation helps us raise the limit for everyone\.$/;
+    const support = "https://buymeacoffee.com/abhiraj_tulsyan";
+    await openApp();
+    hooks.nextCreate("full");
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
+    expect(await within(dialog).findByTestId("online-create-ended")).toHaveTextContent(full);
+    fireEvent.click(within(dialog).getByTestId("online-full-support"));
+    await settle();
+    expect(opened).toEqual([support]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make a new code" }));
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    hooks.nextJoin("full");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(await within(dialog).findByTestId("online-join-ended")).toHaveTextContent(full);
+    fireEvent.click(within(dialog).getByTestId("online-full-support"));
+    await settle();
+    expect(opened).toEqual([support, support]);
+
+    // A code not in use: its own words, no Support button.
+    fireEvent.click(within(dialog).getByRole("button", { name: /^(Try again|Enter another code)$/ }));
+    hooks.nextJoin("notFound");
+    fireEvent.change(await within(dialog).findByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    expect(await within(dialog).findByTestId("online-join-ended")).toHaveTextContent(
+      "This code is not in use. Ask your friend for a new one.",
+    );
+    expect(within(dialog).queryByTestId("online-full-support")).toBeNull();
+  });
 });
 
 describe("Join a game", () => {
