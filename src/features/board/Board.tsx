@@ -144,11 +144,20 @@ export function Board(props: BoardProps) {
     // Added to chessground's own brushes. Yellow stands out on both square colours
     // and on the yellow-green last-move squares, where a blue arrow turned murky green.
     api.current.state.drawable.brushes.lastMove = LAST_MOVE_BRUSH;
+    // chessground measures where the board is once, and again only on a scroll or a resize. A
+    // board the page moves without either (Parallel view: a line appearing in the row above)
+    // would take a press on the wrong square: measured afresh at each press, before chessground
+    // reads it (a listener on this parent, in the capture phase, runs first).
+    const measure = () => api.current?.state.dom.bounds.clear();
+    el.addEventListener("mousedown", measure, { capture: true });
+    el.addEventListener("touchstart", measure, { capture: true, passive: true });
     // chessground watches its own size (ResizeObserver) and moves the pieces
     // when the board is resized. Do not rebuild the board here: a full redraw
     // after start-up left WebKitGTK showing an empty board until the next click.
 
     return () => {
+      el.removeEventListener("mousedown", measure, { capture: true });
+      el.removeEventListener("touchstart", measure, { capture: true });
       api.current?.destroy();
       api.current = null;
     };

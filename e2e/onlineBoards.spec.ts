@@ -1017,6 +1017,32 @@ test.describe("Parallel view", () => {
     await expect(page.getByTestId("online-call-on")).toBeVisible();
   });
 
+  test("a board moved down by the row above (a draw offer there) still takes its moves where they are made", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await openApp(page);
+    const names = ["Rahul 2", "Mira", "Tuesday", "Asha", "Club"];
+    for (const name of names) await makeBoard(page, name, "White");
+    await pick(page, "Parallel view");
+    await expect.poll(() => rows(page)).toEqual([4, 1]);
+    const club = tile(page, "Club");
+    const before = await club.getByTestId("board").boundingBox();
+    // Mira's friend offers a draw: the first row grows, and Club's board goes down with it.
+    await on(page, 2, "friendOffersDraw");
+    await expect(tile(page, "Mira").getByTestId("online-draw-offer")).toBeVisible();
+    await expect
+      .poll(async () => ((await club.getByTestId("board").boundingBox())?.y ?? 0) - (before?.y ?? 0))
+      .toBeGreaterThan(10);
+    // A move on Club lands on the squares clicked: e2 to e4.
+    await clickMove(page, "e2", "e4", club);
+    const clubId = (await ids(page))[4];
+    await expect
+      .poll(async () => (await sends(page)).map((s) => [s.game, (s.message as { uci?: string }).uci]))
+      .toEqual([[clubId, "e2e4"]]);
+    await expect.poll(() => boardPlacement(page, club)).toBe("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR");
+  });
+
   test("the boards keep their size: 3 in a row at 1248 and 1280, 4 at 1440, 5 at 1920, the rest a scroll away; nothing overlaps or sticks out", async ({
     page,
   }) => {
