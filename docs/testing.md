@@ -537,7 +537,7 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
   and chat-invitation message, the `calls` and `chat` marks in `hello`, the relay's `voice-*` JSON both ways, the voice keys and
   the call tag (HKDF and SHA-256 worked out with the crates' own primitives).
 - **Two runners through the relay model** (`runner_tests.rs`, fake voice channels): a whole call
-  (ring, accept, keys that match on both sides, mute, hang up), refusals that never ring, an old
+  (ring, accept, keys that match on both sides, Voice off, hang up), refusals that never ring, an old
   relay or an old friend's app (no Talk, nothing voice sent), no microphone, leaving, a lost
   relay connection while ringing and during a call (both go on), lost voice replaced through the
   relay (`voice-replace`), the chosen devices reaching the channel (at the start and during a
@@ -580,15 +580,25 @@ real-app tests use test audio (a tone in, a recording out) or the private PipeWi
   private PulseAudio server).
 - **The window** (`OnlineScreens.test.tsx`, `callStore.test.ts`, `callDevicesStore.test.ts`,
   `e2e/onlineCall.spec.ts` in Chromium and WebKit): Talk, "Your friend wants to talk." with
-  Accept and Decline (also with the keyboard), who is speaking, Mute, Hang up, "Reconnecting
-  voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network notices,
-  the "Microphone and speaker" popover (the default first, a choice saved and passed on, a saved
-  device not connected, a device notice during a call), and every message.
+  Accept and Decline (also with the keyboard), who is speaking, Voice off and Voice on (the row
+  never moves; "You paused this call", "On hold: your friend paused this call"), Hang up,
+  "Reconnecting voice…" and "Voice was lost.", "Your friend's voice is not arriving.", both network
+  notices, the microphone and speaker in Settings, Voice (the default first, a choice saved and
+  passed on, a saved device not connected, a device notice during a call), "You" and "Friend" in
+  full at 1440 and 1100 px, the ring (once, as the sounds are set), and every message. Several
+  boards (`OnlineScreens.test.tsx`, `e2e/onlineBoards.spec.ts`): one call at a time (Talk and
+  Accept greyed out elsewhere, saying which board; Voice off frees them; a paused mark on the
+  small board). Rust: the call machine (sound only while both sides are on; what a call holds of
+  the voice), the manager (the rule; two Accepts at the same moment; a crashed game gives the
+  voice back at once), `talk` (`set_paused` silent both ways at once, `set_listening`).
 - **Two real apps** (`e2e-app/onlineVoice.test.ts`, in `pnpm e2e:online`): through the local
   relay and `fake-realtime` (the talk crate's stand-in for Cloudflare's API and SFU on this
-  computer). Under `pnpm virtual-audio pnpm e2e:online` a 1 kHz tone goes into the test
-  microphone and the test speaker is recorded: muting one side at a time proves each direction,
-  and the speaker is silent after Hang up. Also: the stand-in's UDP blocked for a few seconds
+  computer). Under `pnpm virtual-audio pnpm e2e:online` each app speaks into its own virtual
+  microphone at its own pitch (A 1 kHz, B 600 Hz, C 1.5 kHz) and the test speaker is recorded:
+  the pitch says whose voice is played, so each direction is proven, and the speaker is silent
+  after Hang up. Voice off: nobody hears anybody, then both again with no new Accept. Three
+  apps (B on its own speaker): A with B, A pauses B and talks to C (B hears nothing, nobody
+  hears B), then back to B (nobody hears C). Also: the stand-in's UDP blocked for a few seconds
   ("Reconnecting voice…" on both, new sessions, heard both ways again), the second virtual
   microphone chosen during a call (its tone reaches the friend at once), and an app with no
   sound device at all (`PULSE_SERVER` to nowhere and an ALSA with no card, as CI's runner had):

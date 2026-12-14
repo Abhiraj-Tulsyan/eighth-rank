@@ -178,25 +178,38 @@ the session file: show nothing for it.
 ### `online_call(id: GameId, action: CallAction) → void`
 
 A press on the call bar ([voice-channel-plan.md](voice-channel-plan.md)):
-`"talk" | "accept" | "decline" | "hangUp" | "mute" | "unmute" | "dismiss"`
+`"talk" | "accept" | "decline" | "hangUp" | "voiceOff" | "voiceOn" | "dismiss"`
 (`dismiss` closes the last notice). Rust's call machine decides everything: a
 press that does not fit the call's state is refused with its reason ("There is
 no call to answer.", "A call is already on.", "Your friend's app is too old for
-calls.", "Voice is not available right now."), and the window shows the next
-`call` event. Talk asks the relay first; the friend is asked only when voice is
-available. Hang up while ringing declines.
+calls.", "Voice is not available right now.", "There is no call to turn on or
+off."), and the window shows the next `call` event. Talk asks the relay first;
+the friend is asked only when voice is available. Hang up while ringing declines.
+
+**Voice off / Voice on** (0.8.0, replacing Mute): this side's switch. Off, the
+call is silent both ways at once (the microphone sends silence, the friend is
+played as silence) and stays connected; the friend is told and goes silent too
+(`CallView.friendPaused`, "On hold"). Sound flows only while both sides are on;
+only the side that turned its voice off turns it on again (no new Accept).
+
+**One call at a time** (0.8.0): Talk, Accept and Voice on are refused while
+another game's call holds the app's voice (our Talk asked or ringing: "Cancel
+your call in '<name>' first."; a call with our voice on, paused by the friend or
+not: "Turn off voice in '<name>' first."). Presses go one at a time, so two at
+once never both pass; a game's task that ends (a panic too) gives the voice back
+at once. `CallView` has `paused` (this side's switch is off) and `friendPaused`.
 
 ### `call_devices() → CallDevices`
 
-The computer's microphones and speakers for the call bar's "Microphone and
-speaker" popover: `{ microphones, speakers, defaultMicrophone, defaultSpeaker }`,
+The computer's microphones and speakers for Settings, Voice (the calls'
+microphone and speaker, chosen there only since 0.8.0): `{ microphones, speakers, defaultMicrophone, defaultSpeaker }`,
 each device `{ id, name }` (the system's default first in each list; on Linux
 the names a desktop shows, through PulseAudio or PipeWire's pulse server; ALSA's
 codes when no sound server runs). Works with no game running.
 
 ### `online_call_device(kind: "microphone" | "speaker", device: string | null) → void`
 
-A device was chosen in the popover (the window has saved it already, as the
+A device was chosen in Settings, Voice (the window has saved it already, as the
 settings `call.microphone` / `call.speaker`; `null` is the system's default): a
 call on (in any game) switches to it at once, without dropping. With no call it
 does nothing; the next call opens the saved devices.

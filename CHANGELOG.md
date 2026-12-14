@@ -28,8 +28,19 @@ All notable changes are listed here. The format follows
   result until you leave it. In smaller windows the boards show as a row of cards, then as a
   **Boards** drop-down. With one board the screen looks as before.
 
+- **Voice on several boards, one call at a time.** Each board can have its own call, and one is
+  on at a time: while one call has your voice, Invite to talk and Accept on the other boards are
+  greyed out, saying which board has it. **Voice off** pauses a call, silent both ways at once,
+  without hanging up; your friend sees "On hold" and only you can turn it back on with **Voice
+  on** (no new Accept). A small board shows when its call is paused. A ring plays once when a
+  friend asks to talk (as your sounds are set).
+
 ### Changed
 
+- **Voice off replaces Mute** in calls: it pauses the whole call, both ways, so no sound from one
+  friend can reach another through your speakers.
+- **The microphone and speaker for calls are chosen in Settings, Voice**, for every call; a change
+  applies at once, during a call too. The call row has no button for them any more.
 - **Online play is ready for several games at once.** Each online game now runs on its own,
   with its own connection, file and timers, so a slow or broken connection, a slow disk or a
   problem in one game never holds up another.
@@ -51,6 +62,8 @@ All notable changes are listed here. The format follows
 - **An online game you left just before 8th Rank closed, or while its connection was away,** no
   longer comes back as a game when 8th Rank starts again; it finishes leaving. (A Leave made
   while the connection was away was kept only in memory until the connection was back.)
+- **The Talk row shows "Friend" in full** (it was cut to "Frie" when the microphone and speaker
+  button took the room).
 - **Your unfinished game against the computer comes back when 8th Rank starts**, even if you
   played a friend (here or online) after it; until now a newer unfinished game of another kind
   hid it.
