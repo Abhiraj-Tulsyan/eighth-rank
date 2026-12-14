@@ -222,11 +222,17 @@ friends see you away meanwhile). To stay, the window does nothing. With no game
 running the window closes as usual. Listen with
 `listen("online-close-requested", …)` from `@tauri-apps/api/event`.
 
-### Games: `GameSummary.online`
+### Games: `games_save_online` and `GameSummary.onlineGameId`
 
-`games_list` rows have `online: boolean`: true for a game saved with
-`engine_setup` `{"opponent":"online", …}` (docs/online-play.md §12). No
-migration: it is read from the setup JSON.
+An online game is saved with `games_save_online(input, onlineGameId) → string`
+(its row's id), never with `games_save`, which refuses it: `onlineGameId` is the
+game's own id from its `started` event or its `SavedOnline` (32 lowercase hex
+digits, the same on both apps), and `input.id` is null. The first save makes the
+row, every later one updates it; an older save (fewer moves, or unfinished after
+finished) leaves it as it is (docs/database.md, "Online games").
+
+`games_list` rows have `online: boolean` (the game has an online game id) and
+`onlineGameId: string | null` (`legacy-…` for an online game saved before 0.8.0).
 
 ### `online_diagnostics(id: GameId) → string`
 
@@ -273,6 +279,7 @@ type SavedOnline = {
   setup: GameSetup;
   you: Color;            // your colour in that game
   startedAt: number;     // relay ms, when the room's first game started
+  onlineGameId: string;  // that game's own id, as its `started` event gives it
 };
 ```
 
@@ -315,8 +322,10 @@ type OnlineEvent =
   | { type: "invitation"; setup: GameSetup; you: Color }
   // A game began: the first (after Join) or a rematch (colours swapped).
   // `startedAt`: relay ms when the room's first game started, the same on both
-  // apps (to key the Games row).
-  | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; startedAt: number }
+  // apps. `onlineGameId`: this game's own id (HKDF label `game <n> id`, 32 hex
+  // digits), the same on both apps; its Games row is saved under it.
+  | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; startedAt: number;
+      onlineGameId: string }
   // The whole ordered log of game `game`, sent again whenever it changes.
   | { type: "log"; game: number; entries: OnlineLogEntry[]; settled: boolean; horizon: number | null;
       friendBoard: { plies: number; board: string } | null } // the friend's position in its latest sync of this game

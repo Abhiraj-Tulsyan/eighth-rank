@@ -15,6 +15,7 @@ import {
   clickTestId,
   connectionLine,
   expectSameBoard,
+  invoke,
   mainBoard,
   type Online,
   openChat,
@@ -166,6 +167,95 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     expect((await boardIds(B)).map((g) => g.name)).toEqual([ab1, ab2]);
     expect((await boardIds(C)).map((g) => g.name)).toEqual([ac]);
   }, 300_000);
+
+  it("three apps, each on four boards (two with each friend), rematches on two of them: every game one Games row on both of its apps, under one id, through a restart", async () => {
+    online = await startOnline({ third: true });
+    const { A, B } = online;
+    const C = online.C as Seat;
+    // Six games, four boards on every app: [board, its maker (White), the joiner, the line].
+    const games: [string, Seat, Seat, Line][] = [];
+    for (const [maker, joiner, line] of [
+      [A, B, RUY],
+      [B, A, QUEENS],
+      [A, C, ENGLISH],
+      [C, A, RUY],
+      [B, C, QUEENS],
+      [C, B, ENGLISH],
+    ] as [Seat, Seat, Line][]) {
+      games.push([await startBoard(maker, joiner), maker, joiner, line]);
+    }
+    for (const [name, white, black, line] of games) await playOn(white, black, name, line.slice(0, 2), white);
+    // C is closed and opened again with its four boards going on.
+    await restart(C);
+    await waitForTestId(C.app, "online-return", 30_000);
+    await clickTestId(C.app, "online-return-button");
+    await waitForTestId(C.app, "online-game", 30_000);
+    for (const [name, white, black, line] of games) await playOn(white, black, name, line.slice(2, 4), white);
+    for (const [name, white, black] of games) await expectSameBoard(white, black, name);
+    // Rematches on the first A–B board and the first B–C board, while the others wait: Black
+    // resigns, White asks, Black accepts; the next game in the same room, colours swapped.
+    const [ab1, , , , bc1] = games as [string, Seat, Seat, Line][];
+    for (const [name, white, black] of [ab1, bc1] as [string, Seat, Seat, Line][]) {
+      await Promise.all([showBoard(white.app, name), showBoard(black.app, name)]);
+      await clickTestId(black.app, "online-resign");
+      await clickTestId(black.app, "online-resign-confirm");
+      await clickTestId(white.app, "online-card-rematch");
+      await clickTestId(black.app, "online-rematch-accept");
+      for (const app of [white.app, black.app]) {
+        await app.waitUntil(async () => (await moves(app)).length === 0, {
+          timeout: 30_000,
+          timeoutMsg: `${name}: the rematch did not start`,
+        });
+      }
+      await playOn(white, black, name, QUEENS.slice(0, 2), black);
+      await expectSameBoard(white, black, name);
+    }
+    type Row = { onlineGameId: string | null; status: string; result: string; plyCount: number };
+    const shape = (r: Row) => `${r.status} ${r.result} ${r.plyCount}`;
+    /** The app's online rows, once they are what the games played make them. */
+    const rowsOf = async (seat: Seat, want: string[]): Promise<Row[]> => {
+      let rows: Row[] = [];
+      await seat.app
+        .waitUntil(
+          async () => {
+            rows = ((await invoke<Row[]>(seat.app, "games_list", { limit: 50, offset: 0 })) ?? []).filter(
+              (r) => r.onlineGameId !== null,
+            );
+            return rows.map(shape).sort().join() === [...want].sort().join();
+          },
+          { timeout: 20_000 },
+        )
+        .catch(() => undefined);
+      return rows;
+    };
+    // Each game's row: a resigned first game, its rematch two moves in, the others four moves in.
+    const [resigned, rematch, going] = ["finished 1-0 4", "in_progress * 2", "in_progress * 4"];
+    const a = await rowsOf(A, [resigned, rematch, going, going, going]);
+    const b = await rowsOf(B, [resigned, rematch, going, resigned, rematch, going]);
+    const c = await rowsOf(C, [going, going, resigned, rematch, going]);
+    expect(a.map(shape).sort()).toEqual([resigned, rematch, going, going, going].sort());
+    expect(b.map(shape).sort()).toEqual([resigned, rematch, going, resigned, rematch, going].sort());
+    expect(c.map(shape).sort()).toEqual([going, going, resigned, rematch, going].sort());
+    // Every game under one id on both of its apps, and on no third app: eight games, eight ids.
+    const byId = (rows: Row[]) => new Map(rows.map((r) => [r.onlineGameId as string, r]));
+    const [ia, ib, ic] = [byId(a), byId(b), byId(c)];
+    const shared = (x: Map<string, Row>, y: Map<string, Row>) => [...x.keys()].filter((id) => y.has(id));
+    expect(shared(ia, ib)).toHaveLength(3);
+    expect(shared(ia, ic)).toHaveLength(2);
+    expect(shared(ib, ic)).toHaveLength(3);
+    expect(shared(ia, ib).filter((id) => ic.has(id))).toEqual([]);
+    expect(new Set([...ia.keys(), ...ib.keys(), ...ic.keys()]).size).toBe(8);
+    for (const [x, y] of [
+      [ia, ib],
+      [ia, ic],
+      [ib, ic],
+    ] as const) {
+      for (const id of shared(x, y)) {
+        expect(id).toMatch(/^[0-9a-f]{32}$/);
+        expect(shape(y.get(id) as Row), id).toBe(shape(x.get(id) as Row));
+      }
+    }
+  }, 600_000);
 
   it("E3: one board's connection is cut for 20 s while moves go on in the others: only it shows Reconnecting, then catches up", async () => {
     online = await startOnline();

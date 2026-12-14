@@ -343,7 +343,11 @@ mod tests {
         ids.push(RoomKeys::derive(&[7u8; 32], &Room::parse("7KQ2N").unwrap()).online_game_id(1));
         ids.push(RoomKeys::derive(&[8u8; 32], &room).online_game_id(1));
         let distinct: std::collections::HashSet<_> = ids.iter().collect();
-        assert_eq!(distinct.len(), ids.len(), "every game, room and secret its own id");
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "every game, room and secret its own id"
+        );
         // Not a piece of any key either.
         for game in 1..=3 {
             let id = unhex(&creator.online_game_id(game));

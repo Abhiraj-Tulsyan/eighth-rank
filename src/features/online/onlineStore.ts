@@ -160,8 +160,10 @@ export interface Session {
   you: Color;
   /** This game's setup (the creator's colour in this game). */
   setup: GameSetup;
-  /** When the room's first game started (relay ms), from the saved session: names the Games row. */
+  /** When the room's first game started (relay ms; the same on both apps): tells this room from another. */
   roomStartedAt: number | null;
+  /** This game's own id, from Rust (the same on both apps): its Games row is saved under it. */
+  onlineGameId: string;
   /** When this game began on this computer (ms), for the date in Games. */
   startedAt: number;
   /** The log's stamped messages. */
@@ -200,8 +202,6 @@ export interface Session {
   promotion: { from: SquareName; to: SquareName } | null;
   /** The last message could not be sent. */
   sendError: string | null;
-  /** The Games row, once saved. */
-  savedId: string | null;
   /** Bumped when the board must be redrawn though the position did not change. */
   boardSync: number;
   /** Online play in the room is over (nothing more comes): why. */
@@ -374,7 +374,6 @@ interface OnlineStore {
   cancelClose(): void;
   /** The person agreed: the window closes, the games stay saved and the friends see you away. */
   closeWindow(): Promise<void>;
-  setSavedId(id: GameId, game: number, rowId: string): void;
 }
 
 /** The monotonic clock think time is measured with (swappable in tests). */
@@ -548,7 +547,7 @@ function markTurn(session: Session): Session {
     : { ...session, turnKey: key };
 }
 
-function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Session {
+function newSession(game: number, role: Seat, you: Color, room: RoomSetup, onlineGameId: string): Session {
   const setup = gameSetup(room, game);
   const session: Session = {
     game,
@@ -556,6 +555,7 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     you,
     setup,
     roomStartedAt: null,
+    onlineGameId,
     startedAt: Date.now(),
     log: [],
     unstamped: [],
@@ -574,7 +574,6 @@ function newSession(game: number, role: Seat, you: Color, room: RoomSetup): Sess
     turnKey: "",
     promotion: null,
     sendError: null,
-    savedId: null,
     boardSync: 0,
     ended: null,
     flagCancelled: false,
@@ -876,16 +875,10 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     channels += 1;
     const flow = channels;
     const { saved } = g;
-    // A game returned to after a restart keeps its Games row (one from 0.7.0: the single one kept then).
-    const settings = useSettingsStore.getState().settings;
-    const single = settings.onlineSavedGame;
-    const row =
-      settings.onlineSavedGames[g.id] ??
-      (single && single.startedAt === saved.startedAt && single.game === saved.game ? single : null);
+    // Its Games row is found again by the game's id, which Rust works out again from the game's keys.
     const session = {
-      ...newSession(saved.game, saved.role, saved.you, saved.setup),
+      ...newSession(saved.game, saved.role, saved.you, saved.setup, saved.onlineGameId),
       roomStartedAt: saved.startedAt,
-      savedId: row?.id ?? null,
     };
     removeBoard(g.id);
     addBoard(g.id, { name: g.name, life: 0, flow, session });
@@ -998,10 +991,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         if (session?.game === event.game && session.role === event.role) return;
         // A new room: the last room's device notice is not shown (a rematch keeps it).
         if (!session) useCallDevicesStore.getState().dismiss();
-        // The room's start (the same on both apps) names its Games row, so a game returned to
-        // after a restart keeps it.
+        // Each game its own id from Rust (a rematch a new one): its Games row is saved under it.
         const next = {
-          ...newSession(event.game, event.role, event.you, event.setup),
+          ...newSession(event.game, event.role, event.you, event.setup, event.onlineGameId),
           roomStartedAt: event.startedAt,
         };
         patch(id, () => ({
@@ -1454,6 +1446,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
           setup: roomOf(s),
           you: s.you,
           startedAt: s.roomStartedAt ?? 0,
+          onlineGameId: s.onlineGameId,
         };
         set({ kept: [...get().kept, { id, name: b.name, saved, running: false }] });
       }
@@ -1560,10 +1553,6 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     takeUnsentChat(id) {
       const s = sessionOf(id);
       if (s?.chat.unsent) setSession(id, { ...s, chat: { ...s.chat, unsent: null } });
-    },
-
-    setSavedId(id, game, rowId) {
-      updateSession(id, game, (s) => ({ ...s, savedId: rowId }));
     },
   };
 });

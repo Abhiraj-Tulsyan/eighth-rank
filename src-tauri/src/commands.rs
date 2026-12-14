@@ -1522,7 +1522,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 5);
+        assert_eq!(info["database"]["schemaVersion"], 6);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1889,8 +1889,12 @@ mod ipc_tests {
         assert_eq!(list[0]["status"], "finished");
         // The plain save never takes an online game, and an id must be well made.
         assert_eq!(
-            invoke(&app, "games_save", json!({ "input": game(2, "in_progress", "*") }))
-                .unwrap_err()["kind"],
+            invoke(
+                &app,
+                "games_save",
+                json!({ "input": game(2, "in_progress", "*") })
+            )
+            .unwrap_err()["kind"],
             "invalidInput"
         );
         assert_eq!(

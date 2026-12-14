@@ -77,6 +77,7 @@ Added since:
 | 3 | `0003_board_vision.sql` | `vision_sessions` (one row per Board vision session: drill, the side setting (`white`, `black`, or `random` for a side drawn per question), coordinates, length, start and end) and `vision_answers` (one row per answer: the side the board was seen from for it (`white` or `black`), what was asked, the first answer, right or wrong, the time). Progress "as White" or "as Black" counts answers by their own side. |
 | 4 | `0004_my_puzzles.sql` | `personal_puzzles` (your mistakes become your puzzles: one row per puzzle made by the game review) and `personal_puzzle_reviews` (one row per try at one). See [Your puzzles](#your-puzzles-schema-4). |
 | 5 | `0005_custom_puzzles.sql` | `custom_puzzles`: the puzzles you make yourself (Puzzles → Made by you). See [Puzzles you make](#puzzles-you-make-schema-5). |
+| 6 | `0006_online_game_id.sql` | `games.online_game_id`: an online game's own id, the same on both players' computers; its row is found by it. See [Online games](#online-games-schema-6). |
 
 ### Your puzzles (schema 4)
 
@@ -170,6 +171,35 @@ Lessons and sharing will send puzzles in this form; no screen uses it yet.
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,
 `opening_reviews`, `lesson_progress`, `position_evals`.
+
+### Online games (schema 6)
+
+An online game is saved on both players' computers, each in its own Games.
+It is saved again and again (after each move, after a restart, by a game
+that started again after a problem), and since 0.8.0 one person plays up to
+ten at once, so its row is found by something that never changes and that
+both apps agree on:
+
+- **`online_game_id`**: the game's own id, 16 bytes of HKDF output under the
+  label `game <n> id` from the secret the two apps share for the room
+  (docs/online-play.md §4), as 32 lowercase hex digits. The same on both
+  computers, a new one for every game (a rematch too); it tells nothing about
+  any key and is never sent anywhere. NULL for every game that is not online.
+- **One row per game:** a unique index on the column. `games_save_online(input,
+  onlineGameId)` makes the row at the first save and updates it after; an
+  online game never names its row by the row's id. A save with fewer moves than
+  the row, or one that would make a finished game unfinished again, leaves the
+  row as it is (saves of one game can overlap after a restart).
+- **The database itself keeps it true**, whatever code writes: its triggers
+  refuse an online game (`engine_setup` saying `"opponent":"online"`) without
+  the id, any other game with one, an id that is not 32 lowercase hex digits,
+  and any change to the id once set. `games_save` refuses an online game.
+- **Saved before 0.8.0:** online games had no id; the migration gives each a
+  placeholder, `legacy-<row id>`, so it stays marked Online. 0.8.0 does not go
+  on with a game half played in 0.7.0: it stays in Games as it was.
+- `games_list` gives `online` (the column is set) and `onlineGameId`. The game
+  continued at start (`games_latest_unfinished`) is the latest unfinished game
+  against the computer, never a newer one of another kind.
 
 ## Migration rules
 

@@ -54,6 +54,5 @@ export function oneBoard() {
     pressChat: (action: ChatAction) => s.pressChat(gameId, action),
     setChatExpanded: (expanded: boolean) => s.setChatExpanded(id, expanded),
     takeUnsentChat: () => s.takeUnsentChat(id),
-    setSavedId: (game: number, rowId: string) => s.setSavedId(id, game, rowId),
   };
 }

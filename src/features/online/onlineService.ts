@@ -10,15 +10,16 @@
  *   this computer: a "two_player" row whose setup says
  *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
  *   and Black stored as "You" and "Friend", the PGN with TimeControl and the
- *   clocks. No database change. Aborted games are not kept; a game decided by
- *   a flag or an abort is saved finished only once that is final.
+ *   clocks. Every save names the game by its online game id (from Rust, the
+ *   same on both apps), so a game has one row, after a restart too
+ *   (docs/database.md, schema 6). Aborted games are not kept; a game decided
+ *   by a flag or an abort is saved finished only once that is final.
  * - At start: the games saved to return to.
  * - Closing the window during an online game: Rust holds it and tells the
  *   window, which asks first (`OnlineCloseConfirm`).
  */
 import { describeOutcome, outcomeOf, resultOf } from "@/features/game/game";
 import { gameToPgn } from "@/features/game/pgn";
-import { useSettingsStore } from "@/features/settings/settingsStore";
 import { commands, type GameInput } from "@/lib/bindings";
 import { type GameId, online } from "./backend";
 import { sideToMove } from "./log";
@@ -61,7 +62,8 @@ export function onlineGameInput(session: Session): GameInput | null {
           ? endMessage(session.ended, true)
           : null;
   return {
-    id: session.savedId,
+    // Never a row's id: the row is found by the game's online game id.
+    id: null,
     status: outcome ? "finished" : "in_progress",
     mode: "two_player",
     white: players.white,
@@ -87,7 +89,7 @@ export function onlineGameInput(session: Session): GameInput | null {
 }
 
 export interface OnlineServiceDeps {
-  save?: (input: GameInput) => Promise<string>;
+  save?: (input: GameInput, onlineGameId: string) => Promise<string>;
 }
 
 /**
@@ -96,13 +98,14 @@ export interface OnlineServiceDeps {
  * saved); returns how to stop them.
  */
 export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
-  const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
+  const save =
+    deps.save ?? ((input: GameInput, onlineGameId: string) => commands.gamesSaveOnline(input, onlineGameId));
   const store = useOnlineStore;
 
   // --- Saving: one at a time per board; what changed meanwhile is saved right after. ---
   const saves = new Map<
     GameId,
-    { saving: boolean; again: boolean; last: { game: number; json: string } | null }
+    { saving: boolean; again: boolean; last: { onlineGameId: string; json: string } | null }
   >();
   async function flush(id: GameId): Promise<void> {
     const state = saves.get(id) ?? { saving: false, again: false, last: null };
@@ -115,24 +118,13 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     if (!session) return;
     const input = onlineGameInput(session);
     if (!input) return;
-    const json = JSON.stringify({ ...input, id: null });
-    if (state.last?.game === session.game && state.last.json === json) return;
+    const { onlineGameId } = session;
+    const json = JSON.stringify(input);
+    if (state.last?.onlineGameId === onlineGameId && state.last.json === json) return;
     state.saving = true;
     try {
-      const rowId = await save(input);
-      state.last = { game: session.game, json };
-      if (session.savedId === null) {
-        store.getState().setSavedId(id, session.game, rowId);
-        if (session.roomStartedAt !== null) {
-          const row = { startedAt: session.roomStartedAt, game: session.game, id: rowId };
-          const settings = useSettingsStore.getState();
-          // Each game its own row (at most the ten games Rust holds, newest kept).
-          // The single `onlineSavedGame` is only read: it names the row of a game
-          // moved from 0.7.0, which a new game must never take.
-          const rows = Object.entries({ ...settings.settings.onlineSavedGames, [id]: row }).slice(-10);
-          void settings.update("onlineSavedGames", Object.fromEntries(rows));
-        }
-      }
+      await save(input, onlineGameId);
+      state.last = { onlineGameId, json };
     } catch (err) {
       console.warn("the online game could not be saved:", err);
     } finally {

@@ -626,16 +626,31 @@ mod tests {
         // window gives (after a restart too), never the row's id.
         let mut end = online_game("finished", "1-0", 7);
         end.termination = Some("Checkmate — White wins".into());
-        assert_eq!(save_online(&conn, &end, ONLINE_ID, NOW + 5_000).unwrap(), row);
-        assert_eq!(save_online(&conn, &end, ONLINE_ID, NOW + 6_000).unwrap(), row, "the same save twice");
+        assert_eq!(
+            save_online(&conn, &end, ONLINE_ID, NOW + 5_000).unwrap(),
+            row
+        );
+        assert_eq!(
+            save_online(&conn, &end, ONLINE_ID, NOW + 6_000).unwrap(),
+            row,
+            "the same save twice"
+        );
         let got = get(&conn, &row).unwrap();
-        assert_eq!((got.status.as_str(), got.result.as_str(), got.ply_count), ("finished", "1-0", 7));
+        assert_eq!(
+            (got.status.as_str(), got.result.as_str(), got.ply_count),
+            ("finished", "1-0", 7)
+        );
         assert_eq!(got.termination.as_deref(), Some("Checkmate — White wins"));
         assert_eq!(got.created_at, NOW, "created_at is kept");
         assert_eq!(got.updated_at, NOW + 6_000);
         // A rematch is another game: its own id, its own row.
-        let rematch =
-            save_online(&conn, &online_game("in_progress", "*", 2), REMATCH_ID, NOW + 7_000).unwrap();
+        let rematch = save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            REMATCH_ID,
+            NOW + 7_000,
+        )
+        .unwrap();
         assert_ne!(rematch, row);
         let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0)
             .unwrap()
@@ -657,25 +672,56 @@ mod tests {
         let row = save_online(&conn, &online_game("in_progress", "*", 10), ONLINE_ID, NOW).unwrap();
         // Fewer moves (a save that was overtaken): left out, the row's id given back.
         assert_eq!(
-            save_online(&conn, &online_game("in_progress", "*", 8), ONLINE_ID, NOW + 1).unwrap(),
+            save_online(
+                &conn,
+                &online_game("in_progress", "*", 8),
+                ONLINE_ID,
+                NOW + 1
+            )
+            .unwrap(),
             row
         );
         let got = get(&conn, &row).unwrap();
-        assert_eq!((got.ply_count, got.pgn.as_str(), got.updated_at), (10, "{10 plies} *", NOW));
+        assert_eq!(
+            (got.ply_count, got.pgn.as_str(), got.updated_at),
+            (10, "{10 plies} *", NOW)
+        );
         // More moves: saved.
-        save_online(&conn, &online_game("in_progress", "*", 11), ONLINE_ID, NOW + 2).unwrap();
+        save_online(
+            &conn,
+            &online_game("in_progress", "*", 11),
+            ONLINE_ID,
+            NOW + 2,
+        )
+        .unwrap();
         assert_eq!(get(&conn, &row).unwrap().ply_count, 11);
         // Once finished, never unfinished again, with as many moves or more.
-        save_online(&conn, &online_game("finished", "0-1", 11), ONLINE_ID, NOW + 3).unwrap();
+        save_online(
+            &conn,
+            &online_game("finished", "0-1", 11),
+            ONLINE_ID,
+            NOW + 3,
+        )
+        .unwrap();
         for plies in [11, 12] {
             assert_eq!(
-                save_online(&conn, &online_game("in_progress", "*", plies), ONLINE_ID, NOW + 4)
-                    .unwrap(),
+                save_online(
+                    &conn,
+                    &online_game("in_progress", "*", plies),
+                    ONLINE_ID,
+                    NOW + 4
+                )
+                .unwrap(),
                 row
             );
             let got = get(&conn, &row).unwrap();
             assert_eq!(
-                (got.status.as_str(), got.result.as_str(), got.ply_count, got.updated_at),
+                (
+                    got.status.as_str(),
+                    got.result.as_str(),
+                    got.ply_count,
+                    got.updated_at
+                ),
                 ("finished", "0-1", 11, NOW + 3),
                 "{plies}"
             );
@@ -703,17 +749,31 @@ mod tests {
         ] {
             let err = save_online(&conn, &online_game("in_progress", "*", 2), id, NOW).unwrap_err();
             assert!(matches!(err, AppError::InvalidInput(_)), "{id:?}: {err}");
-            assert!(err.to_string().contains("not an online game id"), "{id:?}: {err}");
+            assert!(
+                err.to_string().contains("not an online game id"),
+                "{id:?}: {err}"
+            );
         }
         // Only an online game, found by its id alone.
         let cases: Vec<(&str, Breakage)> = vec![
-            ("row id", Box::new(|g| g.id = Some(uuid::Uuid::now_v7().to_string()))),
-            ("only an online game", Box::new(|g| g.mode = "vs_engine".into())),
+            (
+                "row id",
+                Box::new(|g| g.id = Some(uuid::Uuid::now_v7().to_string())),
+            ),
             (
                 "only an online game",
-                Box::new(|g| g.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into())),
+                Box::new(|g| g.mode = "vs_engine".into()),
             ),
-            ("only an online game", Box::new(|g| g.engine_setup_json = None)),
+            (
+                "only an online game",
+                Box::new(|g| {
+                    g.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into())
+                }),
+            ),
+            (
+                "only an online game",
+                Box::new(|g| g.engine_setup_json = None),
+            ),
             (
                 "only an online game",
                 Box::new(|g| g.engine_setup_json = Some(r#"{"opponent":"ONLINE"}"#.into())),
@@ -724,7 +784,10 @@ mod tests {
             let mut g = online_game("in_progress", "*", 2);
             change(&mut g);
             let err = save_online(&conn, &g, ONLINE_ID, NOW).unwrap_err();
-            assert!(matches!(err, AppError::InvalidInput(_)), "{expected}: {err}");
+            assert!(
+                matches!(err, AppError::InvalidInput(_)),
+                "{expected}: {err}"
+            );
             assert!(err.to_string().contains(expected), "{expected}: {err}");
         }
         assert_eq!(count(&conn).unwrap(), 0);
@@ -739,11 +802,25 @@ mod tests {
             let err = result.expect_err(what).to_string();
             assert!(err.contains("online_game_id"), "{what}: {err}");
         };
-        refused(insert_raw(&conn, "a", Some(ONLINE), None), "an online game without its id");
-        refused(insert_raw(&conn, "a", Some(HERE), Some(ONLINE_ID)), "an id on a game here");
-        refused(insert_raw(&conn, "a", None, Some(ONLINE_ID)), "an id on a game with no setup");
         refused(
-            insert_raw(&conn, "a", Some(r#"{"opponent":"ONLINE"}"#), Some(ONLINE_ID)),
+            insert_raw(&conn, "a", Some(ONLINE), None),
+            "an online game without its id",
+        );
+        refused(
+            insert_raw(&conn, "a", Some(HERE), Some(ONLINE_ID)),
+            "an id on a game here",
+        );
+        refused(
+            insert_raw(&conn, "a", None, Some(ONLINE_ID)),
+            "an id on a game with no setup",
+        );
+        refused(
+            insert_raw(
+                &conn,
+                "a",
+                Some(r#"{"opponent":"ONLINE"}"#),
+                Some(ONLINE_ID),
+            ),
             "an id on a setup that only looks online",
         );
         let accented = format!("{}ü", &ONLINE_ID[..31]);
@@ -756,9 +833,15 @@ mod tests {
             refused(insert_raw(&conn, "a", Some(ONLINE), Some(bad)), bad);
         }
         // Games that are not online: no id, as many as there are.
-        for (i, setup) in [None, Some(HERE), Some(r#"{"level":4}"#), Some("[1,2]"), Some("null")]
-            .into_iter()
-            .enumerate()
+        for (i, setup) in [
+            None,
+            Some(HERE),
+            Some(r#"{"level":4}"#),
+            Some("[1,2]"),
+            Some("null"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             insert_raw(&conn, &format!("plain{i}"), setup, None).unwrap();
         }
@@ -770,20 +853,31 @@ mod tests {
         // An online game's id never changes or goes; no other game gets one.
         let update = |sql: String| conn.execute(&sql, []);
         refused(
-            update(format!("UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'on'")),
+            update(format!(
+                "UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'on'"
+            )),
             "a changed id",
         );
-        refused(update("UPDATE games SET online_game_id = NULL WHERE id = 'on'".into()), "a cleared id");
         refused(
-            update(format!("UPDATE games SET engine_setup = '{HERE}' WHERE id = 'on'")),
+            update("UPDATE games SET online_game_id = NULL WHERE id = 'on'".into()),
+            "a cleared id",
+        );
+        refused(
+            update(format!(
+                "UPDATE games SET engine_setup = '{HERE}' WHERE id = 'on'"
+            )),
             "an online game made a game here",
         );
         refused(
-            update(format!("UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'plain1'")),
+            update(format!(
+                "UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'plain1'"
+            )),
             "a game here made online",
         );
         refused(
-            update(format!("UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'plain1'")),
+            update(format!(
+                "UPDATE games SET online_game_id = '{REMATCH_ID}' WHERE id = 'plain1'"
+            )),
             "an id given to a game here",
         );
         refused(
@@ -793,9 +887,15 @@ mod tests {
             "a game here turned online, id and all",
         );
         // Everything else of an online game may change: its moves, its end.
-        update("UPDATE games SET status = 'finished', result = '1-0', ply_count = 9 WHERE id = 'on'".into())
-            .unwrap();
-        update(format!("UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'on'")).unwrap();
+        update(
+            "UPDATE games SET status = 'finished', result = '1-0', ply_count = 9 WHERE id = 'on'"
+                .into(),
+        )
+        .unwrap();
+        update(format!(
+            "UPDATE games SET engine_setup = '{ONLINE}' WHERE id = 'on'"
+        ))
+        .unwrap();
         // And the plain save cannot reach an online game's row by its row id.
         let row = save_online(&conn, &online_game("in_progress", "*", 2), REMATCH_ID, NOW).unwrap();
         let mut by_row_id = input("finished", "1-0");
@@ -803,7 +903,10 @@ mod tests {
         let err = save(&conn, &by_row_id, NOW + 1).unwrap_err();
         assert!(err.to_string().contains("online_game_id"), "{err}");
         let kept = get(&conn, &row).unwrap();
-        assert_eq!((kept.mode.as_str(), kept.status.as_str()), ("two_player", "in_progress"));
+        assert_eq!(
+            (kept.mode.as_str(), kept.status.as_str()),
+            ("two_player", "in_progress")
+        );
     }
 
     #[test]
@@ -811,7 +914,13 @@ mod tests {
         let conn = migrated_memory_db();
         let computer = save(&conn, &input("in_progress", "*"), NOW).unwrap();
         // Newer unfinished games of other kinds never hide it.
-        save_online(&conn, &online_game("in_progress", "*", 4), ONLINE_ID, NOW + 10).unwrap();
+        save_online(
+            &conn,
+            &online_game("in_progress", "*", 4),
+            ONLINE_ID,
+            NOW + 10,
+        )
+        .unwrap();
         let mut here = input("in_progress", "*");
         here.mode = "two_player".into();
         here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());

@@ -781,6 +781,7 @@ describe("the game", () => {
         you: "white",
         setup: { timeControl: { minutes: 5, increment: 3 }, creatorColor: "white" },
         startedAt: 1,
+        onlineGameId: "9f86d081884c7d659a2feaa0c55ad015",
       },
       store().flow,
     );
@@ -874,12 +875,11 @@ describe("leaving and coming back", () => {
     await store().loadSaved();
     const saved = store().saved;
     expect(saved).toMatchObject({ role: "creator", game: 1, you: "white" });
-    await useSettingsStore
-      .getState()
-      .update("onlineSavedGame", { startedAt: saved?.startedAt ?? 0, game: 1, id: "row-7" });
     await store().returnToGame();
     await settle(40);
-    expect(session().savedId).toBe("row-7");
+    // Its row is found again by the game's id, as Rust gives it.
+    expect(saved?.onlineGameId).toMatch(/^[0-9a-f]{32}$/);
+    expect(session().onlineGameId).toBe(saved?.onlineGameId);
     expect(sans()).toEqual(["e4", "e5"]);
     expect(store().connection.state).toBe("connected");
     expect(hooks.calls().resume).toBe(1);
@@ -1426,18 +1426,15 @@ describe("several games in Rust, one shown here (docs/online-multi-game-plan.md,
         return real.resume(gid, onEvent);
       },
     });
-    // Its row was saved under its id (the single 0.7.0 setting names another game).
-    await useSettingsStore.getState().update("onlineSavedGames", {
-      [id]: { startedAt: game?.saved?.startedAt ?? 0, game: 1, id: "row-9" },
-    });
-    await useSettingsStore.getState().update("onlineSavedGame", { startedAt: 1, game: 1, id: "row-other" });
     await store().loadSaved();
     await settle(60);
     // Followed at once, hidden: its moves, its row, and an update waits for it.
     expect(asked).toEqual([id]);
     expect(store().gameId).toBe(id);
     expect(session().hidden).toBe(true);
-    expect(session().savedId).toBe("row-9");
+    // Its own Games row: found by the game's id, as Rust gives it.
+    expect(game?.saved?.onlineGameId).toMatch(/^[0-9a-f]{32}$/);
+    expect(session().onlineGameId).toBe(game?.saved?.onlineGameId);
     expect(sans()).toEqual(["e4", "e5"]);
     expect(onlineGameInProgress(store())).toBe(true);
     await store().returnToGame();

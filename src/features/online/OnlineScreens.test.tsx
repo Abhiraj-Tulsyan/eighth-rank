@@ -1292,6 +1292,7 @@ describe("Games", () => {
       createdAt: 1,
       updatedAt: 1,
       online,
+      onlineGameId: online ? "9f86d081884c7d659a2feaa0c55ad015" : null,
     });
     mockAppCommands({
       appInfo: () => ({

@@ -79,6 +79,7 @@ import {
   type AppInfo_Serialize,
   type CustomPuzzle_Serialize,
   type CustomPuzzleInput_Deserialize,
+  type GameInput_Deserialize,
   type GameRecord_Serialize,
   mockCommands,
   type PersonalPuzzle_Serialize,
@@ -194,6 +195,34 @@ export function installE2eMocks(): void {
   // (otherwise it would cover every test's first screen).
   if (params.get("firstrun") !== "1") settings.set("blindfold.voiceOffered", "true");
   const games = new Map<string, GameRecord_Serialize>();
+  /** As the database (schema 6): each online game's row id and its online game id. */
+  const onlineIds = new Map<string, string>();
+  const isOnlineSetup = (json: string | null | undefined): boolean => {
+    try {
+      return JSON.parse(json ?? "null")?.opponent === "online";
+    } catch {
+      return false;
+    }
+  };
+  const putGame = (id: string, input: GameInput_Deserialize): string => {
+    const now = Date.now();
+    games.set(id, {
+      id,
+      status: input.status,
+      mode: input.mode,
+      white: input.white,
+      black: input.black,
+      engineSetupJson: input.engineSetupJson ?? null,
+      startFen: input.startFen ?? null,
+      pgn: input.pgn,
+      result: input.result,
+      termination: input.termination ?? null,
+      plyCount: input.plyCount,
+      createdAt: games.get(id)?.createdAt ?? now,
+      updatedAt: now,
+    });
+    return id;
+  };
   const solvedPuzzles = new Set<string>();
   let nextId = 1;
   // Board vision: sessions newest last, each with its answers.
@@ -296,25 +325,49 @@ export function installE2eMocks(): void {
         : []),
     ],
     gamesSave: ({ input }) => {
-      const now = Date.now();
-      const id = input.id ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
-      const old = games.get(id);
-      games.set(id, {
-        id,
-        status: input.status,
-        mode: input.mode,
-        white: input.white,
-        black: input.black,
-        engineSetupJson: input.engineSetupJson ?? null,
-        startFen: input.startFen ?? null,
-        pgn: input.pgn,
-        result: input.result,
-        termination: input.termination ?? null,
-        plyCount: input.plyCount,
-        createdAt: old?.createdAt ?? now,
-        updatedAt: now,
-      });
-      return id;
+      // As Rust: an online game is saved only under its online game id.
+      if (isOnlineSetup(input.engineSetupJson)) {
+        throw {
+          kind: "invalidInput",
+          message: "invalid input: an online game is saved with its online game id",
+        };
+      }
+      if (input.id && onlineIds.has(input.id)) {
+        throw {
+          kind: "database",
+          message: "an online game keeps its online_game_id, and only an online game has one",
+        };
+      }
+      return putGame(input.id ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`, input);
+    },
+    gamesSaveOnline: ({ input, onlineGameId }) => {
+      if (!/^[0-9a-f]{32}$/.test(onlineGameId)) {
+        throw {
+          kind: "invalidInput",
+          message: `invalid input: not an online game id: ${JSON.stringify(onlineGameId)}`,
+        };
+      }
+      if (input.id != null) {
+        throw {
+          kind: "invalidInput",
+          message: "invalid input: an online game's row is found by its online game id",
+        };
+      }
+      if (input.mode !== "two_player" || !isOnlineSetup(input.engineSetupJson)) {
+        throw { kind: "invalidInput", message: "invalid input: only an online game has an online game id" };
+      }
+      const row = [...onlineIds].find(([, gid]) => gid === onlineGameId)?.[0];
+      const old = row === undefined ? undefined : games.get(row);
+      // An older save never overwrites a newer one.
+      if (
+        old &&
+        (input.plyCount < old.plyCount || (old.status === "finished" && input.status === "in_progress"))
+      ) {
+        return old.id;
+      }
+      const id = row ?? `00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`;
+      onlineIds.set(id, onlineGameId);
+      return putGame(id, input);
     },
     gamesList: ({ limit, offset }) =>
       [...games.values()]
@@ -331,14 +384,8 @@ export function installE2eMocks(): void {
           plyCount: g.plyCount,
           createdAt: g.createdAt,
           updatedAt: g.updatedAt,
-          // As Rust reads it: a setup saying {"opponent":"online", …}.
-          online: (() => {
-            try {
-              return JSON.parse(g.engineSetupJson ?? "null")?.opponent === "online";
-            } catch {
-              return false;
-            }
-          })(),
+          online: onlineIds.has(g.id),
+          onlineGameId: onlineIds.get(g.id) ?? null,
         })),
     gamesGet: ({ id }) => {
       const game = games.get(id);
@@ -347,9 +394,12 @@ export function installE2eMocks(): void {
     },
     gamesLatestUnfinished: () =>
       [...games.values()]
-        .filter((g) => g.status === "in_progress")
+        .filter((g) => g.status === "in_progress" && g.mode === "vs_engine")
         .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
-    gamesDelete: ({ id }) => games.delete(id),
+    gamesDelete: ({ id }) => {
+      onlineIds.delete(id);
+      return games.delete(id);
+    },
     gamesCountOlderThan: () => 0,
     gamesPurgeOlderThan: () => 0,
     // Puzzles: a tiny set, unsolved first (like the real store).

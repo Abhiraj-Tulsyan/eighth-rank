@@ -125,29 +125,6 @@ describe("settingsFromEntries", () => {
     expect(read("play.online.color", '"green"').onlineColor).toBe("random");
   });
 
-  it("validates the Games row of the online game going on", () => {
-    const row = (valueJson: string) =>
-      settingsFromEntries([{ key: "play.online.savedGame", valueJson }]).onlineSavedGame;
-    expect(DEFAULT_SETTINGS.onlineSavedGame).toBeNull();
-    expect(row('{"startedAt":1765000000000,"game":2,"id":"0193-abc"}')).toEqual({
-      startedAt: 1765000000000,
-      game: 2,
-      id: "0193-abc",
-    });
-    expect(row("null")).toBeNull();
-    for (const bad of [
-      '{"startedAt":"x","game":1,"id":"a"}',
-      '{"startedAt":1,"game":0,"id":"a"}',
-      '{"startedAt":1,"game":1.5,"id":"a"}',
-      '{"startedAt":1,"game":1,"id":""}',
-      `{"startedAt":1,"game":1,"id":"${"x".repeat(65)}"}`,
-      '{"startedAt":1,"game":1}',
-      '"row"',
-    ]) {
-      expect(row(bad), bad).toBeNull();
-    }
-  });
-
   it("keeps database keys stable", () => {
     // Changing a key would silently reset users' settings after an update.
     expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
@@ -162,8 +139,6 @@ describe("settingsFromEntries", () => {
       friendTurnBoard: "play.friend.turnBoard",
       onlineTimeControl: "play.online.timeControl",
       onlineColor: "play.online.color",
-      onlineSavedGame: "play.online.savedGame",
-      onlineSavedGames: "play.online.savedGames",
       showEvalBar: "display.evalBar",
       showEngineLines: "display.engineLines",
       engineLineCount: "analysis.lines",

@@ -1932,6 +1932,83 @@ fn started_games(app: &App, id: &GameId) -> Vec<u32> {
         .collect()
 }
 
+/// Each game's own id (its Games row is saved under it, docs/database.md
+/// schema 6): the same on both apps; another for another game between the
+/// same two apps, and for a rematch; the same again after a restart.
+#[tokio::test(start_paused = true)]
+async fn both_apps_have_the_same_id_for_a_game_a_rematch_its_own_and_a_restart_the_same() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let pairs = games(&a, &b, 2).await;
+        let ids_of = |app: &App, id: &GameId| -> Vec<(u32, String)> {
+            app.events_of(id)
+                .iter()
+                .filter_map(|e| match e {
+                    OnlineEvent::Started {
+                        game,
+                        online_game_id,
+                        ..
+                    } => Some((*game, online_game_id.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        until("both games started on both", 10_000, || {
+            pairs
+                .iter()
+                .all(|p| !ids_of(&a, &p.0).is_empty() && !ids_of(&b, &p.1).is_empty())
+        })
+        .await;
+        let first = ids_of(&a, &pairs[0].0)[0].clone();
+        let other = ids_of(&a, &pairs[1].0)[0].clone();
+        assert!(crate::db::games::is_online_game_id(&first.1), "{first:?}");
+        assert_eq!(ids_of(&b, &pairs[0].1)[0], first, "the same on both apps");
+        assert_eq!(ids_of(&b, &pairs[1].1)[0], other);
+        assert_ne!(first.1, other.1, "two games of the same two apps, two ids");
+        // A rematch: game 2 of the room, a new id, the same on both.
+        play(&a, &b, &pairs[0], 0, "e2e4").await;
+        a.online
+            .send(&pairs[0].0, OnlineMessage::Resign)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        a.online
+            .send(&pairs[0].0, OnlineMessage::RematchOffer)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        b.online
+            .send(&pairs[0].1, OnlineMessage::RematchAccept)
+            .await
+            .unwrap();
+        until("the rematch on both", 10_000, || {
+            ids_of(&a, &pairs[0].0).len() == 2 && ids_of(&b, &pairs[0].1).len() == 2
+        })
+        .await;
+        let rematch = ids_of(&a, &pairs[0].0)[1].clone();
+        assert_eq!(rematch.0, 2);
+        assert_eq!(ids_of(&b, &pairs[0].1)[1], rematch);
+        assert!(rematch.1 != first.1 && rematch.1 != other.1);
+        // A restart: worked out again from the keys in the game's file.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let a = a.restarted(seeded_config(0)).await;
+        let listed = a.online.games(&a.env()).await;
+        let saved = listed
+            .iter()
+            .find(|g| g.id == pairs[0].0)
+            .and_then(|g| g.saved.clone())
+            .expect("the game is kept");
+        assert_eq!((saved.game, saved.online_game_id), rematch);
+        a.resume(&pairs[0].0).await.unwrap();
+        until("started again, under the same id", 10_000, || {
+            ids_of(&a, &pairs[0].0).last() == Some(&rematch)
+        })
+        .await;
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn rematches_crossing_two_rooms_at_once_start_only_in_their_own_rooms() {
     within("the test", 600_000, async {

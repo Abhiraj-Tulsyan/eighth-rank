@@ -20,6 +20,11 @@ export const commands = {
 	enginesList: (options?: InvokeOptions) => __TAURI_INVOKE<EngineRecord[]>("engines_list", undefined, options),
 	/** Saves a game (new when `id` is empty) and returns its id. */
 	gamesSave: (input: GameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save", { input }, options),
+	/**
+	 * Saves an online game under its online game id (the same on both apps)
+	 * and returns its row's id: the game's one row, made by the first save.
+	 */
+	gamesSaveOnline: (input: GameInput_Deserialize, onlineGameId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("games_save_online", { input, onlineGameId }, options),
 	/** Saved games, most recently played first. */
 	gamesList: (limit: number, offset: number, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset }, options),
 	/** One saved game with its moves (PGN). */
@@ -774,8 +779,8 @@ export type GameEvent_Serialize = {
 
 /**
  *  Names one online game on this computer: 128 random bits, as 32 lowercase
- *  hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create,
- *  Join or the move of a 0.7.0 file; it names the game's file and keys every
+ *  hex digits (docs/online-multi-game-plan.md §5.1). Made by Rust at Create
+ *  or Join; it names the game's file and keys every
  *  map. Never sent to the relay or the friend, never in a report; not a
  *  secret, and not the room (rooms are freed and come back; an id never does).
  */
@@ -885,11 +890,13 @@ export type GameSummary_Deserialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
-	/**
-	 *  A game with a friend online (its setup says `"opponent":"online"`,
-	 *  docs/online-play.md §12; no migration).
-	 */
+	/**  A game with a friend online: it has an online game id. */
 	online: boolean,
+	/**
+	 *  The id both players' apps have for this online game (32 hex digits;
+	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
+	 */
+	onlineGameId?: string | null,
 };
 
 /**  A row of the games list (no moves). */
@@ -904,11 +911,13 @@ export type GameSummary_Serialize = {
 	plyCount: number,
 	createdAt: number,
 	updatedAt: number,
-	/**
-	 *  A game with a friend online (its setup says `"opponent":"online"`,
-	 *  docs/online-play.md §12; no migration).
-	 */
+	/**  A game with a friend online: it has an online game id. */
 	online: boolean,
+	/**
+	 *  The id both players' apps have for this online game (32 hex digits;
+	 *  `legacy-…` for one saved before 0.8.0); `None` for every other game.
+	 */
+	onlineGameId: string | null,
 };
 
 /**
@@ -1113,9 +1122,14 @@ export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
 export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
- *  apps; keys the Games row).
+ *  apps).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
+startedAt: number; 
+/**
+ *  This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+ *  its Games row is saved under it.
+ */
+onlineGameId: string } | { type: "log"; game: number; entries: OnlineLogEntry_Deserialize[]; settled: boolean; horizon?: number | null; 
 /**
  *  The friend's position in its latest `sync` of this game (protocol
  *  2): the window compares it with its own board after as many moves.
@@ -1163,9 +1177,14 @@ lost: boolean; since: number } |
 export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
- *  apps; keys the Games row).
+ *  apps).
  */
-startedAt: number } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
+startedAt: number; 
+/**
+ *  This game's own id, the same on both apps (`RoomKeys::online_game_id`):
+ *  its Games row is saved under it.
+ */
+onlineGameId: string } | { type: "log"; game: number; entries: OnlineLogEntry_Serialize[]; settled: boolean; horizon: number | null; 
 /**
  *  The friend's position in its latest `sync` of this game (protocol
  *  2): the window compares it with its own board after as many moves.
@@ -1599,6 +1618,8 @@ export type SavedOnline = {
 	setup: GameSetup,
 	you: Color,
 	startedAt: number,
+	/**  The current game's own id, as its `started` event gives it. */
+	onlineGameId: string,
 };
 
 /**  Where a sent message went. */
@@ -1869,6 +1890,7 @@ export type MockCommandHandlers = {
     settingsSet: (args: { key: string; valueJson: string }) => null | Promise<null>,
     enginesList: () => EngineRecord[] | Promise<EngineRecord[]>,
     gamesSave: (args: { input: GameInput_Deserialize }) => string | Promise<string>,
+    gamesSaveOnline: (args: { input: GameInput_Deserialize; onlineGameId: string }) => string | Promise<string>,
     gamesList: (args: { limit: number; offset: number }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
     gamesGet: (args: { id: string }) => GameRecord_Serialize | Promise<GameRecord_Serialize>,
     gamesLatestUnfinished: () => GameRecord_Serialize | null | Promise<GameRecord_Serialize | null>,
@@ -2022,6 +2044,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "settings_set": calls.push({ command: "settingsSet", args }); return mockCommandHandler(mockHandlers.settingsSet, "settings_set", args);
             case "engines_list": calls.push({ command: "enginesList", args }); return mockCommandHandler(mockHandlers.enginesList, "engines_list", args);
             case "games_save": calls.push({ command: "gamesSave", args }); return mockCommandHandler(mockHandlers.gamesSave, "games_save", args);
+            case "games_save_online": calls.push({ command: "gamesSaveOnline", args }); return mockCommandHandler(mockHandlers.gamesSaveOnline, "games_save_online", args);
             case "games_list": calls.push({ command: "gamesList", args }); return mockCommandHandler(mockHandlers.gamesList, "games_list", args);
             case "games_get": calls.push({ command: "gamesGet", args }); return mockCommandHandler(mockHandlers.gamesGet, "games_get", args);
             case "games_latest_unfinished": calls.push({ command: "gamesLatestUnfinished", args }); return mockCommandHandler(mockHandlers.gamesLatestUnfinished, "games_latest_unfinished", args);

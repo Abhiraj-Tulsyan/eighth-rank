@@ -237,6 +237,15 @@ interface Room {
   seq: Record<Seat, number>;
 }
 
+/**
+ * A game's online game id, as Rust derives it from the room's secret and the
+ * game's number: here from the board's id and the number (32 hex digits, one
+ * per game, a rematch a new one).
+ */
+function onlineGameIdOf(board: GameId, room: Room): string {
+  return `${room.game.toString(16).padStart(8, "0")}${board.slice(8)}`;
+}
+
 /** One game, as Rust's task for it holds it. */
 interface MockGame {
   id: GameId;
@@ -472,6 +481,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
       you: you(r),
       setup: r.setup,
       startedAt: r.startedAt,
+      onlineGameId: onlineGameIdOf(g.id, r),
     });
     emitLog(g);
     emit(g, { type: "call", call: { ...g.call } });
@@ -816,6 +826,7 @@ export function installOnlineMock(params: URLSearchParams): { backend: OnlineBac
           setup: r.setup,
           you: you(r),
           startedAt: r.startedAt,
+          onlineGameId: onlineGameIdOf(g.id, r),
         };
         // A game saved at start reconnects by itself in Rust (running); a kept one does not.
         return {

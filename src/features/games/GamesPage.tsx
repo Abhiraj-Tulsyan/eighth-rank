@@ -101,7 +101,7 @@ export function GamesPage() {
             </Table.Thead>
             <Table.Tbody>
               {games.map((g) => {
-                // Rust reads it from the setup ({"opponent":"online",…}).
+                // Rust says so: the game has an online game id (schema 6).
                 const onlineGame = g.online;
                 return (
                   <Table.Tr key={g.id} data-online={onlineGame || undefined}>

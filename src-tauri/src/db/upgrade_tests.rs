@@ -643,7 +643,12 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
         .unwrap();
     }
     let before = snapshot(&Connection::open(&db_path).unwrap());
-    let (conn, report) = open(&db_path, &dir.path().join(BACKUPS_DIR_NAME), 1_765_372_500_042).unwrap();
+    let (conn, report) = open(
+        &db_path,
+        &dir.path().join(BACKUPS_DIR_NAME),
+        1_765_372_500_042,
+    )
+    .unwrap();
     assert_eq!(report.migrated_from, Some(5));
     // Every game is there as it was.
     let (columns, rows) = &before["games"];
@@ -694,7 +699,8 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
     };
     let placeholder = format!("legacy-{}", game(2));
     assert!(super::games::save_online(&conn, &new_game, &placeholder, 11).is_err());
-    let row = super::games::save_online(&conn, &new_game, "9f86d081884c7d659a2feaa0c55ad015", 11).unwrap();
+    let row = super::games::save_online(&conn, &new_game, "9f86d081884c7d659a2feaa0c55ad015", 11)
+        .unwrap();
     assert!(!row.ends_with("a2"));
     assert!(
         conn.execute(
@@ -705,5 +711,8 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
     );
     assert_eq!(super::games::count(&conn).unwrap(), 6);
     // The game continued at start is still the one against the computer.
-    assert_eq!(super::games::latest_unfinished(&conn).unwrap().unwrap().id, game(4));
+    assert_eq!(
+        super::games::latest_unfinished(&conn).unwrap().unwrap().id,
+        game(4)
+    );
 }

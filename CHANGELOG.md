@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Required
+
+- **This update is needed to keep playing online.** Online play needs both of you on the same
+  version, and 0.8.0 changes how online games are played and saved: several boards at once, and
+  each game saved under an id both computers share.
+
 ### Added
 
 - **Play several online games at once: up to ten boards.** A new **Online** item in the left
@@ -33,6 +39,9 @@ All notable changes are listed here. The format follows
 - **A bug in one online game no longer closes 8th Rank.** The game starts again from its last
   save (your friend sees a short reconnect); if that keeps happening it stops, stays saved to
   return to later, and the app offers to send us a report.
+- **Each online game is saved once, under its own id.** Both computers give a game the same
+  id and save it under that id, so a game always has exactly one row in Games, after a restart
+  or a rematch too. A game left half played in 0.7.0 stays in Games as it was.
 - **"Too many attempts from your network"** now makes that game wait a minute before it tries
   again (it used to try again sooner, which kept the network over the server's limit), and a
   code waiting for your friend is no longer given up because of it.
@@ -42,6 +51,9 @@ All notable changes are listed here. The format follows
 - **An online game you left just before 8th Rank closed, or while its connection was away,** no
   longer comes back as a game when 8th Rank starts again; it finishes leaving. (A Leave made
   while the connection was away was kept only in memory until the connection was back.)
+- **Your unfinished game against the computer comes back when 8th Rank starts**, even if you
+  played a friend (here or online) after it; until now a newer unfinished game of another kind
+  hid it.
 
 ## [0.7.0] — 2026-12-13
 
