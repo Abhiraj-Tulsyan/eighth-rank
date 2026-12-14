@@ -36,14 +36,16 @@ enabled = false
 [vars]
 # Games that may start in one UTC day (owner, 2026-12-11).
 DAILY_GAME_CAP = "5000"
-# Durable Object requests a day on the free plan (Cloudflare's pricing page).
+# Durable Object requests a day the relay may use. Workers Paid since 2026-12-15
+# (owner): 1 million a month included, then $0.15 per million; 70% of this a day
+# is at most about 2.1 million a month, about $0.30 above the plan.
 DAILY_REQUEST_ALLOWANCE = "100000"
-# Requests one 15-minute game uses: 2 connections + ~130 messages + budget calls
-# at 1:1 (design §14). About 10 if 20:1 applies on the free plan.
-GAME_REQUEST_ESTIMATE = "135"
-# Incoming WebSocket messages per request: 1 until Cloudflare confirms 20:1 for
-# the free plan (decision 7), then "20".
-MESSAGES_PER_REQUEST = "1"
+# Requests one 15-minute game uses on Workers Paid: 2 connections + budget calls +
+# ~130 messages at 20:1 (design §14); 2026-12-14's games measured about 14.
+GAME_REQUEST_ESTIMATE = "15"
+# Incoming WebSocket messages per request: Workers Paid counts 20 as one
+# (Cloudflare's Durable Objects pricing page).
+MESSAGES_PER_REQUEST = "20"
 
 # One Room object per room (5 characters of the game code); one Budget object.
 [[durable_objects.bindings]]

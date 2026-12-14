@@ -147,7 +147,7 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   `/resume` limit is ever reached; `errors.noResumeLimiter` that the binding is
   missing (resumes then use `RATE_LIMITER`'s limit, on a key of their own).
 - Limits: `DAILY_GAME_CAP` and the request budget are `[vars]` in `wrangler.toml`.
-  When Cloudflare confirms that 20 incoming WebSocket messages count as one
-  request on the free plan (design decision 7), set `MESSAGES_PER_REQUEST = "20"`
-  and `GAME_REQUEST_ESTIMATE` to the measured requests per game.
+  The account is on Workers Paid since 2026-12-15, where 20 incoming WebSocket
+  messages count as one request: `MESSAGES_PER_REQUEST = "20"`, and
+  `GAME_REQUEST_ESTIMATE` is the measured requests per game (about 14 then).
 - Then set the relay's address in the app (the Rust client's base URL).

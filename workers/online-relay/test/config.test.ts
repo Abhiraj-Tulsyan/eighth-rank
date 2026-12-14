@@ -27,12 +27,12 @@ describe("wrangler.toml", () => {
     expect(settings).toMatch(/\[observability\]\s*\nenabled = false/);
   });
 
-  test("the budget's numbers: a cap of 5,000 games, 100,000 requests, 135 per game, 1 message per request", () => {
+  test("the budget's numbers (Workers Paid): a cap of 5,000 games, 100,000 requests, 15 per game, 20 messages per request", () => {
     expect(vars).toEqual({
       DAILY_GAME_CAP: "5000",
       DAILY_REQUEST_ALLOWANCE: "100000",
-      GAME_REQUEST_ESTIMATE: "135",
-      MESSAGES_PER_REQUEST: "1",
+      GAME_REQUEST_ESTIMATE: "15",
+      MESSAGES_PER_REQUEST: "20",
     });
   });
 
