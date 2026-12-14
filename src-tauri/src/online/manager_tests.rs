@@ -2292,11 +2292,12 @@ async fn a_game_whose_task_crashes_in_a_call_gives_the_voice_back() {
         b.online.call(&one.1, CallAction::Accept).await.unwrap();
         until_phase(&a, &one.0, CallPhase::InCall).await;
         assert!(a.online.call(&two.0, CallAction::Talk).await.is_err());
-        // A bug in game 1's task: it starts again from its file, with no call;
-        // its clean-up never ran, and still the voice is free again.
+        // A bug in game 1's task: its clean-up never runs, and still the voice is
+        // free at once, before the game starts again from its file (1 s later),
+        // and so for a game stopped after too many such bugs too.
         assert!(a.online.panic_game(&one.0));
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        until_talk_offered(&a, &two.0).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(lives(&a, &one.0), vec![1], "not started again yet");
         a.online.call(&two.0, CallAction::Talk).await.unwrap();
         until_phase(&b, &two.1, CallPhase::Ringing).await;
     })
