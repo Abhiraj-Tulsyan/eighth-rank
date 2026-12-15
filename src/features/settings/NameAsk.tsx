@@ -1,6 +1,7 @@
 import { Button, Group, Modal, Stack, TextInput } from "@mantine/core";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
 import { savePlayerName, typedName } from "./PlayerNameSetting";
 import { cleanName } from "./playerName";
 import { useSettingsStore } from "./settingsStore";
@@ -12,19 +13,22 @@ export const useNameAskStore = create<{ open: boolean }>()(() => ({ open: false 
  * At first start, once (and once at the first start after an update from a
  * version without names; owner, 2026-12-15): the name friends see online.
  * Save keeps it (Settings → Your name changes it later); Skip, or closing,
- * keeps none: friends see "Friend". Never asked again either way.
+ * keeps none: friends see "Friend". Never asked again either way. Never over
+ * an online game going on (one that went on by itself at start too): after it,
+ * as the update dialogs.
  */
 export function NameAsk() {
   const loaded = useSettingsStore((s) => s.loaded);
   const asked = useSettingsStore((s) => s.settings.playerNameAsked);
   const update = useSettingsStore((s) => s.update);
   const open = useNameAskStore((s) => s.open);
+  const onlineGame = useOnlineStore(onlineGameInProgress);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (loaded && !asked) useNameAskStore.setState({ open: true });
-  }, [loaded, asked]);
+    if (loaded && !asked && !onlineGame) useNameAskStore.setState({ open: true });
+  }, [loaded, asked, onlineGame]);
 
   const finish = async (keep: boolean) => {
     if (busy) return;

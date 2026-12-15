@@ -15,10 +15,11 @@ const SPACE =
  * Control characters, and the invisible ones that hide or reorder text:
  * direction marks, embeddings, overrides and isolates, zero-width spaces, a
  * byte order mark, a soft hyphen. The joiners (U+200C, U+200D) stay:
- * Devanagari and emoji need them.
+ * Devanagari and emoji need them. A lone surrogate half (a broken paste) goes
+ * too: Rust's strings cannot hold one, so it would never reach the friend.
  */
 const HIDDEN =
-  /^[\p{Cc}\u{00AD}\u{061C}\u{180E}\u{200B}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{FEFF}]$/u;
+  /^[\p{Cs}\p{Cc}\u{00AD}\u{061C}\u{180E}\u{200B}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{FEFF}]$/u;
 
 /**
  * A name as both apps show it: hidden characters gone, white space as single

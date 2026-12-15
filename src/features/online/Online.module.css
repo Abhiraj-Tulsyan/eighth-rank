@@ -540,6 +540,23 @@
   font-weight: 600;
 }
 
+/* Words that begin with the friend's name, on one line (FriendWords.tsx): the name shortened with …
+   when it must be, never the rest ("'s move", " won!", " 9:58"; its first space kept). */
+.friendWords {
+  display: flex;
+}
+
+.friendWordsName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.friendWordsRest {
+  white-space: pre;
+}
+
 .thumbDetail {
   color: var(--mantine-color-dimmed);
 }
@@ -714,6 +731,13 @@
   white-space: nowrap;
   color: var(--mantine-color-dimmed);
   background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+}
+
+/* With the friend's name, the pill may shrink: a long name is shortened with … (FriendWords), so the
+   board's name keeps its share of the line; the whole words are the pill's title. */
+.tileState:has(> .friendWords) {
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .tileState[data-your-move] {

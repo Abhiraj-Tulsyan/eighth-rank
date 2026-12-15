@@ -64,6 +64,7 @@ import { copyText } from "@/lib/clipboard";
 import { type CallView, type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { callOf, useCallStore } from "./callStore";
+import { FriendWords } from "./FriendWords";
 import { friendIn, friendLabel, friendsOf } from "./friendName";
 import { canAbort, type OnlineGameState } from "./log";
 import {
@@ -587,8 +588,9 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             className={classes.tileState}
             data-your-move={waiting || undefined}
             data-testid="online-tile-state"
+            title={said}
           >
-            {said}
+            <FriendWords words={said} name={friendName} />
           </span>
           <Menu position="bottom-end" shadow="md" withArrow>
             <Menu.Target>

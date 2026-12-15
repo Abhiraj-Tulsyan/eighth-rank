@@ -36,6 +36,7 @@ import { copyText } from "@/lib/clipboard";
 import { errorOf, type GameId } from "./backend";
 import { CodeShown, useTick } from "./CreateGame";
 import { type Call, callOf, useCallStore } from "./callStore";
+import { FriendWords } from "./FriendWords";
 import { friendIn, friendLabel } from "./friendName";
 import { codeLife, endMessage } from "./messages";
 import classes from "./Online.module.css";
@@ -222,14 +223,17 @@ function BoardText({
         <span className={classes.thumbNameText}>{board.name}</span>
       </span>
       <span className={classes.thumbState} data-testid="online-thumbnail-state">
-        {sum.words}
+        <FriendWords words={sum.words} name={board.friendName} />
       </span>
       {sum.detail && <span className={classes.thumbDetail}>{sum.detail}</span>}
       {sum.clocks && (
         <span className={classes.thumbClocks}>
-          <span>You {formatClock(sum.clocks.you)}</span>
-          <span>
-            {friendLabel(board.friendName)} {formatClock(sum.clocks.friend)}
+          <span data-testid="online-thumbnail-clock">You {formatClock(sum.clocks.you)}</span>
+          <span data-testid="online-thumbnail-clock">
+            <FriendWords
+              words={`${friendLabel(board.friendName)} ${formatClock(sum.clocks.friend)}`}
+              name={board.friendName}
+            />
           </span>
         </span>
       )}

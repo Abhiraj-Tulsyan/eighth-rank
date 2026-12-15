@@ -390,6 +390,95 @@ test.describe("switching boards", () => {
   });
 });
 
+test.describe("the friend's name (0.8.4)", () => {
+  /** 20 characters: the longest a name can be. */
+  const LONG = "Bartholomew Fitzgera";
+
+  test("the longest name fits: a small board grows no taller, only the name is shortened (its state on one line, its clock whole); a tile's state shortens with … beside the board's name", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openApp(page);
+    // A long board name too: on a tile the two names share one line.
+    const BOARD = "Saturday blitz club";
+    await makeBoard(page, "Rahul 2", "Black");
+    await makeBoard(page, BOARD, "Black");
+    await makeBoard(page, "Tuesday", "White");
+    const small = thumb(page, BOARD);
+    const height = (await small.boundingBox())?.height;
+    await on(page, 2, "friendNamed", LONG);
+    await expect(small).toHaveAttribute("aria-label", new RegExp(`${LONG}'s move`));
+    // "Friend's move" takes two lines here; the long name's state takes one.
+    expect((await small.boundingBox())?.height).toBeLessThanOrEqual(height ?? 0);
+    const lines = await small.evaluate((el) => {
+      const state = el.querySelector('[data-testid="online-thumbnail-state"]') as HTMLElement;
+      const clock = el.querySelectorAll<HTMLElement>('[data-testid="online-thumbnail-clock"]')[1];
+      const lineHeight = Number.parseFloat(getComputedStyle(state).lineHeight);
+      // The words after the name, inside the state's line (only the name is shortened).
+      const rests = [state, clock].map((line) => {
+        const rest = line?.lastElementChild?.lastElementChild?.getBoundingClientRect();
+        return Boolean(
+          rest && line && rest.width > 0 && rest.right <= line.getBoundingClientRect().right + 1,
+        );
+      });
+      return {
+        stateOneLine: state.getBoundingClientRect().height < 1.5 * lineHeight,
+        restsWhole: rests,
+        clockText: clock?.textContent ?? "",
+        clockWhole: clock ? clock.scrollWidth <= clock.clientWidth + 1 : false,
+      };
+    });
+    expect(lines).toEqual({
+      stateOneLine: true,
+      restsWhole: [true, true],
+      clockText: expect.stringMatching(new RegExp(`^${LONG} \\d+:\\d\\d$`)),
+      clockWhole: true,
+    });
+
+    await page.getByTestId("online-view-switch").getByText("Parallel view", { exact: true }).click();
+    const tile = page
+      .getByTestId("online-tile")
+      .filter({ has: page.getByTestId("online-tile-name").and(page.getByText(BOARD, { exact: true })) });
+    const grid = page.getByTestId("online-parallel-grid");
+    // With room to spare (1440), and at 1000 once the boards are at their smallest (256 px), where
+    // the line is tightest: the state never pushes out the menu, the board's name keeps at least a
+    // fifth of the line, only the friend's name is shortened (with …), and the state's title has the
+    // whole words.
+    for (const [width, boardSize] of [
+      [1440, null],
+      [1000, "256px"],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      if (boardSize)
+        await expect
+          .poll(() => grid.evaluate((g) => (g as HTMLElement).style.getPropertyValue("--tile-board")))
+          .toBe(boardSize);
+      await expect
+        .poll(() =>
+          tile.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const name = el.querySelector('[data-testid="online-tile-name"]')?.getBoundingClientRect();
+            const state = el.querySelector('[data-testid="online-tile-state"]') as HTMLElement;
+            const menu = el.querySelector('[data-testid="online-tile-menu"]')?.getBoundingClientRect();
+            // "'s move": only the name is shortened.
+            const rest = state.lastElementChild?.lastElementChild?.getBoundingClientRect();
+            return {
+              inside: Boolean(
+                menu && menu.right <= box.right + 1 && state.getBoundingClientRect().right <= box.right + 1,
+              ),
+              nameShown: (name?.width ?? 0) >= box.width / 5,
+              restWhole: Boolean(
+                rest && rest.width > 0 && rest.right <= state.getBoundingClientRect().right + 1,
+              ),
+              title: state.title,
+            };
+          }),
+        )
+        .toEqual({ inside: true, nameShown: true, restWhole: true, title: `${LONG}'s move` });
+    }
+  });
+});
+
 test.describe("ten boards", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 

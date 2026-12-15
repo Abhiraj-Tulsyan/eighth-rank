@@ -28,6 +28,11 @@ describe("cleanName: the rule Rust's clean_name follows (src-tauri/src/online/me
     expect(cleanName(raw)).toBe(shown);
   });
 
+  it("a lone surrogate half (a broken paste; Rust's strings cannot hold one) is dropped", () => {
+    expect(cleanName("Asha\uD83D")).toBe("Asha");
+    expect(cleanName("\uDE00Asha")).toBe("Asha");
+  });
+
   it("counts characters, not UTF-16 units: 20 emoji fit", () => {
     expect(MAX_NAME_CHARS).toBe(20);
     expect([...(cleanName("😀".repeat(20)) ?? "")]).toHaveLength(20);

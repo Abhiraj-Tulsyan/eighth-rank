@@ -32,6 +32,21 @@ test.describe("your name", () => {
     await expect(ask).toHaveCount(0);
   });
 
+  test("an online game that went on by itself at start: the name is asked once it is over, never over it", async ({
+    page,
+  }) => {
+    await openApp(page, "/?firstrun=1&online=running");
+    await expect(page.getByTestId("online-return")).toBeVisible();
+    await page.waitForTimeout(300); // the question would have come by now
+    await expect(page.getByTestId("name-ask")).toHaveCount(0);
+    await page.evaluate(() => {
+      const hooks = window.__eighthRankE2e?.online;
+      hooks?.select(1);
+      hooks?.friendResigns();
+    });
+    await expect(page.getByTestId("name-ask")).toBeVisible();
+  });
+
   test("Settings: a name typed there is kept when the field is left, at most 20 characters; emptied, there is none", async ({
     page,
   }) => {
