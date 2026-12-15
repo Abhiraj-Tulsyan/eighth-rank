@@ -5,23 +5,32 @@
  * Why: the relay may use DAILY_REQUEST_ALLOWANCE Durable Object requests a day
  * (opening a WebSocket is one; incoming messages count MESSAGES_PER_REQUEST to a
  * request: 20 on Workers Paid, the account's plan since 2026-12-15). Past what
- * the plan includes, requests cost money (on the free plan running games would
- * fail). So a new game is refused when either
+ * the plan includes, requests cost money. So a new game is refused when
  *
- *   cap:      games started today >= DAILY_GAME_CAP (owner: 5,000), or
- *   requests: measured requests today + GAME_REQUEST_ESTIMATE × (games still
- *             running + this new one) >= 85% of DAILY_REQUEST_ALLOWANCE (owner).
+ *   used today + GAME_REQUEST_ESTIMATE × (games still running + this new one)
+ *     >= 85% of DAILY_REQUEST_ALLOWANCE (owner).
  *
- * With 100,000 a day and about 15 requests a game (20:1), the second rule stops
- * new games at about 85,000 / 15 ≈ 5,600 games' worth, so the cap comes first.
- * The 15% left over is for the games that are still running: they always finish.
+ * The 15% left over is for the games that are still running: they always
+ * finish. Requests are the only limit: the number of games is not capped
+ * (owner, 2026-12-15; at most 5,000 games a day before).
  *
- * "Measured" is what the rooms report (connections, incoming messages), plus
- * every call to this object, which is itself a request. A game still running
- * has usually reported part of its use already, so counting it again in the
- * estimate errs on the safe side. Not measured: refusals in a room with no one
- * in it (bounded by the per-address limit), and a room whose object Cloudflare
- * restarted before it reported (its next connection reports again).
+ * "Used today" is the larger of two counts of the day's requests (UTC):
+ *
+ * - **The relay's own** (`measured`): what the rooms report (connections and
+ *   incoming messages, at a game's start, every 30 minutes and at its end),
+ *   plus every call to this object and every run of its alarm, each itself a
+ *   request. It sees a game the moment it starts. A game still running has
+ *   usually reported part of its use already, so counting it again in the
+ *   estimate errs on the safe side. Not counted: refusals in a room with no one
+ *   in it (bounded by the per-address limit), and a room whose object
+ *   Cloudflare restarted before it reported (its next connection reports again).
+ * - **Cloudflare's** (src/usage.ts), when `CF_ACCOUNT_ID` and
+ *   `CF_ANALYTICS_TOKEN` are set: the account's Durable Object requests since
+ *   00:00 UTC as Cloudflare bills them, asked by the alarm every 5 minutes while
+ *   a game or a call runs. Cloudflare shows a request some minutes late, and a
+ *   connection only once it has closed, so what the relay counted since the
+ *   measure is added to it. A measure older than 15 minutes, or of another
+ *   day, is not used (the relay's own count decides alone).
  *
  * The same row keeps the day's health numbers (src/stats.ts,
  * docs/online-relay-stats.md): totals only, under fixed names, and games per
@@ -32,10 +41,11 @@
  *   POST /check                          may a game start? (create)
  *   POST /start  {used…, countries}      count a new game if it may start
  *   POST /report {used…, end}            add a room's use and numbers; `end`: no seat left
- *   GET  /state                          today's row and the decision (tests and checks)
- *   GET  /days?from=YYYY-MM-DD&to=…      the rows of those days
+ *   GET  /state                          today's row, Cloudflare's measure and the decision (tests and checks)
+ *   GET  /days?from=YYYY-MM-DD&to=…      the rows of those days, each with Cloudflare's last measure of it
  * `used…` is {connections, messages, stats}. Answers to the POSTs:
- * {"ok":true} or {"ok":false,"reason":"cap"|"requests","opensAt":ms}.
+ * {"ok":true} or {"ok":false,"reason":"requests","opensAt":ms} (`"cap"`, for a
+ * day's number of games, was answered until 2026-12-15).
  *
  * **The monthly voice budget** (docs/online-relay-protocol.md §11). Cloudflare
  * documents no stop past Realtime's free 1,000 GB a month, so the relay keeps
@@ -61,7 +71,8 @@
  * address and nothing of a call once it has ended: only the period's totals.
  *
  * **Cloudflare's own measure** (src/usage.ts), when `CF_ACCOUNT_ID` and
- * `CF_ANALYTICS_TOKEN` are set: the alarm asks Cloudflare every 5 minutes for
+ * `CF_ANALYTICS_TOKEN` are set: the alarm (with its question about the day's
+ * requests, above) asks Cloudflare every 5 minutes while a game or a call runs for
  * the bytes Realtime sent (since the 1st of the month and over the last 30
  * days, the larger), and a new call fits only if both the meter (reserved +
  * ended) and that measure, plus what it cannot show yet (the open leases'
@@ -82,6 +93,7 @@ import type { BudgetState, Env, SqlStorage } from "./env";
 import { nextUtcMidnight, ROOM_PATTERN } from "./protocol";
 import { closeTracks, RealtimeError } from "./realtime";
 import {
+  add,
   type Countries,
   merge,
   mergeCountries,
@@ -91,6 +103,7 @@ import {
   type Stats,
 } from "./stats";
 import {
+  measureRequests,
   measureUsage,
   RECENT_KEEP_MS,
   readAnalytics,
@@ -117,8 +130,6 @@ export const KEEP_DAYS = 90;
 const DAY_MS = 86_400_000;
 
 export interface Limits {
-  /** Games a day. */
-  cap: number;
   /** Durable Object requests a day. */
   allowance: number;
   /** Requests one whole game is expected to use. */
@@ -134,7 +145,7 @@ export interface Day {
   messages: number;
   /** Calls to this object (each one a request). */
   calls: number;
-  /** The day's limits, as they were (the last value seen that day). */
+  /** The day's game cap (0: none; there is none since 2026-12-15) and allowance, as they were. */
   cap: number;
   allowance: number;
   /** Health numbers (src/stats.ts). */
@@ -149,7 +160,16 @@ export interface Used {
   messages: number;
 }
 
-export type Verdict = { ok: true } | { ok: false; reason: "cap" | "requests"; opensAt: number };
+export type Verdict = { ok: true } | { ok: false; reason: "requests"; opensAt: number };
+
+/** Cloudflare's last measure of a day's requests (src/usage.ts), and the relay's own count then. */
+export interface Measure {
+  /** When it was taken (ms). */
+  at: number;
+  requests: number;
+  /** The relay's own count (`measured`) as the question left. */
+  relayThen: number;
+}
 
 /** The limits from wrangler.toml's [vars], or null if one is missing or not a positive number. */
 export function readLimits(env: Env): Limits | null {
@@ -157,30 +177,39 @@ export function readLimits(env: Env): Limits | null {
     const n = Number(value);
     return value !== undefined && value.trim() !== "" && Number.isFinite(n) && n > 0 ? n : null;
   };
-  const cap = read(env.DAILY_GAME_CAP);
   const allowance = read(env.DAILY_REQUEST_ALLOWANCE);
   const perGame = read(env.GAME_REQUEST_ESTIMATE);
   const messagesPerRequest = read(env.MESSAGES_PER_REQUEST);
-  if (cap === null || allowance === null || perGame === null || messagesPerRequest === null) return null;
-  return { cap, allowance, perGame, messagesPerRequest };
+  if (allowance === null || perGame === null || messagesPerRequest === null) return null;
+  return { allowance, perGame, messagesPerRequest };
 }
 
-/** Requests measured today. */
+/** The day's requests as the relay counted them itself. */
 export function measured(day: Day, limits: Limits): number {
   return day.connections + day.calls + day.messages / limits.messagesPerRequest;
 }
 
-/** Whether one more game may start (the rules at the top of this file). */
-export function decide(day: Day, limits: Limits, now: number): Verdict {
-  const refuse = (reason: "cap" | "requests"): Verdict => ({
-    ok: false,
-    reason,
-    opensAt: nextUtcMidnight(now),
-  });
-  if (day.games >= limits.cap) return refuse("cap");
+/**
+ * The day's requests used (the rules at the top of this file): the relay's own
+ * count, or Cloudflare's measure plus what the relay counted since, the
+ * larger. A measure older than 15 minutes is not used.
+ */
+export function usedToday(day: Day, limits: Limits, measure: Measure | null, now: number): number {
+  const own = measured(day, limits);
+  if (!measure || now - measure.at > USAGE_FRESH_MS) return own;
+  return Math.max(own, measure.requests + Math.max(0, own - measure.relayThen));
+}
+
+/**
+ * Whether one more game may start (the rules at the top of this file), with
+ * Cloudflare's measure of the day, if there is one.
+ */
+export function decide(day: Day, limits: Limits, now: number, measure: Measure | null = null): Verdict {
   const running = Math.max(0, day.games - day.ended);
-  const projected = measured(day, limits) + limits.perGame * (running + 1);
-  return projected >= STOP_AT * limits.allowance ? refuse("requests") : { ok: true };
+  const projected = usedToday(day, limits, measure, now) + limits.perGame * (running + 1);
+  return projected >= STOP_AT * limits.allowance
+    ? { ok: false, reason: "requests", opensAt: nextUtcMidnight(now) }
+    : { ok: true };
 }
 
 export const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
@@ -395,20 +424,31 @@ export class Budget {
         countries TEXT NOT NULL
       )`,
     );
+    // Cloudflare's last measure of each day's requests (src/usage.ts), with the relay's own count then.
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS request_usage (
+        day TEXT PRIMARY KEY,
+        measured_at INTEGER NOT NULL,
+        requests REAL NOT NULL,
+        relay_then REAL NOT NULL
+      )`,
+    );
   }
 
   private today(now: number, limits: Limits): Day {
     const [row] = this.sql.exec("SELECT * FROM days WHERE day = ?", utcDay(now)).toArray();
     if (row) return rowToDay(row);
     // A new day: forget the days past the 90 kept.
-    this.sql.exec("DELETE FROM days WHERE day < ?", utcDay(now - (KEEP_DAYS - 1) * DAY_MS));
+    const oldest = utcDay(now - (KEEP_DAYS - 1) * DAY_MS);
+    this.sql.exec("DELETE FROM days WHERE day < ?", oldest);
+    this.sql.exec("DELETE FROM request_usage WHERE day < ?", oldest);
     return {
       games: 0,
       ended: 0,
       connections: 0,
       messages: 0,
       calls: 0,
-      cap: limits.cap,
+      cap: 0,
       allowance: limits.allowance,
       stats: {},
       countries: {},
@@ -436,21 +476,48 @@ export class Budget {
     );
   }
 
-  /** The rows from `from` to `to` (inclusive, YYYY-MM-DD), oldest first. */
+  /** Cloudflare's measure of the day `now` falls in, if it was taken. */
+  private requestMeasure(now: number): Measure | null {
+    const [row] = this.sql.exec("SELECT * FROM request_usage WHERE day = ?", utcDay(now)).toArray();
+    return row
+      ? { at: Number(row.measured_at), requests: Number(row.requests), relayThen: Number(row.relay_then) }
+      : null;
+  }
+
+  /**
+   * The rows from `from` to `to` (inclusive, YYYY-MM-DD), oldest first, each with
+   * Cloudflare's last measure of that day (`cloudflare`, null if none) and the
+   * share of the allowance used, by the larger count.
+   */
   private days(from: string, to: string, limits: Limits) {
+    const measures = new Map(
+      this.sql
+        .exec("SELECT day, measured_at, requests FROM request_usage WHERE day >= ? AND day <= ?", from, to)
+        .toArray()
+        .map((m) => [String(m.day), { requests: Number(m.requests), at: Number(m.measured_at) }]),
+    );
     return this.sql
       .exec("SELECT * FROM days WHERE day >= ? AND day <= ? ORDER BY day", from, to)
       .toArray()
       .map((row) => {
         const day = rowToDay(row);
         const used = measured(day, limits);
+        const cloudflare = measures.get(String(row.day)) ?? null;
         return {
           day: String(row.day),
           ...day,
           measured: used,
-          share: day.allowance ? used / day.allowance : 0,
+          cloudflare: cloudflare?.requests ?? null,
+          cloudflareAt: cloudflare?.at ?? null,
+          share: day.allowance ? Math.max(used, cloudflare?.requests ?? 0) / day.allowance : 0,
         };
       });
+  }
+
+  /** Whether a game runs, as far as today's starts and ends tell. */
+  private running(now: number): boolean {
+    const [row] = this.sql.exec("SELECT games, ended FROM days WHERE day = ?", utcDay(now)).toArray();
+    return row !== undefined && Number(row.games) > Number(row.ended);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -461,11 +528,15 @@ export class Budget {
 
     if (request.method === "GET" && url.pathname === "/state") {
       const day = this.today(now, limits);
+      const measure = this.requestMeasure(now);
       return answer(200, {
         day: utcDay(now),
         ...day,
         measured: measured(day, limits),
-        verdict: decide(day, limits, now),
+        // Cloudflare's last measure of today (null: none yet), and what a check now takes as used.
+        cloudflare: measure,
+        used: usedToday(day, limits, measure, now),
+        verdict: decide(day, limits, now, measure),
         voice: this.voiceState(now),
       });
     }
@@ -496,7 +567,7 @@ export class Budget {
       const { verdict, leases, closing } = this.voice(url.pathname, body, now, day);
       this.save(now, day);
       // The alarm moves with the leases; it is also set when Cloudflare's measure is due.
-      if (leases || this.usageDue(now)) await this.reschedule();
+      if (leases || this.usageDue(now)) await this.reschedule(true);
       await this.closeAll(closing);
       return verdict === null ? answer(400, { error: "bad request" }) : answer(200, verdict);
     }
@@ -505,16 +576,19 @@ export class Budget {
     day.calls += 1;
     day.connections += used.connections;
     day.messages += used.messages;
-    day.cap = limits.cap;
     day.allowance = limits.allowance;
     merge(day.stats, used.stats);
     let verdict: Verdict = { ok: true };
     if (url.pathname === "/report") {
       if (used.end) day.ended += 1;
     } else {
-      verdict = decide(day, limits, now);
+      const measure = this.requestMeasure(now);
+      verdict = decide(day, limits, now, measure);
+      if (usedToday(day, limits, measure, now) > measured(day, limits)) {
+        merge(day.stats, { "budget.usage.higher": 1 });
+      }
       if (!verdict.ok) {
-        merge(day.stats, { [verdict.reason === "cap" ? "budget.refusedCap" : "budget.refusedRequests"]: 1 });
+        merge(day.stats, { "budget.refusedRequests": 1 });
       } else if (url.pathname === "/start") {
         day.games += 1;
         merge(day.stats, {
@@ -527,6 +601,9 @@ export class Budget {
       }
     }
     this.save(now, day);
+    // With Cloudflare's measures on, they are asked once after any request (at once if due),
+    // and every 5 minutes while games run.
+    if (readAnalytics(this.env) !== null) await this.reschedule(true);
     return answer(200, verdict);
   }
 
@@ -618,9 +695,11 @@ export class Budget {
   }
 
   /**
-   * Asks Cloudflare for its measure, if it is due. The time of asking is
-   * written first (so a second alarm does not ask again meanwhile), the
-   * answer after; what failed is counted in the day's row, read again then.
+   * Asks Cloudflare for its measures, if they are due: the voice egress, and the
+   * day's requests with the relay's own count as the questions leave. The time
+   * of asking is written first (so a second alarm does not ask again
+   * meanwhile), the answers after; what was read and what failed is counted in
+   * the day's row, read again then.
    */
   private async measureIfDue(now: number): Promise<void> {
     const analytics = readAnalytics(this.env);
@@ -630,27 +709,43 @@ export class Budget {
        ON CONFLICT(id) DO UPDATE SET polled_at = excluded.polled_at`,
       now,
     );
-    let key: StatKey;
-    if (analytics === "invalid") key = "errors.badSetting";
+    const limits = readLimits(this.env);
+    const counted: Stats = {};
+    const failed = (error: unknown): StatKey =>
+      error instanceof UsageError && error.timedOut ? "errors.analyticsTimeout" : "errors.analytics";
+    if (analytics === "invalid") add(counted, "errors.badSetting");
     else {
-      try {
-        const bytes = await measureUsage(analytics, now);
+      // Cloudflare's answer covers what came before the question: what the relay counts after it is added.
+      const relayThen = limits ? measured(this.today(now, limits), limits) : 0;
+      const [voice, requests] = await Promise.allSettled([
+        measureUsage(analytics, now),
+        limits ? measureRequests(analytics, now, limits.messagesPerRequest) : null,
+      ]);
+      if (voice.status === "fulfilled") {
         this.sql.exec(
           "UPDATE voice_usage SET measured_at = ?, bytes = ? WHERE id = 1",
           now,
-          Math.round(bytes),
+          Math.round(voice.value),
         );
-        key = "voice.usage.measured";
-      } catch (error) {
-        key = error instanceof UsageError && error.timedOut ? "errors.analyticsTimeout" : "errors.analytics";
+        add(counted, "voice.usage.measured");
+      } else add(counted, failed(voice.reason));
+      if (requests.status === "rejected") add(counted, failed(requests.reason));
+      else if (requests.value !== null) {
+        this.sql.exec(
+          `INSERT INTO request_usage (day, measured_at, requests, relay_then) VALUES (?, ?, ?, ?)
+           ON CONFLICT(day) DO UPDATE SET measured_at = excluded.measured_at,
+             requests = excluded.requests, relay_then = excluded.relay_then`,
+          utcDay(now),
+          now,
+          requests.value,
+          relayThen,
+        );
+        add(counted, "budget.usage.measured");
       }
     }
-    const limits = readLimits(this.env);
     if (!limits) return;
     const at = Date.now();
     const day = this.today(at, limits);
-    const counted: Stats = {};
-    counted[key] = 1;
     merge(day.stats, counted);
     this.save(at, day);
   }
@@ -664,11 +759,17 @@ export class Budget {
     else await this.storage.setAlarm(at);
   }
 
-  /** The alarm: at the earliest lease's end, or when Cloudflare's measure is next due, whichever is first. */
-  private async reschedule(): Promise<void> {
+  /**
+   * The alarm: at the earliest lease's end, or when Cloudflare's measures are
+   * next due, whichever is first. They are asked for once after a request
+   * (`requested`), and again every 5 minutes while a game or a call runs; with
+   * nothing running, no alarm (each run is itself a request).
+   */
+  private async reschedule(requested = false): Promise<void> {
     const [row] = this.sql.exec("SELECT MIN(lease_end) AS next FROM voice_lease").toArray();
     const lease = typeof row?.next === "number" ? row.next : null;
-    const usage = readAnalytics(this.env) === null ? null : this.polledAt() + USAGE_EVERY_MS;
+    const wanted = requested || lease !== null || this.running(Date.now());
+    const usage = readAnalytics(this.env) === null || !wanted ? null : this.polledAt() + USAGE_EVERY_MS;
     const times = [lease, usage].filter((t): t is number => t !== null);
     await this.schedule(times.length > 0 ? Math.min(...times) : null);
   }
@@ -830,6 +931,8 @@ export class Budget {
       .map(rowToLease);
     const limits = readLimits(this.env);
     const day = limits ? this.today(now, limits) : null;
+    // The alarm's run is itself a request: one of the day's calls.
+    if (day) day.calls += 1;
     const closing: SeatTracks[] = [];
     for (const lease of expired) {
       closing.push(...Object.values(lease.sessions));
@@ -837,7 +940,7 @@ export class Budget {
       this.endLease(lease, now, scratch);
       merge(scratch.stats, { "voice.ended.expired": 1 });
     }
-    if (day && limits && expired.length > 0) this.save(now, day);
+    if (day) this.save(now, day);
     // Cloudflare's measure, when due (its time of asking is written before the question).
     const measuring = this.measureIfDue(now);
     await this.reschedule();

@@ -819,25 +819,28 @@ All of these licences are compatible with GPL-3.0.
 
 **When the budget runs out:**
 
-- **Daily cap.** The Budget object counts games at `start` and refuses new games past
-  `DAILY_GAME_CAP`, a Worker variable: **5,000** (owner, 2026-12-11).
-- **Measured budget.** Because 5,000 games is above the 1:1 estimate (about 700), the
-  cap alone could let Cloudflare's own limit cut running games off. So the relay also
-  counts what it uses: each Room reports its request count to the Budget object in one
-  call when its game ends (and every 30 minutes while it runs, so long games count too),
-  and the Budget object refuses new games once the day's measured requests plus an
-  estimate for the games still running reach 70% of the daily allowance. Whichever
-  limit comes first applies. The counting calls are themselves requests and are in the
-  measure. Once Cloudflare answers on 20:1 (decision 7), the estimate per game is set
-  from real numbers.
+- **No cap on the number of games** (owner, 2026-12-15). Until then the Budget object
+  also refused new games past `DAILY_GAME_CAP`, a Worker variable: 5,000 (owner,
+  2026-12-11).
+- **Measured budget.** The relay counts what it uses: each Room reports its request
+  count to the Budget object when its game starts, every 30 minutes while it runs and
+  when it ends, and the Budget object refuses new games once the day's requests used
+  plus an estimate for the games still running reach 85% of the daily allowance
+  (owner, 2026-12-15; 70% before). The counting calls and the Budget's alarm are
+  themselves requests and are in the count. With `CF_ACCOUNT_ID` and
+  `CF_ANALYTICS_TOKEN` set, Cloudflare's own count of the day's requests is read every
+  5 minutes while games run, and the larger of the two decides
+  ([online-relay-protocol.md](online-relay-protocol.md) §6). The estimate per game is
+  set from real numbers (about 14 requests a game, 2026-12-14).
 - **The player's message:** "Online play is full for today. It opens again at 00:00
-  UTC (in 3 h 12 min)." Games already running continue, which is what the 30% margin
+  UTC (in 3 h 12 min)." Games already running continue, which is what the 15% margin
   is for.
 - **If Cloudflare's own limit is reached anyway,** the app shows "The online play server
   stopped answering". The game is saved unfinished, and it can resume when the relay is
   back (by then the clocks will have run).
-- **Workers Paid** (from $5 a month) would raise every limit. It is not proposed; the
-  owner chose the free plan.
+- **Workers Paid** (from $5 a month) raises every limit: the account is on it since
+  2026-12-15 (owner). It includes 1 million Durable Object requests a month, then
+  $0.15 a million: at 85% of 100,000 a day, at most about $0.30 a month more.
 
 ## 15. Test plan
 

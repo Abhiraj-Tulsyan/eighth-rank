@@ -432,7 +432,6 @@ export class Runtime {
       RESUME_LIMITER: this.resumeLimiter,
       RATE_SALT: SALT,
       RELAY_SECRET: SECRET,
-      DAILY_GAME_CAP: "5000",
       DAILY_REQUEST_ALLOWANCE: "100000",
       GAME_REQUEST_ESTIMATE: "135",
       MESSAGES_PER_REQUEST: "1",

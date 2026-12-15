@@ -26,6 +26,8 @@ const DAYS = [
     messages: 1500,
     calls: 30,
     measured: 1570,
+    cloudflare: 1890.4,
+    cloudflareAt: Date.UTC(2026, 11, 12, 23, 57),
     share: 0.0157,
     stats: {
       "closes.1000": 20,
@@ -48,6 +50,8 @@ const DAYS = [
     messages: 0,
     calls: 0,
     measured: 0,
+    cloudflare: null,
+    cloudflareAt: null,
     share: 0,
     stats: {},
     countries: {},
@@ -120,9 +124,12 @@ test("with the key: one line per day, then closes by code and errors by kind; th
   expect(requests).toEqual([{ url: "/v1/stats?from=2026-12-12&to=2026-12-13", auth: `Bearer ${KEY}` }]);
   const lines = r.out.split("\n");
   expect(lines[0]).toBe(`8th Rank relay ${base}, 2026-12-12 to 2026-12-13 (UTC)`);
-  expect(r.out).toMatch(/day\s+games\s+ended\s+connections\s+messages\s+calls\s+measured\s+share/);
-  expect(r.out).toMatch(/2026-12-12\s+12\s+11\s+40\s+1500\s+30\s+1570\s+1\.6%/);
-  expect(r.out).toMatch(/2026-12-13\s+0\s+0\s+0\s+0\s+0\s+0\s+0\.0%/);
+  expect(r.out).toMatch(
+    /day\s+games\s+ended\s+connections\s+messages\s+calls\s+measured\s+cloudflare\s+share/,
+  );
+  expect(r.out).toMatch(/2026-12-12\s+12\s+11\s+40\s+1500\s+30\s+1570\s+1890\s+1\.6%/);
+  // A day Cloudflare did not measure: a dash.
+  expect(r.out).toMatch(/2026-12-13\s+0\s+0\s+0\s+0\s+0\s+0\s+-\s+0\.0%/);
   // A code counted by endpoint too: its total, then the split.
   expect(r.out).toContain("2026-12-12  closes 1000×20 1006×3 4429×5 (create×2 resume×3) 4500×1");
   expect(r.out).toContain("errors budgetTimeout×2 exception.message×1");

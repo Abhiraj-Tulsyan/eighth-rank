@@ -42,8 +42,10 @@ number it keeps, how they are counted, and how to read them.
 | Name | Counts |
 |---|---|
 | `games`, `ended` | games started; rooms whose last seat left (the budget's estimate of running games) |
-| `connections`, `messages`, `calls`, `measured`, `share` | Durable Object requests measured: WebSocket connections, incoming messages, calls to the Budget object; `measured` in requests, `share` of `allowance` |
-| `cap`, `allowance` | the day's game cap and request allowance, as set that day |
+| `connections`, `messages`, `calls`, `measured` | Durable Object requests as the relay counts them itself: WebSocket connections, incoming messages, calls to the Budget object and runs of its alarm (each itself a request, counted from 2026-12-15); `measured` in requests |
+| `cloudflare`, `cloudflareAt` | Cloudflare's last measure of the day's Durable Object requests (the whole account's, as it bills them; `null` when not measured), and when it was taken: asked every 5 minutes while games run when `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` are set ([online-relay-protocol.md](online-relay-protocol.md) §6) |
+| `share` | the share of `allowance` used, by the larger of `measured` and `cloudflare` |
+| `cap`, `allowance` | the day's game cap (0 from 2026-12-15: games are not capped) and request allowance, as set that day |
 | `countries` | `{ "IN": 12, "FR": 3, "XX": 1 }`: games with a player from each country |
 | **Codes and joins** | |
 | `codes.created` | codes made (create accepted) |
@@ -87,7 +89,9 @@ number it keeps, how they are counted, and how to read them.
 | `versions.refused` | connections refused for a protocol version other than 2 (4426): how many old apps still try |
 | `versions.old` | of those, the connections of protocol 1: how many 0.6.0 apps still try to play online |
 | **Budget** | |
-| `budget.refusedCap`, `budget.refusedRequests` | new games refused because the day was full (at create or at start) |
+| `budget.refusedRequests` | new games refused because the day's requests were used up (at create or at start) |
+| `budget.refusedCap` | new games refused because the day's number of games reached the cap (until 2026-12-15; older days still have it) |
+| `budget.usage.measured`, `budget.usage.higher` | answers read from Cloudflare's GraphQL Analytics API about the day's requests; checks of a new game where Cloudflare's count (plus what the relay counted since) was above the relay's own, so it decided |
 | **Voice calls** ([online-relay-protocol.md](online-relay-protocol.md) §11) | |
 | `voice.checks` | `voice-check`s answered (a call about to ring) |
 | `voice.calls` | calls that started (a lease of the monthly voice budget was taken) |
@@ -103,7 +107,7 @@ number it keeps, how they are counted, and how to read them.
 | `errors.budget`, `errors.notConfigured` | internal errors (4500) by kind: the Budget object unreachable (or it answered an error), a missing setting. Never with data. |
 | `errors.budgetTimeout` | a room's call to the Budget object that gave up after 3 s (counted apart from `errors.budget`) |
 | `errors.realtime`, `errors.realtimeTimeout` | a call to Cloudflare's Realtime API that failed (an HTTP error, a broken answer, no connection), or gave up after 3 s |
-| `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused the question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s: the meter alone decides until a fresh measure |
+| `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused a question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s; counted per question (two at each measure: the voice egress and the day's requests): the relay's own counts decide until a fresh measure |
 | `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
 | `errors.noResumeLimiter` | a resume checked against `RATE_LIMITER` (under a key of its own) because the `RESUME_LIMITER` binding is missing: games in play still come back, at that limit; add the binding (`wrangler.toml`) |
 

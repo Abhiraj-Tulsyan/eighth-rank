@@ -1,13 +1,23 @@
 /**
- * Cloudflare's own measure of the voice egress (docs/online-relay-protocol.md
- * §11.5; the plan: docs/voice-channel-plan.md §5.2): the Budget's alarm asks
- * Cloudflare's GraphQL Analytics API every 5 minutes for the bytes Realtime
- * sent (`callsUsageAdaptiveGroups`, the SFU, plus
- * `callsTurnUsageAdaptiveGroups`, TURN) in two windows, since the 1st of the
- * month (UTC) and over the last 30 days, and keeps the larger as Cloudflare's
- * figure. The monthly decision is then the larger of the relay's own meter and
- * that figure plus what it cannot show yet (calls still on, calls that ended
- * in the last 15 minutes).
+ * Cloudflare's own measures (docs/online-relay-protocol.md §11.5 and §6): the
+ * Budget's alarm asks Cloudflare's GraphQL Analytics API two questions every 5
+ * minutes while a game or a call runs.
+ *
+ * - **The voice egress** (the plan: docs/voice-channel-plan.md §5.2): the bytes
+ *   Realtime sent (`callsUsageAdaptiveGroups`, the SFU, plus
+ *   `callsTurnUsageAdaptiveGroups`, TURN) in two windows, since the 1st of the
+ *   month (UTC) and over the last 30 days; the larger is Cloudflare's figure.
+ *   The monthly decision is then the larger of the relay's own meter and that
+ *   figure plus what it cannot show yet (calls still on, calls that ended in
+ *   the last 15 minutes).
+ * - **The day's requests**: the account's Durable Object invocations since
+ *   00:00 UTC (`durableObjectsInvocationsAdaptiveGroups`) by type, as
+ *   Cloudflare bills them: an event of a hibernated WebSocket (type
+ *   `hibernation`, a message coming in) counts MESSAGES_PER_REQUEST to a
+ *   request, anything else (a connection, a call to the Budget, an alarm) one
+ *   each. The whole account's, since the plan's allowance is the account's.
+ *   Cloudflare shows an invocation a minute or two late, and a WebSocket's
+ *   connection only once it has closed (measured 2026-12-15).
  *
  * Settings, both Worker secrets and both optional: `CF_ACCOUNT_ID` (the
  * account's 32-hex-character id) and `CF_ANALYTICS_TOKEN` (an API token with
@@ -22,7 +32,7 @@ import { MINUTE } from "./protocol";
 
 /** Cloudflare's GraphQL Analytics API. */
 export const GRAPHQL_API = "https://api.cloudflare.com/client/v4/graphql";
-/** How often the alarm asks (Cloudflare allows 300 queries in 5 minutes). */
+/** How often the alarm asks, two questions each time (Cloudflare allows 300 queries in 5 minutes). */
 export const USAGE_EVERY_MS = 5 * MINUTE;
 /** A measurement older than this is not used (the meter alone decides). */
 export const USAGE_FRESH_MS = 15 * MINUTE;
@@ -109,6 +119,50 @@ export function readUsage(answer: unknown): { month: number; days30: number } | 
   return { month: sfuMonth + turnMonth, days30: sfu30 + turn30 };
 }
 
+/** The day's requests: one total per type of invocation, nothing per object or per person. */
+export const REQUESTS_QUERY = `query RelayRequests($account: string!, $day: Time!, $end: Time!) {
+  viewer {
+    accounts(filter: { accountTag: $account }) {
+      invocations: durableObjectsInvocationsAdaptiveGroups(limit: 100, filter: { datetimeMinute_geq: $day, datetimeMinute_lt: $end }) { dimensions { type } sum { requests } }
+    }
+  }
+}`;
+
+/** The requests question's variables at `now`: 00:00 UTC of that day, and now. */
+export function requestsVariables(account: string, now: number) {
+  const d = new Date(now);
+  return {
+    account,
+    day: time(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())),
+    end: time(now),
+  };
+}
+
+/**
+ * The day's requests as Cloudflare bills them, from GraphQL's answer to
+ * `REQUESTS_QUERY` (a hibernated WebSocket's events at `messagesPerRequest`
+ * to one), or null if it holds errors or is not that answer.
+ */
+export function readRequests(answer: unknown, messagesPerRequest: number): number | null {
+  const a = answer as { data?: { viewer?: { accounts?: unknown } } | null; errors?: unknown } | null;
+  if (!a || (Array.isArray(a.errors) && a.errors.length > 0)) return null;
+  const accounts = a.data?.viewer?.accounts;
+  if (!Array.isArray(accounts) || accounts.length !== 1) return null;
+  const groups = (accounts[0] as { invocations?: unknown } | null)?.invocations;
+  if (!Array.isArray(groups)) return null;
+  let requests = 0;
+  for (const group of groups as ({
+    dimensions?: { type?: unknown };
+    sum?: { requests?: unknown } | null;
+  } | null)[]) {
+    const type = group?.dimensions?.type;
+    const n = group?.sum?.requests ?? 0;
+    if (typeof type !== "string" || typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
+    requests += type === "hibernation" ? n / messagesPerRequest : n;
+  }
+  return requests;
+}
+
 /** The question was not answered: `timedOut` after `USAGE_TIMEOUT_MS`, else refused or not understood. */
 export class UsageError extends Error {
   constructor(readonly timedOut: boolean) {
@@ -116,26 +170,43 @@ export class UsageError extends Error {
   }
 }
 
-/** Asks Cloudflare: the larger window's egress, in bytes. Throws `UsageError`. */
-export async function measureUsage(a: Analytics, now: number): Promise<number> {
+/** Asks Cloudflare one question: its answer, as JSON. Throws `UsageError`. */
+async function ask(a: Analytics, query: string, variables: Record<string, string>): Promise<unknown> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), USAGE_TIMEOUT_MS);
-  let answer: unknown = null;
   try {
     const response = await fetch(a.url, {
       method: "POST",
       headers: { Authorization: `Bearer ${a.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ query: USAGE_QUERY, variables: usageVariables(a.account, now) }),
+      body: JSON.stringify({ query, variables }),
       signal: abort.signal,
     });
     if (!response.ok) throw new UsageError(false);
-    answer = await response.json();
+    return await response.json();
   } catch (error) {
     throw new UsageError(abort.signal.aborted && !(error instanceof UsageError));
   } finally {
     clearTimeout(timer);
   }
-  const usage = readUsage(answer);
+}
+
+/** Asks Cloudflare: the larger window's egress, in bytes. Throws `UsageError`. */
+export async function measureUsage(a: Analytics, now: number): Promise<number> {
+  const usage = readUsage(await ask(a, USAGE_QUERY, usageVariables(a.account, now)));
   if (!usage) throw new UsageError(false);
   return Math.max(usage.month, usage.days30);
+}
+
+/** Asks Cloudflare: the day's requests so far, as it bills them. Throws `UsageError`. */
+export async function measureRequests(
+  a: Analytics,
+  now: number,
+  messagesPerRequest: number,
+): Promise<number> {
+  const requests = readRequests(
+    await ask(a, REQUESTS_QUERY, requestsVariables(a.account, now)),
+    messagesPerRequest,
+  );
+  if (requests === null) throw new UsageError(false);
+  return requests;
 }

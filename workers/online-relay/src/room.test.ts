@@ -291,19 +291,23 @@ describe("the budget's accounting (design §14)", () => {
 });
 
 describe("full", () => {
-  test("at the cap a create is refused; a start that finds the day full refuses both seats", async () => {
-    const relay = setUp({ env: { DAILY_GAME_CAP: "1" } });
+  test("a day whose requests are used up refuses a create; a start that finds the day full refuses both seats", async () => {
+    // 135 requests a game here (test/runtime.ts): 85% of 240 (204) holds one game and a second's
+    // create (135 + a few requests each), not two games running (270 + those).
+    const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: "240" } });
     const room = newRoom();
     const c = await create(relay, room);
     const j = await join(relay, room);
     await c.app.json("peer");
-    await startGame(relay, newRoom()); // takes the day's only game first
+    await startGame(relay, newRoom()); // takes the day's room first
     c.app.sendJson({ type: "start", attempt: 1 });
     const error = await j.app.refused("full");
-    expect(error).toMatchObject({ reason: "cap", opensAt: Date.UTC(2026, 11, 12) });
+    expect(error).toMatchObject({ reason: "requests", opensAt: Date.UTC(2026, 11, 12) });
     await c.app.refused("full");
-    expect((await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full")).reason).toBe("cap");
-    expect((await relay.budget()).stats).toMatchObject({ "budget.refusedCap": 2 });
+    expect((await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full")).reason).toBe(
+      "requests",
+    );
+    expect((await relay.budget()).stats).toMatchObject({ "budget.refusedRequests": 2 });
   });
 });
 
@@ -610,7 +614,8 @@ describe("health numbers: each counter moves on its event", () => {
   });
 
   test("countries: each country once per game; unknown is XX; a resume adds nothing; a refused start adds nothing", async () => {
-    const relay = setUp({ env: { DAILY_GAME_CAP: "2" } });
+    // 135 requests a game here (test/runtime.ts): 85% of 400 (340) holds two games, not a third.
+    const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: "400" } });
     const same = await startGame(relay, newRoom(), ["IN", "IN"]);
     await startGame(relay, newRoom(), [undefined, "zz"]);
     same.joiner.link.drop();
@@ -618,7 +623,7 @@ describe("health numbers: each counter moves on its event", () => {
     await (await resume(relay, same.room, same.tickets.joiner)).json("resumed");
     const room = newRoom();
     const c = await create(relay, room, undefined, "DE").catch(() => null);
-    expect(c).toBeNull(); // the cap of 2 is reached: refused before any count
+    expect(c).toBeNull(); // the day's requests are used up: refused before any count
     expect((await relay.budget()).countries).toEqual({ IN: 1, XX: 1 });
   });
 

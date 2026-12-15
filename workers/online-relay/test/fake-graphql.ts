@@ -1,12 +1,12 @@
 /**
- * A fake of Cloudflare's GraphQL Analytics API, for the Budget's measure of
- * the voice egress (src/usage.ts): no network. It checks the bearer, the
- * query and its variables, records every question, and answers the two
- * windows' totals (split between the SFU and TURN datasets, as Cloudflare
- * keeps them), or fails as a test asks.
+ * A fake of Cloudflare's GraphQL Analytics API, for the Budget's measures
+ * (src/usage.ts): no network. It checks the bearer, the query and its
+ * variables, records every question, and answers the voice egress of the two
+ * windows (split between the SFU and TURN datasets, as Cloudflare keeps them)
+ * and the day's Durable Object invocations by type, or fails as a test asks.
  */
 
-import { USAGE_QUERY } from "../src/usage";
+import { REQUESTS_QUERY, USAGE_QUERY } from "../src/usage";
 
 export const GRAPHQL_TEST_URL = "https://graphql.test/client/v4/graphql";
 export const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -29,20 +29,38 @@ export type Mode = "ok" | "empty" | "null" | "errors" | "http" | "shape" | "hang
 
 export class FakeGraphql {
   readonly questions: { auth: string | null; query: string; variables: Record<string, unknown> }[] = [];
+  /** How both questions are answered, unless `requestsMode` says otherwise for the day's requests. */
   mode: Mode = "ok";
+  requestsMode: Mode | null = null;
   /** The egress since the 1st of the month and over the last 30 days (bytes, SFU + TURN). */
   month = 0;
   days30 = 0;
+  /** The day's invocations by type (`http`, `hibernation`, `alarm`…), as Cloudflare counts them. */
+  invocations: Record<string, number> = {};
 
   async handle(request: Request): Promise<Response> {
     const body = (await request.json()) as { query: string; variables: Record<string, unknown> };
     const auth = request.headers.get("Authorization");
     this.questions.push({ auth, query: body.query, variables: body.variables });
     if (auth !== `Bearer ${ANALYTICS_TOKEN}`) return json(401, { errors: [{ message: "not authorized" }] });
-    if (body.query !== USAGE_QUERY || body.variables.account !== ACCOUNT_ID) {
+    const requests = body.query === REQUESTS_QUERY;
+    if ((body.query !== USAGE_QUERY && !requests) || body.variables.account !== ACCOUNT_ID) {
       return json(200, { data: null, errors: [{ message: "unexpected question" }] });
     }
-    switch (this.mode) {
+    const mode = requests ? (this.requestsMode ?? this.mode) : this.mode;
+    if (requests && (mode === "ok" || mode === "empty" || mode === "null")) {
+      const invocations =
+        mode === "ok"
+          ? Object.entries(this.invocations).map(([type, n]) => ({
+              dimensions: { type },
+              sum: { requests: n },
+            }))
+          : mode === "empty"
+            ? []
+            : [{ dimensions: { type: "http" }, sum: null }];
+      return json(200, { data: { viewer: { accounts: [{ invocations }] } }, errors: null });
+    }
+    switch (mode) {
       case "hang":
         await new Promise<void>((done) => request.signal.addEventListener("abort", () => done()));
         throw new DOMException("The operation was aborted.", "AbortError");

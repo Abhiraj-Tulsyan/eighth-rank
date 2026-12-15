@@ -109,11 +109,12 @@ describe("refusals", () => {
   test("Cloudflare's own measure (its settings set) refuses a call the meter would let in; its token stays out of everything", async () => {
     const { relay, g } = await game({ ...ANALYTICS_ENV });
     relay.runtime.graphql.month = 2e9; // the month used up, by Cloudflare's count
-    // The first check: nothing measured yet, the meter decides; it sets the Budget's alarm.
+    // The first check: nothing measured yet, the meter decides. The game's start set the Budget's
+    // alarm, which asks both questions: the voice egress and the day's requests.
     g.creator.sendJson({ type: "voice-check", call: CALL });
     expect(await g.creator.json("voice-ready")).toMatchObject({ call: CALL });
     expect(await relay.alarm()).toBe(true);
-    expect(relay.runtime.graphql.questions).toHaveLength(1);
+    expect(relay.runtime.graphql.questions).toHaveLength(2);
     g.creator.sendJson({ type: "voice-check", call: CALL });
     expect(await g.creator.json("voice-unavailable")).toMatchObject({ call: CALL, reason: "month" });
     expect(await open(g.joiner)).toMatchObject({ type: "voice-unavailable", reason: "month" });

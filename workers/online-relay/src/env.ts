@@ -85,8 +85,6 @@ export interface Env {
   RELAY_SECRET_OLD?: string;
   /** Secret: the bearer token for GET /v1/stats (without it, the endpoint answers 404). */
   STATS_TOKEN?: string;
-  /** Games that may start in one UTC day (owner: 5,000). */
-  DAILY_GAME_CAP?: string;
   /** Durable Object requests a day on the plan (free plan: 100,000). */
   DAILY_REQUEST_ALLOWANCE?: string;
   /** Requests one game is expected to use (design §14: about 135 at 1:1). */

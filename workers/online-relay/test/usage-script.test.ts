@@ -1,7 +1,7 @@
 /**
- * `pnpm relay:usage-live` (scripts/relay-usage-live.mjs): one read-only
- * question to Cloudflare's GraphQL Analytics API, the Worker's own (one copy
- * of the query), against a local fake: the totals it prints, its answer to
+ * `pnpm relay:usage-live` (scripts/relay-usage-live.mjs): two read-only
+ * questions to Cloudflare's GraphQL Analytics API, the Worker's own (one copy
+ * of each query), against a local fake: the totals it prints, its answer to
  * errors, and that it never prints the token or the account id. The settings
  * here are made up; the real ones are never read.
  */
@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 // @ts-expect-error: a plain JavaScript module without types
-import { variables, workerQuery } from "../../../scripts/relay-usage-live.mjs";
-import { USAGE_QUERY, usageVariables } from "../src/usage";
+import * as script from "../../../scripts/relay-usage-live.mjs";
+import { REQUESTS_QUERY, requestsVariables, USAGE_QUERY, usageVariables } from "../src/usage";
 import { ACCOUNT_ID, ANALYTICS_TOKEN } from "./fake-graphql";
 
 /** Tests run from the repository's root (`pnpm relay:test`, `pnpm test`). */
@@ -26,7 +26,24 @@ let url = "";
 let dir = "";
 let questions: { auth: string | undefined; body: { query: string; variables: Record<string, string> } }[] =
   [];
-let answer: () => { status: number; body: unknown } = () => ({ status: 200, body: {} });
+let answer: (query: string) => { status: number; body: unknown } = () => ({ status: 200, body: {} });
+
+/** The day's invocations by type, as Cloudflare answers REQUESTS_QUERY. */
+const invocations = (byType: Record<string, number>) => ({
+  data: {
+    viewer: {
+      accounts: [
+        {
+          invocations: Object.entries(byType).map(([type, n]) => ({
+            dimensions: { type },
+            sum: { requests: n },
+          })),
+        },
+      ],
+    },
+  },
+  errors: null,
+});
 
 const totals = (sfuMonth: number, turnMonth: number, sfu30: number, turn30: number) => ({
   data: {
@@ -56,7 +73,7 @@ beforeEach(async () => {
     });
     req.on("end", () => {
       questions.push({ auth: req.headers.authorization, body: JSON.parse(text) });
-      const { status, body } = answer();
+      const { status, body } = answer(JSON.parse(text).query);
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -79,23 +96,33 @@ function run(args: string[]): Promise<{ code: number; out: string; err: string }
   });
 }
 
-test("the Worker's own query and variables (one copy of the query)", () => {
-  expect(workerQuery()).toBe(USAGE_QUERY);
+test("the Worker's own queries and variables (one copy of each query)", () => {
+  expect(script.workerQuery()).toBe(USAGE_QUERY);
+  expect(script.workerQuery("REQUESTS_QUERY")).toBe(REQUESTS_QUERY);
   const now = Date.UTC(2026, 11, 13, 1, 2, 3, 456);
-  expect(variables(ACCOUNT_ID, now)).toEqual(usageVariables(ACCOUNT_ID, now));
+  expect(script.variables(ACCOUNT_ID, now)).toEqual(usageVariables(ACCOUNT_ID, now));
+  expect(script.requestsVariables(ACCOUNT_ID, now)).toEqual(requestsVariables(ACCOUNT_ID, now));
 });
 
-test("the totals: each window SFU + TURN, and the larger; neither the token nor the account id printed", async () => {
-  answer = () => ({ status: 200, body: totals(900_000_000, 100_000_000, 1_800_000_000, 0) });
+test("the totals: each window SFU + TURN, and the larger; the day's requests as billed; neither the token nor the account id printed", async () => {
+  answer = (query) =>
+    query === REQUESTS_QUERY
+      ? // 14 Dec 2026 as Cloudflare counted it.
+        { status: 200, body: invocations({ http: 57, hibernation: 327, alarm: 288 }) }
+      : { status: 200, body: totals(900_000_000, 100_000_000, 1_800_000_000, 0) };
   const r = await run([]);
   expect(r.code).toBe(0);
-  expect(questions).toHaveLength(1);
+  expect(questions).toHaveLength(2);
   expect(questions[0]?.auth).toBe(`Bearer ${ANALYTICS_TOKEN}`);
   expect(questions[0]?.body.query).toBe(USAGE_QUERY);
   expect(questions[0]?.body.variables.account).toBe(ACCOUNT_ID);
+  expect(questions[1]?.body.query).toBe(REQUESTS_QUERY);
+  expect(questions[1]?.body.variables.account).toBe(ACCOUNT_ID);
   expect(r.out).toContain("1.000 GB (SFU 0.900 GB, TURN 0.100 GB)");
   expect(r.out).toContain("last 30 days:            1.800 GB (SFU 1.800 GB, TURN 0.000 GB)");
   expect(r.out).toContain("the relay takes the larger: 1.800 GB");
+  // 57 + 327 ÷ 20 + 288 = 361.35, at wrangler.toml's 20 messages a request.
+  expect(r.out).toContain("361 (by type: alarm 288, hibernation 327, http 57; hibernation at 20 to one)");
   expect(`${r.out}${r.err}`).not.toContain(ANALYTICS_TOKEN);
   expect(`${r.out}${r.err}`).not.toContain(ACCOUNT_ID);
 });
@@ -114,6 +141,13 @@ test("GraphQL errors (and anything echoed back) are printed with the token and t
 test("an answer that is not the totals, or an HTTP error: exit 1", async () => {
   answer = () => ({ status: 200, body: { data: { viewer: { accounts: [] } } } });
   expect((await run([])).err).toContain("not the totals the relay reads");
+  answer = (query) =>
+    query === REQUESTS_QUERY
+      ? { status: 200, body: invocations({ http: -1 }) }
+      : { status: 200, body: totals(1, 0, 1, 0) };
+  const bad = await run([]);
+  expect(bad.code).toBe(1);
+  expect(bad.err).toContain("the day's requests is not the totals the relay reads");
   answer = () => ({ status: 403, body: { errors: [{ message: "forbidden" }] } });
   const r = await run([]);
   expect(r.code).toBe(1);

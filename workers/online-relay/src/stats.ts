@@ -97,9 +97,14 @@ export const STAT_KEYS = [
   // the ones of protocol 1 (how many 0.6.0 apps still try to play online).
   "versions.refused",
   "versions.old",
-  // Budget: new games refused because the day was full.
+  // Budget: new games refused because the day was full (`budget.refusedCap`: for the day's number of
+  // games, until 2026-12-15; kept so older days still read).
   "budget.refusedCap",
   "budget.refusedRequests",
+  // Cloudflare's measure of the day's requests (src/usage.ts): answers read, and checks it decided
+  // (it was above the relay's own count).
+  "budget.usage.measured",
+  "budget.usage.higher",
   // Voice calls (docs/online-relay-protocol.md, "Voice"): checks, calls, refusals by reason, ends by why,
   // and listener-minutes (each minute of a call counts once per listener: twice for a 1-to-1 call).
   "voice.checks",

@@ -1,8 +1,9 @@
 /**
  * The Budget object (design §14; src/budget.ts) on real SQLite (node:sqlite),
- * as Durable Objects' SQL storage is. Numbers come from the design: the owner's
- * cap of 5,000 games, 100,000 requests a day, 85% of it for new games (owner), and
- * 135 requests per game (the logic is the same at any estimate).
+ * as Durable Objects' SQL storage is. Numbers come from the design: 100,000
+ * requests a day, 85% of it for new games (owner), no cap on the number of games
+ * (owner, 2026-12-15), and 135 requests per game (the logic is the same at any
+ * estimate). Cloudflare's measure of the day's requests: src/usage.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -24,9 +25,8 @@ import { LEASE_MS } from "./voice";
 
 const T0 = Date.UTC(2026, 11, 11, 12);
 const DAY_MS = 86_400_000;
-const LIMITS: Limits = { cap: 5000, allowance: 100_000, perGame: 135, messagesPerRequest: 1 };
+const LIMITS: Limits = { allowance: 100_000, perGame: 135, messagesPerRequest: 1 };
 const VARS = {
-  DAILY_GAME_CAP: "5000",
   DAILY_REQUEST_ALLOWANCE: "100000",
   GAME_REQUEST_ESTIMATE: "135",
   MESSAGES_PER_REQUEST: "1",
@@ -39,7 +39,7 @@ function day(change: Partial<Day> = {}): Day {
     connections: 0,
     messages: 0,
     calls: 0,
-    cap: 5000,
+    cap: 0,
     allowance: 100_000,
     stats: {},
     countries: {},
@@ -83,16 +83,17 @@ afterEach(() => {
 });
 
 describe("the limits (wrangler.toml [vars])", () => {
-  test("read as positive numbers", () => {
+  test("read as positive numbers; a DAILY_GAME_CAP left over is not read (no cap since 2026-12-15)", () => {
     expect(readLimits(VARS as Env)).toEqual(LIMITS);
+    expect(readLimits({ ...VARS, DAILY_GAME_CAP: "1" } as unknown as Env)).toEqual(LIMITS);
   });
 
   test.each([
-    ["missing", { ...VARS, DAILY_GAME_CAP: undefined }],
+    ["missing", { ...VARS, DAILY_REQUEST_ALLOWANCE: undefined }],
     ["empty", { ...VARS, DAILY_REQUEST_ALLOWANCE: " " }],
     ["zero", { ...VARS, GAME_REQUEST_ESTIMATE: "0" }],
     ["negative", { ...VARS, MESSAGES_PER_REQUEST: "-1" }],
-    ["not a number", { ...VARS, DAILY_GAME_CAP: "many" }],
+    ["not a number", { ...VARS, GAME_REQUEST_ESTIMATE: "many" }],
   ])("a value %s: not configured", (_, vars) => {
     expect(readLimits(vars as Env)).toBeNull();
   });
@@ -103,11 +104,17 @@ describe("the decision (design §14)", () => {
     expect(decide(day(), LIMITS, T0)).toEqual({ ok: true });
   });
 
-  test("the cap: the 5,000th game may start, the 5,001st may not", () => {
-    expect(decide(day({ games: 4999, ended: 4999 }), LIMITS, T0).ok).toBe(true);
-    expect(decide(day({ games: 5000, ended: 5000 }), LIMITS, T0)).toEqual({
+  test("no cap on games (owner, 2026-12-15): the 5,001st and the 50,001st game start while the requests fit", () => {
+    expect(decide(day({ games: 5000, ended: 5000, connections: 10_000 }), LIMITS, T0)).toEqual({ ok: true });
+    expect(decide(day({ games: 50_000, ended: 50_000, connections: 10_000 }), LIMITS, T0)).toEqual({
+      ok: true,
+    });
+  });
+
+  test("a refusal says why (requests) and when the day opens again: the next 00:00 UTC", () => {
+    expect(decide(day({ connections: 90_000 }), LIMITS, T0)).toEqual({
       ok: false,
-      reason: "cap",
+      reason: "requests",
       opensAt: Date.UTC(2026, 11, 12),
     });
   });
@@ -156,7 +163,10 @@ describe("the Budget object", () => {
       messages: 9,
       calls: 2,
       measured: 13,
-      cap: 5000,
+      // Without Cloudflare's settings the relay's own count is all there is.
+      cloudflare: null,
+      used: 13,
+      cap: 0,
       allowance: 100000,
       countries: { IN: 1 },
       verdict: { ok: true },
@@ -183,25 +193,14 @@ describe("the Budget object", () => {
     expect(state.stats).toMatchObject({ "frames.forwarded": 32, "games.ended.left": 1 });
   });
 
-  test("at the cap, check and start refuse with the next 00:00 UTC, and the refusal is counted", async () => {
-    const { call, sql } = setUpBudget({ ...VARS, DAILY_GAME_CAP: "2" });
-    await call("/start");
-    await call("/start");
-    const refused = { ok: false, reason: "cap", opensAt: Date.UTC(2026, 11, 12) };
-    expect((await call("/check")).body).toEqual(refused);
-    expect((await call("/start")).body).toEqual(refused);
-    const state = (await call("/state", undefined, "GET")).body;
-    expect(state.games).toBe(2);
-    expect(state.stats["budget.refusedCap"]).toBe(2);
-    expect(sql.queries.some((q) => q.startsWith("CREATE TABLE"))).toBe(true);
-  });
-
-  test("the real cap of 5,000: the 5,000th start is counted, the 5,001st refused", async () => {
+  test("no cap on games: the 5,001st start of a day is counted while the requests fit", async () => {
     const { call, sql } = setUpBudget();
     await call("/check"); // makes today's row
-    sql.db.prepare("UPDATE days SET games = 4999, ended = 4999").run();
+    sql.db.prepare("UPDATE days SET games = 5000, ended = 5000").run();
     expect((await call("/start")).body).toEqual({ ok: true });
-    expect((await call("/start")).body).toMatchObject({ ok: false, reason: "cap" });
+    const state = (await call("/state", undefined, "GET")).body;
+    expect(state.games).toBe(5001);
+    expect(state.stats).not.toHaveProperty("budget.refusedCap");
   });
 
   test("the measured budget refuses new games but never a report", async () => {
@@ -222,12 +221,13 @@ describe("the Budget object", () => {
   });
 
   test("a new UTC day starts from zero; yesterday's row stays", async () => {
-    const { call, rows } = setUpBudget({ ...VARS, DAILY_GAME_CAP: "1" });
+    // 85% of 200 is 170: one game's 135 fits, a second's does not.
+    const { call, rows } = setUpBudget({ ...VARS, DAILY_REQUEST_ALLOWANCE: "200" });
     vi.setSystemTime(Date.UTC(2026, 11, 11, 23, 59, 59, 999));
     await call("/start");
     expect((await call("/check")).body).toEqual({
       ok: false,
-      reason: "cap",
+      reason: "requests",
       opensAt: Date.UTC(2026, 11, 12),
     });
     vi.setSystemTime(Date.UTC(2026, 11, 12));
@@ -241,9 +241,20 @@ describe("the Budget object", () => {
   test(`rows are kept for ${KEEP_DAYS} days: today and the 89 before`, async () => {
     const { call, rows, sql } = setUpBudget();
     const insert = sql.db.prepare("INSERT INTO days VALUES (?, 1, 0, 0, 0, 0, 5000, 100000, '{}', '{}')");
-    for (const back of [120, 90, 89, 1]) insert.run(utcDay(T0 - back * DAY_MS));
+    const measure = sql.db.prepare("INSERT INTO request_usage VALUES (?, 0, 1, 0)");
+    for (const back of [120, 90, 89, 1]) {
+      insert.run(utcDay(T0 - back * DAY_MS));
+      measure.run(utcDay(T0 - back * DAY_MS));
+    }
     await call("/check"); // the first call of a new day prunes
     expect(rows().map((r) => r.day)).toEqual([utcDay(T0 - 89 * DAY_MS), utcDay(T0 - DAY_MS), utcDay(T0)]);
+    // Cloudflare's measures of those days with them.
+    expect(
+      sql.db
+        .prepare("SELECT day FROM request_usage ORDER BY day")
+        .all()
+        .map((r) => r.day),
+    ).toEqual([utcDay(T0 - 89 * DAY_MS), utcDay(T0 - DAY_MS)]);
   });
 
   test("the stored row holds only the date and numbers, whatever a report sends", async () => {
@@ -297,9 +308,9 @@ describe("the Budget object", () => {
   });
 
   test("countries are added only when a start is counted", async () => {
-    const { call } = setUpBudget({ ...VARS, DAILY_GAME_CAP: "1" });
+    const { call } = setUpBudget({ ...VARS, DAILY_REQUEST_ALLOWANCE: "200" });
     await call("/start", { countries: { IN: 1 } });
-    await call("/start", { countries: { FR: 1 } }); // refused: the cap
+    await call("/start", { countries: { FR: 1 } }); // refused: one game fits in 200's 85%, not two
     expect((await call("/state", undefined, "GET")).body.countries).toEqual({ IN: 1 });
   });
 
@@ -328,8 +339,15 @@ describe("the Budget object", () => {
     await call("/report", { connections: 2000 });
     const { body } = await call("/days?from=2026-12-01&to=2026-12-31", undefined, "GET");
     expect(body.days).toHaveLength(2);
-    expect(body.days[0]).toMatchObject({ day: "2026-12-11", measured: 1001, share: 0.01001 });
-    expect(body.days[1]).toMatchObject({ day: "2026-12-12", measured: 2001 });
+    // Without Cloudflare's settings, no measure of its own for any day.
+    expect(body.days[0]).toMatchObject({
+      day: "2026-12-11",
+      measured: 1001,
+      cloudflare: null,
+      cloudflareAt: null,
+      share: 0.01001,
+    });
+    expect(body.days[1]).toMatchObject({ day: "2026-12-12", measured: 2001, cloudflare: null });
     expect((await call("/days?from=2026-12-12&to=2026-12-12", undefined, "GET")).body.days).toHaveLength(1);
     expect((await call("/days?from=12/01/2026&to=2026-12-12", undefined, "GET")).status).toBe(400);
   });

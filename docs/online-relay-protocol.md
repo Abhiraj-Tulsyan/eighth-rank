@@ -295,7 +295,7 @@ always a floor too. With a code ticket into a waiting room, `floor` is ignored.
 | `receipt` | `game`, `seq` (numbers, from the frame), `stamp` (T), `peer` (`"here"`/`"away"`), `receipt` (24 bytes, base64url) | to the sender, for every sealed frame |
 | `resumed` | `role`, `state` (`"waiting"`/`"started"`), `peer` (`"here"`/`"away"`; `"none"` while waiting), `expires`, `voice` (`true`, §11), `now` | after a valid `resume` |
 | `voice-ready`, `voice-answer`, `voice-offer`, `voice-peer`, `voice-unavailable`, `voice-closed` | `call`, and per type `sdp`, `state`, `reason` or `why`; `now` ([§11](#11-voice-calls)) | answers to voice messages, and the end of a call |
-| `error` | `code` (string, [§7](#7-close-codes-and-errors)), `now`; with `full`: also `reason` (`"cap"`/`"requests"`) and `opensAt`; with `rate`: also `game` and `seq` of the dropped sealed frame | just before the relay closes a socket with a 4xxx code; or, with `code` `"rate"`, when a message over the rate was dropped (**no close**, §2) |
+| `error` | `code` (string, [§7](#7-close-codes-and-errors)), `now`; with `full`: also `reason` (`"requests"`; `"cap"` until 2026-12-15) and `opensAt`; with `rate`: also `game` and `seq` of the dropped sealed frame | just before the relay closes a socket with a 4xxx code; or, with `code` `"rate"`, when a message over the rate was dropped (**no close**, §2) |
 
 `peer` states:
 
@@ -316,7 +316,7 @@ Examples:
 ```json
 {"type":"created","ticket":"<38 base64url characters>","expires":1765401800000,"now":1765400000000}
 {"type":"receipt","game":1,"seq":7,"stamp":1765400012345,"peer":"here","receipt":"<32 base64url characters>"}
-{"type":"error","code":"full","reason":"cap","opensAt":1765411200000,"now":1765400000000}
+{"type":"error","code":"full","reason":"requests","opensAt":1765411200000,"now":1765400000000}
 ```
 
 ## 5. The flows
@@ -429,16 +429,30 @@ Examples:
 ## 6. The budget
 
 Before `created` and at `start` the room asks the Budget object. A new game is
-refused when either:
+refused when the Durable Object requests used today (UTC) + the estimate for the
+games still running and for this new game ≥ 85% of `DAILY_REQUEST_ALLOWANCE`
+(100,000; owner, 2026-12-15). Requests are the only limit: the number of games
+is not capped (owner, 2026-12-15; until then at most `DAILY_GAME_CAP`, 5,000).
 
-- **cap:** games started today (UTC) ≥ `DAILY_GAME_CAP` (5,000), or
-- **requests:** measured Durable Object requests today + the estimate for the games
-  still running and for this new game ≥ 85% of `DAILY_REQUEST_ALLOWANCE` (owner, 2026-12-15)
-  (100,000).
+"Used today" is the larger of two counts:
 
-The refusal is `{"type":"error","code":"full","reason":"cap"|"requests","opensAt":<next 00:00 UTC in ms>,"now":…}`
-and close **4503**. Running games are never stopped by the budget. Details and
-numbers: `workers/online-relay/src/budget.ts`.
+- **The relay's own:** the connections and incoming messages the rooms report
+  (at a game's start, every 30 minutes and at its end), the calls to the Budget
+  object and the runs of its alarm. It sees a game the moment it starts.
+- **Cloudflare's** (with `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` set): the
+  account's Durable Object requests since 00:00 UTC as Cloudflare bills them
+  (`durableObjectsInvocationsAdaptiveGroups` by type; the events of hibernated
+  WebSockets at `MESSAGES_PER_REQUEST` to one), asked by the Budget's alarm every
+  5 minutes while games or calls run, and once after any request; with nothing
+  running the alarm sleeps. Cloudflare shows a request a minute or two late and a
+  WebSocket's connection only once it has closed (measured 2026-12-15), so what
+  the relay counted since the measure is added to it; a measure older than 15
+  minutes, or of another day, is not used.
+
+The refusal is `{"type":"error","code":"full","reason":"requests","opensAt":<next 00:00 UTC in ms>,"now":…}`
+(`"cap"` until 2026-12-15) and close **4503**. Running games are never stopped by
+the budget. Details and numbers: `workers/online-relay/src/budget.ts`;
+`pnpm relay:stats` shows both counts for each day.
 
 ## 7. Close codes and errors
 

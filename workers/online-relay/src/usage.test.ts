@@ -1,9 +1,11 @@
 /**
- * Cloudflare's measure of the voice egress (src/usage.ts), and how the Budget
- * object uses it (src/budget.ts, docs/online-relay-protocol.md §11.5): the
- * settings, the question, the answers it can read, and the decision: the
+ * Cloudflare's measures (src/usage.ts), and how the Budget object uses them
+ * (src/budget.ts, docs/online-relay-protocol.md §11.5 and §6): the settings,
+ * the questions, the answers they can read, and the decisions. Voice: the
  * larger of the relay's meter and Cloudflare's fresh measure plus what it
- * cannot show yet. On real SQLite (node:sqlite) with a fake GraphQL API.
+ * cannot show yet. A new game: the larger of the relay's own count of the
+ * day's requests and Cloudflare's plus what the relay counted since. On real
+ * SQLite (node:sqlite) with a fake GraphQL API.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -20,8 +22,11 @@ import { Budget } from "./budget";
 import type { Env } from "./env";
 import {
   GRAPHQL_API,
+  REQUESTS_QUERY,
   readAnalytics,
+  readRequests,
   readUsage,
+  requestsVariables,
   USAGE_EVERY_MS,
   USAGE_QUERY,
   USAGE_TIMEOUT_MS,
@@ -36,7 +41,6 @@ const LEASE = 12_000_000;
 /** The tests' VOICE_MONTHLY_LIMIT_GB (2) in bytes. */
 const LIMIT = 2e9;
 const VARS = {
-  DAILY_GAME_CAP: "5000",
   DAILY_REQUEST_ALLOWANCE: "100000",
   GAME_REQUEST_ESTIMATE: "135",
   MESSAGES_PER_REQUEST: "1",
@@ -125,6 +129,50 @@ describe("the question and the answers", () => {
   ])("%s: not read (the meter alone decides)", (_, value) => {
     expect(readUsage(value)).toBeNull();
   });
+
+  test("the day's requests: the variables are 00:00 UTC of that day and now (whole seconds, UTC)", () => {
+    expect(requestsVariables(ACCOUNT_ID, Date.UTC(2026, 11, 11, 12, 0, 0, 500))).toEqual({
+      account: ACCOUNT_ID,
+      day: "2026-12-11T00:00:00Z",
+      end: "2026-12-11T12:00:00Z",
+    });
+    expect(requestsVariables(ACCOUNT_ID, Date.UTC(2027, 0, 1, 0, 0, 30))).toMatchObject({
+      day: "2027-01-01T00:00:00Z",
+    });
+  });
+
+  test("the day's requests: the query asks one total per type of invocation, nothing per object", () => {
+    expect(REQUESTS_QUERY).toContain("durableObjectsInvocationsAdaptiveGroups");
+    expect(REQUESTS_QUERY).toContain("dimensions { type }");
+    expect(REQUESTS_QUERY).toContain("sum { requests }");
+    expect(REQUESTS_QUERY).not.toMatch(/objectId|coloCode|scriptName|namespaceId|\bname\b/);
+  });
+
+  const invocations = (groups: unknown) => answer({ invocations: groups });
+  const of = (type: unknown, requests: unknown) => ({ dimensions: { type }, sum: { requests } });
+
+  test("the day's requests as billed: a hibernated WebSocket's events at 20 to one, any other invocation one each", () => {
+    // 14 Dec 2026 as Cloudflare counted it: 14 connections to rooms, 327 events of their
+    // sockets, 288 runs of the Budget's alarm, 43 calls to the Budget.
+    const day = [of("http", 14), of("hibernation", 327), of("alarm", 288), of("http", 43)];
+    expect(readRequests(invocations(day), 20)).toBeCloseTo(14 + 327 / 20 + 288 + 43, 6);
+    expect(readRequests(invocations(day), 1)).toBe(14 + 327 + 288 + 43);
+    expect(readRequests(invocations([]), 20)).toBe(0);
+    expect(readRequests(invocations([{ dimensions: { type: "rpc" }, sum: null }]), 20)).toBe(0);
+  });
+
+  test.each([
+    ["GraphQL errors", { data: null, errors: [{ message: "no" }] }],
+    ["errors next to data", { ...invocations([]), errors: [{}] }],
+    ["no accounts", { data: { viewer: { accounts: [] } } }],
+    ["no list", answer({})],
+    ["a type that is not text", invocations([of(7, 1)])],
+    ["a negative count", invocations([of("http", -1)])],
+    ["a count that is text", invocations([of("http", "12")])],
+    ["null", null],
+  ])("the day's requests, %s: not read (the relay's own count decides)", (_, value) => {
+    expect(readRequests(value, 20)).toBeNull();
+  });
 });
 
 describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)", () => {
@@ -145,7 +193,8 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
     vi.useRealTimers();
   });
 
-  function setUpBudget(change: Partial<Env> = {}) {
+  /** A Budget with Cloudflare's measures on; `game`: a game runs (as whenever a call is made). */
+  async function setUpBudget(change: Partial<Env> = {}, { game = true } = {}) {
     const storage = new FakeStorage();
     const env = { ...VARS, ...VOICE_ENV, ...ANALYTICS_ENV, ...change } as Env;
     const budget = new Budget({ storage }, env);
@@ -167,31 +216,38 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
       await budget.alarm();
       return true;
     };
+    if (game) await call("/start");
     return { storage, call, state, voice, alarm, sql: storage.sql };
   }
 
   const ROOM = "7KQ2M";
   const call = (n: number) => `call${String(n).padStart(4, "0")}xxxxxxxxxxxxxx`;
 
-  test("a voice check sets the alarm; the alarm asks once, then every 5 minutes; the larger window counts", async () => {
-    const b = setUpBudget();
+  test("a request sets the alarm; it asks both questions once, then every 5 minutes while a game runs; the larger window counts", async () => {
+    const b = await setUpBudget({}, { game: false });
     expect(b.storage.alarm).toBeNull();
     expect(await b.call("/voice/check")).toEqual({ ok: true });
     expect(b.storage.alarm).not.toBeNull();
     graphql.month = 1_000_000;
     graphql.days30 = 3_000_000;
     expect(await b.alarm()).toBe(true);
-    expect(graphql.questions).toHaveLength(1);
-    expect(graphql.questions[0]).toEqual({
-      auth: `Bearer ${ANALYTICS_TOKEN}`,
-      query: USAGE_QUERY,
-      variables: usageVariables(ACCOUNT_ID, T0),
-    });
+    expect(graphql.questions).toEqual([
+      { auth: `Bearer ${ANALYTICS_TOKEN}`, query: USAGE_QUERY, variables: usageVariables(ACCOUNT_ID, T0) },
+      {
+        auth: `Bearer ${ANALYTICS_TOKEN}`,
+        query: REQUESTS_QUERY,
+        variables: requestsVariables(ACCOUNT_ID, T0),
+      },
+    ]);
     expect(await b.voice()).toMatchObject({
       measuredBytes: 3_000_000,
       measuredAt: T0,
       measuredNow: 3_000_000,
     });
+    // Nothing runs: no more questions (each run of the alarm is a request) until the next request.
+    expect(b.storage.alarm).toBeNull();
+    // A game starts: asked again 5 minutes after the last question, and every 5 minutes while it runs.
+    await b.call("/start");
     expect(b.storage.alarm).toBe(T0 + USAGE_EVERY_MS);
     // Not before its time.
     vi.setSystemTime(T0 + USAGE_EVERY_MS - 1);
@@ -199,9 +255,10 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
     vi.setSystemTime(T0 + USAGE_EVERY_MS);
     graphql.month = 4_000_000;
     expect(await b.alarm()).toBe(true);
-    expect(graphql.questions).toHaveLength(2);
+    expect(graphql.questions).toHaveLength(4);
     expect(await b.voice()).toMatchObject({ measuredBytes: 4_000_000 });
-    expect((await b.state()).stats).toMatchObject({ "voice.usage.measured": 2 });
+    expect((await b.state()).stats).toMatchObject({ "voice.usage.measured": 2, "budget.usage.measured": 2 });
+    expect(b.storage.alarm).toBe(T0 + 2 * USAGE_EVERY_MS);
     // A lease's end earlier than the next question moves the alarm to it.
     await b.call("/voice/start", { room: ROOM, call: call(1) });
     expect(b.storage.alarm).toBe(T0 + 2 * USAGE_EVERY_MS);
@@ -211,7 +268,7 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
   });
 
   test("measured above the meter decides: a call the meter would let in is refused (month)", async () => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     await b.call("/voice/check");
     graphql.month = LIMIT - LEASE + 1; // one more lease would pass the limit
     await b.alarm();
@@ -230,7 +287,7 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
   });
 
   test("measured below the meter: the meter decides", async () => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     b.sql.exec(
       "INSERT INTO voice_period (period, reserved, ended, calls) VALUES ('2026-12', 0, ?, 9)",
       LIMIT - LEASE + 1,
@@ -243,7 +300,7 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
   });
 
   test("what Cloudflare cannot show yet is added: the open leases and the calls that ended from 15 minutes before its measure", async () => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     // A call that ended 20 minutes before the measure (Cloudflare has it), one 10 minutes before (it may not).
     await b.call("/voice/start", { room: ROOM, call: call(1) });
     vi.setSystemTime(T0 + 5 * MIN);
@@ -269,7 +326,7 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
   });
 
   test("a measure older than 15 minutes is not used; a failed question leaves the meter to decide", async () => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     await b.call("/voice/check");
     graphql.month = LIMIT; // Cloudflare says the month is used up
     await b.alarm();
@@ -283,17 +340,27 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
     expect(await b.call("/voice/check")).toEqual({ ok: false, reason: "month" }); // 15 minutes: still fresh
     vi.setSystemTime(T0 + 15 * MIN + 1);
     expect(await b.call("/voice/check")).toEqual({ ok: true });
-    expect((await b.state()).stats).toMatchObject({ "voice.usage.measured": 1, "errors.analytics": 3 });
+    // Both questions failed at each of the 3 later runs.
+    expect((await b.state()).stats).toMatchObject({
+      "voice.usage.measured": 1,
+      "budget.usage.measured": 1,
+      "errors.analytics": 6,
+    });
   });
 
   test.each([
-    ["an empty month (no calls)", "empty" as const, { "voice.usage.measured": 1 }, 0],
-    ["sums of null", "null" as const, { "voice.usage.measured": 1 }, 0],
-    ["GraphQL errors", "errors" as const, { "errors.analytics": 1 }, null],
-    ["an HTTP error", "http" as const, { "errors.analytics": 1 }, null],
-    ["an answer of another shape", "shape" as const, { "errors.analytics": 1 }, null],
+    [
+      "an empty month (no calls)",
+      "empty" as const,
+      { "voice.usage.measured": 1, "budget.usage.measured": 1 },
+      0,
+    ],
+    ["sums of null", "null" as const, { "voice.usage.measured": 1, "budget.usage.measured": 1 }, 0],
+    ["GraphQL errors", "errors" as const, { "errors.analytics": 2 }, null],
+    ["an HTTP error", "http" as const, { "errors.analytics": 2 }, null],
+    ["an answer of another shape", "shape" as const, { "errors.analytics": 2 }, null],
   ])("%s", async (_, mode, stats, measured) => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     await b.call("/voice/check");
     graphql.mode = mode;
     await b.alarm();
@@ -304,24 +371,24 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
 
   test("no answer in 10 s: given up, counted; the meter decides", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: T0 });
-    const b = setUpBudget();
+    const b = await setUpBudget();
     await b.call("/voice/check");
     graphql.mode = "hang";
     const running = b.alarm();
     await vi.advanceTimersByTimeAsync(USAGE_TIMEOUT_MS);
     expect(await running).toBe(true);
-    expect((await b.state()).stats).toMatchObject({ "errors.analyticsTimeout": 1 });
+    expect((await b.state()).stats).toMatchObject({ "errors.analyticsTimeout": 2 });
     expect(await b.voice()).toMatchObject({ measuredBytes: null });
     expect(vi.getTimerCount()).toBe(0);
   });
 
   test("settings not valid: never asked, counted; neither set: never asked, no alarm for it", async () => {
-    const bad = setUpBudget({ CF_ACCOUNT_ID: "not-an-account" });
+    const bad = await setUpBudget({ CF_ACCOUNT_ID: "not-an-account" });
     await bad.call("/voice/check");
     await bad.alarm();
     expect(graphql.questions).toEqual([]);
     expect((await bad.state()).stats).toMatchObject({ "errors.badSetting": 1 });
-    const none = setUpBudget({
+    const none = await setUpBudget({
       CF_ACCOUNT_ID: undefined,
       CF_ANALYTICS_TOKEN: undefined,
       CF_GRAPHQL_URL: undefined,
@@ -332,7 +399,7 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
   });
 
   test("the token and the account id are never kept: storage holds times and totals only", async () => {
-    const b = setUpBudget();
+    const b = await setUpBudget();
     await b.call("/voice/check");
     graphql.month = 7_000;
     await b.alarm();
@@ -350,6 +417,86 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
       { id: 1, polled_at: T0, measured_at: T0, bytes: 7_000 },
     ]);
     expect(b.sql.db.prepare("SELECT * FROM voice_recent").all()).toEqual([{ ended_at: T0, bytes: 0 }]);
+    // The day's requests: the day, when, Cloudflare's total and the relay's own count then
+    // (the start, the voice check and the alarm's own run).
+    expect(b.sql.db.prepare("SELECT * FROM request_usage").all()).toEqual([
+      { day: "2026-12-11", measured_at: T0, requests: 0, relay_then: 3 },
+    ]);
     expect(LEASE_MS).toBe(10 * MIN);
+  });
+
+  test("the day's requests: Cloudflare's count plus what the relay counted since decides when it is the larger", async () => {
+    const b = await setUpBudget({ MESSAGES_PER_REQUEST: "20" }); // a game runs: a new one projects 2 × 135
+    // 83,000 calls and connections + 30,000 socket events at 20 to one (1,500) + 200 alarm runs.
+    graphql.invocations = { http: 83_000, hibernation: 30_000, alarm: 200 };
+    await b.alarm(); // the relay's own count then: the start and this run (2)
+    expect((await b.state()).cloudflare).toEqual({ at: T0, requests: 84_700, relayThen: 2 });
+    // 84,700 + 1 (this check) + 270 = 84,971: fits.
+    expect(await b.call("/check")).toEqual({ ok: true });
+    // A room reports 29 connections. Counted since the measure: the check, the report and its 29,
+    // and this check (32): 84,700 + 32 + 270 = 85,002: full.
+    await b.call("/report", { connections: 29 });
+    expect(await b.call("/check")).toMatchObject({ ok: false, reason: "requests" });
+    // The relay's own count alone (34) would have let it start.
+    expect((await b.state()).measured).toBe(34);
+    expect((await b.state()).stats).toMatchObject({ "budget.usage.higher": 2, "budget.refusedRequests": 1 });
+  });
+
+  test("the day's requests: Cloudflare's count below the relay's: the relay's own decides", async () => {
+    const b = await setUpBudget({ DAILY_REQUEST_ALLOWANCE: "200" }); // 85%: 170
+    graphql.invocations = {}; // Cloudflare does not show the day's requests yet
+    await b.alarm();
+    // The relay's own: start, alarm, this check (3) + 270 for two games ≥ 170.
+    expect(await b.call("/check")).toMatchObject({ ok: false, reason: "requests" });
+    expect((await b.state()).stats).not.toHaveProperty("budget.usage.higher");
+  });
+
+  test("the day's requests: a measure older than 15 minutes is not used, nor one of another day", async () => {
+    const b = await setUpBudget();
+    graphql.invocations = { http: 90_000 }; // the day is full by Cloudflare's count
+    await b.alarm();
+    expect(await b.call("/check")).toMatchObject({ ok: false, reason: "requests" });
+    vi.setSystemTime(T0 + 15 * MIN);
+    expect(await b.call("/check")).toMatchObject({ ok: false }); // 15 minutes old: still used
+    vi.setSystemTime(T0 + 15 * MIN + 1);
+    expect(await b.call("/check")).toEqual({ ok: true }); // older: the relay's own count decides
+    // Measured at 23:58 UTC: used until midnight, never for the next day.
+    vi.setSystemTime(Date.UTC(2026, 11, 11, 23, 58));
+    b.storage.alarm = Date.now();
+    await b.alarm();
+    expect(await b.call("/check")).toMatchObject({ ok: false });
+    vi.setSystemTime(Date.UTC(2026, 11, 12, 0, 0, 30));
+    expect(await b.call("/check")).toEqual({ ok: true });
+  });
+
+  test("when the last game ends the alarm asks once more, then sleeps until the next request", async () => {
+    const b = await setUpBudget(); // the game's start: the first question is due at once
+    expect(await b.alarm()).toBe(true);
+    expect(b.storage.alarm).toBe(T0 + USAGE_EVERY_MS);
+    vi.setSystemTime(T0 + 2 * MIN);
+    await b.call("/report", { end: true }); // the game is over: nothing runs
+    expect(b.storage.alarm).toBe(T0 + USAGE_EVERY_MS); // once more, after that request
+    vi.setSystemTime(T0 + USAGE_EVERY_MS);
+    expect(await b.alarm()).toBe(true);
+    expect(graphql.questions).toHaveLength(4);
+    expect(b.storage.alarm).toBeNull();
+    // Each run of the alarm is itself a request: the start, the report and two runs.
+    expect((await b.state()).calls).toBe(4);
+  });
+
+  test("GET /days shows Cloudflare's last measure of each day next to the relay's own count", async () => {
+    const b = await setUpBudget();
+    graphql.invocations = { http: 500, hibernation: 2_000, alarm: 100 }; // 1 message a request here: 2,600
+    await b.alarm();
+    const { days } = (await b.call("/days?from=2026-12-11&to=2026-12-11", undefined, "GET")) as unknown as {
+      days: Record<string, unknown>[];
+    };
+    expect(days[0]).toMatchObject({
+      day: "2026-12-11",
+      measured: 2,
+      cloudflare: 2_600,
+      cloudflareAt: T0,
+      share: 0.026,
+    });
   });
 });

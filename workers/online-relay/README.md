@@ -146,7 +146,10 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   are not affected). `closes.4429.resume` in the daily numbers shows whether the
   `/resume` limit is ever reached; `errors.noResumeLimiter` that the binding is
   missing (resumes then use `RATE_LIMITER`'s limit, on a key of their own).
-- Limits: `DAILY_GAME_CAP` and the request budget are `[vars]` in `wrangler.toml`.
+- Limits: the request budget is `[vars]` in `wrangler.toml` (no cap on the number
+  of games since 2026-12-15); with `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` set,
+  Cloudflare's own count of the day's requests is checked too (the larger decides;
+  `pnpm relay:usage-live` asks Cloudflare the same questions by hand).
   The account is on Workers Paid since 2026-12-15, where 20 incoming WebSocket
   messages count as one request: `MESSAGES_PER_REQUEST = "20"`, and
   `GAME_REQUEST_ESTIMATE` is the measured requests per game (about 14 then).

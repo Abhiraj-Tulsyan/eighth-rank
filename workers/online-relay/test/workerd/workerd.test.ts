@@ -102,11 +102,12 @@ test("the real Rate Limiting binding refuses the 31st connection in a minute (44
 });
 
 test("the day rolls over at 00:00 UTC in the real SQLite storage", async () => {
-  const relay = await start({ bindings: { DAILY_GAME_CAP: "1" } });
+  // 15 requests a game (wrangler.toml): 85% of 30 (25.5) holds one game, not a second.
+  const relay = await start({ bindings: { DAILY_REQUEST_ALLOWANCE: "30" } });
   await relay.setTime(Date.UTC(2026, 11, 11, 23, 59, 59, 900));
   await startGame(relay, newRoom());
   const refused = await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("full");
-  expect(refused).toMatchObject({ reason: "cap", opensAt: Date.UTC(2026, 11, 12) });
+  expect(refused).toMatchObject({ reason: "requests", opensAt: Date.UTC(2026, 11, 12) });
   await relay.setTime(Date.UTC(2026, 11, 12));
   await startGame(relay, newRoom());
   expect(await relay.budget()).toMatchObject({ day: "2026-12-12", games: 1 });

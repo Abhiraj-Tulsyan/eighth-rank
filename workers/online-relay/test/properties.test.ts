@@ -288,7 +288,6 @@ test("decoders never throw, whatever bytes or text they get", async () => {
 
 test("whatever a report sends, the Budget stores only the date and whole numbers under known names", async () => {
   const env = {
-    DAILY_GAME_CAP: "5000",
     DAILY_REQUEST_ALLOWANCE: "100000",
     GAME_REQUEST_ESTIMATE: "135",
     MESSAGES_PER_REQUEST: "1",

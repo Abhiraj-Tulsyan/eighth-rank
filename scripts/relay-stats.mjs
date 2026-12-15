@@ -25,8 +25,10 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const HELP = `pnpm relay:stats [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--key-file PATH] [--relay URL]
 
 The online relay's daily health numbers (docs/online-relay-stats.md): games,
-connections, messages, calls to the Budget object, closes by code and errors by
-kind, one line per UTC day. Default: the last 7 days, today included.
+connections, messages, calls to the Budget object, the day's requests as the
+relay counted them and as Cloudflare did (its last measure of the day; "-" when
+none), closes by code and errors by kind, one line per UTC day. Default: the
+last 7 days, today included.
 
 Maintainer only. It needs the relay's stats key (the Worker secret STATS_TOKEN),
 which only the relay's maintainer holds. Without the key the relay refuses: it
@@ -97,7 +99,17 @@ function closes(stats) {
 }
 
 function table(days) {
-  const head = ["day", "games", "ended", "connections", "messages", "calls", "measured", "share"];
+  const head = [
+    "day",
+    "games",
+    "ended",
+    "connections",
+    "messages",
+    "calls",
+    "measured",
+    "cloudflare",
+    "share",
+  ];
   const rows = days.map((d) => [
     d.day,
     d.games,
@@ -106,6 +118,7 @@ function table(days) {
     d.messages,
     d.calls,
     Math.round(d.measured ?? 0),
+    typeof d.cloudflare === "number" ? Math.round(d.cloudflare) : "-",
     `${((d.share ?? 0) * 100).toFixed(1)}%`,
   ]);
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
