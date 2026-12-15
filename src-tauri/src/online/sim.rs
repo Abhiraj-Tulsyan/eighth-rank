@@ -1322,6 +1322,11 @@ pub struct App {
     pub call: SimCall,
     /// The version this app says it is (its hello is marked unless it is too long).
     pub version: &'static str,
+    /// The player's name in this app's settings, given to each new session
+    /// as a game's task gives it (`runner.rs`); None: no name.
+    pub name: Option<&'static str>,
+    /// The latest friend's name this app's window was told (None: never).
+    pub friend_name_told: Option<Option<String>>,
     /// Every chat this app's chat machine was open in, across restarts.
     pub chat_opened: std::collections::BTreeSet<super::message::ChatId>,
     /// For each chat line this app sent: the chat open here when it went
@@ -1532,6 +1537,8 @@ impl Net {
                 chat_shown: BTreeMap::new(),
                 call: SimCall::new(seed.wrapping_add(i as u64)),
                 version: APP_VERSION,
+                name: None,
+                friend_name_told: None,
                 chat_opened: std::collections::BTreeSet::new(),
                 chat_sent_in: BTreeMap::new(),
                 chat_view: None,
@@ -1625,7 +1632,7 @@ impl Net {
             )
             .unwrap()
         });
-        let (s, actions) = Session::create(
+        let (mut s, mut actions) = Session::create(
             self.now,
             GameSetup {
                 time_control: self.time_control,
@@ -1635,13 +1642,20 @@ impl Net {
             self.apps[0].seed,
             codes,
         );
+        if let Some(name) = self.apps[0].name {
+            actions.extend(s.set_my_name(self.now, Some(name)));
+        }
         self.apps[0].session = Some(s);
         self.apps[0].generation += 1;
         self.run_actions(0, actions);
     }
 
     fn join(&mut self, code: GameCode) {
-        let (s, actions) = Session::join(self.now, code, self.apps[1].version, self.apps[1].seed);
+        let (mut s, mut actions) =
+            Session::join(self.now, code, self.apps[1].version, self.apps[1].seed);
+        if let Some(name) = self.apps[1].name {
+            actions.extend(s.set_my_name(self.now, Some(name)));
+        }
         self.apps[1].session = Some(s);
         self.apps[1].generation += 1;
         self.apps[1].player.ended = None;
@@ -1898,13 +1912,16 @@ impl Net {
             }
             return;
         };
-        let (s, actions) = Session::restore(
+        let (mut s, mut actions) = Session::restore(
             self.now,
             &saved,
             self.apps[app].version,
             self.apps[app].seed + self.now,
         )
         .unwrap_or_else(|e| panic!("seed {}: restore failed: {e}", self.seed));
+        if let Some(name) = self.apps[app].name {
+            actions.extend(s.set_my_name(self.now, Some(name)));
+        }
         self.apps[app].session = Some(s);
         self.apps[app].generation += 1;
         self.run_actions(app, actions);
@@ -1925,6 +1942,9 @@ impl Net {
                 if !self.scripted && self.apps[1].session.is_none() && !self.apps[1].restarting {
                     self.join(code);
                 }
+            }
+            OnlineEvent::FriendName { name } => {
+                self.apps[app].friend_name_told = Some(name);
             }
             OnlineEvent::Invitation { .. } => {
                 p.invited = true;
@@ -2635,6 +2655,17 @@ impl Net {
         links: [Option<(u64, u64)>; 2],
         versions: [&'static str; 2],
     ) -> Net {
+        Net::started_named(seed, latency, links, versions, [None, None])
+    }
+
+    /// Tests: [`Net::started_as`], each app's settings holding `names`.
+    pub fn started_named(
+        seed: u64,
+        latency: (u64, u64),
+        links: [Option<(u64, u64)>; 2],
+        versions: [&'static str; 2],
+        names: [Option<&'static str>; 2],
+    ) -> Net {
         let mut net = Net::new(
             seed,
             Faults {
@@ -2644,6 +2675,8 @@ impl Net {
         );
         net.apps[0].version = versions[0];
         net.apps[1].version = versions[1];
+        net.apps[0].name = names[0];
+        net.apps[1].name = names[1];
         net.links = links;
         net.scripted = true;
         net.start();

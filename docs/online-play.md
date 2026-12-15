@@ -470,7 +470,7 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 
 | Range | Types |
 |---|---|
-| `0x01–0x0F` | `hello` (protocol and app version; from the creator: time control and colours), `ready` |
+| `0x01–0x0F` | `hello` (protocol and app version; from the creator: time control and colours), `ready`, `0x03` `name` (0.8.4: the sender's name as its player chose it, a length byte then at most 80 bytes of UTF-8; empty takes a name back; sent after the sender's `hello`, again when it changes, only to an app whose `hello` version carries the `names` mark; never part of the game's log the window sees; both apps show it cleaned: no control or text-reordering characters, white space as single spaces, at most 20 characters) |
 | `0x10–0x1F` | `move` (ply, UCI move, think ms, the board after it: 8 bytes), `sync` (the stamps the sender holds for the other side's last 8 frames, and the sender's current position: the moves played and its board) |
 | `0x20–0x2F` | `draw-offer`, `draw-decline`, `draw-accept` (each naming the offer), `resign`, `abort`, `flag-claim`, `0x26` `board-mismatch` (the moves played when found, and where: 0 a move, 1 a sync) |
 | `0x30–0x3F` | `rematch-offer`, `rematch-accept`, `rematch-decline`, `leave` |
@@ -564,8 +564,9 @@ after every move"; `src/features/online/board.ts`):
     other. Chat survives reconnects and restarts (its state, never any words, is in the
     session file); it closes with the room (leaving, the friend leaving).
   - **An older friend's app** cannot take an invitation: its `hello` has no `chat`
-    mark (an app says `0.7.0+calls.chat`; a version too long to carry both marks carries
-    neither, and an app whose own hello is unmarked behaves as an old one too). With such a
+    mark (an app says `0.7.0+calls.chat`, and from 0.8.4 `0.8.4+calls.chat.names`; a
+    version too long to carry the marks carries none, and an app whose own hello is
+    unmarked behaves as an old one too). With such a
     friend chat is open without asking, as it was in 0.6.0, with a small dimmed line "Your
     friend's app is older, so chat is open without asking.", and no invitation is ever sent
     (an app that does not know the type would refuse it and end the game). Since protocol 2

@@ -32,6 +32,14 @@
 //! [`OnlineMessage`]), so the window's game log never sees them. A friend's
 //! app takes them only if its `hello` said it can ([`supports_calls`]): an
 //! app that cannot would refuse an unknown type and end the game.
+//!
+//! **Names** (`0x03`, in `hello`'s range; owner, 2026-12-15, 0.8.4): the
+//! sender's name as its player chose it (Settings → Your name), a length byte
+//! then its UTF-8, at most [`MAX_NAME_BYTES`] bytes; empty: no name (one sent
+//! before is taken back). It travels like chat and is not part of the game
+//! ([`Message::Name`]). A friend's app gets it only if its `hello` said it
+//! takes names ([`takes_names`]), as for calls; both apps show a name cleaned
+//! ([`clean_name`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +54,10 @@ pub const MAX_SYNC_STAMPS: usize = 16;
 pub const MAX_CHAT_BYTES: usize = 200;
 /// …and at most this many characters (Unicode scalar values), whichever comes first.
 pub const MAX_CHAT_CHARS: usize = 100;
+/// A player's name: at most this many characters (Unicode scalar values)…
+pub const MAX_NAME_CHARS: usize = 20;
+/// …so at most this many bytes of UTF-8 in a `name` message.
+pub const MAX_NAME_BYTES: usize = 4 * MAX_NAME_CHARS;
 /// Time controls, as "Play a friend here" allows them (clock.ts).
 pub const MIN_MINUTES: u32 = 1;
 pub const MAX_MINUTES: u32 = 180;
@@ -106,6 +118,8 @@ pub enum MismatchOn {
 pub mod kind {
     pub const HELLO: u8 = 0x01;
     pub const READY: u8 = 0x02;
+    /// The sender's name (0.8.4): only to an app whose `hello` takes names.
+    pub const NAME: u8 = 0x03;
     pub const MOVE: u8 = 0x10;
     pub const SYNC: u8 = 0x11;
     pub const DRAW_OFFER: u8 = 0x20;
@@ -143,14 +157,18 @@ pub const CALLS_MARK: &str = "calls";
 /// The build metadata an app adds when its chat asks first: it takes chat
 /// invitations (`0x61–0x64`) and shows the friend's chat only once both agreed.
 pub const CHAT_MARK: &str = "chat";
+/// The build metadata an app adds when it takes the friend's name (`0x03`)
+/// and sends its own (0.8.4).
+pub const NAMES_MARK: &str = "names";
 
 /// The version this app says in `hello`: its own, marked as able to take
-/// calls and chat invitations. A version too long to carry both marks
-/// (hello's limit is [`MAX_APP_VERSION`] bytes) goes without either, so the
-/// friend's app treats it as an old one: no calls, chat open without asking.
+/// calls, chat invitations and names. A version too long to carry all the
+/// marks (hello's limit is [`MAX_APP_VERSION`] bytes) goes without any, so the
+/// friend's app treats it as an old one: no calls, chat open without asking,
+/// no names.
 pub fn hello_version(app_version: &str) -> String {
     let joiner = if app_version.contains('+') { '.' } else { '+' };
-    let marked = format!("{app_version}{joiner}{CALLS_MARK}.{CHAT_MARK}");
+    let marked = format!("{app_version}{joiner}{CALLS_MARK}.{CHAT_MARK}.{NAMES_MARK}");
     if marked.len() <= MAX_APP_VERSION {
         marked
     } else {
@@ -176,6 +194,63 @@ pub fn supports_calls(app_version: &str) -> bool {
 /// without asking, and no invitation is ever sent to it.
 pub fn asks_before_chat(app_version: &str) -> bool {
     has_mark(app_version, CHAT_MARK)
+}
+
+/// Whether a friend's `hello` version says its app takes names (0.8.4).
+/// Without it no `name` is ever sent to it: it would end the game.
+pub fn takes_names(app_version: &str) -> bool {
+    has_mark(app_version, NAMES_MARK)
+}
+
+/// A name as both apps show it: no control characters, nor the invisible
+/// ones that hide or reorder text (direction marks, embeddings, overrides and
+/// isolates, zero-width spaces, a byte order mark, a soft hyphen); white space
+/// as single spaces, none at either end; at most [`MAX_NAME_CHARS`]
+/// characters. The joiners (U+200C, U+200D) stay: Devanagari and emoji need
+/// them. None when nothing is left. The window's `cleanName`
+/// (src/features/settings/playerName.ts) is the same rule.
+pub fn clean_name(raw: &str) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    };
+    let mut name = String::new();
+    let mut count = 0;
+    let mut gap = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            gap = count > 0;
+            continue;
+        }
+        if hidden(c) {
+            continue;
+        }
+        // A space only with the character after it: a name never ends with one.
+        let room = if gap { 2 } else { 1 };
+        if count + room > MAX_NAME_CHARS {
+            break;
+        }
+        if gap {
+            name.push(' ');
+            count += 1;
+            gap = false;
+        }
+        name.push(c);
+        count += 1;
+    }
+    (count > 0).then_some(name)
 }
 
 /// A chat's id: 16 random bytes, new for every invitation.
@@ -528,6 +603,8 @@ pub enum Message {
     Call(CallMessage),
     /// A chat invitation or its answer: logged, but not part of the game.
     ChatSignal(ChatSignal),
+    /// The sender's name (empty: none): logged, but not part of the game.
+    Name(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -547,6 +624,7 @@ impl Message {
             Message::Game(g) => g.kind(),
             Message::Call(c) => c.kind(),
             Message::ChatSignal(c) => c.kind(),
+            Message::Name(_) => kind::NAME,
         }
     }
 
@@ -659,6 +737,13 @@ impl Message {
                 }
             }
             Message::ChatSignal(c) => w.bytes(&c.chat()),
+            Message::Name(name) => {
+                if name.len() > MAX_NAME_BYTES {
+                    return Err(MessageError::BadBody("name too long"));
+                }
+                w.u8(name.len() as u8);
+                w.bytes(name.as_bytes());
+            }
         }
         Ok(w.finish())
     }
@@ -707,6 +792,16 @@ impl Message {
                 })
             }
             kind::READY => Message::Ready,
+            kind::NAME => {
+                let len = usize::from(r.u8()?);
+                if len > MAX_NAME_BYTES {
+                    return Err(MessageError::BadBody("name too long"));
+                }
+                let name = std::str::from_utf8(r.bytes(len)?)
+                    .map_err(|_| MessageError::BadBody("name is not UTF-8"))?
+                    .to_owned();
+                Message::Name(name)
+            }
             kind::SYNC => {
                 let sent_hi = r.u64()?;
                 let own_upto = r.u64()?;
@@ -920,6 +1015,11 @@ mod tests {
                 setup: None,
             }),
             Message::Ready,
+            Message::Name("Asha".into()),
+            Message::Name(String::new()),
+            Message::Name("अभिराज".into()),
+            // The longest: 20 characters of 4 bytes each.
+            Message::Name("😀".repeat(MAX_NAME_CHARS)),
             Message::Sync(Sync::default()),
             Message::Sync(Sync {
                 sent_hi: 11,
@@ -1044,7 +1144,7 @@ mod tests {
             let range = match &m {
                 Message::Call(_) => 0x80..=0x8F,
                 Message::Game(OnlineMessage::Chat { .. }) | Message::ChatSignal(_) => 0x60..=0x7F,
-                Message::Hello(_) | Message::Ready => 0x01..=0x0F,
+                Message::Hello(_) | Message::Ready | Message::Name(_) => 0x01..=0x0F,
                 Message::Sync(_) | Message::Game(OnlineMessage::Move { .. }) => 0x10..=0x1F,
                 Message::Game(
                     OnlineMessage::RematchOffer
@@ -1290,11 +1390,16 @@ mod tests {
     }
 
     #[test]
-    fn the_hello_version_says_the_app_takes_calls_and_chat_invitations_and_old_ones_do_not() {
-        assert_eq!(hello_version("0.7.0"), "0.7.0+calls.chat");
-        assert_eq!(hello_version("0.7.0+abc"), "0.7.0+abc.calls.chat");
+    fn the_hello_version_says_the_app_takes_calls_chat_invitations_and_names_and_old_ones_do_not() {
+        assert_eq!(hello_version("0.8.4"), "0.8.4+calls.chat.names");
+        assert_eq!(hello_version("0.7.0+abc"), "0.7.0+abc.calls.chat.names");
         assert!(supports_calls(&hello_version("0.7.0")));
         assert!(asks_before_chat(&hello_version("0.7.0")));
+        assert!(takes_names(&hello_version("0.7.0")));
+        // 0.7.0 to 0.8.3 said calls and chat: they take no names.
+        assert!(!takes_names("0.8.3+calls.chat"));
+        assert!(supports_calls("0.8.3+calls.chat") && asks_before_chat("0.8.3+calls.chat"));
+        assert!(takes_names("0.8.4+names") && !supports_calls("0.8.4+names"));
         assert!(supports_calls("0.7.0+abc.calls"));
         assert!(supports_calls("1.0.0-rc.1+calls.more"));
         // Each mark on its own: one does not imply the other.
@@ -1311,20 +1416,27 @@ mod tests {
             "0.7.0+callsx",
             "0.7.0+chats",
             "0.7.0+xchat",
+            "0.8.4+name",
+            "0.8.4-names",
             "",
         ] {
             assert!(!supports_calls(old), "{old}");
             assert!(!asks_before_chat(old), "{old}");
+            assert!(!takes_names(old), "{old}");
         }
-        // Too long to carry both marks: the version alone (hello's limit is
-        // 32 bytes), never one mark without the other.
-        let longest = "1".repeat(21);
-        assert_eq!(hello_version(&longest), format!("{longest}+calls.chat"));
+        // Too long to carry the marks: the version alone (hello's limit is
+        // 32 bytes), never some marks without the others.
+        let longest = "1".repeat(15);
+        assert_eq!(
+            hello_version(&longest),
+            format!("{longest}+calls.chat.names")
+        );
         assert_eq!(hello_version(&longest).len(), MAX_APP_VERSION);
-        let too_long = "1".repeat(22);
+        let too_long = "1".repeat(16);
         assert_eq!(hello_version(&too_long), too_long);
         assert!(!supports_calls(&hello_version(&too_long)));
         assert!(!asks_before_chat(&hello_version(&too_long)));
+        assert!(!takes_names(&hello_version(&too_long)));
         let long = "1".repeat(30);
         assert_eq!(hello_version(&long), long);
         assert!(!supports_calls(&hello_version(&long)));
@@ -1339,6 +1451,64 @@ mod tests {
             Message::decode(kind::HELLO, &hello.encode_body().unwrap()).unwrap(),
             hello
         );
+    }
+
+    #[test]
+    fn a_name_is_a_length_byte_and_its_utf8_at_most_80_bytes_and_anything_else_is_refused() {
+        let body = Message::Name("Asha".into()).encode_body().unwrap();
+        assert_eq!(&body[..5], &[4, b'A', b's', b'h', b'a']);
+        assert!(body[5..].iter().all(|&b| b == 0));
+        // 81 bytes: never written, never read.
+        assert!(
+            Message::Name("a".repeat(MAX_NAME_BYTES + 1))
+                .encode_body()
+                .is_err()
+        );
+        let mut long = [0u8; BODY_LEN];
+        long[0] = (MAX_NAME_BYTES + 1) as u8;
+        long[1..=MAX_NAME_BYTES + 1].fill(b'a');
+        assert!(Message::decode(kind::NAME, &long).is_err());
+        let mut not_text = [0u8; BODY_LEN];
+        not_text[..3].copy_from_slice(&[2, 0xC3, 0x28]);
+        assert!(Message::decode(kind::NAME, &not_text).is_err());
+        // A byte after the name: refused, as for every message.
+        let mut after = Message::Name("Asha".into()).encode_body().unwrap();
+        after[6] = 1;
+        assert!(Message::decode(kind::NAME, &after).is_err());
+        // Logged like chat and calls (sequenced, acknowledged, resent), never part of the game.
+        assert!(Message::Name("Asha".into()).logged());
+    }
+
+    #[test]
+    fn a_name_is_shown_cleaned_the_same_way_as_the_window_cleans_it() {
+        // The same cases as src/features/settings/playerName.test.ts.
+        for (raw, shown) in [
+            ("Asha", Some("Asha")),
+            ("  Asha   Rao  ", Some("Asha Rao")),
+            ("Asha\tRao\n", Some("Asha Rao")),
+            ("अभिराज", Some("अभिराज")),
+            // Devanagari keeps its joiners; emoji sequences too.
+            ("क्\u{200D}ष", Some("क्\u{200D}ष")),
+            ("👩\u{200D}💻 Asha", Some("👩\u{200D}💻 Asha")),
+            // Text that hides or reorders itself loses those characters.
+            ("Asha\u{202E}ahsA", Some("AshaahsA")),
+            ("\u{2066}Asha\u{2069}", Some("Asha")),
+            ("A\u{200B}sha\u{FEFF}", Some("Asha")),
+            ("Asha\u{0007}", Some("Asha")),
+            // At most 20 characters, never ending with a space.
+            ("abcdefghijklmnopqrstuvwxyz", Some("abcdefghijklmnopqrst")),
+            ("abcdefghijklmnopqrs tuv", Some("abcdefghijklmnopqrs")),
+            ("abcdefghijklmnopqr stuv", Some("abcdefghijklmnopqr s")),
+            (
+                "😀".repeat(25).leak(),
+                Some("😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"),
+            ),
+            ("", None),
+            ("   ", None),
+            ("\u{202E}\u{200B}", None),
+        ] {
+            assert_eq!(clean_name(raw).as_deref(), shown, "{raw:?}");
+        }
     }
 
     #[test]
@@ -1423,8 +1593,8 @@ mod tests {
         // the calls' (0x86–0x8F) and 0x90–0xFF are reserved; so are the unused
         // numbers inside the other ranges.
         let known = [
-            0x01, 0x02, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x30, 0x31, 0x32,
-            0x33, 0x60, 0x61, 0x62, 0x63, 0x64, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
+            0x01, 0x02, 0x03, 0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x30, 0x31,
+            0x32, 0x33, 0x60, 0x61, 0x62, 0x63, 0x64, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85,
         ];
         for k in 0..=255u8 {
             if known.contains(&k) {

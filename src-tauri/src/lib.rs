@@ -100,6 +100,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::online_call,
             commands::online_chat,
             commands::online_call_device,
+            commands::online_my_name,
             commands::call_devices,
             commands::online_leave::<R>,
             commands::online_games::<R>,

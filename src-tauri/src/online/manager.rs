@@ -1292,6 +1292,33 @@ impl Online {
         }
     }
 
+    /// This player's name changed in the settings: each running game's friend
+    /// gets the new one, if its app takes names (None: no name).
+    pub async fn my_name(&self, name: Option<String>) {
+        let senders: Vec<mpsc::Sender<Command>> = self
+            .inner
+            .lock()
+            .map
+            .values()
+            .filter_map(|e| match &e.run {
+                Run::Running { tx } => Some(tx.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut answers = Vec::new();
+        for tx in senders {
+            let (reply, answer) = oneshot::channel();
+            if tx.try_send(Command::MyName(name.clone(), reply)).is_ok() {
+                answers.push(answer);
+            }
+        }
+        // One wait for all of them, as for a device.
+        let deadline = tokio::time::Instant::now() + DEVICE_WAIT;
+        for answer in answers {
+            let _ = tokio::time::timeout_at(deadline, answer).await;
+        }
+    }
+
     /// Tests: whether the map's lock is free right now (it is never held
     /// across an `.await`, so it is free whenever no call is inside it).
     #[cfg(test)]

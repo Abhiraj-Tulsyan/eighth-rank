@@ -2674,3 +2674,130 @@ fn a_game_restored_after_its_leave_was_saved_goes_on_leaving() {
     assert!(net.apps[0].session.is_none(), "it ended");
     assert!(net.apps[0].saved.is_none(), "its file is gone");
 }
+
+// ---------------------------------------------------------------------
+// Names (message.rs, "Names"; owner, 2026-12-15)
+// ---------------------------------------------------------------------
+
+/// The names an app sent, in order, in every game of the room.
+fn names_sent(net: &Net, app: usize) -> Vec<String> {
+    let s = net.apps[app].session.as_ref().unwrap();
+    (1..=20)
+        .filter_map(|game| s.log(game))
+        .flat_map(|log| {
+            log.own.iter().filter_map(|e| match &e.message {
+                crate::online::message::Message::Name(name) => Some(name.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// The app's settings now say `name`, as the window tells Rust (`online_my_name`).
+fn rename_player(net: &mut Net, app: usize, name: Option<&str>) {
+    let now = net.now;
+    let actions = net.apps[app]
+        .session
+        .as_mut()
+        .unwrap()
+        .set_my_name(now, name);
+    net.run_actions_for(app, actions);
+}
+
+fn told(name: &str) -> Option<Option<String>> {
+    Some(Some(name.to_owned()))
+}
+
+#[test]
+fn names_in_the_settings_reach_both_windows_after_the_hellos_cleaned() {
+    let versions = [sim::APP_VERSION; 2];
+    let mut net = Net::started_named(
+        48,
+        (30, 30),
+        [None, None],
+        versions,
+        [Some("Asha"), Some("  Ravi   Kumar ")],
+    );
+    net.run_for(5_000);
+    assert_eq!(net.apps[1].friend_name_told, told("Asha"));
+    assert_eq!(net.apps[0].friend_name_told, told("Ravi Kumar"));
+    // Each sent its own once: after its hello, the first message of a room.
+    assert_eq!(names_sent(&net, 0), ["Asha"]);
+    assert_eq!(names_sent(&net, 1), ["Ravi Kumar"]);
+    for app in 0..2 {
+        let first = &net.apps[app].session.as_ref().unwrap().log(1).unwrap().own[0].message;
+        assert!(
+            matches!(first, crate::online::message::Message::Hello(_)),
+            "app {app}"
+        );
+    }
+    agree(&net, 1);
+}
+
+#[test]
+fn a_new_name_reaches_the_friend_at_once_the_same_one_is_not_sent_again_and_none_takes_it_back() {
+    let versions = [sim::APP_VERSION; 2];
+    let mut net = Net::started_named(49, (30, 30), [None, None], versions, [Some("Asha"), None]);
+    net.run_for(5_000);
+    assert_eq!(net.apps[1].friend_name_told, told("Asha"));
+    // The joiner has no name: it sends none, and its friend's window is never told one.
+    assert_eq!(net.apps[0].friend_name_told, None);
+    assert!(names_sent(&net, 1).is_empty());
+    rename_player(&mut net, 0, Some("Asha Rao"));
+    net.run_for(5_000);
+    assert_eq!(net.apps[1].friend_name_told, told("Asha Rao"));
+    // The same name once cleaned: nothing new goes.
+    rename_player(&mut net, 0, Some(" Asha  Rao "));
+    rename_player(&mut net, 1, Some("Ravi"));
+    net.run_for(5_000);
+    assert_eq!(net.apps[0].friend_name_told, told("Ravi"));
+    // No name any more: the friend's window shows none again.
+    rename_player(&mut net, 0, None);
+    net.run_for(5_000);
+    assert_eq!(net.apps[1].friend_name_told, Some(None));
+    assert_eq!(names_sent(&net, 0), ["Asha", "Asha Rao", ""]);
+    agree(&net, 1);
+}
+
+#[test]
+fn an_older_friends_app_is_never_sent_a_name_and_its_friend_shows_none() {
+    for versions in [
+        [sim::APP_VERSION, sim::OLD_APP_VERSION],
+        [sim::OLD_APP_VERSION, sim::APP_VERSION],
+    ] {
+        let mut net = Net::started_named(
+            50,
+            (30, 30),
+            [None, None],
+            versions,
+            [Some("Asha"), Some("Ravi")],
+        );
+        rename_player(&mut net, 0, Some("Asha Rao"));
+        net.run_for(5_000);
+        // An app without the mark would end the game on a type it does not know: none was sent.
+        for app in 0..2 {
+            assert!(names_sent(&net, app).is_empty(), "app {app}");
+            assert_eq!(net.apps[app].friend_name_told, None, "app {app}");
+        }
+        agree(&net, 1);
+    }
+}
+
+#[test]
+fn after_a_restart_the_window_is_told_the_friends_name_again_and_no_name_is_sent_twice() {
+    let versions = [sim::APP_VERSION; 2];
+    let mut net = Net::started_named(
+        51,
+        (30, 30),
+        [None, None],
+        versions,
+        [Some("Asha"), Some("Ravi")],
+    );
+    net.run_for(5_000);
+    net.apps[1].friend_name_told = None;
+    net.crash_now(1);
+    net.run_for(60_000);
+    assert_eq!(net.apps[1].friend_name_told, told("Asha"));
+    assert_eq!(names_sent(&net, 1), ["Ravi"]);
+    agree(&net, 1);
+}

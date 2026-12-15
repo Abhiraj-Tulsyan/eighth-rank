@@ -4,6 +4,20 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.8.4] — 2026-12-15
+
+### Added
+
+- **Your name.** Settings has a new field, **Your name**: what your friends see when you play
+  online, up to 20 characters. 8th Rank asks for it once at the first start, and once after this
+  update; **Skip** keeps none, and your friends see "Friend" as before.
+- **Your friend's name in online games.** When your friend's 8th Rank (0.8.4 or later) sends their
+  name, it replaces "Friend" everywhere in the game: by the board and the clock, "Asha's move",
+  on the small boards and in Parallel view, in chat and calls, at the end of the game, and in
+  Games, where a search finds it. A name changed during a game reaches your friend at once. It
+  travels inside the game's sealed messages, like the moves: the server never sees it. With a
+  friend on an older version, or one who skipped, it stays "Friend".
+
 ## [0.8.3] — 2026-12-15
 
 ### Changed

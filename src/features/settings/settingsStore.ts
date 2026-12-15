@@ -7,6 +7,7 @@ import {
   parseTacticsProgress,
   type TacticsProgress,
 } from "@/features/learn/tactics/progress";
+import { cleanName } from "@/features/settings/playerName";
 import { commands, type SettingEntry } from "@/lib/bindings";
 
 export type ColorSchemeSetting = "auto" | "light" | "dark";
@@ -75,6 +76,14 @@ export interface Settings {
   callSpeaker: string | null;
   /** Online with several games: the main board with the others small, or every game side by side. */
   onlineView: OnlineView;
+  /**
+   * What friends see when you play online ("": no name, they see "Friend"),
+   * cleaned as Rust shows it (playerName.ts). Read by Rust too
+   * (src-tauri/src/commands.rs, PLAYER_NAME_SETTING).
+   */
+  playerName: string;
+  /** The name was asked for once (at first start, or the first start after updating): never again. */
+  playerNameAsked: boolean;
 }
 
 /** How the online games are shown: one main board, or all of them side by side (Parallel view). */
@@ -116,6 +125,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   callMicrophone: null,
   callSpeaker: null,
   onlineView: "main",
+  playerName: "",
+  playerNameAsked: false,
 });
 
 type Definitions = {
@@ -252,6 +263,14 @@ export const SETTING_DEFINITIONS: Definitions = {
   onlineView: {
     key: "online.view",
     parse: (v) => (v === "main" || v === "parallel" ? v : undefined),
+  },
+  playerName: {
+    key: "player.name",
+    parse: (v) => (typeof v === "string" ? (cleanName(v) ?? "") : undefined),
+  },
+  playerNameAsked: {
+    key: "player.nameAsked",
+    parse: (v) => (typeof v === "boolean" ? v : undefined),
   },
 };
 

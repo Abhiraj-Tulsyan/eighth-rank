@@ -2,7 +2,9 @@
 import { describe, expect, it } from "vitest";
 import type { OnlineEnd } from "./backend";
 import {
+  callNotice,
   canTryAgain,
+  chatNotice,
   codeHint,
   codeLife,
   connectionLine,
@@ -200,5 +202,45 @@ describe("the Join box's hints", () => {
     expect(codeHint({ kind: "empty" })).toBeNull();
     expect(codeHint({ kind: "incomplete", symbols: 4 })).toBeNull();
     expect(codeHint({ kind: "ok", code: "0000-0000-0000", room: "00000" })).toBeNull();
+  });
+});
+
+describe("the friend's name (0.8.4; owner, 2026-12-15)", () => {
+  it("names the friend in every line about them", () => {
+    expect(connectionLine("connected", 120, 12_000, null, "Asha").text).toBe("Asha is away (0:12)");
+    expect(connectionLine("connected", 120, null, 50_000, "Asha").text).toBe(
+      "Asha's connection seems lost (0:50) — waiting for them to come back",
+    );
+    expect(sendingLine({ state: "sent", since: 0 }, true, false, 0, "Asha")).toBe(
+      "Sent. Asha is away; their app will get it when they are back.",
+    );
+    expect(sendingLine({ state: "delivered", since: 0 }, true, true, 0, "Asha")).toBe(
+      "Asha's app has your move",
+    );
+    expect(endMessage({ kind: "friendLeft" }, true, "Asha")).toBe(
+      "Asha left the game. It is saved in Games, unfinished.",
+    );
+    expect(endMessage({ kind: "friendLeft" }, false, "Asha")).toBe("Asha left.");
+    expect(callNotice("declined", "Asha")).toBe("Asha declined.");
+    expect(callNotice("missed", "Asha")).toBe("You missed a call from Asha.");
+    expect(callNotice("friendFailed", "Asha")).toBe("Asha's network blocked the call. The game goes on.");
+    expect(chatNotice("declined", "Asha")).toBe("Asha declined.");
+  });
+
+  it("without a name, or in a line not about the friend, the words are as before", () => {
+    expect(connectionLine("connected", 120, 12_000).text).toBe("Your friend is away (0:12)");
+    expect(sendingLine({ state: "delivered", since: 0 }, true, true, 0)).toBe(
+      "Your friend's app has your move",
+    );
+    expect(endMessage({ kind: "friendLeft" }, false)).toBe("Your friend left.");
+    expect(callNotice("declined", null)).toBe("Your friend declined.");
+    expect(callNotice("missed", null)).toBe("You missed a call from your friend.");
+    expect(callNotice("noAnswer", "Asha")).toBe("No answer.");
+    expect(chatNotice("declined", null)).toBe("Your friend declined.");
+    expect(chatNotice("ended", "Asha")).toBe("Chat ended.");
+    // Lines about the code, before anyone joined: never a name.
+    expect(endMessage({ kind: "notFound" }, false, "Asha")).toBe(
+      "This code is not in use. Ask your friend for a new one.",
+    );
   });
 });

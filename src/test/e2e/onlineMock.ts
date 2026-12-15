@@ -122,6 +122,8 @@ export interface OnlineHooks {
   /** The friend's app leaves the room. */
   friendLeaves(): void;
   friendAway(): void;
+  /** The friend's app sends its player's name (null: takes it back), as Rust tells the window (0.8.4). */
+  friendNamed(name: string | null): void;
   friendBack(): void;
   /** The relay says the friend is here, but nothing has come from them for 45 s. */
   friendSilent(): void;
@@ -279,6 +281,8 @@ interface MockGame {
   voiceHeld: boolean;
   chatView: ChatView;
   left: boolean;
+  /** The friend's name, as their app sent it (null: none). */
+  friendName: string | null;
 }
 
 export function installOnlineMock(
@@ -360,6 +364,7 @@ export function installOnlineMock(
       waitingCode: null,
       connection: "connecting",
       friendHere: true,
+      friendName: null,
       receiptsHeld: false,
       lastFromFriend: Date.now(),
       heldHorizon: undefined,
@@ -868,6 +873,8 @@ export function installOnlineMock(
       setTimeout(() => {
         setConnection(g, "connected");
         emit(g, { type: "friend", here: g.friendHere, lost: false, since: Date.now() });
+        // A game back from its file: Rust tells its friend's name again (session.rs restore).
+        if (g.friendName !== null) emit(g, { type: "friendName", name: g.friendName });
         emitLogSoon(g);
       }, 20);
     },
@@ -1064,6 +1071,11 @@ export function installOnlineMock(
       const g = cur();
       g.friendHere = false;
       emit(g, { type: "friend", here: false, lost: false, since: Date.now() });
+    },
+    friendNamed(name) {
+      const g = cur();
+      g.friendName = name;
+      emit(g, { type: "friendName", name });
     },
     friendBack() {
       const g = cur();

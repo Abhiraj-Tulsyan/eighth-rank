@@ -119,6 +119,8 @@ declare global {
       soundUrls: Record<string, string>;
       /** Every web address the app asked the browser to open, in order. */
       openedUrls(): string[];
+      /** Every name the window told Rust (online_my_name), in order: Settings or the first-start question. */
+      myNames(): (string | null)[];
       /** How often the app checked for updates, and asked to restart, to confirm a required update, and to quit. */
       updateChecks(): number;
       restarts(): number;
@@ -197,6 +199,8 @@ export function installE2eMocks(): void {
   // The one-time voice download offer at first start: only with `?firstrun=1`
   // (otherwise it would cover every test's first screen).
   if (params.get("firstrun") !== "1") settings.set("blindfold.voiceOffered", "true");
+  // The name question at first start (settings/NameAsk.tsx): likewise only with `?firstrun=1`.
+  if (params.get("firstrun") !== "1") settings.set("player.nameAsked", "true");
   const games = new Map<string, GameRecord_Serialize>();
   /** As the database (schema 6): each online game's row id and its online game id. */
   const onlineIds = new Map<string, string>();
@@ -321,6 +325,11 @@ export function installE2eMocks(): void {
   mockCommands({
     appInfo: () => appInfo(params.get("db")),
     settingsGetAll: () => [...settings].map(([key, valueJson]) => ({ key, valueJson })),
+    // Your name changed in Settings: Rust would tell every running game (recorded for the tests).
+    onlineMyName: ({ name }) => {
+      myNames.push(name);
+      return null;
+    },
     settingsSet: ({ key, valueJson }) => {
       settings.set(key, valueJson);
       sessionStorage.setItem(SETTINGS_KEY, JSON.stringify([...settings]));
@@ -682,6 +691,8 @@ setListeningBackend({
 // Updates: what the check finds comes from `?update=…`; nothing is downloaded.
 const updateMode = new URLSearchParams(window.location.search).get("update") ?? "none";
 const openedUrls: string[] = [];
+/** Every name the window told Rust (online_my_name), in order. */
+const myNames: (string | null)[] = [];
 let updateChecks = 0;
 let restarts = 0;
 let prepares = 0;
@@ -942,6 +953,7 @@ window.__eighthRankE2e = {
   sentReports: () => [...sentReports],
   forgottenReports: () => [...forgottenReports],
   openedUrls: () => [...openedUrls],
+  myNames: () => [...myNames],
   updateChecks: () => updateChecks,
   restarts: () => restarts,
   prepares: () => prepares,

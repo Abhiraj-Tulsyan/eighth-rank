@@ -26,6 +26,7 @@ import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useNameAskStore } from "@/features/settings/NameAsk";
 import { openLink } from "@/lib/links";
 import { INSTALL_SAFETY, Installed, Installing, ReleaseNotes } from "./UpdateSection";
 import type { AvailableUpdate } from "./updater";
@@ -65,6 +66,7 @@ export function useRequiredBlock(): Ready | null {
   const reviewOpen = useReviewStore((s) => s.phase !== "closed");
   const reportOpen = useErrorReportStore((s) => s.status.kind !== "idle");
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
+  const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useOnlineStore(onlineGameInProgress);
   const now =
     required.kind === "ready" &&
@@ -73,7 +75,7 @@ export function useRequiredBlock(): Ready | null {
         pathname,
         gameInProgress,
         onlineGame,
-        otherDialog: reviewOpen || reportOpen || voiceOfferOpen,
+        otherDialog: reviewOpen || reportOpen || voiceOfferOpen || nameAskOpen,
       }) === "block");
   useEffect(() => {
     if (now) block();

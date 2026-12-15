@@ -10,9 +10,10 @@ import classes from "./Online.module.css";
 import { codeGroup, useOnlineStore } from "./onlineStore";
 import { SupportButton } from "./SupportButton";
 
-/** "5+3, you play Black". */
-export function invitationText(setup: GameSetup, you: Color): string {
-  return `${timeControlName(setup.timeControl)}, you play ${you === "white" ? "White" : "Black"}`;
+/** "5+3, you play Black"; "Asha's game: 5+3, you play Black" once the friend's app sent a name. */
+export function invitationText(setup: GameSetup, you: Color, friendName: string | null = null): string {
+  const game = `${timeControlName(setup.timeControl)}, you play ${you === "white" ? "White" : "Black"}`;
+  return friendName ? `${friendName}'s game: ${game}` : game;
 }
 
 /** The code as typed, grouped by four as it is shown on the friend's screen. */
@@ -74,6 +75,10 @@ function CodeForm() {
 /** Join a game: the code, then "5+3, you play Black" and Join. */
 export function JoinGame() {
   const join = useOnlineStore((s) => s.join);
+  // The creator's name, once their app sent it (it can come just after the invitation).
+  const friendName = useOnlineStore((s) =>
+    s.dialogGame ? (s.boards[s.dialogGame]?.friendName ?? null) : null,
+  );
   const accept = useOnlineStore((s) => s.acceptJoin);
   const again = useOnlineStore((s) => s.joinAgain);
   const retry = useOnlineStore((s) => s.retryJoin);
@@ -101,7 +106,7 @@ export function JoinGame() {
         <Stack gap="md">
           <div className={classes.invitation} data-testid="online-invitation">
             <Text fw={700} size="lg">
-              {invitationText(join.setup, join.you)}
+              {invitationText(join.setup, join.you, friendName)}
             </Text>
             <Text size="xs" c="dimmed">
               {timeControlKind(join.setup.timeControl)}. The clocks start after White's first move.

@@ -286,6 +286,9 @@ pub type CodeSource = Box<dyn FnMut() -> GameCode + Send>;
 pub struct Session {
     me: Role,
     app_version: String,
+    /// This player's name as Settings has it (cleaned; None: none), sent to a
+    /// friend whose app takes names (`send_name`).
+    my_name: Option<String>,
     phase: Phase,
     code: Option<GameCode>,
     codes: CodeSource,
@@ -432,6 +435,7 @@ impl Session {
         Session {
             me,
             app_version: app_version.chars().take(32).collect(),
+            my_name: None,
             phase: Phase::Waiting,
             code: None,
             codes,
@@ -605,6 +609,9 @@ impl Session {
             if game <= s.game {
                 s.emit_log(game);
             }
+        }
+        if let Some(name) = s.friend_name() {
+            s.emit(OnlineEvent::FriendName { name: Some(name) });
         }
         // Our Leave was saved (and maybe sent) before the app stopped: the
         // game goes on leaving, as `leave` does while the line is away; it
@@ -940,6 +947,78 @@ impl Session {
                 .relay_clock
                 .offset()
                 .map(|offset| (now as i64 + offset).max(0) as u64),
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Names (message.rs, "Names")
+    // ---------------------------------------------------------------------
+
+    /// This player's name changed, or is first known (`None`: none): the
+    /// friend gets it if its app takes names.
+    pub fn set_my_name(&mut self, now: u64, name: Option<&str>) -> Vec<Action> {
+        self.my_name = name.and_then(super::message::clean_name);
+        if self.phase == Phase::Ended {
+            return Vec::new();
+        }
+        self.send_name(now);
+        self.finish(now)
+    }
+
+    /// The friend's name: the latest it sent, cleaned as both apps show it
+    /// (an empty one takes a name back).
+    pub fn friend_name(&self) -> Option<String> {
+        self.logs
+            .values()
+            .rev()
+            .find_map(|log| {
+                log.peer.iter().rev().find_map(|e| match &e.message {
+                    Message::Name(name) => Some(name.as_str()),
+                    _ => None,
+                })
+            })
+            .and_then(super::message::clean_name)
+    }
+
+    /// Sends this player's name when both hellos say their apps take names
+    /// (after our own hello, always the first message) and it is not the one
+    /// sent last; an empty name takes one sent before back. Never to an older
+    /// app: it would end the game on a type it does not know.
+    fn send_name(&mut self, now: u64) {
+        use super::message::{hello_version, takes_names};
+        if matches!(self.phase, Phase::Ended | Phase::Leaving)
+            || !takes_names(&hello_version(&self.app_version))
+        {
+            return;
+        }
+        let Some(first) = self.logs.get(&1) else {
+            return;
+        };
+        let said_hello = first
+            .own
+            .iter()
+            .any(|e| matches!(e.message, Message::Hello(_)));
+        let friend_takes = first
+            .peer
+            .iter()
+            .any(|e| matches!(&e.message, Message::Hello(h) if takes_names(&h.app_version)));
+        if !said_hello || !friend_takes {
+            return;
+        }
+        let name = self.my_name.clone().unwrap_or_default();
+        let sent = self
+            .logs
+            .values()
+            .rev()
+            .find_map(|log| {
+                log.own.iter().rev().find_map(|e| match &e.message {
+                    Message::Name(n) => Some(n.as_str()),
+                    _ => None,
+                })
+            })
+            .unwrap_or("");
+        if sent != name {
+            let _ = self.push_logged(now, Message::Name(name));
         }
     }
 
@@ -1736,6 +1815,8 @@ impl Session {
                 Role::Creator => Phase::AwaitReady,
                 Role::Joiner => Phase::AwaitHello,
             };
+            // The friend's hello may have come first: our name follows ours.
+            self.send_name(now);
             // The creator's hello may have come first.
             if self.me == Role::Joiner {
                 let setup = self.logs[&1].peer.iter().find_map(|e| match &e.message {
@@ -2361,7 +2442,11 @@ impl Session {
                         });
                     }
                 }
+                self.send_name(now);
             }
+            Message::Name(_) => self.emit(OnlineEvent::FriendName {
+                name: self.friend_name(),
+            }),
             Message::Ready => {
                 if self.me == Role::Creator && self.phase == Phase::AwaitReady {
                     self.phase = Phase::Playing;

@@ -55,6 +55,9 @@ pub struct Env {
     /// The microphone and speaker chosen in the settings (ids; None: the
     /// system's default), read when a call starts.
     pub devices: Arc<dyn Fn() -> (Option<String>, Option<String>) + Send + Sync>,
+    /// This player's name from the settings (None: none), read when a game's
+    /// task starts; a change comes as `Command::MyName`.
+    pub name: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 /// Where a game's events go (the window's Channel for it).
@@ -140,6 +143,8 @@ pub(crate) enum Command {
     Call(CallAction, oneshot::Sender<Result<(), String>>),
     Chat(ChatAction, oneshot::Sender<Result<(), String>>),
     Device(DeviceKind, Option<String>, oneshot::Sender<()>),
+    /// This player's name changed in the settings (None: no name).
+    MyName(Option<String>, oneshot::Sender<()>),
     /// The game's name changed: written into its file (if it has one).
     Rename(Option<String>, oneshot::Sender<()>),
     /// A window attaches: the game as it is now goes to `sink`, then every
@@ -552,6 +557,7 @@ enum ReplayKey {
     Log(u32),
     Connection,
     Friend,
+    FriendName,
     Clock,
     Chat,
     Call,
@@ -583,6 +589,7 @@ impl Replay {
             }
             OnlineEvent::Connection { .. } => ReplayKey::Connection,
             OnlineEvent::Friend { .. } => ReplayKey::Friend,
+            OnlineEvent::FriendName { .. } => ReplayKey::FriendName,
             OnlineEvent::Clock { .. } => ReplayKey::Clock,
             OnlineEvent::Chat { .. } => ReplayKey::Chat,
             OnlineEvent::Call { .. } => ReplayKey::Call,
@@ -1046,6 +1053,10 @@ impl Task {
                 let _ = reply.send(());
                 Vec::new()
             }
+            Command::MyName(name, reply) => {
+                let _ = reply.send(());
+                self.session.set_my_name(now, name.as_deref())
+            }
             Command::Attach(sink, reply) => {
                 self.attach(sink);
                 let _ = reply.send(());
@@ -1110,6 +1121,10 @@ async fn run(
     let mut network_back = task.ctx.spacer.network_back();
     network_back.borrow_and_update();
     task.update_status();
+    // This player's name, as the settings have it: the friend gets it once both hellos allow.
+    let mut first = first;
+    let name = (task.env.name)();
+    first.extend(task.session.set_my_name(task.clock.now(), name.as_deref()));
     let mut over = task.execute(first).await;
     if !over && leave_now {
         let actions = task.session.leave(task.clock.now());

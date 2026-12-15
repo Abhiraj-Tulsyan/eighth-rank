@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { clickMove, expectMoves, openApp, playMoves } from "./helpers";
+import { answerNameQuestion, clickMove, expectMoves, openApp, playMoves } from "./helpers";
 
 /**
  * Settings → Updates and the start-up update check, with the updater
@@ -326,12 +326,15 @@ test.describe("the start-up update dialog", () => {
     await expect(updateDialog(page)).toBeVisible();
   });
 
-  test("at the first start, after the voice download offer", async ({ page }) => {
+  test("at the first start, after the name question and the voice download offer", async ({ page }) => {
     await openApp(page, "/?firstrun=1&update=available&updateCheck=held");
-    const offer = page.getByTestId("voice-offer");
-    await expect(offer).toBeVisible();
+    await expect(page.getByTestId("name-ask")).toBeVisible();
     await e2e(page).releaseUpdateCheck();
     await expect(page.getByTestId("update-notice")).toHaveText("Version 0.3.1 is available");
+    await expect(updateDialog(page)).toHaveCount(0);
+    await answerNameQuestion(page);
+    const offer = page.getByTestId("voice-offer");
+    await expect(offer).toBeVisible();
     await expect(updateDialog(page)).toHaveCount(0);
     await offer.getByRole("button", { name: "Not now" }).click();
     await expect(offer).toHaveCount(0);

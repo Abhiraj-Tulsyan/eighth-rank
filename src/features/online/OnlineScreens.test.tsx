@@ -1286,6 +1286,82 @@ describe("the voice call", () => {
   });
 });
 
+describe("the friend's name (0.8.4; owner, 2026-12-15)", () => {
+  it("until the friend's app sends a name, Friend as before; then their name by the board, on the turn, a draw offer, chat and a call; taken back: Friend again", async () => {
+    await openApp();
+    await startGame("white");
+    const theirClock = () => screen.getByTestId("clock-black");
+    expect(within(theirClock()).getByText("Friend")).toBeInTheDocument();
+    await move("e2", "e4");
+    expect(screen.getByText("Your friend's move")).toBeInTheDocument();
+    await friendDoes(() => hooks.friendNamed("Asha"));
+    expect(within(theirClock()).getByText("Asha")).toBeInTheDocument();
+    expect(screen.getByRole("timer", { name: "Asha's clock" })).toBeInTheDocument();
+    expect(screen.getByText("Asha's move")).toBeInTheDocument();
+    await friendDoes(() => hooks.friendOffersDraw());
+    expect(screen.getByTestId("online-draw-offer")).toHaveTextContent("Asha offers a draw.");
+    await friendDoes(() => hooks.chatOpens());
+    await friendDoes(() => hooks.friendChats("hi"));
+    const line = (await screen.findAllByTestId("online-chat-message")).find(
+      (l) => l.getAttribute("data-from") === "friend",
+    ) as HTMLElement;
+    expect(line).toHaveTextContent(/^Ashahi$/);
+    expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveAttribute(
+      "placeholder",
+      "Message Asha",
+    );
+    await friendDoes(() => hooks.friendCalls());
+    expect(screen.getByTestId("online-call-ringing")).toHaveTextContent("Asha wants to talk.");
+    // Taken back (their player emptied it): the words before names.
+    await friendDoes(() => hooks.friendNamed(null));
+    expect(within(theirClock()).getByText("Friend")).toBeInTheDocument();
+    expect(screen.getByTestId("online-call-ringing")).toHaveTextContent("Your friend wants to talk.");
+    expect(screen.getByTestId("online-draw-offer")).toHaveTextContent("Your friend offers a draw.");
+  });
+
+  it("the end of the game names the friend: who resigned, and the friend's win", async () => {
+    await openApp();
+    await startGame();
+    await friendDoes(() => hooks.friendNamed("Asha"));
+    await move("e2", "e4");
+    await friendDoes(() => hooks.friendMove("e7e5"));
+    // Waiting for the result to be confirmed: Asha's app.
+    hooks.holdReceipts();
+    await move("g1", "f3");
+    await friendDoes(() => hooks.friendResigns());
+    expect(screen.getByTestId("online-pending")).toHaveTextContent(
+      "The game is over. Waiting for Asha's app to confirm the result.",
+    );
+    await friendDoes(() => hooks.releaseReceipts());
+    expect(screen.getByTestId("online-result")).toHaveTextContent("You won!: Asha resigned · 1-0");
+  });
+
+  it("the invitation names the friend's game once their app sent the name", async () => {
+    await openApp();
+    const dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
+      target: { value: "03RJ-0XDW-T5HA" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find the game" }));
+    const invitation = await within(dialog).findByTestId("online-invitation");
+    expect(invitation).not.toHaveTextContent("Asha");
+    await friendDoes(() => hooks.friendNamed("Asha"));
+    expect(invitation).toHaveTextContent(/^Asha's game: .+, you play Black/);
+  });
+
+  it("a game returned to from its file shows its friend's name again (Rust tells it at the start)", async () => {
+    await openApp("online=saved");
+    const back = await screen.findByTestId("online-return");
+    // Known before the app closed: Rust has it in the game's file.
+    hooks.select(1);
+    hooks.friendNamed("Asha");
+    fireEvent.click(within(back).getByTestId("online-return-button"));
+    await screen.findByTestId("online-game");
+    expect(await screen.findByRole("timer", { name: "Asha's clock" })).toBeInTheDocument();
+  });
+});
+
 describe("more of the game screen", () => {
   it("steps back through the moves, analyses the finished game, cancels a promotion", async () => {
     const { router } = await openApp();
@@ -1511,6 +1587,26 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
   }
   const thumbnail = () => screen.getByTestId("online-thumbnail");
   const state = () => within(thumbnail()).getByTestId("online-thumbnail-state");
+
+  it("each small board names its own friend: its state, its clock and a ringing call; the other's friend stays Friend", async () => {
+    await openApp();
+    await startGame("white");
+    await anotherBoard("black");
+    // The second board is the main one; the first is the small board on the right. Its friend has a name.
+    hooks.select(1);
+    await friendDoes(() => hooks.friendNamed("Asha"));
+    expect(state()).toHaveTextContent("Your move");
+    expect(thumbnail()).toHaveTextContent(/Asha \d+:\d\d/);
+    await act(async () => useOnlineStore.getState().show(hooks.ids()[0] as string));
+    await move("e2", "e4");
+    await act(async () => useOnlineStore.getState().show(hooks.ids()[1] as string));
+    expect(state()).toHaveTextContent("Asha's move");
+    expect(thumbnail()).toHaveAttribute("aria-label", expect.stringMatching(/, Asha's move,/));
+    await friendDoes(() => hooks.friendCalls());
+    expect(within(thumbnail()).getByRole("img", { name: "Asha is calling" })).toBeInTheDocument();
+    // The main board's friend sent no name: Friend, as before.
+    expect(within(screen.getByTestId("clock-white")).getByText("Friend")).toBeInTheDocument();
+  });
 
   it("one call at a time: another board's call greys out Talk and Accept, saying which; Voice off frees them; On hold; a paused mark", async () => {
     await openApp();

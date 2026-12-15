@@ -13,16 +13,30 @@ import type { CallAction, GameId } from "./backend";
 import { CallDeviceNotice } from "./CallDevices";
 import type { Level } from "./callStore";
 import { callOf, useCallStore, voiceElsewhere } from "./callStore";
-import { CALL_NOTICES, FRIEND_TOO_OLD } from "./messages";
+import { friendIn, friendLabel, friendsOf } from "./friendName";
+import { callNotice, FRIEND_TOO_OLD } from "./messages";
 import classes from "./Online.module.css";
 import { useOnlineStore } from "./onlineStore";
 
-/** One side's speaking light and meter: lit while that side speaks; orange while that side paused. */
-function Speaker({ who, level, paused }: { who: "You" | "Friend"; level: Level; paused: boolean }) {
+/**
+ * One side's speaking light and meter: lit while that side speaks; orange while that side paused.
+ * The friend's side by their name when their app sent one.
+ */
+function Speaker({
+  mine,
+  friendName,
+  level,
+  paused,
+}: {
+  mine: boolean;
+  friendName: string | null;
+  level: Level;
+  paused: boolean;
+}) {
   const state = paused ? "paused" : level.speaking ? "speaking" : "quiet";
-  const label = who === "You" ? `You: ${state}` : `Your friend: ${state}`;
+  const label = mine ? `You: ${state}` : `${friendIn(friendName, true)}: ${state}`;
   return (
-    <span className={classes.speaker} data-testid={`online-call-level-${who === "You" ? "me" : "friend"}`}>
+    <span className={classes.speaker} data-testid={`online-call-level-${mine ? "me" : "friend"}`}>
       <span
         className={classes.speakingDot}
         data-state={state}
@@ -30,7 +44,7 @@ function Speaker({ who, level, paused }: { who: "You" | "Friend"; level: Level; 
         aria-label={label}
         style={{ "--level": String(paused ? 0 : level.level / 100) } as CSSProperties}
       />
-      {who}
+      {mine ? "You" : friendLabel(friendName)}
     </span>
   );
 }
@@ -53,12 +67,13 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
   const elsewhereGame = useCallStore((s) => voiceElsewhere(s.calls, game)?.game ?? null);
   const elsewhereHold = useCallStore((s) => voiceElsewhere(s.calls, game)?.hold ?? null);
   const elsewhereName = useOnlineStore((s) => (elsewhereGame ? (s.boards[elsewhereGame]?.name ?? "") : ""));
+  const friendName = useOnlineStore((s) => s.boards[game]?.friendName ?? null);
   const pressFor = useCallStore((s) => s.press);
   // The game this bar was drawn for: a press goes to it, whatever is shown later.
   const press = (action: CallAction) => pressFor(action, game);
   if (!view) return null;
   const phase = view.phase;
-  const notice = view.notice ? CALL_NOTICES[view.notice] : null;
+  const notice = view.notice ? callNotice(view.notice, friendName) : null;
   const live = phase === "connecting" || phase === "inCall" || phase === "reconnecting";
   // Why this board cannot take your voice now (as Rust would answer a press).
   const blocked =
@@ -109,7 +124,7 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
   const idle = phase === "idle";
   const talk =
     idle && !ended && view.available === "yes" ? (
-      <Tooltip label="Talk to your friend." openDelay={400}>
+      <Tooltip label={`Talk to ${friendIn(friendName)}.`} openDelay={400}>
         <Button
           size="compact-sm"
           variant="default"
@@ -133,10 +148,10 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
   // In a call that a side paused: why nobody is heard.
   const silence = view.paused
     ? view.friendPaused
-      ? "You paused this call. Your friend paused it too."
+      ? `You paused this call. ${friendIn(friendName, true)} paused it too.`
       : "You paused this call."
     : view.friendPaused
-      ? "On hold: your friend paused this call."
+      ? `On hold: ${friendIn(friendName)} paused this call.`
       : null;
 
   const status: [string, string] | null =
@@ -145,7 +160,7 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
       : silence
         ? ["online-call-paused", silence]
         : phase === "inCall" && view.notArriving
-          ? ["online-call-not-hearing", "Your friend's voice is not arriving."]
+          ? ["online-call-not-hearing", `${friendsOf(friendName, true)} voice is not arriving.`]
           : null;
 
   return (
@@ -162,10 +177,10 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
           data-testid="online-call-ringing"
           role="alertdialog"
           aria-live="assertive"
-          aria-label="Your friend wants to talk."
+          aria-label={`${friendIn(friendName, true)} wants to talk.`}
         >
           <Text size="sm" fw={600}>
-            Your friend wants to talk.
+            {friendIn(friendName, true)} wants to talk.
           </Text>
           <Group gap={6} wrap="nowrap">
             <Button
@@ -193,7 +208,7 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
       {(phase === "checking" || phase === "calling") && (
         <div className={classes.sectionRow}>
           <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-call-calling">
-            {phase === "checking" ? "Getting voice ready…" : "Calling your friend…"}
+            {phase === "checking" ? "Getting voice ready…" : `Calling ${friendIn(friendName)}…`}
           </Text>
           <Button
             size="compact-sm"
@@ -223,8 +238,8 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
             </Text>
           ) : (
             <Group gap="sm" wrap="nowrap" className={classes.callWho} data-testid="online-call-on">
-              <Speaker who="You" level={me} paused={view.paused} />
-              <Speaker who="Friend" level={friend} paused={view.friendPaused} />
+              <Speaker mine friendName={friendName} level={me} paused={view.paused} />
+              <Speaker mine={false} friendName={friendName} level={friend} paused={view.friendPaused} />
             </Group>
           )}
           <Group gap={6} wrap="nowrap" className={classes.callButtons}>

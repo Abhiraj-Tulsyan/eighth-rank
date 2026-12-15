@@ -214,6 +214,14 @@ settings `call.microphone` / `call.speaker`; `null` is the system's default): a
 call on (in any game) switches to it at once, without dropping. With no call it
 does nothing; the next call opens the saved devices.
 
+### `online_my_name(name: string | null) → void`
+
+Your name changed in Settings (the window saved it already, as the setting
+`player.name`; `null`: no name): each running game sends it to its friend if
+the friend's app takes names (online-play.md §7, `name`; 0.8.4), and the
+friend's window gets `friendName`. A game that starts later reads the setting
+itself when its task starts. Never fails.
+
 ### `online_leave(id: GameId) → void`
 
 Ends online play for that game's room, whatever its state: the creator cancels
@@ -299,7 +307,7 @@ type SavedOnline = {
 ### `online_resume(id: GameId, onEvent: Channel<GameEvent>) → void`
 
 Shows a game again. A running game sends its state as it is now (the latest
-`started`, each game's `log`, `connection`, `friend`, `clock`, `chat`, `call`)
+`started`, each game's `log`, `connection`, `friend`, `friendName`, `clock`, `chat`, `call`)
 and every event after it on `onEvent` (the channel it had before gets nothing
 more). A game that ended unseen (`over`) sends its last `log` and its `ended`,
 then is forgotten. A game kept on disk starts again from its file (life + 1):
@@ -349,6 +357,11 @@ type OnlineEvent =
   // nothing has come from it for 45 s (a sleeping laptop, a dead line).
   // `since` (computer ms): when that began; with `lost`, the friend's last message.
   | { type: "friend"; here: boolean; lost: boolean; since: number }
+  // The friend's name as their player chose it, cleaned as both apps show it
+  // (message.rs `clean_name`), each time it changes; null when their app sent
+  // none or took it back. Only an app whose `hello` carries the `names` mark
+  // sends one (0.8.4): with an older friend's app it never comes.
+  | { type: "friendName"; name: string | null }
   // Relay time ≈ Date.now() + offsetMs (estimated from round trips, docs/online-play.md §6);
   // rttMs: the round trip now; upMs: how long a message takes to reach the relay now.
   | { type: "clock"; offsetMs: number; rttMs: number; upMs: number }

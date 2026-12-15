@@ -160,7 +160,20 @@ describe("settingsFromEntries", () => {
       callMicrophone: "call.microphone",
       callSpeaker: "call.speaker",
       onlineView: "online.view",
+      // Read by Rust too (src-tauri/src/commands.rs, PLAYER_NAME_SETTING).
+      playerName: "player.name",
+      playerNameAsked: "player.nameAsked",
     });
+  });
+
+  it('your name: read cleaned as friends see it; no name ("") when it is not text or nothing is left', () => {
+    const read = (valueJson: string) => settingsFromEntries([{ key: "player.name", valueJson }]).playerName;
+    expect(DEFAULT_SETTINGS.playerName).toBe("");
+    expect(DEFAULT_SETTINGS.playerNameAsked).toBe(false);
+    expect(read('"  Asha   Rao "')).toBe("Asha Rao");
+    expect(read('"\\u202e\\u200b"')).toBe("");
+    expect(read("42")).toBe("");
+    expect(read('"abcdefghijklmnopqrstuvwxyz"')).toBe("abcdefghijklmnopqrst");
   });
 
   it("Learn → Tactics and mates progress: read when well formed, else no progress", () => {

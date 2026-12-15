@@ -35,6 +35,7 @@ import { UpdateSection } from "@/features/updates/UpdateSection";
 import { commands } from "@/lib/bindings";
 import { ERROR_REPORTS_DOC_URL, SUPPORT_URL } from "@/lib/links";
 import { ListenKeySetting } from "./ListenKeySetting";
+import { PlayerNameSetting } from "./PlayerNameSetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
 const KEEP_OPTIONS = [
@@ -130,6 +131,12 @@ export function SettingsPage() {
 
           <Tabs.Panel value="general" pt="lg">
             <Stack gap="lg">
+              <Paper withBorder p="md" id="your-name">
+                <Title order={4} mb="sm">
+                  Playing online
+                </Title>
+                <PlayerNameSetting />
+              </Paper>
               <Paper withBorder p="md">
                 <Title order={4} mb="sm">
                   Appearance

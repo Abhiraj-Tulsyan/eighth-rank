@@ -36,6 +36,7 @@ import { copyText } from "@/lib/clipboard";
 import { errorOf, type GameId } from "./backend";
 import { CodeShown, useTick } from "./CreateGame";
 import { type Call, callOf, useCallStore } from "./callStore";
+import { friendIn, friendLabel } from "./friendName";
 import { codeLife, endMessage } from "./messages";
 import classes from "./Online.module.css";
 import { OnlineDialog } from "./OnlineDialog";
@@ -93,6 +94,8 @@ export interface BoardSummary {
   /** In a call that either side paused. */
   paused: boolean;
   unread: number;
+  /** The friend's name, as their app sent it (null: none, or an older app). */
+  friendName: string | null;
   /** "Board Rahul 2, your move, 9 minutes 10 left". */
   label: string;
 }
@@ -113,9 +116,13 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
       (phase === "connecting" || phase === "inCall" || phase === "reconnecting") &&
       Boolean(call.view?.paused || call.view?.friendPaused),
     unread: s?.chat.unread ?? 0,
+    friendName: board.friendName,
   } as const;
+  // Words that begin with the friend's name keep it as it is ("Asha's move").
+  const spoken = (words: string) =>
+    board.friendName && words.startsWith(board.friendName) ? words : words.toLowerCase();
   const label = (words: string, extra?: string) =>
-    [`Board ${board.name}`, words.toLowerCase(), extra].filter(Boolean).join(", ");
+    [`Board ${board.name}`, spoken(words), extra].filter(Boolean).join(", ");
   if (!s) {
     const w = board.waiting;
     const words = w?.end ? "Code ended" : "Waiting for a friend";
@@ -136,7 +143,7 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
     lastMove: state.game.moves.at(-1)?.uci ?? null,
     drawOffered: state.drawOffer !== null && state.drawOffer.by !== s.role && !state.end,
   };
-  const over = isFinal(s) ? onlineOverText(stamped, s) : null;
+  const over = isFinal(s) ? onlineOverText(stamped, s, board.friendName) : null;
   const [kind, words]: [BoardSummary["state"], string] = over
     ? ["over", over.title.replace(/!$/, "")]
     : s.ended
@@ -146,10 +153,10 @@ export function summarize(board: Board, call: Call, now: number): BoardSummary {
         : board.connection.state !== "connected"
           ? ["reconnecting", "Reconnecting"]
           : !s.friendHere || s.friendLostSince !== null
-            ? ["friendAway", "Friend away"]
+            ? ["friendAway", `${friendLabel(board.friendName)} away`]
             : yourMove(board)
               ? ["yourMove", "Your move"]
-              : ["friendsMove", "Friend's move"];
+              : ["friendsMove", `${friendLabel(board.friendName)}'s move`];
   const going = kind !== "over" && kind !== "confirming";
   return {
     ...base,
@@ -192,7 +199,7 @@ function BoardButton({
         </span>
       )}
       <BoardText board={board} sum={sum} ringInCorner />
-      {sum.ringing && <RingCorner />}
+      {sum.ringing && <RingCorner label={ringingLabel(sum.friendName)} />}
     </UnstyledButton>
   );
 }
@@ -221,7 +228,9 @@ function BoardText({
       {sum.clocks && (
         <span className={classes.thumbClocks}>
           <span>You {formatClock(sum.clocks.you)}</span>
-          <span>Friend {formatClock(sum.clocks.friend)}</span>
+          <span>
+            {friendLabel(board.friendName)} {formatClock(sum.clocks.friend)}
+          </span>
         </span>
       )}
       <Marks sum={sum} ringInCorner={ringInCorner} />
@@ -239,7 +248,7 @@ function Marks({ sum, ringInCorner = false }: { sum: BoardSummary; ringInCorner?
   if (sum.ringing) {
     if (!ringInCorner)
       marks.push([
-        RINGING,
+        ringingLabel(sum.friendName),
         <IconPhoneCall key="ring" size={14} className={classes.ringingMark} data-testid="online-ringing" />,
       ]);
   } else if (sum.paused) marks.push(["Call paused", <IconPlayerPause key="call" size={14} />]);
@@ -261,16 +270,17 @@ function Marks({ sum, ringInCorner = false }: { sum: BoardSummary; ringInCorner?
   );
 }
 
-const RINGING = "Your friend is calling";
+/** "Asha is calling", or "Your friend is calling". */
+const ringingLabel = (friendName: string | null) => `${friendIn(friendName, true)} is calling`;
 
 /** A ringing call on a small board or card: a red phone in its top right corner, flashing gently. */
-function RingCorner() {
+function RingCorner({ label }: { label: string }) {
   return (
     <span
       className={classes.ringCorner}
       role="img"
-      aria-label={RINGING}
-      title={RINGING}
+      aria-label={label}
+      title={label}
       data-testid="online-ringing"
     >
       <IconPhoneCall size={13} />

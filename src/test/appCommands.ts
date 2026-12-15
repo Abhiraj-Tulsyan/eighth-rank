@@ -21,7 +21,23 @@ export function freshAppStart(handlers: Partial<MockCommandHandlers> = {}): Part
   };
 }
 
+/**
+ * The first-start name question (settings/NameAsk.tsx) was answered already,
+ * as in an app that has been opened before: a test's settings have it unless
+ * they say `player.nameAsked` themselves (the tests of the question do).
+ */
+const NAME_ASKED = { key: "player.nameAsked", valueJson: "true" };
+
 /** `mockCommands` with the start-up commands answered (`freshAppStart`) under the test's own handlers. */
 export function mockAppCommands(handlers: Partial<MockCommandHandlers> = {}): MockCommandsHandle {
-  return mockCommands({ ...freshAppStart(handlers), ...handlers });
+  const settings = handlers.settingsGetAll;
+  const withNameAsked: Partial<MockCommandHandlers> = settings
+    ? {
+        settingsGetAll: async () => {
+          const all = await settings();
+          return all.some((e) => e.key === NAME_ASKED.key) ? all : [...all, NAME_ASKED];
+        },
+      }
+    : {};
+  return mockCommands({ ...freshAppStart(handlers), ...handlers, ...withNameAsked });
 }

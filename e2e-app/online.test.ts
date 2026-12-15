@@ -144,6 +144,24 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     await waitForText(B.app, "online-sending", "Your friend's app has your move");
   }, 120_000);
 
+  it("names (0.8.4): each app shows its friend by the name the friend gave; a new name reaches the friend at once", async () => {
+    online = await startOnline({ names: { A: "Asha", B: "  Ravi   Kumar " } });
+    const { A, B } = online;
+    const code = await createGame(A.app, { time: "10+0", color: "white" });
+    await findGame(B.app, code);
+    // The invitation names the game once A's app sent the name (right after the two hellos).
+    await waitForText(B.app, "online-invitation", "Asha's game: 10+0, you play Black");
+    await clickTestId(B.app, "online-join");
+    await Promise.all([waitForTestId(A.app, "online-game"), waitForTestId(B.app, "online-game")]);
+    // By the board, each app's friend by name (cleaned as both apps show it).
+    await waitForText(A.app, "clock-black", "Ravi Kumar");
+    await waitForText(B.app, "clock-white", "Asha");
+    // A's player changes the name in Settings (the window tells Rust): B's board says it at once.
+    await invoke(A.app, "online_my_name", { name: "Asha Rao" });
+    await waitForText(B.app, "clock-white", "Asha Rao");
+    await playLine(online, RUY_LOPEZ.slice(0, 2));
+  }, 120_000);
+
   it("Left, Right, Home and End step through an online game's moves in the real app (#29)", async () => {
     online = await startOnline();
     const { A } = online;

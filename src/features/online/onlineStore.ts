@@ -60,6 +60,7 @@ import { useCallDevicesStore } from "./callDevicesStore";
 import { useCallStore } from "./callStore";
 import { CHAT_GAP_MS, CHAT_KEEP, chatToSend } from "./chat";
 import { readCode } from "./code";
+import { friendIn } from "./friendName";
 import {
   canAbort,
   type EventBody,
@@ -249,6 +250,8 @@ export interface Board {
   connection: Connection;
   /** Chat's consent, as Rust's chat machine last said (null before it said anything in this room). */
   chatConsent: ChatView | null;
+  /** The friend's name, as their app sent it (null: none, or an older app; friendName.ts). */
+  friendName: string | null;
 }
 
 /** A press on a board's chat header: on its way to Rust, or refused (in Rust's words). */
@@ -272,6 +275,10 @@ export const BOARDS_FULL = "You have 10 online boards. Finish or leave one first
 
 /** The code's first group ("7KQ2"): a game's name until it is renamed, the same on both apps. */
 export const codeGroup = (code: string): string => code.slice(0, 4);
+
+/** The name of game `id`'s friend (friendName.ts), or null: none sent, or an older app. */
+export const useFriendName = (id: GameId): string | null =>
+  useOnlineStore((s) => s.boards[id]?.friendName ?? null);
 
 /** The chat press of a board (none: idle). */
 export const chatPressOf = (s: Pick<OnlineStore, "chatPresses">, id: GameId | null): ChatPress =>
@@ -789,6 +796,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       session: null,
       connection: CONNECTING,
       chatConsent: null,
+      friendName: null,
       ...fields,
     };
     set({ boards: { ...get().boards, [id]: board } });
@@ -988,6 +996,9 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         else if (!inDialog)
           patch(id, (b) => (b.waiting ? { waiting: { ...b.waiting, friendJoining: true } } : null));
         return;
+      case "friendName":
+        patch(id, () => ({ friendName: event.name ?? null }));
+        return;
       case "invitation":
         if (inDialog && join.step === "connecting") {
           set({
@@ -1041,7 +1052,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
         if (joined)
           notifications.show({
             id: `joined-${id}`,
-            message: `Your friend joined ${get().boards[id]?.name ?? "a board"}.`,
+            message: `${friendIn(get().boards[id]?.friendName ?? null, true)} joined ${get().boards[id]?.name ?? "a board"}.`,
             autoClose: 4_000,
             position: "top-right",
             style: { width: 210, marginLeft: "auto" },

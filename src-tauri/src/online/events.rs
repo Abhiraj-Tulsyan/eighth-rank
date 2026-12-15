@@ -223,6 +223,12 @@ pub enum OnlineEvent {
         setup: GameSetup,
         you: Color,
     },
+    /// The friend's name as its player chose it, cleaned (message.rs
+    /// `clean_name`), each time it changes; null when it sent none or took it
+    /// back. Only an app whose `hello` takes names sends one (0.8.4).
+    FriendName {
+        name: Option<String>,
+    },
     Started {
         game: u32,
         role: Role,
@@ -327,6 +333,16 @@ mod tests {
                 json!({"type":"waiting","code":"7KQ2-M9XA-3FD8","expiresAt":9,"reason":"wrongCode"}),
             ),
             (OnlineEvent::Joining, json!({"type":"joining"})),
+            (
+                OnlineEvent::FriendName {
+                    name: Some("Asha".into()),
+                },
+                json!({"type":"friendName","name":"Asha"}),
+            ),
+            (
+                OnlineEvent::FriendName { name: None },
+                json!({"type":"friendName","name":null}),
+            ),
             (
                 OnlineEvent::Invitation {
                     setup,

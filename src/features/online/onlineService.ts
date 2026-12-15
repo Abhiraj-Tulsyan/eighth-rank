@@ -9,7 +9,8 @@
  * - **Saving** (§12): the game goes into Games like a game against a friend on
  *   this computer: a "two_player" row whose setup says
  *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
- *   and Black stored as "You" and "Friend", the PGN with TimeControl and the
+ *   and Black stored as "You" and the friend's name ("Friend" while their app
+ *   sent none), the PGN with TimeControl and the
  *   clocks. Every save names the game by its online game id (from Rust, the
  *   same on both apps), so a game has one row, after a restart too
  *   (docs/database.md, schema 6). Aborted games are not kept; a game decided
@@ -30,11 +31,11 @@ import { isFinal, type Session, stampedState, useOnlineStore } from "./onlineSto
 /** The protocol version online games are played with (online-play.md §7). */
 export const PROTOCOL = 2;
 
-/** How the players are named in Games: you and your friend. */
+/** How the players are named in Games: you and your friend (by name when their app sent one). */
 export const ONLINE_PLAYERS = { you: "You", friend: "Friend" } as const;
 
 /** The Games row for an online game, or null when it is not kept (aborted, or nothing played yet). */
-export function onlineGameInput(session: Session): GameInput | null {
+export function onlineGameInput(session: Session, friendName: string | null = null): GameInput | null {
   const state = stampedState(session);
   const end = state.end;
   if (end?.kind === "aborted") return null;
@@ -46,10 +47,11 @@ export function onlineGameInput(session: Session): GameInput | null {
   const outcome = finished ? outcomeOf(game) : null;
   const stopped =
     end?.kind === "illegal" || end?.kind === "mismatch" || (session.ended !== null && !finished);
+  const friend = friendName ?? ONLINE_PLAYERS.friend;
   const players =
     session.you === "white"
-      ? { white: ONLINE_PLAYERS.you, black: ONLINE_PLAYERS.friend }
-      : { white: ONLINE_PLAYERS.friend, black: ONLINE_PLAYERS.you };
+      ? { white: ONLINE_PLAYERS.you, black: friend }
+      : { white: friend, black: ONLINE_PLAYERS.you };
   const termination = outcome
     ? describeOutcome(outcome)
     : end?.kind === "mismatch"
@@ -59,7 +61,7 @@ export function onlineGameInput(session: Session): GameInput | null {
           ? "This app sent a move that is not legal"
           : "Your friend's app sent a move that is not legal"
         : session.ended && !finished
-          ? endMessage(session.ended, true)
+          ? endMessage(session.ended, true, friendName)
           : null;
   return {
     // Never a row's id: the row is found by the game's online game id.
@@ -117,7 +119,8 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     const board = store.getState().boards[id];
     const session = board?.session;
     if (!board || !session) return;
-    const input = onlineGameInput(session);
+    // The friend's name when their app sent one (a name that comes later saves the row again).
+    const input = onlineGameInput(session, board.friendName);
     if (!input) return;
     const state = saves.get(id) ?? { saving: false, pending: new Map(), saved: new Map() };
     saves.set(id, state);
@@ -213,7 +216,12 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
     if (state.boards === previous.boards) return;
     for (const [id, board] of Object.entries(state.boards)) {
       const before = previous.boards[id];
-      if (board.session !== before?.session || board.name !== before?.name) note(id);
+      if (
+        board.session !== before?.session ||
+        board.name !== before?.name ||
+        board.friendName !== before?.friendName
+      )
+        note(id);
       if (board.session !== before?.session || board.connection !== before?.connection) arm(id);
     }
     // Boards gone: nothing of theirs is kept.

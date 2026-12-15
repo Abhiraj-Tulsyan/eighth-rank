@@ -1120,7 +1120,15 @@ impl crate::AudioIo for EchoingRoom {
 /// nothing. Without echo cancelling A would hear itself back at about the
 /// level its voice reached B's microphone; with it, what comes back to A
 /// is at least 20 dB below that (ITU-T G.168) once it has converged.
+///
+/// Not run on macOS (owner, 2026-12-15): GitHub's macOS runner missed the 20 dB bar now and then
+/// (14.6 dB on 2026-12-15; #35), as it did for the busy-computer test below. Linux and Windows
+/// still run it.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "GitHub's macOS runner misses the 20 dB bar now and then (14.6 dB; #35)"
+)]
 fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
     let erle = echo_taken_out(EchoingRoom::new(120, 0.5));
     assert!(erle >= 20.0, "{erle:.1} dB");
@@ -1142,7 +1150,7 @@ fn a_friend_on_laptop_speakers_does_not_send_our_voice_back() {
 ///
 /// Not run on macOS (owner, 2026-12-13): GitHub's macOS runner measured 16.2 dB once and 7.2 dB on
 /// the 0.7.0 release commit, so the result there depends on how busy the runner is. Linux and
-/// Windows still run it; the normal echo test above runs everywhere.
+/// Windows still run it; since 2026-12-15 the normal echo test above is not run on macOS either.
 #[test]
 #[cfg_attr(
     target_os = "macos",

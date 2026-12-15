@@ -142,6 +142,20 @@ export async function openApp(page: Page, path = "/"): Promise<void> {
   await expect(page.getByTestId("engine-status")).toHaveText("Stockfish 19 ready");
 }
 
+/**
+ * At a first start (`?firstrun=1`) your name is asked before anything else
+ * (settings/NameAsk.tsx): Skip, or `name` typed and saved.
+ */
+export async function answerNameQuestion(page: Page, name?: string): Promise<void> {
+  const ask = page.getByTestId("name-ask");
+  if (name === undefined) await ask.getByRole("button", { name: "Skip" }).click();
+  else {
+    await ask.getByRole("textbox").fill(name);
+    await ask.getByRole("button", { name: "Save" }).click();
+  }
+  await expect(ask).toHaveCount(0);
+}
+
 /** Test hook (e2e build only): start from a FEN position. */
 export async function setPosition(page: Page, fen: string): Promise<void> {
   await page.evaluate(

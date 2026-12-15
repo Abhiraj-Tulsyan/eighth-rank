@@ -25,6 +25,7 @@ import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useNameAskStore } from "@/features/settings/NameAsk";
 import { INSTALL_SAFETY, ReleaseNotes } from "./UpdateSection";
 import { useUpdateStore } from "./updateStore";
 
@@ -64,6 +65,7 @@ export function UpdateDialog() {
   const reviewOpen = useReviewStore((s) => s.phase !== "closed");
   const reportOpen = useErrorReportStore((s) => s.status.kind !== "idle");
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
+  const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useOnlineStore(onlineGameInProgress);
   // A required update has its own window (RequiredUpdate.tsx).
   const requiredOnItsWay = useUpdateStore((s) => s.required.kind !== "none");
@@ -73,7 +75,7 @@ export function UpdateDialog() {
     pathname,
     hash,
     gameInProgress,
-    otherDialog: reviewOpen || reportOpen || voiceOfferOpen,
+    otherDialog: reviewOpen || reportOpen || voiceOfferOpen || nameAskOpen,
     onlineGame,
   });
   useEffect(() => {

@@ -234,6 +234,11 @@ export const commands = {
 	 */
 	onlineCallDevice: (kind: DeviceKind, device: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_call_device", { kind, device }, options),
 	/**
+	 * This player's name changed in Settings (the window saved it already):
+	 * each running game's friend gets the new one (None: no name).
+	 */
+	onlineMyName: (name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("online_my_name", { name }, options),
+	/**
 	 * The computer's microphones and speakers for the call's device choice:
 	 * the system's default of each and every one (on Linux by the names the
 	 * desktop shows, through PulseAudio or PipeWire; docs/voice-channel-plan.md).
@@ -1143,7 +1148,13 @@ export type OnlineEnd = { kind: "left" } | { kind: "friendLeft" } | { kind: "cod
 export type OnlineEvent = OnlineEvent_Serialize | OnlineEvent_Deserialize;
 
 /**  Everything Rust tells the window about online play. */
-export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
+export type OnlineEvent_Deserialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | 
+/**
+ *  The friend's name as its player chose it, cleaned (message.rs
+ *  `clean_name`), each time it changes; null when it sent none or took it
+ *  back. Only an app whose `hello` takes names sends one (0.8.4).
+ */
+{ type: "friendName"; name?: string | null } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
  *  apps).
@@ -1198,7 +1209,13 @@ lost: boolean; since: number } |
 { type: "callDevice"; notice: DeviceNotice };
 
 /**  Everything Rust tells the window about online play. */
-export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
+export type OnlineEvent_Serialize = { type: "waiting"; code: string; expiresAt: number; reason: WaitingReason } | { type: "joining" } | { type: "invitation"; setup: GameSetup; you: Color } | 
+/**
+ *  The friend's name as its player chose it, cleaned (message.rs
+ *  `clean_name`), each time it changes; null when it sent none or took it
+ *  back. Only an app whose `hello` takes names sends one (0.8.4).
+ */
+{ type: "friendName"; name: string | null } | { type: "started"; game: number; role: Role; you: Color; setup: GameSetup; 
 /**
  *  Relay ms when the room's first game started (the same on both
  *  apps).
@@ -1972,6 +1989,7 @@ export type MockCommandHandlers = {
     onlineCall: (args: { id: GameId; action: CallAction }) => null | Promise<null>,
     onlineChat: (args: { id: GameId; action: ChatAction }) => null | Promise<null>,
     onlineCallDevice: (args: { kind: DeviceKind; device: string | null }) => null | Promise<null>,
+    onlineMyName: (args: { name: string | null }) => null | Promise<null>,
     callDevices: () => CallDevices_Serialize | Promise<CallDevices_Serialize>,
     onlineLeave: (args: { id: GameId }) => null | Promise<null>,
     onlineGames: () => OnlineGameInfo_Serialize[] | Promise<OnlineGameInfo_Serialize[]>,
@@ -2126,6 +2144,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "online_call": calls.push({ command: "onlineCall", args }); return mockCommandHandler(mockHandlers.onlineCall, "online_call", args);
             case "online_chat": calls.push({ command: "onlineChat", args }); return mockCommandHandler(mockHandlers.onlineChat, "online_chat", args);
             case "online_call_device": calls.push({ command: "onlineCallDevice", args }); return mockCommandHandler(mockHandlers.onlineCallDevice, "online_call_device", args);
+            case "online_my_name": calls.push({ command: "onlineMyName", args }); return mockCommandHandler(mockHandlers.onlineMyName, "online_my_name", args);
             case "call_devices": calls.push({ command: "callDevices", args }); return mockCommandHandler(mockHandlers.callDevices, "call_devices", args);
             case "online_leave": calls.push({ command: "onlineLeave", args }); return mockCommandHandler(mockHandlers.onlineLeave, "online_leave", args);
             case "online_games": calls.push({ command: "onlineGames", args }); return mockCommandHandler(mockHandlers.onlineGames, "online_games", args);

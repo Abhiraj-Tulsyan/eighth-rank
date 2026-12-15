@@ -854,6 +854,8 @@ pub struct App {
     pub live: Option<Live>,
     /// The microphone and speaker "saved in the settings".
     pub devices: Arc<Mutex<(Option<String>, Option<String>)>>,
+    /// This player's name in the settings, as a game's task reads it when it starts.
+    pub name: Arc<Mutex<Option<String>>>,
     /// The game the one-game helpers act on (the last one started).
     pub game: Mutex<Option<GameId>>,
     pub connector: Option<Arc<dyn Connector>>,
@@ -914,6 +916,7 @@ impl App {
             media: Arc::default(),
             live: None,
             devices: Arc::default(),
+            name: Arc::default(),
             game: Mutex::new(None),
             connector: None,
             version: "0.8.0".into(),
@@ -980,6 +983,10 @@ impl App {
             devices: {
                 let devices = self.devices.clone();
                 Arc::new(move || devices.lock().unwrap().clone())
+            },
+            name: {
+                let name = self.name.clone();
+                Arc::new(move || name.lock().unwrap().clone())
             },
         }
     }

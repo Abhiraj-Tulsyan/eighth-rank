@@ -1467,3 +1467,28 @@ test.describe("chat layout", () => {
     expect(scrolls).toEqual([]);
   });
 });
+
+test.describe("the friend's name (0.8.4)", () => {
+  test("once the friend's app sends a name it replaces Friend: by the board, on the turn and in chat", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await createAndStart(page);
+    const theirClock = page.getByTestId("clock-black");
+    await expect(theirClock).toContainText("Friend");
+    await play(page, "e2", "e4");
+    await expect(status(page)).toContainText("Your friend's move");
+    await friend(page, "friendNamed", "Asha");
+    await expect(theirClock).toContainText("Asha");
+    await expect(page.getByRole("timer", { name: "Asha's clock" })).toBeVisible();
+    await expect(status(page)).toContainText("Asha's move");
+    await friend(page, "chatOpens");
+    await friend(page, "friendChats", "hello");
+    const said = page.locator('[data-testid="online-chat-message"][data-from="friend"]');
+    await expect(said).toHaveText("Ashahello");
+    // Taken back: Friend again.
+    await friend(page, "friendNamed", null);
+    await expect(theirClock).toContainText("Friend");
+    await expect(status(page)).toContainText("Your friend's move");
+  });
+});

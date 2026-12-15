@@ -4,6 +4,7 @@
  */
 import type { CallNotice, ChatNotice, OnlineEnd, OnlineGate } from "./backend";
 import type { CodeReading } from "./code";
+import { friendIn, friendsOf } from "./friendName";
 
 /** "in 3 h 12 min", "in 12 min", "in less than a minute": until `at`, rounded up to the minute. */
 /** The time of day `at`, as this computer shows times ("5:30 AM", "05:30"). */
@@ -47,20 +48,21 @@ export const SLOW_MS = 800;
  * The connection line under the board (§10): reconnecting, the friend away
  * (the relay says so), the friend's connection seeming lost (nothing from
  * them for 45 s though the relay says they are here; online-testing.md item
- * 10), or connected and how fast.
+ * 10), or connected and how fast. The friend by name when their app sent one.
  */
 export function connectionLine(
   state: "connecting" | "connected" | "reconnecting",
   latencyMs: number | null,
   friendAwayMs: number | null,
   friendLostMs: number | null = null,
+  friendName: string | null = null,
 ): { text: string; tone: "ok" | "slow" | "waiting" | "away" } {
   if (state !== "connected") return { text: "Reconnecting…", tone: "waiting" };
   if (friendAwayMs !== null)
-    return { text: `Your friend is away (${formatAway(friendAwayMs)})`, tone: "away" };
+    return { text: `${friendIn(friendName, true)} is away (${formatAway(friendAwayMs)})`, tone: "away" };
   if (friendLostMs !== null) {
     return {
-      text: `Your friend's connection seems lost (${formatAway(friendLostMs)}) — waiting for them to come back`,
+      text: `${friendsOf(friendName, true)} connection seems lost (${formatAway(friendLostMs)}) — waiting for them to come back`,
       tone: "away",
     };
   }
@@ -85,6 +87,7 @@ export function sendingLine(
   connected: boolean,
   friendHere: boolean,
   now: number,
+  friendName: string | null = null,
 ): string | null {
   switch (move.state) {
     case "sending":
@@ -92,9 +95,11 @@ export function sendingLine(
       if (now - move.since < SENDING_AFTER_MS) return null;
       return now - move.since >= SLOW_SEND_MS ? "Sending your move… (slow connection)" : "Sending your move…";
     case "sent":
-      return friendHere ? "Sent" : "Sent. Your friend is away; their app will get it when they are back.";
+      return friendHere
+        ? "Sent"
+        : `Sent. ${friendIn(friendName, true)} is away; their app will get it when they are back.`;
     case "delivered":
-      return "Your friend's app has your move";
+      return `${friendsOf(friendName, true)} app has your move`;
   }
 }
 
@@ -116,13 +121,15 @@ export function gateMessage(gate: OnlineGate): string | null {
 export const UNREACHABLE =
   "Cannot reach the online play server. Check your connection. On a network that allows only a web proxy, online play cannot work yet.";
 
-/** Why online play in the room ended (§10), for the screen it ended on. */
-export function endMessage(end: OnlineEnd, inGame: boolean): string {
+/** Why online play in the room ended (§10), for the screen it ended on; the friend by name if known. */
+export function endMessage(end: OnlineEnd, inGame: boolean, friendName: string | null = null): string {
   switch (end.kind) {
     case "left":
       return "You left the game.";
     case "friendLeft":
-      return inGame ? "Your friend left the game. It is saved in Games, unfinished." : "Your friend left.";
+      return inGame
+        ? `${friendIn(friendName, true)} left the game. It is saved in Games, unfinished.`
+        : `${friendIn(friendName, true)} left.`;
     case "codeExpired":
       return "This code is no longer in use: its 30 minutes are over, or it was tried too often.";
     case "wrongCode":
@@ -215,6 +222,21 @@ export const CALL_NOTICES: Record<CallNotice, string> = {
   noSpeaker: "No speaker found.",
 };
 
+/** A call's notice, with the friend by name when their app sent one. */
+export function callNotice(notice: CallNotice, friendName: string | null): string {
+  if (friendName === null) return CALL_NOTICES[notice];
+  switch (notice) {
+    case "declined":
+      return `${friendName} declined.`;
+    case "missed":
+      return `You missed a call from ${friendName}.`;
+    case "friendFailed":
+      return `${friendName}'s network blocked the call. The game goes on.`;
+    default:
+      return CALL_NOTICES[notice];
+  }
+}
+
 /** Said instead of Talk when the friend's app cannot take calls. */
 export const FRIEND_TOO_OLD = "Your friend's app is too old for calls.";
 
@@ -225,6 +247,11 @@ export const CHAT_NOTICES: Record<ChatNotice, string> = {
   missed: "You missed an invitation to chat.",
   ended: "Chat ended.",
 };
+
+/** Chat's notice, with the friend by name when their app sent one. */
+export function chatNotice(notice: ChatNotice, friendName: string | null): string {
+  return notice === "declined" && friendName !== null ? `${friendName} declined.` : CHAT_NOTICES[notice];
+}
 
 /** Said in the chat when the friend's app is older (0.6.0): it cannot be asked. */
 export const FRIEND_OLD_CHAT = "Your friend's app is older, so chat is open without asking.";

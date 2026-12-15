@@ -70,6 +70,8 @@ export async function startOnline(
     voice?: VoiceSettings;
     /** More environment for one app (a computer with no sound device…). */
     env?: Partial<Record<AnyLabel, Record<string, string>>>;
+    /** The name each app's player gives at the first start (none: Skip). */
+    names?: Partial<Record<AnyLabel, string>>;
   } = {},
 ): Promise<Online> {
   const labels: AnyLabel[] = options.third ? ["A", "B", "C"] : ["A", "B"];
@@ -117,7 +119,12 @@ export async function startOnline(
     });
     const apps = await Promise.all(
       labels.map((l) =>
-        drivers[l].launchApp(homes[l], true, { ...onlineEnv(l, proxies[l].port), ...options.env?.[l] }),
+        drivers[l].launchApp(
+          homes[l],
+          true,
+          { ...onlineEnv(l, proxies[l].port), ...options.env?.[l] },
+          options.names?.[l],
+        ),
       ),
     );
     for (const [n, l] of labels.entries()) {

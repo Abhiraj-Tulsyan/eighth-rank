@@ -74,6 +74,31 @@ function portOpen(port: number): Promise<boolean> {
  * ports; online play runs two side by side, each on ports of its own
  * (e2e-app/online.ts), which E3 in docs/online-testing.md proved works.
  */
+/**
+ * Answers the name question of a first start (src/features/settings/NameAsk.tsx):
+ * `name` typed and saved, or Skip. Each button is pressed once it can be (the
+ * dialog fades in), and the dialog must close.
+ */
+async function answerName(app: App, name: string | undefined): Promise<void> {
+  const ask = await app.$('[data-testid="name-ask"]');
+  await ask.waitForExist({ timeout: 10_000, timeoutMsg: "your name was not asked at the first start" });
+  if (name !== undefined) {
+    const input = await app.$('[data-testid="name-ask-input"]');
+    await input.waitForClickable({ timeout: 10_000, timeoutMsg: "the name field never became usable" });
+    await input.setValue(name);
+  }
+  const button = await app.$(`[data-testid="name-ask-${name !== undefined ? "save" : "skip"}"]`);
+  await button.waitForClickable({
+    timeout: 10_000,
+    timeoutMsg: "the name question's button never became usable",
+  });
+  await button.click();
+  await app.waitUntil(async () => !(await app.$('[data-testid="name-ask"]').isExisting()), {
+    timeout: 5_000,
+    timeoutMsg: "the name question did not close",
+  });
+}
+
 export class AppDriver {
   readonly port: number;
   readonly nativePort: number;
@@ -206,14 +231,16 @@ export class AppDriver {
   /**
    * Launches the app, by default on a new, empty data folder, and waits until
    * its engine is ready. Never leaves an app running if that fails. A new data
-   * folder is a first start: the one-time voice download is offered, and
-   * answered "Not now" (most tests need no voice pack); `restartApp` reopens the
-   * same folder, where it is not asked again.
+   * folder is a first start: your name is asked (saved as `name` when given,
+   * else Skip), then the one-time voice download is offered, and answered "Not
+   * now" (most tests need no voice pack); `restartApp` reopens the same
+   * folder, where neither is asked again.
    */
   async launchApp(
     dataHome: string = freshDataHome(),
     firstStart = true,
     extraEnv: Record<string, string> = {},
+    name?: string,
   ): Promise<App> {
     await this.startDriver(dataHome, extraEnv);
     const app = await timed("open the app (WebDriver session)", () =>
@@ -236,6 +263,7 @@ export class AppDriver {
         }),
       );
       if (firstStart) {
+        await timed("the name question", () => answerName(app, name));
         const notNow = await app.$('//*[@data-testid="voice-offer"]//button[normalize-space(.)="Not now"]');
         await notNow.waitForClickable({ timeout: 10_000, timeoutMsg: "the voice download was not offered" });
         await notNow.click();
@@ -340,7 +368,8 @@ export const launchApp = (
   dataHome: string = freshDataHome(),
   firstStart = true,
   extraEnv: Record<string, string> = {},
-): Promise<App> => main.launchApp(dataHome, firstStart, extraEnv);
+  name?: string,
+): Promise<App> => main.launchApp(dataHome, firstStart, extraEnv, name);
 
 /** Closes the app and everything tauri-driver started (webdriver, app, engines). */
 export const closeApp = (app: App | undefined): Promise<void> => main.closeApp(app);

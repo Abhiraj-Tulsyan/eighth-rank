@@ -74,6 +74,15 @@ describe("the Games row (§12)", () => {
     expect(onlineGameInput(session())).toBeNull();
   });
 
+  it("names the friend's side by their name once their app sent one; You stays You", async () => {
+    await createdGame("black");
+    await play(["e2e4", "e7e5"]);
+    const input = onlineGameInput(session(), "Asha") as GameInput;
+    expect(input).toMatchObject({ white: "Asha", black: ONLINE_PLAYERS.you });
+    expect(input.pgn).toContain('[White "Asha"]');
+    expect(input.pgn).toContain('[Black "You"]');
+  });
+
   it("is a two_player game, You against Friend, with the online setup, TimeControl and the clocks", async () => {
     await createdGame("black");
     await play(["e2e4", "e7e5"]);
@@ -269,6 +278,29 @@ describe("saving", () => {
     await useOnlineStore.getState().rename(board, "");
     await settle();
     expect(saved.at(-1)).toEqual([board, first, 2]);
+  });
+
+  it("a friend's name that comes after the first save saves the game again under it; taken back, Friend again", async () => {
+    const saved: GameInput[] = [];
+    stops.push(
+      startOnlineService({
+        save: async (input) => {
+          saved.push(input);
+          return "row";
+        },
+      }),
+    );
+    await createdGame();
+    await play(["e2e4", "e7e5"]);
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ white: "You", black: "Friend" });
+    hooks.friendNamed("Asha");
+    await settle();
+    expect(saved).toHaveLength(2);
+    expect(saved.at(-1)).toMatchObject({ white: "You", black: "Asha", plyCount: 2 });
+    hooks.friendNamed(null);
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ black: "Friend" });
   });
 
   it("saves one at a time; what changed meanwhile is saved right after", async () => {

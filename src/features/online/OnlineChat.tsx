@@ -3,9 +3,17 @@ import { IconChevronDown, IconChevronRight, IconMessage, IconX } from "@tabler/i
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { ChatAction, GameId } from "./backend";
 import { CHAT_MAX_CHARS, chatLeft, fitChat } from "./chat";
-import { CHAT_NOTICES, FRIEND_OLD_CHAT } from "./messages";
+import { friendIn, friendLabel } from "./friendName";
+import { chatNotice, FRIEND_OLD_CHAT } from "./messages";
 import classes from "./Online.module.css";
-import { chatIsOpen, chatPressOf, chatShown, type Session, useOnlineStore } from "./onlineStore";
+import {
+  chatIsOpen,
+  chatPressOf,
+  chatShown,
+  type Session,
+  useFriendName,
+  useOnlineStore,
+} from "./onlineStore";
 
 /**
  * The chat below the move list (owner, 2026-12-12). Chat asks first, as Talk
@@ -25,6 +33,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
   const setExpanded = (expanded: boolean) => store().setChatExpanded(id, expanded);
   const takeUnsent = useCallback(() => useOnlineStore.getState().takeUnsentChat(id), [id]);
   const consent = useOnlineStore((s) => s.boards[id]?.chatConsent ?? null);
+  const friendName = useFriendName(id);
   const press = (action: ChatAction) => store().pressChat(id, action);
   const busy = useOnlineStore((s) => chatPressOf(s, id).busy);
   const pressError = useOnlineStore((s) => chatPressOf(s, id).error);
@@ -37,7 +46,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
   const open = !ended && chatIsOpen(consent);
   const older = consent?.available === "friendOld";
   const canInvite = !ended && consent?.available === "yes" && phase === "idle";
-  const notice = !ended && consent?.notice ? CHAT_NOTICES[consent.notice] : null;
+  const notice = !ended && consent?.notice ? chatNotice(consent.notice, friendName) : null;
 
   // A message that did not go: its words come back to the box (if it is empty).
   useEffect(() => {
@@ -122,7 +131,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
       {phase === "inviting" && (
         <div className={classes.sectionRow}>
           <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-chat-waiting">
-            Waiting for your friend…
+            Waiting for {friendIn(friendName)}…
           </Text>
           <Button
             size="compact-sm"
@@ -141,10 +150,10 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
           data-testid="online-chat-invited"
           role="alertdialog"
           aria-live="assertive"
-          aria-label="Your friend wants to chat."
+          aria-label={`${friendIn(friendName, true)} wants to chat.`}
         >
           <Text size="sm" fw={600}>
-            Your friend wants to chat.
+            {friendIn(friendName, true)} wants to chat.
           </Text>
           <Group gap={6} wrap="nowrap">
             <Button
@@ -219,7 +228,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
                   data-from={line.mine ? "you" : "friend"}
                   data-state={line.state}
                 >
-                  <span className={classes.chatWho}>{line.mine ? "You" : "Friend"}</span>
+                  <span className={classes.chatWho}>{line.mine ? "You" : friendLabel(friendName)}</span>
                   {/* Plain text: React writes it as text, so markup and links stay words. */}
                   <span className={classes.chatText} dir="auto">
                     {line.text}
@@ -244,7 +253,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
                 value={draft}
                 onChange={(e) => setDraft(fitChat(e.currentTarget.value))}
                 onKeyDown={onKeyDown}
-                placeholder="Message your friend"
+                placeholder={`Message ${friendIn(friendName)}`}
                 aria-label="Chat message"
                 autoComplete="off"
                 spellCheck

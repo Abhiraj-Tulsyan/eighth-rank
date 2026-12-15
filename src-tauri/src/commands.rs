@@ -1098,6 +1098,13 @@ pub fn online_env<R: tauri::Runtime>(
                 saved_call_devices(&handle.state::<AppState>())
             })
         },
+        name: {
+            let handle = app.clone();
+            Arc::new(move || {
+                use tauri::Manager;
+                saved_player_name(&handle.state::<AppState>())
+            })
+        },
     }
 }
 
@@ -1120,6 +1127,28 @@ fn saved_call_devices(state: &AppState) -> (Option<String>, Option<String>) {
         settings::get_string(&conn, CALL_MICROPHONE_SETTING),
         settings::get_string(&conn, CALL_SPEAKER_SETTING),
     )
+}
+
+/// This player's name saved in the settings (None: none).
+fn saved_player_name(state: &AppState) -> Option<String> {
+    let db = state.db().ok()?;
+    let conn = db.lock();
+    settings::get_string(&conn, PLAYER_NAME_SETTING)
+}
+
+/// The setting holding this player's name (src/features/settings/settingsStore.ts):
+/// sent to each friend whose app takes names (online/message.rs, "Names").
+pub const PLAYER_NAME_SETTING: &str = "player.name";
+
+/// This player's name changed in Settings (the window saved it already):
+/// each running game's friend gets the new one (None: no name).
+#[tauri::command]
+pub async fn online_my_name(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<(), CommandError> {
+    state.online.my_name(name).await;
+    Ok(())
 }
 
 /// The settings holding the call's microphone and speaker: a device id

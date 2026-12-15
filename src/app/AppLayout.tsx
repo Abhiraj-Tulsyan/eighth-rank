@@ -26,6 +26,7 @@ import { OnlineCloseConfirm } from "@/features/online/OnlineStart";
 import { useOnlineStore, yourMoveCount } from "@/features/online/onlineStore";
 import { UserReportDialog } from "@/features/report/UserReportDialog";
 import { useReportIssueStore, useRequestFeatureStore } from "@/features/report/userReportStore";
+import { NameAsk } from "@/features/settings/NameAsk";
 import { RequiredUpdate, useRequiredBlock } from "@/features/updates/RequiredUpdate";
 import { UpdateDialog } from "@/features/updates/UpdateDialog";
 import classes from "./AppLayout.module.css";
@@ -254,6 +255,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
           {children}
         </ErrorBoundary>
       </AppShell.Main>
+      <NameAsk />
       <VoiceOffer />
       <ErrorReportDialog />
       <UserReportDialog kind="issue" />

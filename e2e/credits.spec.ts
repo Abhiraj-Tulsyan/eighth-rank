@@ -5,7 +5,7 @@
  */
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { openApp } from "./helpers";
+import { answerNameQuestion, openApp } from "./helpers";
 
 const e2e = (page: Page) => ({
   openedUrls: () =>
@@ -88,6 +88,7 @@ test.describe("credits", () => {
         });
       }, fontScale);
       await openApp(page, "/?firstrun=1&update=available");
+      await answerNameQuestion(page);
       // At first start the voice offer comes first; the update waits as the notice in the status bar.
       await e2e(page).holdVoiceDownload();
       const offer = page.getByTestId("voice-offer");

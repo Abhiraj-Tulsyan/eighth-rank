@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { expectMoves, moves, openApp } from "./helpers";
+import { answerNameQuestion, expectMoves, moves, openApp } from "./helpers";
 
 const spoken = (page: Page) => page.evaluate(() => window.__eighthRankE2e?.spoken() ?? []);
 const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -154,6 +154,7 @@ test.describe("blindfold", () => {
     page,
   }) => {
     await openApp(page, "/?firstrun=1");
+    await answerNameQuestion(page);
     const offer = page.getByTestId("voice-offer");
     await expect(offer).toContainText("downloaded once (241 MB)"); // the fake pack: 148 + 93 MB
     await expect(offer).toContainText("Cohere Transcribe 2.0 Nano");
@@ -174,6 +175,7 @@ test.describe("blindfold", () => {
     page,
   }) => {
     await openApp(page, "/?firstrun=1");
+    await answerNameQuestion(page);
     const offer = page.getByTestId("voice-offer");
     await offer.getByRole("button", { name: "Not now" }).click();
     await expect(offer).toHaveCount(0);

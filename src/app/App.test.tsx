@@ -1527,6 +1527,8 @@ function fakeMicrophone(phrases: (string | Error)[], installed = true) {
 const VOICE_READY = { key: "blindfold.voiceReady", valueJson: "true" };
 /** The one-time download offer at first start was already answered. */
 const VOICE_OFFERED = { key: "blindfold.voiceOffered", valueJson: "true" };
+/** The name question at first start not answered yet (the test baseline says it was: test/appCommands.ts). */
+const NAME_NOT_ASKED = { key: "player.nameAsked", valueJson: "false" };
 
 describe("blindfold listening", () => {
   const sans = () => useGameStore.getState().game.moves.map((m) => m.san);
@@ -1772,6 +1774,82 @@ describe("voice setup (Settings → Voice)", () => {
       args: { key: "blindfold.voiceOffered", valueJson: "true" },
     });
     expect(mic.state.downloads).toBe(0);
+  });
+
+  it("at first start your name is asked first, then the voice download; Save keeps it, cleaned, and tells Rust", async () => {
+    fakeMicrophone([], false);
+    const calls = backend({ settingsGetAll: () => [NAME_NOT_ASKED], onlineMyName: () => null });
+    renderApp("/");
+    const ask = within(await screen.findByTestId("name-ask"));
+    // Never both at once: the voice offer waits for the name.
+    expect(screen.queryByTestId("voice-offer")).toBeNull();
+    expect(ask.getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.type(ask.getByRole("textbox", { name: /What should your friends see/ }), "  Asha   Rao ");
+    await userEvent.click(ask.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByTestId("name-ask")).toBeNull());
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "player.name", valueJson: '"Asha Rao"' },
+    });
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "player.nameAsked", valueJson: "true" },
+    });
+    expect(calls.calls).toContainEqual({ command: "onlineMyName", args: { name: "Asha Rao" } });
+    // Then the voice download, as before.
+    expect(await screen.findByTestId("voice-offer")).toBeInTheDocument();
+  });
+
+  it("Skip keeps no name and is remembered: Rust is told nothing; an app asked before is never asked again", async () => {
+    fakeMicrophone([], true);
+    const calls = backend({ settingsGetAll: () => [NAME_NOT_ASKED] });
+    const first = renderApp("/");
+    const ask = within(await screen.findByTestId("name-ask"));
+    await userEvent.click(ask.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(screen.queryByTestId("name-ask")).toBeNull());
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "player.nameAsked", valueJson: "true" },
+    });
+    expect(
+      calls.calls.some(
+        (c) =>
+          c.command === "onlineMyName" ||
+          (c.command === "settingsSet" && (c.args as { key: string }).key === "player.name"),
+      ),
+    ).toBe(false);
+    expect(useSettingsStore.getState().settings.playerName).toBe("");
+    first.unmount();
+    // Asked before (this test file's settings say so unless a test says otherwise).
+    backend();
+    renderApp("/");
+    await screen.findByTestId("board");
+    expect(screen.queryByTestId("name-ask")).toBeNull();
+  });
+
+  it("Settings → Your name: kept cleaned when the field is left or Enter is pressed, and Rust is told; emptied: no name", async () => {
+    fakeMicrophone([], true);
+    const calls = backend({ onlineMyName: () => null });
+    renderApp("/settings");
+    const field = await screen.findByRole("textbox", { name: "Your name" });
+    await userEvent.type(field, "  Ravi  ");
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(calls.calls).toContainEqual({ command: "onlineMyName", args: { name: "Ravi" } }),
+    );
+    expect(field).toHaveValue("Ravi");
+    await userEvent.clear(field);
+    await userEvent.type(field, "{Enter}");
+    await waitFor(() =>
+      expect(calls.calls).toContainEqual({ command: "onlineMyName", args: { name: null } }),
+    );
+    expect(calls.calls).toContainEqual({
+      command: "settingsSet",
+      args: { key: "player.name", valueJson: '""' },
+    });
+    // At most 20 characters can be typed.
+    await userEvent.type(field, "abcdefghijklmnopqrstuvwxyz");
+    expect(field).toHaveValue("abcdefghijklmnopqrst");
   });
 
   it("an answered offer, or a pack already downloaded, is not offered again", async () => {

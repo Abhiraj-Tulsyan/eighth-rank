@@ -64,6 +64,7 @@ import { copyText } from "@/lib/clipboard";
 import { type CallView, type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { callOf, useCallStore } from "./callStore";
+import { friendIn, friendLabel, friendsOf } from "./friendName";
 import { canAbort, type OnlineGameState } from "./log";
 import {
   connectionLine,
@@ -85,6 +86,7 @@ import {
   type Session,
   shownState,
   stampedState,
+  useFriendName,
   useOnlineStore,
   yourTimeLeft,
 } from "./onlineStore";
@@ -120,14 +122,19 @@ function talkState(view: CallView | null | undefined): TalkState {
   }
 }
 
-/** Who won and why, as you read it (only once the end is final). */
-export function onlineOverText(state: OnlineGameState, session: Session): GameOverText | null {
+/** Who won and why, as you read it (only once the end is final); the friend by name if known. */
+export function onlineOverText(
+  state: OnlineGameState,
+  session: Session,
+  friendName: string | null = null,
+): GameOverText | null {
   const end = state.end;
   if (!end) return null;
   if (end.kind === "aborted") {
     return {
       title: "Game aborted",
-      reason: end.by === session.role ? "You aborted the game" : "Your friend aborted the game",
+      reason:
+        end.by === session.role ? "You aborted the game" : `${friendIn(friendName, true)} aborted the game`,
       tone: "neutral",
     };
   }
@@ -152,19 +159,19 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
   const you = session.you;
   const winner = winnerOf(outcome);
   const result = resultOf(outcome).replace("1/2-1/2", "½-½");
-  const who = (c: Color) => (c === you ? "You" : "Your friend");
+  const who = (c: Color, start = true) => (c === you ? (start ? "You" : "you") : friendIn(friendName, start));
   const reason =
     outcome.kind === "resignation"
       ? `${who(opposite(outcome.winner))} resigned`
       : outcome.kind === "timeout"
         ? `${who(opposite(outcome.winner))} ran out of time`
         : outcome.kind === "timeoutDraw"
-          ? `${who(outcome.flagged)} ran out of time, but ${who(opposite(outcome.flagged)).toLowerCase()} cannot checkmate`
+          ? `${who(outcome.flagged)} ran out of time, but ${who(opposite(outcome.flagged), false)} cannot checkmate`
           : outcomeReason(outcome);
   if (winner === null) return { title: "Draw", reason: `${reason} · ${result}`, tone: "neutral" };
   return winner === you
     ? { title: "You won!", reason: `${reason} · ${result}`, tone: "win" }
-    : { title: "Your friend won", reason: `${reason} · ${result}`, tone: "loss" };
+    : { title: `${friendIn(friendName, true)} won`, reason: `${reason} · ${result}`, tone: "loss" };
 }
 
 /**
@@ -172,17 +179,18 @@ export function onlineOverText(state: OnlineGameState, session: Session): GameOv
  * coming), or any other end while a stamp still waits for the friend's app to
  * confirm it (docs/online-play.md §9: no end is final before the log is settled).
  */
-function pendingText(state: OnlineGameState, session: Session): string | null {
+function pendingText(state: OnlineGameState, session: Session, friendName: string | null): string | null {
   const end = state.end;
   if (!end || isFinal(session)) return null;
-  if (end.kind === "aborted") return "The game is being aborted. Waiting for your friend's app to confirm.";
+  if (end.kind === "aborted")
+    return `The game is being aborted. Waiting for ${friendsOf(friendName)} app to confirm.`;
   if (end.kind === "over" && (end.outcome.kind === "timeout" || end.outcome.kind === "timeoutDraw")) {
     const flagged = end.outcome.kind === "timeout" ? opposite(end.outcome.winner) : end.outcome.flagged;
     return flagged === session.you
       ? "You ran out of time. Waiting for the server to confirm."
-      : "Your friend ran out of time. Waiting for their app to confirm.";
+      : `${friendIn(friendName, true)} ran out of time. Waiting for their app to confirm.`;
   }
-  return "The game is over. Waiting for your friend's app to confirm the result.";
+  return `The game is over. Waiting for ${friendsOf(friendName)} app to confirm the result.`;
 }
 
 /** "Copy diagnostics" of a game: what Rust knows about its connection (never moves, the code or keys). */
@@ -288,6 +296,7 @@ function ConnectionLine({
   quiet?: boolean;
 }) {
   const connection = useOnlineStore((s) => s.boards[id]?.connection ?? CONNECTING);
+  const friendName = useFriendName(id);
   const now = useTick(1_000);
   const [, redraw] = useState(0);
   const move = session.lastMove;
@@ -304,10 +313,16 @@ function ConnectionLine({
   if (session.ended) return null;
   const away = !session.friendHere && session.friendSince !== null ? now - session.friendSince : null;
   const lost = session.friendLostSince !== null ? now - session.friendLostSince : null;
-  const line = connectionLine(connection.state, connection.latencyMs, away, lost);
+  const line = connectionLine(connection.state, connection.latencyMs, away, lost, friendName);
   const sending =
     move && move.ply === lastPly
-      ? sendingLine(move, connection.state === "connected", session.friendHere, Math.max(now, Date.now()))
+      ? sendingLine(
+          move,
+          connection.state === "connected",
+          session.friendHere,
+          Math.max(now, Date.now()),
+          friendName,
+        )
       : null;
   // A tile says only what is off, so it keeps its height as the game goes (a tile that grew would
   // move every board in the next row): not Sent, nor that your friend's app has your move.
@@ -342,6 +357,7 @@ function ConnectionLine({
  */
 export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: ReactNode; tile?: boolean }) {
   const session = useOnlineStore((s) => s.boards[id]?.session) as Session;
+  const friendName = useFriendName(id);
   const store = useOnlineStore();
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const view = useBoardView();
@@ -392,8 +408,8 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   const yourTimeUp = (yourTimeLeft(session, Date.now()) ?? 1) <= 0;
   const yourTurn = !state.end && !session.ended && pos.turn === you;
   const canMove = yourTurn && !yourTimeUp && shown.live && !session.promotion;
-  const pending = pendingText(stamped, session);
-  const over = final ? onlineOverText(stamped, session) : null;
+  const pending = pendingText(stamped, session, friendName);
+  const over = final ? onlineOverText(stamped, session, friendName) : null;
   const offer = state.drawOffer;
   const friendOffers = offer !== null && offer.by !== session.role;
   const youOffered = offer !== null && offer.by === session.role;
@@ -405,8 +421,8 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       clock={clock}
       toMove={!state.end && !session.ended && pos.turn === color}
       onFlag={() => setZeroSeen(`${session.game}:${game.moves.length}:${color}`)}
-      name={color === you ? "You" : "Friend"}
-      timerLabel={color === you ? "Your clock" : "Your friend's clock"}
+      name={color === you ? "You" : friendLabel(friendName)}
+      timerLabel={color === you ? "Your clock" : `${friendsOf(friendName, true)} clock`}
     />
   );
 
@@ -428,14 +444,14 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
     if (!final || !state.end || state.end.kind === "illegal" || state.end.kind === "mismatch") return null;
     if (rematch.left === session.role) return null;
     if (rematch.mismatch) return <Text size="sm">{MISMATCH_TITLE} No rematch.</Text>;
-    if (rematch.left) return <Text size="sm">Your friend left.</Text>;
+    if (rematch.left) return <Text size="sm">{friendIn(friendName, true)} left.</Text>;
     if (rematch.offer?.by === session.role)
-      return <Text size="sm">Rematch offered. Waiting for your friend…</Text>;
+      return <Text size="sm">Rematch offered. Waiting for {friendIn(friendName)}…</Text>;
     if (rematch.offer) {
       return (
         <div className={classes.question} data-testid="online-rematch-offer">
           <Text size="sm" fw={600}>
-            Your friend wants a rematch.
+            {friendIn(friendName, true)} wants a rematch.
           </Text>
           <Group gap={6} wrap="nowrap">
             <Button
@@ -458,7 +474,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       );
     }
     if (rematch.declinedBy && rematch.declinedBy !== session.role) {
-      return <Text size="sm">Your friend declined the rematch.</Text>;
+      return <Text size="sm">{friendIn(friendName, true)} declined the rematch.</Text>;
     }
     return null;
   })();
@@ -506,7 +522,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
     </Text>
   ) : (
     <Text size="sm" c="dimmed">
-      {pos.turn === you ? "Your move" : "Your friend's move"}
+      {pos.turn === you ? "Your move" : `${friendsOf(friendName, true)} move`}
       {checkedColor(pos) ? " — check!" : ""}
     </Text>
   );
@@ -528,8 +544,8 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       data-testid="online-leave-confirm"
     >
       <Text size="sm" mb="md">
-        The game goes on while you are away: your friend can still move, and your clock runs as in any game.
-        You can come back to it from Play with Return to your online game.
+        The game goes on while you are away: {friendIn(friendName)} can still move, and your clock runs as in
+        any game. You can come back to it from Play with Return to your online game.
       </Text>
       <Group justify="flex-end">
         <Button variant="default" onClick={store.cancelLeave}>
@@ -557,7 +573,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             ? yourTimeUp
               ? "Time is up"
               : "Your move"
-            : "Friend's move";
+            : `${friendLabel(friendName)}'s move`;
     return (
       <div
         className={classes.tile}
@@ -661,8 +677,8 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             <span
               className={classes.ringCorner}
               role="img"
-              aria-label="Your friend is calling"
-              title="Your friend is calling"
+              aria-label={`${friendIn(friendName, true)} is calling`}
+              title={`${friendIn(friendName, true)} is calling`}
               data-testid="online-ringing"
             >
               <IconPhoneCall size={13} />
@@ -717,7 +733,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
         {session.ended && !over && (
           <Stack gap={4} align="flex-start" className={classes.tileLine}>
             <Text size="xs" c="dimmed" data-testid="online-ended">
-              {endMessage(session.ended, !final)}
+              {endMessage(session.ended, !final, friendName)}
             </Text>
             {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
               <CopyDiagnostics game={id} />
@@ -746,7 +762,9 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
         )}
         {session.flagCancelled && (
           <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-flag-cancelled">
-            <Text size="xs">Your friend's move reached the server in time: the game goes on.</Text>
+            <Text size="xs">
+              {friendsOf(friendName, true)} move reached the server in time: the game goes on.
+            </Text>
             <Button size="compact-xs" variant="default" onClick={() => store.dismissFlagCancelled(id)}>
               OK
             </Button>
@@ -914,7 +932,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             {friendOffers && !state.end && (
               <div className={classes.question} data-testid="online-draw-offer">
                 <Text size="sm" fw={600}>
-                  Your friend offers a draw.
+                  {friendIn(friendName, true)} offers a draw.
                 </Text>
                 <Group gap={6} wrap="nowrap">
                   <Button
@@ -937,7 +955,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             )}
             {youOffered && !state.end && (
               <Text size="sm" c="dimmed" mt={4} data-testid="online-your-offer">
-                You offered a draw. It stands until your friend answers or moves.
+                You offered a draw. It stands until {friendIn(friendName)} answers or moves.
               </Text>
             )}
             {!card && rematchLine && <div style={{ marginTop: 4 }}>{rematchLine}</div>}
@@ -951,7 +969,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
                 onClose={() => store.dismissFlagCancelled(id)}
                 data-testid="online-flag-cancelled"
               >
-                Your friend's move had reached the server in time, so the game goes on.
+                {friendsOf(friendName, true)} move had reached the server in time, so the game goes on.
               </Alert>
             )}
             {session.sendError && (
@@ -977,7 +995,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             {session.ended && (
               <Alert mt="xs" py="xs" color="yellow" variant="light" data-testid="online-ended">
                 <Stack gap="xs">
-                  <Text size="sm">{endMessage(session.ended, !final)}</Text>
+                  <Text size="sm">{endMessage(session.ended, !final, friendName)}</Text>
                   {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
                     <CopyDiagnostics game={id} />
                   )}

@@ -19,6 +19,8 @@ const setOpen = (open: boolean) => useVoiceOfferStore.setState({ open });
 export function VoiceOffer() {
   const loaded = useSettingsStore((s) => s.loaded);
   const offered = useSettingsStore((s) => s.settings.voiceOffered);
+  // After the name question (settings/NameAsk.tsx), never at the same time.
+  const nameAsked = useSettingsStore((s) => s.settings.playerNameAsked);
   const update = useSettingsStore((s) => s.update);
   const status = useVoiceStore((s) => s.status);
   const refresh = useVoiceStore((s) => s.refresh);
@@ -34,11 +36,11 @@ export function VoiceOffer() {
   }, [refresh]);
   // Asked once, only when something is missing.
   useEffect(() => {
-    if (loaded && !offered && status && !voicePackInstalled(status)) {
+    if (loaded && nameAsked && !offered && status && !voicePackInstalled(status)) {
       setMissingMb(voicePackMissingMb(status));
       setOpen(true);
     }
-  }, [loaded, offered, status]);
+  }, [loaded, nameAsked, offered, status]);
 
   const answered = () => {
     if (!useSettingsStore.getState().settings.voiceOffered) void update("voiceOffered", true);

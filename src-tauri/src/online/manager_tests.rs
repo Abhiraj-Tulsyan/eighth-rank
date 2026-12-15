@@ -3114,3 +3114,53 @@ async fn a_second_copy_looks_again_once_the_first_has_closed() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// Names (message.rs, "Names"): the settings' name when each game's task
+// starts, and a new one to every running game at once
+// ---------------------------------------------------------------------------
+
+/// The latest friend's name game `id`'s window was told (None: never).
+fn friend_name_of(app: &App, id: &GameId) -> Option<Option<String>> {
+    app.events_of(id).iter().rev().find_map(|e| match e {
+        OnlineEvent::FriendName { name } => Some(name.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_game_sends_the_name_in_the_settings_and_a_new_name_reaches_every_running_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        *a.name.lock().unwrap() = Some("Asha".into());
+        let pairs = games(&a, &b, 2).await;
+        let asha = Some(Some("Asha".to_owned()));
+        for (_, on_b) in &pairs {
+            until("B told A's name", 10_000, || {
+                friend_name_of(&b, on_b) == asha
+            })
+            .await;
+        }
+        // B's settings hold no name: A's windows are never told one.
+        for (on_a, _) in &pairs {
+            assert_eq!(friend_name_of(&a, on_a), None);
+        }
+        a.online.my_name(Some("Asha Rao".into())).await;
+        let rao = Some(Some("Asha Rao".to_owned()));
+        for (_, on_b) in &pairs {
+            until("B told A's new name", 10_000, || {
+                friend_name_of(&b, on_b) == rao
+            })
+            .await;
+        }
+        a.online.my_name(None).await;
+        for (_, on_b) in &pairs {
+            until("B told A has no name", 10_000, || {
+                friend_name_of(&b, on_b) == Some(None)
+            })
+            .await;
+        }
+    })
+    .await;
+}

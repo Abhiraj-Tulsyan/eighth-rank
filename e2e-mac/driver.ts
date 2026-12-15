@@ -203,10 +203,10 @@ let launches = 0;
 
 /**
  * Launches the app on a new, empty data folder and waits until its engine is
- * ready. A new data folder is a first start: on Apple silicon the one-time
- * voice download is offered, and answered "Not now" (Intel Macs have no
- * speech engine, so nothing is offered there). Never leaves an app running if
- * that fails.
+ * ready. A new data folder is a first start: your name is asked (Skip), then
+ * on Apple silicon the one-time voice download is offered, and answered "Not
+ * now" (Intel Macs have no speech engine, so nothing is offered there). Never
+ * leaves an app running if that fails.
  */
 export async function launchApp(): Promise<MacApp> {
   const home = mkdtempSync(join(tempRoot, "eighth-rank-mac-"));
@@ -287,19 +287,31 @@ export async function windowAndScreen(app: MacApp): Promise<{ window: Rect; scre
 const engineReady = (root: Ax) => lines(root).some((l) => / ready$/.test(l));
 
 /**
- * Waits for the engine, and answers the voice offer "Not now" when it comes.
- * Either can come first; while the offer is open WebKit shows only the
- * dialog to accessibility (it is aria-modal), so the status bar is read once
- * the offer is answered.
+ * Waits for the engine, answers the name question "Skip" (it comes first,
+ * src/features/settings/NameAsk.tsx), then the voice offer "Not now" when it
+ * comes. The engine can be ready at any point; while a question is open
+ * WebKit shows only the dialog to accessibility (it is aria-modal), so the
+ * status bar is read once both are answered.
  */
 async function firstStart(app: MacApp): Promise<void> {
+  let nameAnswered = false;
+  let skipAt = "";
   let answered = process.arch !== "arm64";
   let offer = "";
   const deadline = Date.now() + 120_000;
   for (;;) {
     const root = await screen(app);
+    const skip = nameAnswered ? null : named(root, "Skip");
     const notNow = named(root, "Not now");
-    if (notNow) {
+    if (skip) {
+      const frame = `${skip.x},${skip.y},${skip.width},${skip.height}`;
+      if (frame === skipAt) {
+        await clickAt(app, centre(skip));
+        await waitFor(app, "the name question to close", (r) => !named(r, "Skip"), 10_000);
+        nameAnswered = true;
+      }
+      skipAt = frame; // clicked once it stands still (the dialog fades in)
+    } else if (notNow) {
       const frame = `${notNow.x},${notNow.y},${notNow.width},${notNow.height}`;
       if (frame === offer) {
         await clickAt(app, centre(notNow));
@@ -307,15 +319,17 @@ async function firstStart(app: MacApp): Promise<void> {
         answered = true;
       }
       offer = frame; // clicked once it stands still (the dialog fades in)
-    } else if (answered && engineReady(root)) {
+    } else if (nameAnswered && answered && engineReady(root)) {
       return;
     }
     if (Date.now() > deadline) {
       const shown = onScreenText(root);
       throw new Error(
-        answered
-          ? `the engine did not become ready. On screen: ${shown}`
-          : `the voice download was not offered at the first start. On screen: ${shown}`,
+        !nameAnswered
+          ? `your name was not asked at the first start. On screen: ${shown}`
+          : answered
+            ? `the engine did not become ready. On screen: ${shown}`
+            : `the voice download was not offered at the first start. On screen: ${shown}`,
       );
     }
     await sleep(500);

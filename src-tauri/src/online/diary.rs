@@ -149,6 +149,8 @@ pub enum Kind {
     Call,
     /// A chat invitation, its answer or a chat's end (which chat is never noted).
     ChatSignal,
+    /// A player's name (the name itself is never noted).
+    Name,
     Handshake,
     Control,
 }
@@ -159,6 +161,7 @@ impl Kind {
         match message {
             Message::Hello(_) => Kind::Hello,
             Message::Ready => Kind::Ready,
+            Message::Name(_) => Kind::Name,
             Message::Sync(_) => Kind::Sync,
             Message::Game(g) => match g {
                 M::Move { .. } => Kind::Move,
