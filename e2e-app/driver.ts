@@ -92,6 +92,7 @@ async function answerName(app: App, name: string | undefined): Promise<void> {
     timeout: 10_000,
     timeoutMsg: "the name question's button never became usable",
   });
+  await waitUntilStill(app, button, "the name question");
   await button.click();
   await app.waitUntil(async () => !(await app.$('[data-testid="name-ask"]').isExisting()), {
     timeout: 5_000,
@@ -266,6 +267,9 @@ export class AppDriver {
         await timed("the name question", () => answerName(app, name));
         const notNow = await app.$('//*[@data-testid="voice-offer"]//button[normalize-space(.)="Not now"]');
         await notNow.waitForClickable({ timeout: 10_000, timeoutMsg: "the voice download was not offered" });
+        // It slides in when it opens, late on a busy computer: a click sent while it moves can miss
+        // (seen on CI: the offer stayed open, its answer never saved).
+        await waitUntilStill(app, notNow, "the voice offer");
         await notNow.click();
         await app.waitUntil(async () => !(await app.$('[data-testid="voice-offer"]').isExisting()), {
           timeout: 5_000,
