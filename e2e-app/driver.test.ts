@@ -1,6 +1,6 @@
 /** Exercise driver cleanup without starting any app or driver processes. */
 import { once } from "node:events";
-import { createConnection, createServer, type Socket } from "node:net";
+import { createServer } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { remote } from "webdriverio";
 import * as processes from "../scripts/online/processes.mjs";
@@ -27,32 +27,24 @@ describe("desktop test isolation", () => {
   });
 
   it.each(["port", "nativePort"] as const)(
-    "keeps a bound but non-listening %s out of the next test",
+    "requires a successful bind on %s even when connections are refused",
     async (key) => {
       const [port, nativePort] = await processes.freePorts(2);
       if (!port || !nativePort) throw Error("Missing test ports");
-      const available = { port, nativePort };
-      const host = "127.0.0.1";
-      const peer = createServer();
-      let socket: Socket | undefined;
+      const driver = new AppDriver({ port, nativePort });
+      // A closing socket can refuse connections before the address is
+      // reusable. Simulate the refusal and keep a real bind on this port.
+      // Windows can reuse the local port of an outgoing connection.
+      vi.spyOn(processes, "portOpen").mockResolvedValue(false);
+      const held = createServer((socket) => socket.destroy());
       try {
-        peer.listen(0, host);
-        await once(peer, "listening");
-        const address = peer.address();
-        if (!address || typeof address === "string") throw Error("Missing test server address");
-        expect(await new AppDriver(available).portsAvailable()).toBe(true);
-        // Let the OS choose the outgoing port. Explicit localPort enables
-        // address reuse on Linux and would allow a second bind.
-        socket = createConnection({ host, port: address.port });
-        await once(socket, "connect");
-        if (!socket.localPort) throw Error("Missing local port");
-        const driver = new AppDriver({ ...available, [key]: socket.localPort });
-        expect(await processes.portOpen(driver[key])).toBe(false);
+        held.listen(driver[key], "127.0.0.1");
+        await once(held, "listening");
         expect(await driver.portsAvailable()).toBe(false);
       } finally {
-        socket?.destroy();
-        await new Promise<void>((resolve) => peer.close(() => resolve()));
+        await new Promise<void>((resolve) => held.close(() => resolve()));
       }
+      expect(await driver.portsAvailable()).toBe(true);
     },
   );
 
