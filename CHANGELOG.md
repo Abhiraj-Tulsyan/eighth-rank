@@ -4,7 +4,13 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.9.0] — 2026-12-16
+
+### Required
+
+- **Finish any live online games before updating.** Online games and Sessions now
+  use the same 512-byte encrypted message format. Everyone needs to update
+  before starting an online game or joining a session.
 
 ### Added
 
@@ -64,11 +70,6 @@ All notable changes are listed here. The format follows
   the last completed evaluation while the engine calculates. **Top 3 moves**
   shows up to three suggestions with scores below the teacher's board.
   The toolbar underneath includes **Reset board**.
-
-### Changed
-
-- Online games and Sessions now use the same 512-byte encrypted message body.
-  Finish any live games before updating. The app and relay need matching builds.
 
 ### Fixed
 
