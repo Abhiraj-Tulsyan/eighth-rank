@@ -189,7 +189,10 @@ left to each test file:
   empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
   test that needs a game plays one itself; `restartApp()` restarts on the same
   folder within one test. A screenshot and a session shutdown each have a
-  ten-second limit. Delayed cleanup may stop only its own driver. Online tests
+  ten-second limit. Delayed cleanup may stop only its own driver. Before the
+  next test, cleanup waits for the driver to exit and checks that both local
+  ports can be bound again. A closing socket can already refuse connections
+  while still preventing a new driver from taking its port. Online tests
   wait for every seat to finish starting before cleanup, including when a
   different seat failed. A test-finished hook waits for cleanup even if the
   test timed out. The virtual audio tests watch their players and recorders

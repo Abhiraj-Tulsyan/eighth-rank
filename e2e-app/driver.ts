@@ -8,13 +8,14 @@
  * Every run uses a fresh, temporary data folder, so the owner's games and
  * settings are never touched.
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TestRunner } from "vitest";
 import { remote } from "webdriverio";
+import { portOpen, startGroup, stopGroup, waitFor } from "../scripts/online/processes.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const EXE = process.platform === "win32" ? "eighth-rank.exe" : "eighth-rank";
@@ -74,14 +75,13 @@ async function cleanupRequest<T>(request: Promise<T>): Promise<T> {
   }
 }
 
-function portOpen(port: number): Promise<boolean> {
+// A closing driver can refuse connections while the OS still holds its
+// address. Probe the operation the next driver needs (Windows error 10048).
+function canBind(port: number): Promise<boolean> {
   return new Promise((done) => {
-    const socket = createConnection({ port, host: "127.0.0.1" });
-    socket.once("connect", () => {
-      socket.destroy();
-      done(true);
-    });
-    socket.once("error", () => done(false));
+    const probe = createServer((socket) => socket.destroy());
+    probe.once("error", () => done(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
   });
 }
 
@@ -134,7 +134,9 @@ export class AppDriver {
     this.binary = binary;
   }
 
-  private anyOpen = async () => (await Promise.all([this.port, this.nativePort].map(portOpen))).some(Boolean);
+  async portsAvailable() {
+    return (await Promise.all([this.port, this.nativePort].map(canBind))).every(Boolean);
+  }
   private allOpen = async () =>
     (await Promise.all([this.port, this.nativePort].map(portOpen))).every(Boolean);
 
@@ -172,22 +174,18 @@ export class AppDriver {
   private async startNewDriver(dataHome: string, extraEnv: Record<string, string>): Promise<void> {
     const closed = this.closed;
     await this.stopDriver();
-    if (await this.anyOpen())
-      throw new Error(
-        `port ${this.port} or ${this.nativePort} is still in use: another tauri-driver or WebKitWebDriver is running`,
-      );
+    if (!(await this.portsAvailable()))
+      throw new Error(`cannot bind driver ports ${this.port} and ${this.nativePort}`);
     if (this.closed !== closed) throw new Error("Test ended during driver startup");
     this.currentHome = dataHome;
     this.currentEnv = extraEnv;
     const dataDir = join(dataHome, "data");
     const tauriDriver = process.env.TAURI_DRIVER ?? "tauri-driver";
-    this.driver = spawn(
+    this.driver = startGroup(
       tauriDriver,
       ["--port", String(this.port), "--native-port", String(this.nativePort)],
       {
         stdio: ["ignore", "inherit", "inherit"],
-        // Its own process group, so stopping it also stops the app and its engines.
-        detached: process.platform !== "win32",
         env: {
           ...process.env,
           // Works on every OS (Windows ignores APPDATA when finding the data folder).
@@ -229,34 +227,16 @@ export class AppDriver {
 
   private async stopCurrentDriver(): Promise<void> {
     const old = this.driver;
-    const pid = old?.pid;
     this.driver = null;
-    if (!old || pid === undefined) return;
-    const exited =
-      old.exitCode !== null || old.signalCode !== null
-        ? Promise.resolve()
-        : new Promise<void>((done) => old.once("exit", () => done()));
-    try {
-      if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
-      else process.kill(-pid, "SIGTERM"); // the whole process group
-    } catch {
-      // already gone
-    }
-    // Wait until it, and the native driver it started, have really gone and let
-    // go of their ports: a new driver started before that would not get them, and
-    // the next session would reach the dying one ("UND_ERR_SOCKET").
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
-    for (let i = 0; i < 50 && (await this.anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
-    if (await this.anyOpen()) {
-      if (process.platform !== "win32") {
-        try {
-          process.kill(-pid, "SIGKILL");
-        } catch {
-          // already gone
-        }
-      }
-      for (let i = 0; i < 30 && (await this.anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
-    }
+    if (old?.pid === undefined) return;
+    // On Windows allow immediate forced shutdown, as before. On Unix
+    // give the group time to exit cleanly before escalating.
+    await stopGroup(old, process.platform === "win32" ? { graceMs: 0 } : {});
+    await waitFor(
+      async () => (old.exitCode !== null || old.signalCode !== null) && (await this.portsAvailable()),
+      `driver ${old.pid} to exit and release ports ${this.port} and ${this.nativePort}`,
+      8_000,
+    );
   }
 
   /**
