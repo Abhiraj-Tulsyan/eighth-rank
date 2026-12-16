@@ -241,7 +241,7 @@ export function handshake(role: Role, payloadLength = 33, attempt = 1): Uint8Arr
   return bytes;
 }
 
-/** A sealed frame (296 bytes) with this game and sequence number, the rest filler. */
+/** A sealed frame (588 bytes) with this game and sequence number, the rest filler. */
 export function sealed(role: Role, game: number, seq: number): Uint8Array {
   const bytes = filler(SEALED_SIZE);
   bytes.set(header(KIND_SEALED, role));
@@ -251,7 +251,7 @@ export function sealed(role: Role, game: number, seq: number): Uint8Array {
   return bytes;
 }
 
-/** A frame the relay forwarded (320 bytes): its receipt (stamp, MAC) and the frame. */
+/** A frame the relay forwarded (612 bytes): its receipt (stamp, MAC) and the frame. */
 export function readStamped(bytes: Uint8Array) {
   expect(bytes.byteLength).toBe(STAMPED_SIZE);
   return {

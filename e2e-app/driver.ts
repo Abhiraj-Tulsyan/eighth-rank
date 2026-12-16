@@ -403,6 +403,23 @@ export async function clickSquares(app: App, ...squares: string[]): Promise<void
   for (const square of squares) await board.click(await squareOffset(app, square));
 }
 
+/** WebKitGTK's driver leaves the right button pressed after pointerUp.
+ * Use chessground's equivalent Shift-drag. Playwright covers the right button. */
+export async function drawOnBoard(app: App, from: string, to = from) {
+  await boardTakesClicks(app, [from, to]);
+  const origin = await app.$('[data-testid="board"]');
+  await app.actions([
+    app.action("key").down("\uE008"),
+    app
+      .action("pointer")
+      .move({ origin, ...(await squareOffset(app, from)) })
+      .down()
+      .move({ origin, ...(await squareOffset(app, to)), duration: 120 })
+      .pause(100)
+      .up(),
+  ]);
+}
+
 /** The moves in the move list, in order. */
 export async function moves(app: App): Promise<string[]> {
   return app.execute(() =>

@@ -7,6 +7,7 @@
 import { type Color, parseUci } from "chessops";
 import { normalizeMove } from "chessops/chess";
 import { makeSanAndPlay } from "chessops/san";
+import { useEffect } from "react";
 import { create } from "zustand";
 import { EngineConnection, errorMessage } from "@/engine/engineService";
 import type { EngineTransport } from "@/engine/transport";
@@ -44,7 +45,8 @@ interface AnalysisState {
    * The position the Analysis page shows, while it is open (null otherwise).
    * It takes precedence over the game on the Play page.
    */
-  board: { startFen: string; moves: string[]; fen: string } | null;
+  // A fixed-depth board collects its own feedback, independent of Play.
+  board: { startFen: string; moves: string[]; fen: string; multiPv?: number; depth?: number } | null;
   /** The engine's view of each position of this game (for move feedback), by positionKey. */
   evals: Record<string, PositionEval>;
   /** How good each move of this game was, by moveKey. Decided once, then never changed. */
@@ -69,20 +71,21 @@ export const useAnalysisStore = create<AnalysisState>()((set) => ({
   },
 }));
 
+/** Turn the best unbounded engine line into a position for move grading. */
+export function positionEval(turn: Color, info: InfoLine): PositionEval | null {
+  const best = info.pv[0];
+  if (!best || info.multipv !== 1 || info.bound !== null) return null;
+  return { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, 6) };
+}
+
 /** Keeps the deepest evaluation seen for a position, then judges any move that became ready. */
 function recordEval(fen: string, turn: Color, info: InfoLine): void {
-  if (info.multipv !== 1 || info.bound !== null) return;
   const key = positionKey(fen);
   const known = useAnalysisStore.getState().evals[key];
   if (known && (known.final || known.depth > info.depth)) return;
-  const best = info.pv[0];
-  if (!best) return;
-  useAnalysisStore.setState((s) => ({
-    evals: {
-      ...s.evals,
-      [key]: { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, 6) },
-    },
-  }));
+  const entry = positionEval(turn, info);
+  if (!entry) return;
+  useAnalysisStore.setState((s) => ({ evals: { ...s.evals, [key]: entry } }));
   judgeReadyMoves();
 }
 
@@ -102,7 +105,7 @@ onTestReset(() => {
 });
 function analysisBoardGame(): Game | null {
   const { board } = useAnalysisStore.getState();
-  if (!board) return null;
+  if (!board || board.depth !== undefined) return null;
   if (boardLine.board !== board) {
     let game: Game | null = newGame(board.startFen);
     for (const uci of board.moves) game = game && playUci(game, uci, "fide");
@@ -157,17 +160,30 @@ interface Want {
   /** The search stops at this depth (a setting), and the CPU rests afterwards. */
   depth: number;
   /** Null when there is nothing to analyse (the game is over). */
-  target: { key: string; fen: string; startFen: string; moves: string[] } | null;
+  target: { independent: boolean; key: string; fen: string; startFen: string; moves: string[] } | null;
 }
 
 /** What to search: `moves` from `startFen`, reaching `fen`. */
-function targetFor(multiPv: number, depth: number, startFen: string, moves: string[], fen: string): Want {
+function targetFor(
+  multiPv: number,
+  depth: number,
+  startFen: string,
+  moves: string[],
+  fen: string,
+  independent = false,
+): Want {
   // Checkmate, stalemate or insufficient material: nothing to analyse.
   if (positionFromFen(fen).isEnd()) return { multiPv, depth, target: null };
   return {
     multiPv,
     depth,
-    target: { key: `${multiPv}|${depth}|${startFen}|${moves.join(" ")}`, fen, startFen, moves },
+    target: {
+      independent,
+      key: `${independent}|${multiPv}|${depth}|${startFen}|${moves.join(" ")}`,
+      fen,
+      startFen,
+      moves,
+    },
   };
 }
 
@@ -177,7 +193,15 @@ function wanted(): Want | null {
   if (viewers === 0) return null;
   const depth = settings.analysisDepth;
   // The analysis board always shows engine lines.
-  if (board) return targetFor(settings.engineLineCount, depth, board.startFen, board.moves, board.fen);
+  if (board)
+    return targetFor(
+      board.multiPv ?? settings.engineLineCount,
+      board.depth ?? depth,
+      board.startFen,
+      board.moves,
+      board.fen,
+      board.depth !== undefined,
+    );
   // The free board is a plain board: the engine only helps during a game.
   if (useGameStore.getState().mode !== "vs_engine") return null;
   if (!settings.showEvalBar && !settings.showEngineLines && !settings.showMoveFeedback && hintStep === 0) {
@@ -218,6 +242,32 @@ export function addAnalysisViewer(): () => void {
   return () => useAnalysisStore.setState((s) => ({ viewers: s.viewers - 1 }));
 }
 
+/** Follow a board while its page is open. Temporary search options belong
+ * to this view only and leave the user's Analysis preferences alone. */
+export function useEngineHelp(
+  on: boolean,
+  startFen: string,
+  moves: readonly string[],
+  fen: string,
+  multiPv?: number,
+  depth?: number,
+) {
+  const line = moves.join(" ");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the line's text stands for its moves
+  useEffect(() => {
+    if (!on) return;
+    useAnalysisStore.setState({ board: { startFen, moves: [...moves], fen, multiPv, depth } });
+  }, [on, startFen, line, fen, multiPv, depth]);
+  useEffect(() => {
+    if (!on) return;
+    const leave = addAnalysisViewer();
+    return () => {
+      leave();
+      useAnalysisStore.setState({ board: null });
+    };
+  }, [on]);
+}
+
 /** Keeps the analysis in step with the board and the display settings. Returns a stop function. */
 export function startAnalysis(deps: AnalysisDeps): () => void {
   const set = useAnalysisStore.setState;
@@ -244,8 +294,9 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   async function step(): Promise<void> {
     const want = stopped ? null : wanted();
     if (!want) {
-      await closeEngine();
+      // A new viewer may attach before the old engine has shut down.
       set({ status: "off", error: null, lines: [], fen: null, finished: false });
+      await closeEngine();
       return;
     }
     const engine = deps.engine();
@@ -286,9 +337,12 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const key = want.target?.key ?? "game over";
     if (running && running.key === key) return;
     if (running) {
-      await connection.stop();
-      await running.done;
+      // A stopped search also emits bestmove. Invalidate it before stop
+      // so that a partial score cannot be published as a finished one.
+      const previous = running;
       running = null;
+      await connection.stop();
+      await previous.done;
     }
     if (!want.target) {
       set({ status: "running", lines: [], fen: currentFen(useGameStore.getState().game), finished: true });
@@ -306,14 +360,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const done = connection
       .analyse({ startFen: target.startFen, moves: target.moves, depth: want.depth }, (info) => {
         // Kept even when the board has moved on: a stopped search still says what it found.
-        recordEval(target.fen, turn, info);
+        if (!target.independent) recordEval(target.fen, turn, info);
         if (running?.key !== target.key || info.bound !== null || info.multipv > want.multiPv) return;
         lines[info.multipv - 1] = info;
         set({ lines: lines.filter(Boolean) });
       })
       .then(
         () => {
-          markFinal(target.fen); // finished or stopped: no deeper result will come
+          if (!target.independent) markFinal(target.fen); // finished or stopped: no deeper result will come
           if (running?.key === target.key) set({ finished: true });
         },
         (err) => {

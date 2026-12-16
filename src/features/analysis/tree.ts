@@ -82,6 +82,14 @@ export function pathTo(tree: MoveTree, id: string): string[] {
   return path;
 }
 
+/** The game along the selected variation, including only moves up to this node. */
+export function gameAt(tree: MoveTree, id: string): Game {
+  return {
+    startFen: node(tree, ROOT).fen,
+    moves: pathTo(tree, id).flatMap((step) => node(tree, step).move ?? []),
+  };
+}
+
 /** The moves (UCI) from the start to `id`: what the engine needs. */
 export function movesTo(tree: MoveTree, id: string): string[] {
   return pathTo(tree, id).map((p) => node(tree, p).move?.uci ?? "");

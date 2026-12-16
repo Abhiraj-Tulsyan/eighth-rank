@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
-import type { EngineTransport } from "@/engine/transport";
+import type { EngineTransport, TransportHandlers } from "@/engine/transport";
 import { currentFen, newGame, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
@@ -143,6 +143,83 @@ describe("when the analysis runs", () => {
 });
 
 describe("what it searches", () => {
+  it("clears the previous view before a teaching search can inherit its finished score", async () => {
+    settings({ analysisDepth: 6 });
+    start();
+    const fen = newGame().startFen;
+    const board = { startFen: fen, moves: [], fen };
+    useAnalysisStore.setState({ board });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(analysis().lines[0]?.depth).toBe(6);
+    leave();
+    useAnalysisStore.setState({ board: { ...board, depth: JUDGE_DEPTH, multiPv: 1 } });
+    leave = addAnalysisViewer();
+    expect(analysis().finished).toBe(false);
+    expect(analysis().lines).toEqual([]);
+    await vi.waitFor(() => expect(analysis().lines[0]?.depth).toBe(JUDGE_DEPTH));
+  });
+
+  it("never settles a stopped teaching search when the teacher switches to three choices", async () => {
+    const fake = new FakeEngineTransport({ silentSearch: true });
+    let handlers: TransportHandlers;
+    let searches = 0;
+    start({
+      transport: () => ({
+        start(h) {
+          handlers = h;
+          return fake.start(h);
+        },
+        async send(command) {
+          await fake.send(command);
+          if (command.startsWith("go ")) {
+            searches++;
+            if (searches === 1) handlers.onLine("info depth 11 score cp -400 pv e2e4");
+            else {
+              handlers.onLine("info depth 14 score cp 42 pv d2d4");
+              handlers.onLine("bestmove d2d4");
+            }
+          } else if (command === "stop" && searches === 1) handlers.onLine("bestmove e2e4");
+        },
+        stop: () => fake.stop(),
+      }),
+    });
+    const fen = newGame().startFen;
+    const board = { startFen: fen, moves: [], fen, depth: JUDGE_DEPTH, multiPv: 1 };
+    useAnalysisStore.setState({ board });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().lines[0]?.depth).toBe(11));
+    const settled: number[] = [];
+    const unwatch = useAnalysisStore.subscribe((s, prev) => {
+      if (s.finished && !prev.finished && s.lines[0]) settled.push(s.lines[0].score.value);
+    });
+    try {
+      useAnalysisStore.setState({ board: { ...board, multiPv: 3 } });
+      await vi.waitFor(() => expect(analysis().lines[0]?.depth).toBe(14));
+      expect(settled).toEqual([42]);
+      expect(analysis().evals).toEqual({});
+    } finally {
+      unwatch();
+    }
+  });
+
+  it("can analyse a teaching board at a fixed depth with three choices without changing Analysis settings", async () => {
+    settings({ engineLineCount: 5, analysisDepth: 6 });
+    start();
+    leave = addAnalysisViewer();
+    const fen = newGame().startFen;
+    const board = { startFen: fen, moves: [], fen };
+    useAnalysisStore.setState({ board });
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(5));
+    expect(analysis().evals[positionKey(fen)]?.depth).toBe(6);
+    useAnalysisStore.setState({ board: { ...board, multiPv: 3, depth: JUDGE_DEPTH } });
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(3));
+    expect(analysis().lines[0]?.depth).toBe(JUDGE_DEPTH);
+    expect(analysis().evals[positionKey(fen)]?.depth).toBe(6);
+    expect(useSettingsStore.getState().settings).toMatchObject({ engineLineCount: 5, analysisDepth: 6 });
+    useAnalysisStore.setState({ board });
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(5));
+  });
   it("shows as many lines as chosen, to the chosen depth", async () => {
     settings({ showEngineLines: true, engineLineCount: 2, analysisDepth: 9 });
     start({ threads: 2 });

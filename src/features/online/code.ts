@@ -114,3 +114,9 @@ export function makeCode(random: () => number = Math.random): string {
   for (let i = 0; i < CODE_LENGTH - 1; i++) body += ALPHABET[Math.floor(random() * N) % N];
   return formatCode(body + checkSymbol(body));
 }
+
+/** The code as typed, grouped by four as it is shown on the friend's screen. */
+export function shownAsTyped(input: string): string {
+  const symbols = normalizeCode(input);
+  return symbols.length <= CODE_LENGTH ? formatCode(symbols) : input.toUpperCase();
+}

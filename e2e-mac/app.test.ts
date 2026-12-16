@@ -83,7 +83,7 @@ function bundledPuzzle(id: string): { fen: string; moves: string[] } {
 }
 
 describe("the real app on macOS", () => {
-  it("opens: the window, the sidebar (Play, Online, Games, Analysis, Puzzles, Learn), the version", async () => {
+  it("opens: the window, the sidebar (Play, Online, Sessions, Games, Analysis, Puzzles, Learn), the version", async () => {
     const root = await waitFor(app, "the sidebar", (r) => {
       const nav = area(r, "Main");
       return nav && lines(nav).length >= 5 ? r : undefined;
@@ -97,7 +97,15 @@ describe("the real app on macOS", () => {
     expect(inside(win, screen), `the ${show(win)} window on the ${show(screen)} screen`).toBe(true);
     const main = area(root, "Main");
     const bottom = area(root, "App");
-    expect(main && lines(main)).toEqual(["Play", "Online", "Games", "Analysis", "Puzzles", "Learn"]);
+    expect(main && lines(main)).toEqual([
+      "Play",
+      "Online",
+      "Sessions",
+      "Games",
+      "Analysis",
+      "Puzzles",
+      "Learn",
+    ]);
     expect(bottom && lines(bottom)).toEqual(["Engines", "Settings", "Report an issue", "Request a feature"]);
     // The status bar: the engine, and "Data schema v<n> · v<version>" (spaces may come apart).
     expect(lines(root).some((l) => /^Stockfish\b.* ready$/.test(l))).toBe(true);

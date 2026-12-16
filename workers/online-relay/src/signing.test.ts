@@ -23,7 +23,7 @@ const nodeMac = (secret: string, ...parts: Uint8Array[]) =>
 const sha256 = (bytes: Uint8Array) => new Uint8Array(createHash("sha256").update(bytes).digest());
 
 function frame(seed = 1) {
-  const f = new Uint8Array(296);
+  const f = new Uint8Array(588);
   for (let i = 0; i < f.length; i++) f[i] = (i * 31 + seed * 7) & 0xff;
   f.set([1, 2, 0, 0]);
   return f;
@@ -120,7 +120,7 @@ describe("receipts (24 bytes) and stamp floors (56 bytes)", () => {
       bad[i] = (bad[i] ?? 0) ^ 0x80;
       expect(await readReceipt([SECRET], ROOM, session, f, bad), `byte ${i}`).toBeNull();
     }
-    for (const i of [0, 2, 4, 8, 16, 40, 295]) {
+    for (const i of [0, 2, 4, 8, 16, 40, f.length - 1]) {
       const other = f.slice();
       other[i] = (other[i] ?? 0) ^ 1;
       expect(await readReceipt([SECRET], ROOM, session, other, receipt), `frame byte ${i}`).toBeNull();
@@ -129,7 +129,7 @@ describe("receipts (24 bytes) and stamp floors (56 bytes)", () => {
     expect(await readReceipt([SECRET], ROOM, session + 1, f, receipt)).toBeNull();
     expect(await readReceipt([OLD], ROOM, session, f, receipt)).toBeNull();
     expect(await readReceipt([OLD, SECRET], ROOM, session, f, receipt)).toBe(stamp);
-    expect(await readReceipt([SECRET], ROOM, session, f.slice(0, 295), receipt)).toBeNull();
+    expect(await readReceipt([SECRET], ROOM, session, f.slice(0, -1), receipt)).toBeNull();
     expect(await readReceipt([SECRET], ROOM, session, f, receipt.slice(0, 23))).toBeNull();
   });
 

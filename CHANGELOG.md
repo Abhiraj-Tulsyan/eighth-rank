@@ -4,6 +4,71 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Sessions.** Start a session and copy its code for up to ten students. In Free mode
+  you can move either colour without turn or legality checks, drag pieces onto the
+  board or select one to place once. Right-drag to draw an arrow or right-click
+  to circle a square. Students see the current position and up to 12 teacher
+  arrows and circles when they join and follow changes live. Only the teacher
+  can edit the Free board or draw on either board. Students can switch tabs to look back at either
+  board and click the tab with the green dot to follow the teacher again.
+  Everyone sees the participant list. Names stay fixed until you leave.
+- **Puzzles in Sessions.** Choose a copy from Made by you or create a puzzle
+  on the spot. Saving is optional. Set a goal, a 1, 3, 5 or 10 minute timer and a motif
+  to show during review. Students solve privately, with automatic replies
+  and immediate feedback. Allow two-step board hints for one student or the
+  class, and follow attempts, mistakes and hints as they happen. Use **End round**
+  below the board or let time run out. Use ← and → to step through the
+  revealed solution, or Home and End to jump.
+- **Puzzle scoreboard.** Each solve earns 10 points. Each hint used costs one
+  point, even on unfinished puzzles. The teacher can publish any completed
+  round, including while the next puzzle is running. Students see scores and
+  totals for published rounds only. Highest totals come first and ties share
+  a rank. Open the scoreboard from any board to revisit a round or replay
+  a solution the teacher revealed. **New puzzle** stays available after review.
+- **Session chat.** Message the group or chat privately between teacher and
+  student. The teacher can mute student posts in the group and still send
+  announcements and answer private questions. Unread chats have a dot.
+  Messages, results and revealed solutions clear when you leave.
+- **Student alerts.** A short message and a soft chime announce a new puzzle,
+  a change to hints or playing colours, a solve, the end of a round, the
+  solution and published results. Sound follows your mute and volume settings.
+- **Proper mode in Sessions.** Play both sides in turn, choose a promotion,
+  and step through moves. Playing a different move after stepping back replaces
+  the rest of the line for everyone. Students follow the selected
+  position, checks and results live. Free and Proper mode each keep their own
+  board, history, orientation and drawings until the session ends.
+  Students see the moves leading up to the displayed position, even when
+  joining late. The current move is highlighted. Show code and End session
+  sit at the bottom right, where students see Leave session.
+- **Student moves in Proper mode.** Click the white or black pawn beside a
+  student's name to let them play that colour. Give both to one student or
+  split them between two. The teacher stays first in the list and can always
+  play either side. Students see their own row in yellow below the teacher,
+  a brief notice when their access changes and their current colours below
+  the board. Students can keep playing in Proper mode while the
+  teacher demonstrates on the Free board. Leaving releases that student's
+  colours. Resetting the board returns both to the teacher.
+- **Teaching tools in Proper mode.** The teacher sees the evaluation bar and a
+  badge on the last move once the engine has judged it. The teacher can share
+  either one with students. Both sharing options start off. The bar holds
+  the last completed evaluation while the engine calculates. **Top 3 moves**
+  shows up to three suggestions with scores below the teacher's board.
+  The toolbar underneath includes **Reset board**.
+
+### Changed
+
+- Online games and Sessions now use the same 512-byte encrypted message body.
+  Finish any live games before updating. The app and relay need matching builds.
+
+### Fixed
+
+- The piece buttons above and below the board in Sessions and the puzzle editor are
+  square and centred, with space between each row and the board.
+
 ## [0.8.4] — 2026-12-15
 
 ### Added

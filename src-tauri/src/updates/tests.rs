@@ -1948,6 +1948,53 @@ fn test_tags_are_always_pre_releases_so_installed_copies_never_get_them() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn sessions_check_the_latest_version_before_both_create_and_join() {
+    // Deliberately invalid board and code. A passed gate reaches room
+    // validation, so even a broken gate cannot reach the public relay here.
+    let refusal = |app: &TestApp, code: Option<&str>| {
+        let error = app
+            .invoke(
+                "classroom_open",
+                json!({
+                    "start": {
+                        "id": 1, "code": code,
+                        "position": {
+                            "fen": "", "fingerprint": "", "last": "", "line": "",
+                            "flipped": false, "proper": false, "fivefold": false, "bar": false
+                        }
+                    },
+                    "onEvent": "__CHANNEL__:1"
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(error["kind"], "online", "{error}");
+        error["message"].as_str().unwrap().to_owned()
+    };
+    let key = Key::new();
+    let server = offering(b"new version", &key, "0.2.0");
+    let app = app_checking(&server.url("/latest.json"), &key);
+    for code in [None, Some("invalid")] {
+        let message = refusal(&app, code);
+        assert!(message.contains("newest 8th Rank (0.2.0)"), "{message}");
+    }
+    server.route("/latest.json", 503, b"unavailable");
+    for code in [None, Some("invalid")] {
+        let message = refusal(&app, code);
+        assert!(
+            message.contains("check for the newest version"),
+            "{message}"
+        );
+    }
+    server.route(
+        "/latest.json",
+        200,
+        manifest("0.1.0", &server.url("/x"), &key.sign(b"x", "0.1.0")),
+    );
+    assert!(refusal(&app, None).contains("invalid update"));
+    assert!(refusal(&app, Some("invalid")).contains("session code is incorrect"));
+}
+
+#[test]
 fn online_play_needs_the_newest_version_and_github_to_answer() {
     use crate::online::gate::{OnlineGate, decide};
     let key = Key::new();

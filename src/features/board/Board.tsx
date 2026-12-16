@@ -20,11 +20,21 @@ export interface BoardProps {
   coordinates: boolean | "squares";
   /** Whether the side to move can move pieces. */
   interactive: boolean;
+  /** Disable all board input, including square selection and drawing. */
+  viewOnly?: boolean;
+  /** A player may move pieces without drawing on the shared board. */
+  allowDrawing?: boolean;
   /** Bump to force a redraw from props (e.g. after an illegal drop). */
   syncToken: number;
+  /** Clear a pending selection when navigating, even to an identical position. */
+  clearSelectionOn?: object | number;
   onMove(from: SquareName, to: SquareName): void;
   /** Arrows drawn by the app (a hint's move). */
   arrows?: readonly BoardArrow[];
+  /** Arrows and circles supplied by the teacher. */
+  annotations?: readonly DrawShape[];
+  /** When supplied, the marks are editable by the person drawing them. */
+  onAnnotations?(shapes: DrawShape[]): void;
   /** Squares highlighted in green (a hint's piece). */
   marked?: readonly SquareName[];
   /** Small round badges in a square's top-right corner (how good a move was). */
@@ -116,18 +126,21 @@ export function Board(props: BoardProps) {
   const latest = useRef(props);
   latest.current = props;
 
-  // Coordinates are drawn when chessground is created, so changing them recreates it.
+  // Chessground sets up coordinates and input handlers at creation.
+  const { coordinates, viewOnly = false, allowDrawing = true } = props;
   useLayoutEffect(() => {
     const el = element.current;
     if (!el) return;
     api.current = Chessground(el, {
       ...stateConfig(latest.current),
-      coordinates: props.coordinates !== false,
-      coordinatesOnSquares: props.coordinates === "squares",
+      viewOnly,
+      coordinates: coordinates !== false,
+      coordinatesOnSquares: coordinates === "squares",
       animation: { enabled: true, duration: 180 },
       highlight: { lastMove: true, check: true },
       premovable: { enabled: false },
       draggable: { enabled: true, showGhost: true },
+      drawable: { enabled: allowDrawing, onChange: (shapes) => latest.current.onAnnotations?.(shapes) },
       events: { select: (key) => onSquare.current?.(key as SquareName) },
       movable: {
         ...stateConfig(latest.current).movable,
@@ -161,11 +174,11 @@ export function Board(props: BoardProps) {
       api.current?.destroy();
       api.current = null;
     };
-  }, [props.coordinates]);
+  }, [coordinates, viewOnly, allowDrawing]);
 
-  const { arrows, badges, squareSvgs, coordinates } = props;
-  // Also after chessground is made again (new coordinates), which starts without shapes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: coordinates recreate the board
+  const { arrows, annotations, badges, squareSvgs } = props;
+  const editing = !!props.onAnnotations;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reapply shapes when the board is recreated
   useLayoutEffect(() => {
     const shapes: DrawShape[] = [
       ...(squareSvgs ?? []).map((s) => ({
@@ -174,16 +187,17 @@ export function Board(props: BoardProps) {
         below: !s.above,
       })),
       ...(arrows ?? []).map((a) => ({ orig: a.from, dest: a.to, brush: a.brush })),
+      ...(editing ? [] : (annotations ?? [])),
       ...(badges ?? []).map((b) => ({ orig: b.square as Key, customSvg: { html: badgeSvg(b) } })),
     ];
     api.current?.setAutoShapes(shapes);
-  }, [arrows, badges, squareSvgs, coordinates]);
+  }, [arrows, annotations, badges, squareSvgs, coordinates, viewOnly, allowDrawing, editing]);
 
   const marked = props.marked;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: coordinates recreate the board
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reapply marks when the board is recreated
   useLayoutEffect(() => {
     api.current?.set({ highlight: { custom: new Map((marked ?? []).map((sq) => [sq as Key, "marked"])) } });
-  }, [marked, coordinates]);
+  }, [marked, coordinates, viewOnly, allowDrawing]);
 
   const { fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken } = props;
   // A layout effect, so `flushSync` in the move callback updates chessground synchronously.
@@ -191,6 +205,18 @@ export function Board(props: BoardProps) {
   useLayoutEffect(() => {
     api.current?.set(stateConfig(latest.current));
   }, [fen, orientation, turnColor, dests, lastMove, check, interactive, syncToken]);
+
+  const selectionKey = props.clearSelectionOn;
+  useLayoutEffect(() => {
+    if (selectionKey !== undefined) api.current?.cancelMove();
+  }, [selectionKey]);
+
+  // Applying a position clears local marks. Restore the teacher's editable
+  // copy afterwards, including on a board flip or a cancelled promotion.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the effects above recreate or reset the board
+  useLayoutEffect(() => {
+    if (editing) api.current?.setShapes([...(annotations ?? [])]);
+  }, [annotations, editing, coordinates, viewOnly, allowDrawing, orientation, fen, syncToken]);
 
   return (
     <div

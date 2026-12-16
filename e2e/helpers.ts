@@ -59,15 +59,49 @@ async function nextFrames(page: Page): Promise<void> {
  * let through while the piece is on its way, as they are for a person.
  */
 export async function dragMove(page: Page, from: string, to: string): Promise<void> {
-  const a = await squareCenter(page, from);
-  const b = await squareCenter(page, to);
-  await page.mouse.move(a.x, a.y);
-  await page.mouse.down();
-  await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+  await dragAlong(page, await squareCenter(page, from), await squareCenter(page, to));
+}
+
+/** Draws an arrow from one square to another with the right button (a circle: the same square twice). */
+export async function drawArrow(page: Page, from: string, to: string): Promise<void> {
+  await dragAlong(page, await squareCenter(page, from), await squareCenter(page, to), "right");
+}
+
+/** Drags a piece from a palette ("White king") onto a square, as a person does (frames let through as in `dragMove`). */
+export async function dragFromPalette(page: Page, piece: string, square: string): Promise<void> {
+  const source = await page.getByRole("button", { name: piece, exact: true }).boundingBox();
+  if (!source) throw new Error(`no ${piece} in the palettes`);
+  await dragAlong(
+    page,
+    { x: source.x + source.width / 2, y: source.y + source.height / 2 },
+    await squareCenter(page, square),
+  );
+}
+
+/** Drags the piece on `square` off the board, onto the lower part of `onto` (a panel beside the board). */
+export async function dragOffBoard(page: Page, square: string, onto: Locator): Promise<void> {
+  const away = await onto.boundingBox();
+  if (!away) throw new Error("nothing to drag the piece onto");
+  await dragAlong(page, await squareCenter(page, square), {
+    x: away.x + away.width / 2,
+    y: away.y + away.height - 40,
+  });
+}
+
+/** A drag from one point to another, with frames let through on the way (see `dragMove`). */
+async function dragAlong(
+  page: Page,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  button: "left" | "right" = "left",
+): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down({ button });
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
   await nextFrames(page);
-  await page.mouse.move(b.x, b.y, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps: 4 });
   await nextFrames(page);
-  await page.mouse.up();
+  await page.mouse.up({ button });
 }
 
 /** The moves currently shown in the move list, in order. */
@@ -126,6 +160,54 @@ export async function squaresMarked(page: Page, className: string): Promise<stri
     .filter({ visible: true })
     .evaluateAll((els) => (els as (HTMLElement & { cgKey: string })[]).map((e) => e.cgKey));
   return keys.sort();
+}
+
+/**
+ * What is wrong with the editor board's piece rows and buttons (the puzzle editor's, a session's)
+ * at this window size. Measure the buttons and the drawn board itself, since both
+ * can differ in size from the rows and frame around them.
+ */
+export async function editorBoardProblems(page: Page): Promise<string[]> {
+  // Chessground resizes its drawing in response to a change of the board's frame.
+  await nextFrames(page);
+  return page.evaluate(() => {
+    const board = document.querySelector('[data-testid="board"]')?.getBoundingClientRect();
+    const drawn = document.querySelector('[data-testid="board"] cg-board')?.getBoundingClientRect();
+    const buttons = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[aria-label$=" pieces"] > button, [data-testid="editor-tools"] button',
+      ),
+    ];
+    const pieces = buttons.filter((b) => b.hasAttribute("data-piece"));
+    const top = pieces.at(0)?.getBoundingClientRect();
+    const bottom = pieces.at(-1)?.getBoundingClientRect();
+    if (!board || !drawn || !top || !bottom || pieces.length !== 12)
+      return ["missing board or piece buttons"];
+    const above = drawn.top - top.bottom;
+    const below = bottom.top - drawn.bottom;
+    const problems: string[] = [];
+    // The design leaves 8px on both sides, allowing 1px for rounding.
+    if (Math.min(above, below) < 7 || Math.abs(above - below) > 1)
+      problems.push(`uneven or missing gaps: ${above} above, ${below} below`);
+    for (const b of buttons) {
+      const name = b.getAttribute("aria-label") ?? b.textContent ?? "?";
+      const box = b.getBoundingClientRect();
+      const label = b.querySelector<HTMLElement>(".mantine-Button-label");
+      if (box.left < board.left - 1 || box.right > board.right + 1) problems.push(`past the board: ${name}`);
+      if (label && label.scrollWidth > label.clientWidth + 1) problems.push(`cut: ${name}`);
+      if (!b.hasAttribute("data-piece")) continue;
+      const icon = b.querySelector("piece")?.getBoundingClientRect();
+      if (Math.abs(box.width - box.height) > 1) problems.push(`not square: ${name}`);
+      if (
+        !icon?.width ||
+        Math.abs(icon.width - icon.height) > 1 ||
+        Math.abs(icon.left + icon.right - box.left - box.right) > 2 ||
+        Math.abs(icon.top + icon.bottom - box.top - box.bottom) > 2
+      )
+        problems.push(`cropped or off-centre: ${name}`);
+    }
+    return problems;
+  });
 }
 
 /** The green arrows on the board (the hint's second step). */

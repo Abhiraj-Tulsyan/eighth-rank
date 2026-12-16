@@ -25,6 +25,8 @@ Conventions:
 wss://relay.8thrank.app/v2/create/<room>
 wss://relay.8thrank.app/v2/join/<room>
 wss://relay.8thrank.app/v2/resume/<room>
+wss://relay.8thrank.app/v2/create/session/<room>
+wss://relay.8thrank.app/v2/join/session/<room>
 ```
 
 - Method `GET`, a WebSocket upgrade, offering the subprotocol **`eighth-rank.2`**
@@ -103,10 +105,10 @@ and nothing in a room depends on another.
 
 | Direction | WebSocket frame | What |
 |---|---|---|
-| app → relay | binary | a handshake frame (5–64 bytes) or a sealed frame (296 or 320 bytes) |
+| app → relay | binary | a handshake frame (5–64 bytes) or a sealed frame (588 or 612 bytes) |
 | app → relay | text | a control message: UTF-8 JSON object, **at most 256 bytes** (a voice message, [§11](#11-voice-calls): at most 4,096), with a string `type` |
 | app → relay | text `ping` | answered `pong` by the runtime itself (see [§8](#8-pings)) |
-| relay → app | binary | a forwarded handshake frame (5–64 bytes, unchanged) or a stamped sealed frame (320 bytes: receipt, then frame) |
+| relay → app | binary | a forwarded handshake frame (5–64 bytes, unchanged) or a stamped sealed frame (612 bytes: receipt, then frame) |
 | relay → app | text | a control message (JSON, `type` first) or `pong` |
 
 Anything else (an empty frame, a binary frame of another size, a text frame over
@@ -157,9 +159,15 @@ frame must name its own attempt. (Byte 3 of a sealed frame stays `0`.)
 
 ### 3.2 Sealed frame (app → relay)
 
-The 296-byte frame of design §7: version `2`,
+Online and Sessions each use one fixed 512-byte body. The desktop pads unused
+bytes with zeros. With the 40-byte header, 20 bytes of message metadata and
+16-byte authentication tag, the sealed frame is always 588 bytes. The app and
+Worker must change together for 0.9.0. Earlier builds expect 296 bytes and
+cannot exchange these frames or resume a game with outstanding old frames.
+
+The 588-byte frame of design §7 starts with version `2`,
 kind `2`, sender, reserved `0`, game (`u32`, bytes 4–7), sequence (`u64`, bytes
-8–15), nonce (16–39), ciphertext and tag (40–295). The relay checks bytes 0–3
+8–15), nonce (16–39), ciphertext and tag (40–587). The relay checks bytes 0–3
 (version 2, kind 2, the socket's own role, 0) and that the **sequence number is below 2^53** (so it fits
 a JSON number), reads game and sequence for the receipt, and never looks at the
 rest. Allowed only after the game started (the tickets were given).
@@ -170,27 +178,27 @@ forwarded, and **gets a receipt** (`seq: 0`), which gives the sender a fresh
 relay time and the friend's here/away state. The relay checks no order of
 sequence numbers at all.
 
-- **296 bytes:** a new frame. The relay stamps it.
-- **320 bytes:** the 296-byte frame followed by its 24-byte **receipt** (a
+- **588 bytes:** a new frame. The relay stamps it.
+- **612 bytes:** the 588-byte frame followed by its 24-byte **receipt** (a
   resend). If the receipt is valid for this frame, room and session (under
   `RELAY_SECRET` or `RELAY_SECRET_OLD`), the frame is forwarded with the
   receipt's original stamp. **Decided:** if the receipt is not valid (forged,
   another room or session, a secret changed twice since), the frame is treated
   as new: stamped now, with a new receipt. It is not a protocol error.
 
-### 3.3 Stamped frame (relay → other app), 320 bytes
+### 3.3 Stamped frame (relay → other app), 612 bytes
 
 | Bytes | Field |
 |---|---|
 | 0–7 | stamp `T`: `u64`, relay time in ms |
 | 8–23 | the receipt's MAC (16 bytes): bytes 0–23 are the frame's whole receipt ([§3.4](#34-receipt-24-bytes)) |
-| 24–319 | the 296-byte sealed frame, unchanged |
+| 24–611 | the 588-byte sealed frame, unchanged |
 
 So the receiver holds, for every frame, a stamp the relay can check (a stamp
 floor on resume, [§5.4](#54-resume)). Note the order: **the app sends** frame
 then receipt (a resend, §3.2); **the relay forwards** receipt then frame.
 
-An app tells the two binary kinds it receives apart by size: 320 bytes is stamped
+An app tells the two binary kinds it receives apart by size: 612 bytes is stamped
 and sealed, 5–64 bytes is a handshake frame.
 
 **Stamps:** `T = max(arrival, last + 1)`, where `arrival` is the relay's time when
@@ -219,7 +227,7 @@ valid receipt keeps its original `T` and does not move `last`.
 
 - `"eighth-rank receipt 1"`: those 21 ASCII bytes; `room`: the 5 ASCII bytes;
   `session`: the seat session's start time (the `started` of the tickets), 8
-  bytes; `T`: 8 bytes; `SHA-256(frame)`: 32 bytes, over the 296-byte frame.
+  bytes; `T`: 8 bytes; `SHA-256(frame)`: 32 bytes, over the 588-byte frame.
 - Because the frame's header is hashed, a receipt is bound to the sender, game and
   sequence; because `session` is in it, a receipt from an earlier room with the same
   5 characters does not work.
@@ -277,7 +285,7 @@ All JSON. Times are relay ms. `ticket` and `receipt` values are base64url.
 
 **Stamp floor** (`floor` in `resume`): base64url (75 characters) of 56 bytes, the
 24-byte receipt of a frame of this game followed by the 32-byte SHA-256 of that
-296-byte frame. The app sends the one with the **highest stamp** it holds, from a
+588-byte frame. The app sends the one with the **highest stamp** it holds, from a
 frame it sent (its `receipt`) or received (bytes 0–23 of the stamped frame). The
 relay checks it exactly as it checks a receipt (§3.4) for the seat's session; if
 it is valid, every stamp the room gives from then on is above it. A floor that
@@ -426,6 +434,142 @@ Examples:
 7. The app then sends its pending frames again, each with its receipt if it has
    one (at most 16 pending, at most 4 a second).
 
+### 5.5 Teaching sessions
+
+The two `/session/` paths use the same subprotocol and five public code
+symbols as games. Creation follows the ordinary connection limit. Each room
+limits join attempts across all Workers. To let classes on shared Wi-Fi join
+separately, each Worker remembers up to 1,024 public room numbers for one
+minute after lookup. A new lookup uses a separate per-address allowance.
+When a class joins at once, other requests on that Worker wait up to a
+second for the first lookup of that number. A recently found room has its
+own address key. Each unknown lookup still counts against the address limit.
+Different Worker instances may each need a first lookup. These hints affect
+rate limiting only. The Worker prefixes the Room object's name
+with `session:` so that the two room kinds can use the same five symbols
+independently. Each session has one teacher and up to ten student connections.
+The teacher starts with `created` and keeps the same code while connected.
+
+- A student gets `joined {id}` and the teacher gets `join {id}`. The teacher is
+  0. Positive student numbers increase on each join, including a return.
+  An occupied place is freed by leaving or failing the exchange. The room
+  accepts at most 30 attempts per minute. It checks for unfinished exchanges
+  older than a minute and sessions at least 12 hours old on subsequent activity.
+- Each binary message starts with the student's big-endian `u32` number.
+  The rest is a protocol 2 handshake (attempt 1) or sealed frame (588 bytes,
+  game number equal to the student number). The relay checks direction and
+  routes only between that student and the teacher. There are no receipts.
+  A sealed message including its routing number is 592 bytes.
+- A fresh SPAKE2 exchange uses the bytes of `8th Rank session 1`, the four
+  bytes of the student number and the six secret code symbols as its password.
+  Both parties use the game transcript and directional key derivation. The
+  student confirms first. The teacher can send `reject {id}` to close that
+  connection with `wrong-code`. An unsuccessful join leaves other connections
+  and the teaching code intact.
+- Each direction starts at sequence 1 and requires consecutive numbers.
+  The teacher ignores an authenticated repeat of an already delivered student
+  frame. Gaps, invalid authentication and repeated teacher frames still fail.
+  Plaintext kind 1 carries a zero-padded JSON packet in the existing body.
+  The student sends `Name` once at join. Names stay fixed until departure.
+  The teacher sends the roster in individual `Member` packets. If the teacher
+  has switched tabs, the joining student next receives a `Previous` snapshot
+  of the other board and any marks on it. The `Board` snapshot of the current
+  tab and its annotations follow. Students can view the other tab locally
+  without sending messages or affecting other participants.
+  Board and roster changes use `Member`, `Left`, `Board`, `Previous`, `Moves` or `Annotations`. Names,
+  moves, assignments, positions and drawings stay inside encrypted packets.
+- `Board` includes the `proper` and `flipped` flags. Free mode carries a
+  placement in `fen`, up to two squares in `last` and `fivefold: false`.
+  Proper mode carries a six-field FEN, the last UCI move (empty at the start)
+  and a `fivefold` flag for the automatic draw that requires move history.
+  Both the desktop and the window check `fingerprint` using the placement
+  in Free mode and Online's first four FEN fields in Proper mode.
+  Each snapshot uses named fields. The `bar` flag enables the evaluation bar
+  on students' boards. `score` is null until shared and settled, then carries
+  `kind` (cp or mate) and `value` from the side to move. The independently
+  shared `quality` is null until the last move is judged. Free mode always
+  has `bar` false and both values null. The teacher sends the position
+  immediately and can send an updated snapshot when the engine finishes.
+  Only the currently displayed line is shared. A different move after stepping
+  back replaces the remaining moves in Sessions. Engine suggestions stay private.
+- `Board` and `Previous` each contain a pair `[keep, position]`. Retain
+  the first `keep` bytes of the last Proper line, append any preceding
+  `Moves` chunks, then append `position.line` (up to 64 bytes). A new
+  student's first snapshot and every Free snapshot use zero for `keep`.
+  The full line uses UCI moves separated by spaces. A normal move still
+  needs only one encrypted frame per student. Long jumps and late joins
+  can send extra chunks in order, with no intermediate board updates.
+  The receiver bounds the complete line at 128 KiB, checks the moves and
+  verifies they reach the displayed position before showing them.
+- Proper snapshots can include `control {white, black, revision}`. Each field
+  is a `u32`. Seat 0 owns any unassigned side. Without student assignments
+  and in Free mode, `control` is null. The revision advances on a move, a
+  history jump, a reset or a change to the seat playing the current turn.
+  Drawings, tab switches, flips and engine feedback preserve the revision.
+- A student sends `Propose {uci, fingerprint, revision}` to the teacher.
+  The authenticated channel identifies the seat. The teacher checks that it
+  still owns the turn, the position and revision match, and the move is legal
+  in the current game. There is no move deadline. A rejected proposal leaves
+  the game unchanged. On acceptance the teacher sends everyone the resulting
+  `Board`, including the sender. If Free is live, `Previous` carries the new
+  Proper position instead. This leaves Free and the teacher's tab unchanged.
+  Departing students lose their assignments. Reset clears both colours.
+- Puzzle rounds reuse each student's encrypted channel. A teacher's
+  `Puzzle {round, data}` starts a private game from a FEN, goal, number
+  of solver moves and remaining milliseconds. A round lasts 1, 3, 5 or
+  10 minutes. Only closed rounds have zero milliseconds remaining.
+  Late joiners get the remaining time or a closed round. Private drafts,
+  saved names and notes, library IDs and engine evaluations stay local.
+  A tab change leaves the Free and Proper boards intact.
+- A student's `Attempt {round, step, seq, action}` carries a UCI move or a
+  request for a hint. Only the authenticated seat can advance its game.
+  The teacher app ignores stale rounds, repeated sequences, mismatched
+  steps and expired attempts. A private answer echoes the sequence and
+  step and contains only the verdict and any scripted reply. The first hint
+  reveals a square and the second an arrow. Each permission change advances
+  the seat's grant number, invalidating outstanding hint requests.
+- After stop, **Reveal solution** sends `Solution {fen, line}` once for
+  independent replay. `Review {line, motif}` carries the prefix displayed
+  by the teacher, up to 59 plies. Results and solutions are independent.
+- **Publish results** sends up to ten rows of `[seat, puzzle points]` for
+  a completed round, even if a newer puzzle is live. Names come from the
+  roster. A late join receives a `Recap` per completed round with scores
+  set to null for a private round, followed by any revealed solution.
+  Students total the published rounds locally, counting each round once.
+  Each solve earns 10 points. Unsolved puzzles earn zero. Each accepted
+  hint costs one point, so scores can be negative. Granting permission is
+  free. Each message fits the same 512-byte body.
+- `Chat {from, to, text}` uses the existing encrypted channels. The teacher
+  verifies the sender's seat. A null recipient goes to the whole group,
+  including the sender. Private messages travel only between the teacher
+  and one student. `Muted(true)` blocks student group posts, including
+  messages still in transit. Late joiners receive the mute state. Rejections
+  return `ChatMuted` or `ChatBusy` to the sender alone. The app uses Online's
+  one-line limit of 100 characters or 200 UTF-8 bytes, whichever comes first,
+  and one send per second. The teacher also limits incoming messages per
+  student and group broadcasts across the class. No chat is replayed on join.
+- The teacher sends `Annotations {board, data}` after a drawing is completed
+  or erased. `board` is the position fingerprint. `data` is the complete set of
+  up to 12 marks, encoded as unpadded base64url. Each mark is a big-endian
+  `u16` with value `(colour << 12) | (from << 6) | to`. Colours 0–3 are green,
+  red, blue and yellow. Squares run from a1 = 0 to h8 = 63, with equal squares
+  for a circle. The set fits in one 512-byte body per student. An empty set
+  clears the marks. A changed position or last move also clears them. Flipping
+  the board preserves them. Changing modes restores the new board's marks
+  after the position arrives. When two lines reach the same position with the
+  same last move, the teacher explicitly clears any old marks on a jump.
+  Students never send drawings.
+- The teacher's socket has an allowance of 200 messages and regains 50 per
+  second. Each student socket has 20 and regains 5 per second. Exceeding the
+  allowance closes that socket. The teacher's app uses Online's rate control
+  for all outgoing messages, allowing 180 immediately and 40 per second after
+  that. Student apps use the same rate control with 18 immediately and 4
+  per second after that. One board or drawing update to ten students uses ten messages.
+- When a student leaves, the relay sends `left {id}` to the teacher. A new join
+  gets a fresh key and the latest board. Losing the teacher closes the session.
+  A student who loses the connection may join again with the same code while
+  the teacher remains connected. There is no persisted board or resume ticket.
+
 ## 6. The budget
 
 Before `created` and at `start` the room asks the Budget object. A new game is
@@ -433,6 +577,13 @@ refused when the Durable Object requests used today (UTC) + the estimate for the
 games still running and for this new game ≥ 85% of `DAILY_REQUEST_ALLOWANCE`
 (100,000; owner, 2026-12-15). Requests are the only limit: the number of games
 is not capped (owner, 2026-12-15; until then at most `DAILY_GAME_CAP`, 5,000).
+
+At session creation the budget reserves ten game estimates, one per possible
+student, including when the teacher is alone. The same reserve counts toward
+future game and session admissions. Each reservation has a random lease ID
+and expires after 12 hours. It survives UTC midnight and is released by the
+teacher's final report. Reports run on the existing background queue. Session connections and messages count toward usage
+while the games-started and games-ended counters remain specific to games.
 
 "Used today" is the larger of two counts:
 
@@ -443,7 +594,7 @@ is not capped (owner, 2026-12-15; until then at most `DAILY_GAME_CAP`, 5,000).
   account's Durable Object requests since 00:00 UTC as Cloudflare bills them
   (`durableObjectsInvocationsAdaptiveGroups` by type; the events of hibernated
   WebSockets at `MESSAGES_PER_REQUEST` to one), asked by the Budget's alarm every
-  5 minutes while games or calls run, and once after any request; with nothing
+  5 minutes while games, sessions or calls run, and once after any request; with nothing
   running the alarm sleeps. Cloudflare shows a request a minute or two late and a
   WebSocket's connection only once it has closed (measured 2026-12-15), so what
   the relay counted since the measure is added to it; a measure older than 15

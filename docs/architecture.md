@@ -219,7 +219,7 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   sees you away). The update dialog and Settings → Updates wait while an online game goes on.
 - **Rust** (`src-tauri/src/online/`): `code.rs` (codes and the check symbol), `pake.rs` (our
   `Pake` interface; SPAKE2 behind it), `keys.rs` (HKDF keys per game and direction, key
-  confirmation), `frame.rs` (the 296-byte XChaCha20-Poly1305 frame), `message.rs` (one strict
+  confirmation), `frame.rs` (the 588-byte XChaCha20-Poly1305 frame), `message.rs` (one strict
   encoding per message), `relay.rs` (the relay's addresses, control messages and close codes),
   `log.rs` (one game's log: order, stamps, acknowledgements, the horizon), `session.rs` (the
   whole protocol as a state machine without input or output: time is passed in, actions come
@@ -285,12 +285,11 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   the palettes above and under the board (`dragNewPiece`), moved, or dragged off to remove them;
   a piece picked in a palette is put on squares by clicking (the real-app tests use that). The
   page keeps the pieces; the board only reports changes.
-- **The stored format is the lesson format.** A puzzle is its position, its solution
+- **The puzzle format is reusable in Sessions.** A puzzle is its position, its solution
   (`{"v": 1, "line": […]}`), a name and a note, its shape checked in Rust on every write and
   read and its chess by chessops (the app's one chess library) before every save and whenever
   a stored one is opened, with PGN as its portable form (`puzzleFormat.ts`). Details in
-  [database.md](database.md#puzzles-you-make-schema-5). Lessons load it as it is; nothing in it
-  belongs to a screen.
+  [database.md](database.md#puzzles-you-make-schema-5). Sessions can reuse this format independently of the editor.
 - **Trying one** uses the shared puzzle player (`PuzzlePlayer.tsx`), started with the solver's
   move first (`startPuzzle(puzzle, "yours")`) instead of lichess's opponent move first.
 - **Two views** (`CustomPuzzlesSection.tsx`, the store's `view`), as Learn goes from a list to a

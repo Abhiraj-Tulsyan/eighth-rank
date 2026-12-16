@@ -55,7 +55,7 @@ export const useBoardView = create<BoardViewState>()((set) => ({
 export function playableLine(
   baseFen: string,
   uciMoves: readonly string[],
-): { moves: string[]; sans: string[] } {
+): { moves: string[]; sans: string[]; fen: string } {
   const pos = positionFromFen(baseFen);
   const moves: string[] = [];
   const sans: string[] = [];
@@ -67,7 +67,7 @@ export function playableLine(
     moves.push(uci);
     sans.push(makeSanAndPlay(pos, move));
   }
-  return { moves, sans };
+  return { moves, sans, fen: makeFen(pos.toSetup()) };
 }
 
 export interface ShownPosition {

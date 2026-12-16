@@ -26,6 +26,7 @@ import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useSessionInProgress } from "@/features/sessions/classroom";
 import { useNameAskStore } from "@/features/settings/NameAsk";
 import { openLink } from "@/lib/links";
 import { INSTALL_SAFETY, Installed, Installing, ReleaseNotes } from "./UpdateSection";
@@ -37,7 +38,7 @@ export interface BlockMoment {
   pathname: string;
   /** A game against the computer or a friend is on the board and not over. */
   gameInProgress: boolean;
-  /** An online game goes on. */
+  /** An online game or session goes on. */
   onlineGame: boolean;
   /** Another dialog the app opened by itself is open (the game review, an error report, the voice offer). */
   otherDialog: boolean;
@@ -68,13 +69,14 @@ export function useRequiredBlock(): Ready | null {
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
   const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useOnlineStore(onlineGameInProgress);
+  const session = useSessionInProgress();
   const now =
     required.kind === "ready" &&
     (required.blocked ||
       blockMoment({
         pathname,
         gameInProgress,
-        onlineGame,
+        onlineGame: onlineGame || session,
         otherDialog: reviewOpen || reportOpen || voiceOfferOpen || nameAskOpen,
       }) === "block");
   useEffect(() => {

@@ -10,6 +10,10 @@
  *   used today + GAME_REQUEST_ESTIMATE × (games still running + this new one)
  *     >= 85% of DAILY_REQUEST_ALLOWANCE (owner).
  *
+ * A teaching session reserves ten game estimates for its lifetime, one per
+ * possible student. Its anonymous lease survives midnight and expires after
+ * 12 hours even if the room never reports its end.
+ *
  * The 15% left over is for the games that are still running: they always
  * finish. Requests are the only limit: the number of games is not capped
  * (owner, 2026-12-15; at most 5,000 games a day before).
@@ -27,7 +31,7 @@
  * - **Cloudflare's** (src/usage.ts), when `CF_ACCOUNT_ID` and
  *   `CF_ANALYTICS_TOKEN` are set: the account's Durable Object requests since
  *   00:00 UTC as Cloudflare bills them, asked by the alarm every 5 minutes while
- *   a game or a call runs. Cloudflare shows a request some minutes late, and a
+ *   a game, session or call runs. Cloudflare shows a request some minutes late, and a
  *   connection only once it has closed, so what the relay counted since the
  *   measure is added to it. A measure older than 15 minutes, or of another
  *   day, is not used (the relay's own count decides alone).
@@ -89,8 +93,9 @@
  * any track: a renewal that comes later finds the lease ended, never undone.
  */
 
+import { STUDENTS } from "./classroom";
 import type { BudgetState, Env, SqlStorage } from "./env";
-import { nextUtcMidnight, ROOM_PATTERN } from "./protocol";
+import { nextUtcMidnight, ROOM_LIFE_MS, ROOM_PATTERN } from "./protocol";
 import { closeTracks, RealtimeError } from "./realtime";
 import {
   add,
@@ -204,9 +209,15 @@ export function usedToday(day: Day, limits: Limits, measure: Measure | null, now
  * Whether one more game may start (the rules at the top of this file), with
  * Cloudflare's measure of the day, if there is one.
  */
-export function decide(day: Day, limits: Limits, now: number, measure: Measure | null = null): Verdict {
+export function decide(
+  day: Day,
+  limits: Limits,
+  now: number,
+  measure: Measure | null = null,
+  extra = 0,
+): Verdict {
   const running = Math.max(0, day.games - day.ended);
-  const projected = usedToday(day, limits, measure, now) + limits.perGame * (running + 1);
+  const projected = usedToday(day, limits, measure, now) + limits.perGame * (running + 1 + extra);
   return projected >= STOP_AT * limits.allowance
     ? { ok: false, reason: "requests", opensAt: nextUtcMidnight(now) }
     : { ok: true };
@@ -247,6 +258,7 @@ function readBody(body: unknown) {
     connections: count(b.connections),
     messages: count(b.messages),
     end: b.end === true,
+    session: typeof b.session === "string" && /^[a-f0-9-]{36}$/.test(b.session) ? b.session : null,
     stats: readStats(b.stats),
     countries: readCountries(b.countries),
   };
@@ -373,6 +385,10 @@ export class Budget {
   ) {
     this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
+    // A random lease reference only. No room code, names or positions.
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS session_reserve (lease TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
+    );
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS voice_period (
         period TEXT PRIMARY KEY,
@@ -514,10 +530,16 @@ export class Budget {
       });
   }
 
-  /** Whether a game runs, as far as today's starts and ends tell. */
+  /** One game estimate per possible teacher/student link. Leases span UTC midnight. */
+  private reserved(now: number): number {
+    const [row] = this.sql.exec("SELECT count(*) AS n FROM session_reserve WHERE expires > ?", now).toArray();
+    return Number(row?.n ?? 0) * STUDENTS;
+  }
+
+  /** Whether a game or session is running. */
   private running(now: number): boolean {
     const [row] = this.sql.exec("SELECT games, ended FROM days WHERE day = ?", utcDay(now)).toArray();
-    return row !== undefined && Number(row.games) > Number(row.ended);
+    return (row !== undefined && Number(row.games) > Number(row.ended)) || this.reserved(now) > 0;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -536,7 +558,7 @@ export class Budget {
         // Cloudflare's last measure of today (null: none yet), and what a check now takes as used.
         cloudflare: measure,
         used: usedToday(day, limits, measure, now),
-        verdict: decide(day, limits, now, measure),
+        verdict: decide(day, limits, now, measure, this.reserved(now)),
         voice: this.voiceState(now),
       });
     }
@@ -580,15 +602,20 @@ export class Budget {
     merge(day.stats, used.stats);
     let verdict: Verdict = { ok: true };
     if (url.pathname === "/report") {
-      if (used.end) day.ended += 1;
+      if (used.end && used.session)
+        this.sql.exec("DELETE FROM session_reserve WHERE lease = ?", used.session);
+      else if (used.end) day.ended += 1;
     } else {
       const measure = this.requestMeasure(now);
-      verdict = decide(day, limits, now, measure);
+      verdict = decide(day, limits, now, measure, this.reserved(now) + (used.session ? STUDENTS - 1 : 0));
       if (usedToday(day, limits, measure, now) > measured(day, limits)) {
         merge(day.stats, { "budget.usage.higher": 1 });
       }
       if (!verdict.ok) {
         merge(day.stats, { "budget.refusedRequests": 1 });
+      } else if (url.pathname === "/start" && used.session) {
+        this.sql.exec("DELETE FROM session_reserve WHERE expires <= ?", now);
+        this.sql.exec("INSERT INTO session_reserve VALUES (?, ?)", used.session, now + ROOM_LIFE_MS);
       } else if (url.pathname === "/start") {
         day.games += 1;
         merge(day.stats, {

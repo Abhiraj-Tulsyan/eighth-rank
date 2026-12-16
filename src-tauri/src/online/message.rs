@@ -5,7 +5,7 @@
 //! message is well formed (a move is four or five UCI characters, a time
 //! control is in range), carries it, orders it and delivers it once.
 //!
-//! Each body is written into the plaintext's 220 body bytes, integers
+//! Each body is written into the plaintext's 512 body bytes, integers
 //! big-endian, and the rest stays zero. Reading is strict: an unknown type, a
 //! value out of range or a non-zero byte after the body is refused, so one
 //! message has exactly one encoding.
@@ -43,7 +43,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const BODY_LEN: usize = 220;
+pub const BODY_LEN: usize = 512;
 /// Longest app version carried in `hello`.
 pub const MAX_APP_VERSION: usize = 32;
 /// The rules version this app's window applies (see [`Hello::rules`]).
@@ -548,7 +548,7 @@ pub fn chat_ok(text: &str) -> Result<(), MessageError> {
 }
 
 /// `e2e4` or `e7e8q`: squares a1–h8, an optional promotion piece.
-fn uci_ok(u: &[u8]) -> bool {
+pub(super) fn uci_ok(u: &[u8]) -> bool {
     let square = |f: u8, r: u8| (b'a'..=b'h').contains(&f) && (b'1'..=b'8').contains(&r);
     match u {
         [a, b, c, d] => square(*a, *b) && square(*c, *d),
@@ -1907,7 +1907,7 @@ mod tests {
 
         /// Any chat body bytes: read, or refused, never a panic; what reads writes back the same.
         #[test]
-        fn any_chat_body_reads_or_is_refused(len in 0usize..=219, bytes in proptest::collection::vec(any::<u8>(), 219)) {
+        fn any_chat_body_reads_or_is_refused(len in 0usize..=255, bytes in proptest::collection::vec(any::<u8>(), 255)) {
             let mut body = [0u8; BODY_LEN];
             body[0] = len as u8;
             body[1..=len].copy_from_slice(&bytes[..len]);

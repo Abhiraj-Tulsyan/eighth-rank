@@ -313,7 +313,7 @@ own argument, now with bounds.
 - Elapsed time could then be negative, and events could swap order.
 
 *Fix (§5.3):* "Receipts and forwarded frames carry `floor = T ‖ HMAC(secret, 'floor' ‖
-room ‖ session ‖ T)[0..16]`. A forwarded frame becomes 8 + 16 + 296 bytes. `resume`
+room ‖ session ‖ T)[0..16]`. A forwarded frame becomes 8 + 16 + 588 bytes. `resume`
 may carry the highest floor the app holds, and the relay raises its last stamp to it.
 Elapsed time is clamped at 0." Clocks differ by milliseconds at most (A), so this is
 cheap insurance, not urgent.
@@ -334,7 +334,7 @@ cheap insurance, not urgent.
 *Fix (§8, §12):*
 
 - "A received frame is saved before any frame or sync acknowledges it.
-- Pending frames are saved as their 296 sealed bytes and never sealed again.
+- Pending frames are saved as their 588 sealed bytes and never sealed again.
 - The file is written to a temporary file, fsynced, renamed over the old one, and
   then its folder is fsynced.
 - The receipt is saved when it arrives. If it is lost in a crash, the frame is
@@ -918,7 +918,7 @@ and reconnect storms they become likelier):
 | # | Problem | Source | With many rooms? | Proof |
 |---|---|---|---|---|
 | F8 | `send()` only queues; no backpressure, no `bufferedAmount` | https://developers.cloudflare.com/workers/runtime-apis/websockets/ | Yes | isolation: "a slow reader in one room": the friend's whole burst (20 frames) is receipted at once; the other rooms go on; the reader then gets every frame, in order, with its stamp |
-| F9 | Objects in one isolate share 128 MB | https://developers.cloudflare.com/durable-objects/platform/pricing/, https://developers.cloudflare.com/workers/platform/limits/ | In principle | not tested: workerd's buffers cannot be measured. What one seat can queue for a stalled friend is bounded by its bucket: 20, then 5 frames a second (320 bytes each, about 1.6 KB/s). An honest app sends far less. A residual risk, for the owner |
+| F9 | Objects in one isolate share 128 MB | https://developers.cloudflare.com/durable-objects/platform/pricing/, https://developers.cloudflare.com/workers/platform/limits/ | In principle | not tested: workerd's buffers cannot be measured. What one seat can queue for a stalled friend is bounded by its bucket: 20, then 5 frames a second (612 bytes each, about 3.1 KB/s). An honest app sends far less. A residual risk, for the owner |
 
 ### 8.3 One room's object evicted, restarting or failing
 

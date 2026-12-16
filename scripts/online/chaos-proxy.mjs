@@ -44,8 +44,8 @@ import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { pathToFileURL } from "node:url";
 
-/** Sizes of the relay's sealed frames (docs/online-relay-protocol.md §3.2): new, and resent with its receipt. */
-export const SEALED_SIZES = [296, 320];
+/** Sizes of the relay's sealed frames (docs/online-relay-protocol.md §3.2): new, routed to a student, or resent with its receipt. */
+export const SEALED_SIZES = [588, 588 + 4, 588 + 24];
 /** A first retransmission after a lost packet, doubled for each one lost in a row (like TCP's RTO). */
 export const RETRANSMIT_MS = 200;
 /** After "cut after send": how long the relay has to take the frame before the connection is cut. */
@@ -287,10 +287,18 @@ class Pipe {
   }
 
   /** A stall ended: what was held goes out now, in order. */
-  release() {
+  release(duplicate = false) {
     const held = this.held;
+    // A test can replay exactly one sealed frame, even if TCP split it.
+    const replay = duplicate ? Buffer.concat(held.map(({ chunk }) => chunk)) : null;
+    if (replay) {
+      const frame = parseFrameHeader(replay);
+      if (!frame || !isSealed(frame) || frame.headerLength + frame.length !== replay.length)
+        throw new Error("Expected one complete encrypted frame to replay");
+    }
     this.held = [];
     for (const { chunk, onWritten } of held) this.schedule(chunk, onWritten);
+    if (replay) this.schedule(replay);
     if (held.length === 0) this.checkDrained();
   }
 
@@ -577,13 +585,13 @@ export async function startChaosProxy({
         seconds === null ? null : setTimeout(() => api.unstall(), number("seconds", seconds) * 1000);
       return api.status();
     },
-    unstall() {
+    unstall({ duplicateUp = false } = {}) {
       if (proxy.stallTimer) clearTimeout(proxy.stallTimer);
       proxy.stallTimer = null;
       if (!proxy.stalled) return;
       proxy.stalled = false;
       for (const link of proxy.links.values()) {
-        link.pipes.up.release();
+        link.pipes.up.release(duplicateUp);
         link.pipes.down.release();
       }
     },

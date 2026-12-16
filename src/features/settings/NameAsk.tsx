@@ -50,7 +50,7 @@ export function NameAsk() {
         <Stack gap="sm" data-testid="name-ask">
           <TextInput
             label="What should your friends see when you play online?"
-            description="You can change it any time in Settings."
+            description="Everyone in a session can see this name. You can change it in Settings between sessions."
             placeholder="Your name"
             value={draft}
             onChange={(e) => setDraft(typedName(e.currentTarget.value))}

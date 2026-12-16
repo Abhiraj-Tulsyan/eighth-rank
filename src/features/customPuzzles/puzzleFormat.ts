@@ -1,6 +1,6 @@
 /**
  * The puzzles you make, as they are kept and as they travel (docs/database.md,
- * "Puzzles you make"). Live lessons will load and send puzzles in this form,
+ * "Puzzles you make"). Live sessions will load and send puzzles in this form,
  * so it holds the puzzle only: a name, a note, the start position (the side
  * to solve is the side to move) and the solution, `{ v: 1, line: [UCI…] }`:
  * the solver's move, the reply, the solver's… ending with the solver's.
@@ -39,7 +39,7 @@ export const PUZZLE_FORMAT = 1;
 /** The solution format (its `v`) this version writes, and the newest it reads. */
 export const SOLUTION_VERSION = 1;
 
-/** A puzzle as it travels: what a lesson loads and what PGN carries. */
+/** A puzzle as it travels: what a session loads and what PGN carries. */
 export interface PortablePuzzle {
   name: string;
   /** Null for none. */
@@ -226,7 +226,7 @@ export function puzzleFromPgn(text: string): PortablePuzzle {
   return { name: event === "?" ? "" : event, note: note || null, fen, line };
 }
 
-/** A stored puzzle as PGN: what a lesson or a share sends. */
+/** A stored puzzle as PGN: what a session or a share sends. */
 export function storedToPgn(p: CustomPuzzle): string {
   return puzzleToPgn(toPortable(p));
 }

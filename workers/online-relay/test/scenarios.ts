@@ -42,6 +42,26 @@ const HOUR = 60 * MINUTE;
 
 export const scenarios: Scenario[] = [
   {
+    name: "four full classes can join at once on the same Wi-Fi, even after a minute without joins",
+    async run(relay) {
+      const rooms = ["11111", "22222", "33333", "44444"];
+      for (const room of rooms) {
+        await new App(await relay.open(`/v2/create/session/${room}`)).json("created");
+      }
+      await relay.advance(MINUTE);
+      await relay.freshLimitWindow(3000);
+      const students = await Promise.all(
+        rooms.flatMap((room) =>
+          Array.from({ length: 10 }, async () =>
+            new App(await relay.open(`/v2/join/session/${room}`)).json("joined"),
+          ),
+        ),
+      );
+      expect(students).toHaveLength(40);
+      await create(relay, "55555");
+    },
+  },
+  {
     name: "a full game: both seats send, every frame is stamped, forwarded with its receipt, and receipted",
     async run(relay) {
       const g = await startGame(relay, newRoom());
@@ -492,8 +512,8 @@ export const scenarios: Scenario[] = [
     name: "frames of the wrong size, kind or sender close the socket 4400",
     async run(relay) {
       const cases: [string, (g: Awaited<ReturnType<typeof startGame>>) => void, string][] = [
-        ["295 bytes", (g) => g.creator.send(sealed("creator", 1, 1).slice(0, 295)), "bad-frame"],
-        ["297 bytes", (g) => g.creator.send(new Uint8Array([...sealed("creator", 1, 1), 0])), "bad-frame"],
+        ["587 bytes", (g) => g.creator.send(sealed("creator", 1, 1).slice(0, -1)), "bad-frame"],
+        ["589 bytes", (g) => g.creator.send(new Uint8Array([...sealed("creator", 1, 1), 0])), "bad-frame"],
         ["the other seat's sender byte", (g) => g.creator.send(sealed("joiner", 1, 1)), "bad-frame"],
         ["a handshake frame after the start", (g) => g.creator.send(handshake("creator")), "bad-frame"],
         ["an empty frame", (g) => g.creator.send(new Uint8Array(0)), "bad-frame"],

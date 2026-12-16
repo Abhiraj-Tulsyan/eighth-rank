@@ -7,7 +7,7 @@
  * the solution on it (solution.ts) and give it a name. Saving sends it to
  * the database (db/custom_puzzles.rs).
  */
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { node } from "@/features/analysis/tree";
 import type { Color, SquareName } from "@/features/game/game";
@@ -159,7 +159,7 @@ export function saveProblem(draft: Draft): string | null {
   return null;
 }
 
-export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => {
+const editorState: StateCreator<CustomPuzzlesState> = (set, get) => {
   /** Changes the open draft (nothing when the editor is closed). */
   const update = (change: (d: Draft) => Partial<Draft>, changed = true) =>
     set((s) =>
@@ -385,4 +385,8 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
       }
     },
   };
-});
+};
+
+export const useCustomPuzzlesStore = create(editorState);
+// A lesson draft must never replace unfinished work in Made by you.
+export const useRoundEditor = create(editorState);

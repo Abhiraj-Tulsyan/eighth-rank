@@ -425,6 +425,31 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
     expect(LEASE_MS).toBe(10 * MIN);
   });
 
+  test("a session alone keeps the five-minute check active and the new reading stops admission", async () => {
+    const b = await setUpBudget({ GAME_REQUEST_ESTIMATE: "15", MESSAGES_PER_REQUEST: "20" }, { game: false });
+    const session = crypto.randomUUID();
+    expect(await b.call("/start", { session, connections: 1 })).toEqual({ ok: true });
+    expect(await b.alarm()).toBe(true);
+    expect(b.storage.alarm).toBe(T0 + 5 * MIN);
+    expect(await b.state()).toMatchObject({ games: 0, verdict: { ok: true } });
+    graphql.invocations = { http: 84_700, hibernation: 2_800, alarm: 0 };
+    vi.setSystemTime(T0 + 5 * MIN);
+    expect(await b.alarm()).toBe(true);
+    // 84,840 plus the 150 for the active class and 15 for a new game is over 85,000.
+    expect(await b.state()).toMatchObject({
+      cloudflare: { requests: 84_840 },
+      verdict: { ok: false, reason: "requests" },
+    });
+    expect(await b.call("/start", { session: crypto.randomUUID(), connections: 1 })).toMatchObject({
+      ok: false,
+    });
+    await b.call("/report", { session, end: true });
+    expect((await b.state()).verdict).toEqual({ ok: true });
+    vi.setSystemTime(T0 + 10 * MIN);
+    await b.alarm();
+    expect(b.storage.alarm).toBeNull();
+  });
+
   test("the day's requests: Cloudflare's count plus what the relay counted since decides when it is the larger", async () => {
     const b = await setUpBudget({ MESSAGES_PER_REQUEST: "20" }); // a game runs: a new one projects 2 × 135
     // 83,000 calls and connections + 30,000 socket events at 20 to one (1,500) + 200 alarm runs.

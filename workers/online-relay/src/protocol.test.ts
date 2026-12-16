@@ -157,7 +157,7 @@ describe("frame headers (§3)", () => {
     expect(OLD_VERSION).toBe(1);
     const v1 = handshake(37, [1, 1, 0, 1]);
     expect(handshakeAttempt(v1, "creator")).toBeNull();
-    const frame = new Uint8Array(296);
+    const frame = new Uint8Array(588);
     frame.set([1, 2, 0, 0, 0, 0, 0, 1]);
     expect(readSealed(frame, "creator")).toBeNull();
     frame[0] = 2;
@@ -181,15 +181,15 @@ describe("frame headers (§3)", () => {
     expect(hasHeader(bytes(2, 2, 1), 2, "joiner")).toBe(false);
   });
 
-  test("a sealed frame is 296 bytes, or 320 with its receipt; game and sequence are big-endian", () => {
-    const frame = new Uint8Array(296);
+  test("a sealed frame is 588 bytes, or 612 with its receipt; game and sequence are big-endian", () => {
+    const frame = new Uint8Array(588);
     frame.set([2, 2, 0, 0, 0x01, 0x02, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
     expect(readSealed(frame, "creator")).toMatchObject({ game: 0x01020304, seq: 0x0102, receipt: null });
     const resend = concat(frame, new Uint8Array(24).fill(7));
     const read = readSealed(resend, "creator");
     expect(read?.frame).toEqual(frame);
     expect(read?.receipt).toEqual(new Uint8Array(24).fill(7));
-    for (const size of [0, 4, 295, 297, 304, 319, 321, 400]) {
+    for (const size of [0, 4, 296, 320, 587, 589, 611, 613]) {
       const other = new Uint8Array(size);
       other.set(frame.subarray(0, Math.min(size, 16)));
       expect(readSealed(other, "creator"), `${size} bytes`).toBeNull();
@@ -198,7 +198,7 @@ describe("frame headers (§3)", () => {
   });
 
   test("sequence 0 (a sync) is valid; sequence numbers must fit a JSON number (below 2^53)", () => {
-    const frame = new Uint8Array(296);
+    const frame = new Uint8Array(588);
     frame.set([2, 2, 1, 0]);
     expect(readSealed(frame, "joiner")?.seq).toBe(0);
     const view = new DataView(frame.buffer);

@@ -1,0 +1,485 @@
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Group,
+  Modal,
+  Paper,
+  SegmentedControl,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconArrowsUpDown,
+  IconChalkboard,
+  IconEraser,
+  IconLogout,
+  IconPassword,
+  IconPlayerStop,
+  IconRestore,
+} from "@tabler/icons-react";
+import { type ReactNode, useMemo, useState } from "react";
+import { Board } from "@/features/board/Board";
+import { useRoundEditor } from "@/features/customPuzzles/customPuzzlesStore";
+import { EditorBoard } from "@/features/customPuzzles/EditorBoard";
+import { PuzzleEditor } from "@/features/customPuzzles/PuzzleEditor";
+import type { SquareName } from "@/features/game/game";
+import { PieceIcon } from "@/features/learn/vision/PositionMemoryPlay";
+import { placementFen } from "@/features/learn/vision/positionMemory";
+import { readCode, shownAsTyped } from "@/features/online/code";
+import onlineClasses from "@/features/online/Online.module.css";
+import { RoomCode } from "@/features/online/RoomCode";
+import classes from "@/features/puzzles/PuzzlesPage.module.css";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { leaveSession, openSession, sessionStudentName, useClassroom, usePuzzleRoom } from "./classroom";
+import { ProperBoard, ProperInfo } from "./ProperBoard";
+import styles from "./ProperBoard.module.css";
+import { PuzzleScoreboard } from "./PuzzleScoreboard";
+import { ChatButton, SessionChat } from "./SessionChat";
+import { Departures, HintToggle, RoundBoard, RoundPanel, RoundProgress } from "./SessionPuzzles";
+import { MAX_ANNOTATIONS, MAX_STUDENTS, type SessionTab, useSessionStore } from "./sessionStore";
+
+const store = useSessionStore.getState;
+
+export function SessionsPage() {
+  const live = useClassroom((s) => s.phase === "live");
+  return live ? <Session /> : <SessionsStart />;
+}
+
+function SessionsStart() {
+  const { phase, error } = useClassroom();
+  const name = useSettingsStore((s) => s.settings.playerName);
+  const [input, setInput] = useState("");
+  const reading = readCode(input);
+  const busy = phase === "opening";
+  const hint =
+    reading.kind === "ok" || reading.kind === "empty" || reading.kind === "incomplete"
+      ? null
+      : "Check the 12 characters with your teacher.";
+  return (
+    <Stack p="lg" gap="lg" maw={640} data-testid="sessions-start">
+      <Title order={2}>Sessions</Title>
+      <Text size="sm" c="dimmed">
+        {name ? (
+          <>
+            Everyone in the session will see you as <bdi>{name}</bdi>.
+          </>
+        ) : (
+          "Without a name, you appear as Teacher or a numbered student."
+        )}
+      </Text>
+      {error && (
+        <Alert color="orange" data-testid="session-error">
+          {error}
+        </Alert>
+      )}
+      <Paper withBorder p="md">
+        <Stack gap="sm" align="flex-start">
+          <Title order={4}>Teach</Title>
+          <Text size="sm" c="dimmed">
+            Share a live board with up to {MAX_STUDENTS} students.
+          </Text>
+          <Button
+            leftSection={<IconChalkboard size={16} />}
+            disabled={busy}
+            onClick={() => openSession(null)}
+            data-testid="session-start"
+          >
+            Start session
+          </Button>
+        </Stack>
+      </Paper>
+      <Paper withBorder p="md">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reading.kind === "ok") openSession(reading.code);
+          }}
+        >
+          <Stack gap="sm" align="flex-start">
+            <Title order={4}>Join</Title>
+            <TextInput
+              label="Session code"
+              placeholder="XXXX-XXXX-XXXX"
+              value={shownAsTyped(input)}
+              onChange={(e) => setInput(e.currentTarget.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+              error={hint}
+              className={onlineClasses.codeInput}
+              data-testid="session-code-input"
+            />
+            <Button type="submit" disabled={busy || reading.kind !== "ok"} data-testid="session-join">
+              Join session
+            </Button>
+          </Stack>
+        </form>
+      </Paper>
+      {busy && (
+        <Group>
+          <Text size="sm" role="status">
+            Connecting…
+          </Text>
+          <Button variant="default" onClick={() => leaveSession()}>
+            Cancel
+          </Button>
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+function ColourAccess({ id, name, teacher }: { id: number; name: string; teacher: boolean }) {
+  const control = useSessionStore((s) => (teacher ? s.control : s.studentProper?.control));
+  return (
+    <Group gap={4} ml="auto" wrap="nowrap" className={styles.access}>
+      {(["white", "black"] as const).map((side) => {
+        const active = control?.[side] === id;
+        const colour = side === "white" ? "White" : "Black";
+        const pawn = <PieceIcon code={side === "white" ? "P" : "p"} />;
+        if (!teacher) {
+          if (!active) return null;
+          const label = `${name} plays ${colour}`;
+          return (
+            <Tooltip key={side} label={label}>
+              <Box
+                component="span"
+                role="img"
+                aria-label={label}
+                data-testid={`session-owner-${id}-${side}`}
+                display="flex"
+              >
+                {pawn}
+              </Box>
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip
+            key={side}
+            label={active ? `Take back ${colour}` : `Let ${name} play ${colour}`}
+            openDelay={250}
+          >
+            <ActionIcon
+              aria-label={`Play ${colour} · ${name}`}
+              aria-pressed={active}
+              data-testid={`session-control-${id}-${side}`}
+              color={active ? "green" : "gray"}
+              variant={active ? "filled" : "light"}
+              size={30}
+              onClick={() => store().assign(side, active ? 0 : id)}
+            >
+              {pawn}
+            </ActionIcon>
+          </Tooltip>
+        );
+      })}
+    </Group>
+  );
+}
+
+function Participants() {
+  const { me, people, code, showCode } = useClassroom();
+  const overflow = useSessionStore((s) => s.annotationOverflow);
+  const puzzles = usePuzzleRoom((s) => s.visible);
+  const proper = useSessionStore((s) => s.tab === "proper") && !puzzles;
+  const close = () => useClassroom.setState({ showCode: false });
+  // Teacher first, then this student, then everyone else in join order.
+  const order = (id: number) => (id === 0 ? -2 : id === me ? -1 : id);
+  const ordered = people
+    .map((p) => (puzzles && p.id !== 0 ? { ...p, name: sessionStudentName(people, p.id) } : p))
+    .sort((a, b) => order(a.id) - order(b.id));
+  const endLabel = me === 0 ? "End session" : "Leave session";
+  return (
+    <Paper
+      className={classes.panel}
+      withBorder
+      radius={0}
+      data-testid="session-panel"
+      style={{ display: "flex", flexDirection: "column" }}
+    >
+      {code && (
+        <Modal opened={showCode} onClose={close} title="Session code" centered>
+          <Stack gap="md">
+            <Text size="sm">Send this code to your students. They can join while the session is open.</Text>
+            <RoomCode code={code} prefix="session" />
+            <Group justify="flex-end">
+              <Button onClick={close} data-testid="session-done">
+                Done
+              </Button>
+            </Group>
+          </Stack>
+        </Modal>
+      )}
+      <Box style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        {puzzles ? (
+          <>
+            <RoundPanel teacher={me === 0} />
+            {me === 0 && <ProperInfo teacher background />}
+          </>
+        ) : (
+          (proper || me === 0) && <ProperInfo teacher={me === 0} />
+        )}
+        {!puzzles && me === 0 && overflow && (
+          <Text role="alert" size="sm" c="orange.8" px="sm" pt="sm">
+            Only {MAX_ANNOTATIONS} annotations at a time on the board.
+          </Text>
+        )}
+        <Group justify="space-between" p="sm">
+          <Text size="sm" fw={600}>
+            Participants
+          </Text>
+          <Text ml="auto" size="xs" c="dimmed" data-testid="session-count">
+            {people.length - 1} of {MAX_STUDENTS} students
+          </Text>
+          {puzzles && me === 0 && <HintToggle />}
+        </Group>
+        <Stack gap={4} px="xs" pb="xs" data-testid="session-people">
+          {ordered.map(({ id, name }) => (
+            <Group
+              key={id}
+              wrap="nowrap"
+              gap="xs"
+              px="xs"
+              py={8}
+              bg={
+                id === 0
+                  ? "var(--mantine-primary-color-light)"
+                  : id === me
+                    ? "var(--mantine-color-yellow-light)"
+                    : undefined
+              }
+              style={{ borderRadius: "var(--mantine-radius-sm)" }}
+              data-testid="session-person"
+            >
+              <Text size="sm" truncate="end" title={name ?? undefined} dir="auto">
+                {name ?? (id === 0 ? "Teacher" : `Student ${id}`)}
+              </Text>
+              {id === me && (
+                <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+                  (Me)
+                </Text>
+              )}
+              {id === 0 && (
+                <Badge variant="light" ml="auto" style={{ flexShrink: 0 }}>
+                  Teacher
+                </Badge>
+              )}
+              {puzzles && id !== 0 && (
+                <RoundProgress teacher={me === 0} id={id} name={name ?? `Student ${id}`} />
+              )}
+              {proper && id !== 0 && (
+                <ColourAccess teacher={me === 0} id={id} name={name ?? `Student ${id}`} />
+              )}
+              <ChatButton id={id} />
+            </Group>
+          ))}
+        </Stack>
+        {puzzles && me === 0 && <Departures />}
+      </Box>
+      <Group
+        className={classes.actions}
+        justify="flex-end"
+        gap="sm"
+        px="sm"
+        py={8}
+        data-testid="session-actions"
+      >
+        <PuzzleScoreboard />
+        <ChatButton />
+        <SessionChat />
+        {code && (
+          <Tooltip label="Show code" openDelay={250}>
+            <ActionIcon
+              aria-label="Show code"
+              variant="default"
+              size="lg"
+              onClick={() => useClassroom.setState({ showCode: true })}
+              data-testid="session-show-code"
+            >
+              <IconPassword size={19} />
+            </ActionIcon>
+          </Tooltip>
+        )}
+        <Tooltip label={endLabel} openDelay={250}>
+          <ActionIcon
+            aria-label={endLabel}
+            variant="light"
+            size="lg"
+            color="red"
+            onClick={() => leaveSession()}
+            data-testid="session-end"
+          >
+            {me === 0 ? <IconPlayerStop size={18} /> : <IconLogout size={18} />}
+          </ActionIcon>
+        </Tooltip>
+      </Group>
+    </Paper>
+  );
+}
+
+function StudentBoard() {
+  const { board, orientation, shapes } = useSessionStore();
+  const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
+  const [from, to] = board.lastMove ?? [];
+  // Keep the position stable when only the teacher's annotations change.
+  const dests = useMemo(() => new Map<SquareName, SquareName[]>(), []);
+  const lastMove = useMemo<[SquareName, SquareName] | undefined>(
+    () => (from ? [from, to ?? from] : undefined),
+    [from, to],
+  );
+  const fen = placementFen(board.placement);
+  return (
+    <div style={{ height: "100%" }} data-testid="session-follow" data-fen={fen}>
+      <Board
+        fen={fen}
+        orientation={orientation}
+        turnColor="white"
+        dests={dests}
+        check={false}
+        lastMove={lastMove}
+        annotations={shapes}
+        interactive={false}
+        viewOnly
+        coordinates={coordinates}
+        syncToken={0}
+        onMove={() => {}}
+      />
+    </div>
+  );
+}
+
+function Session() {
+  const teacher = useClassroom((s) => s.me === 0);
+  const tab = useSessionStore((s) => s.tab);
+  const setTab = useSessionStore((s) => s.setTab);
+  const teacherTab = useSessionStore((s) => s.teacherTab);
+  const puzzles = usePuzzleRoom((s) => s.visible);
+  const teacherPuzzles = usePuzzleRoom((s) => s.teacherVisible);
+  const editing = useRoundEditor((s) => s.draft?.stage);
+  type Tab = SessionTab | "puzzles";
+  const label = (value: Tab, name: string) => {
+    if (teacher) return name;
+    const active = (teacherPuzzles ? "puzzles" : teacherTab) === value;
+    return (
+      <Group
+        component="span"
+        display="inline-flex"
+        gap={5}
+        wrap="nowrap"
+        aria-current={active || undefined}
+        data-testid={active ? "session-teacher-mode" : undefined}
+        title={active ? "Teacher’s board" : undefined}
+      >
+        <Box
+          component="span"
+          w={7}
+          h={7}
+          bg={active ? "teal.7" : "transparent"}
+          style={{ borderRadius: "50%" }}
+        />
+        {name}
+      </Group>
+    );
+  };
+  const modes = (
+    <SegmentedControl<Tab>
+      size="xs"
+      mx="auto"
+      aria-label="Session mode"
+      value={puzzles ? "puzzles" : tab}
+      onChange={(value) => {
+        if (value !== "puzzles") setTab(value);
+        usePuzzleRoom.getState().show(value === "puzzles");
+      }}
+      data={[
+        { label: label("free", "Free mode"), value: "free" },
+        { label: label("proper", "Proper mode"), value: "proper" },
+        { label: label("puzzles", "Puzzles"), value: "puzzles" },
+      ]}
+    />
+  );
+  if (teacher && puzzles && editing)
+    return (
+      <>
+        {editing === "position" && <ProperInfo teacher background />}
+        <PuzzleEditor
+          tabs={
+            <Group justify="center" p="xs">
+              {modes}
+            </Group>
+          }
+          onUse={(fen, line) => usePuzzleRoom.getState().prepare({ fen, line, saved: false })}
+        />
+      </>
+    );
+  return (
+    <div className={classes.page}>
+      <div className={classes.boardArea}>
+        {modes}
+        <div className={classes.boardFrame}>
+          {puzzles ? (
+            <RoundBoard teacher={teacher} />
+          ) : tab === "proper" ? (
+            <ProperBoard teacher={teacher} />
+          ) : teacher ? (
+            <FreeBoardView />
+          ) : (
+            <StudentBoard />
+          )}
+        </div>
+      </div>
+      <Participants />
+    </div>
+  );
+}
+
+function FreeBoardView() {
+  const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
+  const board = useSessionStore((s) => s.board);
+  const orientation = useSessionStore((s) => s.orientation);
+  const picked = useSessionStore((s) => s.picked);
+  const shapes = useSessionStore((s) => s.shapes);
+  const canUndo = useSessionStore((s) => s.past.length > 0);
+  const canRedo = useSessionStore((s) => s.future.length > 0);
+  const icon = (label: string, onClick: () => void, child: ReactNode, disabled = false) => (
+    <Tooltip label={label} openDelay={400}>
+      <ActionIcon variant="default" size={30} aria-label={label} disabled={disabled} onClick={onClick}>
+        {child}
+      </ActionIcon>
+    </Tooltip>
+  );
+  return (
+    <EditorBoard
+      session
+      placement={board.placement}
+      lastMove={board.lastMove}
+      orientation={orientation}
+      coordinates={coordinates}
+      picked={picked}
+      shapes={shapes}
+      onShapes={(drawn) => store().setShapes(drawn)}
+      onChange={(placement, moved) => store().change(placement, moved)}
+      onPlace={(square) => store().place(square)}
+      onPick={(code) => store().pick(code)}
+      // Icons, named by their tooltips: the five fit under the smallest board (the smallest window).
+      tools={
+        <>
+          {icon("Undo", () => store().undo(), <IconArrowBackUp size={16} />, !canUndo)}
+          {icon("Redo", () => store().redo(), <IconArrowForwardUp size={16} />, !canRedo)}
+          {icon("Start position", () => store().startPosition(), <IconRestore size={16} />)}
+          {icon("Clear board", () => store().clear(), <IconEraser size={16} />)}
+          {icon("Flip board", () => store().flip(), <IconArrowsUpDown size={16} />)}
+        </>
+      }
+    />
+  );
+}

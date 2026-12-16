@@ -33,8 +33,8 @@ import {
   IconPlayerSkipBack,
   IconPlayerTrackNext,
 } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { addAnalysisViewer, useAnalysisStore } from "@/features/analysis/analysis";
+import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import { useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EvalBar } from "@/features/analysis/EvalBar";
 import { moveKey, QUALITY_LABEL } from "@/features/analysis/moveQuality";
@@ -50,17 +50,18 @@ import {
   type Role,
   type SquareName,
 } from "@/features/game/game";
-import { pieceName } from "@/features/learn/vision/positionMemory";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import own from "./CustomPuzzles.module.css";
-import { type Draft, MAX_NAME, MAX_NOTE, useCustomPuzzlesStore } from "./customPuzzlesStore";
+import { type Draft, MAX_NAME, MAX_NOTE, useCustomPuzzlesStore, useRoundEditor } from "./customPuzzlesStore";
 import { EditorBoard } from "./EditorBoard";
 import { type CastlingRight, castlingOptions, editorFen, epOptions, problems } from "./editor";
+import { PickedNote } from "./PickedNote";
 import { MAX_SOLUTION_PLIES, solutionGame, solutionProblem } from "./solution";
 
-const store = useCustomPuzzlesStore.getState;
+const EditorContext = createContext(useCustomPuzzlesStore);
+type EditorProps = { tabs: ReactNode; onUse?: ((fen: string, line: string[]) => void) | undefined };
 const SIDE = { white: "White", black: "Black" } as const;
 const PROMOTION_LETTER: Partial<Record<Role, string>> = { queen: "q", rook: "r", bishop: "b", knight: "n" };
 const CASTLING_LABEL: Record<CastlingRight, string> = {
@@ -70,18 +71,24 @@ const CASTLING_LABEL: Record<CastlingRight, string> = {
   q: "Black can castle long (O-O-O)",
 };
 
-export function PuzzleEditor({ tabs }: { tabs: ReactNode }) {
-  const draft = useCustomPuzzlesStore((s) => s.draft);
+export function PuzzleEditor({ tabs, onUse }: EditorProps) {
+  const useEditor = onUse ? useRoundEditor : useCustomPuzzlesStore;
+  const draft = useEditor((s) => s.draft);
   if (!draft) return null;
-  return draft.stage === "position" ? (
-    <PositionStep tabs={tabs} draft={draft} />
-  ) : (
-    <SolutionStep tabs={tabs} draft={draft} />
+  return (
+    <EditorContext.Provider value={useEditor}>
+      {draft.stage === "position" ? (
+        <PositionStep tabs={tabs} draft={draft} allowAnalysis={!onUse} />
+      ) : (
+        <SolutionStep tabs={tabs} draft={draft} onUse={onUse} />
+      )}
+    </EditorContext.Provider>
   );
 }
 
 /** The editor's title, which step this is, and Cancel (asking first when something was changed). */
 function EditorHeader({ draft, step }: { draft: Draft; step: string }) {
+  const store = useContext(EditorContext).getState;
   const [confirm, setConfirm] = useState(false);
   return (
     <div className={own.header}>
@@ -116,6 +123,7 @@ function EditorHeader({ draft, step }: { draft: Draft; step: string }) {
 }
 
 function FenLoader() {
+  const store = useContext(EditorContext).getState;
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const load = () => {
@@ -149,7 +157,16 @@ function FenLoader() {
   );
 }
 
-function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
+function PositionStep({
+  tabs,
+  draft,
+  allowAnalysis,
+}: {
+  tabs: ReactNode;
+  draft: Draft;
+  allowAnalysis: boolean;
+}) {
+  const store = useContext(EditorContext).getState;
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
   const { setup } = draft;
   const found = useMemo(() => problems(setup), [setup]);
@@ -204,27 +221,14 @@ function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
               Drag pieces onto the board from above and under it; drag a piece off the board to take it away.
               Or pick a piece, then click squares.
             </Text>
-            {draft.picked && (
-              <Group gap="xs" wrap="nowrap" data-testid="editor-picked">
-                <Text size="sm" fw={600}>
-                  Clicks put a {pieceName(draft.picked)} on the board (click it again to take it off).
-                </Text>
-                {/* Never squeezed by the sentence beside it (it read "Sto": #11). */}
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  onClick={() => store().pick(null)}
-                  style={{ flexShrink: 0 }}
-                >
-                  Stop
+            {draft.picked && <PickedNote picked={draft.picked} onStop={() => store().pick(null)} />}
+            {allowAnalysis && (
+              <Group gap="xs">
+                <Button size="xs" variant="default" onClick={() => store().startFrom("analysis")}>
+                  From the Analysis board
                 </Button>
               </Group>
             )}
-            <Group gap="xs">
-              <Button size="xs" variant="default" onClick={() => store().startFrom("analysis")}>
-                From the Analysis board
-              </Button>
-            </Group>
             <FenLoader />
 
             <div>
@@ -319,23 +323,11 @@ function PositionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
   );
 }
 
-/** The engine follows the end of the solution while any help is on; nothing runs otherwise. */
-function useEngineHelp(on: boolean, startFen: string, moves: readonly string[], fen: string) {
-  useEffect(() => {
-    if (!on) return;
-    return addAnalysisViewer();
-  }, [on]);
-  const line = moves.join(" ");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the line's text stands for its moves
-  useEffect(() => {
-    useAnalysisStore.setState({ board: on ? { startFen, moves: [...moves], fen } : null });
-  }, [on, startFen, line, fen]);
-  useEffect(() => () => useAnalysisStore.setState({ board: null }), []);
-}
-
-function SolutionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
+function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
+  const useEditor = useContext(EditorContext);
+  const store = useEditor.getState;
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
-  const help = useCustomPuzzlesStore((s) => s.help);
+  const help = useEditor((s) => s.help);
   const analysis = useAnalysisStore();
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const [sync, setSync] = useState(0);
@@ -447,7 +439,12 @@ function SolutionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
 
       <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="puzzle-editor">
         {tabs}
-        <EditorHeader draft={draft} step="Step 2 of 2: play the solution, then name the puzzle" />
+        <EditorHeader
+          draft={draft}
+          step={
+            onUse ? "Step 2 of 2 · Play the solution" : "Step 2 of 2: play the solution, then name the puzzle"
+          }
+        />
         <div className={own.content}>
           <Stack gap="sm" p="sm">
             <Text size="sm">
@@ -535,38 +532,53 @@ function SolutionStep({ tabs, draft }: { tabs: ReactNode; draft: Draft }) {
               Change the position
             </Button>
 
-            <Divider />
-            <TextInput
-              label="Name"
-              withAsterisk
-              description={`Up to ${MAX_NAME} characters. Names may repeat.`}
-              placeholder="Mate in two on the back rank"
-              maxLength={MAX_NAME}
-              value={draft.name}
-              onChange={(e) => store().setName(e.currentTarget.value)}
-            />
-            <Textarea
-              label="Note"
-              description="Optional, shown with the puzzle: a hint, or where it comes from."
-              maxLength={MAX_NOTE}
-              autosize
-              minRows={2}
-              maxRows={4}
-              value={draft.note}
-              onChange={(e) => store().setNote(e.currentTarget.value)}
-            />
-            {draft.error && (
-              <Alert color="red" variant="light" py="xs" data-testid="editor-error">
-                {draft.error}
-              </Alert>
+            {onUse ? (
+              <Button
+                data-testid="round-use"
+                disabled={!!unfinished}
+                onClick={() => {
+                  onUse(startFen, draft.solution);
+                  store().close();
+                }}
+              >
+                Use puzzle
+              </Button>
+            ) : (
+              <>
+                <Divider />
+                <TextInput
+                  label="Name"
+                  withAsterisk
+                  description={`Up to ${MAX_NAME} characters. Names may repeat.`}
+                  placeholder="Mate in two on the back rank"
+                  maxLength={MAX_NAME}
+                  value={draft.name}
+                  onChange={(e) => store().setName(e.currentTarget.value)}
+                />
+                <Textarea
+                  label="Note"
+                  description="Optional, shown with the puzzle: a hint, or where it comes from."
+                  maxLength={MAX_NOTE}
+                  autosize
+                  minRows={2}
+                  maxRows={4}
+                  value={draft.note}
+                  onChange={(e) => store().setNote(e.currentTarget.value)}
+                />
+                {draft.error && (
+                  <Alert color="red" variant="light" py="xs" data-testid="editor-error">
+                    {draft.error}
+                  </Alert>
+                )}
+                <Button
+                  leftSection={<IconDeviceFloppy size={16} />}
+                  loading={draft.saving}
+                  onClick={() => void store().save()}
+                >
+                  Save puzzle
+                </Button>
+              </>
             )}
-            <Button
-              leftSection={<IconDeviceFloppy size={16} />}
-              loading={draft.saving}
-              onClick={() => void store().save()}
-            >
-              Save puzzle
-            </Button>
           </Stack>
         </div>
       </Paper>

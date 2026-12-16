@@ -111,10 +111,19 @@ finds the moves that cost you most and can save each as a puzzle:
   before and after). Deleting a puzzle deletes its tries. A puzzle practised
   before it is due records nothing.
 
+### Teaching sessions
+
+Sessions use the existing player name setting. Starting, joining and leaving
+create no desktop database tables, columns or rows. The board, code, roster
+and undo history stay in memory. The relay has its own SQLite budget ledger
+with a separate [temporary reservation](online-relay-protocol.md#6-the-budget)
+in `session_reserve(lease TEXT PRIMARY KEY, expires INTEGER NOT NULL)`.
+The lease is a random identifier and the expiry is a UTC timestamp in milliseconds.
+
 ### Puzzles you make (schema 5)
 
 Puzzles → Made by you → New puzzle: a position you set up, the solution
-you play on it, a name. Live lessons (0.7.0) will load these puzzles onto a
+you play on it, a name. A future version of Sessions can load these puzzles onto a
 shared board and send them to the students, with the solution kept on the
 teacher's computer until it is revealed. So the row is the puzzle and nothing
 else: no screen state (which tab, the board's side, the editor's step), no
@@ -127,7 +136,7 @@ history of tries.
 | `name` | 1–60 characters, trimmed, one line. Names may repeat. |
 | `note` | Shown with the puzzle (a hint, where it comes from): 1–200 characters, or NULL for none. |
 | `fen` | The start position. The side to move solves the puzzle. |
-| `side` | `white` or `black`: the side to solve, always the FEN's side to move (a CHECK keeps them equal). Kept as a column so lessons can filter without reading the FEN. |
+| `side` | `white` or `black`: the side to solve, always the FEN's side to move (a CHECK keeps them equal). Kept as a column so teaching sessions can filter without reading the FEN. |
 | `solution` | JSON `{"v": 1, "line": ["h5f7", …]}`: the main line in UCI, the solver's move, the reply, the solver's…, ending with the solver's move (as lichess's puzzles end). `v` is the solution's format. A later version may add to the object (other first moves that also count, side lines) **without a migration**; `line` always stays the main line. A solution with a higher `v` is treated like a higher `format`. |
 | `created_at`, `updated_at` | Unix milliseconds; an edit never sets `updated_at` before `created_at` (a clock set back). |
 
@@ -166,7 +175,7 @@ the puzzles from your mistakes, and chessops checks the rules.
 `}` cannot be in a PGN comment and is left out), and the line as the moves.
 Reading takes the first game of any PGN: no FEN tag means the starting
 position, the main line is the solution, and it must pass the same rules.
-Lessons and sharing will send puzzles in this form; no screen uses it yet.
+Sessions can use this form for sharing puzzles in a future release.
 
 Planned for later, each added by its own migration: `puzzle_attempts`,
 `puzzle_reviews`, `ratings`, `repertoires`, `repertoire_moves`,

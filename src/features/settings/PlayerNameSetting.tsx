@@ -1,5 +1,6 @@
 import { TextInput } from "@mantine/core";
 import { useEffect, useState } from "react";
+import { useClassroom, useSessionInProgress } from "@/features/sessions/classroom";
 import { commands } from "@/lib/bindings";
 import { cleanName, MAX_NAME_CHARS } from "./playerName";
 import { useSettingsStore } from "./settingsStore";
@@ -13,6 +14,7 @@ export const typedName = (value: string): string => [...value].slice(0, MAX_NAME
  * False when the setting could not be saved.
  */
 export async function savePlayerName(raw: string): Promise<boolean> {
+  if (useClassroom.getState().phase !== "idle") return false;
   const name = cleanName(raw) ?? "";
   const { settings, update } = useSettingsStore.getState();
   if (name === settings.playerName) return true;
@@ -24,6 +26,7 @@ export async function savePlayerName(raw: string): Promise<boolean> {
 
 /** Settings → General → Your name: saved when the field is left or Enter is pressed. */
 export function PlayerNameSetting() {
+  const locked = useSessionInProgress();
   const stored = useSettingsStore((s) => s.settings.playerName);
   const [draft, setDraft] = useState(stored);
   useEffect(() => setDraft(stored), [stored]);
@@ -35,7 +38,12 @@ export function PlayerNameSetting() {
   return (
     <TextInput
       label="Your name"
-      description={`What your friends see when you play online. Up to ${MAX_NAME_CHARS} characters; left empty, they see "Friend".`}
+      disabled={locked}
+      description={
+        locked
+          ? "You can change your name after you leave the session."
+          : `Your online friends and everyone in your session see this name. Up to ${MAX_NAME_CHARS} characters.`
+      }
       placeholder="Your name"
       maw={360}
       value={draft}

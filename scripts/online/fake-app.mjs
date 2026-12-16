@@ -11,7 +11,7 @@ import WebSocket from "ws";
 /** The protocol the relay serves (2: the only one; 0.6.0's 1 is refused). */
 export const VERSION = 2;
 export const SUBPROTOCOL = `eighth-rank.${VERSION}`;
-export const SEALED_SIZE = 296;
+export const SEALED_SIZE = 588;
 export const RECEIPT_SIZE = 24;
 export const STAMPED_SIZE = RECEIPT_SIZE + SEALED_SIZE;
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";

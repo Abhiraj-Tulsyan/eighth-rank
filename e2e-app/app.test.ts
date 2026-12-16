@@ -613,3 +613,14 @@ describe("theoretical draws (Learn)", () => {
     );
   });
 });
+
+describe("Sessions", () => {
+  it("offers to teach or join, and catches a mistyped code before connecting", async () => {
+    await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Sessions"]')).click();
+    await app.$('[data-testid="session-start"]').waitForDisplayed();
+    const input = await app.$('[data-testid="session-code-input"]');
+    await input.setValue("7KQ2M9XA3FD0");
+    expect(await app.$('[data-testid="session-join"]').isEnabled()).toBe(false);
+    expect(await app.$('[data-testid="board"]').isExisting()).toBe(false);
+  });
+});

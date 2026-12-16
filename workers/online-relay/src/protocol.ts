@@ -33,7 +33,10 @@ export const KIND_SEALED = 2;
 export const HEADER_SIZE = 4;
 export const HANDSHAKE_MIN = HEADER_SIZE + 1;
 export const HANDSHAKE_MAX = 64;
-export const SEALED_SIZE = 296;
+/** Games and Sessions use the same fixed body, including zero padding. */
+export const BODY_SIZE = 512;
+// Sealed header, message metadata, body and authentication tag.
+export const SEALED_SIZE = 40 + 20 + BODY_SIZE + 16;
 export const RECEIPT_SIZE = 24;
 /** A resend from the app: the frame, then its receipt. */
 export const RESEND_SIZE = SEALED_SIZE + RECEIPT_SIZE;
@@ -80,6 +83,13 @@ export const RESUME_WITHIN_MS = 10_000;
 /** Per connection: bursts of up to 20 messages, 5 a second after that. */
 export const BUCKET_SIZE = 20;
 export const BUCKET_PER_SECOND = 5;
+
+/** A clock step backwards (e.g. a move to another machine) neither adds nor removes tokens. */
+export function refillBucket(bucket: { tokens: number; filled: number }, now: number, scale = 1) {
+  const elapsed = Math.max(0, now - bucket.filled);
+  bucket.tokens = Math.min(BUCKET_SIZE * scale, bucket.tokens + (elapsed * BUCKET_PER_SECOND * scale) / 1000);
+  bucket.filled = Math.max(now, bucket.filled);
+}
 /** Messages over the rate are dropped (with an `error` "rate"); this many in a row close the socket. */
 export const MAX_DROPPED = 50;
 /** A running room reports its requests to the budget at least this often (when a message arrives). */
@@ -171,7 +181,7 @@ export function attemptOf(control: Record<string, unknown> | null): number | nul
   return typeof attempt === "number" && Number.isInteger(attempt) ? attempt : null;
 }
 
-/** A sealed frame (296 bytes) or a resend (296 + receipt): its parts, or null. */
+/** A sealed frame or a resend with its receipt: its parts, or null. */
 export function readSealed(bytes: Bytes, role: Role) {
   if (bytes.byteLength !== SEALED_SIZE && bytes.byteLength !== RESEND_SIZE) return null;
   if (!hasHeader(bytes, KIND_SEALED, role)) return null;

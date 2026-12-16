@@ -91,7 +91,11 @@ describe("looking at an engine line", () => {
   });
 
   it("keeps only the legal start of a line, and ignores a line with no legal move", () => {
-    expect(playableLine(base, ["b8c6", "e1e8", "a7a6"])).toEqual({ moves: ["b8c6"], sans: ["Nc6"] });
+    expect(playableLine(base, ["b8c6", "e1e8", "a7a6"])).toEqual({
+      moves: ["b8c6"],
+      sans: ["Nc6"],
+      fen: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+    });
     view().openLine(base, ["zz", "b8c6"], 1);
     expect(view().line).toBeNull();
   });

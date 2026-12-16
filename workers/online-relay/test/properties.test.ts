@@ -12,7 +12,16 @@ import fc from "fast-check";
 import { afterEach, expect, test } from "vitest";
 import { Budget, MID, SESSION_ID } from "../src/budget";
 import type { Env } from "../src/env";
-import { fromBase64url, handshakeAttempt, ROOM_PATTERN, readControl, readSealed } from "../src/protocol";
+import {
+  fromBase64url,
+  handshakeAttempt,
+  ROOM_PATTERN,
+  readControl,
+  readSealed,
+  SEALED_SIZE,
+  STAMPED_SIZE,
+  VERSION,
+} from "../src/protocol";
 import { readFloor, readReceipt, readTicket } from "../src/signing";
 import { countryOf, readCountries, readStats } from "../src/stats";
 import { CALL_PATTERN } from "../src/voice";
@@ -59,7 +68,7 @@ const op = fc.oneof(
   }),
   fc.record({
     kind: fc.constant("bytes" as const),
-    bytes: fc.uint8Array({ maxLength: 340 }),
+    bytes: fc.uint8Array({ maxLength: STAMPED_SIZE + 32 }),
     header: fc.boolean(),
   }),
   fc.record({
@@ -149,7 +158,7 @@ test("random traffic in two rooms: no throw, no storage, no leak between rooms, 
             }
             if (event.kind === "binary") {
               // Only stamped frames of this room (every frame sent carries its room's mark).
-              expect(event.bytes.byteLength).toBe(320);
+              expect(event.bytes.byteLength).toBe(STAMPED_SIZE);
               expect(event.bytes[24 + 40]).toBe(0xa0 + room);
               const { stamp, receipt, frame } = readStamped(event.bytes);
               if (stamp > (r.best[seat]?.stamp ?? 0)) r.best[seat] = { stamp, receipt, frame };
@@ -204,10 +213,10 @@ test("random traffic in two rooms: no throw, no storage, no leak between rooms, 
             }
             case "bytes": {
               const bytes = op.bytes.slice();
-              if (op.header && bytes.byteLength >= 4) bytes.set([1, 2, seat === "creator" ? 0 : 1, 0]);
+              if (op.header && bytes.byteLength >= 4) bytes.set([VERSION, 2, seat === "creator" ? 0 : 1, 0]);
               mark(bytes, room);
-              if (bytes.byteLength === 296 || bytes.byteLength === 320)
-                r.lastFrame[seat] = bytes.slice(0, 296);
+              if (bytes.byteLength === SEALED_SIZE || bytes.byteLength === STAMPED_SIZE)
+                r.lastFrame[seat] = bytes.slice(0, SEALED_SIZE);
               app.send(bytes);
               break;
             }
@@ -264,7 +273,7 @@ test("random traffic in two rooms: no throw, no storage, no leak between rooms, 
 test("decoders never throw, whatever bytes or text they get", async () => {
   await fc.assert(
     fc.asyncProperty(
-      fc.uint8Array({ maxLength: 400 }),
+      fc.uint8Array({ maxLength: STAMPED_SIZE + 32 }),
       fc.string({ maxLength: 400 }),
       fc.anything(),
       async (bytes, text, value) => {
@@ -276,7 +285,7 @@ test("decoders never throw, whatever bytes or text they get", async () => {
         fromBase64url(text);
         await readTicket(["s"], "ABCDE", b);
         await readFloor(["s"], "ABCDE", 1, b);
-        await readReceipt(["s"], "ABCDE", 1, b.slice(0, 296), b.slice(296));
+        await readReceipt(["s"], "ABCDE", 1, b.slice(0, SEALED_SIZE), b.slice(SEALED_SIZE));
         readStats(value);
         readCountries(value);
         countryOf(value);

@@ -17,6 +17,7 @@ use crate::db::{self, Db, StartupReport, engines, games, settings};
 use crate::engine::{self, EngineEvent, EngineSessions, EventSink};
 use crate::error::{CommandError, ErrorKind};
 use crate::now_ms;
+use crate::online::classroom::{Classroom, ClassroomEvent, ClassroomStart, ClassroomUpdate};
 use crate::online::events::GameId;
 use crate::puzzles::{Puzzle, PuzzleFilter, PuzzleRound, PuzzleStore, RoundFilter, ThemeCount};
 
@@ -40,6 +41,7 @@ pub struct AppState {
     pub updates: crate::updates::UpdateState,
     /// Online play with a friend: the running session, if any.
     pub online: crate::online::manager::Online,
+    pub classroom: Classroom,
     /// Where error reports go (the relay's `/report`; "Report an issue" uses
     /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
     pub report_relay: String,
@@ -114,6 +116,7 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION").to_string(),
             updates: crate::updates::UpdateState::default(),
             online: crate::online::manager::Online::default(),
+            classroom: Classroom::default(),
             report_relay: crate::error_reports::relay_url(),
         }
     }
@@ -1183,6 +1186,49 @@ pub async fn online_call_device(
 
 fn online_error(message: String) -> CommandError {
     crate::error::AppError::Online(message).into()
+}
+
+#[tauri::command]
+pub async fn classroom_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    start: ClassroomStart,
+    on_event: Channel<ClassroomEvent>,
+) -> Result<(), CommandError> {
+    let page = state.classroom.page();
+    crate::online::gate::require(&online_gate_for(&app, &state, true).await)?;
+    state
+        .classroom
+        .start(
+            page,
+            start,
+            saved_player_name(&state),
+            &relay_base(),
+            &crate::online::transport::WsConnector::new(&state.version),
+            Box::new(move |event| {
+                let _ = on_event.send(event);
+            }),
+        )
+        .map_err(|e| online_error(e.into()))
+}
+
+#[tauri::command]
+pub async fn classroom_update(
+    state: State<'_, AppState>,
+    id: u32,
+    update: ClassroomUpdate,
+) -> Result<(), CommandError> {
+    state
+        .classroom
+        .update(id, update)
+        .await
+        .map_err(|e| online_error(e.into()))
+}
+
+#[tauri::command]
+pub async fn classroom_leave(state: State<'_, AppState>, id: u32) -> Result<(), CommandError> {
+    state.classroom.leave(id);
+    Ok(())
 }
 
 /// The version gate: online play only with the newest version (GitHub's
