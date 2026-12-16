@@ -83,6 +83,10 @@ pub struct PuzzleNotice {
     pub data: PuzzleData,
 }
 
+// Seat, correct solver moves, mistakes, hints used, milliseconds to solve.
+// A missing time means unsolved. Even ten rows fit one encrypted frame.
+type PuzzleRow = (u32, u8, u16, u16, Option<u32>);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PuzzleData {
@@ -119,19 +123,22 @@ pub enum PuzzleData {
         line: String,
         motif: u8,
     },
+    Drawings {
+        ply: u8,
+        marks: Vec<u16>,
+    },
     Results {
-        // Each publication carries only this round's points per seat.
-        // A running total could expose scores from a private round.
-        scores: Vec<(u32, i32)>,
+        scores: Vec<PuzzleRow>,
     },
     Recap {
         // Late joiners get one entry per completed round. None means private.
-        scores: Option<Vec<(u32, i32)>>,
+        scores: Option<Vec<PuzzleRow>>,
     },
     Solution {
         // Sent only after Reveal. Independent of the teacher's review cursor.
         fen: String,
         line: String,
+        notify: bool,
     },
     Clear,
 }
@@ -165,7 +172,8 @@ impl PuzzleNotice {
                         || (line.split(' ').count() <= 59
                             && line.split(' ').all(|m| uci_ok(m.as_bytes())))
                 }
-                PuzzleData::Solution { fen, line } => {
+                PuzzleData::Drawings { ply, marks } => *ply <= 59 && valid_annotations(marks),
+                PuzzleData::Solution { fen, line, .. } => {
                     fen.len() <= 100
                         && fen.split(' ').count() == 6
                         && line.split(' ').count() <= 59
@@ -178,9 +186,15 @@ impl PuzzleNotice {
                     scores: Some(scores),
                 } => {
                     scores.len() <= LIMIT
-                        && scores.iter().enumerate().all(|(i, (id, points))| {
-                            *id > 0 && *points <= 10 && !scores[..i].iter().any(|row| row.0 == *id)
-                        })
+                        && scores
+                            .iter()
+                            .enumerate()
+                            .all(|(i, &(id, moves, _, _, elapsed))| {
+                                id > 0
+                                    && moves <= 30
+                                    && elapsed.is_none_or(|ms| moves > 0 && ms <= 600_000)
+                                    && !scores[..i].iter().any(|row| row.0 == id)
+                            })
                 }
                 _ => true,
             }
@@ -1664,15 +1678,44 @@ mod tests {
     }
 
     #[test]
+    fn published_puzzle_details_and_review_drawings_are_bounded() {
+        let valid = |data| {
+            serde_json::from_value::<PuzzleNotice>(serde_json::json!({"round": 1, "data": data}))
+                .is_ok_and(|notice| notice.valid())
+        };
+        assert!(valid(
+            serde_json::json!({"kind":"results","scores":[[1,2,1,1,46000],[2,0,0,1,null]]})
+        ));
+        assert!(valid(
+            serde_json::json!({"kind":"drawings","ply":59,"marks":vec![16383;12]})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"drawings","ply":60,"marks":[]})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"drawings","ply":1,"marks":vec![0;13]})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"drawings","ply":1,"marks":[16384]})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"results","scores":[[1,0,0,0,123]]})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"results","scores":[[1,1,0,0,600001]]})
+        ));
+    }
+
+    #[test]
     fn round_recap_never_needs_private_totals_or_an_unrevealed_solution() {
         let read = |data| {
             serde_json::from_value::<PuzzleNotice>(serde_json::json!({"round": 4, "data": data}))
         };
         for data in [
             serde_json::json!({"kind":"recap","scores":null}),
-            serde_json::json!({"kind":"recap","scores":[[2,-2]]}),
-            serde_json::json!({"kind":"results","scores":[[1,9],[2,-2]]}),
-            serde_json::json!({"kind":"solution","fen":"7k/P7/8/8/8/8/8/4K3 w - - 0 1","line":"a7a8n"}),
+            serde_json::json!({"kind":"recap","scores":[[2,0,0,2,null]]}),
+            serde_json::json!({"kind":"results","scores":[[1,1,0,1,900],[2,0,0,2,null]]}),
+            serde_json::json!({"kind":"solution","fen":"7k/P7/8/8/8/8/8/4K3 w - - 0 1","line":"a7a8n","notify":true}),
         ] {
             assert!(read(data).unwrap().valid());
         }
@@ -1691,12 +1734,15 @@ mod tests {
         let results = |n| PuzzleNotice {
             round: u32::MAX,
             data: PuzzleData::Results {
-                scores: (0..n).map(|i| (u32::MAX - i as u32, i32::MIN)).collect(),
+                scores: (0..n)
+                    .map(|i| (u32::MAX - i as u32, 30, u16::MAX, u16::MAX, Some(600_000)))
+                    .collect(),
             },
         };
         let solution = |moves: Vec<&str>| PuzzleNotice {
             round: u32::MAX,
             data: PuzzleData::Solution {
+                notify: false,
                 fen: format!("{} w KQkq - 100 200", "P".repeat(82)),
                 line: moves.join(" "),
             },
@@ -1724,7 +1770,11 @@ mod tests {
         assert!(!solution(vec!["a7a8q"; 59]).valid());
         assert!(!solution(vec!["a7a8x"]).valid());
         assert!(!results(LIMIT + 1).valid());
-        for scores in [vec![(0, 0)], vec![(1, 11)], vec![(1, 10), (1, 0)]] {
+        for scores in [
+            vec![(0, 0, 0, 0, None)],
+            vec![(1, 31, 0, 0, None)],
+            vec![(1, 1, 0, 0, Some(0)), (1, 0, 0, 0, None)],
+        ] {
             assert!(
                 !PuzzleNotice {
                     round: 1,

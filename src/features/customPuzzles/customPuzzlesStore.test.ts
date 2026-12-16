@@ -5,7 +5,7 @@ import { treeFromGame } from "@/features/analysis/tree";
 import { newGame, playUci } from "@/features/game/game";
 import { type MockCommandsHandle, mockCommands } from "@/lib/bindings";
 import { BACK_RANK_FEN, madePuzzle, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
-import { saveProblem, useCustomPuzzlesStore } from "./customPuzzlesStore";
+import { saveProblem, useCustomPuzzlesStore, useRoundEditor } from "./customPuzzlesStore";
 import { editorFen } from "./editor";
 
 const store = useCustomPuzzlesStore.getState;
@@ -34,6 +34,41 @@ function scholarDraft() {
 }
 
 describe("setting up the position", () => {
+  it("undoes setup edits one at a time in each editor without changing the other draft", () => {
+    const round = useRoundEditor.getState;
+    store().startNew();
+    round().startNew();
+    store().pick("K");
+    store().place("a1");
+    round().loadFen(BACK_RANK_FEN);
+    round().setTurn("white");
+    round().clear();
+    round().clear();
+    round().undoSetup();
+    expect(round().draft?.setup.placement.d8).toBe("r");
+    expect(round().draft?.setup.turn).toBe("white");
+    round().undoSetup();
+    expect(round().draft?.setup.turn).toBe("black");
+    round().undoSetup();
+    expect(round().draft?.setup.placement).toEqual({});
+    expect(round().draft?.orientation).toBe("white");
+    expect(draft().setup.placement).toEqual({ a1: "K" });
+    store().undoSetup();
+    expect(draft().setup.placement).toEqual({});
+    round().close();
+  });
+  it("restores the recorded solution when undoing a changed position", () => {
+    scholarDraft();
+    store().play("h5f7");
+    store().toPosition();
+    store().clear();
+    expect(draft().solution).toEqual([]);
+    store().undoSetup();
+    store().toSolution();
+    expect(draft().solution).toEqual(["h5f7"]);
+    store().takeBack();
+    expect(draft().solution).toEqual([]);
+  });
   it("starts on an empty board; picked pieces go on squares, and come off when clicked again", () => {
     store().startNew();
     expect(draft().setup.placement).toEqual({});

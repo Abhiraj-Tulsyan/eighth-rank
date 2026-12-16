@@ -58,6 +58,22 @@ async function timed<T>(label: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
+// A frozen webview can ignore both screenshot and deleteSession. Leave the
+// teardown hook enough time to stop the driver and release its ports.
+async function cleanupRequest<T>(request: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error("timed out after 10 s")), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function portOpen(port: number): Promise<boolean> {
   return new Promise((done) => {
     const socket = createConnection({ port, host: "127.0.0.1" });
@@ -106,6 +122,8 @@ export class AppDriver {
   /** The app this driver launches. */
   readonly binary: string;
   private driver: ChildProcess | null = null;
+  private stopping?: Promise<void>;
+  private closed = 0;
   /** The data home of the app tauri-driver launches now. */
   private currentHome: string | null = null;
   private currentEnv: Record<string, string> = {};
@@ -152,11 +170,13 @@ export class AppDriver {
   }
 
   private async startNewDriver(dataHome: string, extraEnv: Record<string, string>): Promise<void> {
+    const closed = this.closed;
     await this.stopDriver();
     if (await this.anyOpen())
       throw new Error(
         `port ${this.port} or ${this.nativePort} is still in use: another tauri-driver or WebKitWebDriver is running`,
       );
+    if (this.closed !== closed) throw new Error("Test ended during driver startup");
     this.currentHome = dataHome;
     this.currentEnv = extraEnv;
     const dataDir = join(dataHome, "data");
@@ -182,19 +202,29 @@ export class AppDriver {
         },
       },
     );
+    const owner = this.driver;
     // Ready when both listen: a session asked for before the native driver is up
     // is relayed to nothing ("Connection refused", then UND_ERR_SOCKET).
     for (let i = 0; i < 100; i++) {
-      if (await this.allOpen()) return;
+      const ready = await this.allOpen();
+      if (this.driver !== owner) throw new Error("Test ended during driver startup");
+      if (ready) return;
       await new Promise((r) => setTimeout(r, 100));
     }
-    await this.stopDriver();
+    if (this.driver === owner) await this.stopDriver();
     throw new Error("tauri-driver did not start (is WebKitWebDriver / msedgedriver installed?)");
   }
 
   /** Stops tauri-driver and everything it started: the webdriver, the app and its engines. */
   async stopDriver(): Promise<void> {
-    if (this.driver) await timed("stop tauri-driver", () => this.stopCurrentDriver());
+    if (this.stopping) return this.stopping;
+    if (!this.driver) return;
+    this.stopping = timed("stop tauri-driver", () => this.stopCurrentDriver());
+    try {
+      await this.stopping;
+    } finally {
+      this.stopping = undefined;
+    }
   }
 
   private async stopCurrentDriver(): Promise<void> {
@@ -244,13 +274,18 @@ export class AppDriver {
     name?: string,
   ): Promise<App> {
     await this.startDriver(dataHome, extraEnv);
+    const owner = this.driver;
     const app = await timed("open the app (WebDriver session)", () =>
       remote({
         hostname: "127.0.0.1",
         port: this.port,
+        // A single stuck command must fit inside the test and cleanup budgets.
+        connectionRetryTimeout: 30_000,
+        connectionRetryCount: 0,
         logLevel: "warn",
         capabilities: { "tauri:options": { application: this.binary } } as WebdriverIO.Capabilities,
-      }).catch((err: unknown) => {
+      }).catch(async (err: unknown) => {
+        if (this.driver === owner) await this.stopDriver();
         const hint = elevatedHint();
         if (hint && err instanceof Error) err.message += hint;
         throw err;
@@ -277,8 +312,7 @@ export class AppDriver {
         });
       }
     } catch (err) {
-      await this.saveScreenshot(app, "start");
-      await app.deleteSession().catch(() => undefined);
+      if (this.driver === owner) await this.dispose(app, "start");
       throw err;
     }
     return app;
@@ -293,20 +327,12 @@ export class AppDriver {
   async saveScreenshot(app: App, what: string): Promise<void> {
     if (!this.currentHome) return;
     const file = join(this.currentHome, `failed-${what.replace(/[^\w-]+/g, "-").slice(0, 80)}.png`);
-    let timer: NodeJS.Timeout | undefined;
     try {
-      const shot = await Promise.race([
-        app.takeScreenshot(),
-        new Promise<never>((_, fail) => {
-          timer = setTimeout(() => fail(new Error("timed out after 10 s")), 10_000);
-        }),
-      ]);
+      const shot = await cleanupRequest(app.takeScreenshot());
       writeFileSync(file, Buffer.from(shot, "base64"));
       console.warn(`[real-app] screenshot of the failure: ${file}`);
     } catch (err) {
       console.warn(`[real-app] no screenshot of the failure: ${String(err)}`);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -315,18 +341,39 @@ export class AppDriver {
    * After a failed test, a screenshot of the app as the test left it is saved first.
    */
   async closeApp(app: App | undefined): Promise<void> {
+    this.closed++;
     const test = TestRunner.getCurrentTest();
-    if (app && test?.result?.state === "fail") await this.saveScreenshot(app, test.name);
-    await timed("close the app (end the session)", async () => app?.deleteSession().catch(() => undefined));
-    await this.stopDriver();
+    await this.dispose(app, test?.result?.state === "fail" ? test.name : undefined);
+  }
+
+  private async dispose(app: App | undefined, screenshot?: string): Promise<void> {
+    // A timed-out Vitest hook can resume after another test has begun.
+    // It owns only the child process it started closing.
+    const owner = this.driver;
+    if (!owner) return this.stopping;
+    try {
+      if (app && screenshot) await this.saveScreenshot(app, screenshot);
+      if (app && this.driver === owner)
+        await timed("close the app (end the session)", () => cleanupRequest(app.deleteSession()));
+    } catch (err) {
+      console.warn(`[real-app] ending the session failed, stopping its driver: ${String(err)}`);
+    } finally {
+      if (this.driver === owner) await this.stopDriver();
+      // Another close may have detached the child while we awaited the webview.
+      else if (!this.driver) await this.stopping;
+    }
   }
 
   /** Closes the app and opens it again on the same data folder, with the same settings: a restart. */
   async restartApp(app: App): Promise<App> {
     const home = this.currentHome;
-    if (!home) throw new Error("no app has been launched");
-    await timed("close the app (end the session)", async () => app.deleteSession().catch(() => undefined));
-    return this.launchApp(home, false, this.currentEnv);
+    if (!home || !this.driver) throw new Error("no app to restart");
+    const env = this.currentEnv;
+    const closed = this.closed;
+    await this.dispose(app);
+    if (this.closed !== closed || this.driver || this.currentHome !== home)
+      throw new Error("The test ended or its driver was replaced during restart");
+    return this.launchApp(home, false, env);
   }
 }
 

@@ -16,19 +16,25 @@ All notable changes are listed here. The format follows
   can edit the Free board or draw on either board. Students can switch tabs to look back at either
   board and click the tab with the green dot to follow the teacher again.
   Everyone sees the participant list. Names stay fixed until you leave.
+  Teachers see time remaining during the last hour of a 12-hour session.
 - **Puzzles in Sessions.** Choose a copy from Made by you or create a puzzle
   on the spot. Saving is optional. Set a goal, a 1, 3, 5 or 10 minute timer and a motif
   to show during review. Students solve privately, with automatic replies
   and immediate feedback. Allow two-step board hints for one student or the
   class, and follow attempts, mistakes and hints as they happen. Use **End round**
   below the board or let time run out. Use ← and → to step through the
-  revealed solution, or Home and End to jump.
+  revealed solution, or Home and End to jump. Teachers can draw up to 12
+  arrows and circles while reviewing a solution. Each step clears the marks.
+  **Undo** reverses setup edits in both Sessions and Made by you.
 - **Puzzle scoreboard.** Each solve earns 10 points. Each hint used costs one
   point, even on unfinished puzzles. The teacher can publish any completed
   round, including while the next puzzle is running. Students see scores and
   totals for published rounds only. Highest totals come first and ties share
-  a rank. Open the scoreboard from any board to revisit a round or replay
-  a solution the teacher revealed. **New puzzle** stays available after review.
+  a rank. **Puzzle details** shows attempts, mistakes, hints, solve time and
+  points. Late arrivals see **Joined later** and zero points for puzzles
+  they missed. **All puzzles** compares rounds side by side. Teachers can
+  review and reveal any past solution separately from publishing scores.
+  Students can replay revealed solutions until they leave the session.
 - **Session chat.** Message the group or chat privately between teacher and
   student. The teacher can mute student posts in the group and still send
   announcements and answer private questions. Unread chats have a dot.

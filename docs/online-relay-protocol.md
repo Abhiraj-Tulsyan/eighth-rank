@@ -528,13 +528,22 @@ The teacher starts with `created` and keeps the same code while connected.
   step and contains only the verdict and any scripted reply. The first hint
   reveals a square and the second an arrow. Each permission change advances
   the seat's grant number, invalidating outstanding hint requests.
-- After stop, **Reveal solution** sends `Solution {fen, line}` once for
-  independent replay. `Review {line, motif}` carries the prefix displayed
-  by the teacher, up to 59 plies. Results and solutions are independent.
-- **Publish results** sends up to ten rows of `[seat, puzzle points]` for
-  a completed round, even if a newer puzzle is live. Names come from the
-  roster. A late join receives a `Recap` per completed round with scores
-  set to null for a private round, followed by any revealed solution.
+- The teacher retains each completed solution in memory. Revealing one sends
+  `Solution {fen, line, notify}` for independent replay. An explicit reveal
+  sets `notify` to true. Catch-up for a new seat sets it to false.
+  `Review {line, motif}` carries the displayed prefix of the current solution,
+  up to 59 plies. `Drawings {ply, marks}` carries up to 12 packed `u16` marks
+  using the same colour and square encoding as `Annotations` below. Only
+  teacher drawings matching the current round and review step are applied.
+  Changing the step clears the marks. Revealing a past solution leaves the
+  active puzzle and score visibility unchanged.
+- **Publish results** sends up to ten rows of
+  `[seat, correct solver moves, mistakes, hints used, elapsed milliseconds]`
+  for a completed round, even if a newer puzzle is live. Elapsed time is null
+  for unsolved puzzles. Attempts equal correct solver moves plus mistakes.
+  Names come from the roster. A late join receives a `Recap` per completed
+  round with scores set to null for a private round, followed by any revealed
+  solution. A seat missing from a published round gets zero for that puzzle.
   Students total the published rounds locally, counting each round once.
   Each solve earns 10 points. Unsolved puzzles earn zero. Each accepted
   hint costs one point, so scores can be negative. Granting permission is

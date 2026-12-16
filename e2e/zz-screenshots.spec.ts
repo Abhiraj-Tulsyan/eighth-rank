@@ -2,7 +2,7 @@
 // Run: pnpm screenshots   (WebKit, the engine the desktop app uses on Linux and macOS)
 // The engine here is the test engine, so its moves and scores are not Stockfish's.
 import { expect, type Page, test } from "@playwright/test";
-import { clickMove, openApp, playMoves, setPosition } from "./helpers";
+import { clickMove, openAnalysisLoadDialog, openApp, playMoves, setPosition } from "./helpers";
 
 test.skip(!process.env.SCREENSHOTS, "only for local visual checks (pnpm screenshots)");
 
@@ -120,8 +120,7 @@ test("coach and safety view screens", async ({ page }) => {
 
   // Both on the analysis board.
   await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
-  await page.getByRole("button", { name: "Load" }).click();
-  const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+  const dialog = await openAnalysisLoadDialog(page);
   await dialog.getByLabel("FEN or PGN").fill("r5k1/8/8/8/3Q4/8/8/7K w - - 0 1");
   await dialog.getByRole("button", { name: "Load" }).click();
   await expect(dialog).toBeHidden(); // a click while it closes would be lost

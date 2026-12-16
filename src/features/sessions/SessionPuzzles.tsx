@@ -42,7 +42,15 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands } from "@/lib/bindings";
 import { usePuzzleRoom } from "./classroom";
-import { GOALS, MOTIFS, type PreparedPuzzle, pointsFor, ROUND_SECONDS, resultOf } from "./puzzleRoom";
+import {
+  GOALS,
+  MOTIFS,
+  type PreparedPuzzle,
+  pointsFor,
+  puzzleTime,
+  ROUND_SECONDS,
+  resultOf,
+} from "./puzzleRoom";
 
 const room = usePuzzleRoom.getState;
 function ChoosePuzzle() {
@@ -174,10 +182,6 @@ function SavePuzzle({ source }: { source: PreparedPuzzle }) {
   );
 }
 
-function time(ms: number) {
-  const s = Math.ceil(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 function Clock({ deadline }: { deadline: number }) {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
@@ -192,7 +196,7 @@ function Clock({ deadline }: { deadline: number }) {
       style={{ fontVariantNumeric: "tabular-nums" }}
       data-testid="round-clock"
     >
-      {time(Math.max(0, deadline - now))}
+      {puzzleTime(Math.max(0, deadline - now))}
     </Text>
   );
 }
@@ -365,7 +369,7 @@ export function RoundProgress({ teacher, id, name }: { teacher: boolean; id: num
       <Stack gap={0} align="end" data-testid={`round-progress-${id}`}>
         <Text size="xs" fw={600} c={p.elapsed !== null ? "teal" : undefined}>
           {finished ? resultOf(p) : `${Math.ceil(p.play.step / 2)} / ${total} moves`}
-          {p.elapsed !== null && ` · ${time(p.elapsed)}`}
+          {p.elapsed !== null && ` · ${puzzleTime(p.elapsed)}`}
         </Text>
         <Text size="xs" c="dimmed">
           {attempts} {attempts === 1 ? "attempt" : "attempts"} · {p.mistakes}{" "}
@@ -428,7 +432,8 @@ function useReply(game: Game, animate: boolean) {
 }
 
 function PuzzlePosition({ game, teacher }: { game: Game; teacher: boolean }) {
-  const { phase, goal, local, deadline, review, source, reveal, request, finish } = usePuzzleRoom();
+  const { phase, goal, local, deadline, review, source, reveal, request, finish, shapes, draw } =
+    usePuzzleRoom();
   const playing = phase === "playing";
   const reviewing = teacher && !!review && !!source;
   const ply = review?.moves.length ?? 0;
@@ -499,7 +504,9 @@ function PuzzlePosition({ game, teacher }: { game: Game; teacher: boolean }) {
         check={checkedColor(pos)}
         coordinates={coordinates}
         interactive={movable}
-        viewOnly={teacher || !playing || solved || local?.locked === true}
+        viewOnly={!reviewing && (teacher || !playing || solved || local?.locked === true)}
+        annotations={review ? shapes : undefined}
+        onAnnotations={reviewing ? draw : undefined}
         syncToken={sync}
         clearSelectionOn={shown}
         arrows={hintArrows(mark, step)}

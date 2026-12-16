@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { clickMove, expectMoves, openApp, playMoves } from "./helpers";
+import { clickMove, expectMoves, openAnalysisLoadDialog, openApp, playMoves } from "./helpers";
 
 /** The move list of the analysis board, as text ("1. e4 e5 (1... c5) 2. Nf3"). */
 const treeText = (page: Page) =>
@@ -84,8 +84,7 @@ test.describe("analysis board", () => {
 
   test("loads a FEN, and explains a bad one", async ({ page }) => {
     await openAnalysis(page);
-    await page.getByRole("button", { name: "Load" }).click();
-    const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+    const dialog = await openAnalysisLoadDialog(page);
     await dialog.getByLabel("FEN or PGN").fill("not a position");
     await dialog.getByRole("button", { name: "Load" }).click();
     await expect(dialog.getByRole("alert")).toContainText("neither a FEN nor a PGN");
@@ -130,8 +129,7 @@ test.describe("analysis board", () => {
 
   test("promotes through the piece picker; cancelling plays nothing", async ({ page }) => {
     await openAnalysis(page);
-    await page.getByRole("button", { name: "Load" }).click();
-    const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+    const dialog = await openAnalysisLoadDialog(page);
     await dialog.getByLabel("FEN or PGN").fill("8/P7/8/8/8/8/8/k6K w - - 0 1");
     await dialog.getByRole("button", { name: "Load" }).click();
     await expect(dialog).toBeHidden();

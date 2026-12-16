@@ -86,13 +86,16 @@ The underlying exchange is described in [the relay contract](online-relay-protoc
   The named seat receives a `puzzle` event. The app sends one copy per
   student for shared changes. Private answers and hints have one recipient.
   The teacher can publish results independently of stepping through the solution.
-  The teacher's app records points once per seat when a round ends. It can
-  publish a completed round at any time. Student totals include only published
-  scores. A late join receives a recap per round with hidden scores omitted.
+  The teacher's app keeps each finished position, solution, correct move count,
+  mistakes, hints and solve time in memory. It can publish the results for any
+  completed round. Student totals include only published scores. A late join
+  receives a recap per round with private scores and unrevealed solutions
+  omitted. Missed rounds show **Joined later** and 0 once published.
   Leaving and rejoining creates a fresh seat even if the name matches.
   After revealing the solution, the teacher can use ← and → to step, or
-  Home and End to jump. Students follow the selected position and can replay
-  revealed solutions independently in the puzzle scoreboard.
+  Home and End to jump. Students follow the selected position and see up to
+  12 teacher drawings until the next step. They can independently replay
+  revealed solutions in the puzzle scoreboard.
 - `classroom_update(id, {chat: {to, text}})` sends a group message when
   `to` is null. A private message goes to the teacher (0) or from the
   teacher to one student. A `chat` event confirms delivery to the conversation.
@@ -139,7 +142,7 @@ arrow to d1 on that student's board alone. Play Rd1+ and check that White
 replies Re1 automatically. The other student should still have the initial
 position. Finish with Rxe1# and check that only the solver and teacher see
 the result. Use **End round** below the board. Check that the solver has
-8 points and the other student has 0 using **View results**. Close the drawer
+8 points and the other student has 0 using **View results**. Close the table
 and click **Publish results**. Check the names, ranks and scores on both
 students' screens. Higher totals come first. Equal totals share the same
 rank, so two students tied for first are followed by third place.
@@ -147,7 +150,10 @@ Press Escape, reveal and step through the solution. Use **New puzzle**
 and check that hints and attempts reset while session totals carry forward.
 Finish a second puzzle without publishing. Start a third, open **Puzzle
 scoreboard** and publish the second. Students can see the new totals and
-keep solving the third. Only the first puzzle has a **View solution** button.
+keep solving the third. Students can replay only the first solution. In
+**All puzzles**, pick the second puzzle as teacher, check its details and
+click **Reveal to students**. Students can now replay it too. Verify that
+the third puzzle stays playable after closing the scoreboard.
 
 Open **Group chat** in all three windows. Send a group message and turn on
 **Mute group chat** as teacher. Students should still receive announcements.

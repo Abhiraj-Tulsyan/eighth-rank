@@ -16,12 +16,11 @@ import { type PieceCode, type Placement, placementFen } from "@/features/learn/v
 import { boardOfFen } from "@/features/online/board";
 import type { SessionControl, SessionMove, SessionPosition } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
+import { annotationChange } from "./annotations";
 import { afterChange, type FreeBoard, placePicked, START_PLACEMENT } from "./freeBoard";
 
 /** At most this many students in one session (owner, 2026-12-15). */
 export const MAX_STUDENTS = 10;
-/** Circles and arrows share one limit, also checked before sending or applying a packet. */
-export const MAX_ANNOTATIONS = 12;
 /** Undo goes back this many changes at most. */
 const UNDO_STEPS = 200;
 
@@ -226,12 +225,7 @@ export const useSessionStore = create<SessionState>()((set, get) => {
       const [next, ...rest] = future;
       if (next) set({ board: next, past: [...past, board], future: rest, ...unmarked() });
     },
-    // Chessground mutates its array when a drawing is added. Return a fresh
-    // copy so the editor also drops an extra drawing at the limit.
-    setShapes: (shapes) => {
-      const annotationOverflow = shapes.length > MAX_ANNOTATIONS;
-      set({ shapes: annotationOverflow ? [...get().shapes] : [...shapes], annotationOverflow });
-    },
+    setShapes: (shapes) => set(annotationChange(get().shapes, shapes)),
   };
 });
 

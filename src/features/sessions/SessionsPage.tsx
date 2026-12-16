@@ -25,11 +25,12 @@ import {
   IconPlayerStop,
   IconRestore,
 } from "@tabler/icons-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Board } from "@/features/board/Board";
 import { useRoundEditor } from "@/features/customPuzzles/customPuzzlesStore";
 import { EditorBoard } from "@/features/customPuzzles/EditorBoard";
 import { PuzzleEditor } from "@/features/customPuzzles/PuzzleEditor";
+import { formatClock } from "@/features/game/clock";
 import type { SquareName } from "@/features/game/game";
 import { PieceIcon } from "@/features/learn/vision/PositionMemoryPlay";
 import { placementFen } from "@/features/learn/vision/positionMemory";
@@ -38,13 +39,15 @@ import onlineClasses from "@/features/online/Online.module.css";
 import { RoomCode } from "@/features/online/RoomCode";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { HOUR } from "../../../workers/online-relay/src/protocol";
+import { MAX_ANNOTATIONS } from "./annotations";
 import { leaveSession, openSession, sessionStudentName, useClassroom, usePuzzleRoom } from "./classroom";
 import { ProperBoard, ProperInfo } from "./ProperBoard";
 import styles from "./ProperBoard.module.css";
 import { PuzzleScoreboard } from "./PuzzleScoreboard";
 import { ChatButton, SessionChat } from "./SessionChat";
 import { Departures, HintToggle, RoundBoard, RoundPanel, RoundProgress } from "./SessionPuzzles";
-import { MAX_ANNOTATIONS, MAX_STUDENTS, type SessionTab, useSessionStore } from "./sessionStore";
+import { MAX_STUDENTS, type SessionTab, useSessionStore } from "./sessionStore";
 
 const store = useSessionStore.getState;
 
@@ -186,9 +189,33 @@ function ColourAccess({ id, name, teacher }: { id: number; name: string; teacher
   );
 }
 
+// The relay still owns expiry. Schedule one wake-up for the last hour.
+function SessionRemaining({ expiresAt }: { expiresAt: number }) {
+  const [now, setNow] = useState(() => performance.now());
+  const left = expiresAt - now;
+  useEffect(() => {
+    if (left <= 0) return;
+    const id = setTimeout(() => setNow(performance.now()), left > HOUR ? left - HOUR : Math.min(1000, left));
+    return () => clearTimeout(id);
+  }, [left]);
+  if (left > HOUR) return null;
+  return (
+    <Text
+      size="xs"
+      c="orange.8"
+      fw={600}
+      data-testid="session-remaining"
+      style={{ fontVariantNumeric: "tabular-nums" }}
+    >
+      {left <= 0 ? "Session expired" : `${formatClock(Math.ceil(left / 1000) * 1000)} left`}
+    </Text>
+  );
+}
+
 function Participants() {
-  const { me, people, code, showCode } = useClassroom();
-  const overflow = useSessionStore((s) => s.annotationOverflow);
+  const { me, people, code, showCode, expiresAt } = useClassroom();
+  const boardOverflow = useSessionStore((s) => s.annotationOverflow);
+  const puzzleOverflow = usePuzzleRoom((s) => s.annotationOverflow);
   const puzzles = usePuzzleRoom((s) => s.visible);
   const proper = useSessionStore((s) => s.tab === "proper") && !puzzles;
   const close = () => useClassroom.setState({ showCode: false });
@@ -228,7 +255,7 @@ function Participants() {
         ) : (
           (proper || me === 0) && <ProperInfo teacher={me === 0} />
         )}
-        {!puzzles && me === 0 && overflow && (
+        {me === 0 && (puzzles ? puzzleOverflow : boardOverflow) && (
           <Text role="alert" size="sm" c="orange.8" px="sm" pt="sm">
             Only {MAX_ANNOTATIONS} annotations at a time on the board.
           </Text>
@@ -237,6 +264,7 @@ function Participants() {
           <Text size="sm" fw={600}>
             Participants
           </Text>
+          {me === 0 && expiresAt !== null && <SessionRemaining key={expiresAt} expiresAt={expiresAt} />}
           <Text ml="auto" size="xs" c="dimmed" data-testid="session-count">
             {people.length - 1} of {MAX_STUDENTS} students
           </Text>

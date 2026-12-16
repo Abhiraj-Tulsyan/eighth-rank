@@ -1,7 +1,7 @@
 import { Chessground } from "@lichess-org/chessground";
 import type { Api } from "@lichess-org/chessground/api";
 import type { Config } from "@lichess-org/chessground/config";
-import type { DrawShape } from "@lichess-org/chessground/draw";
+import { cancel as cancelDrawing, type DrawShape } from "@lichess-org/chessground/draw";
 import type { Key } from "@lichess-org/chessground/types";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
@@ -208,8 +208,11 @@ export function Board(props: BoardProps) {
 
   const selectionKey = props.clearSelectionOn;
   useLayoutEffect(() => {
-    if (selectionKey !== undefined) api.current?.cancelMove();
-  }, [selectionKey]);
+    if (selectionKey === undefined || !api.current) return;
+    api.current.cancelMove();
+    // An unfinished teacher arrow belongs to the position where the drag began.
+    if (editing) cancelDrawing(api.current.state);
+  }, [selectionKey, editing]);
 
   // Applying a position clears local marks. Restore the teacher's editable
   // copy afterwards, including on a board flip or a cancelled promotion.

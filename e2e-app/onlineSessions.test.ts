@@ -28,7 +28,8 @@ async function shot(app: App, name: string) {
     app.execute(
       () =>
         !document.querySelector('[aria-label="Session mode"]')?.getAnimations({ subtree: true }).length &&
-        !document.querySelector('[role="dialog"]')?.getAnimations().length,
+        !document.querySelector('[role="dialog"]')?.getAnimations().length &&
+        !document.querySelector('[aria-label="Scoreboard view"]')?.getAnimations({ subtree: true }).length,
     ),
   );
   await app.saveScreenshot(filePath(folder, `session-${name}.png`));
@@ -165,10 +166,23 @@ async function checkPoints(app: App, expected: string[][]) {
   expect(
     await app.execute(() =>
       Array.from(document.querySelectorAll('[data-testid="round-results"] tbody tr'), (row) =>
-        Array.from(row.querySelectorAll("td"), (cell) => cell.textContent),
+        Array.from(
+          row.querySelectorAll("td:first-child, td:nth-child(2), td:nth-last-child(2), td:last-child"),
+          (cell) => cell.textContent,
+        ),
       ),
     ),
   ).toEqual(expected);
+}
+async function details(app: App, seat: number) {
+  return app.execute(
+    (id: number) =>
+      Array.from(
+        document.querySelectorAll(`[data-testid="round-score-${id}"] td`),
+        (cell) => cell.textContent,
+      ),
+    seat,
+  );
 }
 async function closeResults(app: App) {
   await clickStill(app, '//button[@aria-label="Close results"]');
@@ -203,6 +217,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       for (const app of [a, b, c]) await group(app);
       await post(b, "Hello everyone");
       for (const app of [a, c]) await waitForText(app, "session-messages", "Hello everyone");
+      expect(await text(a, '[data-testid="session-messages"]')).toBe("RaviHello everyone");
       // WebKitGTK treats Mantine's transparent switch input as hidden.
       const mute = '//label[normalize-space(.)="Mute group chat"]';
       await shot(a, "group-open");
@@ -294,6 +309,99 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await online.stop();
     }
   });
+  it("catches up a late student after two puzzles and publishes a missed round during the third", async () => {
+    const online = await startOnline({ third: true, names: { A: "Asha", B: "Ravi", C: "Meera" } });
+    try {
+      if (!online.C) throw Error("Missing second student");
+      const a = online.A.app,
+        b = online.B.app,
+        c = online.C.app;
+      const code = await teach(a);
+      await sessions(b);
+      await join(b, code);
+      await waitForTestId(b, "session-follow");
+      await clickStill(a, '//label[normalize-space(.)="Puzzles"]');
+      for (const round of [1, 2]) {
+        await setOpeningPuzzle(a);
+        await waitForTestId(b, "round-clock");
+        if (round === 2) {
+          await clickTestId(a, "round-allow-1");
+          await clickTestId(b, "round-hint");
+          await waitForText(b, "round-hint", "Show where");
+        }
+        await clickSquares(b, "e2", "e4");
+        await waitForText(b, "round-feedback", "Puzzle solved");
+        await clickTestId(a, "round-end");
+        if (round === 1) {
+          await clickTestId(a, "round-publish");
+          await waitForTestId(b, "round-results");
+          await closeResults(b);
+        }
+        await clickTestId(a, "round-new");
+      }
+      await sessions(c);
+      await join(c, code);
+      await waitForTestId(c, "session-scoreboard");
+      await setOpeningPuzzle(a);
+      await waitForTestId(c, "round-clock");
+      await clickTestId(c, "session-scoreboard");
+      await waitForText(c, "published-count", "1/2 published");
+      await checkPoints(c, [
+        ["1", "Ravi", "—", "10"],
+        ["2", "Meera", "—", "0"],
+      ]);
+      expect(await details(c, 1)).toEqual(["1", "Ravi", "—", "—", "—", "—", "—", "—", "10"]);
+      const view = '//button[normalize-space(.)="View solution"]';
+      const all = '//label[normalize-space(.)="All puzzles"]';
+      await clickStill(c, all);
+      expect(await details(c, 2)).toEqual(["2", "Meera", "0", "—", "0"]);
+      await shot(c, "all-puzzles");
+      await clickStill(c, '//button[normalize-space(.)="Puzzle 1"]');
+      expect(await details(c, 2)).toEqual(["2", "Meera", "Joined later", "—", "—", "—", "—", "0", "0"]);
+      expect(await c.$(view).isExisting()).toBe(false);
+      await clickStill(c, all);
+      await clickStill(c, '//button[normalize-space(.)="Puzzle 2"]');
+      await clickTestId(a, "session-scoreboard");
+      await waitForText(a, "published-count", "1/2 published");
+      // The title exists before the opening animation ends. Exercise the
+      // actual teacher preview and make sure it stays private.
+      await clickStill(a, view);
+      await a.$('[data-testid="mini-board"]').waitForDisplayed({ timeout: 5000 });
+      expect(await c.$(view).isExisting()).toBe(false);
+      await clickStill(a, '//button[normalize-space(.)="Back to scores"]');
+      await clickTestId(a, "publish-selected");
+      await waitForText(c, "published-count", "2/2 published");
+      expect(await details(c, 1)).toEqual([
+        "1",
+        "Ravi",
+        "Solved with hints",
+        "1",
+        "0",
+        "1",
+        expect.stringMatching(/^\d+:\d{2}$/),
+        "9",
+        "19",
+      ]);
+      expect(await details(c, 2)).toEqual(["2", "Meera", "Joined later", "—", "—", "—", "—", "0", "0"]);
+      expect(await c.$(view).isExisting()).toBe(false);
+      await shot(c, "late-details");
+      await clickTestId(a, "share-solution");
+      await clickStill(c, view);
+      await clickStill(c, '//button[@aria-label="Last move"]');
+      expect(await c.$('[data-testid="mini-board"]').getAttribute("data-fen")).toBe(
+        `${kingsPawn} b KQkq - 0 1`,
+      );
+      await clickStill(c, '//button[normalize-space(.)="Back to scores"]');
+      await closeResults(c);
+      await closeResults(a);
+      await board(c, opening);
+      await clickSquares(c, "e2", "e4");
+      await waitForText(c, "round-feedback", "Puzzle solved");
+      await waitForText(a, "round-progress-2", "Solved");
+    } finally {
+      await online.stop();
+    }
+  });
   it("runs a private puzzle with independent moves, hints, a late join and a shared review", async () => {
     const online = await startOnline({ third: true, names: { A: "Asha", B: "Ravi", C: "Meera" } });
     try {
@@ -310,6 +418,10 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await a.$('input[aria-label="FEN"]').setValue("3r2k1/5ppp/8/8/8/4R3/5PPP/6K1 b - - 0 30");
       expect(await a.$('//button[normalize-space(.)="From the Analysis board"]').isExisting()).toBe(false);
       await clickStill(a, '//button[normalize-space(.)="Load"]');
+      await clickStill(a, '//button[normalize-space(.)="Clear board"]');
+      await board(a, "8/8/8/8/8/8/8/8");
+      await clickStill(a, '//button[@aria-label="Undo"]');
+      await board(a, "3r2k1/5ppp/8/8/8/4R3/5PPP/6K1");
       await shot(a, "puzzle-editor");
       await clickStill(a, '//button[normalize-space(.)="Next: play the solution"]');
       await clickSquares(a, "d8", "d1");
@@ -366,6 +478,19 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await shot(a, "puzzle-end");
       await clickTestId(a, "round-view");
       await checkPoints(a, first);
+      expect(await details(a, 1)).toEqual([
+        "1",
+        "Ravi",
+        "Solved with hints",
+        "2",
+        "0",
+        "2",
+        expect.stringMatching(/^\d+:\d{2}$/),
+        "8",
+        "8",
+      ]);
+      expect(await details(a, 2)).toEqual(["2", "Meera", "Unfinished", "1", "1", "0", "—", "0", "0"]);
+      await shot(a, "private-details");
       await closeResults(a);
       for (const student of [b, c]) expect(await exists(student, "round-results")).toBe(false);
       await clickTestId(a, "round-publish");
@@ -378,8 +503,17 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       for (const student of [b, c]) await closeResults(student);
       await clickTestId(a, "round-reveal");
       for (const app of [a, b, c]) await waitForText(app, "round-line", "Starting position");
+      await drawOnBoard(a, "d8", "d1");
+      await drawOnBoard(a, "g1");
+      for (const app of [a, b, c]) await drawings(app, 1, 1);
+      await drawOnBoard(c, "e2");
+      await drawings(c, 1, 1);
+      await shot(b, "puzzle-annotations");
       await a.keys("ArrowRight");
-      for (const app of [a, b, c]) await board(app, "6k1/5ppp/8/8/8/4R3/5PPP/3r2K1");
+      for (const app of [a, b, c]) {
+        await board(app, "6k1/5ppp/8/8/8/4R3/5PPP/3r2K1");
+        await drawings(app, 0, 0);
+      }
       await b.keys("ArrowRight");
       expect(await text(b, '[data-testid="round-line"]')).toBe("Rd1+");
       await a.keys("ArrowLeft");

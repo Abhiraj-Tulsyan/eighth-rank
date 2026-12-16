@@ -53,6 +53,11 @@ function Conversation({ thread }: { thread: "group" | number }) {
   const group = thread === "group";
   const blocked = group && muted && me !== 0;
   const messages = lines[thread] ?? [];
+  // Group messages outlive a sender's seat. Reuse the roster's name
+  // disambiguation when a different student later uses the same name.
+  const senders = new Map<number, string>();
+  if (group) for (const line of messages) senders.set(line.from, line.name);
+  const authors = Array.from(senders, ([id, name]) => ({ id, name }));
   const latest = messages.at(-1);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a new message arrives
   useEffect(() => {
@@ -98,13 +103,21 @@ function Conversation({ thread }: { thread: "group" | number }) {
       >
         {messages.map((line) => (
           <p key={line.key} className={classes.chatLine} data-from={line.mine ? "you" : "friend"}>
-            {group && (
-              <Badge size="xs" variant="light" mr={6} color={line.from === 0 ? "teal" : "gray"}>
+            {group && (line.from === 0 || (!line.mine && /^(teacher|you)$/i.test(line.name))) && (
+              <Badge
+                component="span"
+                size="xs"
+                variant="light"
+                mr={6}
+                color={line.from === 0 ? "teal" : "gray"}
+              >
                 {line.from === 0 ? "Teacher" : `Student ${line.from}`}
               </Badge>
             )}
             {(line.from !== 0 || line.mine || !group) && (
-              <bdi className={classes.chatWho}>{line.mine ? "You" : line.name}</bdi>
+              <bdi className={classes.chatWho}>
+                {line.mine ? "You" : group ? sessionStudentName(authors, line.from) : line.name}
+              </bdi>
             )}
             <span dir="auto" className={classes.chatText}>
               {line.text}

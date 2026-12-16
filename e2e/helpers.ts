@@ -224,6 +224,15 @@ export async function openApp(page: Page, path = "/"): Promise<void> {
   await expect(page.getByTestId("engine-status")).toHaveText("Stockfish 19 ready");
 }
 
+/** WebKit can report the Load button as stable during the opening slide.
+ * The dialog fades in with that slide. Wait before filling its autosizing field. */
+export async function openAnalysisLoadDialog(page: Page): Promise<Locator> {
+  await page.getByRole("button", { name: "Load" }).click();
+  const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+  await expect(dialog).toHaveCSS("opacity", "1");
+  return dialog;
+}
+
 /**
  * At a first start (`?firstrun=1`) your name is asked before anything else
  * (settings/NameAsk.tsx): Skip, or `name` typed and saved.

@@ -86,6 +86,54 @@ async function teacher(extra: Partial<MockCommandHandlers> = {}) {
   return api;
 }
 describe("Sessions", () => {
+  it("labels a student once in group chat, even when their name looks like a seat number", async () => {
+    const { channels } = await teacher();
+    fireEvent.click(screen.getByTestId("chat-open-group"));
+    const log = await screen.findByRole("log");
+    act(() => {
+      channels[0]?.({
+        type: "view",
+        me: 0,
+        people: [
+          { id: 0, name: "Asha" },
+          { id: 1, name: "student_1" },
+        ],
+        position: position(start),
+        annotations: [],
+      });
+      channels[0]?.({ type: "chat", line: { from: 1, to: null, text: "Hello" } });
+    });
+    expect(log).toHaveTextContent(/^student_1Hello$/);
+  });
+  it("distinguishes retained group messages from different students who reused a name", async () => {
+    const { channels } = await teacher();
+    fireEvent.click(screen.getByTestId("chat-open-group"));
+    const log = await screen.findByRole("log");
+    act(() => {
+      for (const id of [1, 2]) {
+        channels[0]?.({
+          type: "view",
+          me: 0,
+          people: [
+            { id: 0, name: "Asha" },
+            { id, name: "Ravi" },
+          ],
+          position: position(start),
+          annotations: [],
+        });
+        channels[0]?.({ type: "chat", line: { from: id, to: null, text: "Hello" } });
+      }
+    });
+    expect(log).toHaveTextContent(/^Ravi \(1\)HelloRavi \(2\)Hello$/);
+  });
+  it("shows the teacher the remaining time only in the last hour of a session", async () => {
+    await teacher();
+    expect(screen.queryByTestId("session-remaining")).toBeNull();
+    act(() => useClassroom.setState({ expiresAt: performance.now() + 30 * 60_000 }));
+    expect(await screen.findByTestId("session-remaining")).toHaveTextContent("30:00 left");
+    act(() => leaveSession());
+    expect(useClassroom.getState().expiresAt).toBeNull();
+  });
   it("keeps class messages separate from a private chat, including while muted and after a seat leaves", async () => {
     const { channels, sent } = await teacher();
     const receive = (event: ClassroomEvent_Serialize) => act(() => channels[0]?.(event));
@@ -191,12 +239,14 @@ describe("Sessions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save in your puzzle" }));
     const confirm = await screen.findByTestId("round-confirm-save");
+    // The modal mounts before its opening transition makes the form visible.
+    await waitFor(() => expect(confirm).toBeVisible());
     const name = screen.getByLabelText("Puzzle name");
     fireEvent.change(name, { target: { value: "   " } });
     expect(confirm).toBeDisabled();
     fireEvent.change(name, { target: { value: "Private title" } });
     fireEvent.click(confirm);
-    expect(await screen.findByText("Disk full")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("Disk full")).toBeVisible());
     expect(name).toHaveValue("Private title");
     expect(usePuzzleRoom.getState().source?.saved).toBe(false);
     fireEvent.click(confirm);
@@ -247,14 +297,14 @@ describe("Sessions", () => {
     click("round-end");
     expect(screen.queryByTestId("round-results")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View results" }));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Puzzle results" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /^Puzzle results/ })).toBeVisible());
     expect(screen.getByTestId("round-results")).toHaveTextContent("Student 1");
     expect(screen.getByTestId("round-results")).not.toHaveTextContent("Meera");
     expect(usePuzzleRoom.getState().rounds[1]?.published).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Close results" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Publish results" }));
-    expect(usePuzzleRoom.getState().rounds[1]?.scores).toEqual([[1, 0]]);
+    expect(usePuzzleRoom.getState().rounds[1]?.scores).toEqual([[1, 0, 0, 0, null]]);
     expect(screen.getByText("Results published")).toBeVisible();
     click("round-reveal");
     expect(screen.getByText("Fork")).toBeVisible();
@@ -292,10 +342,10 @@ describe("Sessions", () => {
       {
         kind: "recap",
         scores: [
-          [1, -2],
-          [2, 10],
-          [3, -1],
-          [4, 10],
+          [1, 0, 0, 2, null],
+          [2, 1, 0, 0, 18000],
+          [3, 0, 0, 1, null],
+          [4, 1, 0, 0, 18000],
         ],
       },
       1,
@@ -304,8 +354,8 @@ describe("Sessions", () => {
       {
         kind: "recap",
         scores: [
-          [2, 10],
-          [4, 0],
+          [2, 1, 0, 0, 18000],
+          [4, 0, 0, 0, null],
         ],
       },
       2,
@@ -316,18 +366,23 @@ describe("Sessions", () => {
       notice({
         kind: "results",
         scores: [
-          [1, 10],
-          [2, 0],
-          [3, -1],
-          [4, 10],
+          [1, 1, 0, 0, 18000],
+          [2, 0, 0, 0, null],
+          [3, 0, 0, 1, null],
+          [4, 1, 0, 0, 18000],
         ],
       });
     publish();
-    const table = await screen.findByRole("table", { name: "Puzzle results" });
+    const table = await screen.findByRole("table", { name: /^Puzzle results/ });
     expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual([
       "Rank",
       "Student",
-      "Last puzzle",
+      "Result",
+      "Attempts",
+      "Mistakes",
+      "Hints",
+      "Time",
+      "Puzzle 3",
       "Session total",
     ]);
     expect(
@@ -335,10 +390,10 @@ describe("Sessions", () => {
         [...row.querySelectorAll("td")].map((td) => td.textContent),
       ),
     ).toEqual([
-      ["1", "Meera", "0", "20"],
-      ["1", "Sara", "10", "20"],
-      ["3", "Student 1", "10", "8"],
-      ["4", "Aman", "-1", "-2"],
+      ["1", "Meera", "No attempt", "0", "0", "0", "—", "0", "20"],
+      ["1", "Sara", "Solved", "1", "0", "0", "0:18", "10", "20"],
+      ["3", "Student 1", "Solved", "1", "0", "0", "0:18", "10", "8"],
+      ["4", "Aman", "Unfinished", "0", "0", "1", "—", "-1", "-2"],
     ]);
     expect(screen.queryByRole("button", { name: "New puzzle" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close results" }));
@@ -346,14 +401,14 @@ describe("Sessions", () => {
     publish();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View results" }));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Puzzle results" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /^Puzzle results/ })).toBeVisible());
     notice({ kind: "tab", active: false });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     notice({ kind: "tab", active: true });
     expect(screen.getByRole("button", { name: "View results" })).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View results" }));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Puzzle results" })).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /^Puzzle results/ })).toBeVisible());
     notice(begin, 4);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByRole("button", { name: "View results" })).toBeNull();
@@ -522,10 +577,11 @@ describe("Sessions", () => {
     notice({ kind: "stop" });
     notice({ kind: "stop" });
     expect(alert()).toEqual(["Round complete."]);
+    notice({ kind: "solution", fen: SCHOLAR_FEN, line: "h5f7", notify: true });
     notice({ kind: "review", line: "", motif: 0 });
     expect(alert()).toEqual(["The teacher revealed the solution."]);
     notice({ kind: "review", line: "h5f7", motif: 0 });
-    const scores = { kind: "results", scores: [[2, 10]] } satisfies PuzzleData;
+    const scores = { kind: "results", scores: [[2, 1, 0, 0, 500]] } satisfies PuzzleData;
     notice(scores);
     notice(scores);
     expect(alert()).toEqual(["Results published."]);

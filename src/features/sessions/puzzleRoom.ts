@@ -1,3 +1,4 @@
+import type { DrawShape } from "@lichess-org/chessground/draw";
 import { create } from "zustand";
 import { puzzleProblem } from "@/features/customPuzzles/puzzleFormat";
 import { solutionGame } from "@/features/customPuzzles/solution";
@@ -16,6 +17,7 @@ import type {
   PuzzleData,
   PuzzleNotice,
 } from "@/lib/bindings";
+import { annotationChange, MAX_ANNOTATIONS, pack, unpack } from "./annotations";
 
 export const GOALS = [
   "Find the best move",
@@ -48,7 +50,9 @@ type FinishedRound = {
   // Only the teacher can have scores before publication.
   scores: Scores | null;
   published: boolean;
-  solution?: Game;
+  // Keep the starting position and UCI line, not a Game for every replay.
+  solution?: { fen: string; line: string };
+  revealed: boolean;
 };
 type Player = {
   name: string;
@@ -92,6 +96,8 @@ type Room = {
   rounds: Record<number, FinishedRound>;
   local: Solver | null;
   review: Game | null;
+  shapes: DrawShape[];
+  annotationOverflow: boolean;
   activeResults: number | null;
   roster(members: Member[]): void;
   show(visible: boolean): void;
@@ -101,6 +107,8 @@ type Room = {
   handle(id: number, attempt: PuzzleAttempt): void;
   finish(): void;
   reveal(ply: number): void;
+  draw(shapes: DrawShape[]): void;
+  shareSolution(round: number): void;
   share(round?: number): void;
   request(uci?: string): void;
   receive(notice: PuzzleNotice, followingBoard?: boolean): void;
@@ -110,24 +118,55 @@ type Room = {
 function solved(player: Player | Solver) {
   return "play" in player ? player.elapsed !== null : player.feedback === "solved";
 }
+function resultLabel(done: boolean, moves: number, mistakes: number, hints: number) {
+  if (done) return hints ? "Solved with hints" : mistakes ? "Solved after retry" : "Solved";
+  return moves || mistakes || hints ? "Unfinished" : "No attempt";
+}
 export function resultOf(player: Player | Solver | null | undefined) {
   if (!player) return;
-  if (solved(player))
-    return player.hints ? "Solved with hints" : player.mistakes ? "Solved after retry" : "Solved";
   const moves = "play" in player ? player.play.step : player.game.moves.length;
-  return moves || player.mistakes || player.hints ? "Unfinished" : "No attempt";
+  return resultLabel(solved(player), moves, player.mistakes, player.hints);
 }
+const points = (done: boolean, hints: number) => (done ? 10 : 0) - hints;
 export function pointsFor(player: Player | Solver) {
-  return (solved(player) ? 10 : 0) - player.hints;
+  return points(solved(player), player.hints);
+}
+// The wire row is small enough for ten students in one packet. Only the
+// counts are shared, never a student's private moves or future replies.
+export function puzzleDetails([id, moves, mistakes, hints, elapsed]: Scores[number]) {
+  const done = elapsed !== null;
+  return {
+    id,
+    attempts: moves + mistakes,
+    mistakes,
+    hints,
+    elapsed,
+    result: resultLabel(done, moves, mistakes, hints),
+    points: points(done, hints),
+  };
+}
+export function puzzleTime(ms: number) {
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 // A late publication changes the total once, regardless of publication order.
 // A null cell means unavailable, unlike a real zero earned for an unsolved puzzle.
 export function roundScores(rounds: Room["rounds"], round: number, ids: number[]) {
   const totals = new Map<number, number>();
-  for (const record of Object.values(rounds))
-    for (const [id, points] of record.scores ?? []) totals.set(id, (totals.get(id) ?? 0) + points);
-  const scores = new Map(rounds[round]?.scores);
-  return ids.map((id) => [id, scores.get(id) ?? null, totals.get(id) ?? null] as const);
+  const available = rounds[round]?.scores;
+  let hasResults = false;
+  for (const record of Object.values(rounds)) {
+    if (!record.scores) continue;
+    hasResults = true;
+    for (const [id, , , hints, elapsed] of record.scores)
+      totals.set(id, (totals.get(id) ?? 0) + points(elapsed !== null, hints));
+  }
+  const scores = new Map(available?.map((row) => [row[0], puzzleDetails(row).points]));
+  // A missing seat in a known round joined later. A missing round is unpublished.
+  return ids.map(
+    (id) =>
+      [id, available ? (scores.get(id) ?? 0) : null, hasResults ? (totals.get(id) ?? 0) : null] as const,
+  );
 }
 
 const blank = () => ({
@@ -146,6 +185,8 @@ const blank = () => ({
   rounds: {},
   local: null,
   review: null,
+  shapes: [],
+  annotationOverflow: false,
   activeResults: null,
 });
 
@@ -163,17 +204,12 @@ export function createPuzzleRoom(link: Link) {
       for (const seat of seats) send(seat.id, data, round);
     };
     const present = (scores: Scores) => scores.filter(([id]) => seats.some((s) => s.id === id));
-    const solution = (game: Game): PuzzleData => ({
-      kind: "solution",
-      fen: game.startFen,
-      line: game.moves.map((m) => m.uci).join(" "),
-    });
     const saveRound = (round: number, entry: FinishedRound) =>
       set((s) => ({ rounds: { ...s.rounds, [round]: entry } }));
-    const expired = () => {
+    const expired = (at = now()) => {
       const { phase, deadline } = get();
       if (phase !== "playing") return true;
-      if (deadline === null || now() < deadline) return false;
+      if (deadline === null || at < deadline) return false;
       get().finish();
       return true;
     };
@@ -212,7 +248,11 @@ export function createPuzzleRoom(link: Link) {
         remaining: deadline === null ? 0 : Math.max(1, Math.ceil(deadline - now())),
         closed,
       });
-      if (review) send(id, { kind: "review", motif, line: review.moves.map((m) => m.uci).join(" ") });
+      if (review) {
+        send(id, { kind: "review", motif, line: review.moves.map((m) => m.uci).join(" ") });
+        const { shapes } = get();
+        if (shapes.length) send(id, { kind: "drawings", ply: review.moves.length, marks: shapes.map(pack) });
+      }
     }
     function update(id: number, p: Player) {
       set((s) => ({ players: { ...s.players, [id]: p } }));
@@ -238,7 +278,8 @@ export function createPuzzleRoom(link: Link) {
           for (const [key, entry] of Object.entries(get().rounds)) {
             const scores = entry.published && entry.scores ? present(entry.scores) : null;
             send(seat.id, { kind: "recap", scores }, Number(key));
-            if (entry.solution) send(seat.id, solution(entry.solution), Number(key));
+            if (entry.revealed && entry.solution)
+              send(seat.id, { kind: "solution", ...entry.solution, notify: false }, Number(key));
           }
         }
       },
@@ -300,6 +341,8 @@ export function createPuzzleRoom(link: Link) {
         }
       },
       handle(id, { round, seq, step, action }) {
+        // Grade at receipt. Processing a last-millisecond solve can cross the deadline.
+        const received = now();
         const p = get().players[id];
         if (
           !p ||
@@ -308,7 +351,7 @@ export function createPuzzleRoom(link: Link) {
           round !== get().round ||
           step !== p.play.step ||
           seq <= p.seq ||
-          expired()
+          expired(received)
         )
           return;
         if (action.kind === "hint") {
@@ -330,19 +373,32 @@ export function createPuzzleRoom(link: Link) {
           play,
           mark: correct ? "" : p.mark,
           mistakes: p.mistakes + Number(!correct),
-          elapsed: result === "solved" ? Math.round(now() - p.joined) : null,
+          elapsed: result === "solved" ? Math.round(received - p.joined) : null,
         });
         send(id, { kind: "answer", seq, step, correct, reply });
       },
       finish() {
-        if (!get().source || get().phase !== "playing") return;
+        const { source, phase } = get();
+        if (!source || phase !== "playing") return;
         clearTimeout(timer);
         // Only finishing awards points. Publishing and reviewing are optional.
         const scores: Scores = [];
         for (const [key, player] of Object.entries(get().players)) {
-          if (!player.left) scores.push([Number(key), pointsFor(player)]);
+          if (!player.left)
+            scores.push([
+              Number(key),
+              Math.ceil(player.play.step / 2),
+              player.mistakes,
+              player.hints,
+              player.elapsed,
+            ]);
         }
-        saveRound(get().round, { scores, published: false });
+        saveRound(get().round, {
+          scores,
+          published: false,
+          revealed: false,
+          solution: { fen: source.fen, line: source.line.join(" ") },
+        });
         set({ phase: "ended", deadline: null });
         publish({ kind: "stop" });
       },
@@ -350,15 +406,23 @@ export function createPuzzleRoom(link: Link) {
         const { source, phase, motif } = get();
         if (!source || phase !== "ended" || ply < 0 || ply > source.line.length) return;
         const moves = source.line.slice(0, ply);
-        const { round, rounds } = get();
-        const entry = rounds[round];
-        if (entry && !entry.solution) {
-          const game = solutionGame(source.fen, source.line);
-          saveRound(round, { ...entry, solution: game });
-          publish(solution(game));
-        }
-        set({ review: solutionGame(source.fen, moves) });
+        get().shareSolution(get().round);
+        set({ review: solutionGame(source.fen, moves), shapes: [], annotationOverflow: false });
         publish({ kind: "review", line: moves.join(" "), motif });
+      },
+      shareSolution(round) {
+        const entry = get().rounds[round];
+        if (!entry?.solution || entry.revealed) return;
+        saveRound(round, { ...entry, revealed: true });
+        publish({ kind: "solution", ...entry.solution, notify: true }, round);
+      },
+      draw(next) {
+        const { source, review, shapes } = get();
+        if (!source || !review) return;
+        const change = annotationChange(shapes, next);
+        set(change);
+        if (!change.annotationOverflow)
+          publish({ kind: "drawings", ply: review.moves.length, marks: change.shapes.map(pack) });
       },
       share(round = get().round) {
         const entry = get().rounds[round];
@@ -393,7 +457,7 @@ export function createPuzzleRoom(link: Link) {
         const entry = rounds[round];
         if (data.kind === "recap") {
           if (entry || (round >= get().round && phase === "playing")) return;
-          saveRound(round, { scores: data.scores ?? null, published: data.scores != null });
+          saveRound(round, { scores: data.scores ?? null, published: data.scores != null, revealed: false });
           return;
         }
         if (data.kind === "results") {
@@ -404,7 +468,8 @@ export function createPuzzleRoom(link: Link) {
         if (data.kind === "solution") {
           if (!entry || entry.solution || !data.line) return;
           try {
-            saveRound(round, { ...entry, solution: solutionGame(data.fen, data.line.split(" ")) });
+            solutionGame(data.fen, data.line.split(" "));
+            saveRound(round, { ...entry, revealed: true, solution: { fen: data.fen, line: data.line } });
           } catch {
             // An invalid solution cannot replace the live board.
           }
@@ -467,7 +532,7 @@ export function createPuzzleRoom(link: Link) {
             if (phase !== "playing") return;
             clearTimeout(timer);
             patch({ locked: true, allowed: false, mark: "", pending: null });
-            saveRound(round, { scores: null, published: false });
+            saveRound(round, { scores: null, published: false, revealed: false });
             set({ phase: "ended", deadline: null });
             return;
           case "review":
@@ -475,11 +540,23 @@ export function createPuzzleRoom(link: Link) {
               try {
                 set({
                   review: solutionGame(local.game.startFen, data.line ? data.line.split(" ") : []),
+                  shapes: [],
+                  annotationOverflow: false,
                   motif: data.motif,
                 });
               } catch {
                 return;
               }
+            }
+            return;
+          case "drawings":
+            if (
+              phase === "ended" &&
+              get().review?.moves.length === data.ply &&
+              data.marks.length <= MAX_ANNOTATIONS &&
+              data.marks.every((m) => Number.isInteger(m) && m >= 0 && m < 1 << 14)
+            ) {
+              set({ shapes: data.marks.map(unpack) });
             }
             return;
         }

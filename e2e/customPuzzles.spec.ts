@@ -77,6 +77,21 @@ test("at the smallest window (900 × 600) the editor's piece rows and buttons fi
   expect(await editorBoardProblems(page)).toEqual([]);
 });
 
+test("undoes removing, moving and placing a piece while setting up a puzzle", async ({ page }) => {
+  await openMadeByYou(page);
+  await page.getByRole("button", { name: "New puzzle" }).click();
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeDisabled();
+  await dragFromPalette(page, "White king", "g1");
+  await dragMove(page, "g1", "g2");
+  await dragOffBoard(page, "g2", panel(page));
+  await expect(boardFen(page)).toHaveAttribute("data-fen", "8/8/8/8/8/8/8/8");
+  for (const fen of ["8/8/8/8/8/8/6K1/8", "8/8/8/8/8/8/8/6K1", "8/8/8/8/8/8/8/8"]) {
+    await undo.click();
+    await expect(boardFen(page)).toHaveAttribute("data-fen", fen);
+  }
+  await expect(undo).toBeDisabled();
+});
 test.describe("create your own puzzle", () => {
   test("set up by dragging, record the solution, name it, save, see it listed, try it, edit it, delete it", async ({
     page,

@@ -1,9 +1,7 @@
 /** A session lives across page changes and ends when we leave or lose the connection. */
 
-import type { DrawShape } from "@lichess-org/chessground/draw";
 import { notifications } from "@mantine/notifications";
 import { Channel } from "@tauri-apps/api/core";
-import { makeSquare, parseSquare } from "chessops/util";
 import { create } from "zustand";
 import { useRoundEditor } from "@/features/customPuzzles/customPuzzlesStore";
 import { playableLine } from "@/features/game/boardView";
@@ -29,9 +27,11 @@ import {
   type SessionPosition,
 } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
+import { ROOM_LIFE_MS } from "../../../workers/online-relay/src/protocol";
+import { MAX_ANNOTATIONS, pack, unpack } from "./annotations";
 import type { FreeBoard } from "./freeBoard";
 import { createPuzzleRoom, GOALS } from "./puzzleRoom";
-import { assignedColours, MAX_ANNOTATIONS, switchTab, useSessionStore } from "./sessionStore";
+import { assignedColours, switchTab, useSessionStore } from "./sessionStore";
 
 type Thread = "group" | number;
 interface Session {
@@ -41,6 +41,7 @@ interface Session {
   people: Participant_Serialize[];
   error: string | null;
   showCode: boolean;
+  expiresAt: number | null;
   muted: boolean;
   thread: Thread | null;
   unread: Thread[];
@@ -54,6 +55,7 @@ const initial: Session = {
   people: [],
   error: null,
   showCode: false,
+  expiresAt: null,
   muted: false,
   thread: null,
   unread: [],
@@ -150,25 +152,6 @@ function snapshot(tab = useSessionStore.getState().tab): SessionPosition {
     score: legal && shareEval ? proper.score : null,
     quality: legal && shareMarks ? proper.quality : null,
   };
-}
-
-// Only coordinates and a known colour cross the connection. The two
-// six-bit square numbers are equal for a circle. a1 is 0 and h8 is 63.
-const brushes = ["green", "red", "blue", "yellow"];
-function pack({ orig, dest, brush }: DrawShape): number {
-  const from = parseSquare(orig);
-  const to = parseSquare(dest ?? orig);
-  const colour = brushes.indexOf(brush ?? "green");
-  if (from === undefined || to === undefined || colour < 0) throw new Error("Invalid drawing");
-  return (colour << 12) | (from << 6) | to;
-}
-
-function unpack(value: number): DrawShape {
-  const orig = makeSquare((value >> 6) & 63);
-  const dest = makeSquare(value & 63);
-  const brush = brushes[value >> 12];
-  if (!brush) throw new Error("Invalid drawing");
-  return orig === dest ? { orig, brush } : { orig, dest, brush };
 }
 
 function follow(position: SessionPosition, annotations: number[], previous: boolean) {
@@ -289,7 +272,17 @@ function announcePuzzle(
 ) {
   const after = usePuzzleRoom.getState();
   if (after === before) return;
-  if (notice.data.kind === "recap" || notice.data.kind === "solution") return;
+  if (notice.data.kind === "recap" || notice.data.kind === "drawings") return;
+  if (notice.data.kind === "solution") {
+    if (notice.data.notify)
+      notifySession(
+        "Puzzles",
+        notice.round === after.round && after.phase === "ended"
+          ? "The teacher revealed the solution."
+          : `Puzzle ${notice.round} solution revealed.`,
+      );
+    return;
+  }
   if (notice.data.kind === "results") {
     // Keep the student's current conversation, replay or live puzzle in front.
     if (
@@ -317,8 +310,6 @@ function announcePuzzle(
     }
   } else if (before.phase === "playing" && after.phase === "ended") {
     notifySession("Puzzles", "Round complete.");
-  } else if (!before.review && after.review) {
-    notifySession("Puzzles", "The teacher revealed the solution.");
   } else if (before.local?.feedback !== "solved" && after.local.feedback === "solved") {
     notifySession("Puzzles", "Puzzle solved!");
   } else if (before.local?.allowed !== after.local.allowed) {
@@ -382,7 +373,11 @@ export function openSession(code: string | null) {
         return;
       }
       if (event.type === "created") {
-        useClassroom.setState({ code: event.code, showCode: true });
+        useClassroom.setState({
+          code: event.code,
+          showCode: true,
+          expiresAt: performance.now() + ROOM_LIFE_MS,
+        });
         return;
       }
       if (event.type === "attempt") {

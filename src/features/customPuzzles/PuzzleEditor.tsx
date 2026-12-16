@@ -188,6 +188,17 @@ function PositionStep({
             onPick={(code) => store().pick(code)}
             tools={
               <>
+                <Tooltip label="Undo" openDelay={400}>
+                  <ActionIcon
+                    variant="default"
+                    size={30}
+                    aria-label="Undo"
+                    disabled={!draft.past.length}
+                    onClick={() => store().undoSetup()}
+                  >
+                    <IconArrowBack size={16} />
+                  </ActionIcon>
+                </Tooltip>
                 <Button
                   size="xs"
                   variant="default"

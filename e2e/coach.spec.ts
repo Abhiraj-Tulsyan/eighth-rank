@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { clickMove, expectMoves, openApp, playMoves } from "./helpers";
+import { clickMove, expectMoves, openAnalysisLoadDialog, openApp, playMoves } from "./helpers";
 
 /**
  * The safety view and the coach, in a real browser. The engine here is the
@@ -76,8 +76,7 @@ test.describe("safety view", () => {
   test("on the analysis board it looks after the side at the bottom", async ({ page }) => {
     await openApp(page);
     await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
-    await page.getByRole("button", { name: "Load" }).click();
-    const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+    const dialog = await openAnalysisLoadDialog(page);
     await dialog.getByLabel("FEN or PGN").fill(THREATENED);
     await dialog.getByRole("button", { name: "Load" }).click();
     await expect(dialog).toBeHidden();
@@ -135,8 +134,7 @@ test.describe("coach", () => {
   test("on the analysis board, right after the move looked at", async ({ page }) => {
     await openApp(page);
     await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
-    await page.getByRole("button", { name: "Load" }).click();
-    const dialog = page.getByRole("dialog", { name: "Load a position or game" });
+    const dialog = await openAnalysisLoadDialog(page);
     await dialog.getByLabel("FEN or PGN").fill(FEN);
     await dialog.getByRole("button", { name: "Load" }).click();
     await expect(dialog).toBeHidden();
