@@ -943,13 +943,21 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
         await waitForText(a, "session-status", ply % 2 ? "White to move" : "Black to move");
       }
       const apps = [a, b, c];
-      const settled = async (app: App, square: string) => {
+      // Qxe5+ and Nxe5 share a square. The old badge can survive a frame
+      // while the new position is still showing the previous score.
+      const settled = async (app: App, position: string, square: string) => {
+        await board(app, position);
+        await app
+          .$(
+            '[data-testid="eval-bar"][aria-valuetext]:not([aria-valuetext="…"]):not([title="Last completed evaluation"])',
+          )
+          .waitForExist({ timeout: 20000 });
         await app
           .$(`[data-testid="board"] [data-quality][data-square="${square}"]`)
           .waitForExist({ timeout: 20000 });
       };
       for (const app of apps) {
-        await settled(app, "e5");
+        await settled(app, "r1bqkbnr/pppp1ppp/8/4n3/4P3/8/PPPP1PPP/RNB1KBNR", "e5");
         // Record every change. Polling for the final result alone misses
         // the brief jump to 50% between two settled evaluations.
         await app.execute(() => {
@@ -971,7 +979,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickSquares(a, "d2", "d4");
       const history: string[][] = [];
       for (const app of apps) {
-        await settled(app, "d4");
+        await settled(app, "r1bqkbnr/pppp1ppp/8/4n3/3PP3/8/PPP2PPP/RNB1KBNR", "d4");
         history.push(
           await app.execute(
             () =>
