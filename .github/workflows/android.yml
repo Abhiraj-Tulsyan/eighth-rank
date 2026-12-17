@@ -14,20 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  emulator:
-    # A release branch push already runs the full suite on this repository.
-    # Forks always use the PR job and receive no credentials.
+  build:
+    # Release pushes already run all three versions. Fork PRs always run.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'release/')
-    name: Android (${{ (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')) && 'full' || 'smoke' }}, API 36)
+    name: Build Android debug APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       FULL: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/') }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       VITE_ANDROID_LOCAL: "1"
       APK: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      versions: ${{ steps.plan.outputs.versions }}
     steps:
+      - id: plan
+        name: Select emulator versions
+        run: |
+          if [[ "$FULL" == true ]]; then
+            echo 'mode=full' >> "$GITHUB_OUTPUT"
+            echo 'versions=[14,15,16]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'mode=smoke' >> "$GITHUB_OUTPUT"
+            echo 'versions=[16]' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -36,21 +48,23 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Set up JDK 21, Android SDK and KVM
+      - name: Set up JDK 21, Android SDK and NDK
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           javac -version
-          sudo chmod 666 /dev/kvm
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" \
-            "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          if ! grep -q 'Pkg.Revision=24.0' "$ANDROID_HOME/cmdline-tools/latest/source.properties"; then
+            sdkmanager "cmdline-tools;24.0"
+            export PATH="$ANDROID_HOME/cmdline-tools/24.0/bin:$PATH"
+          fi
+          sdkmanager \
+            "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-          printf '%s\n' "$JAVA_HOME/bin" "$ANDROID_HOME/cmdline-tools/latest/bin" \
-            "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
       - run: rustup target add x86_64-linux-android aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
@@ -68,16 +82,64 @@ jobs:
           else
             pnpm tauri android build --debug --apk --target x86_64 --features online-test --ci
           fi
-          cp "$APK" "$RUNNER_TEMP/local.apk"
+          mkdir "$RUNNER_TEMP/android-tests"
+          cp "$APK" "$RUNNER_TEMP/android-tests/local.apk"
       - name: Build local voice service and Play debug APK
         if: env.FULL == 'true'
         run: |
           cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
+          cp src-tauri/target/debug/fake-realtime "$RUNNER_TEMP/android-tests/"
           VITE_ANDROID_PLAY=1 pnpm tauri android build --debug --apk --target x86_64 --features online-test --ci
-          cp "$APK" "$RUNNER_TEMP/play.apk"
-      - name: Play, restore and Stockfish on one emulator
-        if: env.FULL != 'true'
-        run: bash scripts/android-emulators.sh smoke "$RUNNER_TEMP/local.apk"
-      - name: Multiplayer, chat, calls, UI and parental controls on two emulators
-        if: env.FULL == 'true'
-        run: bash scripts/android-emulators.sh full "$RUNNER_TEMP/local.apk" "$RUNNER_TEMP/play.apk"
+          cp "$APK" "$RUNNER_TEMP/android-tests/play.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug
+          path: ${{ runner.temp }}/android-tests/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  emulator:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        android: ${{ fromJSON(needs.build.outputs.versions) }}
+    name: Android ${{ matrix.android }} emulator (${{ needs.build.outputs.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      MODE: ${{ needs.build.outputs.mode }}
+      OS_VERSION: ${{ matrix.android }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-debug
+          path: ${{ runner.temp }}/android-tests
+      - name: Install emulator and enable KVM
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sudo chown "$USER" /dev/kvm
+          api=$((OS_VERSION + 20))
+          sdkmanager "platform-tools" "emulator" "system-images;android-$api;google_apis;x86_64"
+          echo "ANDROID_API=$api" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" "$ANDROID_HOME/cmdline-tools/latest/bin" \
+            "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Test on fresh emulators with local multiplayer and voice
+        run: |
+          dir="$RUNNER_TEMP/android-tests"
+          if [[ "$MODE" == full ]]; then
+            install -Dm755 "$dir/fake-realtime" src-tauri/target/debug/fake-realtime
+          fi
+          bash scripts/android-emulators.sh "$MODE" "$dir/local.apk" "$dir/play.apk"

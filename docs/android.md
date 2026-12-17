@@ -124,7 +124,8 @@ that emulator and choose the original navigation mode in Android Settings.
 
 [Android](../.github/workflows/android.yml) runs Play, restore and Stockfish on
 one API 36 emulator for ordinary branch pushes. PRs, release branches and
-manual runs use the full suite. The release branch push covers its PR once.
+manual runs build the debug APKs once, then run the full suite in parallel
+on Android 14, 15 and 16. A release branch push covers its PR once.
 The full run builds ARM64 and x86-64 debug code, tests two x86-64 emulators
 against a local Worker and local voice service, runs the UI cases and
 installs a separate Play debug build for parental controls. The workflow

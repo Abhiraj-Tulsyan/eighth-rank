@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Run local-only debug builds on fresh, disposable API 36 devices.
+# Run local-only debug builds on fresh, disposable devices.
 set -euo pipefail
 mode=${1:?Pass smoke or full}
 [[ "$mode" == smoke || "$mode" == full ]] || exit 2
 apk=${2:?Pass the local test APK}
 if [[ "$mode" == full ]]; then play=${3:?Pass the Play test APK}; fi
 avd=Eighth_Rank_UI_Tests
+api=${ANDROID_API:-36}
+[[ "$api" =~ ^(34|35|36)$ ]] || exit 2
 work=$(mktemp -d)
 export ANDROID_AVD_HOME="$work/avd"
 export ANDROID_TEST_SERIAL=${ANDROID_TEST_SERIAL:-emulator-5582}
@@ -19,7 +21,7 @@ cleanup() {
 }
 trap cleanup EXIT
 echo no | avdmanager create avd --name "$avd" --device pixel_6 \
-    --package 'system-images;android-36;google_apis;x86_64'
+    --package "system-images;android-$api;google_apis;x86_64"
 boot() {
     local serial=$1
     [[ "$serial" =~ ^emulator-[0-9]+$ ]] || exit 2
