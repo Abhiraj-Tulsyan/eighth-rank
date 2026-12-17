@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { nativeOnline, type OnlineBackend } from "@/features/online/backend";
+import { canCommunicate, lockedMessage } from "@/lib/family";
 
 export type UpdateStatus = "current" | "available" | "preview";
 // Rust disables both send commands in Android debug builds (offline.rs).
@@ -21,11 +22,24 @@ export async function requestUpdate(
 export function phoneOnline(
   base: OnlineBackend = nativeOnline,
   permission = () => invoke<void>("call_permission"),
+  allowed = canCommunicate,
 ): OnlineBackend {
   return {
     ...base,
+    async chat(id, action) {
+      if (!allowed() && (action === "invite" || action === "accept")) throw Error(lockedMessage);
+      return base.chat(id, action);
+    },
+    async send(id, message) {
+      if (message.type === "chat" && !allowed()) throw Error(lockedMessage);
+      return base.send(id, message);
+    },
     async call(id, action) {
-      if (action === "talk" || action === "accept" || action === "voiceOn") await permission();
+      if (action === "talk" || action === "accept" || action === "voiceOn") {
+        if (!allowed()) throw Error(lockedMessage);
+        await permission();
+        if (!allowed()) throw Error(lockedMessage);
+      }
       return base.call(id, action);
     },
   };

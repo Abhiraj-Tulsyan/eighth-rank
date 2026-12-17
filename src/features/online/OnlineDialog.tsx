@@ -3,6 +3,7 @@ import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { ExternalLink } from "@/app/ExternalLink";
 import { useUpdateStore } from "@/features/updates/updateStore";
+import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { CreateGame } from "./CreateGame";
 import { JoinGame } from "./JoinGame";
 import { gateMessage } from "./messages";
@@ -66,6 +67,7 @@ function Refused() {
  * "5+3, you play Black" and Join). The dialog closes when the game starts.
  */
 export function OnlineDialog({ phone = false }: { phone?: boolean }) {
+  const sharing = useFamily(allowed);
   const opened = useOnlineStore((s) => s.dialogOpen);
   const close = useOnlineStore((s) => s.closeDialog);
   const gate = useOnlineStore((s) => s.gate);
@@ -105,6 +107,11 @@ export function OnlineDialog({ phone = false }: { phone?: boolean }) {
         ))}
       {gate.kind === "open" && (
         <Stack gap="md">
+          {phone && !sharing && !busy && (
+            <Text c="dimmed" size="sm">
+              {lockedMessage}
+            </Text>
+          )}
           <SegmentedControl
             fullWidth
             aria-label="Create or join"

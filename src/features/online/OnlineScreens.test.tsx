@@ -16,6 +16,7 @@ import { setAudioBackend } from "@/features/sound/player";
 import { setUpdaterBackend } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
 import { setClipboardWriter } from "@/lib/clipboard";
+import { unanswered, useFamily } from "@/lib/family";
 import { setLinkOpener } from "@/lib/links";
 import { mockAppCommands } from "@/test/appCommands";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
@@ -1065,6 +1066,25 @@ describe("the chat", () => {
     // There is no Mute any more: End chat is the way out.
     expect(screen.queryByTestId("online-chat-mute")).toBeNull();
     expect(hooks.sent()).toEqual([]);
+  });
+
+  it("keeps a restored board hidden until age and the first safety reminder are settled", async () => {
+    await openApp();
+    await startGame();
+    await openChat();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await screen.findByTestId("online-return");
+    useFamily.setState(unanswered, true);
+    renderWithMantine(<OnlineAlerts playing openPlay={() => {}} />);
+    await friendDoes(() => hooks.friendChats("Your turn"));
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    act(() => useFamily.setState({ age: "child" }));
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    expect(oneBoard().session?.chat.unread).toBe(1);
+    act(() => useFamily.setState({ safety: true }));
+    expect(await screen.findByTestId("phone-online-alert")).toBeVisible();
   });
 
   it("phone alerts leave unread game messages alone during a live classroom", async () => {

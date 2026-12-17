@@ -4,11 +4,11 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [0.9.1] — 2026-12-17
+## [0.9.2] — 2026-12-18
 
 ### Required
 
-- Finish live games and classes before updating. Use 0.9.1 on every device
+- Finish live games and classes before updating. Use 0.9.2 on every device
   for Online and Sessions. The puzzle scoreboard now shares points separately
   from the teacher's private notes.
 

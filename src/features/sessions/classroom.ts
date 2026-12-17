@@ -1,3 +1,4 @@
+import { canCommunicate } from "@/lib/family";
 /** A session lives across page changes and ends when we leave or lose the connection. */
 
 import { notifications } from "@mantine/notifications";
@@ -105,6 +106,7 @@ export const usePuzzleRoom = createPuzzleRoom({
 });
 
 export function openChat(thread: Thread | null) {
+  if (thread !== null && !canCommunicate()) return;
   const { me, people, unread } = useClassroom.getState();
   if (
     typeof thread === "number" &&
@@ -119,6 +121,7 @@ export function muteGroup(mute: boolean) {
 }
 
 export function sendChat(draft: string) {
+  if (!canCommunicate()) return false;
   const { thread, phase, me, muted, lastChat } = useClassroom.getState();
   const text = chatToSend(draft);
   const now = performance.now();
@@ -340,7 +343,7 @@ export function openSession(code: string | null, mobile = false) {
       if (event.type === "ended") return leaveSession(event.message);
       if (event.type === "muted") {
         const { me, muted } = useClassroom.getState();
-        if (me !== 0 && muted !== event.muted)
+        if (me !== 0 && muted !== event.muted && canCommunicate())
           notifySession("Session chat", event.muted ? "Group chat muted." : "Group chat open.");
         useClassroom.setState({ muted: event.muted });
         return;
@@ -358,6 +361,10 @@ export function openSession(code: string | null, mobile = false) {
           (to !== null && ((from !== me && to !== me) || (from !== 0 && to !== 0)))
         )
           return;
+        if (!canCommunicate()) {
+          if (from !== me) notifySession("Session chat", "New message. Chat is off in Parent controls.");
+          return;
+        }
         const mine = from === me;
         const thread: Thread = to === null ? "group" : mine ? to : from;
         const name = from === 0 ? "Teacher" : sessionStudentName(people, from);

@@ -42,6 +42,7 @@ import onlineClasses from "@/features/online/Online.module.css";
 import { RoomCode } from "@/features/online/RoomCode";
 import classes from "@/features/puzzles/PuzzlesPage.module.css";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { HOUR } from "../../../workers/online-relay/src/protocol";
 import { MAX_ANNOTATIONS } from "./annotations";
 import { leaveSession, openSession, sessionStudentName, useClassroom, usePuzzleRoom } from "./classroom";
@@ -62,6 +63,7 @@ export function SessionsPage({ studentOnly = false, onBack }: SessionProps) {
 }
 
 function SessionsStart({ studentOnly, onBack }: SessionProps) {
+  const sharing = useFamily(allowed);
   const { phase, error } = useClassroom();
   const name = useSettingsStore((s) => s.settings.playerName);
   const [input, setInput] = useState("");
@@ -93,6 +95,7 @@ function SessionsStart({ studentOnly, onBack }: SessionProps) {
         <Title order={2}>Sessions</Title>
       )}
       <Text size="sm" c="dimmed">
+        {!sharing && <>{lockedMessage} </>}
         {name ? (
           <>
             Everyone in the session will see you as <bdi>{name}</bdi>.

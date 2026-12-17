@@ -14,9 +14,11 @@ import { IconMessage, IconMessages } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 import { CHAT_GAP_MS, chatLeft, fitChat } from "@/features/online/chat";
 import classes from "@/features/online/Online.module.css";
+import { allowed, useFamily } from "@/lib/family";
 import { muteGroup, openChat, sendChat, sessionStudentName, useClassroom } from "./classroom";
 
 export function ChatButton({ id }: { id?: number }) {
+  const sharing = useFamily(allowed);
   const { me, people, unread, mobile } = useClassroom();
   if (id !== undefined && (id === me || (id !== 0 && me !== 0))) return null;
   const thread = id ?? "group";
@@ -34,6 +36,7 @@ export function ChatButton({ id }: { id?: number }) {
           variant={id === undefined && !mobile ? "default" : "subtle"}
           color={id === undefined && !mobile ? undefined : "gray"}
           aria-label={label}
+          disabled={!sharing}
           data-testid={`chat-open-${thread}`}
           data-unread={unread.includes(thread) || undefined}
           onClick={() => openChat(thread)}

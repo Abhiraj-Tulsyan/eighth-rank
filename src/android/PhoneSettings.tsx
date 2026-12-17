@@ -20,8 +20,10 @@ import { BoardSoundSettings } from "@/features/settings/BoardSoundSettings";
 import { GameSettings } from "@/features/settings/GameSettings";
 import { PlayerNameSetting } from "@/features/settings/PlayerNameSetting";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import { useFamily } from "@/lib/family";
 import { openLink, PRIVACY_URL, RELEASES_URL, SUPPORT_URL } from "@/lib/links";
 import classes from "./AndroidApp.module.css";
+import { ParentControls } from "./FamilyControls";
 import { directReports, requestUpdate, type UpdateStatus } from "./phoneServices";
 
 export function EvaluationSwitches() {
@@ -185,10 +187,22 @@ export function FeedbackReminder({ reminder, close }: { reminder: Reminder; clos
 }
 
 export function PhoneSettings({ available = false }: { available?: boolean }) {
+  const child = useFamily((s) => s.age === "child");
   const playing = useOnlineStore(onlineBusy);
   const session = useSessionInProgress();
   const inCall = useCallStore((s) => !!voiceElsewhere(s.calls, ""));
   const blocked = playing || session || inCall;
+  // Calls and chats can survive the last move, even with the local microphone paused.
+  const callOpen = useCallStore(
+    (s) => child && Object.values(s.calls).some(({ view }) => view && view.phase !== "idle"),
+  );
+  const chatOpen = useOnlineStore(
+    (s) =>
+      child &&
+      Object.values(s.boards).some(
+        ({ chatConsent }) => chatConsent?.phase === "open" || chatConsent?.phase === "inviting",
+      ),
+  );
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -230,6 +244,7 @@ export function PhoneSettings({ available = false }: { available?: boolean }) {
       <Stack gap={0}>
         <Title order={2}>Settings</Title>
         {saveError && <Alert color="red">{saveError}</Alert>}
+        {child && <ParentControls busy={blocked || callOpen || chatOpen} />}
         <PlayerNameSetting compact />
         <BoardSoundSettings compact />
         <Paper withBorder p="md">

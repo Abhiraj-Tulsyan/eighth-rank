@@ -43,3 +43,22 @@ it("only starts an available Play update after a deliberate request", async () =
   await expect(requestUpdate(true, idle, failed)).rejects.toThrow("offline");
   expect(failed.mock.calls).toEqual([[false]]);
 });
+
+it("a locked phone can decline requests but cannot start, accept or send, even via an alert", async () => {
+  const call = vi.fn(async () => {});
+  const chat = vi.fn(async () => {});
+  const send = vi.fn();
+  const permission = vi.fn();
+  const api = phoneOnline({ ...nativeOnline, call, chat, send }, permission, () => false);
+  for (const action of ["talk", "accept", "voiceOn"] as const)
+    await expect(api.call("game", action)).rejects.toThrow("Parent controls");
+  for (const action of ["invite", "accept"] as const)
+    await expect(api.chat("game", action)).rejects.toThrow("Parent controls");
+  await expect(api.send("game", { type: "chat", text: "hello" })).rejects.toThrow("Parent controls");
+  expect(send).not.toHaveBeenCalled();
+  expect(permission).not.toHaveBeenCalled();
+  await api.chat("game", "decline");
+  await api.call("game", "decline");
+  expect(call.mock.calls).toEqual([["game", "decline"]]);
+  expect(chat.mock.calls).toEqual([["game", "decline"]]);
+});

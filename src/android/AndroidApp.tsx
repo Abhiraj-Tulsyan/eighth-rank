@@ -67,7 +67,9 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands } from "@/lib/bindings";
+import { loadFamily, useFamily } from "@/lib/family";
 import classes from "./AndroidApp.module.css";
+import { AgeQuestion, useOnlineEntry } from "./FamilyControls";
 import { MoveSpeech } from "./MoveSpeech";
 import { OnlineAlerts } from "./OnlineAlerts";
 import { PhoneAnalysis, usePhoneAnalysis } from "./PhoneAnalysis";
@@ -92,7 +94,7 @@ function newGame() {
   useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
 }
 
-function OnlineChoice() {
+function OnlineChoice({ enter }: { enter: (go: () => void) => void }) {
   // A result may still be waiting for relay confirmation. Keep that game
   // attached, but only count boards on which play is still possible.
   const callId = useCallStore((s) =>
@@ -113,19 +115,21 @@ function OnlineChoice() {
         type="button"
         data-testid="online-open"
         aria-label={playing ? `Online, ${playing} active ${playing === 1 ? "game" : "games"}` : undefined}
-        onClick={() => {
-          const store = useOnlineStore.getState();
-          if (callId && store.order.includes(callId)) {
-            store.show(callId);
-            void store.returnToGame();
-          } else if (onlineGameInProgress(store)) void store.returnToGame();
-          else if (store.kept.some((k) => !k.running)) setRestore(true);
-          else {
-            // A hidden board may have ended while the player was elsewhere.
-            for (const id of store.order) void store.leave(id);
-            store.openDialog();
-          }
-        }}
+        onClick={() =>
+          enter(() => {
+            const store = useOnlineStore.getState();
+            if (callId && store.order.includes(callId)) {
+              store.show(callId);
+              void store.returnToGame();
+            } else if (onlineGameInProgress(store)) void store.returnToGame();
+            else if (store.kept.some((k) => !k.running)) setRestore(true);
+            else {
+              // A hidden board may have ended while the player was elsewhere.
+              for (const id of store.order) void store.leave(id);
+              store.openDialog();
+            }
+          })
+        }
       >
         <IconWorld />
         {callId && !playing ? "Call" : "Online"}
@@ -197,6 +201,7 @@ function Play({ analyse }: { analyse: () => void }) {
   );
 }
 function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }) {
+  const { enter, prompt } = useOnlineEntry();
   const store = useGameStore();
   const { game, pendingPromotion } = store;
   const [ply, setPly] = useState<number | null>(null);
@@ -361,8 +366,9 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
               </button>
               {onlineEnabled && (
                 <>
-                  <OnlineChoice />
-                  <button type="button" onClick={join}>
+                  {prompt}
+                  <OnlineChoice enter={enter} />
+                  <button type="button" onClick={() => enter(join)}>
                     <IconChalkboard />
                     Sessions
                   </button>
@@ -725,6 +731,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
 }
 
 export function AndroidApp() {
+  const ask = useFamily((s) => s.age === null);
   const [page, setPage] = useState<Page>("Play");
   const [reminder, setReminder] = useState<Awaited<ReturnType<typeof reminderOnLaunch>>>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -748,6 +755,7 @@ export function AndroidApp() {
       const [engines] = await Promise.all([
         commands.enginesList().catch(() => []),
         useSettingsStore.getState().load("android"),
+        loadFamily(),
       ]);
       if (!active) return;
       useAppStore.setState({ engines });
@@ -792,7 +800,8 @@ export function AndroidApp() {
         </div>
       ) : (
         <>
-          {reminder && <FeedbackReminder reminder={reminder} close={() => setReminder(null)} />}
+          {ask && <AgeQuestion />}
+          {!ask && reminder && <FeedbackReminder reminder={reminder} close={() => setReminder(null)} />}
           {onlineEnabled && <OnlineAlerts playing={page === "Play"} openPlay={() => setPage("Play")} />}
           {onlineEnabled && <OnlineDialog phone />}
           <main data-android-page={page.toLowerCase()}>

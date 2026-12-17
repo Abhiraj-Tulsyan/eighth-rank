@@ -10,8 +10,24 @@ Windows, macOS or Linux. Android students can switch boards, play an
 assigned colour, solve puzzles and follow published scores. A student's
 individual attempts, mistakes, hints and time remain private to the teacher.
 
-For a release build on Linux, complete the setup below and run
-`pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci`.
+Build the two Android distributions separately. The Google Play build
+asks once whether the player is 13 or older. Players under 13 see a safety
+reminder before first going online. A parent can allow chat and voice calls
+in Settings using a local six-digit PIN. The app stores a salted verifier
+and the preference in the existing settings table. On a shared phone the
+choice applies to all users of the installation.
+
+```sh
+pnpm tauri android build --apk --target aarch64 x86_64 --ci
+VITE_ANDROID_PLAY=1 pnpm tauri android build --aab --target aarch64 x86_64 --ci
+```
+
+For the Play-specific test, install the APK from
+`VITE_ANDROID_PLAY=1 pnpm android:local` on the disposable emulators on
+ports 5582 and 5584. Build the local fake voice service as described below.
+Run `node scripts/android-family.mjs`. It clears both debug profiles,
+checks both age paths and uses the local relay to test invitations and calls.
+
 Sign the APK and Play upload bundle separately outside the source tree.
 Verify the APK signature and signer before distributing it.
 

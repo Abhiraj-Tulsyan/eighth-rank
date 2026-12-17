@@ -7,6 +7,7 @@ import { useOnlineStore, yourMove } from "@/features/online/onlineStore";
 import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
+import { useFamily } from "@/lib/family";
 import classes from "./AndroidApp.module.css";
 
 type BoardAlert = { id: GameId; kind: "invite" | "message" | "move" };
@@ -16,6 +17,7 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
   const [notice, setNotice] = useState<BoardAlert | null>(null);
   // Play stays on the classroom until the student leaves. Never mark a
   // hidden chat as read while the classroom owns the Play screen.
+  const ready = useFamily((s) => s.age === "older" || (s.age === "child" && s.safety));
   const inClass = useClassroom((s) => s.phase !== "idle");
   // CallStore already rings once. The current board presents its own incoming call dialog.
   const ringing = useCallStore((s) =>
@@ -62,7 +64,7 @@ export function OnlineAlerts({ playing, openPlay }: { playing: boolean; openPlay
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  if (inClass || !id || !board?.session || board.session.ended) return null;
+  if (!ready || inClass || !id || !board?.session || board.session.ended) return null;
   const move = !call && notice?.kind === "move";
   if (move && (id === current || !boardNumber || !yourMove(board))) return null;
   const invite = notice?.kind === "invite";

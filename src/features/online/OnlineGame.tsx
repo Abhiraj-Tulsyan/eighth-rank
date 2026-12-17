@@ -63,6 +63,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
+import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { type CallView, type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { callOf, useCallStore } from "./callStore";
@@ -388,6 +389,7 @@ export function OnlineGameView({
   phoneHeader?: (center: ReactNode) => ReactNode;
 }) {
   const phone = !!phoneHeader;
+  const sharing = useFamily(allowed);
   const session = useOnlineStore((s) => s.boards[id]?.session) as Session;
   const friendName = useFriendName(id);
   const store = useOnlineStore();
@@ -1002,6 +1004,7 @@ export function OnlineGameView({
               <button
                 type="button"
                 aria-label="Chat"
+                disabled={!sharing && !invite}
                 data-unread={invite || session.chat.unread > 0 || undefined}
                 onClick={() => store.setChatPopup(id)}
               >
@@ -1011,6 +1014,7 @@ export function OnlineGameView({
                 <button
                   type="button"
                   aria-label="Voice call"
+                  disabled={!sharing && !ringing}
                   aria-pressed={talk === TALK.live || talk === TALK.held}
                   data-unread={ringing || undefined}
                   onClick={() => setCalling(true)}
@@ -1037,18 +1041,34 @@ export function OnlineGameView({
           />
         </PhoneBoard>
         <PhoneDialog title="Voice call" opened={calling && !session.ended} onClose={() => setCalling(false)}>
-          <OnlineCall
-            game={id}
-            ended={session.ended !== null}
-            back={<BackButton label="Close call controls" close={() => setCalling(false)} />}
-          />
+          {!sharing ? (
+            <LockedInvitation
+              incoming={ringing ? "Incoming call" : null}
+              decline={() => void useCallStore.getState().press("decline", id)}
+              close={() => setCalling(false)}
+            />
+          ) : (
+            <OnlineCall
+              game={id}
+              ended={session.ended !== null}
+              back={<BackButton label="Close call controls" close={() => setCalling(false)} />}
+            />
+          )}
         </PhoneDialog>
         <PhoneDialog title="Game chat" opened={chatPopup} onClose={() => store.setChatPopup(null)}>
-          <OnlineChat
-            id={id}
-            session={session}
-            back={<BackButton label="Close chat" close={() => store.setChatPopup(null)} />}
-          />
+          {!sharing ? (
+            <LockedInvitation
+              incoming={invite ? "Chat invitation" : null}
+              decline={() => void store.pressChat(id, "decline")}
+              close={() => store.setChatPopup(null)}
+            />
+          ) : (
+            <OnlineChat
+              id={id}
+              session={session}
+              back={<BackButton label="Close chat" close={() => store.setChatPopup(null)} />}
+            />
+          )}
         </PhoneDialog>
         {resignQuestion}
         {promotion}
@@ -1274,6 +1294,39 @@ export function OnlineGameView({
   );
 }
 
+function LockedInvitation({
+  incoming,
+  decline,
+  close,
+}: {
+  incoming: string | null;
+  decline: () => void;
+  close: () => void;
+}) {
+  return (
+    <Stack p="md" gap="xs">
+      {incoming && <Text fw={600}>{incoming}</Text>}
+      <Text size="sm">{lockedMessage}</Text>
+      <Group justify="flex-end">
+        <Button variant="subtle" color="gray" onClick={close}>
+          Close
+        </Button>
+        {incoming && (
+          <Button
+            variant="light"
+            color="red"
+            onClick={() => {
+              decline();
+              close();
+            }}
+          >
+            Decline
+          </Button>
+        )}
+      </Group>
+    </Stack>
+  );
+}
 function PhoneDialog({
   title,
   opened,

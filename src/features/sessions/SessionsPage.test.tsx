@@ -16,6 +16,7 @@ import {
   type SessionPosition,
   type SessionPosition_Serialize,
 } from "@/lib/bindings";
+import { unanswered, useFamily } from "@/lib/family";
 import { BACK_RANK_FEN, madePuzzle, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { leaveSession, openSession, proposeMove, useClassroom, usePuzzleRoom } from "./classroom";
@@ -86,6 +87,32 @@ async function teacher(extra: Partial<MockCommandHandlers> = {}) {
   return api;
 }
 describe("Sessions", () => {
+  it("keeps a restricted student's boards active and announces incoming messages without exposing chat", async () => {
+    useFamily.setState({ ...unanswered, age: "child", safety: true }, true);
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, playerName: "Mira" } }));
+    const { channels } = backend();
+    renderWithMantine(<SessionsPage studentOnly />);
+    expect(screen.getByText(/Chat and Talk are off/)).toHaveTextContent(
+      "Everyone in the session will see you as Mira",
+    );
+    fireEvent.change(screen.getByTestId("session-code-input"), { target: { value: code } });
+    fireEvent.click(screen.getByTestId("session-join"));
+    await screen.findByTestId("session-follow");
+    expect(screen.getByTestId("chat-open-group")).toBeDisabled();
+    for (const muted of [true, false]) act(() => channels[0]?.({ type: "muted", muted }));
+    expect(
+      notificationsStore.getState().notifications.some((n) => String(n.message).includes("Group chat")),
+    ).toBe(false);
+    for (const to of [null, 2])
+      act(() => channels[0]?.({ type: "chat", line: { from: 0, to, text: "Private text" } }));
+    expect(useClassroom.getState().lines).toEqual({});
+    expect(
+      notificationsStore.getState().notifications.some((n) => String(n.message).includes("Chat is off")),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Participants" }));
+    expect(await screen.findByTestId("chat-open-0")).toBeDisabled();
+    expect(screen.queryByText("Private text")).toBeNull();
+  });
   it("opens the Android roster on demand and keeps private chat reachable", async () => {
     const { channels } = backend();
     renderWithMantine(<SessionsPage studentOnly />);
