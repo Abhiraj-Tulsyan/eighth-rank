@@ -28,7 +28,7 @@ import {
 } from "./endgameSession";
 import { ENDGAMES, type EndgameGoal } from "./endgames";
 import classes from "./LearnPage.module.css";
-import { LearnShell, PanelHeader, ReplayBoard, START, useOpenInAnalysis } from "./LearnShell";
+import { LearnShell, PanelHeader, useOpenInAnalysis } from "./LearnShell";
 import { bundledEngine, LearnEngine } from "./learnEngine";
 import { useLearnStore } from "./learnStore";
 
@@ -51,6 +51,7 @@ function GoalBadge({ goal }: { goal: EndgameGoal }) {
       variant="light"
       color={goal.kind === "draw" ? "gray" : "teal"}
       size="sm"
+      style={{ flexShrink: 0 }}
       data-testid="endgame-goal"
     >
       {goalLabel(goal)}
@@ -60,7 +61,7 @@ function GoalBadge({ goal }: { goal: EndgameGoal }) {
 
 function EndgameList() {
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       <ScrollArea className={classes.scroll} type="auto">
         <ul className={classes.list} aria-label="Endgame positions">
           {ENDGAMES.map((e) => (
@@ -167,26 +168,28 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
           onMove={onMove}
         />
       }
+      heading={
+        <PanelHeader
+          title={
+            <Group gap="xs" wrap="nowrap">
+              <Text size="sm" fw={600} data-testid="endgame-name">
+                {position.name}
+              </Text>
+              <GoalBadge goal={position.goal} />
+            </Group>
+          }
+          backLabel="Back to the endgames"
+          onBack={() => useLearnStore.getState().playEndgame(null)}
+          right={
+            position.goal.kind === "draw" && result.status === "playing" ? (
+              <Text size="sm" className={classes.count} data-testid="endgame-moves">
+                {learnerMoves(session)} / {position.goal.moves}
+              </Text>
+            ) : undefined
+          }
+        />
+      }
     >
-      <PanelHeader
-        title={
-          <Group gap="xs" wrap="nowrap">
-            <Text size="sm" fw={600} data-testid="endgame-name">
-              {position.name}
-            </Text>
-            <GoalBadge goal={position.goal} />
-          </Group>
-        }
-        backLabel="Back to the endgames"
-        onBack={() => useLearnStore.getState().playEndgame(null)}
-        right={
-          position.goal.kind === "draw" && result.status === "playing" ? (
-            <Text size="sm" className={classes.count} data-testid="endgame-moves">
-              {learnerMoves(session)} / {position.goal.moves}
-            </Text>
-          ) : undefined
-        }
-      />
       {result.status !== "playing" && (
         <Alert
           color={result.status === "success" ? "teal" : "red"}

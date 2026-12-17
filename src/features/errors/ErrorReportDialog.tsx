@@ -15,11 +15,17 @@ import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconChevronDown, IconChevronRight, IconCircleCheck } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "@/app/ExternalLink";
+import { newIssueUrl } from "@/features/report/newIssueUrl";
 import { ERROR_REPORTS_DOC_URL } from "@/lib/links";
 import { useErrorReportStore } from "./errorReportStore";
 import { type ErrorReport, errorReports } from "./errorReports";
 
-const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
+const SYSTEMS: Record<string, string> = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
+  android: "Android",
+};
 
 /** "analysis" → "Analysis", "learn-vision" → "Learn vision". */
 export function moduleTitle(module: string): string {
@@ -53,7 +59,7 @@ function ReportText({ report }: { report: ErrorReport }) {
  * Offers each error's report: what happened, exactly what would be sent, and
  * the choice. Mounted once, in the app's layout.
  */
-export function ErrorReportDialog() {
+export function ErrorReportDialog({ githubOnly = false }: { githubOnly?: boolean } = {}) {
   const status = useErrorReportStore((s) => s.status);
   const send = useErrorReportStore((s) => s.send);
   const dismiss = useErrorReportStore((s) => s.dismiss);
@@ -105,10 +111,12 @@ export function ErrorReportDialog() {
 
   if (!report) return null;
   const busy = status.kind === "sending";
+  const phone = report.app.os === "android" && !githubOnly;
   return (
     <Modal
       opened
       onClose={() => void dismiss()}
+      centered={phone}
       closeOnClickOutside={false}
       withCloseButton={!busy}
       closeOnEscape={!busy}
@@ -122,7 +130,9 @@ export function ErrorReportDialog() {
           )}
           <Text fw={600}>
             {status.kind === "sent"
-              ? "Thank you!"
+              ? phone
+                ? "Report sent"
+                : "Thank you!"
               : `Something went wrong in ${moduleTitle(report.error.module)}`}
           </Text>
         </Group>
@@ -146,22 +156,35 @@ export function ErrorReportDialog() {
         </Stack>
       ) : (
         <Stack gap="sm">
-          <Text size="sm">
-            {report.error.kind === "panic"
-              ? "Part of 8th Rank stopped unexpectedly. Your games and settings are safe."
-              : "Your games and settings are safe."}
-          </Text>
-          <Text size="sm">
-            Help fix it: send this report to the people who work on 8th Rank. It becomes a public issue on
-            GitHub, so it holds only what is shown below: the error and where it happened. No name, no games,
-            no files, no address of your computer.{" "}
-            <ExternalLink url={ERROR_REPORTS_DOC_URL} size="sm">
-              What a report holds
-            </ExternalLink>
-          </Text>
-          <Text size="sm" c="dimmed" data-testid="error-report-summary">
-            {reportSummary(report)}
-          </Text>
+          {phone ? (
+            <>
+              <Text size="sm">Send a report to the developers?</Text>
+              <Text size="sm" c="dimmed">
+                This report will help us improve 8th Rank.
+              </Text>
+            </>
+          ) : (
+            <>
+              <Text size="sm">
+                {report.error.kind === "panic"
+                  ? "Part of 8th Rank stopped unexpectedly. Your games and settings are safe."
+                  : "Your games and settings are safe."}
+              </Text>
+              <Text size="sm">
+                {githubOnly
+                  ? "Review the error details below before sharing them publicly on GitHub."
+                  : "Help fix it: send this report to the people who work on 8th Rank. It becomes a public issue on GitHub, so it holds only what is shown below: the error and where it happened. No name, no games, no files, no address of your computer."}{" "}
+                <span style={{ display: "inline-block" }}>
+                  <ExternalLink url={ERROR_REPORTS_DOC_URL} size="sm">
+                    What a report holds
+                  </ExternalLink>
+                </span>
+              </Text>
+              <Text size="sm" c="dimmed" data-testid="error-report-summary">
+                {reportSummary(report)}
+              </Text>
+            </>
+          )}
           <Anchor
             component="button"
             type="button"
@@ -171,7 +194,7 @@ export function ErrorReportDialog() {
           >
             <Group gap={4} wrap="nowrap">
               {details ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
-              What will be sent
+              {phone ? "What goes to GitHub" : "What will be sent"}
             </Group>
           </Anchor>
           <Collapse expanded={details}>
@@ -182,19 +205,29 @@ export function ErrorReportDialog() {
               <Text size="sm">It could not be sent just now: {status.message}</Text>
             </Alert>
           )}
-          <Checkbox
-            label="Send error reports automatically from now on (you can change this in Settings)"
-            checked={always}
-            disabled={busy}
-            onChange={(e) => setAlways(e.currentTarget.checked)}
-          />
+          {!githubOnly && !phone && (
+            <Checkbox
+              label="Send error reports automatically from now on (you can change this in Settings)"
+              checked={always}
+              disabled={busy}
+              onChange={(e) => setAlways(e.currentTarget.checked)}
+            />
+          )}
           <Group justify="flex-end">
             <Button variant="default" disabled={busy} onClick={() => void dismiss()}>
               Don't send
             </Button>
-            <Button loading={busy} onClick={() => void send(always)}>
-              {status.kind === "failed" ? "Try again" : "Send report"}
-            </Button>
+            {githubOnly ? (
+              <ExternalLink
+                url={newIssueUrl(report.error.message, JSON.stringify(report, null, 2), report.app).url}
+              >
+                Review on GitHub
+              </ExternalLink>
+            ) : (
+              <Button disabled={busy} aria-busy={busy} onClick={() => void send(!phone && always)}>
+                {busy ? "Sending…" : status.kind === "failed" ? "Try again" : "Send report"}
+              </Button>
+            )}
           </Group>
         </Stack>
       )}

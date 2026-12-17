@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
-use crate::updates::InstallKind;
+use crate::install::InstallKind;
 
 pub mod user_reports;
 
@@ -328,6 +328,7 @@ pub fn prepare(
 /// This computer's system as a report names it: `windows`, `macos` or `linux`.
 pub fn os_name() -> &'static str {
     match std::env::consts::OS {
+        "android" => "android",
         "macos" => "macos",
         "windows" => "windows",
         _ => "linux",
@@ -368,6 +369,11 @@ fn os_version() -> String {
     } else {
         clean
     }
+}
+
+#[cfg(target_os = "android")]
+fn os_version_raw() -> Option<String> {
+    std::env::var("EIGHTH_RANK_ANDROID_VERSION").ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -413,7 +419,12 @@ fn os_version_raw() -> Option<String> {
         .map(|v| v.trim_end_matches([']', '\r', '\n', ' ']).to_owned())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android",
+    windows
+)))]
 fn os_version_raw() -> Option<String> {
     None
 }
@@ -452,7 +463,7 @@ pub(crate) fn relay_agent(version: &str, timeout: Duration) -> ureq::Agent {
         .timeout_global(Some(timeout))
         // Split across the relay's addresses: one that does not answer from
         // this network is left for the next (as for updates: CONNECT_TIMEOUT).
-        .timeout_connect(Some(crate::updates::CONNECT_TIMEOUT))
+        .timeout_connect(Some(crate::install::CONNECT_TIMEOUT))
         .http_status_as_error(false)
         .user_agent(format!("8th-Rank/{version}"))
         .build()

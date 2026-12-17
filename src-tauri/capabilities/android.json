@@ -1,0 +1,7 @@
+{
+  "identifier": "android",
+  "description": "The offline phone app uses only the shared local game, lesson and puzzle commands.",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

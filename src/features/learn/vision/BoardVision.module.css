@@ -185,6 +185,42 @@
   color: var(--mantine-color-dimmed);
 }
 
+[data-board-top] .prompt {
+  gap: 1px;
+  padding: 0 10px;
+  border: 0;
+}
+[data-board-top] .promptPill[data-side],
+[data-board-top] .sideTag[data-side] {
+  background: none;
+  color: var(--mantine-color-text);
+  padding: 0;
+  border: 0;
+}
+[data-board-top] .sideTag[data-side] {
+  font-weight: 500;
+  color: var(--mantine-color-dimmed);
+  font-size: 13px;
+}
+[data-board-panel] .section {
+  gap: 8px;
+  padding-block: 8px;
+}
+[data-board-panel] .segment {
+  min-height: 36px;
+  display: grid;
+  align-items: center;
+  padding: 4px;
+  font-size: 13px;
+}
+[data-board-top] .promptBig {
+  font-size: clamp(22px, 4cqh, 32px);
+}
+[data-board-top] .promptWords {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
 .choices {
   display: grid;
   /* minmax(0, …): a long label shrinks its button instead of pushing the panel wider. */
@@ -373,4 +409,8 @@
 
 .huntList li[data-found="false"] {
   font-weight: 600;
+}
+
+[data-board-panel] .key {
+  display: none;
 }

@@ -176,7 +176,7 @@ describe("what is refused (400, nothing filed or counted)", () => {
       userReport((r) => Object.assign(r.app, { version: "v0.6.0" })),
       "app.version is not valid",
     ],
-    ["another system", userReport((r) => Object.assign(r.app, { os: "android" })), "app.os is not valid"],
+    ["another system", userReport((r) => Object.assign(r.app, { os: "unknown" })), "app.os is not valid"],
     [
       "another processor",
       userReport((r) => Object.assign(r.app, { arch: "riscv64" })),
@@ -465,4 +465,18 @@ describe("what the issue shows: the person's words, as text only", () => {
       `@${ZWJ}octocat #${ZWJ}12 GH-${ZWJ}3 see https:${ZWJ}//x.example, www${ZWJ}.x.example or <e-mail>`,
     );
   });
+});
+
+test.each(["issue", "feature"])("accepts an Android %s through the same form", async (kind) => {
+  const { send: relay, github } = setUp();
+  const answer = await relay(
+    send(
+      userReport((r) => {
+        r.kind = kind;
+        Object.assign(r.app, { os: "android", arch: "aarch64" });
+      }),
+    ),
+  );
+  expect(answer.status).toBe(201);
+  expect(github.issues.get(1)?.body).toContain("`android` | `aarch64`");
 });

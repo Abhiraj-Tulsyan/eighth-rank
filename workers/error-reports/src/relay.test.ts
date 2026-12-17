@@ -522,3 +522,12 @@ describe("what the issue shows", () => {
     expect(outside).not.toMatch(/@[a-z0-9]|#\d|\bGH-\d|\/issues\/12/i);
   });
 });
+
+test.each(["aarch64", "x86_64"])("accepts an Android %s error with the real system label", async (arch) => {
+  const { send, github } = setUp();
+  const answer = await send(
+    post(report((r) => Object.assign(r.app, { os: "android", osVersion: "16", arch, installKind: "other" }))),
+  );
+  expect(answer.status).toBe(201);
+  expect(github.issues.get(1)?.body).toContain(`\`android\` \`16\`, \`${arch}\``);
+});

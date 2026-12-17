@@ -16,6 +16,7 @@ import {
   type SessionPosition,
   type SessionPosition_Serialize,
 } from "@/lib/bindings";
+import { unanswered, useFamily } from "@/lib/family";
 import { BACK_RANK_FEN, madePuzzle, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { leaveSession, openSession, proposeMove, useClassroom, usePuzzleRoom } from "./classroom";
@@ -86,6 +87,50 @@ async function teacher(extra: Partial<MockCommandHandlers> = {}) {
   return api;
 }
 describe("Sessions", () => {
+  it("keeps a restricted student's boards active and announces incoming messages without exposing chat", async () => {
+    useFamily.setState({ ...unanswered, age: "child", safety: true }, true);
+    useSettingsStore.setState((s) => ({ settings: { ...s.settings, playerName: "Mira" } }));
+    const { channels } = backend();
+    renderWithMantine(<SessionsPage studentOnly />);
+    expect(screen.getByText(/Chat and Talk are off/)).toHaveTextContent(
+      "Everyone in the session will see you as Mira",
+    );
+    fireEvent.change(screen.getByTestId("session-code-input"), { target: { value: code } });
+    fireEvent.click(screen.getByTestId("session-join"));
+    await screen.findByTestId("session-follow");
+    expect(screen.getByTestId("chat-open-group")).toBeDisabled();
+    for (const muted of [true, false]) act(() => channels[0]?.({ type: "muted", muted }));
+    expect(
+      notificationsStore.getState().notifications.some((n) => String(n.message).includes("Group chat")),
+    ).toBe(false);
+    for (const to of [null, 2])
+      act(() => channels[0]?.({ type: "chat", line: { from: 0, to, text: "Private text" } }));
+    expect(useClassroom.getState().lines).toEqual({});
+    expect(
+      notificationsStore.getState().notifications.some((n) => String(n.message).includes("Chat is off")),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Participants" }));
+    expect(await screen.findByTestId("chat-open-0")).toBeDisabled();
+    expect(screen.queryByText("Private text")).toBeNull();
+  });
+  it("opens the Android roster on demand and keeps private chat reachable", async () => {
+    const { channels } = backend();
+    renderWithMantine(<SessionsPage studentOnly />);
+    fireEvent.change(screen.getByTestId("session-code-input"), { target: { value: code } });
+    fireEvent.click(screen.getByTestId("session-join"));
+    await screen.findByTestId("session-follow");
+    expect(screen.queryByTestId("session-people")).toBeNull();
+    act(() => channels[0]?.({ type: "chat", line: { from: 0, to: 2, text: "Ready?" } }));
+    const roster = screen.getByRole("button", { name: "Participants" });
+    expect(roster).toHaveAttribute("data-unread", "true");
+    expect(notificationsStore.getState().notifications[0]?.position).toBe("top-center");
+    fireEvent.click(roster);
+    expect(await screen.findByTestId("session-people")).toHaveTextContent("Asha");
+    fireEvent.click(screen.getByTestId("chat-open-0"));
+    expect(await screen.findByRole("log")).toHaveTextContent("Ready?");
+    await waitFor(() => expect(screen.queryByTestId("session-people")).toBeNull());
+    expect(roster).not.toHaveAttribute("data-unread");
+  });
   it("labels a student once in group chat, even when their name looks like a seat number", async () => {
     const { channels } = await teacher();
     fireEvent.click(screen.getByTestId("chat-open-group"));
@@ -258,7 +303,7 @@ describe("Sessions", () => {
     expect(JSON.stringify(sent)).not.toContain("Private title");
     expect(JSON.stringify(sent)).not.toContain("h5f7");
   });
-  it("routes only one hint through the teacher window and keeps a departed student's result private", async () => {
+  it("routes only one hint through the teacher window and keeps a departed student's result until publication", async () => {
     const { sent, channels } = await teacher({ customPuzzlesList: () => [madePuzzle()] });
     const click = (id: string) => fireEvent.click(screen.getByTestId(id));
     fireEvent.click(screen.getByRole("radio", { name: "Puzzles" }));
@@ -299,12 +344,24 @@ describe("Sessions", () => {
     fireEvent.click(screen.getByRole("button", { name: "View results" }));
     await waitFor(() => expect(screen.getByRole("dialog", { name: /^Puzzle results/ })).toBeVisible());
     expect(screen.getByTestId("round-results")).toHaveTextContent("Student 1");
-    expect(screen.getByTestId("round-results")).not.toHaveTextContent("Meera");
+    expect(screen.getByTestId("round-results")).toHaveTextContent("Meera");
+    expect(screen.getByTestId("round-score-2")).toHaveTextContent("-1");
+    expect(screen.getByTestId("session-people")).not.toHaveTextContent("Meera");
+    click("score-details");
     expect(usePuzzleRoom.getState().rounds[1]?.published).toBe(false);
+    expect(screen.getByTestId("publish-selected")).toHaveAccessibleName("Publish scores");
+    expect(screen.getByTestId("share-solution")).toHaveAccessibleName("Share solution");
+    expect(screen.getByRole("columnheader", { name: "Attempts" })).toBeVisible();
+    click("share-solution");
+    expect(usePuzzleRoom.getState().rounds[1]).toMatchObject({ published: false, revealed: true });
+    expect(screen.queryByTestId("share-solution")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close results" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Publish results" }));
-    expect(usePuzzleRoom.getState().rounds[1]?.scores).toEqual([[1, 0, 0, 0, null]]);
+    fireEvent.click(screen.getByRole("button", { name: "Publish scores" }));
+    expect(usePuzzleRoom.getState().rounds[1]?.scores).toEqual([
+      [1, 0],
+      [2, -1],
+    ]);
     expect(screen.getByText("Results published")).toBeVisible();
     click("round-reveal");
     expect(screen.getByText("Fork")).toBeVisible();
@@ -342,10 +399,10 @@ describe("Sessions", () => {
       {
         kind: "recap",
         scores: [
-          [1, 0, 0, 2, null],
-          [2, 1, 0, 0, 18000],
-          [3, 0, 0, 1, null],
-          [4, 1, 0, 0, 18000],
+          [1, -2],
+          [2, 10],
+          [3, -1],
+          [4, 10],
         ],
       },
       1,
@@ -354,8 +411,8 @@ describe("Sessions", () => {
       {
         kind: "recap",
         scores: [
-          [2, 1, 0, 0, 18000],
-          [4, 0, 0, 0, null],
+          [2, 10],
+          [4, 0],
         ],
       },
       2,
@@ -366,22 +423,22 @@ describe("Sessions", () => {
       notice({
         kind: "results",
         scores: [
-          [1, 1, 0, 0, 18000],
-          [2, 0, 0, 0, null],
-          [3, 0, 0, 1, null],
-          [4, 1, 0, 0, 18000],
+          [1, 10],
+          [2, 0],
+          [3, -1],
+          [4, 10],
         ],
       });
     publish();
     const table = await screen.findByRole("table", { name: /^Puzzle results/ });
+    expect(screen.queryByTestId("score-details")).toBeNull();
+    expect(screen.queryByText("All puzzles")).toBeNull();
+    expect(screen.queryByText("Scores")).toBeNull();
     expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual([
       "Rank",
       "Student",
-      "Result",
-      "Attempts",
-      "Mistakes",
-      "Hints",
-      "Time",
+      "Puzzle 1",
+      "Puzzle 2",
       "Puzzle 3",
       "Session total",
     ]);
@@ -390,10 +447,10 @@ describe("Sessions", () => {
         [...row.querySelectorAll("td")].map((td) => td.textContent),
       ),
     ).toEqual([
-      ["1", "Meera", "No attempt", "0", "0", "0", "—", "0", "20"],
-      ["1", "Sara", "Solved", "1", "0", "0", "0:18", "10", "20"],
-      ["3", "Student 1", "Solved", "1", "0", "0", "0:18", "10", "8"],
-      ["4", "Aman", "Unfinished", "0", "0", "1", "—", "-1", "-2"],
+      ["1", "Meera", "10", "10", "0", "20"],
+      ["1", "Sara", "10", "0", "10", "20"],
+      ["3", "Student 1", "-2", "0", "10", "8"],
+      ["4", "Aman", "-1", "0", "-1", "-2"],
     ]);
     expect(screen.queryByRole("button", { name: "New puzzle" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close results" }));
@@ -581,7 +638,7 @@ describe("Sessions", () => {
     notice({ kind: "review", line: "", motif: 0 });
     expect(alert()).toEqual(["The teacher revealed the solution."]);
     notice({ kind: "review", line: "h5f7", motif: 0 });
-    const scores = { kind: "results", scores: [[2, 1, 0, 0, 500]] } satisfies PuzzleData;
+    const scores = { kind: "results", scores: [[2, 10]] } satisfies PuzzleData;
     notice(scores);
     notice(scores);
     expect(alert()).toEqual(["Results published."]);

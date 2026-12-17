@@ -1,6 +1,14 @@
 import { ActionIcon, Badge, Button, Group, Text, TextInput, UnstyledButton } from "@mantine/core";
-import { IconChevronDown, IconChevronRight, IconMessage, IconX } from "@tabler/icons-react";
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { IconChevronDown, IconChevronRight, IconMessage, IconMinus, IconX } from "@tabler/icons-react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ChatAction, GameId } from "./backend";
 import { CHAT_MAX_CHARS, chatLeft, fitChat } from "./chat";
 import { friendIn, friendLabel } from "./friendName";
@@ -27,7 +35,7 @@ import {
  * meanwhile). Nothing here is saved: it goes with the room. Rust decides
  * whether chat is open; this shows it and passes the presses on.
  */
-export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
+export function OnlineChat({ id, session, back }: { id: GameId; session: Session; back?: ReactNode }) {
   const store = useOnlineStore.getState;
   const sendChat = (text: string) => store().sendChat(id, text);
   const setExpanded = (expanded: boolean) => store().setChatExpanded(id, expanded);
@@ -76,7 +84,7 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
   const headerAction = canInvite ? (
     <Button
       size="compact-sm"
-      variant="default"
+      variant={back ? "filled" : "default"}
       leftSection={<IconMessage size={14} />}
       onClick={() => void press("invite")}
       disabled={busy}
@@ -87,12 +95,13 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
   ) : open && !older ? (
     <Button
       size="compact-sm"
-      variant="default"
+      variant={back ? "subtle" : "default"}
+      color={back ? "red" : undefined}
       onClick={() => void press("end")}
       disabled={busy}
       data-testid="online-chat-end"
     >
-      End chat
+      {back ? "End" : "End chat"}
     </Button>
   ) : null;
 
@@ -105,43 +114,63 @@ export function OnlineChat({ id, session }: { id: GameId; session: Session }) {
       aria-label="Chat"
     >
       <div className={classes.chatHeader}>
-        <UnstyledButton
-          className={classes.chatToggle}
-          onClick={() => setExpanded(!chat.expanded)}
-          aria-expanded={chat.expanded}
-          aria-controls="online-chat-body"
-          data-testid="online-chat-toggle"
-        >
-          {chat.expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
-          <span>Chat</span>
-          {chat.unread > 0 && (
-            <Badge
-              size="sm"
-              color="teal"
-              aria-label={`${chat.unread} new ${chat.unread === 1 ? "message" : "messages"}`}
-              data-testid="online-chat-unread"
-            >
-              {chat.unread}
-            </Badge>
-          )}
-        </UnstyledButton>
-        {headerAction}
+        {back ? (
+          <>
+            {back}
+            <span className={classes.sectionTitle}>Game chat</span>
+          </>
+        ) : (
+          <UnstyledButton
+            className={classes.chatToggle}
+            onClick={() => setExpanded(!chat.expanded)}
+            aria-expanded={chat.expanded}
+            aria-controls="online-chat-body"
+            data-testid="online-chat-toggle"
+          >
+            {chat.expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+            <span>Chat</span>
+            {chat.unread > 0 && (
+              <Badge
+                size="sm"
+                color="teal"
+                aria-label={`${chat.unread} new ${chat.unread === 1 ? "message" : "messages"}`}
+                data-testid="online-chat-unread"
+              >
+                {chat.unread}
+              </Badge>
+            )}
+          </UnstyledButton>
+        )}
+        {(!back || !canInvite) && headerAction}
       </div>
+      {back && canInvite && <div className={classes.invite}>{headerAction}</div>}
       {/* Asking and answering show even when folded: an invitation is never missed for that. */}
       {phase === "inviting" && (
-        <div className={classes.sectionRow}>
+        <div className={`${classes.sectionRow} ${classes.chatPending}`}>
           <Text size="xs" c="dimmed" aria-live="polite" data-testid="online-chat-waiting">
             Waiting for {friendIn(friendName)}…
           </Text>
-          <Button
-            size="compact-sm"
-            variant="default"
-            onClick={() => void press("cancel")}
-            disabled={busy}
-            data-testid="online-chat-cancel"
-          >
-            Cancel
-          </Button>
+          <Group gap={8} wrap="nowrap">
+            <Button
+              size="compact-sm"
+              variant="default"
+              onClick={() => void press("cancel")}
+              disabled={busy}
+              data-testid="online-chat-cancel"
+            >
+              Cancel
+            </Button>
+            {back && (
+              <Button
+                variant="light"
+                size="compact-sm"
+                leftSection={<IconMinus size={14} />}
+                onClick={() => store().setChatPopup(null)}
+              >
+                Minimise
+              </Button>
+            )}
+          </Group>
         </div>
       )}
       {phase === "invited" && (

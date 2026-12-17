@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": { "beforeBuildCommand": "bash scripts/android-stockfish.sh && pnpm build", "frontendDist": "../dist-android" },
+  "app": {
+    "windows": [{ "label": "main", "title": "8th Rank" }],
+    "security": { "capabilities": ["android"] }
+  },
+  "bundle": { "externalBin": [], "resources": [], "android": { "minSdkVersion": 29, "debugApplicationIdSuffix": ".debug" } }
+}

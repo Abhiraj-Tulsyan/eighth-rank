@@ -4,24 +4,28 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OnlineAlerts } from "@/android/OnlineAlerts";
 import { resetAppStore } from "@/app/appStore";
 import { resetTransportFactory, setTransportFactory, useEngineStore } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useBoardView } from "@/features/game/boardView";
 import { useGameStore } from "@/features/game/gameStore";
+import { useClassroom } from "@/features/sessions/classroom";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { setUpdaterBackend } from "@/features/updates/updater";
 import { useUpdateStore } from "@/features/updates/updateStore";
 import { setClipboardWriter } from "@/lib/clipboard";
+import { unanswered, useFamily } from "@/lib/family";
 import { setLinkOpener } from "@/lib/links";
 import { mockAppCommands } from "@/test/appCommands";
 import { installOnlineMock, type OnlineHooks } from "@/test/e2e/onlineMock";
 import { oneBoard } from "@/test/onlineOneBoard";
-import { renderApp } from "@/test/render";
+import { renderApp, renderWithMantine } from "@/test/render";
 import { nativeOnline, type OnlineBackend, setOnlineBackend } from "./backend";
 import { callOf, useCallStore } from "./callStore";
-import { summarize } from "./OnlineBoards";
+import { PhoneBoards, summarize } from "./OnlineBoards";
+import { OnlineGameView } from "./OnlineGame";
 import { type Board, setMonotonicClock, useOnlineStore } from "./onlineStore";
 
 let hooks: OnlineHooks;
@@ -128,7 +132,7 @@ const friendDoes = async (action: () => void) => {
 };
 
 describe("the Play page", () => {
-  it("offers Play a friend online, marked Beta, only where this build can play online", async () => {
+  it("offers Play a friend online only where this build can play online", async () => {
     // A build without the online commands does not offer it.
     setOnlineBackend({ ...nativeOnline, available: false });
     const first = renderApp("/");
@@ -139,7 +143,7 @@ describe("the Play page", () => {
     setOnlineBackend(nativeOnline);
     renderApp("/");
     const button = await screen.findByRole("button", { name: /^Play a friend online/ }, { timeout: 3000 });
-    expect(within(button).getByText("Beta")).toBeInTheDocument();
+    expect(button).toHaveAccessibleName("Play a friend online");
   });
 
   it("opens the dialog: the gate, then Create and Join", async () => {
@@ -153,7 +157,7 @@ describe("the Play page", () => {
         }),
     });
     const button = await screen.findByRole("button", { name: /^Play a friend online/ });
-    expect(within(button).getByText("Beta")).toBeInTheDocument();
+    expect(button).toHaveAccessibleName("Play a friend online");
     const dialog = await openDialog();
     expect(within(dialog).getByTestId("online-gate-checking")).toHaveTextContent(
       "Checking that this is the newest 8th Rank…",
@@ -290,14 +294,17 @@ describe("Create a game", () => {
     const support = "https://buymeacoffee.com/abhiraj_tulsyan";
     await openApp();
     hooks.nextCreate("full");
-    const dialog = await openDialog();
+    let dialog = await openDialog();
     fireEvent.click(await within(dialog).findByRole("button", { name: "Create game" }));
     expect(await within(dialog).findByTestId("online-create-ended")).toHaveTextContent(full);
     fireEvent.click(within(dialog).getByTestId("online-full-support"));
     await settle();
     expect(opened).toEqual([support]);
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Make a new code" }));
+    expect(within(dialog).queryByText("Make a new code")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Play a friend online" })).toBeNull());
+    dialog = await openDialog();
     fireEvent.click(await within(dialog).findByText("Join a game"));
     hooks.nextJoin("full");
     fireEvent.change(within(dialog).getByRole("textbox", { name: /Game code/ }), {
@@ -310,7 +317,10 @@ describe("Create a game", () => {
     expect(opened).toEqual([support, support]);
 
     // A code not in use: its own words, no Support button.
-    fireEvent.click(within(dialog).getByRole("button", { name: /^(Try again|Enter another code)$/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Play a friend online" })).toBeNull());
+    dialog = await openDialog();
+    fireEvent.click(await within(dialog).findByText("Join a game"));
     hooks.nextJoin("notFound");
     fireEvent.change(await within(dialog).findByRole("textbox", { name: /Game code/ }), {
       target: { value: "03RJ-0XDW-T5HA" },
@@ -344,16 +354,16 @@ describe("Join a game", () => {
     expect(screen.getByTestId("game-status")).toHaveTextContent("Your friend's move");
   });
 
-  it("Join asks for the board's name on the first game too: the code's first four letters once the code is typed, until another name is typed", async () => {
+  it("Join asks for the board's name on the first game too: the code's first four characters once the code is typed, until another name is typed", async () => {
     await openApp();
     const dialog = await openDialog();
-    const name = () => within(dialog).getByRole("textbox", { name: "Name (only you see it)" });
+    const name = () => within(dialog).getByRole("textbox", { name: "Game name (optional)" });
     // The first game's Create has no name (the pencil renames it): its window fits the smallest windows.
     await within(dialog).findByText("Create a game");
-    expect(within(dialog).queryByRole("textbox", { name: "Name (only you see it)" })).toBeNull();
+    expect(within(dialog).queryByRole("textbox", { name: "Game name (optional)" })).toBeNull();
     fireEvent.click(await within(dialog).findByText("Join a game"));
     expect(name()).toHaveValue("");
-    expect(name()).toHaveAttribute("placeholder", "The code's first four letters");
+    expect(name()).toHaveAttribute("placeholder", "The code's first four characters");
     const code = within(dialog).getByRole("textbox", { name: /Game code/ });
     fireEvent.change(code, { target: { value: "03RJ-0XDW-T5H" } });
     expect(name()).toHaveValue("");
@@ -447,7 +457,125 @@ describe("Join a game", () => {
   });
 });
 
+function PhoneGame({ id }: { id: string }) {
+  const session = useOnlineStore((state) => state.boards[id]?.session);
+  return session ? (
+    <OnlineGameView id={id} openInAnalysis={() => {}} phoneHeader={() => null} tile={false} />
+  ) : null;
+}
+
 describe("the online game", () => {
+  it.each(["Chat", "Voice call"])(
+    "lets a restricted phone player dismiss and decline %s without accepting",
+    async (action) => {
+      await openApp();
+      await startGame();
+      useFamily.setState({ ...unanswered, age: "child", safety: true }, true);
+      const id = hooks.ids()[0] as string;
+      const { container } = renderWithMantine(<PhoneGame id={id} />);
+      const control = () => within(container).getByRole("button", { name: action });
+      expect(control()).toBeDisabled();
+      const chat = action === "Chat";
+      const presses = () => (chat ? hooks.chatPresses() : hooks.callPresses());
+      await friendDoes(() => (chat ? hooks.friendInvitesChat() : hooks.friendCalls()));
+      if (chat) fireEvent.click(control());
+      const dialog = () => screen.queryByRole("dialog", { name: chat ? "Game chat" : "Voice call" });
+      for (const response of ["Close", "Decline"]) {
+        if (response === "Decline") fireEvent.click(control());
+        const notice = await screen.findByText(/Chat and Talk are off/);
+        await waitFor(() => expect(notice).toBeVisible());
+        const popup = within(dialog() as HTMLElement);
+        expect(popup.queryByRole("button", { name: /Accept/ })).toBeNull();
+        fireEvent.click(popup.getByText(response));
+        await waitFor(() => expect(dialog()).toBeNull());
+        expect(presses()).toEqual(response === "Close" ? [] : ["decline"]);
+      }
+      expect(control()).toBeDisabled();
+    },
+  );
+
+  it("lets the phone user minimise a pending invitation, return to the same chat and close call controls", async () => {
+    await openApp();
+    await startGame();
+    const id = hooks.ids()[0] as string;
+    const { container } = renderWithMantine(
+      <OnlineGameView id={id} openInAnalysis={() => {}} phoneHeader={() => null} tile={false} />,
+    );
+    const tap = (name: string) => fireEvent.click(within(container).getByRole("button", { name }));
+    tap("Chat");
+    const dialog = await screen.findByRole("dialog", { name: "Game chat" });
+    fireEvent.click(within(dialog).getByTestId("online-chat-invite"));
+    fireEvent.click(await within(dialog).findByText("Minimise"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Game chat" })).toBeNull());
+    await move("e2", "e4");
+    tap("Back");
+    expect(within(container).getByRole("button", { name: "Forward" })).toBeEnabled();
+    tap("Forward");
+    tap("Chat");
+    const reopened = await screen.findByRole("dialog", { name: "Game chat" });
+    await waitFor(() => expect(within(reopened).getByTestId("online-chat-waiting")).toBeVisible());
+    fireEvent.click(within(reopened).getByRole("button", { name: "Close chat" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Game chat" })).toBeNull());
+    tap("Voice call");
+    const call = await screen.findByRole("dialog", { name: "Voice call" });
+    fireEvent.click(within(call).getByRole("button", { name: "Close call controls" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice call" })).toBeNull());
+    expect(useOnlineStore.getState().boards[id]?.chatConsent?.phase).toBe("inviting");
+    tap("Game menu");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Leave" }));
+    const confirm = await screen.findAllByTestId("online-leave-confirm");
+    const phone = confirm.find((d) => d.textContent?.includes("Tap Online"));
+    expect(phone).toBeDefined();
+    fireEvent.click(within(phone as HTMLElement).getByRole("button", { name: "Stay" }));
+    expect(useOnlineStore.getState().confirmLeave).toBeNull();
+  });
+
+  it("lets a phone user abort from the menu and reopen the result before leaving", async () => {
+    await openApp();
+    await startGame();
+    const id = hooks.ids()[0] as string;
+    const { container } = renderWithMantine(<PhoneGame id={id} />);
+    const phone = within(container);
+    fireEvent.click(phone.getByRole("button", { name: "Game menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Abort" }));
+    await settle();
+    const card = await phone.findByTestId("game-over");
+    expect(card).toHaveTextContent("You aborted the game");
+    fireEvent.click(within(card).getByRole("button", { name: "Close" }));
+    expect(phone.getByTestId("online-result")).toHaveTextContent("Game aborted");
+    fireEvent.click(phone.getByRole("button", { name: "Game result" }));
+    fireEvent.click(within(await phone.findByTestId("game-over")).getByTestId("online-card-leave"));
+    await settle();
+    expect(useOnlineStore.getState().boards[id]).toBeUndefined();
+  });
+
+  it("keeps the phone away timer with the friend after a flip and omits delivery receipts", async () => {
+    await openApp();
+    await startGame();
+    const id = hooks.ids()[0] as string;
+    await move("e2", "e4");
+    await waitFor(() =>
+      expect(useOnlineStore.getState().boards[id]?.session?.lastMove?.state).toBe("delivered"),
+    );
+    const { container } = renderWithMantine(
+      <OnlineGameView id={id} openInAnalysis={() => {}} phoneHeader={() => null} tile={false} />,
+    );
+    const phone = within(container);
+    const friend = phone.getByTestId("clock-black");
+    await friendDoes(() => hooks.friendAway());
+    expect(within(friend).getByText(/^Away · 0:0\d$/)).toBeVisible();
+    expect(phone.queryByTestId("online-connection")).toBeNull();
+    expect(phone.queryByTestId("online-sending")).toBeNull();
+    expect(friend.closest("[data-board-top]")).not.toBeNull();
+    fireEvent.click(phone.getByRole("button", { name: "Flip board" }));
+    expect(within(phone.getByTestId("clock-black")).getByText(/^Away · /)).toBeVisible();
+    expect(phone.getByTestId("clock-black").closest("[data-board-panel]")).not.toBeNull();
+    await friendDoes(() => hooks.friendBack());
+    expect(phone.queryByText(/^Away · /)).toBeNull();
+    await friendDoes(() => hooks.drop());
+    expect(phone.getByTestId("online-connection")).toHaveTextContent("Reconnecting");
+  });
+
   it("shows whose move it is, the connection, how far your move got, and the friend away or lost", async () => {
     await openApp();
     await startGame();
@@ -967,6 +1095,46 @@ describe("the chat", () => {
     // There is no Mute any more: End chat is the way out.
     expect(screen.queryByTestId("online-chat-mute")).toBeNull();
     expect(hooks.sent()).toEqual([]);
+  });
+
+  it("keeps a restored board hidden until age and the first safety reminder are settled", async () => {
+    await openApp();
+    await startGame();
+    await openChat();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await screen.findByTestId("online-return");
+    useFamily.setState(unanswered, true);
+    renderWithMantine(<OnlineAlerts playing openPlay={() => {}} />);
+    await friendDoes(() => hooks.friendChats("Your turn"));
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    act(() => useFamily.setState({ age: "child" }));
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    expect(oneBoard().session?.chat.unread).toBe(1);
+    act(() => useFamily.setState({ safety: true }));
+    expect(await screen.findByTestId("phone-online-alert")).toBeVisible();
+  });
+
+  it("phone alerts leave unread game messages alone during a live classroom", async () => {
+    await openApp();
+    await startGame();
+    await openChat();
+    await move("e2", "e4");
+    fireEvent.click(screen.getByTestId("online-leave"));
+    fireEvent.click(await screen.findByTestId("online-leave-confirm-button"));
+    await screen.findByTestId("online-return");
+    const open = vi.fn();
+    renderWithMantine(<OnlineAlerts playing openPlay={open} />);
+    act(() => useClassroom.setState({ phase: "live" }));
+    await friendDoes(() => hooks.friendChats("Your turn"));
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    expect(oneBoard().session?.chat.unread).toBe(1);
+    expect(open).not.toHaveBeenCalled();
+    act(() => useClassroom.setState({ phase: "idle" }));
+    fireEvent.click(await screen.findByTestId("phone-online-alert"));
+    expect(open).toHaveBeenCalledOnce();
+    expect(oneBoard().session?.chat.unread).toBe(0);
   });
 
   it("tells you on the way back to the game that your friend wrote while you were away from it", async () => {
@@ -1588,6 +1756,99 @@ describe("the small boards (docs/online-multi-game-plan.md §15)", () => {
   const thumbnail = () => screen.getByTestId("online-thumbnail");
   const state = () => within(thumbnail()).getByTestId("online-thumbnail-state");
 
+  it("the phone selector opens a numbered board and edits only that board's name", async () => {
+    await openApp();
+    await startGame();
+    await anotherBoard("black");
+    const { container } = renderWithMantine(<PhoneBoards />);
+    const selector = within(container).getByTestId("phone-board-selector");
+    expect(selector).toHaveTextContent("Board 2");
+    fireEvent.click(selector);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Board 1/ }));
+    expect(selector).toHaveTextContent("Board 1");
+    fireEvent.click(within(container).getByRole("button", { name: "Rename this board" }));
+    const modal = await screen.findByRole("dialog", { name: "Rename this board" });
+    fireEvent.change(within(modal).getByRole("textbox"), { target: { value: "Study" } });
+    fireEvent.click(within(modal).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(container).getByTestId("online-board-name")).toHaveTextContent("Study"),
+    );
+    expect(selector).toHaveTextContent("Board 1");
+  });
+
+  it("phone alerts show a turn immediately after a chat invitation is withdrawn", async () => {
+    await openApp();
+    await startGame("black");
+    await anotherBoard("white");
+    renderWithMantine(<OnlineAlerts playing openPlay={() => {}} />);
+    hooks.select(1);
+    await friendDoes(() => hooks.friendInvitesChat());
+    expect(screen.getByTestId("phone-online-alert")).toHaveTextContent("wants to chat");
+    await friendDoes(() => hooks.friendEndsChat());
+    expect(screen.queryByTestId("phone-online-alert")).toBeNull();
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    expect(screen.getByTestId("phone-online-alert")).toHaveTextContent("Your move on Board 1");
+  });
+
+  it("phone turn shortcuts stay until played, open the right board and skip finished games", async () => {
+    await openApp();
+    await startGame("white");
+    const phone = renderWithMantine(<PhoneBoards />);
+    const row = () => screen.queryByRole("navigation", { name: "Your move" });
+    expect(row()).toBeNull();
+    phone.unmount();
+    await anotherBoard("black");
+    await anotherBoard("white");
+    renderWithMantine(<PhoneBoards />);
+    const turns = () => within(screen.getByRole("navigation", { name: "Your move" }));
+    expect(row()?.textContent).toBe("B1B3");
+    expect(
+      turns()
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["B1", "B3"]);
+    expect(turns().getByText("B3").closest("button")).toHaveAttribute("aria-current", "true");
+    fireEvent.click(turns().getByText("B1"));
+    expect(useOnlineStore.getState().main).toBe(hooks.ids()[0]);
+    expect(turns().getByText("B1").closest("button")).toHaveAttribute("aria-current", "true");
+    hooks.select(1);
+    await move("e2", "e4");
+    expect(turns().queryByText("B1")).toBeNull();
+    hooks.select(3);
+    await friendDoes(() => hooks.friendSends({ type: "resign" }));
+    expect(row()).toBeNull();
+    hooks.select(2);
+    await friendDoes(() => hooks.friendMove("e2e4"));
+    expect(turns().getByText("B2")).toBeVisible();
+    expect(useOnlineStore.getState().main).toBe(hooks.ids()[0]);
+    fireEvent.click(turns().getByText("B2"));
+    act(() => useBoardView.getState().showPly(0));
+    expect(useBoardView.getState().ply).toBe(0);
+    fireEvent.click(turns().getByText("B2"));
+    expect(useBoardView.getState().ply).toBeNull();
+    await move("e7", "e5");
+    expect(row()).toBeNull();
+  });
+
+  it("phone board menu shows which board has a live or paused call", async () => {
+    await openApp();
+    await startGame("white");
+    fireEvent.click(screen.getByTestId("online-call-talk"));
+    await settle();
+    await friendDoes(() => hooks.friendAnswersCall(true));
+    await anotherBoard("white");
+    renderWithMantine(<PhoneBoards />);
+    fireEvent.click(screen.getByTestId("phone-board-selector"));
+    const menu = within(await screen.findByRole("menu"));
+    const first = menu.getByText("Board 1").closest("button");
+    expect(first).toContainElement(menu.getByLabelText("In call"));
+    await act(async () => {
+      await useCallStore.getState().press("voiceOff", hooks.ids()[0] ?? null);
+    });
+    expect(first).toContainElement(await menu.findByLabelText("Call paused"));
+    expect(menu.queryByLabelText("In call")).toBeNull();
+  });
+
   it("each small board names its own friend: its state, its clock and a ringing call; the other's friend stays Friend", async () => {
     await openApp();
     await startGame("white");
@@ -1941,6 +2202,12 @@ describe("the boards (docs/online-multi-game-plan.md §15)", () => {
     expect(screen.getByTestId("online-boards-full")).toHaveTextContent(
       "You have 10 online boards. Finish or leave one first.",
     );
+    renderWithMantine(<PhoneBoards />);
+    const turns = within(screen.getByRole("navigation", { name: "Your move" }));
+    expect(turns.getAllByRole("button")).toHaveLength(10);
+    fireEvent.click(turns.getByText("B1"));
+    fireEvent.click(turns.getByText("B10"));
+    expect(useOnlineStore.getState().main).toBe(hooks.ids()[9]);
   });
 
   describe("Parallel view (#32)", () => {

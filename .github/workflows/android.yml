@@ -1,0 +1,83 @@
+name: Android
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    # A release branch push already runs the full suite on this repository.
+    # Forks always use the PR job and receive no credentials.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'release/')
+    name: Android (${{ (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')) && 'full' || 'smoke' }}, API 36)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FULL: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/') }}
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      VITE_ANDROID_LOCAL: "1"
+      APK: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Set up JDK 21, Android SDK and KVM
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          javac -version
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.14206865" \
+            "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" "$ANDROID_HOME/cmdline-tools/latest/bin" \
+            "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - run: rustup target add x86_64-linux-android aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android-ndk29
+      - uses: actions/cache@v6
+        with:
+          path: src-tauri/target/android-stockfish/19/jniLibs
+          key: android-stockfish-ndk29-${{ hashFiles('scripts/android-stockfish.sh') }}
+      - run: pnpm install --frozen-lockfile
+      - name: Build debug APK for the local relay
+        run: |
+          if [[ "$FULL" == true ]]; then
+            pnpm android:local
+          else
+            pnpm tauri android build --debug --apk --target x86_64 --features online-test --ci
+          fi
+          cp "$APK" "$RUNNER_TEMP/local.apk"
+      - name: Build local voice service and Play debug APK
+        if: env.FULL == 'true'
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
+          VITE_ANDROID_PLAY=1 pnpm tauri android build --debug --apk --target x86_64 --features online-test --ci
+          cp "$APK" "$RUNNER_TEMP/play.apk"
+      - name: Play, restore and Stockfish on one emulator
+        if: env.FULL != 'true'
+        run: bash scripts/android-emulators.sh smoke "$RUNNER_TEMP/local.apk"
+      - name: Multiplayer, chat, calls, UI and parental controls on two emulators
+        if: env.FULL == 'true'
+        run: bash scripts/android-emulators.sh full "$RUNNER_TEMP/local.apk" "$RUNNER_TEMP/play.apk"

@@ -259,8 +259,10 @@ export class AppDriver {
       remote({
         hostname: "127.0.0.1",
         port: this.port,
-        // A single stuck command must fit inside the test and cleanup budgets.
-        connectionRetryTimeout: 30_000,
+        // The first WebView2 start on a cold Windows runner took over 80 s
+        // across failed launches in run 50125527127. Allow one slow POST
+        // /session, without relaunching or widening normal command timeouts.
+        connectionRetryTimeout: process.platform === "win32" ? 105_000 : 30_000,
         connectionRetryCount: 0,
         logLevel: "warn",
         capabilities: { "tauri:options": { application: this.binary } } as WebdriverIO.Capabilities,
@@ -272,6 +274,7 @@ export class AppDriver {
       }),
     );
     try {
+      app.options.connectionRetryTimeout = 30_000;
       await timed("engine ready", () =>
         app.waitUntil(async () => (await text(app, '[data-testid="engine-status"]')).endsWith("ready"), {
           timeout: 30_000,
@@ -460,14 +463,18 @@ export async function drawOnBoard(app: App, from: string, to = from) {
 /** The moves in the move list, in order. */
 export async function moves(app: App): Promise<string[]> {
   return app.execute(() =>
-    [...document.querySelectorAll('[aria-label="Moves"] [data-ply]')].map((el) => el.textContent ?? ""),
+    [...document.querySelectorAll('[aria-label="Moves"] [data-ply]')].map(
+      (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+    ),
   );
 }
 
 /** The moves on the analysis board, main line and side lines, in the order shown. */
 export async function treeMoves(app: App): Promise<string[]> {
   return app.execute(() =>
-    [...document.querySelectorAll('[aria-label="Moves"] [data-node]')].map((el) => el.textContent ?? ""),
+    [...document.querySelectorAll('[aria-label="Moves"] [data-node]')].map(
+      (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+    ),
   );
 }
 

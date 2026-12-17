@@ -88,15 +88,13 @@ async function overflowIn(root: Locator): Promise<string[]> {
 }
 
 test.describe("starting online play", () => {
-  test("Play a friend online is marked Beta; the version gate comes first, then Create and Join", async ({
-    page,
-  }) => {
+  test("Play a friend online checks the version before Create and Join", async ({ page }) => {
     await openApp(page);
     const button = page.getByRole("button", { name: /^Play a friend online/ });
-    await expect(button.getByTestId("online-beta")).toHaveText("Beta");
+    await expect(button).toHaveAccessibleName("Play a friend online");
     await button.click();
     const dialog = dialogOf(page);
-    await expect(dialog.getByTestId("online-beta")).toBeVisible();
+    await expect(dialog).toHaveAccessibleName("Play a friend online");
     await expect(dialog.getByText("Create a game", { exact: true })).toBeVisible();
     expect((await calls(page)).gate).toBe(1);
     // Create and Join are rectangles, as the app's other segmented controls.
@@ -252,6 +250,8 @@ test.describe("creating a game", () => {
       /^Online play is full for today\. It opens again at .+ \(in 3 h 12 min\)\. 8th Rank is free and open source, and online games have network costs\. Your donation helps us raise the limit for everyone\.$/,
     );
     await expect(dialog.getByTestId("online-full-support")).toHaveText("Support 8th Rank");
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dialog).toBeHidden();
   });
 });
 
@@ -336,6 +336,13 @@ test.describe("joining a game", () => {
       await dialog.getByRole("textbox", { name: "Game code" }).fill("03RJ-0XDW-T5HA");
       await dialog.getByRole("button", { name: "Find the game" }).click();
       await expect(dialog.getByTestId("online-join-ended"), outcome).toHaveText(text);
+      if (outcome === "full") {
+        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(dialog).toBeHidden();
+        await openOnline(page);
+        await dialog.getByText("Join a game", { exact: true }).click();
+        continue;
+      }
       await dialog.getByRole("button", { name: /^(Try again|Enter another code)$/ }).click();
     }
     // Unreachable: Retry tries the same code again.

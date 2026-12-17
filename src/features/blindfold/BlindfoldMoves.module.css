@@ -1,0 +1,45 @@
+/* Override the board overlay's interactive children so even a touch on the cue reaches the square. */
+.cues[role="status"] {
+  pointer-events: none;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  user-select: none;
+  font-weight: 700;
+  font-size: clamp(15px, 4.6cqw, 23px);
+}
+.cues span {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  color: #141b19;
+  background: #fff;
+  box-shadow: 0 2px 6px #1113;
+}
+.cues [data-side="white"] {
+  background: #141b19;
+  color: #fff;
+}
+
+.cues[data-review] {
+  visibility: hidden;
+}
+.cues[data-finished] {
+  position: absolute;
+  top: 4px;
+  z-index: 1;
+}
+
+/* Keep both slots in place, even if White's timer finishes before Black's. */
+[data-board-page="play"][data-blind] .cues[role="status"] {
+  display: grid;
+  grid-template-rows: repeat(2, 1fr);
+  justify-items: center;
+}
+[data-board-page="play"][data-blind] .cues [data-side="white"] {
+  grid-row: 1;
+}
+[data-board-page="play"][data-blind] .cues [data-side="black"] {
+  grid-row: 2;
+}

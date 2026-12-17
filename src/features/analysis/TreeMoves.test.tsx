@@ -48,24 +48,35 @@ describe("TreeMoves", () => {
     expect(onSelect).toHaveBeenCalledWith("e2e4 e7e5 g1f3");
   });
 
-  it("shows each move's mark right after it, for both sides", () => {
-    const marks: Record<string, "best" | "blunder"> = { e2e4: "best", "e2e4 c7c5": "blunder" };
-    renderWithMantine(
-      <TreeMoves
-        tree={exampleTree()}
-        current={ROOT}
-        onSelect={() => undefined}
-        qualityOf={(id) => marks[id] ?? null}
-      />,
-    );
-    const shown = screen
-      .getAllByTestId("move-quality")
-      .map((m) => [m.previousElementSibling?.textContent, m.textContent]);
-    expect(shown).toEqual([
-      ["e4", "★"],
-      ["c5", "??"],
-    ]);
-  });
+  it.each([true, false])(
+    "groups every grade with its move, including side lines (phone %s)",
+    async (phone) => {
+      const onSelect = vi.fn();
+      const marks = [
+        ["e2e4", "e4", "best", "★"],
+        ["e2e4 e7e5", "e5", "excellent", "!"],
+        ["e2e4 c7c5", "c5", "blunder", "??"],
+        ["e2e4 c7c5 g1f3", "Nf3", "good", "✓"],
+      ] as const;
+      renderWithMantine(
+        <TreeMoves
+          phone={phone}
+          tree={exampleTree()}
+          current="e2e4"
+          onSelect={onSelect}
+          qualityOf={(id) => marks.find(([key]) => id === key)?.[2] ?? null}
+        />,
+      );
+      expect(screen.getAllByTestId("move-quality")).toHaveLength(marks.length);
+      for (const [id, san, , symbol] of marks) {
+        const move = screen.getAllByRole("button", { name: san }).find((el) => el.dataset.node === id);
+        const grade = within(move as HTMLElement).getByTestId("move-quality");
+        expect(grade).toHaveTextContent(symbol);
+        await userEvent.click(grade);
+        expect(onSelect).toHaveBeenLastCalledWith(id);
+      }
+    },
+  );
 });
 
 describe("TreeMoves with the coach", () => {
@@ -93,4 +104,20 @@ describe("TreeMoves with the coach", () => {
     renderWithMantine(<TreeMoves tree={exampleTree()} current="e2e4 e7e5" onSelect={() => undefined} />);
     expect(screen.queryByTestId("coach")).toBeNull();
   });
+});
+
+it("keeps the selected phone explanation separate from the scrollable moves and clears it on navigation", () => {
+  const tree = exampleTree();
+  const props = {
+    phone: true,
+    tree,
+    onSelect: vi.fn(),
+    coach: { id: "e2e4 e7e5", text: "d4 was better.", key: "better" },
+  };
+  const { rerender } = renderWithMantine(<TreeMoves {...props} current={props.coach.id} />);
+  expect(screen.getByTestId("coach")).toHaveTextContent("d4 was better.");
+  expect(screen.getByLabelText("Moves")).not.toContainElement(screen.getByTestId("coach"));
+  expect(screen.getByText("c5")).toBeEnabled();
+  rerender(<TreeMoves {...props} current="e2e4" />);
+  expect(screen.queryByTestId("coach")).toBeNull();
 });

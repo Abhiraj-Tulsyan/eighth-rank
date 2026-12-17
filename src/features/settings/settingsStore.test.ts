@@ -19,6 +19,27 @@ describe("settingsFromEntries", () => {
     expect(settingsFromEntries([])).toEqual(DEFAULT_SETTINGS);
   });
 
+  it("starts Android at two lines with depth 9 and leaves desktop defaults intact", () => {
+    expect(settingsFromEntries([], "android")).toMatchObject({ engineLineCount: 2, analysisDepth: 9 });
+    expect(settingsFromEntries([])).toMatchObject({ engineLineCount: 3, analysisDepth: 22 });
+  });
+
+  it.each([
+    [1, 1],
+    [2, 2],
+    [3, 3],
+    [4, 3],
+    [5, 3],
+    [0, 2],
+    [6, 2],
+    [1.5, 2],
+  ])("uses the Android limit for %s saved lines", (saved, expected) => {
+    const entries = [{ key: "analysis.lines", valueJson: String(saved) }];
+    expect(settingsFromEntries(entries, "android").engineLineCount).toBe(expected);
+    if (saved >= 1 && saved <= 5 && Number.isInteger(saved))
+      expect(settingsFromEntries(entries).engineLineCount).toBe(expected);
+  });
+
   it("reads stored values", () => {
     expect(
       settingsFromEntries([
@@ -58,7 +79,7 @@ describe("settingsFromEntries", () => {
     expect(read("display.evalBar", "false").showEvalBar).toBe(false);
     expect(read("display.evalBar", '"no"').showEvalBar).toBe(DEFAULT_SETTINGS.showEvalBar);
     expect(read("display.engineLines", "true").showEngineLines).toBe(true);
-    expect(read("analysis.lines", "5").engineLineCount).toBe(5);
+    expect(read("analysis.lines", "5").engineLineCount).toBe(3);
     expect(read("analysis.lines", "6").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
     expect(read("analysis.lines", "0").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
     expect(read("analysis.depth", "30").analysisDepth).toBe(30);
@@ -148,6 +169,7 @@ describe("settingsFromEntries", () => {
       showSafetyView: "display.safetyView",
       listenKey: "blindfold.listenKey",
       voiceReady: "blindfold.voiceReady",
+      computerVoice: "blindfold.computerVoice",
       voiceOffered: "blindfold.voiceOffered",
       updatesCheckOnStart: "updates.checkOnStart",
       updatesLaterVersion: "updates.laterVersion",

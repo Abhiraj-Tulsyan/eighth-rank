@@ -1,0 +1,255 @@
+.game {
+  display: grid;
+  height: 100%;
+  min-width: 0;
+}
+.top,
+.bottom {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 0 12px;
+  gap: 4px;
+  overflow: auto;
+}
+.top > *,
+.bottom > * {
+  flex-shrink: 0;
+}
+.board {
+  min-height: 0;
+}
+.player {
+  min-height: 40px;
+}
+.status,
+.moves,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.status {
+  justify-content: space-between;
+  min-height: 36px;
+  font-size: 16px;
+}
+.moves > button,
+.actions > button,
+.strip button {
+  font: inherit;
+  border: 0;
+  min-height: 48px;
+  min-width: 48px;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+}
+.strip button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: 14px;
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
+  font-weight: 600;
+  padding: 0;
+}
+.strip span {
+  display: inline-flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 36px;
+  padding: 0 8px;
+  line-height: 30px;
+  border-radius: 8px;
+}
+.moves > button {
+  display: grid;
+  place-items: center;
+  background: var(--mantine-color-gray-1);
+}
+.actions {
+  gap: 2px;
+}
+.actions > button {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(12px, 3.35cqw, 14px);
+  line-height: 1.25;
+  font-weight: 600;
+  gap: 4px;
+  padding: 6px 0;
+}
+.actions > button svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 1.8;
+}
+.actions > button:disabled,
+.moves > button:disabled {
+  color: var(--mantine-color-gray-5);
+}
+.actions > button:active:not(:disabled),
+.moves > button:active:not(:disabled),
+.strip [aria-current] span {
+  background: var(--mantine-color-teal-light);
+  color: var(--ink);
+}
+.actions [data-unread]::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 8px);
+  background: var(--mantine-color-teal-7);
+  border: 2px solid white;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.strip {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.strip:empty::before {
+  content: "Starting position";
+  font-size: 14px;
+  margin: auto;
+  color: var(--mantine-color-dimmed);
+}
+.strip small {
+  color: #5a6f6b;
+  font-size: 12px;
+  font-weight: 500;
+}
+.game:not([data-online]) .status {
+  min-height: 28px;
+  font-size: 15px;
+}
+.game:not([data-online]) .top {
+  padding-block: 8px;
+  gap: 2px;
+}
+.game:not([data-online]) .bottom {
+  justify-content: flex-start;
+  padding-block-start: clamp(8px, 2cqh, 18px);
+  gap: clamp(6px, 1.6cqh, 14px);
+}
+.game:not([data-online]) .actions {
+  gap: 6px;
+}
+.game:not([data-online]) .actions > button {
+  min-height: 44px;
+  height: 44px;
+}
+.game[data-computer] .bottom,
+.game:not([data-online]) .bottom:has(.player) {
+  padding-block: clamp(4px, 1cqh, 10px) 0;
+  gap: clamp(3px, 0.8cqh, 8px);
+}
+.game:not([data-online]) .player {
+  min-height: 30px;
+}
+@container (height < 700px) {
+  .game[data-computer] .bottom,
+  .game:not([data-online]) .bottom:has(.player) {
+    padding-block: 4px 0;
+    gap: 3px;
+  }
+}
+.game:not([data-online]) .actions > button:where(:not([aria-pressed="true"])) {
+  background: var(--mantine-color-gray-0);
+}
+.game:not([data-online]) .moves > button {
+  min-height: 44px;
+  min-width: 44px;
+}
+@container (height < 650px) and (orientation: portrait) {
+  .game[data-computer] .moves > button,
+  .game[data-computer] .strip button {
+    min-height: 38px;
+  }
+}
+.game[data-online] .strip {
+  min-width: 0;
+}
+.game[data-online] .moves > button {
+  background: transparent;
+  min-height: 44px;
+  min-width: 44px;
+}
+.game[data-online] .bottom {
+  justify-content: flex-start;
+  gap: clamp(6px, 3cqh, 26px);
+  padding-top: 4px;
+}
+/* A multi-board header leaves as little as 102px for the clock and actions. */
+.game[data-online]:where(:has([data-multiple-boards])) .bottom {
+  gap: 6px;
+}
+.game[data-online] .actions {
+  margin-inline: auto;
+  width: min(100%, 312px);
+}
+.onlineStatus {
+  font-size: 14px;
+}
+.onlineStatus > :first-child {
+  margin-top: 0;
+}
+.onlineStatus:not(:has(> :not(:empty))) {
+  display: none;
+}
+.game[data-online] .bottom:has(.onlineStatus > :not(:empty)) {
+  gap: 2px;
+}
+.game[data-online] .top {
+  gap: 2px;
+}
+.actions > button[aria-pressed="true"] {
+  color: var(--ink);
+  background: #dbf6ed;
+}
+.game[data-blind] .board :global(.cg-wrap .white:not(.ranks, .files)),
+.game[data-blind] .board :global(.cg-wrap .black:not(.ranks, .files)),
+.game[data-blind] .board :global(.cg-wrap .ghost) {
+  visibility: hidden;
+}
+.game[data-blind] .board :global(.cg-wrap .selected) {
+  background: rgba(0, 125, 94, 0.44);
+  box-shadow: inset 0 0 0 3px #037858;
+}
+
+.game[data-online] .player {
+  height: 40px;
+}
+@container (height < 645px) {
+  .game[data-online] .top,
+  .game[data-online] .bottom {
+    gap: 2px;
+  }
+  .game[data-online] .player {
+    height: 30px;
+    min-height: 30px;
+  }
+  .game[data-online] .moves > button,
+  .game[data-online] .strip,
+  .game[data-online] .strip button {
+    min-height: 44px;
+  }
+  .game[data-online] .actions > button {
+    padding: 2px 0;
+  }
+  .game[data-online] .player [role="timer"] {
+    font-size: 18px;
+  }
+}

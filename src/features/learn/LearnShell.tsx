@@ -3,7 +3,7 @@
  * on the right), a board that replays a game, step buttons and keys, and
  * opening a line on the analysis board (the shared useOpenInAnalysis).
  */
-import { ActionIcon, Group, Loader, Paper, Tooltip } from "@mantine/core";
+import { ActionIcon, Button, Group, Loader, Paper, Tooltip } from "@mantine/core";
 import {
   IconArrowLeft,
   IconArrowsUpDown,
@@ -11,8 +11,9 @@ import {
   IconChevronRight,
   IconChevronsLeft,
   IconChevronsRight,
+  IconRotate,
 } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/features/board/Board";
 import {
   type Color,
@@ -30,22 +31,58 @@ import type { DataLoader } from "./loadOnce";
 /** The starting position, shown while nothing is picked. */
 export const START: Game = { startFen: INITIAL_FEN, moves: [] };
 
+export const TouchLessons = createContext(false);
+
+/** Keep the recovery action next to a failed step on small screens. */
+export function RestartStep({ onClick }: { onClick(): void }) {
+  return (
+    <Button
+      ml="auto"
+      variant="subtle"
+      size="compact-sm"
+      aria-label="Start the step again"
+      leftSection={<IconRotate size={16} />}
+      onClick={onClick}
+    >
+      Restart
+    </Button>
+  );
+}
+
 export function LearnShell({
   board,
+  heading,
   controls,
+  preview = false,
   children,
 }: {
-  board: ReactNode;
+  board?: ReactNode;
+  heading?: ReactNode;
+  preview?: boolean;
   controls?: ReactNode;
   children: ReactNode;
 }) {
+  const touch = useContext(TouchLessons);
+  const showBoard = !touch || (!!board && !preview);
+  const phoneBoard = touch && showBoard;
   return (
-    <div className={classes.page}>
-      <div className={classes.boardArea}>
-        <div className={classes.boardFrame}>{board}</div>
-        {controls}
-      </div>
-      <Paper className={classes.panel} withBorder radius={0} data-testid="learn-panel">
+    <div className={classes.page} data-board-page={showBoard ? "lesson" : "list"}>
+      {phoneBoard && (
+        <div data-board-top="">
+          {heading}
+          {controls}
+        </div>
+      )}
+      {showBoard && (
+        <div className={classes.boardArea} data-board-area="">
+          <div className={classes.boardFrame}>
+            {board ?? <ReplayBoard game={START} ply={0} orientation="white" />}
+          </div>
+          {!touch && controls}
+        </div>
+      )}
+      <Paper className={classes.panel} data-board-panel="" withBorder radius={0} data-testid="learn-panel">
+        {!phoneBoard && heading}
         {children}
       </Paper>
     </div>
@@ -126,8 +163,9 @@ export function StepControls({
   tooltipPosition?: "top" | "bottom";
   children?: ReactNode;
 }) {
+  const touch = useContext(TouchLessons);
   const step = (label: string, icon: ReactNode, target: number, disabled: boolean) => (
-    <Tooltip label={label} openDelay={400} position={tooltipPosition}>
+    <Tooltip label={label} disabled={touch} openDelay={400} position={tooltipPosition}>
       <ActionIcon
         variant="default"
         size="lg"
@@ -146,7 +184,7 @@ export function StepControls({
       {step("Forward", <IconChevronRight size={18} />, ply + 1, ply >= total)}
       {step("Last move", <IconChevronsRight size={18} />, total, ply >= total)}
       {onFlip && (
-        <Tooltip label="Flip board" openDelay={400} position={tooltipPosition}>
+        <Tooltip label="Flip board" disabled={touch} openDelay={400} position={tooltipPosition}>
           <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={onFlip} ml="sm">
             <IconArrowsUpDown size={18} />
           </ActionIcon>

@@ -83,9 +83,9 @@ pub struct PuzzleNotice {
     pub data: PuzzleData,
 }
 
-// Seat, correct solver moves, mistakes, hints used, milliseconds to solve.
-// A missing time means unsolved. Even ten rows fit one encrypted frame.
-type PuzzleRow = (u32, u8, u16, u16, Option<u32>);
+// Only a seat and signed points may cross the classroom connection.
+// Attempts, mistakes, hints and time stay on the teacher's device.
+type PuzzleRow = (u32, i32);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -126,6 +126,16 @@ pub enum PuzzleData {
     Drawings {
         ply: u8,
         marks: Vec<u16>,
+    },
+    // A replacement can join mid-round. Keep the same per-packet bound
+    // even when more than ten different seats played over the whole round.
+    ScorePart {
+        scores: Vec<PuzzleRow>,
+    },
+    // A published score can refer to someone outside the live roster.
+    ScoreName {
+        id: u32,
+        name: String,
     },
     Results {
         scores: Vec<PuzzleRow>,
@@ -181,20 +191,20 @@ impl PuzzleNotice {
                         && serde_json::to_vec(&Packet::Puzzle(self.clone()))
                             .is_ok_and(|body| body.len() <= BODY_LEN)
                 }
-                PuzzleData::Results { scores }
+                PuzzleData::ScoreName { id, name } => {
+                    *id > 0 && clean_name(name).as_ref() == Some(name)
+                }
+                PuzzleData::ScorePart { scores }
+                | PuzzleData::Results { scores }
                 | PuzzleData::Recap {
                     scores: Some(scores),
                 } => {
                     scores.len() <= LIMIT
-                        && scores
-                            .iter()
-                            .enumerate()
-                            .all(|(i, &(id, moves, _, _, elapsed))| {
-                                id > 0
-                                    && moves <= 30
-                                    && elapsed.is_none_or(|ms| moves > 0 && ms <= 600_000)
-                                    && !scores[..i].iter().any(|row| row.0 == id)
-                            })
+                        && scores.iter().enumerate().all(|(i, &(id, points))| {
+                            id > 0
+                                && (-65_535..=10).contains(&points)
+                                && !scores[..i].iter().any(|row| row.0 == id)
+                        })
                 }
                 _ => true,
             }
@@ -1678,14 +1688,33 @@ mod tests {
     }
 
     #[test]
-    fn published_puzzle_details_and_review_drawings_are_bounded() {
+    fn published_puzzle_scores_and_review_drawings_are_bounded() {
         let valid = |data| {
             serde_json::from_value::<PuzzleNotice>(serde_json::json!({"round": 1, "data": data}))
                 .is_ok_and(|notice| notice.valid())
         };
         assert!(valid(
-            serde_json::json!({"kind":"results","scores":[[1,2,1,1,46000],[2,0,0,1,null]]})
+            serde_json::json!({"kind":"scoreName","id":3,"name":"Ravi"})
         ));
+        assert!(!valid(
+            serde_json::json!({"kind":"scoreName","id":0,"name":"Ravi"})
+        ));
+        assert!(!valid(
+            serde_json::json!({"kind":"scoreName","id":1,"name":"abcd".repeat(6)})
+        ));
+        for kind in ["results", "recap", "scorePart"] {
+            assert!(valid(
+                serde_json::json!({"kind":kind,"scores":[[1,9],[2,-1]]})
+            ));
+            assert!(!valid(serde_json::json!({"kind":kind,"scores":[[1,11]]})));
+            assert!(!valid(
+                serde_json::json!({"kind":kind,"scores":[[1,9],[1,5]]})
+            ));
+            // The backend rejects any row carrying a pupil's private performance data.
+            assert!(!valid(
+                serde_json::json!({"kind":kind,"scores":[[1,2,1,1,46000]]})
+            ));
+        }
         assert!(valid(
             serde_json::json!({"kind":"drawings","ply":59,"marks":vec![16383;12]})
         ));
@@ -1698,12 +1727,6 @@ mod tests {
         assert!(!valid(
             serde_json::json!({"kind":"drawings","ply":1,"marks":[16384]})
         ));
-        assert!(!valid(
-            serde_json::json!({"kind":"results","scores":[[1,0,0,0,123]]})
-        ));
-        assert!(!valid(
-            serde_json::json!({"kind":"results","scores":[[1,1,0,0,600001]]})
-        ));
     }
 
     #[test]
@@ -1713,8 +1736,8 @@ mod tests {
         };
         for data in [
             serde_json::json!({"kind":"recap","scores":null}),
-            serde_json::json!({"kind":"recap","scores":[[2,0,0,2,null]]}),
-            serde_json::json!({"kind":"results","scores":[[1,1,0,1,900],[2,0,0,2,null]]}),
+            serde_json::json!({"kind":"recap","scores":[[2,-2]]}),
+            serde_json::json!({"kind":"results","scores":[[1,9],[2,-2]]}),
             serde_json::json!({"kind":"solution","fen":"7k/P7/8/8/8/8/8/4K3 w - - 0 1","line":"a7a8n","notify":true}),
         ] {
             assert!(read(data).unwrap().valid());
@@ -1734,9 +1757,7 @@ mod tests {
         let results = |n| PuzzleNotice {
             round: u32::MAX,
             data: PuzzleData::Results {
-                scores: (0..n)
-                    .map(|i| (u32::MAX - i as u32, 30, u16::MAX, u16::MAX, Some(600_000)))
-                    .collect(),
+                scores: (0..n).map(|i| (u32::MAX - i as u32, -65_535)).collect(),
             },
         };
         let solution = |moves: Vec<&str>| PuzzleNotice {
@@ -1770,11 +1791,7 @@ mod tests {
         assert!(!solution(vec!["a7a8q"; 59]).valid());
         assert!(!solution(vec!["a7a8x"]).valid());
         assert!(!results(LIMIT + 1).valid());
-        for scores in [
-            vec![(0, 0, 0, 0, None)],
-            vec![(1, 31, 0, 0, None)],
-            vec![(1, 1, 0, 0, Some(0)), (1, 0, 0, 0, None)],
-        ] {
+        for scores in [vec![(0, 0)], vec![(1, -65_536)], vec![(1, 10), (1, 0)]] {
             assert!(
                 !PuzzleNotice {
                     round: 1,

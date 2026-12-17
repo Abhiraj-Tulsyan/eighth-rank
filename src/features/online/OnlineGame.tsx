@@ -12,6 +12,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import {
+  IconArrowLeft,
   IconArrowsUpDown,
   IconChevronLeft,
   IconChevronRight,
@@ -56,11 +57,13 @@ import {
   winnerOf,
 } from "@/features/game/game";
 import { MoveList } from "@/features/game/MoveList";
+import { PhoneBoard } from "@/features/game/PhoneBoard";
 import playClasses from "@/features/game/PlayPage.module.css";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useGameEndSound } from "@/features/sound/useGameEndSound";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { copyText } from "@/lib/clipboard";
+import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { type CallView, type GameId, online } from "./backend";
 import { useTick } from "./CreateGame";
 import { callOf, useCallStore } from "./callStore";
@@ -70,6 +73,7 @@ import { canAbort, type OnlineGameState } from "./log";
 import {
   connectionLine,
   endMessage,
+  formatAway,
   MISMATCH_TITLE,
   mismatchReason,
   SENDING_AFTER_MS,
@@ -79,7 +83,6 @@ import {
 import classes from "./Online.module.css";
 import { OnlineCall } from "./OnlineCall";
 import { OnlineChat } from "./OnlineChat";
-import { Beta } from "./OnlineDialog";
 import {
   CONNECTING,
   clockShown,
@@ -107,7 +110,7 @@ const TALK: Record<TalkState, { label: string; color: string; variant: "default"
   live: { label: "In call", color: "teal", variant: "light" },
   held: { label: "On hold", color: "orange", variant: "light" },
 };
-function talkState(view: CallView | null | undefined): TalkState {
+export function talkState(view: CallView | null | undefined): TalkState {
   switch (view?.phase) {
     case "checking":
     case "calling":
@@ -279,6 +282,15 @@ function GameMenu({ game, onFlip }: { game: GameId; onFlip(): void }) {
   );
 }
 
+function AwayTime({ since }: { since: number }) {
+  const now = useTick(1000);
+  return (
+    <span className={classes.awayTime} data-testid="online-away">
+      Away · {formatAway(now - since)}
+    </span>
+  );
+}
+
 /**
  * The connection line: connected (and how fast), reconnecting, how long your
  * friend has been away, or that their connection seems lost; and under it how
@@ -289,12 +301,14 @@ function ConnectionLine({
   session,
   lastPly,
   quiet = false,
+  phone = false,
 }: {
   id: GameId;
   session: Session;
   lastPly: number;
   /** A tile: nothing while the connection is fine and no move of yours is still being sent. */
   quiet?: boolean;
+  phone?: boolean;
 }) {
   const connection = useOnlineStore((s) => s.boards[id]?.connection ?? CONNECTING);
   const friendName = useFriendName(id);
@@ -316,7 +330,7 @@ function ConnectionLine({
   const lost = session.friendLostSince !== null ? now - session.friendLostSince : null;
   const line = connectionLine(connection.state, connection.latencyMs, away, lost, friendName);
   const sending =
-    move && move.ply === lastPly
+    move && move.ply === lastPly && (!phone || move.state === "sending")
       ? sendingLine(
           move,
           connection.state === "connected",
@@ -357,6 +371,25 @@ function ConnectionLine({
  * keeps the id of the board it was made on.
  */
 export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: ReactNode; tile?: boolean }) {
+  const openInAnalysis = useOpenInAnalysis();
+  return <OnlineGameView id={id} header={header} tile={tile} openInAnalysis={openInAnalysis} />;
+}
+
+export function OnlineGameView({
+  id,
+  header,
+  tile,
+  openInAnalysis,
+  phoneHeader,
+}: {
+  id: GameId;
+  header?: ReactNode;
+  tile: boolean;
+  openInAnalysis: ReturnType<typeof useOpenInAnalysis>;
+  phoneHeader?: (center: ReactNode) => ReactNode;
+}) {
+  const phone = !!phoneHeader;
+  const sharing = useFamily(allowed);
   const session = useOnlineStore((s) => s.boards[id]?.session) as Session;
   const friendName = useFriendName(id);
   const store = useOnlineStore();
@@ -365,8 +398,13 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   const [orientation, setOrientation] = useState<Color>(session.you);
   const [closedCardFor, setClosedCardFor] = useState<number | null>(null);
   // A tile (Parallel view): its call in one word, its chat pop-up, and Resign asked from its menu.
-  const talk = TALK[useCallStore((c) => (tile ? talkState(callOf(c, id).view) : "idle"))];
+  const talk = TALK[useCallStore((c) => (tile || phone ? talkState(callOf(c, id).view) : "idle"))];
   const chatPopup = useOnlineStore((s) => s.chatPopup === id);
+  const [calling, setCalling] = useState(false);
+  const ringing = phone && talk === TALK.ringing;
+  useEffect(() => {
+    if (ringing) setCalling(true);
+  }, [ringing]);
   const [resigning, setResigning] = useState(false);
   // A clock reached zero: drawn again once for it (the clock bar reports it after every drawing,
   // and the same value set twice draws nothing), so "Your time is up." shows.
@@ -384,7 +422,6 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   }, [game.moves.length, session.game, tile]);
   useMoveSounds(game);
   useGameEndSound(game, final && state.end?.kind === "over" ? state.end.outcome : null, session.game);
-  const openInAnalysis = useOpenInAnalysis();
 
   const pos = useMemo(() => positionFromFen(currentFen(game)), [game]);
   const shown = useMemo(() => shownPosition(game, tile ? LIVE : view), [game, view, tile]);
@@ -416,6 +453,14 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   const youOffered = offer !== null && offer.by === session.role;
   const rematch = state.rematch;
 
+  const awaySince =
+    phone &&
+    !state.end &&
+    !session.ended &&
+    !session.friendHere &&
+    store.boards[id]?.connection.state === "connected"
+      ? session.friendSince
+      : null;
   const clockBar = (color: Color) => (
     <ClockBar
       color={color}
@@ -423,6 +468,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       toMove={!state.end && !session.ended && pos.turn === color}
       onFlag={() => setZeroSeen(`${session.game}:${game.moves.length}:${color}`)}
       name={color === you ? "You" : friendLabel(friendName)}
+      status={color === friend && awaySince !== null ? <AwayTime since={awaySince} /> : null}
       timerLabel={color === you ? "Your clock" : `${friendsOf(friendName, true)} clock`}
     />
   );
@@ -490,11 +536,23 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
     !rematch.agreed &&
     rematch.offer?.by !== session.role;
 
+  useEffect(
+    () => () => {
+      if (phone && useOnlineStore.getState().chatPopup === id) useOnlineStore.getState().setChatPopup(null);
+    },
+    [phone, id],
+  );
+  const invited = !!rematch.offer && rematch.offer.by !== session.role;
+  // A same-length rematch has a different game number. Reopen for a new offer, too.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new game has its own result
+  useEffect(() => {
+    if (phone) setClosedCardFor(null);
+  }, [phone, session.game, invited]);
   const card =
     over && shown.live && closedCardFor !== game.moves.length ? (
       <GameOverCard
         text={over}
-        onPlayAgain={canRematch ? () => store.offerRematch(id) : undefined}
+        onPlayAgain={canRematch && !(phone && invited) ? () => store.offerRematch(id) : undefined}
         playAgainLabel={rematch.offer && rematch.offer.by !== session.role ? "Accept rematch" : "Rematch"}
         onAnalyse={() => openInAnalysis(stamped.game, stamped.game.moves.length, orientation)}
         onLeave={() => store.askLeave(id)}
@@ -546,8 +604,16 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
     >
       <Text size="sm" mb="md">
         The game goes on while you are away: {friendIn(friendName)} can still move, and your clock runs as in
-        any game. You can come back to it from Play with Return to your online game.
+        any game.{" "}
+        {phone
+          ? "Tap Online in Play to return."
+          : "You can come back to it from Play with Return to your online game."}
       </Text>
+      {phone && talk === TALK.live && (
+        <Text size="sm" fw={600} mb="md">
+          Your voice call will stay connected. Mute or hang up before leaving if needed.
+        </Text>
+      )}
       <Group justify="flex-end">
         <Button variant="default" onClick={store.cancelLeave}>
           Stay
@@ -559,6 +625,194 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
     </Modal>
   );
 
+  const gameMenu = (
+    <Menu position="bottom-end" shadow="md" withArrow>
+      <Menu.Target>
+        {phone ? (
+          <button type="button" aria-label="Game menu">
+            <IconDots />
+          </button>
+        ) : (
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="sm"
+            aria-label="Game menu"
+            data-testid="online-tile-menu"
+          >
+            <IconDots size={16} />
+          </ActionIcon>
+        )}
+      </Menu.Target>
+      <Menu.Dropdown>
+        {!state.end && !session.ended && (
+          <>
+            <Menu.Item
+              disabled={youOffered || state.drawBlocked[session.role]}
+              onClick={() => store.offerDraw(id)}
+              data-testid="online-offer-draw"
+            >
+              {friendOffers ? "Accept draw" : "Offer draw"}
+            </Menu.Item>
+            {canAbort(state) ? (
+              <Menu.Item
+                leftSection={<IconX size={14} />}
+                onClick={() => store.abort(id)}
+                data-testid="online-abort"
+              >
+                Abort
+              </Menu.Item>
+            ) : (
+              <Menu.Item
+                color="red"
+                leftSection={<IconFlag size={14} />}
+                onClick={() => setResigning(true)}
+                data-testid="online-resign"
+              >
+                Resign…
+              </Menu.Item>
+            )}
+          </>
+        )}
+        {!phone && (
+          <>
+            <Menu.Item
+              leftSection={<IconArrowsUpDown size={14} />}
+              onClick={() => setOrientation((o) => opposite(o))}
+              data-testid="online-flip-board"
+            >
+              Flip board
+            </Menu.Item>
+
+            <Menu.Item
+              onClick={() => {
+                store.show(id);
+                store.setView("main");
+              }}
+              data-testid="online-tile-open"
+            >
+              Open as the main board
+            </Menu.Item>
+          </>
+        )}
+        <Menu.Item
+          leftSection={<IconDoorExit size={14} />}
+          onClick={() => store.askLeave(id)}
+          data-testid="online-leave"
+        >
+          Leave
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
+  const resignQuestion = (
+    <Modal
+      opened={resigning}
+      onClose={() => setResigning(false)}
+      title="Resign this game?"
+      centered
+      size="sm"
+      data-testid="online-resign-question"
+    >
+      <Group justify="flex-end">
+        <Button variant="default" onClick={() => setResigning(false)}>
+          Keep playing
+        </Button>
+        <Button
+          color="red"
+          onClick={() => {
+            setResigning(false);
+            store.resign(id);
+          }}
+          data-testid="online-resign-confirm"
+        >
+          Resign
+        </Button>
+      </Group>
+    </Modal>
+  );
+  const drawNotice = (
+    <>
+      {" "}
+      {friendOffers && !state.end && (
+        <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-draw-offer">
+          <Text size="xs" fw={600}>
+            Draw offered
+          </Text>
+          <Button
+            size="compact-xs"
+            onClick={() => store.answerDraw(id, true)}
+            data-testid="online-draw-accept"
+          >
+            Accept
+          </Button>
+          <Button
+            size="compact-xs"
+            variant="default"
+            onClick={() => store.answerDraw(id, false)}
+            data-testid="online-draw-decline"
+          >
+            Decline
+          </Button>
+        </Group>
+      )}
+      {youOffered && !state.end && (
+        <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-your-offer">
+          You offered a draw.
+        </Text>
+      )}
+    </>
+  );
+  const notices = (
+    <>
+      {" "}
+      {session.ended && !over && (
+        <Stack gap={4} align="flex-start" className={classes.tileLine}>
+          <Text size="xs" c="dimmed" data-testid="online-ended">
+            {endMessage(session.ended, !final, friendName)}
+          </Text>
+          {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
+            <CopyDiagnostics game={id} />
+          )}
+        </Stack>
+      )}
+      {/* What the main board says in its panel, short: the result waiting, the boards that
+            differ, a message not sent, a flag cancelled, the connection when it is not fine. */}
+      {pending && !(phone && session.ended) && (
+        <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-pending">
+          {pending}
+        </Text>
+      )}
+      {state.end?.kind === "mismatch" && (
+        <Stack gap={4} align="flex-start" className={classes.tileLine} data-testid="online-mismatch">
+          <Text size="xs" fw={600} c="red.8">
+            {MISMATCH_TITLE}
+          </Text>
+          <CopyDiagnostics game={id} />
+        </Stack>
+      )}
+      {session.sendError && (
+        <Text size="xs" c="orange.8" className={classes.tileLine} data-testid="online-send-error">
+          {session.sendError}
+        </Text>
+      )}
+      {session.flagCancelled && (
+        <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-flag-cancelled">
+          <Text size="xs">
+            {friendsOf(friendName, true)} move reached the server in time: the game goes on.
+          </Text>
+          <Button size="compact-xs" variant="default" onClick={() => store.dismissFlagCancelled(id)}>
+            OK
+          </Button>
+        </Group>
+      )}
+      {!state.end && awaySince === null && (
+        <div className={classes.tileLine}>
+          <ConnectionLine id={id} session={session} lastPly={game.moves.length - 1} quiet phone={phone} />
+        </div>
+      )}
+    </>
+  );
   /** One game of the Parallel view: its board to play on, and small buttons for the rest (#32). */
   const tileLayout = () => {
     // Waiting for your move: a move can be made (your clock has not run out).
@@ -579,6 +833,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       <div
         className={classes.tile}
         data-testid="online-tile"
+        data-ply-count={game.moves.length}
         data-board={id}
         data-your-move={waiting || undefined}
       >
@@ -592,73 +847,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
           >
             <FriendWords words={said} name={friendName} />
           </span>
-          <Menu position="bottom-end" shadow="md" withArrow>
-            <Menu.Target>
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                size="sm"
-                aria-label="Game menu"
-                data-testid="online-tile-menu"
-              >
-                <IconDots size={16} />
-              </ActionIcon>
-            </Menu.Target>
-            <Menu.Dropdown>
-              {!state.end && !session.ended && (
-                <>
-                  <Menu.Item
-                    disabled={youOffered || state.drawBlocked[session.role]}
-                    onClick={() => store.offerDraw(id)}
-                    data-testid="online-offer-draw"
-                  >
-                    {friendOffers ? "Accept draw" : "Offer draw"}
-                  </Menu.Item>
-                  {canAbort(state) ? (
-                    <Menu.Item
-                      leftSection={<IconX size={14} />}
-                      onClick={() => store.abort(id)}
-                      data-testid="online-abort"
-                    >
-                      Abort
-                    </Menu.Item>
-                  ) : (
-                    <Menu.Item
-                      color="red"
-                      leftSection={<IconFlag size={14} />}
-                      onClick={() => setResigning(true)}
-                      data-testid="online-resign"
-                    >
-                      Resign…
-                    </Menu.Item>
-                  )}
-                </>
-              )}
-              <Menu.Item
-                leftSection={<IconArrowsUpDown size={14} />}
-                onClick={() => setOrientation((o) => opposite(o))}
-                data-testid="online-flip-board"
-              >
-                Flip board
-              </Menu.Item>
-              <Menu.Item
-                onClick={() => {
-                  store.show(id);
-                  store.setView("main");
-                }}
-                data-testid="online-tile-open"
-              >
-                Open as the main board
-              </Menu.Item>
-              <Menu.Item
-                leftSection={<IconDoorExit size={14} />}
-                onClick={() => store.askLeave(id)}
-                data-testid="online-leave"
-              >
-                Leave
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
+          {gameMenu}
         </div>
         <div className={classes.tileBoard}>
           <Board
@@ -687,33 +876,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             </span>
           )}
         </div>
-        {friendOffers && !state.end && (
-          <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-draw-offer">
-            <Text size="xs" fw={600}>
-              Draw offered
-            </Text>
-            <Button
-              size="compact-xs"
-              onClick={() => store.answerDraw(id, true)}
-              data-testid="online-draw-accept"
-            >
-              Accept
-            </Button>
-            <Button
-              size="compact-xs"
-              variant="default"
-              onClick={() => store.answerDraw(id, false)}
-              data-testid="online-draw-decline"
-            >
-              Decline
-            </Button>
-          </Group>
-        )}
-        {youOffered && !state.end && (
-          <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-your-offer">
-            You offered a draw.
-          </Text>
-        )}
+        {drawNotice}
         {over && (
           <Stack gap={4} className={classes.tileLine}>
             <Text size="xs" fw={600} data-testid="online-result">
@@ -732,51 +895,7 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
             </Group>
           </Stack>
         )}
-        {session.ended && !over && (
-          <Stack gap={4} align="flex-start" className={classes.tileLine}>
-            <Text size="xs" c="dimmed" data-testid="online-ended">
-              {endMessage(session.ended, !final, friendName)}
-            </Text>
-            {session.ended.kind !== "left" && session.ended.kind !== "friendLeft" && (
-              <CopyDiagnostics game={id} />
-            )}
-          </Stack>
-        )}
-        {/* What the main board says in its panel, short: the result waiting, the boards that
-            differ, a message not sent, a flag cancelled, the connection when it is not fine. */}
-        {pending && (
-          <Text size="xs" c="dimmed" className={classes.tileLine} data-testid="online-pending">
-            {pending}
-          </Text>
-        )}
-        {state.end?.kind === "mismatch" && (
-          <Stack gap={4} align="flex-start" className={classes.tileLine} data-testid="online-mismatch">
-            <Text size="xs" fw={600} c="red.8">
-              {MISMATCH_TITLE}
-            </Text>
-            <CopyDiagnostics game={id} />
-          </Stack>
-        )}
-        {session.sendError && (
-          <Text size="xs" c="orange.8" className={classes.tileLine} data-testid="online-send-error">
-            {session.sendError}
-          </Text>
-        )}
-        {session.flagCancelled && (
-          <Group gap={6} wrap="nowrap" className={classes.tileLine} data-testid="online-flag-cancelled">
-            <Text size="xs">
-              {friendsOf(friendName, true)} move reached the server in time: the game goes on.
-            </Text>
-            <Button size="compact-xs" variant="default" onClick={() => store.dismissFlagCancelled(id)}>
-              OK
-            </Button>
-          </Group>
-        )}
-        {!state.end && (
-          <div className={classes.tileLine}>
-            <ConnectionLine id={id} session={session} lastPly={game.moves.length - 1} quiet />
-          </div>
-        )}
+        {notices}
         {/* Each opens with the focus inside it, so Escape closes it again (and the focus comes back). */}
         <Group gap={6} wrap="nowrap" className={classes.tileTools}>
           <Popover position="bottom-start" shadow="md" withArrow trapFocus>
@@ -820,47 +939,26 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
               <OnlineChat id={id} session={session} />
             </Popover.Dropdown>
           </Popover>
-          <Popover position="bottom-end" shadow="md" withArrow trapFocus width={320}>
-            <Popover.Target>
-              <Button
-                size="compact-xs"
-                color={talk.color}
-                variant={talk.variant}
-                leftSection={<IconMicrophone size={14} />}
-                data-testid="online-tile-talk"
-              >
-                {talk.label}
-              </Button>
-            </Popover.Target>
-            <Popover.Dropdown p={0}>
-              <OnlineCall game={id} ended={session.ended !== null} />
-            </Popover.Dropdown>
-          </Popover>
+          {
+            <Popover position="bottom-end" shadow="md" withArrow trapFocus width={320}>
+              <Popover.Target>
+                <Button
+                  size="compact-xs"
+                  color={talk.color}
+                  variant={talk.variant}
+                  leftSection={<IconMicrophone size={14} />}
+                  data-testid="online-tile-talk"
+                >
+                  {talk.label}
+                </Button>
+              </Popover.Target>
+              <Popover.Dropdown p={0}>
+                <OnlineCall game={id} ended={session.ended !== null} />
+              </Popover.Dropdown>
+            </Popover>
+          }
         </Group>
-        <Modal
-          opened={resigning}
-          onClose={() => setResigning(false)}
-          title="Resign this game?"
-          centered
-          size="sm"
-          data-testid="online-resign-question"
-        >
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setResigning(false)}>
-              Keep playing
-            </Button>
-            <Button
-              color="red"
-              onClick={() => {
-                setResigning(false);
-                store.resign(id);
-              }}
-              data-testid="online-resign-confirm"
-            >
-              Resign
-            </Button>
-          </Group>
-        </Modal>
+        {resignQuestion}
         {promotion}
         {leaveQuestion}
       </div>
@@ -868,6 +966,116 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
   };
 
   if (tile) return tileLayout();
+
+  if (phoneHeader) {
+    const invite = store.boards[id]?.chatConsent?.phase === "invited";
+    return (
+      <div
+        data-testid="online-game"
+        data-ply-count={game.moves.length}
+        data-your-move={(yourTurn && !yourTimeUp) || undefined}
+        style={{ height: "100%" }}
+      >
+        <PhoneBoard
+          movesAbove
+          game={game}
+          ply={shown.ply}
+          onSelect={(n) => view.showPly(n === game.moves.length ? null : n)}
+          onFlip={() => setOrientation(opposite(orientation))}
+          above={clockBar(opposite(orientation))}
+          below={clockBar(orientation)}
+          header={phoneHeader(<span>({timeControlName(session.setup.timeControl)})</span>)}
+          status={
+            <>
+              {over && !card && (
+                <Group gap="xs" justify="space-between">
+                  {statusText}
+                  <Button variant="subtle" size="compact-sm" onClick={() => setClosedCardFor(null)}>
+                    Game result
+                  </Button>
+                </Group>
+              )}
+              {drawNotice}
+              {notices}
+            </>
+          }
+          actions={
+            <>
+              <button
+                type="button"
+                aria-label="Chat"
+                disabled={!sharing && !invite}
+                data-unread={invite || session.chat.unread > 0 || undefined}
+                onClick={() => store.setChatPopup(id)}
+              >
+                <IconMessage />
+              </button>
+              {!session.ended && (
+                <button
+                  type="button"
+                  aria-label="Voice call"
+                  disabled={!sharing && !ringing}
+                  aria-pressed={talk === TALK.live || talk === TALK.held}
+                  data-unread={ringing || undefined}
+                  onClick={() => setCalling(true)}
+                >
+                  <IconPhoneCall />
+                </button>
+              )}
+              {gameMenu}
+            </>
+          }
+        >
+          <Board
+            fen={shown.fen}
+            orientation={orientation}
+            turnColor={shownPos.turn}
+            dests={canMove ? legalDests(pos) : NO_DESTS}
+            lastMove={shown.lastMove}
+            check={checkedColor(shownPos)}
+            coordinates={coordinates}
+            interactive={canMove}
+            syncToken={session.boardSync}
+            onMove={(from, to) => store.tryMove(id, from, to)}
+            overlay={card}
+          />
+        </PhoneBoard>
+        <PhoneDialog title="Voice call" opened={calling && !session.ended} onClose={() => setCalling(false)}>
+          {!sharing ? (
+            <LockedInvitation
+              incoming={ringing ? "Incoming call" : null}
+              decline={() => void useCallStore.getState().press("decline", id)}
+              close={() => setCalling(false)}
+            />
+          ) : (
+            <OnlineCall
+              game={id}
+              ended={session.ended !== null}
+              back={<BackButton label="Close call controls" close={() => setCalling(false)} />}
+            />
+          )}
+        </PhoneDialog>
+        <PhoneDialog title="Game chat" opened={chatPopup} onClose={() => store.setChatPopup(null)}>
+          {!sharing ? (
+            <LockedInvitation
+              incoming={invite ? "Chat invitation" : null}
+              decline={() => void store.pressChat(id, "decline")}
+              close={() => store.setChatPopup(null)}
+            />
+          ) : (
+            <OnlineChat
+              id={id}
+              session={session}
+              back={<BackButton label="Close chat" close={() => store.setChatPopup(null)} />}
+            />
+          )}
+        </PhoneDialog>
+        {resignQuestion}
+        {promotion}
+        {leaveQuestion}
+      </div>
+    );
+  }
 
   return (
     <div className={playClasses.page} data-testid="online-game">
@@ -917,7 +1125,6 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
               <span className={playClasses.timeControl} data-testid="time-control">
                 {timeControlName(session.setup.timeControl)}
               </span>
-              <Beta />
             </div>
             <GameMenu game={id} onFlip={() => setOrientation((o) => opposite(o))} />
           </Group>
@@ -1084,5 +1291,73 @@ export function OnlineGame({ id, header, tile = false }: { id: GameId; header?: 
       {promotion}
       {leaveQuestion}
     </div>
+  );
+}
+
+function LockedInvitation({
+  incoming,
+  decline,
+  close,
+}: {
+  incoming: string | null;
+  decline: () => void;
+  close: () => void;
+}) {
+  return (
+    <Stack p="md" gap="xs">
+      {incoming && <Text fw={600}>{incoming}</Text>}
+      <Text size="sm">{lockedMessage}</Text>
+      <Group justify="flex-end">
+        <Button variant="subtle" color="gray" onClick={close}>
+          Close
+        </Button>
+        {incoming && (
+          <Button
+            variant="light"
+            color="red"
+            onClick={() => {
+              decline();
+              close();
+            }}
+          >
+            Decline
+          </Button>
+        )}
+      </Group>
+    </Stack>
+  );
+}
+function PhoneDialog({
+  title,
+  opened,
+  onClose,
+  children,
+}: {
+  title: string;
+  opened: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Modal.Root
+      centered
+      size={352}
+      classNames={{ content: classes.phoneDialog }}
+      opened={opened}
+      onClose={onClose}
+    >
+      <Modal.Overlay />
+      <Modal.Content aria-label={title}>
+        <Modal.Body p={0}>{children}</Modal.Body>
+      </Modal.Content>
+    </Modal.Root>
+  );
+}
+
+function BackButton({ label, close }: { label: string; close: () => void }) {
+  return (
+    <ActionIcon aria-label={label} onClick={close} variant="subtle" color="gray" size={48}>
+      <IconArrowLeft size={18} />
+    </ActionIcon>
   );
 }

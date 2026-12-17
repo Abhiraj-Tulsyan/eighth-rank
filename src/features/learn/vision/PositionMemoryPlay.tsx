@@ -5,10 +5,10 @@
  */
 import { Alert, Button, Group, Progress, ScrollArea, Text } from "@mantine/core";
 import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Board, type SquareSvg } from "@/features/board/Board";
 import type { SquareName } from "@/features/game/game";
-import { LearnShell, PanelHeader } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { Segmented } from "./BoardVisionSection";
 import own from "./MemoryDrills.module.css";
@@ -202,18 +202,20 @@ function Prompt({ side, big, words }: { side: MemoryRound["side"]; big: ReactNod
   );
 }
 
-function Showing({ session }: { session: MemorySession }) {
-  const left = useCountdown(session);
+function Showing({ session, left }: { session: MemorySession; left: number }) {
+  const touch = useContext(TouchLessons);
   const r = currentRound(session);
   const total = Number(session.settings.seconds) * 1000;
   const whole = Math.ceil(left / 1000);
   return (
     <>
-      <Prompt
-        side={r.side}
-        big={`0:${String(whole).padStart(2, "0")}`}
-        words="Remember where every piece stands."
-      />
+      {!touch && (
+        <Prompt
+          side={r.side}
+          big={`0:${String(whole).padStart(2, "0")}`}
+          words="Remember where every piece stands."
+        />
+      )}
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
           <Progress
@@ -226,9 +228,11 @@ function Showing({ session }: { session: MemorySession }) {
             data-testid="memory-countdown"
             data-seconds={whole}
           />
-          <Text size="sm" c="dimmed">
-            {`The position is hidden after ${session.settings.seconds} seconds; then put the pieces back.`}
-          </Text>
+          {!touch && (
+            <Text size="sm" c="dimmed">
+              {`The position is hidden after ${session.settings.seconds} seconds; then put the pieces back.`}
+            </Text>
+          )}
           <Button
             variant="default"
             onClick={() => memory().hide()}
@@ -245,6 +249,8 @@ function Showing({ session }: { session: MemorySession }) {
 
 function Placing({ session }: { session: MemorySession }) {
   const r = currentRound(session);
+  const touch = useContext(TouchLessons);
+  if (touch) return <Palette selected={session.selected} />;
   const placed = pieceCount(r.placed);
   const total = pieceCount(r.position.placement);
   return (
@@ -271,14 +277,23 @@ function Placing({ session }: { session: MemorySession }) {
 }
 
 function Checked({ session }: { session: MemorySession }) {
+  const touch = useContext(TouchLessons);
   const r = currentRound(session);
   const score = r.score;
   if (!score) return null;
   const last = session.rounds.length >= POSITIONS_PER_SESSION;
   return (
     <>
-      <div className={classes.prompt}>
+      <div
+        className={classes.prompt}
+        style={touch ? { flexDirection: "row", justifyContent: "space-between", paddingBlock: 4 } : undefined}
+      >
         <SideTag side={r.side} />
+        {touch && (
+          <Button variant="subtle" onClick={() => memory().nextPosition()}>
+            {last ? "See the results" : "Next position"}
+          </Button>
+        )}
       </div>
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
@@ -320,9 +335,11 @@ function Checked({ session }: { session: MemorySession }) {
             A tick: in its place. A cross: a wrong piece, or one on an empty square. A dashed square: a piece
             missing.
           </Text>
-          <Button onClick={() => memory().nextPosition()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
-            {last ? "See the results" : "Next position"}
-          </Button>
+          {!touch && (
+            <Button onClick={() => memory().nextPosition()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
+              {last ? "See the results" : "Next position"}
+            </Button>
+          )}
         </div>
       </ScrollArea>
     </>
@@ -390,21 +407,50 @@ function Results({ session }: { session: MemorySession }) {
 export function PositionMemoryPlay({ session }: { session: MemorySession }) {
   useMemoryKeys();
   const done = session.status === "done";
+  const left = useCountdown(session);
+  const touch = useContext(TouchLessons);
+  const round = currentRound(session);
   return (
-    <LearnShell board={<MemoryBoard session={session} />}>
-      <PanelHeader
-        title={<span data-testid="vision-drill">Remember a position</span>}
-        backLabel={done ? "Back to the drill" : "Stop the session"}
-        onBack={() => (done ? memory().close() : memory().stop())}
-        right={
-          !done && (
-            <span className={classes.counter} data-testid="vision-counter">
-              {session.rounds.length} / {POSITIONS_PER_SESSION}
-            </span>
-          )
-        }
-      />
-      {session.status === "showing" && <Showing session={session} />}
+    <LearnShell
+      board={<MemoryBoard session={session} />}
+      heading={
+        <PanelHeader
+          title={<span data-testid="vision-drill">Remember a position</span>}
+          backLabel={done ? "Back to the drill" : "Stop the session"}
+          onBack={() => (done ? memory().close() : memory().stop())}
+          right={
+            !done && (
+              <span className={classes.counter} data-testid="vision-counter">
+                {session.rounds.length} / {POSITIONS_PER_SESSION}
+              </span>
+            )
+          }
+        />
+      }
+      controls={
+        touch &&
+        (session.status === "showing" ? (
+          <Prompt
+            side={round.side}
+            big={`0:${String(Math.ceil(left / 1000)).padStart(2, "0")}`}
+            words="Remember the position"
+          />
+        ) : session.status === "placing" ? (
+          <Group justify="space-between" px="sm" wrap="nowrap">
+            <div>
+              <Text size="sm" fw={600} data-testid="vision-prompt">
+                {pieceCount(round.placed)} / {pieceCount(round.position.placement)} placed
+              </Text>
+              <Text size="xs" c="dimmed">
+                Tap a piece, then its square
+              </Text>
+            </div>
+            <Button onClick={() => memory().check()}>Check</Button>
+          </Group>
+        ) : null)
+      }
+    >
+      {session.status === "showing" && <Showing session={session} left={left} />}
       {session.status === "placing" && <Placing session={session} />}
       {session.status === "checked" && <Checked session={session} />}
       {done && <Results session={session} />}

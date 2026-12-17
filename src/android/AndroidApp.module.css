@@ -1,0 +1,1284 @@
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  --ink: light-dark(var(--mantine-color-teal-9), var(--mantine-color-teal-3));
+  --rule: 1px solid var(--mantine-color-default-border);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+.app > main,
+.loading {
+  flex: 1;
+  min-height: 0;
+}
+.loading {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+}
+.saved {
+  max-width: 640px;
+  height: 100%;
+  overflow: auto;
+  margin: auto;
+  padding: 14px;
+}
+.saved {
+  padding-top: 0;
+}
+.saved > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-block: 12px;
+  background: var(--mantine-color-body);
+}
+.saved h2 {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+
+/* Includes buttons in dialogs rendered outside the main application. */
+:global(.mantine-Button-section[data-position="left"]) {
+  margin-inline-end: 5px;
+}
+:global(.mantine-Button-section[data-position="right"]) {
+  margin-inline-start: 5px;
+}
+.record {
+  display: flex;
+  align-items: center;
+  border-top: var(--rule);
+  gap: 6px;
+}
+.record > button:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 6px;
+  width: 100%;
+  display: flex;
+  text-align: left;
+  align-items: center;
+  justify-content: space-between;
+  font: inherit;
+  font-weight: 600;
+  padding: 14px 0;
+  background: none;
+  border: 0;
+  color: inherit;
+}
+.saved strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+.record > button:first-child > span {
+  min-width: 0;
+}
+.record > button:first-child > strong {
+  flex: none;
+  white-space: nowrap;
+}
+.saved small {
+  display: block;
+  color: var(--mantine-color-dimmed);
+  font-weight: 400;
+  margin-top: 4px;
+}
+.app > main {
+  container-type: size;
+  overflow: hidden;
+}
+.app > nav {
+  display: flex;
+  border-top: var(--rule);
+  background: var(--mantine-color-body);
+  padding-block: 3px;
+}
+.app > :where(nav) button {
+  position: relative;
+  flex: 1;
+  border: 0;
+  background: none;
+  display: grid;
+  justify-items: center;
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+  gap: 2px;
+  padding: 5px 0;
+  font-weight: 600;
+  color: #64716f;
+}
+.update {
+  position: absolute;
+  top: 5px;
+  left: calc(50% + 8px);
+  width: 9px;
+  height: 9px;
+  background: #da6000;
+  border-radius: 50%;
+}
+.app > nav button[aria-current] {
+  background: none;
+  color: #096b54;
+}
+.app > :where(nav button) svg {
+  padding: 4px 0;
+  box-sizing: content-box;
+  width: min(13vw, 54px);
+  border-radius: 16px;
+}
+.app > :where(nav button[aria-current]) svg {
+  background: #d3f6e8;
+}
+.online {
+  height: 100%;
+  overflow: auto;
+}
+.app
+  :is(
+    [data-board-page="play"],
+    [data-board-page="analysis"],
+    [data-board-page="puzzles"],
+    [data-board-page="lesson"]
+  ) {
+  --room: clamp(126px, 21cqh, 174px);
+  display: grid;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) max(100px, min(calc(100cqw - 12px), 100cqh - 2 * var(--room))) minmax(
+      0,
+      1fr
+    );
+}
+.app [data-board-top],
+.app [data-board-panel] {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  width: 100%;
+  border: 0;
+}
+.app [data-board-top] {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+.app :where([data-board-top]) > * {
+  flex-shrink: 0;
+}
+.app [data-board-area] {
+  min-height: 0;
+  min-width: 0;
+  padding: 0 6px;
+}
+.app [data-board-page="play"][data-online] {
+  --room: 142px;
+}
+/* Reserve the same space even between turns so a move never shifts the board.
+   The bottom only needs the clock and one row of controls. */
+.app [data-board-page="play"][data-online]:has([data-multiple-boards]) {
+  --turns-top: 180px;
+  --turns-bottom: 102px;
+  grid-template-rows:
+    minmax(var(--turns-top), 1fr)
+    max(100px, min(100cqw - 12px, 100cqh - var(--turns-top) - var(--turns-bottom)))
+    minmax(var(--turns-bottom), 1fr);
+}
+.app [data-board-top]:has([data-board-turns]) {
+  justify-content: space-between;
+}
+.app [data-board-page="analysis"] {
+  --room: clamp(146px, 23cqh, 184px);
+}
+.app [data-board-page="analysis"] [data-board-top] > :where(div:first-child) {
+  padding: 0 16px;
+  min-height: 48px;
+  border: 0;
+}
+.app [data-board-page="analysis"] [data-testid="engine-lines"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.app [data-testid="engine-lines"] {
+  padding: 2px 12px 6px;
+  border: 0;
+}
+.app [data-testid="engine-line"] {
+  padding: 3px 0;
+  min-height: clamp(26px, 4.3cqh, 44px);
+}
+/* Reserve exactly one bar and its gutter. The score is beside the computer
+   level on Play and in the first Stockfish row on Analysis. */
+.app :is([data-board-page="play"], [data-board-page="analysis"]) {
+  --meter-width: 12px;
+  --meter-space: calc(var(--meter-width) + 4px);
+}
+@media (orientation: portrait) {
+  .app :is([data-board-page="play"], [data-board-page="analysis"]):has([data-aside]) {
+    grid-template-rows: minmax(0, 1fr) max(
+        100px,
+        min(100cqw - 12px - var(--meter-space), 100cqh - 2 * var(--room))
+      ) minmax(0, 1fr);
+  }
+}
+.app :is([data-board-page="play"], [data-board-page="analysis"]) [data-aside] {
+  --aside: var(--meter-space);
+}
+.app
+  :is([data-board-page="play"], [data-board-page="analysis"])
+  :is([data-testid="eval-bar"], div:has(> [data-testid="eval-bar"])) {
+  width: var(--meter-width);
+  margin-right: 4px;
+}
+.app :is([data-board-page="play"], [data-board-page="analysis"]) [data-testid="eval-bar"] > span {
+  display: none;
+}
+.score {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.app [data-board-page="play"]:where(:not([data-online])) [data-board-top] {
+  justify-content: safe flex-end;
+  gap: 4px;
+}
+/* Three 44px rows and just enough breathing room on short phones. */
+.app [data-board-page="play"][data-computer] {
+  --room: 146px;
+}
+/* Reserve the selected line count before Stockfish responds. If space is tight,
+   borrow from the bottom margin first, then shrink the square. */
+.app [data-board-page="play"] [data-testid="engine-lines"] {
+  padding: 0;
+  max-height: var(--lines-height);
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  border: 0;
+}
+.app [data-board-page="play"] [data-testid="engine-lines"] > :first-child {
+  display: none;
+}
+.app [data-board-page="play"] [data-testid="engine-line"] {
+  height: 26px;
+  min-height: 26px;
+  scroll-snap-align: start;
+  padding: 1px 2px;
+}
+.app [data-board-page="play"]:has([data-testid="engine-lines"]) {
+  --lines-height: calc(28px * var(--lines, 3) - 2px);
+  --choice-height: 48px;
+}
+.app [data-board-page="play"]:has([data-testid="engine-lines"]) .choices button {
+  padding: 2px 0;
+  gap: 0;
+}
+.app [data-board-page="play"]:has([data-testid="engine-lines"]) [data-board-top] {
+  padding-block: 4px;
+  gap: 2px;
+}
+@media (orientation: portrait) {
+  .app [data-board-page="play"]:has([data-testid="engine-lines"]) {
+    --top: calc(100px + var(--lines-height));
+    --board: min(100cqw - 12px - var(--gutter, 0px), 100cqh - var(--top) - 146px);
+    grid-template-rows: minmax(var(--top), 1fr) max(120px, var(--board)) minmax(146px, 1fr);
+  }
+  .app [data-board-page="play"]:has([data-aside]) {
+    --gutter: var(--meter-space);
+  }
+}
+.app [data-steps] {
+  flex-wrap: nowrap;
+  padding: 8px 0;
+  gap: 4px;
+}
+/* Keep the header anchored while Stockfish fills in the lines below it. */
+.app [data-board-page="analysis"] [data-board-top] {
+  justify-content: flex-start;
+}
+.app [data-board-page="analysis"] [data-steps] {
+  gap: 0;
+  padding-block: 9px 1px;
+  flex: none;
+}
+/* The transparent border keeps the full 44px touch target around a 34px face. */
+.app [data-board-page="analysis"] [data-steps] :global(.mantine-ActionIcon-root) {
+  width: 44px;
+  height: 44px;
+  border: 5px solid transparent;
+  border-radius: 12px;
+  background-clip: padding-box;
+}
+.app [data-board-page="analysis"] [data-steps] button[data-variant="default"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 7px;
+}
+.app [data-board-panel] :global(.mantine-ActionIcon-root),
+.app [data-board-top] :global(.mantine-ActionIcon-root),
+.app [data-board-area] :global(.mantine-ActionIcon-root) {
+  height: 48px;
+  width: 48px;
+}
+.app [data-board-page] :global(.mantine-Button-root) {
+  min-height: 44px;
+  padding-inline: 10px;
+}
+.app [data-board-page="puzzles"] [data-board-top] {
+  padding: 6px 12px;
+  justify-content: space-evenly;
+  gap: 5px;
+}
+.app :where([data-board-page="puzzles"]) h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+}
+.app [data-board-page="puzzles"] [data-board-top] input {
+  min-height: 44px;
+  font-size: 14px;
+}
+.app [data-board-page] :global(.mantine-SegmentedControl-label) {
+  padding: 10px 2px;
+}
+.app [data-board-page="puzzles"] [data-board-panel] > :where(div) {
+  gap: 6px;
+  padding: 10px 12px;
+}
+.app [data-puzzle-actions]:not([data-solving]) :global(.mantine-Button-root) {
+  flex: 1 0 auto;
+}
+.app [data-testid="puzzle-steps"] {
+  display: contents;
+}
+.app [data-testid="puzzle-steps"] > :first-child {
+  order: 1;
+}
+.app [data-puzzle-actions] {
+  gap: 6px;
+}
+.app [data-puzzle-actions]:not([data-solving]) :global(.mantine-Button-section) {
+  display: none;
+}
+.app [data-puzzle-actions][data-solving] :global(.mantine-Button-root) {
+  min-height: 34px;
+  height: 34px;
+  font-size: 13px;
+  overflow: visible;
+}
+/* Keep a 44px touch target around the compact buttons. */
+.app [data-puzzle-actions][data-solving] :global(.mantine-Button-root)::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+.app [data-puzzle-actions][data-solving] :global(.mantine-Button-section) {
+  margin-inline: 0 4px;
+}
+.app [data-puzzle-actions][data-solving] :global(.mantine-Button-inner) {
+  align-items: center;
+  justify-content: center;
+}
+.app [data-puzzle-actions] :global(.mantine-ActionIcon-root) {
+  margin-inline-start: auto;
+  width: 44px;
+  height: 44px;
+}
+.app [data-board-page="play"]:where(:not([data-online])) [data-board-top] {
+  container: play-top / size;
+}
+.playLogo {
+  display: none;
+}
+@container play-top (height >= 128px) {
+  .playLogo {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    font-size: 17px;
+    font-weight: 700;
+    align-self: center;
+    margin: auto 0 8px;
+  }
+}
+.choices {
+  padding: 0;
+  margin: 0 0 auto;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+.choices button {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 12px;
+  border: 1px solid #dae3e0;
+  color: #364940;
+  background: #fff;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1;
+  min-height: var(--choice-height, clamp(50px, 8cqh, 64px));
+}
+.choices :where(button) svg {
+  width: 21px;
+  height: 21px;
+}
+.count {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  background: #087357;
+  border-radius: 12px;
+  font-size: 12px;
+  color: white;
+  min-width: 20px;
+  line-height: 20px;
+}
+.choices button[aria-pressed="true"] {
+  background: #e0f8ef;
+  color: #006c51;
+  border-color: #8ed8bc;
+}
+.mode {
+  color: #586762;
+  font-size: 13px;
+}
+.app [data-board-page="play"] [data-board-top] .gameSettings {
+  width: 40px;
+  height: 40px;
+}
+.directory {
+  padding: 16px;
+  height: 100%;
+  overflow: auto;
+  max-width: 600px;
+  margin: auto;
+}
+.directory h2 {
+  margin: 0 0 12px;
+  font-size: 22px;
+}
+.directory button,
+.course > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  min-height: clamp(58px, 10cqh, 84px);
+  background: none;
+  border: 0;
+  border-bottom: var(--rule);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+.directory :where(button) svg:where(:first-child) {
+  color: var(--ink);
+  background: #e5f7f1;
+  padding: 9px;
+  box-sizing: content-box;
+  border-radius: 12px;
+}
+.directory :where(button) svg:where(:last-child) {
+  margin-left: auto;
+  color: #6d8078;
+}
+.course {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.course > button {
+  padding: 0 14px;
+  min-height: 48px;
+  color: var(--ink);
+}
+.course [data-board-page] {
+  flex: 1;
+  min-height: 0;
+}
+.course:has([data-board-page="lesson"], [data-testid="vision-drill"]) > button,
+.course [data-board-panel]:has([data-testid="practice-status"]) [data-testid="no-moves"] {
+  display: none;
+}
+.course
+  :is([data-testid="basics-feedback"], [data-testid="draws-verdict"]):has(
+    [aria-label="Start the step again"]
+  ) {
+  gap: 0;
+  padding: 0 8px 8px;
+}
+.course [aria-label="Start the step again"] :global(.mantine-Button-section),
+.app [data-testid="game-over"] :global(.mantine-Button-section) {
+  margin-inline: 0 5px;
+}
+.app .course [data-board-top] {
+  justify-content: safe center;
+  padding-block: 4px;
+  gap: 4px;
+}
+.course [data-board-top] > :first-child {
+  border: 0;
+  padding-block: 0;
+  min-height: 44px;
+}
+.course [data-testid="wcc-game"] {
+  text-wrap: balance;
+}
+.course [data-board-top] > [data-testid="move-strip"] {
+  flex: 0 0 44px;
+  margin-inline: 8px;
+}
+.course [data-board-top] > ol {
+  justify-content: safe center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+}
+.course [data-board-top] > ol:not([aria-label="This round"]) button {
+  min-width: clamp(40px, (100cqw - 36px) / 8, 48px);
+  height: 48px;
+  font-size: 14px;
+}
+@container (width < 356px) {
+  .app .course [data-board-top] > ol:not([aria-label="This round"]):has(> :nth-child(8)) {
+    gap: 0;
+    padding-inline: 0;
+  }
+}
+.course [data-board-area] [data-footer] {
+  --footer: 0px;
+}
+.course [data-board-area] [data-testid="board-footer"] {
+  display: none;
+}
+.course [data-board-panel] {
+  flex: 1;
+}
+@media (orientation: portrait) {
+  /* Explanations and exercise actions need the spare height below the board. */
+  .app
+    .course
+    [data-board-page="lesson"]:has(
+      [data-testid="tactics-topic"],
+      [aria-label="This round"],
+      [data-testid="basics-lesson"],
+      [data-testid="draws-lesson"]
+    ) {
+    --lesson-header: 112px;
+    grid-template-rows: auto min(100cqw - 12px, 100cqh - var(--lesson-header) - var(--reading-space, 125px)) minmax(
+        0,
+        1fr
+      );
+  }
+  .app .course [data-board-page="lesson"]:has([data-testid="tactics-topic"]) {
+    --lesson-header: 56px;
+    --reading-space: 185px;
+  }
+}
+.app .course [data-board-top] > div:has([data-testid="tactics-topic"], [data-testid="tactics-counter"]) {
+  gap: 4px;
+  padding-inline: 4px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.app .course [data-board-top] :has(> [data-testid="tactics-topic"]) + div {
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+.app
+  .course
+  [data-board-top]:has([data-testid="tactics-topic"], [data-testid="tactics-counter"])
+  > div
+  button {
+  width: 40px;
+  height: 44px;
+}
+.app
+  .course
+  [data-board-page="lesson"]:has([data-testid="tactics-topic"])
+  [data-board-panel]
+  > div:last-child {
+  padding: 6px 12px;
+}
+.app
+  .course
+  [data-board-page="lesson"]:has([data-testid="basics-lesson"], [data-testid="draws-lesson"])
+  [data-footer] {
+  --footer: 6px;
+}
+.app
+  .course
+  [data-board-page="lesson"]:has([data-testid="basics-lesson"], [data-testid="draws-lesson"])
+  [data-testid="board-footer"] {
+  display: block;
+  height: 6px;
+  margin-top: 0;
+}
+.app .course [data-testid="board-footer"] > [data-side] {
+  height: 6px;
+  margin: 0;
+  border-width: 1px;
+}
+.course [data-testid="draws-you-play"] {
+  display: none;
+}
+
+.course [data-testid="practice-status"] {
+  flex-shrink: 0;
+}
+@container (height < 650px) {
+  /* Override the shared Alert's inline spacing. Its button and two lines of
+     feedback must fit between the board and the fixed action bar. */
+  .course [data-testid="practice-status"] {
+    margin-block: 4px !important;
+    padding-block: 4px !important;
+    padding-inline: 8px;
+  }
+  .course [data-testid="practice-status"] :global(.mantine-Group-root) {
+    gap: 6px;
+  }
+}
+.course [data-board-panel] [data-opening-actions] {
+  flex-direction: row;
+  padding: 8px;
+  gap: 6px;
+}
+.course [data-opening-actions] > :first-child {
+  flex: 1;
+  gap: 6px;
+}
+.course [data-opening-actions] :global(.mantine-Button-label) {
+  white-space: normal;
+  line-height: 1.2;
+}
+.course [data-opening-actions] :global(.mantine-Button-section),
+.course
+  [data-board-panel]
+  :global(.mantine-Group-root):has(> button:nth-child(3))
+  :global(.mantine-Button-section) {
+  display: none;
+}
+.app [data-lesson-intro],
+.course [aria-keyshortcuts="Enter"] :global(.mantine-Button-section)[data-position="right"] {
+  display: none;
+}
+.course [data-board-page="list"] [data-board-panel] {
+  padding: 8px;
+}
+@media (orientation: landscape) and (min-width: 600px) {
+  .app {
+    flex-direction: row-reverse;
+  }
+  .app > main {
+    min-width: 0;
+  }
+  .app > nav {
+    flex-direction: column;
+    width: 70px;
+    border-right: var(--rule);
+    padding: 0;
+  }
+  .app > :where(nav) button {
+    align-content: center;
+    gap: 0;
+    padding: 0;
+  }
+  .app > :where(nav button) svg {
+    padding: 1px 0;
+  }
+  .app
+    :is(
+      [data-board-page="play"],
+      [data-board-page="analysis"],
+      [data-board-page="puzzles"],
+      [data-board-page="lesson"]
+    ) {
+    grid-template-columns: minmax(0, 1fr) clamp(326px, 44cqw, 440px);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .app [data-board-area] {
+    grid-row: 1 / 3;
+    grid-column: 1;
+  }
+}
+@media (max-width: 376px), (max-height: 436px) {
+  .app > :where(nav) button {
+    font-size: 11px;
+  }
+  .app [data-board-page] :global(.mantine-Button-root) {
+    padding-inline: 7px;
+  }
+  .app [data-steps] {
+    gap: 2px;
+  }
+  .app [data-steps] > button {
+    margin: 0;
+  }
+}
+.settings {
+  max-width: 580px;
+  margin: auto;
+  height: 100%;
+  overflow: auto;
+  padding: 12px 16px;
+}
+.settings h2 {
+  font-size: 20px;
+  margin-bottom: 8px;
+}
+.settings :global(.mantine-Paper-root) {
+  border: 0;
+  border-top: var(--rule);
+  border-radius: 0;
+  padding: 10px 0 6px !important;
+}
+.settings :global(.mantine-TextInput-root) {
+  margin-bottom: 12px;
+  max-width: none;
+}
+.settings input[type="text"],
+.settings :global(.mantine-TextInput-input) {
+  font-size: 16px;
+  min-height: 46px;
+}
+.settings :global(.mantine-InputWrapper-label) {
+  margin-bottom: 6px;
+}
+.settings h4 {
+  font-size: 15px;
+  color: var(--ink);
+  margin-bottom: 0 !important;
+}
+.settings :global(.mantine-Switch-body) {
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+}
+.settings :global(.mantine-Switch-label) {
+  padding: 0;
+  font-size: 15px;
+}
+.settings :global(.mantine-Switch-track) {
+  width: 42px;
+  height: 24px;
+}
+.settings :global(.mantine-Switch-root) {
+  --switch-width: 42px;
+  --switch-height: 24px;
+  --switch-thumb-size: 18px;
+}
+.settings :global(.mantine-Slider-root) {
+  margin: 10px 8px;
+  max-width: none;
+}
+.settings :global(.mantine-Button-root) {
+  min-height: 44px;
+  margin-block: 0 !important;
+  padding-inline: 0;
+  font-size: 14px;
+  color: var(--ink);
+  border: 0;
+  background: transparent;
+}
+.settings :global(.mantine-Stack-root) {
+  gap: 0;
+}
+.settings :global(.mantine-SegmentedControl-label) {
+  padding: 9px;
+  font-size: 14px;
+}
+.settings :global(.mantine-Text-root):not(a) {
+  font-size: 14px;
+  margin-block: 6px;
+}
+.settings strong {
+  margin-inline-start: 3px;
+  color: var(--ink);
+}
+.settings :is([id="depth-label"], [id="line-count-label"], [data-testid="depth-value"]) {
+  color: inherit;
+  margin-block: 0 !important;
+}
+.settings [data-testid="depth-value"] {
+  color: var(--ink);
+}
+.settings [data-phone-lines] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.settings [data-phone-lines] :global(.mantine-SegmentedControl-root) {
+  width: min(48%, 152px);
+  flex-shrink: 0;
+}
+.help > * {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  font: inherit;
+  font-size: 15px;
+  background: none;
+  color: inherit;
+  border: 0;
+  width: 100%;
+  padding: 0;
+}
+.help svg {
+  width: 20px;
+  color: var(--ink);
+  stroke-width: 1.8;
+}
+.help svg:last-child {
+  margin-left: auto;
+  color: var(--mantine-color-gray-6);
+  height: 17px;
+}
+/* Reserve the strip below the square for the assignment or the puzzle prompt.
+   The roster opens on demand so no permanent height is lost to it. */
+.app [data-testid="sessions-start"] {
+  padding: 6px 14px 14px !important;
+  gap: 12px;
+}
+.app [data-testid="sessions-start"] > :first-child {
+  margin-inline-start: -10px;
+}
+.app [data-testid="session-join"],
+.app [data-testid="session-code-input"] {
+  min-height: 44px;
+}
+.app [data-board-page="session"] {
+  flex-direction: column;
+  --session-extra: 0px;
+}
+/* Keep the label centred even when the teacher moves to another tab. */
+.app [data-board-page="session"] [aria-label="Session mode"] {
+  width: min(100%, 480px);
+  flex-shrink: 0;
+}
+.app [data-board-page="session"] [aria-label="Session mode"] :global(.mantine-SegmentedControl-control) {
+  flex: 1 1 0;
+}
+.app [data-board-page="session"] [aria-label="Session mode"] :global(.mantine-SegmentedControl-label) {
+  height: 42px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(12px, 3.6vw, 14px);
+}
+.app [data-board-page="session"]:has([data-testid="session-access"]) {
+  --session-extra: 48px;
+}
+.app [data-board-page="session"]:has([data-testid="round-board"]) {
+  --session-extra: 80px;
+  /* The goal, clock and hints are already part of the board. Only the
+     action bar and a line of solution text need room below it. */
+  --panel-room: 70px;
+}
+.app [data-board-page="session"] [data-board-area] {
+  flex: none;
+  /* One 48px mode selector plus a gap, then the same square in every mode. */
+  height: min(calc(100cqw + 52px + var(--session-extra)), calc(100cqh - var(--panel-room, 104px)));
+  padding: 6px;
+  gap: 4px;
+}
+.app [data-testid="round-board"] [data-above] {
+  --above: 32px;
+  --footer: 46px;
+}
+.app [data-testid="round-board"] [data-testid="board-above"] {
+  order: 1;
+  margin: 4px 0 0;
+  height: 28px;
+}
+.app [data-testid="round-board"] [data-testid="board-footer"] {
+  order: 2;
+  margin-top: 2px;
+  height: 44px;
+}
+.app [data-testid="round-board"] [data-testid="board-footer"] > div {
+  height: 100% !important;
+}
+.app [data-testid="round-board"] [data-testid="round-hint"] {
+  background: transparent;
+  border: 0;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+.app [data-testid="round-board"] [data-testid="board-above"] > div {
+  gap: 5px;
+}
+.app [data-testid="round-board"] [data-testid="board-above"] p {
+  font-size: 13px;
+}
+.app [data-testid="round-board"] [data-testid="board-above"] p:not(:first-child) {
+  flex-shrink: 0;
+}
+.app [data-testid="session-panel"] {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
+.app [data-round-panel] {
+  padding: 2px 10px !important;
+  gap: 4px;
+}
+.app [data-round-panel] > :first-child,
+.app [data-round-panel] > :has([data-testid="round-view"]) {
+  display: none;
+}
+.app [data-round-panel]:empty,
+.app [data-round-panel] + :global(.mantine-Divider-root) {
+  display: none;
+}
+.app [data-testid="session-actions"] {
+  padding: 0 6px !important;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+.app [data-testid="session-actions"] :global(.mantine-ActionIcon-root) {
+  width: 48px;
+  height: 48px;
+}
+.app [data-testid="session-actions"] svg {
+  width: 17px;
+  height: 17px;
+}
+.app [data-testid="session-actions"] [data-testid="session-scoreboard"] {
+  font-size: 13px;
+  padding-inline: 5px;
+}
+@media (orientation: landscape) and (min-width: 600px) {
+  .app [data-board-page="session"] {
+    flex-direction: row;
+  }
+  .app [data-board-page="session"] [data-board-area] {
+    flex: 1;
+    height: 100%;
+  }
+  .app [data-testid="session-panel"] {
+    max-width: min(44%, 380px);
+  }
+}
+/* Chessground defaults use a fixed 24px shift for file labels. Keep the
+   eight labels inside the actual squares even on a small screen. */
+.app :global(.cg-wrap .files) {
+  inset: auto 0 1px;
+  height: auto;
+  text-align: right;
+}
+.app :global(.cg-wrap .ranks) {
+  top: 1px;
+  left: 2px;
+}
+.app :global(.cg-wrap .files) > *,
+.app :global(.cg-wrap .ranks) > * {
+  flex: 1 1 0;
+  line-height: 1.1;
+  font-size: 10px;
+  font-weight: 600;
+  padding-right: 2px;
+  transform: none;
+}
+
+@container (width < 356px) {
+  .app :global(.cg-wrap .files) {
+    bottom: 0;
+    opacity: 1;
+  }
+  .app :global(.cg-wrap .files) > :nth-child(n) {
+    padding-right: 1px;
+    font-size: 9px;
+    color: #342d24;
+    text-shadow:
+      0 0 2px #fff,
+      0 0 1px #fff;
+  }
+}
+
+/* Short portrait screens still fit all three lines above a centred board.
+   The move list can scroll independently of the controls. */
+@container (height < 650px) and (orientation: portrait) {
+  .app [data-board-page="play"][data-computer] {
+    --room: 136px;
+  }
+  .app [data-board-page="analysis"] {
+    --room: 139px;
+  }
+  .app [data-board-page="analysis"] [data-steps] {
+    padding-block: 5px 0;
+  }
+  .app [data-board-page="analysis"] [data-board-panel] :global(.mantine-ActionIcon-root) {
+    width: 44px;
+    height: 44px;
+  }
+  .app [data-board-page="analysis"] [data-board-top] > :where(div:first-child) {
+    min-height: 44px;
+  }
+  .app [data-board-top] :global(.mantine-ActionIcon-root),
+  .app [data-steps] :global(.mantine-ActionIcon-root) {
+    width: 44px;
+    height: 44px;
+  }
+  .app [data-testid="engine-lines"] {
+    padding-block: 0;
+  }
+  .app [data-board-page="analysis"] [data-testid="engine-lines"] > :first-child {
+    display: none;
+  }
+  .app [data-board-page="analysis"] [data-testid="engine-line"] {
+    min-height: 27px;
+    padding-block: 0;
+  }
+  .app [data-steps] {
+    padding-block: 2px;
+  }
+  .app [data-board-page="puzzles"] [data-board-top] {
+    padding-block: 4px;
+    gap: 4px;
+  }
+  .app [data-board-page="puzzles"] :global(.mantine-SegmentedControl-label) {
+    padding-block: 8px;
+  }
+  .app [data-board-page="puzzles"] [data-board-panel] > :where(div) {
+    padding-block: 4px;
+    gap: 4px;
+  }
+}
+@container (height < 645px) {
+  .app [data-board-page="play"]:has([data-testid="engine-lines"]) {
+    --lines-height: min(82px, calc(28px * var(--lines, 3) - 2px));
+  }
+  .app [data-board-page="play"]:not([data-online]) [data-board-top] {
+    gap: 2px;
+    padding-block: 4px;
+  }
+  .app [data-board-page="play"] [data-board-top] .gameSettings {
+    height: 34px;
+  }
+  .choices button {
+    padding: 2px 0;
+    min-height: 48px;
+    gap: 0;
+    font-size: 13px;
+  }
+  .choices button svg {
+    width: 20px;
+    height: 20px;
+  }
+  .app [data-board-page="play"][data-online] {
+    grid-template-rows: minmax(132px, 1fr) max(100px, min(100cqw - 12px, 100cqh - 246px)) minmax(114px, 1fr);
+  }
+  .app [data-board-page="play"][data-online]:has([data-multiple-boards]) {
+    --turns-top: 168px;
+    --turns-bottom: 88px;
+  }
+}
+@container (width < 350px) {
+  .app [data-puzzle-actions] :global(.mantine-Button-section) {
+    display: none;
+  }
+}
+@container (height < 680px) and (orientation: portrait) {
+  .app [data-testid="puzzle-steps"] :global(.mantine-ActionIcon-root) {
+    width: 44px;
+    height: 38px;
+  }
+}
+.choices button:active,
+.directory button:active {
+  background: #eff7f4;
+}
+
+:global([data-testid="online-new-board"]) {
+  min-height: 48px;
+}
+
+.app [data-board-top] .hint {
+  min-height: 32px;
+  padding-inline: 6px;
+}
+.app [data-board-top]:has(.hint) .engineLabel {
+  display: none;
+}
+.app [data-board-page="play"]:has(.clock) {
+  --room: 136px;
+}
+.clock {
+  height: 30px;
+}
+.clock [role="timer"] {
+  font-size: 18px;
+  padding: 2px 6px;
+}
+/* Keep replay controls, moves and actions in three rows above navigation. */
+.app [data-board-page="puzzles"] [data-board-panel] > div:has([data-testid="puzzle-steps"]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding-block: 4px;
+}
+.app
+  [data-board-page="puzzles"]
+  :is([data-puzzle-actions], [data-testid="move-strip"], [data-testid="puzzle-feedback"]) {
+  grid-column: 1 / -1;
+}
+.app [data-board-page="puzzles"] [data-puzzle-info] {
+  order: 0;
+}
+.app [data-board-page="puzzles"] [data-puzzle-actions] {
+  order: 2;
+}
+@container (height < 700px) {
+  .app [data-board-page="puzzles"] [data-board-panel] > div:has([data-testid="puzzle-steps"]) {
+    gap: 2px;
+    padding-block: 2px;
+  }
+  .app [data-board-page="puzzles"] [data-testid="move-strip"] button {
+    min-height: 36px;
+  }
+}
+.app .course [data-tactics-actions] {
+  border: 0;
+  padding: 4px 8px;
+}
+.app .course [data-tactics-actions]:has([data-tactics-help]) {
+  order: -1;
+}
+.app .course [data-tactics-actions] > div {
+  gap: 4px;
+}
+.app .course [data-tactics-help] {
+  padding-inline: 6px;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+}
+.app .course [data-board-top] > ol[aria-label="This round"] {
+  overflow: visible;
+  padding: 6px 4px;
+  gap: clamp(2px, calc((100cqw - 316px) / 9), 5px);
+}
+.app .course [data-board-top] [aria-label="This round"] li {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 34px;
+  height: 30px;
+}
+.app .course [data-board-top] [aria-label="This round"] button {
+  min-width: 0;
+  height: 24px;
+}
+.app .course [data-testid="puzzle-steps"] [data-testid="move-strip"] {
+  max-width: calc(100cqw - 24px);
+  flex: none;
+}
+.app .course [data-testid="puzzle-steps"] > :first-child {
+  margin-top: 6px;
+}
+@container (height < 700px) and (orientation: portrait) {
+  .app .course [data-testid="puzzle-steps"] [data-testid="move-strip"] button {
+    min-height: 36px;
+  }
+}
+.app .course [data-draw-step="read"] {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.course [data-draw-step="read"] > [data-draw-actions] {
+  grid-row: 1;
+  grid-column: 2;
+}
+.course [data-draw-step="read"] > [data-testid="draws-text"] {
+  grid-column: 1 / -1;
+}
+
+:global(html:root[data-mantine-color-scheme="light"]) {
+  --mantine-color-dimmed: #596675;
+  --mantine-color-placeholder: #64716f;
+  --mantine-color-teal-6: #087f5b;
+}
+.app [data-blind] :global(.cg-wrap) :is(:global(.files), :global(.ranks)) > :nth-child(n) {
+  color: #423c32;
+  opacity: 1;
+}
+
+@container (height < 620px) {
+  .app .course [data-testid="tactics-explanation"] {
+    font-size: 14px;
+    line-height: 1.4;
+  }
+}
+
+.onlineAlert {
+  position: fixed;
+  z-index: 190;
+  top: calc(env(safe-area-inset-top) + 6px);
+  inset-inline: 8px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.app:has([data-board-top] [data-board-turns]) .onlineAlert {
+  top: calc(env(safe-area-inset-top) + 42px);
+}
+.onlineAlert button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  max-width: 100%;
+  min-height: 48px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 14px;
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  background: #104439;
+  color: white;
+  box-shadow: 0 3px 10px #0002;
+}
+.onlineAlert span {
+  overflow-wrap: anywhere;
+}
+.onlineAlert small {
+  max-width: 28%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-weight: 400;
+}
+.onlineAlert svg {
+  flex-shrink: 0;
+}

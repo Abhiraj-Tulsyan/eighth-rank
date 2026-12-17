@@ -14,6 +14,7 @@ import {
 
 describe("links that open in the browser", () => {
   it("are the Releases page, a version's page, the Support page, error-report pages, the filled-in new-issue form and the credit pages, nothing else", () => {
+    expect(isAllowedLink("https://8thrank.app/privacy/untrusted")).toBe(false);
     for (const allowed of [
       RELEASES_URL,
       `${RELEASES_URL}/latest`,
@@ -21,6 +22,7 @@ describe("links that open in the browser", () => {
       releasePage("0.10.12"),
       releasePage("1.0.0-beta.2"),
       SUPPORT_URL,
+      "https://8thrank.app/privacy/",
       ERROR_REPORTS_DOC_URL,
       "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/123",
       // Report an issue and Request a feature → "Open it on GitHub instead"

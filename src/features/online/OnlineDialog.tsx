@@ -1,21 +1,13 @@
-import { Alert, Badge, Button, Group, Loader, Modal, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Loader, Modal, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { ExternalLink } from "@/app/ExternalLink";
 import { useUpdateStore } from "@/features/updates/updateStore";
+import { allowed, lockedMessage, useFamily } from "@/lib/family";
 import { CreateGame } from "./CreateGame";
 import { JoinGame } from "./JoinGame";
 import { gateMessage } from "./messages";
 import { useOnlineStore } from "./onlineStore";
-
-/** Online play is new: it says so wherever it is offered. */
-export function Beta() {
-  return (
-    <Badge size="xs" variant="light" color="orange" data-testid="online-beta">
-      Beta
-    </Badge>
-  );
-}
 
 /** The version gate's refusal (§11): Update (or the release page), or Retry. */
 function Refused() {
@@ -74,7 +66,8 @@ function Refused() {
  * (the time, your colour, the code to send) or Join a game (the code, then
  * "5+3, you play Black" and Join). The dialog closes when the game starts.
  */
-export function OnlineDialog() {
+export function OnlineDialog({ phone = false }: { phone?: boolean }) {
+  const sharing = useFamily(allowed);
   const opened = useOnlineStore((s) => s.dialogOpen);
   const close = useOnlineStore((s) => s.closeDialog);
   const gate = useOnlineStore((s) => s.gate);
@@ -88,12 +81,7 @@ export function OnlineDialog() {
       closeOnClickOutside={false}
       centered
       size="md"
-      title={
-        <Group gap="xs" wrap="nowrap">
-          <Text fw={600}>Play a friend online</Text>
-          <Beta />
-        </Group>
-      }
+      title={<Text fw={600}>Play a friend online</Text>}
       data-testid="online-dialog"
     >
       {gate.kind === "checking" && (
@@ -102,9 +90,28 @@ export function OnlineDialog() {
           <Text size="sm">Checking that this is the newest 8th Rank…</Text>
         </Group>
       )}
-      <Refused />
+      {(gate.kind === "error" || gate.kind === "refused") &&
+        (phone ? (
+          <Stack>
+            <Alert color="yellow">
+              {gate.kind === "error"
+                ? gate.message
+                : gate.gate.kind === "checkFailed"
+                  ? gate.gate.reason
+                  : gateMessage(gate.gate)}
+            </Alert>
+            <Button onClick={() => void useOnlineStore.getState().checkGate()}>Retry</Button>
+          </Stack>
+        ) : (
+          <Refused />
+        ))}
       {gate.kind === "open" && (
         <Stack gap="md">
+          {phone && !sharing && !busy && (
+            <Text c="dimmed" size="sm">
+              {lockedMessage}
+            </Text>
+          )}
           <SegmentedControl
             fullWidth
             aria-label="Create or join"

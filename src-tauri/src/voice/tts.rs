@@ -415,31 +415,7 @@ fn clauses(text: &str) -> Vec<(&str, Option<char>)> {
     out
 }
 
-/// eSpeak reads a lone "a" as the article ("uh"); before a rank ("a 1",
-/// "A one") it is the file, said like the letter. "eh" is what eSpeak reads
-/// as /eɪ/.
-pub(crate) fn say_file_a(text: &str) -> String {
-    let words: Vec<&str> = text.split(' ').collect();
-    const RANKS: [&str; 8] = [
-        "one", "two", "three", "four", "five", "six", "seven", "eight",
-    ];
-    let is_rank = |w: &&str| {
-        w.starts_with(|c: char| ('1'..='8').contains(&c))
-            || RANKS.contains(&w.to_lowercase().as_str())
-    };
-    words
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            if (*w == "a" || *w == "A") && words.get(i + 1).is_some_and(is_rank) {
-                "eh"
-            } else {
-                w
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+use super::sounds::say_file_a;
 
 /// Drops eSpeak's language-switch flags, e.g. "(fr)", around foreign words.
 fn strip_language_flags(ipa: &str) -> String {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import classes from "./ClockBar.module.css";
 import { type Clock, formatClock, msToNextChange, timeLeft } from "./clock";
 import type { Color } from "./game";
@@ -12,6 +12,8 @@ export interface ClockBarProps {
   onFlag(): void;
   /** Who plays this side ("You", "Friend"); the colour's name by default. */
   name?: string;
+  /** Optional status next to this player's clock, including after a flip. */
+  status?: ReactNode;
   /** The clock's name for screen readers ("Your clock"); "White's clock" by default. */
   timerLabel?: string;
 }
@@ -24,7 +26,7 @@ export interface ClockBarProps {
  * wait while the window is hidden, so the clock is redrawn when it comes back:
  * the time is always worked out from when the clock started, never counted.
  */
-export function ClockBar({ color, clock, toMove, onFlag, name, timerLabel }: ClockBarProps) {
+export function ClockBar({ color, clock, toMove, onFlag, name, status, timerLabel }: ClockBarProps) {
   const [, redraw] = useState(0);
   const now = Date.now();
   const left = timeLeft(clock, color, now);
@@ -67,6 +69,7 @@ export function ClockBar({ color, clock, toMove, onFlag, name, timerLabel }: Clo
         <span className={classes.dot} data-color={color} aria-hidden />
         {name ?? side}
       </span>
+      {status}
       <span className={classes.time} role="timer" aria-label={timerLabel ?? `${side}'s clock`}>
         {formatClock(left)}
       </span>

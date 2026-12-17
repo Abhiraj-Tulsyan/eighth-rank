@@ -15,18 +15,19 @@ function Cell({ cell, current, quality, onSelect }: CellProps) {
   if (!cell) return <span className={classes.empty}>…</span>;
   const label = quality ? QUALITY_LABEL[quality] : null;
   return (
-    <span className={classes.cell}>
-      <button
-        type="button"
-        className={classes.move}
-        data-current={current || undefined}
-        data-ply={cell.ply}
-        onClick={() => onSelect?.(cell.ply)}
-      >
-        {cell.san}
-      </button>
+    <button
+      type="button"
+      className={classes.move}
+      data-current={current || undefined}
+      aria-label={cell.san}
+      aria-description={label?.name}
+      data-ply={cell.ply}
+      onClick={() => onSelect?.(cell.ply)}
+    >
+      {cell.san}
       {quality && label && (
         <span
+          aria-hidden="true"
           className={classes.quality}
           data-quality={quality}
           title={label.name}
@@ -35,7 +36,7 @@ function Cell({ cell, current, quality, onSelect }: CellProps) {
           {label.symbol}
         </span>
       )}
-    </span>
+    </button>
   );
 }
 
@@ -78,11 +79,21 @@ export function MoveList({ game, shownPly, onSelect, qualities, words = true, co
   const lastPly = shownPly ?? game.moves.length - 1;
   const viewport = useRef<HTMLDivElement>(null);
 
-  // Keep the newest move in view.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the number of moves changes
+  // A replay opens on its first position. Scroll only inside this list,
+  // since scrollIntoView would also move the board on a phone.
   useEffect(() => {
-    viewport.current?.scrollTo({ top: viewport.current.scrollHeight });
-  }, [game.moves.length]);
+    const el = viewport.current;
+    if (!el) return;
+    if (lastPly < 0 || lastPly === game.moves.length - 1) {
+      el.scrollTo({ top: lastPly < 0 ? 0 : el.scrollHeight });
+      return;
+    }
+    const move = el.querySelector("[data-current]")?.getBoundingClientRect();
+    if (!move) return;
+    const bounds = el.getBoundingClientRect();
+    if (move.top < bounds.top) el.scrollTop += move.top - bounds.top;
+    else if (move.bottom > bounds.bottom) el.scrollTop += move.bottom - bounds.bottom;
+  }, [lastPly, game.moves.length]);
 
   // Empty, it takes the same room as the list: the buttons under it stay put
   // when the first move appears (they used to jump down mid-click).

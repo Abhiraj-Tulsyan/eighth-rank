@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, ScrollArea, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Group, Loader, ScrollArea, Text } from "@mantine/core";
 import {
   IconAlertTriangle,
   IconArrowBack,
@@ -10,7 +10,7 @@ import {
   IconRotate,
   IconX,
 } from "@tabler/icons-react";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { createTransport } from "@/engine/engineStore";
 import { QUALITY_LABEL } from "@/features/analysis/moveQuality";
@@ -28,7 +28,6 @@ import {
   needsPromotion,
   outcomeReason,
   positionFromFen,
-  type Role,
   type SquareName,
 } from "@/features/game/game";
 import { MoveList } from "@/features/game/MoveList";
@@ -37,17 +36,9 @@ import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import basicsCss from "../basics/Basics.module.css";
 import { isFinished, stepsDone, suggestedLesson } from "../basics/progress";
 import { stepBoard } from "../basics/stepBoard";
-import {
-  type ChoiceStep,
-  HINT_AFTER_MISSES,
-  hintFor,
-  type PlayStep,
-  readTyped,
-  type StepState,
-  startStep,
-} from "../basics/steps";
+import { type ChoiceStep, HINT_AFTER_MISSES, hintFor, type StepState } from "../basics/steps";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, ReplayBoard, START } from "../LearnShell";
+import { LearnShell, PanelHeader, RestartStep, TouchLessons } from "../LearnShell";
 import { bundledEngine, LearnEngine } from "../learnEngine";
 import vision from "../vision/BoardVision.module.css";
 import css from "./Draws.module.css";
@@ -65,9 +56,9 @@ function LessonList() {
   const next = suggestedLesson(progress, DRAW_LESSONS);
   const finished = DRAW_LESSONS.filter((l) => isFinished(progress, l.id)).length;
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       <ScrollArea className={vision.scroll} type="auto">
-        <Text size="sm" c="dimmed" px="sm" pt="sm">
+        <Text data-lesson-intro="" size="sm" c="dimmed" px="sm" pt="sm">
           Theoretical draws: endings where the side behind saves the game with exact defence. Each lesson
           shows the idea, asks a question or two, then you hold the draw yourself. Every move is judged by
           Stockfish's evaluation, as the eval bar shows it: up to 1.5 pawns either way is still a draw.
@@ -252,8 +243,10 @@ function Choices({ step, state }: { step: ChoiceStep; state: StepState }) {
 function Verdict({
   kind,
   title,
+  restart,
   children,
 }: {
+  restart?: boolean;
   kind: "holds" | "loses" | "illegal" | "right" | "wrong";
   title: string;
   children?: ReactNode;
@@ -270,6 +263,7 @@ function Verdict({
           <IconCircleX size={22} color="var(--mantine-color-red-7)" aria-hidden />
         )}
         <span>{title}</span>
+        {restart && <RestartStep onClick={() => draws().restartStep()} />}
       </div>
       {children}
     </div>
@@ -294,54 +288,15 @@ function SaveError() {
   ) : null;
 }
 
-/** A move typed instead of played on the board ("Kd7", "e8d7"). */
-function TypeIn({
-  fen,
-  onMove,
+function HoldPanel({
+  step,
+  state,
+  restart,
 }: {
-  fen: string;
-  onMove(from: SquareName, to: SquareName, promotion?: Role): void;
+  step: DrawStep & { kind: "hold" };
+  state: StepState;
+  restart?: boolean;
 }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        const step: PlayStep = {
-          id: "typed",
-          kind: "play",
-          fen,
-          text: "",
-          goal: { type: "moves", moves: [] },
-          solution: [],
-        };
-        const typed = readTyped(step, startStep(step), text);
-        if (typed.kind !== "move") {
-          setError(typed.kind === "unclear" ? typed.text : "Type a move.");
-          return;
-        }
-        setError(null);
-        setText("");
-        onMove(typed.from, typed.to, typed.promotion);
-      }}
-    >
-      <TextInput
-        size="xs"
-        label="Or type your move"
-        placeholder="Kd7 or e8d7"
-        value={text}
-        error={error}
-        onChange={(e) => setText(e.currentTarget.value)}
-        autoComplete="off"
-        spellCheck={false}
-        classNames={{ input: basicsCss.typeInput }}
-      />
-    </form>
-  );
-}
-
-function HoldPanel({ step, state }: { step: DrawStep & { kind: "hold" }; state: StepState }) {
   const review = useDrawsStore((s) => s.review);
   const hint = useDrawsStore((s) => s.hint);
   const f = state.feedback;
@@ -359,7 +314,7 @@ function HoldPanel({ step, state }: { step: DrawStep & { kind: "hold" }; state: 
           </Verdict>
         )}
         {f?.kind === "wrong" && (
-          <Verdict kind="loses" title={review?.title ?? "Stockfish: this loses"}>
+          <Verdict restart={restart} kind="loses" title={review?.title ?? "Stockfish: this loses"}>
             <Text size="sm" data-testid="draws-explanation">
               {review
                 ? `${review.reason} ${state.misses >= HINT_AFTER_MISSES ? review.preferredText : "Try another move."}`.trim()
@@ -368,7 +323,7 @@ function HoldPanel({ step, state }: { step: DrawStep & { kind: "hold" }; state: 
           </Verdict>
         )}
         {f?.kind === "illegal" && (
-          <Verdict kind="illegal" title="Not allowed">
+          <Verdict restart={restart} kind="illegal" title="Not allowed">
             <Text size="sm" data-testid="draws-explanation">
               {f.text}
             </Text>
@@ -382,13 +337,6 @@ function HoldPanel({ step, state }: { step: DrawStep & { kind: "hold" }; state: 
           </Button>
         )}
       </Group>
-      {state.status === "playing" && (
-        <TypeIn
-          key={state.fen}
-          fen={state.fen}
-          onMove={(from, to, promotion) => draws().move(from, to, promotion)}
-        />
-      )}
     </>
   );
 }
@@ -712,13 +660,6 @@ function PracticePanel({
           </Button>
         )}
       </Group>
-      {learnerToMove(session) && (
-        <TypeIn
-          key={currentFen(session.game)}
-          fen={currentFen(session.game)}
-          onMove={(from, to, promotion) => draws().move(from, to, promotion)}
-        />
-      )}
     </>
   );
 }
@@ -730,9 +671,14 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
   const last = index === lesson.steps.length - 1;
   const done = step.kind === "read" || state?.status === "done";
   const side = learnerOf(step.fen);
+  const touch = useContext(TouchLessons);
+  const canRestart = step.kind === "hold" && !!state && state.misses > 0 && state.status !== "done";
+  const retry = touch && canRestart && !!state.feedback;
+  const hold = step.kind === "hold" && state && <HoldPanel step={step} state={state} restart={retry} />;
   return (
-    <ScrollArea className={vision.scroll} type="auto">
-      <div className={vision.section}>
+    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto">
+      <div className={vision.section} data-draw-step={step.kind}>
+        {retry && hold}
         <Group gap="xs" justify="space-between" wrap="nowrap">
           <span className={vision.sideTag} data-side={side} data-testid="draws-side-tag">
             {sideName(side)} to move
@@ -747,13 +693,13 @@ function StepPanel({ lesson, index, step }: { lesson: DrawLesson; index: number;
           {step.text}
         </Text>
         {step.kind === "question" && state && <QuestionPanel step={step} state={state} />}
-        {step.kind === "hold" && state && <HoldPanel step={step} state={state} />}
+        {!retry && hold}
         {step.kind === "practice" && practice && <PracticePanel step={step} session={practice} last={last} />}
         <EngineError />
         <SaveError />
         {step.kind !== "practice" && (
-          <Group gap="xs">
-            {step.kind === "hold" && state && state.misses > 0 && state.status !== "done" && (
+          <Group gap="xs" data-draw-actions="">
+            {canRestart && !retry && (
               <Button
                 variant="default"
                 leftSection={<IconRotate size={16} />}
@@ -882,24 +828,30 @@ function LessonPlay({ lesson }: { lesson: DrawLesson }) {
       <StepBoard step={step} state={state} />
     );
   return (
-    <LearnShell board={board}>
-      <PanelHeader
-        title={
-          <span data-testid="draws-lesson">
-            {number}. {lesson.title}
-          </span>
-        }
-        backLabel="Back to the lessons"
-        onBack={() => draws().openLesson(null)}
-        right={
-          !ended && (
-            <span className={vision.counter} data-testid="draws-counter">
-              Step {index + 1} / {lesson.steps.length}
-            </span>
-          )
-        }
-      />
-      <StepDots lesson={lesson} index={ended ? -1 : index} />
+    <LearnShell
+      board={board}
+      heading={
+        <>
+          <PanelHeader
+            title={
+              <span data-testid="draws-lesson">
+                {number}. {lesson.title}
+              </span>
+            }
+            backLabel="Back to the lessons"
+            onBack={() => draws().openLesson(null)}
+            right={
+              !ended && (
+                <span className={vision.counter} data-testid="draws-counter">
+                  Step {index + 1} / {lesson.steps.length}
+                </span>
+              )
+            }
+          />
+          <StepDots lesson={lesson} index={ended ? -1 : index} />
+        </>
+      }
+    >
       {ended ? (
         <LessonEnd lesson={lesson} />
       ) : (

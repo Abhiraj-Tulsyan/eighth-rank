@@ -18,6 +18,8 @@ export const RELEASES_URL = "https://github.com/Abhiraj-Tulsyan/eighth-rank/rele
 /** Where people who like 8th Rank can support it (as in the README). */
 export const SUPPORT_URL = "https://buymeacoffee.com/abhiraj_tulsyan";
 
+export const PRIVACY_URL = "https://8thrank.app/privacy/";
+
 /** What an error report holds (docs/error-reports.md on GitHub). */
 export const ERROR_REPORTS_DOC_URL =
   "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/docs/error-reports.md";
@@ -106,6 +108,7 @@ export function isAllowedLink(url: string): boolean {
     url === RELEASES_URL ||
     url === `${RELEASES_URL}/latest` ||
     url === SUPPORT_URL ||
+    url === PRIVACY_URL ||
     url === ERROR_REPORTS_DOC_URL ||
     CREDIT_PAGES.includes(url) ||
     ISSUE_PAGE.test(url) ||

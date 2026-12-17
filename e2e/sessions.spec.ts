@@ -72,16 +72,37 @@ test("keeps names and totals visible when a late student scrolls through earlier
     for (let round = 1; round <= 30; round++)
       window.__eighthRankE2e?.sessionPuzzle({
         round,
-        data: { kind: "recap", scores: round === 2 ? null : [[2, 1, 0, 0, 1000]] },
+        data: { kind: "recap", scores: round === 2 ? null : [[2, 10]] },
       });
   });
   await page.getByTestId("session-scoreboard").click();
   await expect(page.getByTestId("published-count")).toHaveText("29/30 published");
   const cells = page.getByTestId("round-score-1").getByRole("cell");
-  await expect(cells).toHaveText(["1", "Ravi", "Joined later", "—", "—", "—", "—", "0", "0"]);
-  await page.getByText("All puzzles", { exact: true }).click();
+  await expect(cells).toHaveCount(33);
+  await expect(cells.first()).toHaveText("2");
+  await expect(cells.last()).toHaveText("0");
+  await expect(page.getByTestId("round-score-2").getByRole("cell").last()).toHaveText("290");
+  await expect(cells.nth(2)).toHaveAttribute("title", "Joined later");
+  await expect(page.getByText("Puzzle details")).toHaveCount(0);
+  await expect(page.getByText("All puzzles", { exact: true })).toHaveCount(0);
   await expect(cells.nth(3)).toHaveText("—");
   const scroll = page.getByTestId("score-scroll");
+  const visibleColumn = (n: number) =>
+    scroll.evaluate((el, index) => {
+      const cells = [...el.querySelectorAll("tbody tr:first-child td")].map((td) =>
+        td.getBoundingClientRect(),
+      );
+      const col = cells[index + 1];
+      const name = cells[1],
+        total = cells.at(-1);
+      return !!col && !!name && !!total && col.left >= name.right - 1 && col.right <= total.left + 1;
+    }, n);
+  await expect.poll(() => visibleColumn(30), { timeout: 2000 }).toBe(true);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.getByLabel("Puzzle round").selectOption("2");
+  await expect.poll(() => visibleColumn(2), { timeout: 2000 }).toBe(true);
+  await page.getByLabel("Puzzle round").selectOption("21");
+  await expect.poll(() => visibleColumn(21), { timeout: 2000 }).toBe(true);
   await scroll.evaluate((el) => {
     el.scrollLeft = el.scrollWidth;
   });
@@ -214,6 +235,7 @@ test("keeps a copied round and its timer preset when the original is deleted", a
   expect(
     await title.evaluate((el) => el.clientHeight < 2 * Number.parseFloat(getComputedStyle(el).lineHeight)),
   ).toBe(true);
+  await page.getByTestId("score-details").click();
   await expect(page.getByTestId("round-score-1").getByRole("cell")).toHaveText([
     "1",
     "Ravi",
@@ -227,7 +249,7 @@ test("keeps a copied round and its timer preset when the original is deleted", a
   ]);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.getByRole("button", { name: "Publish results" }).click();
+  await page.getByRole("button", { name: "Publish scores" }).click();
   await expect(page.getByText("Results published")).toBeVisible();
   await expect(panel(page).getByText("Back rank")).toHaveCount(0);
   await page.getByTestId("round-reveal").click();
@@ -255,6 +277,8 @@ test("keeps ten tied results in a centred scoreboard and offers another puzzle a
   const dialog = page.getByRole("dialog", { name: /^Puzzle results/ });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("published-count")).toHaveText("0/1 published");
+  await expect(dialog.getByRole("columnheader")).toHaveText(["Rank", "Student", "Puzzle 1", "Session total"]);
+  await dialog.getByTestId("score-details").click();
   await expect(dialog.getByRole("columnheader")).toHaveText([
     "Rank",
     "Student",
@@ -283,7 +307,7 @@ test("keeps ten tied results in a centred scoreboard and offers another puzzle a
     .toBe(true);
   await button("Close results").click();
   await expect(dialog).toHaveCount(0);
-  await button("Publish results").click();
+  await button("Publish scores").click();
   await button("Reveal solution").click();
   await page.keyboard.press("End");
   await expect(page.getByTestId("round-line")).toHaveText("Qxf7#");
@@ -858,10 +882,12 @@ test("lets a teacher publish a skipped round mid-puzzle and revisit earlier solu
   await expect(dialog.getByTestId("published-count")).toHaveText("0/2 published");
   await expect(dialog.getByText("View solution")).toBeVisible();
   await expect(dialog.getByTestId("share-solution")).toBeVisible();
-  await click("Publish results for puzzle 2");
+  await expect(dialog.getByTestId("share-solution")).toHaveAccessibleName("Share solution");
+  await dialog.getByRole("button", { name: "Publish scores", exact: true }).click();
+  await expect(dialog.getByTestId("share-solution")).toBeVisible();
   await expect(dialog.getByText("Results not published")).toHaveCount(0);
   await expect(dialog.getByTestId("published-count")).toHaveText("1/2 published");
-  await dialog.getByText("All puzzles", { exact: true }).click();
+  await expect(dialog.getByText("All puzzles", { exact: true })).toHaveCount(0);
   await expect(page.getByTestId("round-score-1").getByRole("cell")).toHaveText(["1", "Ravi", "0", "0", "0"]);
   await click("Puzzle 1");
   await expect(select).toHaveValue("1");
@@ -895,7 +921,7 @@ test("publishing scores keeps a student's private draft and earlier solution ope
   await push(1, { kind: "solution", fen: start.fen, line: "e2e4", notify: true });
   await page.getByTestId("chat-open-0").click();
   await page.getByTestId("session-chat-input").fill("A private question");
-  await push(1, { kind: "results", scores: [[1, 1, 0, 0, 2000]] });
+  await push(1, { kind: "results", scores: [[1, 10]] });
   await expect(page.getByTestId("session-chat-input")).toHaveValue("A private question");
   await expect(page.getByTestId("round-results")).toHaveCount(0);
   await page.getByRole("button", { name: "Close chat" }).click();
@@ -906,29 +932,21 @@ test("publishing scores keeps a student's private draft and earlier solution ope
   await expect(page.getByTestId("round-score-1").getByRole("cell")).toHaveText([
     "1",
     "Ravi",
-    "—",
-    "—",
-    "—",
-    "—",
-    "—",
+    "10",
     "—",
     "10",
   ]);
   await expect(page.getByText("View solution")).toHaveCount(0);
   await page.getByLabel("Puzzle round").selectOption("1");
   await page.getByRole("button", { name: "View solution" }).click();
-  await push(2, { kind: "results", scores: [[1, 1, 0, 2, 12000]] });
+  await push(2, { kind: "results", scores: [[1, 8]] });
   await expect(page.getByTestId("mini-board")).toBeVisible();
   await page.getByRole("button", { name: "Back to scores" }).click();
   await expect(page.getByTestId("round-score-1").getByRole("cell")).toHaveText([
     "1",
     "Ravi",
-    "Solved",
-    "1",
-    "0",
-    "0",
-    "0:02",
     "10",
+    "8",
     "18",
   ]);
 });
@@ -984,7 +1002,7 @@ test("alerts a student once for each teacher action and opens published results"
   await push({ kind: "stop" });
   await expect(notice("Round complete.")).toBeVisible();
   await expect(page.getByTestId("round-results")).toHaveCount(0);
-  const scores = { kind: "results", scores: [[1, 0, 0, 0, null]] } satisfies PuzzleData;
+  const scores = { kind: "results", scores: [[1, 0]] } satisfies PuzzleData;
   await push(scores);
   await expect(notice("Results published.")).toBeVisible();
   await expect(page.getByTestId("round-results")).toBeVisible();

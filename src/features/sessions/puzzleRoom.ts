@@ -19,6 +19,8 @@ import type {
 } from "@/lib/bindings";
 import { annotationChange, MAX_ANNOTATIONS, pack, unpack } from "./annotations";
 
+import { MAX_STUDENTS } from "./sessionStore";
+
 export const GOALS = [
   "Find the best move",
   "Find checkmate",
@@ -50,6 +52,8 @@ type FinishedRound = {
   // Only the teacher can have scores before publication.
   scores: Scores | null;
   published: boolean;
+  // Private teacher summary. Never attached to a results or recap message.
+  details?: Record<number, ReturnType<typeof puzzleDetails>>;
   // Keep the starting position and UCI line, not a Game for every replay.
   solution?: { fen: string; line: string };
   revealed: boolean;
@@ -94,12 +98,14 @@ type Room = {
   deadline: number | null;
   players: Record<number, Player>;
   rounds: Record<number, FinishedRound>;
+  // Names survive departure for this session only. A seat is never reused.
+  former: Record<number, string>;
   local: Solver | null;
   review: Game | null;
   shapes: DrawShape[];
   annotationOverflow: boolean;
   activeResults: number | null;
-  roster(members: Member[]): void;
+  roster(members: Member[], teacher?: boolean): void;
   show(visible: boolean): void;
   prepare(puzzle: PreparedPuzzle | null): boolean;
   start(goal: number, seconds: number, motif: number): void;
@@ -131,18 +137,14 @@ const points = (done: boolean, hints: number) => (done ? 10 : 0) - hints;
 export function pointsFor(player: Player | Solver) {
   return points(solved(player), player.hints);
 }
-// The wire row is small enough for ten students in one packet. Only the
-// counts are shared, never a student's private moves or future replies.
-export function puzzleDetails([id, moves, mistakes, hints, elapsed]: Scores[number]) {
-  const done = elapsed !== null;
+function puzzleDetails(player: Player) {
+  const { mistakes, hints, elapsed } = player;
   return {
-    id,
-    attempts: moves + mistakes,
+    attempts: Math.ceil(player.play.step / 2) + mistakes,
     mistakes,
     hints,
     elapsed,
-    result: resultLabel(done, moves, mistakes, hints),
-    points: points(done, hints),
+    result: resultOf(player),
   };
 }
 export function puzzleTime(ms: number) {
@@ -158,11 +160,10 @@ export function roundScores(rounds: Room["rounds"], round: number, ids: number[]
   for (const record of Object.values(rounds)) {
     if (!record.scores) continue;
     hasResults = true;
-    for (const [id, , , hints, elapsed] of record.scores)
-      totals.set(id, (totals.get(id) ?? 0) + points(elapsed !== null, hints));
+    for (const [id, score] of record.scores) totals.set(id, (totals.get(id) ?? 0) + score);
   }
-  const scores = new Map(available?.map((row) => [row[0], puzzleDetails(row).points]));
-  // A missing seat in a known round joined later. A missing round is unpublished.
+  const scores = new Map(available);
+  // A student who missed a published round gets zero. Private scores stay hidden.
   return ids.map(
     (id) =>
       [id, available ? (scores.get(id) ?? 0) : null, hasResults ? (totals.get(id) ?? 0) : null] as const,
@@ -183,6 +184,7 @@ const blank = () => ({
   deadline: null,
   players: {},
   rounds: {},
+  former: {},
   local: null,
   review: null,
   shapes: [],
@@ -191,7 +193,7 @@ const blank = () => ({
 });
 
 /** The room owns the clock and per-seat attempts across navigation. Only
- * the teacher calls roster, prepare, start and handle. Students call request
+ * the teacher calls prepare, start and handle. Students call request
  * and receive. The transport gets its sender ID from the encrypted channel. */
 export function createPuzzleRoom(link: Link) {
   return create<Room>()((set, get) => {
@@ -203,7 +205,38 @@ export function createPuzzleRoom(link: Link) {
     const publish = (data: PuzzleData, round = get().round) => {
       for (const seat of seats) send(seat.id, data, round);
     };
-    const present = (scores: Scores) => scores.filter(([id]) => seats.some((s) => s.id === id));
+    // The encrypted channel delivers these in order. Results or Recap commits
+    // the entire round, so a client never ranks a partially received class.
+    const parts = new Map<number, Map<number, number>>();
+    function sendScores(
+      to: number,
+      round: number,
+      scores: Scores,
+      kind: "results" | "recap",
+      named = new Set<number>(),
+    ) {
+      const { former } = get();
+      for (const [id] of scores) {
+        const name = former[id];
+        if (name && !named.has(id)) {
+          send(to, { kind: "scoreName", id, name }, round);
+          named.add(id);
+        }
+      }
+      let start = 0;
+      while (scores.length - start > MAX_STUDENTS) {
+        send(to, { kind: "scorePart", scores: scores.slice(start, start + MAX_STUDENTS) }, round);
+        start += MAX_STUDENTS;
+      }
+      send(to, { kind, scores: scores.slice(start) }, round);
+    }
+    function complete(round: number, scores: Scores | null) {
+      const pending = parts.get(round);
+      parts.delete(round);
+      if (!pending || !scores) return scores;
+      for (const [id, score] of scores) pending.set(id, score);
+      return [...pending.entries()];
+    }
     const saveRound = (round: number, entry: FinishedRound) =>
       set((s) => ({ rounds: { ...s.rounds, [round]: entry } }));
     const expired = (at = now()) => {
@@ -262,22 +295,27 @@ export function createPuzzleRoom(link: Link) {
     }
     return {
       ...blank(),
-      roster(members) {
+      roster(members, teacher = true) {
         const old = seats;
         seats = members.filter((m) => m.id > 0);
-        expired();
-        for (const { id } of old) {
+        for (const { id, name } of old) {
+          if (seats.some((m) => m.id === id)) continue;
+          if (name) set((s) => ({ former: { ...s.former, [id]: name } }));
           const player = get().players[id];
-          if (player && !seats.some((m) => m.id === id)) update(id, { ...player, left: true });
+          if (player) update(id, { ...player, left: true });
         }
+        if (!teacher) return;
+        expired();
         for (const seat of seats) {
           if (old.some((m) => m.id === seat.id)) continue;
           add(seat);
           // Send the live board first. Catch-up messages are private to the
           // new seat and never open a drawer or replay notifications.
+          const named = new Set<number>();
           for (const [key, entry] of Object.entries(get().rounds)) {
-            const scores = entry.published && entry.scores ? present(entry.scores) : null;
-            send(seat.id, { kind: "recap", scores }, Number(key));
+            if (entry.published && entry.scores)
+              sendScores(seat.id, Number(key), entry.scores, "recap", named);
+            else send(seat.id, { kind: "recap", scores: null }, Number(key));
             if (entry.revealed && entry.solution)
               send(seat.id, { kind: "solution", ...entry.solution, notify: false }, Number(key));
           }
@@ -297,7 +335,7 @@ export function createPuzzleRoom(link: Link) {
           ? { ...puzzle, line: solutionGame(puzzle.fen, puzzle.line).moves.map((m) => m.uci) }
           : null;
         const { round, rounds, seconds } = get();
-        set({ ...blank(), round, rounds, seconds, visible: true, source });
+        set({ ...blank(), round, rounds, former: get().former, seconds, visible: true, source });
         return true;
       },
       start(goal, seconds, motif) {
@@ -383,18 +421,15 @@ export function createPuzzleRoom(link: Link) {
         clearTimeout(timer);
         // Only finishing awards points. Publishing and reviewing are optional.
         const scores: Scores = [];
+        const details: Record<number, ReturnType<typeof puzzleDetails>> = {};
         for (const [key, player] of Object.entries(get().players)) {
-          if (!player.left)
-            scores.push([
-              Number(key),
-              Math.ceil(player.play.step / 2),
-              player.mistakes,
-              player.hints,
-              player.elapsed,
-            ]);
+          const id = Number(key);
+          scores.push([id, pointsFor(player)]);
+          details[id] = puzzleDetails(player);
         }
         saveRound(get().round, {
           scores,
+          details,
           published: false,
           revealed: false,
           solution: { fen: source.fen, line: source.line.join(" ") },
@@ -428,7 +463,7 @@ export function createPuzzleRoom(link: Link) {
         const entry = get().rounds[round];
         if (!entry?.scores || entry.published) return;
         saveRound(round, { ...entry, published: true });
-        publish({ kind: "results", scores: present(entry.scores) }, round);
+        for (const seat of seats) sendScores(seat.id, round, entry.scores, "results");
       },
       request(uci) {
         const { round, local, phase, deadline } = get();
@@ -455,14 +490,29 @@ export function createPuzzleRoom(link: Link) {
       receive({ round, data }, followingBoard = true) {
         const { local, phase, teacherVisible, visible, rounds } = get();
         const entry = rounds[round];
+        if (data.kind === "scoreName" || data.kind === "scorePart") {
+          if (entry?.published || (round >= get().round && phase === "playing")) return;
+          if (data.kind === "scoreName") {
+            if (!get().former[data.id]) set((s) => ({ former: { ...s.former, [data.id]: data.name } }));
+          } else {
+            const pending = parts.get(round) ?? new Map<number, number>();
+            for (const [id, score] of data.scores) pending.set(id, score);
+            parts.set(round, pending);
+          }
+          return;
+        }
         if (data.kind === "recap") {
           if (entry || (round >= get().round && phase === "playing")) return;
-          saveRound(round, { scores: data.scores ?? null, published: data.scores != null, revealed: false });
+          saveRound(round, {
+            scores: complete(round, data.scores ?? null),
+            published: data.scores != null,
+            revealed: false,
+          });
           return;
         }
         if (data.kind === "results") {
           if (!entry || entry.published) return;
-          saveRound(round, { ...entry, scores: data.scores, published: true });
+          saveRound(round, { ...entry, scores: complete(round, data.scores), published: true });
           return;
         }
         if (data.kind === "solution") {
@@ -492,6 +542,7 @@ export function createPuzzleRoom(link: Link) {
             ...blank(),
             round,
             rounds,
+            former: get().former,
             phase: data.closed ? "ended" : "playing",
             visible: data.active,
             teacherVisible: data.active,
@@ -517,7 +568,7 @@ export function createPuzzleRoom(link: Link) {
         switch (data.kind) {
           case "clear":
             clearTimeout(timer);
-            set({ ...blank(), round, rounds });
+            set({ ...blank(), round, rounds, former: get().former });
             return;
           case "tab": {
             const next = (teacherVisible ? visible : !visible && followingBoard) ? data.active : visible;
@@ -590,6 +641,7 @@ export function createPuzzleRoom(link: Link) {
       reset() {
         clearTimeout(timer);
         seats = [];
+        parts.clear();
         allAllowed = false;
         set(blank());
       },

@@ -1,9 +1,9 @@
 import { Alert, Button, Group, ScrollArea, Text } from "@mantine/core";
 import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay, IconX } from "@tabler/icons-react";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { Board } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
-import { LearnShell, PanelHeader } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { HuntPanel, HuntResultLists, huntPrompt, huntVerdict } from "./ChecksCapturesPanel";
 import { anywhereDests, type HuntPhase, missedMoves } from "./checksCaptures";
@@ -80,6 +80,7 @@ export function SideTag({ side }: { side: Color }) {
 
 /** The board for the question on screen: click a square, play a move, or just look. */
 function VisionBoard({ session }: { session: VisionSession }) {
+  const touch = useContext(TouchLessons);
   const view = boardView(session);
   const q = session.question;
   const asking = session.status === "asking";
@@ -136,14 +137,16 @@ function VisionBoard({ session }: { session: VisionSession }) {
             {view.covered && (
               <div className={classes.cover} data-testid="vision-cover">
                 <Text fw={600}>Answer from memory</Text>
-                <Text size="sm">
-                  {q.kind === "distance"
-                    ? "The board shows the piece and a shortest route once you have answered."
-                    : "The board shows the square once you have answered."}
-                </Text>
+                {!touch && (
+                  <Text size="sm">
+                    {q.kind === "distance"
+                      ? "The board shows the piece and a shortest route once you have answered."
+                      : "The board shows the square once you have answered."}
+                  </Text>
+                )}
               </div>
             )}
-            <SideFlash session={session} />
+            {(!touch || !view.covered) && <SideFlash session={session} />}
           </div>
         }
         footer={
@@ -163,6 +166,7 @@ function VisionBoard({ session }: { session: VisionSession }) {
 
 /** The question in big letters, in a pill of the side's colour, with the side named; then in words. */
 function Prompt({ q, side, phase }: { q: Question; side: Color; phase?: HuntPhase | "result" }) {
+  const touch = useContext(TouchLessons);
   let big: ReactNode;
   let words: string;
   switch (q.kind) {
@@ -180,11 +184,11 @@ function Prompt({ q, side, phase }: { q: Question; side: Color; phase?: HuntPhas
       break;
     case "move":
       big = moveSan(q.piece, q.to);
-      words = `${moveWords(q.piece, q.to)}: play it on the board.`;
+      words = touch ? moveWords(q.piece, q.to) : `${moveWords(q.piece, q.to)}: play it on the board.`;
       break;
     case "reach":
       big = `${PIECE_NAME[q.piece]} on ${q.from}`;
-      words = "Click every square it can move to, then Check.";
+      words = touch ? "Tap every square it can reach." : "Click every square it can move to, then Check.";
       break;
     case "same-diagonal":
       big = `${q.a} · ${q.b}`;
@@ -204,19 +208,25 @@ function Prompt({ q, side, phase }: { q: Question; side: Color; phase?: HuntPhas
       break;
     case "checks-captures":
       ({ big, words } = huntPrompt(q, phase ?? "checks"));
+      if (touch && phase !== "result")
+        words = `${q.position.side === "white" ? "White" : "Black"} to move · Step ${phase === "captures" ? 2 : 1} of 2`;
       break;
   }
   return (
     <div className={classes.prompt}>
-      <SideTag side={side} />
-      <div className={classes.promptPill} data-side={side}>
-        <span className={classes.promptBig} data-testid="vision-prompt">
-          {big}
-        </span>
-      </div>
-      <div className={classes.promptWords} data-testid="vision-words">
-        {words}
-      </div>
+      {(!touch || q.kind !== "color") && <SideTag side={side} />}
+      {(!touch || big !== "?") && (
+        <div className={classes.promptPill} data-side={side}>
+          <span className={classes.promptBig} data-testid="vision-prompt">
+            {big}
+          </span>
+        </div>
+      )}
+      {(!touch || !["find", "name", "color", "same-diagonal", "name-diagonal"].includes(q.kind)) && (
+        <div className={classes.promptWords} data-testid="vision-words">
+          {words}
+        </div>
+      )}
     </div>
   );
 }
@@ -366,39 +376,39 @@ function useSprintClock(session: VisionSession): number | null {
 }
 
 function QuestionPanel({ session }: { session: VisionSession }) {
+  const touch = useContext(TouchLessons);
   const q = session.question;
   const answered = session.status === "answered";
   const sc = score(session);
   const last = answered && isOver(session, Date.now());
   return (
-    <>
-      <Prompt q={q} side={session.side} phase={answered ? "result" : session.hunt?.phase} />
-      <ScrollArea className={classes.scroll} type="auto">
-        <div className={classes.section}>
-          <Choices session={session} />
-          {q.kind === "find" && !answered && (
-            <Text size="sm" c="dimmed">
-              Click the square on the board.
-            </Text>
-          )}
-          {q.kind === "move" && !answered && (
-            <Text size="sm" c="dimmed">
-              Move the {q.piece} by clicking or dragging it.
-            </Text>
-          )}
-          {q.kind === "reach" && !answered && (
-            <Button variant="default" onClick={() => vision().check()} aria-keyshortcuts="Enter">
-              Check ({session.picked.length} {session.picked.length === 1 ? "square" : "squares"})
-            </Button>
-          )}
-          {q.kind === "checks-captures" && !answered && <HuntPanel session={session} />}
-          <Feedback session={session} />
-          {q.kind === "checks-captures" && answered && <HuntResultLists session={session} />}
-          {answered && (
-            <Button onClick={() => vision().next()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
-              {last ? "See the results" : "Next"}
-            </Button>
-          )}
+    <ScrollArea className={classes.scroll} type="auto">
+      <div className={classes.section}>
+        <Choices session={session} />
+        {!touch && q.kind === "find" && !answered && (
+          <Text size="sm" c="dimmed">
+            Click the square on the board.
+          </Text>
+        )}
+        {!touch && q.kind === "move" && !answered && (
+          <Text size="sm" c="dimmed">
+            Move the {q.piece} by clicking or dragging it.
+          </Text>
+        )}
+        {q.kind === "reach" && !answered && (
+          <Button variant="default" onClick={() => vision().check()} aria-keyshortcuts="Enter">
+            Check ({session.picked.length} {session.picked.length === 1 ? "square" : "squares"})
+          </Button>
+        )}
+        {q.kind === "checks-captures" && !answered && <HuntPanel session={session} touch={touch} />}
+        <Feedback session={session} />
+        {q.kind === "checks-captures" && answered && <HuntResultLists session={session} />}
+        {answered && (
+          <Button onClick={() => vision().next()} aria-keyshortcuts="Enter" rightSection={<Kbd />}>
+            {last ? "See the results" : "Next"}
+          </Button>
+        )}
+        {(!touch || sc.answered > 0) && (
           <Text size="sm" c="dimmed" data-testid="vision-score">
             {q.kind === "checks-captures"
               ? sc.answered === 0
@@ -408,9 +418,9 @@ function QuestionPanel({ session }: { session: VisionSession }) {
                 ? "Score: right at the first try."
                 : `${sc.correct} of ${sc.answered} right at the first try`}
           </Text>
-        </div>
-      </ScrollArea>
-    </>
+        )}
+      </div>
+    </ScrollArea>
   );
 }
 
@@ -507,19 +517,32 @@ export function VisionPlay({ session }: { session: VisionSession }) {
       ? `0:${String(left).padStart(2, "0")}`
       : `${Math.max(1, number)} / ${planned}`;
   return (
-    <LearnShell board={<VisionBoard session={session} />}>
-      <PanelHeader
-        title={<span data-testid="vision-drill">{modeOf(session.drill).label}</span>}
-        backLabel={done ? "Back to the drill" : "Stop the session"}
-        onBack={() => (done ? vision().closeSession() : vision().stop())}
-        right={
-          counter && (
-            <span className={classes.counter} data-testid="vision-counter">
-              {counter}
-            </span>
-          )
-        }
-      />
+    <LearnShell
+      board={<VisionBoard session={session} />}
+      heading={
+        <>
+          <PanelHeader
+            title={<span data-testid="vision-drill">{modeOf(session.drill).label}</span>}
+            backLabel={done ? "Back to the drill" : "Stop the session"}
+            onBack={() => (done ? vision().closeSession() : vision().stop())}
+            right={
+              counter && (
+                <span className={classes.counter} data-testid="vision-counter">
+                  {counter}
+                </span>
+              )
+            }
+          />
+          {!done && (
+            <Prompt
+              q={session.question}
+              side={session.side}
+              phase={session.status === "answered" ? "result" : session.hunt?.phase}
+            />
+          )}
+        </>
+      }
+    >
       {done ? <Results session={session} /> : <QuestionPanel session={session} />}
     </LearnShell>
   );

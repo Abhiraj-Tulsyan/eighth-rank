@@ -124,7 +124,7 @@ function doneText(s: MySession): string {
   }
 }
 
-export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
+export function MyPuzzlesSection({ tabs, phone = false }: { tabs: ReactNode; phone?: boolean }) {
   const settings = useSettingsStore((s) => s.settings);
   const [puzzles, setPuzzles] = useState<PersonalPuzzle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -395,20 +395,22 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
                 <Text size="xs" c="dimmed" data-testid="my-puzzle-source">
                   {sourceText(session.puzzle)}
                 </Text>
-                {lastMoveText(session.puzzle) && (
+                {!phone && lastMoveText(session.puzzle) && (
                   <Text size="lg" fw={700}>
                     {lastMoveText(session.puzzle)}
                   </Text>
                 )}
-                <Text
-                  size="sm"
-                  fw={600}
-                  c={feedbackColor}
-                  data-testid="my-puzzle-feedback"
-                  data-feedback={feedback}
-                >
-                  {feedbackText[feedback]}
-                </Text>
+                {(!phone || feedback !== "your-turn") && (
+                  <Text
+                    size="sm"
+                    fw={600}
+                    c={feedbackColor}
+                    data-testid="my-puzzle-feedback"
+                    data-feedback={feedback}
+                  >
+                    {feedbackText[feedback]}
+                  </Text>
+                )}
                 {hint && hintStep > 0 && (
                   <Text size="sm" data-testid="my-puzzle-hint">
                     {hintText(currentFen(session.game), hint, hintStep)}
@@ -466,7 +468,7 @@ export function MyPuzzlesSection({ tabs }: { tabs: ReactNode }) {
                           finish(solved);
                         }}
                       >
-                        Show solution
+                        Solution
                       </Button>
                     </>
                   )}

@@ -158,3 +158,38 @@
   transform: translateY(-50%);
   display: flex;
 }
+
+[data-board-panel] .paletteKey,
+[data-board-panel] .rowKey {
+  display: none;
+}
+[data-board-panel] .paletteGroup {
+  padding: 6px 10px;
+}
+[data-board-panel] .choiceRows {
+  gap: 4px;
+}
+[data-board-panel] .choiceRow.choiceRow {
+  padding: 3px 8px;
+  font-size: 14px;
+}
+[data-board-area] .moves {
+  color: var(--mantine-color-text);
+  max-height: 100%;
+  overflow: auto;
+  font-size: 16px;
+}
+
+@container (height < 645px) {
+  [data-board-panel] .choiceRows {
+    gap: 3px;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  [data-board-panel] .choiceRows .choiceRow {
+    flex: 1 1 40%;
+    line-height: 1.15;
+    min-height: 44px;
+    font-size: 13px;
+  }
+}

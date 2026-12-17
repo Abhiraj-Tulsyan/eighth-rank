@@ -4,6 +4,42 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.9.2] — 2026-12-18
+
+### Required
+
+- Finish live games and classes before updating. Use 0.9.2 on every device
+  for Online and Sessions. The puzzle scoreboard now shares points separately
+  from the teacher's private notes.
+
+### Added
+
+- **8th Rank for Android.** Play against Stockfish 19 or a friend, review games
+  and positions, practise puzzles and use the seven Learn sections. The
+  engine runs on your device. The APK supports Android 10 and newer on
+  64-bit ARM and x86 devices.
+- **Online play on Android.** Switch between boards, see which boards need a
+  move, chat with a friend or start a voice call. Join a teacher's session
+  by code, follow the boards, play an assigned colour and solve timed puzzles.
+  Teachers start sessions on desktop.
+- Android offers to send an error report to GitHub with one tap. You can
+  review the details or decline. A successful report shows the issue number.
+
+### Changed
+
+- **Puzzle scoreboard.** One table shows each puzzle and the session total.
+  Students see only published points. Teachers can open details for attempts,
+  mistakes, hints and time. Share a solution independently of publishing scores.
+- Show up to three engine lines. Move feedback is available from depth 7.
+  Blindfold shows each move for 2.5 seconds. Learn exercises use board moves.
+
+### Fixed
+
+- A student who leaves before the teacher ends a puzzle or publishes scores
+  keeps their points. Late joiners see earlier published scores and totals.
+- Opening the app with an expired saved room no longer prompts for an error
+  report. The daily Online limit now shows when to try again and offers **Close**.
+
 ## [0.9.0] — 2026-12-17
 
 ### Required

@@ -32,6 +32,8 @@
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
+#[cfg(any(all(target_os = "android", not(feature = "online-test")), test))]
+pub(crate) mod android_release;
 pub mod call;
 pub mod chat;
 pub mod classroom;
@@ -39,6 +41,7 @@ pub mod code;
 pub mod diary;
 pub mod events;
 pub mod frame;
+#[cfg(not(target_os = "android"))]
 pub mod gate;
 pub mod keys;
 pub mod log;
@@ -128,6 +131,23 @@ pub fn report(
     )
 }
 
+/// Queue a connection failure for local review. Never send from a game task.
+pub(crate) fn keep_failure(
+    data_dir: &std::path::Path,
+    app: crate::error_reports::ReportApp,
+    problem: diary::Problem,
+    diary: &[String],
+    test: bool,
+) -> Option<String> {
+    use crate::error_reports as reports;
+    let report = report(app, problem, diary, test);
+    if reports::was_sent(data_dir, &report) {
+        return None;
+    }
+    reports::keep_pending(data_dir, &report).ok()?;
+    Some(report.error.fingerprint)
+}
+
 #[cfg(test)]
 mod report_tests {
     use super::*;
@@ -139,8 +159,38 @@ mod report_tests {
             os: "linux".into(),
             os_version: "24.04".into(),
             arch: "x86_64".into(),
-            install_kind: crate::updates::InstallKind::AppImage,
+            install_kind: crate::install::InstallKind::AppImage,
         }
+    }
+
+    #[test]
+    fn android_failure_waits_for_review_and_respects_sent_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = ReportApp {
+            os: "android".into(),
+            arch: "aarch64".into(),
+            install_kind: crate::install::InstallKind::Other,
+            ..app()
+        };
+        let keep = || {
+            keep_failure(
+                dir.path(),
+                app.clone(),
+                diary::Problem::BoardMismatch,
+                &[],
+                true,
+            )
+        };
+        let id = keep().expect("offer the report for review");
+        let pending = crate::error_reports::pending(dir.path());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].app.os, "android");
+        assert_eq!(pending[0].error.fingerprint, id);
+        assert!(!crate::error_reports::was_sent(dir.path(), &pending[0]));
+        crate::error_reports::mark_sent(dir.path(), &pending[0]).unwrap();
+        crate::error_reports::forget(dir.path(), &id).unwrap();
+        assert_eq!(keep(), None);
+        assert!(crate::error_reports::pending(dir.path()).is_empty());
     }
 
     #[test]

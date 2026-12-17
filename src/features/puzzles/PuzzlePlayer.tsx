@@ -24,6 +24,7 @@ import {
 } from "@/features/game/game";
 import { type HintStep, hintArrows, hintSquares, hintText, nextHintStep } from "@/features/game/hint";
 import { MoveList } from "@/features/game/MoveList";
+import { PhoneMoveStrip } from "@/features/game/PhoneBoard";
 import { StepControls, useStepKeys } from "@/features/learn/LearnShell";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
@@ -251,11 +252,12 @@ export function PuzzleBoard({ play }: { play: PuzzlePlay }) {
  * "Black played 24… Bxg3" in large type, then how your move went, and the
  * hint in words. Once the puzzle is over, its move list says where the board is.
  */
-export function PuzzleFeedback({ play }: { play: PuzzlePlay }) {
+export function PuzzleFeedback({ play, compact = false }: { play: PuzzlePlay; compact?: boolean }) {
   const { session, feedback, hintStep, yourTurn, finished } = play;
   if (!session) return null;
   // The opponent's last move, in words.
-  const theirs = finished ? null : lastMoveBy(session, session.you === "white" ? "black" : "white");
+  const theirs =
+    finished || compact ? null : lastMoveBy(session, session.you === "white" ? "black" : "white");
   const hint = yourTurn && hintStep > 0 ? expectedMove(session) : null;
   return (
     <>
@@ -264,15 +266,17 @@ export function PuzzleFeedback({ play }: { play: PuzzlePlay }) {
           {theirs}
         </Text>
       )}
-      <Text
-        size="sm"
-        fw={600}
-        c={FEEDBACK_COLOR[feedback]}
-        data-testid="puzzle-feedback"
-        data-feedback={feedback}
-      >
-        {FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
-      </Text>
+      {(!compact || (feedback !== "your-turn" && feedback !== "solution")) && (
+        <Text
+          size="sm"
+          fw={600}
+          c={FEEDBACK_COLOR[feedback]}
+          data-testid="puzzle-feedback"
+          data-feedback={feedback}
+        >
+          {FEEDBACK_TEXT[feedback](session.you === "black" ? "Black" : "White")}
+        </Text>
+      )}
       {hint && (
         <Text size="sm" data-testid="puzzle-hint">
           {hintText(currentFen(session.game), hint, hintStep)}
@@ -287,14 +291,28 @@ export function PuzzleFeedback({ play }: { play: PuzzlePlay }) {
  * list (click a move), first / back / forward / last, and the arrow keys
  * (Home and End too). The board shows the position stepped to.
  */
-export function PuzzleSteps({ game, ply, onPly }: { game: Game; ply: number; onPly(ply: number): void }) {
+export function PuzzleSteps({
+  game,
+  ply,
+  onPly,
+  phone = false,
+}: {
+  game: Game;
+  ply: number;
+  onPly(ply: number): void;
+  phone?: boolean;
+}) {
   const total = game.moves.length;
   useStepKeys(true, ply, total, onPly);
   return (
     <div className={classes.steps} data-testid="puzzle-steps">
-      <div className={classes.moves}>
-        <MoveList game={game} shownPly={ply - 1} onSelect={(i) => onPly(i + 1)} />
-      </div>
+      {phone ? (
+        <PhoneMoveStrip game={game} ply={ply} onSelect={onPly} />
+      ) : (
+        <div className={classes.moves}>
+          <MoveList game={game} shownPly={ply - 1} onSelect={(i) => onPly(i + 1)} />
+        </div>
+      )}
       <StepControls ply={ply} total={total} onPly={onPly} />
     </div>
   );

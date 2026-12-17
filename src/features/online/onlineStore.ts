@@ -316,6 +316,8 @@ interface OnlineStore {
   confirmLeave: GameId | null;
   /** Parallel view: the game whose chat is open in its tile's pop-up (its messages are seen). */
   chatPopup: GameId | null;
+  /** A compact screen only shows messages while its chat sheet is open. */
+  chatInSheet: boolean;
   /** The window was closed during an online game: Rust holds it until the person answers. */
   confirmClose: boolean;
   /** The last game made, to try again when the relay could not be reached. */
@@ -775,7 +777,8 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
   // In Parallel view no board is the main one shown: a chat is in view only in its pop-up.
   const chatInView = (id: GameId, session: Session) => {
     const s = get();
-    const onMain = s.main === id && !parallelShown(s, useSettingsStore.getState().settings.onlineView);
+    const onMain =
+      !s.chatInSheet && s.main === id && !parallelShown(s, useSettingsStore.getState().settings.onlineView);
     return !s.hidden && (onMain || s.chatPopup === id) && session.chat.expanded;
   };
   /** The board's chat is in view now: what came meanwhile has been seen. */
@@ -1148,6 +1151,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
     error: null,
     confirmLeave: null,
     chatPopup: null,
+    chatInSheet: false,
     confirmClose: false,
     lastCreate: null,
     flow: 0,
@@ -1466,7 +1470,7 @@ export const useOnlineStore = create<OnlineStore>()((set, get) => {
       removeBoard(id);
       set({ confirmLeave: null });
       // After a problem at the relay (or in 8th Rank) the game stays saved, to return to later.
-      if (s && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped")) {
+      if (s && !isFinal(s) && (s.ended?.kind === "relayError" || s.ended?.kind === "stopped")) {
         const saved = {
           role: s.role,
           game: s.game,

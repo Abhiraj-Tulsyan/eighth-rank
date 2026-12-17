@@ -295,7 +295,7 @@ describe("the real app", () => {
       app.execute(
         (n) =>
           document
-            .querySelector(`[aria-label="Moves"] [data-node="${n}"] + [data-testid="move-quality"]`)
+            .querySelector(`[aria-label="Moves"] [data-node="${n}"] [data-testid="move-quality"]`)
             ?.getAttribute("data-quality") ?? "",
         node,
       );
@@ -352,7 +352,7 @@ describe("the real app", () => {
     const side = (await feedback()).includes("White") ? "white" : "black";
     expect(await (await app.$('[data-testid="board"]')).getAttribute("data-orientation")).toBe(side);
     const first = await text(app, '[data-testid="puzzle-feedback"] ~ div');
-    await clickButton(app, "Show solution");
+    await clickButton(app, "Solution");
     await app.waitUntil(async () => (await feedback()) === "Here is the solution.", { timeout: 5_000 });
     await clickButton(app, "Next puzzle");
     await app.waitUntil(async () => (await feedback()).startsWith("Your turn"), { timeout: 10_000 });

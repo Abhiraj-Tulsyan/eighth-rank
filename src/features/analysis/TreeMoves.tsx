@@ -5,6 +5,8 @@ import classes from "./TreeMoves.module.css";
 import { type MoveTree, node, ROOT } from "./tree";
 
 export interface TreeMovesProps {
+  phone?: boolean;
+  phoneAction?: ReactNode;
   tree: MoveTree;
   current: string;
   onSelect(id: string): void;
@@ -22,12 +24,18 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
 }
 
 /** Scroll on selection changes, leaving manual scrolling alone between moves. */
-function useMoveViewport(selection: string | readonly string[]) {
+function useMoveViewport(selection: string | readonly string[], horizontal = false) {
   const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
     if (selection.length)
-      viewport.current?.querySelector("[data-current]")?.scrollIntoView({ block: "nearest" });
-  }, [selection]);
+      el.querySelector("[data-current]")?.scrollIntoView?.({
+        block: "nearest",
+        inline: horizontal ? "center" : "nearest",
+      });
+    else if (horizontal) el.scrollLeft = 0;
+  }, [selection, horizontal]);
   return viewport;
 }
 
@@ -35,8 +43,8 @@ function useMoveViewport(selection: string | readonly string[]) {
  * The moves as chess books print them: the main line, with side lines in
  * brackets after the move they replace, e.g. "1. e4 e5 (1... c5 2. Nf3) 2. Nf3".
  */
-export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMovesProps) {
-  const viewport = useMoveViewport(current);
+export function TreeMoves({ tree, current, onSelect, qualityOf, coach, phone, phoneAction }: TreeMovesProps) {
+  const viewport = useMoveViewport(current, phone);
 
   const move = (id: string, numbered: boolean): ReactNode => {
     const n = node(tree, id);
@@ -50,23 +58,26 @@ export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMov
         <button
           type="button"
           className={classes.move}
+          aria-label={n.move?.san}
+          aria-description={quality ? QUALITY_LABEL[quality].name : undefined}
           data-node={id}
           data-current={id === current || undefined}
           onClick={() => onSelect(id)}
         >
           {n.move?.san}
+          {quality && (
+            <span
+              aria-hidden="true"
+              className={classes.quality}
+              style={{ color: QUALITY_LABEL[quality].color }}
+              data-quality={quality}
+              data-testid="move-quality"
+              title={QUALITY_LABEL[quality].name}
+            >
+              {QUALITY_LABEL[quality].symbol}
+            </span>
+          )}
         </button>
-        {quality && (
-          <span
-            className={classes.quality}
-            style={{ color: QUALITY_LABEL[quality].color }}
-            data-quality={quality}
-            data-testid="move-quality"
-            title={QUALITY_LABEL[quality].name}
-          >
-            {QUALITY_LABEL[quality].symbol}
-          </span>
-        )}
       </span>
     );
   };
@@ -80,7 +91,7 @@ export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMov
       const n = node(tree, id);
       out.push(move(id, numbered));
       numbered = false;
-      if (coach && coach.id === id) {
+      if (!phone && coach && coach.id === id) {
         out.push(
           <span key={`c-${id}`} className={classes.coach} data-testid="coach" data-key={coach.key}>
             {coach.text}
@@ -107,12 +118,29 @@ export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMov
 
   const first = node(tree, ROOT).children[0];
   if (first === undefined) {
+    if (phone) return null;
     return (
-      <Text c="dimmed" size="sm" p="sm">
+      <Text c="dimmed" size="sm" px="sm" py="sm">
         Move any piece to start. Click an engine line to add it.
       </Text>
     );
   }
+  if (phone)
+    return (
+      <>
+        <div className={classes.history}>
+          <div className={classes.strip} ref={viewport}>
+            <section aria-label="Moves">{line(first, 0)}</section>
+          </div>
+          {phoneAction}
+        </div>
+        {coach?.id === current && (
+          <div className={classes.coach} data-testid="coach" data-key={coach.key} role="status">
+            {coach.text}
+          </div>
+        )}
+      </>
+    );
   return (
     <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
       <section className={classes.moves} aria-label="Moves">

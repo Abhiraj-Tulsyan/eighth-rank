@@ -10,14 +10,14 @@ import { type PuzzlesTab, useMyPuzzlesStore } from "@/features/myPuzzles/myPuzzl
 import { PuzzlesPage } from "./PuzzlesPage";
 import classes from "./PuzzlesPage.module.css";
 
-function PuzzlesTabList() {
+export function PuzzlesTabList({ phone = false }: { phone?: boolean }) {
   const tab = useMyPuzzlesStore((s) => s.tab);
   const due = useMyPuzzlesStore((s) => s.dueCount);
   return (
     <Tabs value={tab} onChange={(value) => value && useMyPuzzlesStore.getState().setTab(value as PuzzlesTab)}>
       <Tabs.List aria-label="Puzzles" grow>
         <Tabs.Tab value="lichess" className={classes.tab}>
-          Lichess puzzles
+          {phone ? "Practice" : "Lichess puzzles"}
         </Tabs.Tab>
         <Tabs.Tab
           value="mine"
@@ -41,10 +41,10 @@ function PuzzlesTabList() {
 }
 
 /** The Puzzles page: the open tab's puzzles. */
-export function PuzzlesSection({ seed }: { seed?: () => number }) {
+export function PuzzlesSection({ seed, phone = false }: { seed?: () => number; phone?: boolean }) {
   const tab = useMyPuzzlesStore((s) => s.tab);
-  const tabs = <PuzzlesTabList />;
-  if (tab === "mine") return <MyPuzzlesSection tabs={tabs} />;
-  if (tab === "made") return <CustomPuzzlesSection tabs={tabs} />;
-  return <PuzzlesPage seed={seed} tabs={tabs} />;
+  const tabs = phone ? null : <PuzzlesTabList />;
+  if (tab === "mine") return <MyPuzzlesSection tabs={tabs} phone={phone} />;
+  if (tab === "made") return <CustomPuzzlesSection tabs={tabs} phone={phone} />;
+  return <PuzzlesPage phone={phone} seed={seed} tabs={tabs} />;
 }

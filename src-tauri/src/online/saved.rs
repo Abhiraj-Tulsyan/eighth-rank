@@ -307,10 +307,26 @@ pub fn lock(data_dir: &Path) -> Result<Option<AppLock>, SavedError> {
         .create(true)
         .truncate(false)
         .open(data_dir.join(LOCK_NAME))?;
+    #[cfg(target_os = "android")]
+    return android_lock(file);
+
+    #[cfg(not(target_os = "android"))]
     match file.try_lock() {
         Ok(()) => Ok(Some(AppLock { _file: file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+// File::try_lock returns Unsupported on Android. Keep the same lifetime
+// and contention semantics, including releasing the lock on process exit.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn android_lock(file: File) -> Result<Option<AppLock>, SavedError> {
+    use rustix::fs::{FlockOperation, flock};
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(AppLock { _file: file })),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(e) => Err(std::io::Error::from(e).into()),
     }
 }
 
@@ -504,6 +520,30 @@ mod tests {
         assert!(!shown.contains("TICKET"));
         assert!(!shown.to_lowercase().contains("abab"));
         assert!(!shown.contains("7KQ2M"));
+    }
+
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[test]
+    fn android_and_standard_locks_exclude_each_other_and_release_on_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = || {
+            android_lock(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(dir.path().join(LOCK_NAME))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let first = lock(dir.path()).unwrap().unwrap();
+        assert!(native().is_none());
+        drop(first);
+        let held = native().unwrap();
+        assert!(lock(dir.path()).unwrap().is_none());
+        assert!(native().is_none());
+        drop(held);
+        assert!(lock(dir.path()).unwrap().is_some());
     }
 
     #[test]

@@ -371,14 +371,14 @@ describe("the puzzles you made", () => {
       "Your turn: find the best move for White.",
     );
     expect(screen.getByRole("button", { name: "Hint" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show solution" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Solution" })).toBeInTheDocument();
     expect(screen.getByTestId("custom-puzzle-note")).toHaveTextContent("Scholar's mate");
     expect(screen.queryByRole("button", { name: "New puzzle" })).toBeNull();
     expect(screen.queryByTestId("custom-puzzle-row")).toBeNull();
     expect(screen.getByTestId("board")).toHaveAttribute("data-fen", SCHOLAR_FEN);
 
     // Shown, then back: the list again, with the board back at the puzzle's start.
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     await userEvent.keyboard("{ArrowRight}");
     expect(screen.getByTestId("board")).not.toHaveAttribute("data-fen", SCHOLAR_FEN);
     await userEvent.click(screen.getByRole("button", { name: "Your puzzles" }));
@@ -519,7 +519,7 @@ describe("the puzzles you made", () => {
     expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: move your rook");
     await userEvent.click(screen.getByRole("button", { name: "Show where" }));
     expect(screen.getByTestId("puzzle-hint")).toHaveTextContent("Hint: Rd1+");
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
     // The board stays at the puzzle's position; the solution is stepped through.
     expect(screen.getByTestId("board")).toHaveAttribute("data-fen", BACK_RANK_FEN);

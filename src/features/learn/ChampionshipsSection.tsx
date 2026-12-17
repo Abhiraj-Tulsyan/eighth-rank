@@ -9,7 +9,7 @@ import {
   surname,
 } from "./championships";
 import classes from "./LearnPage.module.css";
-import { LearnShell, Loading, PanelHeader, ReplayBoard, START, useLoaded } from "./LearnShell";
+import { LearnShell, Loading, PanelHeader, useLoaded } from "./LearnShell";
 import { type ChampionshipPart, useLearnStore } from "./learnStore";
 import { scoreText } from "./rapidBlitz";
 import { SwissPart } from "./SwissSection";
@@ -123,15 +123,16 @@ function MatchesPart() {
       <ChampionshipGameView
         key={`${matchIndex}/${gameIndex}`}
         game={game}
-        title={`${players(game)} · ${scoreText(game.result)}`}
+        title={players(game)}
         detail={`Round ${game.round} · ${game.event} · ${game.site} · ${dateText(game.date)}`}
+        phoneDetail={"Round " + game.round + " · " + dateText(game.date)}
         backLabel="Back to the games"
         onBack={() => useLearnStore.setState({ game: null })}
       />
     );
   }
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       <PartTabs />
       {error && (
         <Alert color="red" variant="light" m="xs">

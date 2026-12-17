@@ -24,8 +24,9 @@ The class sees your chosen name or a default label, the participant list, assign
 colours, the shared boards and group messages. A private message goes between
 one student and the teacher. Muting group replies still permits those messages.
 
-Puzzle attempts and hint requests go to the teacher. Other students can see a
-round's names, results and details only after the teacher publishes scores.
+Puzzle attempts, mistakes, hint requests and solve times stay between the
+student and teacher. Publishing shares names and points with the class. A
+student's score stays on the teacher's scoreboard after that student leaves.
 Revealing a solution is a separate choice. Anyone who joins later can see
 published results and revealed solutions while the session is open.
 

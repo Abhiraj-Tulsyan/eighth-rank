@@ -537,10 +537,10 @@ The teacher starts with `created` and keeps the same code while connected.
   teacher drawings matching the current round and review step are applied.
   Changing the step clears the marks. Revealing a past solution leaves the
   active puzzle and score visibility unchanged.
-- **Publish results** sends up to ten rows of
-  `[seat, correct solver moves, mistakes, hints used, elapsed milliseconds]`
-  for a completed round, even if a newer puzzle is live. Elapsed time is null
-  for unsolved puzzles. Attempts equal correct solver moves plus mistakes.
+- **Publish scores** sends up to ten `[seat, points]` pairs for a completed
+  round, even if a newer puzzle is live. Only the teacher keeps the class
+  breakdown of results, attempts, mistakes, hints and solve times. Both
+  publication and late-join messages reject rows containing extra fields.
   Names come from the roster. A late join receives a `Recap` per completed
   round with scores set to null for a private round, followed by any revealed
   solution. A seat missing from a published round gets zero for that puzzle.

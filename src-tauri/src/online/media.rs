@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::call::{MediaEvent, MediaProblem, MediaSignalIn, MediaSignalOut};
+use super::call::MediaSignalOut;
+use super::call::{MediaEvent, MediaProblem, MediaSignalIn};
 
 /// What a voice channel needs to join a call.
 #[derive(Clone)]

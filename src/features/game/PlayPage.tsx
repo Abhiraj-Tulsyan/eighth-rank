@@ -36,10 +36,15 @@ import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, HINT_MIN_DEPTH, useAnalysisStore } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
-import { EngineSettingsFields } from "@/features/analysis/EngineSettings";
+import {
+  EngineSettingsFields,
+  MoveFeedbackSwitch,
+  useMoveFeedback,
+} from "@/features/analysis/EngineSettings";
 import { EvalBar } from "@/features/analysis/EvalBar";
 import { badgeMoveIndex, judgeGame, QUALITY_LABEL } from "@/features/analysis/moveQuality";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
+import { BlindfoldMoves } from "@/features/blindfold/BlindfoldMoves";
 import { BlindfoldPanel } from "@/features/blindfold/BlindfoldPanel";
 import { useBlindfoldStore } from "@/features/blindfold/blindfold";
 import type { SpokenMoveInfo, VoiceCommand } from "@/features/blindfold/spokenMoves";
@@ -129,11 +134,7 @@ function ViewSettings() {
             withArrow
           >
             <div>
-              <Switch
-                label="Move feedback"
-                checked={settings.showMoveFeedback}
-                onChange={(e) => void update("showMoveFeedback", e.currentTarget.checked)}
-              />
+              <MoveFeedbackSwitch />
             </div>
           </Tooltip>
           <Divider />
@@ -167,6 +168,7 @@ export function PlayPage() {
   const store = useGameStore();
   const { game, mode, playerColor, level, orientation, pendingPromotion, boardSync, thinking, engineError } =
     store;
+  const showMoveFeedback = useMoveFeedback();
   const settings = useSettingsStore((s) => s.settings);
   const status = useEngineStore((s) => s.status);
   const registered = useAppStore((s) => s.engines.find((e) => e.isBundled)?.name ?? s.engines[0]?.name);
@@ -260,9 +262,8 @@ export function PlayPage() {
 
   // How good your moves were (needs the analysis; only against the computer).
   const qualities = useMemo(
-    () =>
-      vsComputer && settings.showMoveFeedback ? judgeGame(game, analysis.judgements, playerColor) : undefined,
-    [vsComputer, settings.showMoveFeedback, game, analysis.judgements, playerColor],
+    () => (vsComputer && showMoveFeedback ? judgeGame(game, analysis.judgements, playerColor) : undefined),
+    [vsComputer, showMoveFeedback, game, analysis.judgements, playerColor],
   );
   // The badge sits on the square your judged move landed on, until the
   // computer replies (or on the move being looked at, when stepping back).
@@ -483,7 +484,21 @@ export function PlayPage() {
             aside={evalBar}
             above={vsFriend ? clockBar(otherSide(orientation)) : undefined}
             below={vsFriend ? clockBar(orientation) : undefined}
-            overlay={gameOver}
+            overlay={
+              piecesHidden ? (
+                <>
+                  <BlindfoldMoves
+                    key={store.gameSerial}
+                    game={game}
+                    live={shown.live && !view.line}
+                    finished={!!live.outcome}
+                  />
+                  {gameOver}
+                </>
+              ) : (
+                gameOver
+              )
+            }
             footer={
               <div className={classes.controls}>
                 <Group gap={6} wrap="nowrap" className={classes.steps}>

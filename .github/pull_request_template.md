@@ -6,6 +6,10 @@
 
 <!-- New or changed tests; manual checks you did. -->
 
+## Review and verification
+
+<!-- Review the full diff for regressions and test isolation. For failures, record the cause and rerun. List skipped checks and pending CI separately. -->
+
 ## Checklist
 
 - [ ] Tests added or updated (a bug fix starts with a failing test)

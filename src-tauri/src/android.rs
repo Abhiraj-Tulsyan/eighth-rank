@@ -1,0 +1,304 @@
+//! Android app, with an optional loopback relay for debug builds.
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+use tauri::Manager;
+
+use crate::db::{self, Db};
+use crate::error::CommandError;
+use crate::puzzles::{PuzzleStore, STORE_FILE_NAME};
+
+#[path = "offline.rs"]
+mod offline;
+pub use offline::*;
+
+#[cfg(all(feature = "online-test", not(debug_assertions)))]
+compile_error!("The Android local relay is for debug builds only");
+#[path = "play_online.rs"]
+mod play_online;
+use play_online::*;
+#[path = "android_online.rs"]
+mod local;
+use local::{checked_online_env, online_env};
+
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, url: String) -> Result<(), CommandError> {
+    use tauri_plugin_opener::OpenerExt;
+    if !crate::links::is_allowed_link(&url) {
+        return Err(crate::error::AppError::InvalidInput("Unknown link".into()).into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| crate::error::AppError::InvalidInput(e.to_string()).into())
+}
+
+fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, CommandError> {
+    let engine = db::engines::get(&state.db()?.lock(), engine_id)?;
+    if !engine.is_bundled || engine.path != db::engines::BUNDLED_STOCKFISH_PATH {
+        return Err(crate::error::AppError::InvalidInput("Unknown Android engine".into()).into());
+    }
+    let dir = std::env::var_os("EIGHTH_RANK_NATIVE_LIBRARY_DIR").ok_or_else(|| {
+        crate::error::AppError::Engine("Missing Android library directory".into())
+    })?;
+    Ok(PathBuf::from(dir).join("libstockfish.so"))
+}
+
+struct PlayUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[tauri::command]
+async fn play_update(
+    updates: tauri::State<'_, PlayUpdates>,
+    install: bool,
+) -> Result<String, String> {
+    updates
+        .0
+        .run_mobile_plugin_async(if install { "install" } else { "check" }, ())
+        .await
+        .map_err(|_| "Google Play could not check for updates.".into())
+}
+
+struct Documents(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[tauri::command]
+async fn export_pgn(files: tauri::State<'_, Documents>, text: String) -> Result<bool, String> {
+    files
+        .0
+        .run_mobile_plugin_async("save", serde_json::json!({"text":text}))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_pgn(files: tauri::State<'_, Documents>) -> Result<String, String> {
+    files
+        .0
+        .run_mobile_plugin_async("load", ())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn call_permission(voice: tauri::State<'_, PhoneVoice>) -> Result<(), String> {
+    voice
+        .0
+        .run_mobile_plugin_async("callPermission", ())
+        .await
+        .map_err(|_| "Microphone permission is required to talk.".into())
+}
+
+struct PhoneVoice(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[tauri::command]
+async fn speak_move(voice: tauri::State<'_, PhoneVoice>, text: String) -> Result<(), String> {
+    voice
+        .0
+        .run_mobile_plugin_async("speakMove", serde_json::json!({"text":text}))
+        .await
+        .map_err(|_| "unavailable".into())
+}
+
+#[tauri::command]
+async fn stop_speaking(voice: tauri::State<'_, PhoneVoice>) -> Result<(), String> {
+    voice
+        .0
+        .run_mobile_plugin_async("stopSpeaking", ())
+        .await
+        .map_err(|_| "unavailable".into())
+}
+
+pub struct AppState {
+    version: String,
+    report_relay: String,
+    data_dir: PathBuf,
+    sessions: crate::engine::EngineSessions,
+    voice: crate::voice::VoiceState,
+    online: crate::online::manager::Online,
+    classroom: crate::online::classroom::Classroom,
+    db: Result<Db, CommandError>,
+    puzzle_path: PathBuf,
+    puzzle_store: Mutex<Option<PuzzleStore>>,
+}
+
+impl AppState {
+    fn db(&self) -> Result<&Db, CommandError> {
+        self.db.as_ref().map_err(Clone::clone)
+    }
+
+    fn puzzles(&self) -> Result<MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
+        let mut store = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
+        if store.is_none() {
+            *store = Some(PuzzleStore::open_bytes(
+                &self.puzzle_path,
+                include_bytes!("../resources/puzzles.tsv.gz"),
+            )?);
+        }
+        Ok(store)
+    }
+}
+
+#[tauri::mobile_entry_point]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("playupdates")
+                .setup(|app, api| {
+                    app.manage(PlayUpdates(api.register_android_plugin(
+                        "org.eighthrank.chess",
+                        "UpdatesPlugin",
+                    )?));
+                    Ok(())
+                })
+                .build(),
+        )
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("documents")
+                .setup(|app, api| {
+                    app.manage(Documents(api.register_android_plugin(
+                        "org.eighthrank.chess",
+                        "DocumentsPlugin",
+                    )?));
+                    Ok(())
+                })
+                .build(),
+        )
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("phonevoice")
+                .setup(|app, api| {
+                    app.manage(PhoneVoice(
+                        api.register_android_plugin("org.eighthrank.chess", "VoicePlugin")?,
+                    ));
+                    Ok(())
+                })
+                .build(),
+        )
+        .on_page_load(|_webview, _payload| {
+            if matches!(_payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(state) = _webview.try_state::<AppState>()
+            {
+                state.classroom.reload();
+            }
+        })
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let db = db::open(
+                &dir.join(db::DB_FILE_NAME),
+                &dir.join(db::BACKUPS_DIR_NAME),
+                crate::now_ms(),
+            )
+            .and_then(|(conn, _)| {
+                db::engines::ensure_bundled(&conn, crate::now_ms())?;
+                db::games::apply_retention(&conn, crate::now_ms())?;
+                Ok(Db::new(conn))
+            })
+            .map_err(CommandError::from);
+            // The index is rebuilt from the APK if Android clears the cache.
+            let version = app.package_info().version.to_string();
+            let handle = app.handle().clone();
+            crate::error_reports::install_panic_hook(
+                dir.clone(),
+                crate::error_reports::app_info(&version, crate::install::InstallKind::current()),
+                move |fingerprint| {
+                    use tauri::Emitter;
+                    let _ =
+                        handle.emit(crate::error_reports::PENDING_EVENT, fingerprint.to_owned());
+                },
+            );
+            app.manage(AppState {
+                version,
+                report_relay: crate::error_reports::relay_url(),
+                data_dir: dir,
+                sessions: Default::default(),
+                voice: Default::default(),
+                online: Default::default(),
+                classroom: Default::default(),
+                db,
+                puzzle_path: app.path().app_cache_dir()?.join(STORE_FILE_NAME),
+                puzzle_store: Mutex::new(None),
+            });
+            Ok(())
+        })
+        .invoke_handler({
+            let offline: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+                Box::new(tauri::generate_handler![
+                    error_report_send,
+                    user_report_send,
+                    error_report_prepare,
+                    error_reports_pending,
+                    error_report_forget,
+                    user_report_about,
+                    open_link,
+                    play_update,
+                    import_pgn,
+                    export_pgn,
+                    speak_move,
+                    voice_sounds,
+                    stop_speaking,
+                    call_permission,
+                    engines_list,
+                    engine_start,
+                    engine_send,
+                    engine_stop,
+                    settings_get_all,
+                    settings_set,
+                    games_save,
+                    games_list,
+                    games_get,
+                    my_puzzles_save,
+                    my_puzzles_list,
+                    my_puzzles_due_count,
+                    my_puzzles_record,
+                    my_puzzles_delete,
+                    custom_puzzles_list,
+                    custom_puzzles_create,
+                    custom_puzzles_update,
+                    custom_puzzles_delete,
+                    games_delete,
+                    games_count_older_than,
+                    games_purge_older_than,
+                    vision_save_session,
+                    vision_progress,
+                    vision_overview,
+                    puzzles_round,
+                    puzzles_next,
+                    puzzles_record,
+                    puzzles_themes,
+                    puzzles_stats,
+                    puzzles_forget
+                ]);
+            {
+                let games: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+                    Box::new(tauri::generate_handler![
+                        local::online_gate,
+                        classroom_open,
+                        classroom_update,
+                        classroom_leave,
+                        online_chat,
+                        online_rename,
+                        online_call,
+                        online_diagnostics,
+                        online_my_name,
+                        online_create,
+                        online_join,
+                        online_accept,
+                        online_send,
+                        online_games,
+                        online_resume,
+                        online_leave,
+                        games_save_online
+                    ]);
+                move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                    if invoke.message.command().starts_with("classroom_")
+                        || invoke.message.command().starts_with("online_")
+                        || invoke.message.command() == "games_save_online"
+                    {
+                        games(invoke)
+                    } else {
+                        offline(invoke)
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("could not start 8th Rank");
+}

@@ -1,3 +1,4 @@
+import { canCommunicate } from "@/lib/family";
 /** A session lives across page changes and ends when we leave or lose the connection. */
 
 import { notifications } from "@mantine/notifications";
@@ -35,6 +36,7 @@ import { assignedColours, switchTab, useSessionStore } from "./sessionStore";
 
 type Thread = "group" | number;
 interface Session {
+  mobile: boolean;
   phase: "idle" | "opening" | "live";
   code: string | null;
   me: number | null;
@@ -49,6 +51,7 @@ interface Session {
   lastChat: number;
 }
 const initial: Session = {
+  mobile: false,
   phase: "idle",
   code: null,
   me: null,
@@ -103,6 +106,7 @@ export const usePuzzleRoom = createPuzzleRoom({
 });
 
 export function openChat(thread: Thread | null) {
+  if (thread !== null && !canCommunicate()) return;
   const { me, people, unread } = useClassroom.getState();
   if (
     typeof thread === "number" &&
@@ -117,6 +121,7 @@ export function muteGroup(mute: boolean) {
 }
 
 export function sendChat(draft: string) {
+  if (!canCommunicate()) return false;
   const { thread, phase, me, muted, lastChat } = useClassroom.getState();
   const text = chatToSend(draft);
   const now = performance.now();
@@ -251,13 +256,20 @@ function clearNotice(topic: Topic) {
 
 function notifySession(title: Topic, message: string, color = "teal") {
   clearNotice(title);
+  const { mobile } = useClassroom.getState();
   const id = notifications.show({
+    position: mobile ? "top-center" : "bottom-right",
     title,
     message,
     color,
     autoClose: 3000,
     withCloseButton: false,
-    style: { width: 300, marginBottom: 64, marginLeft: "auto", pointerEvents: "none" },
+    style: {
+      width: mobile ? "100%" : 300,
+      marginBottom: mobile ? 0 : 64,
+      marginInline: mobile ? "auto" : "auto 0",
+      pointerEvents: "none",
+    },
   });
   notices.set(title, id);
   const { soundEnabled, soundVolume } = useSettingsStore.getState().settings;
@@ -272,7 +284,7 @@ function announcePuzzle(
 ) {
   const after = usePuzzleRoom.getState();
   if (after === before) return;
-  if (notice.data.kind === "recap" || notice.data.kind === "drawings") return;
+  if (["recap", "drawings", "scoreName", "scorePart"].includes(notice.data.kind)) return;
   if (notice.data.kind === "solution") {
     if (notice.data.notify)
       notifySession(
@@ -317,10 +329,10 @@ function announcePuzzle(
   }
 }
 
-export function openSession(code: string | null) {
+export function openSession(code: string | null, mobile = false) {
   if (useClassroom.getState().phase !== "idle") return;
   const id = ++generation;
-  useClassroom.setState({ ...initial, phase: "opening" });
+  useClassroom.setState({ ...initial, mobile, phase: "opening" });
   useSessionStore.getState().start();
   const position = snapshot();
   enqueue(id, async () => {
@@ -331,7 +343,7 @@ export function openSession(code: string | null) {
       if (event.type === "ended") return leaveSession(event.message);
       if (event.type === "muted") {
         const { me, muted } = useClassroom.getState();
-        if (me !== 0 && muted !== event.muted)
+        if (me !== 0 && muted !== event.muted && canCommunicate())
           notifySession("Session chat", event.muted ? "Group chat muted." : "Group chat open.");
         useClassroom.setState({ muted: event.muted });
         return;
@@ -349,6 +361,10 @@ export function openSession(code: string | null) {
           (to !== null && ((from !== me && to !== me) || (from !== 0 && to !== 0)))
         )
           return;
+        if (!canCommunicate()) {
+          if (from !== me) notifySession("Session chat", "New message. Chat is off in Parent controls.");
+          return;
+        }
         const mine = from === me;
         const thread: Thread = to === null ? "group" : mine ? to : from;
         const name = from === 0 ? "Teacher" : sessionStudentName(people, from);
@@ -434,8 +450,8 @@ export function openSession(code: string | null) {
         }));
       }
       useClassroom.setState({ phase: "live", people: event.people, me: event.me });
+      usePuzzleRoom.getState().roster(event.people, event.me === 0);
       if (event.me === 0) {
-        usePuzzleRoom.getState().roster(event.people);
         const { control, assign } = useSessionStore.getState();
         for (const side of ["white", "black"] as const) {
           if (control[side] && !event.people.some((p) => p.id === control[side])) assign(side, 0);

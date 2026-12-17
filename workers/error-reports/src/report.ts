@@ -3,7 +3,7 @@
 /** "At most 16 KB". */
 export const MAX_BODY_BYTES = 16 * 1024;
 
-export const OS = ["windows", "macos", "linux"] as const;
+export const OS = ["windows", "macos", "linux", "android"] as const;
 export const ARCH = ["x86_64", "aarch64"] as const;
 const INSTALL_KIND = ["windowsSetup", "windowsMsi", "macApp", "appImage", "deb", "rpm", "other"] as const;
 const KIND = ["js", "render", "panic", "crash", "online"] as const;

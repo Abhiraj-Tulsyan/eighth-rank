@@ -9,7 +9,38 @@ use std::sync::Mutex;
 
 use espeak_ng::Translator;
 
-use super::tts::{espeak_data_dir, say_file_a};
+#[cfg(not(target_os = "android"))]
+use super::tts::espeak_data_dir;
+#[cfg(target_os = "android")]
+fn espeak_data_dir(path: &Path) -> std::path::PathBuf {
+    path.join("espeak-ng-data")
+}
+/// eSpeak reads a lone "a" as the article ("uh"); before a rank ("a 1",
+/// "A one") it is the file, said like the letter. "eh" is what eSpeak reads
+/// as /eɪ/.
+pub(crate) fn say_file_a(text: &str) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    const RANKS: [&str; 8] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let is_rank = |w: &&str| {
+        w.starts_with(|c: char| ('1'..='8').contains(&c))
+            || RANKS.contains(&w.to_lowercase().as_str())
+    };
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if (*w == "a" || *w == "A") && words.get(i + 1).is_some_and(is_rank) {
+                "eh"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 use crate::error::{AppError, AppResult};
 
 pub struct Sounds {

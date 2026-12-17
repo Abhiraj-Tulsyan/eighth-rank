@@ -53,12 +53,13 @@ export function puzzleSummary(p: CustomPuzzle): string {
   return `${p.side === "white" ? "White" : "Black"} to play · ${yours} ${yours === 1 ? "move" : "moves"}`;
 }
 
-export function CustomPuzzlesSection({ tabs }: { tabs: ReactNode }) {
+type CollectionProps = { tabs: ReactNode; phone?: boolean };
+export function CustomPuzzlesSection({ tabs, phone = false }: CollectionProps) {
   const editing = useCustomPuzzlesStore((s) => s.draft !== null);
-  return editing ? <PuzzleEditor tabs={tabs} /> : <MadePuzzles tabs={tabs} />;
+  return editing ? <PuzzleEditor tabs={tabs} phone={phone} /> : <MadePuzzles tabs={tabs} phone={phone} />;
 }
 
-function MadePuzzles({ tabs }: { tabs: ReactNode }) {
+function MadePuzzles({ tabs, phone = false }: CollectionProps) {
   const puzzles = useCustomPuzzlesStore((s) => s.puzzles);
   const loadError = useCustomPuzzlesStore((s) => s.loadError);
   const trying = useCustomPuzzlesStore((s) => s.trying);
@@ -103,6 +104,7 @@ function MadePuzzles({ tabs }: { tabs: ReactNode }) {
         {tabs}
         {solving ? (
           <SolveView
+            phone={phone}
             puzzle={current}
             problem={problem}
             play={play}
@@ -215,11 +217,13 @@ function ListView({
 
 /** One puzzle to solve: back to the list, its menu, the task, the hint and the solution. */
 function SolveView({
+  phone,
   puzzle,
   problem,
   play,
   onBack,
 }: {
+  phone: boolean;
   puzzle: CustomPuzzle;
   problem: string | null;
   play: PuzzlePlay;
@@ -266,7 +270,7 @@ function SolveView({
           ) : (
             session && (
               <Stack gap={4}>
-                <PuzzleFeedback play={play} />
+                <PuzzleFeedback play={play} compact={phone} />
               </Stack>
             )
           )}
@@ -308,7 +312,7 @@ function SolveView({
                     leftSection={<IconEye size={14} />}
                     onClick={play.revealSolution}
                   >
-                    Show solution
+                    Solution
                   </Button>
                 </>
               )}

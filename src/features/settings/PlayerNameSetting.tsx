@@ -25,7 +25,7 @@ export async function savePlayerName(raw: string): Promise<boolean> {
 }
 
 /** Settings → General → Your name: saved when the field is left or Enter is pressed. */
-export function PlayerNameSetting() {
+export function PlayerNameSetting({ compact = false }: { compact?: boolean }) {
   const locked = useSessionInProgress();
   const stored = useSettingsStore((s) => s.settings.playerName);
   const [draft, setDraft] = useState(stored);
@@ -42,7 +42,9 @@ export function PlayerNameSetting() {
       description={
         locked
           ? "You can change your name after you leave the session."
-          : `Your online friends and everyone in your session see this name. Up to ${MAX_NAME_CHARS} characters.`
+          : compact
+            ? undefined
+            : `Your online friends and everyone in your session see this name. Up to ${MAX_NAME_CHARS} characters.`
       }
       placeholder="Your name"
       maw={360}

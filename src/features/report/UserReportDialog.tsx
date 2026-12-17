@@ -46,7 +46,13 @@ function Counter({ count, max, testId }: { count: number; max: number; testId: s
  * for screenshots, GitHub's own form filled in with the same words. Opened
  * from the menu; mounted once for each kind, in the app's layout.
  */
-export function UserReportDialog({ kind }: { kind: UserReportKind }) {
+export function UserReportDialog({
+  kind,
+  githubOnly = false,
+}: {
+  kind: UserReportKind;
+  githubOnly?: boolean;
+}) {
   const store = USER_REPORT_STORES[kind];
   const { opened, title, description, about, status, tried } = store();
   const { close, setTitle, setDescription, send } = store.getState();
@@ -97,12 +103,18 @@ export function UserReportDialog({ kind }: { kind: UserReportKind }) {
         </Stack>
       ) : (
         <Stack gap="sm">
-          <Text size="sm">{words.intro}</Text>
+          {!githubOnly && <Text size="sm">{words.intro}</Text>}
           <div>
             <TextInput
               label={words.titleLabel}
               withAsterisk
-              placeholder={words.titlePlaceholder}
+              placeholder={
+                githubOnly
+                  ? kind === "issue"
+                    ? "Clock keeps running after mate"
+                    : "Timed endgame practice"
+                  : words.titlePlaceholder
+              }
               value={title}
               disabled={busy}
               error={problems.title}
@@ -140,11 +152,18 @@ export function UserReportDialog({ kind }: { kind: UserReportKind }) {
             </Text>
           </Group>
           <Text size="sm" data-testid={id("github")}>
-            Want to add screenshots?{" "}
-            <Anchor component="button" type="button" size="sm" onClick={openGitHub} disabled={busy}>
-              Open it on GitHub instead
-            </Anchor>{" "}
-            (needs a GitHub account).
+            {githubOnly ? (
+              "Review and submit on GitHub using your account."
+            ) : (
+              <>
+                {" "}
+                Want to add screenshots?{" "}
+                <Anchor component="button" type="button" size="sm" onClick={openGitHub} disabled={busy}>
+                  Open it on GitHub instead
+                </Anchor>{" "}
+                (needs a GitHub account).
+              </>
+            )}
             {github.shortened && " Your text is long: GitHub gets only its start, so paste the rest there."}
           </Text>
           {linkError && (
@@ -166,14 +185,21 @@ export function UserReportDialog({ kind }: { kind: UserReportKind }) {
             <Button variant="default" disabled={busy} onClick={close}>
               Cancel
             </Button>
-            {status.kind === "failed" && (
-              <Button variant="light" onClick={openGitHub}>
-                Open on GitHub
-              </Button>
+            {githubOnly ? (
+              <Button onClick={openGitHub}>Open on GitHub</Button>
+            ) : (
+              <>
+                {" "}
+                {status.kind === "failed" && (
+                  <Button variant="light" onClick={openGitHub}>
+                    Open on GitHub
+                  </Button>
+                )}
+                <Button loading={busy} onClick={() => void send()}>
+                  {status.kind === "failed" ? "Try again" : "Send"}
+                </Button>
+              </>
             )}
-            <Button loading={busy} onClick={() => void send()}>
-              {status.kind === "failed" ? "Try again" : "Send"}
-            </Button>
           </Group>
         </Stack>
       )}

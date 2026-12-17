@@ -4,10 +4,15 @@ import { type ReactNode, useState } from "react";
 import { ColorSchemeSync } from "./ColorSchemeSync";
 import { memoryColorSchemeManager, theme } from "./theme";
 
-export function AppProviders({ children }: { children: ReactNode }) {
+export function AppProviders({ children, forceLight }: { children: ReactNode; forceLight?: boolean }) {
   const [manager] = useState(memoryColorSchemeManager);
   return (
-    <MantineProvider theme={theme} defaultColorScheme="auto" colorSchemeManager={manager}>
+    <MantineProvider
+      forceColorScheme={forceLight ? "light" : undefined}
+      theme={theme}
+      defaultColorScheme="auto"
+      colorSchemeManager={manager}
+    >
       <Notifications position="bottom-right" />
       <ColorSchemeSync />
       {children}

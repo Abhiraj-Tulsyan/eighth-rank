@@ -5,10 +5,10 @@
  */
 import { Alert, Button, Group, ScrollArea, Text } from "@mantine/core";
 import { IconCheck, IconCircleCheck, IconCircleX, IconPlayerPlay, IconX } from "@tabler/icons-react";
-import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, useContext, useEffect, useMemo, useRef } from "react";
 import { Board } from "@/features/board/Board";
 import type { SquareName } from "@/features/game/game";
-import { LearnShell, PanelHeader } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { choiceForKey, keyOf } from "./drills";
 import own from "./MemoryDrills.module.css";
@@ -23,6 +23,7 @@ const memory = useMemoryStore.getState;
 const NO_DESTS = new Map<SquareName, SquareName[]>();
 
 function MovesBoard({ session }: { session: MovesSession }) {
+  const touch = useContext(TouchLessons);
   const q = session.question;
   const asking = session.status === "asking";
   const given = session.answers.at(-1)?.given ?? "";
@@ -48,11 +49,17 @@ function MovesBoard({ session }: { session: MovesSession }) {
           asking && (
             <div className={classes.overlayStack}>
               <div className={classes.cover} data-testid="vision-cover">
-                <Text fw={600}>Answer from memory</Text>
-                <Text size="sm">
-                  The moves start from the starting position. The board shows where they lead once you have
-                  answered.
-                </Text>
+                {touch ? (
+                  <Moves line={q.line} />
+                ) : (
+                  <>
+                    <Text fw={600}>Answer from memory</Text>
+                    <Text size="sm">
+                      The moves start from the starting position. The board shows where they lead once you
+                      have answered.
+                    </Text>
+                  </>
+                )}
               </div>
             </div>
           )
@@ -206,6 +213,7 @@ function useMovesKeys() {
 }
 
 function QuestionPanel({ session }: { session: MovesSession }) {
+  const touch = useContext(TouchLessons);
   const q = session.question;
   const answered = session.status === "answered";
   const sc = movesScore(session);
@@ -218,24 +226,28 @@ function QuestionPanel({ session }: { session: MovesSession }) {
   }, [answered]);
   return (
     <ScrollArea className={classes.scroll} type="auto">
-      <div className={classes.prompt}>
-        <SideTag side={session.side} />
-        <Text size="sm" c="dimmed">
-          {`From the starting position, ${plies} moves (each side's move counts as one):`}
-        </Text>
-        <Moves line={q.line} />
-      </div>
-      <div className={classes.section}>
+      {!touch && (
         <div className={classes.prompt}>
-          <div className={classes.promptPill} data-side={session.side}>
-            <span className={classes.promptBig} data-testid="vision-prompt">
-              {q.target}
-            </span>
-          </div>
-          <div className={own.question} data-testid="vision-words">
-            {questionWords(q)}
-          </div>
+          <SideTag side={session.side} />
+          <Text size="sm" c="dimmed">
+            {`From the starting position, ${plies} moves (each side's move counts as one):`}
+          </Text>
+          <Moves line={q.line} />
         </div>
+      )}
+      <div className={classes.section}>
+        {!touch && (
+          <div className={classes.prompt}>
+            <div className={classes.promptPill} data-side={session.side}>
+              <span className={classes.promptBig} data-testid="vision-prompt">
+                {q.target}
+              </span>
+            </div>
+            <div className={own.question} data-testid="vision-words">
+              {questionWords(q)}
+            </div>
+          </div>
+        )}
         <Choices session={session} />
         <Feedback session={session} />
         {answered && (
@@ -248,11 +260,13 @@ function QuestionPanel({ session }: { session: MovesSession }) {
             {last ? "See the results" : "Next"}
           </Button>
         )}
-        <Text size="sm" c="dimmed" data-testid="vision-score">
-          {sc.answered === 0
-            ? "Score: right at the first try."
-            : `${sc.correct} of ${sc.answered} right at the first try`}
-        </Text>
+        {(!touch || sc.answered > 0) && (
+          <Text size="sm" c="dimmed" data-testid="vision-score">
+            {sc.answered === 0
+              ? "Score: right at the first try."
+              : `${sc.correct} of ${sc.answered} right at the first try`}
+          </Text>
+        )}
       </div>
     </ScrollArea>
   );
@@ -318,32 +332,45 @@ function Results({ session }: { session: MovesSession }) {
 /** A "Moves in your head" session. */
 export function MovesInHeadPlay({ session }: { session: MovesSession }) {
   useMovesKeys();
+  const touch = useContext(TouchLessons);
   const done = session.status === "done";
   const number = Math.min(session.answers.length + (session.status === "asking" ? 1 : 0), MOVES_QUESTIONS);
   return (
-    <LearnShell board={<MovesBoard session={session} />}>
-      <PanelHeader
-        title={<span data-testid="vision-drill">Moves in your head</span>}
-        backLabel={done ? "Back to the drill" : "Stop the session"}
-        onBack={() => (done ? memory().close() : memory().stop())}
-        right={
-          !done && (
-            <span className={classes.counter}>
-              <span
-                data-testid="moves-level"
-                title="Moves played before the question (each side's move counts as one)"
-              >
-                Level {session.status === "asking" ? session.question.line.moves.length : session.level}
+    <LearnShell
+      board={<MovesBoard session={session} />}
+      heading={
+        <PanelHeader
+          title={<span data-testid="vision-drill">Moves in your head</span>}
+          backLabel={done ? "Back to the drill" : "Stop the session"}
+          onBack={() => (done ? memory().close() : memory().stop())}
+          right={
+            !done && (
+              <span className={classes.counter}>
+                <span
+                  data-testid="moves-level"
+                  title="Moves played before the question (each side's move counts as one)"
+                >
+                  Level {session.status === "asking" ? session.question.line.moves.length : session.level}
+                </span>
+                {" · "}
+                <span data-testid="vision-counter">
+                  {Math.max(1, number)} / {MOVES_QUESTIONS}
+                </span>
               </span>
-              {" · "}
-              <span data-testid="vision-counter">
-                {Math.max(1, number)} / {MOVES_QUESTIONS}
-              </span>
-            </span>
-          )
-        }
-      />
-      {done ? <Results session={session} /> : <QuestionPanel session={session} />}
+            )
+          }
+        />
+      }
+      controls={
+        touch &&
+        !done && (
+          <Text data-testid="vision-words" size="sm" fw={600} px="sm" ta="center">
+            {questionWords(session.question)}
+          </Text>
+        )
+      }
+    >
+      {done ? <Results session={session} /> : <QuestionPanel key={touch ? number : 0} session={session} />}
     </LearnShell>
   );
 }

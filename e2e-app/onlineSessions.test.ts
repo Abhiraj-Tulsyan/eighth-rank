@@ -1,6 +1,6 @@
 /** Each test uses new data, new processes and a new local Worker. */
 import { join as filePath } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { type App, clickSquares, drawOnBoard, text } from "./driver";
 import {
   clickStill,
@@ -28,8 +28,7 @@ async function shot(app: App, name: string) {
     app.execute(
       () =>
         !document.querySelector('[aria-label="Session mode"]')?.getAnimations({ subtree: true }).length &&
-        !document.querySelector('[role="dialog"]')?.getAnimations().length &&
-        !document.querySelector('[aria-label="Scoreboard view"]')?.getAnimations({ subtree: true }).length,
+        !document.querySelector('[role="dialog"]')?.getAnimations().length,
     ),
   );
   await app.saveScreenshot(filePath(folder, `session-${name}.png`));
@@ -166,10 +165,7 @@ async function checkPoints(app: App, expected: string[][]) {
   expect(
     await app.execute(() =>
       Array.from(document.querySelectorAll('[data-testid="round-results"] tbody tr'), (row) =>
-        Array.from(
-          row.querySelectorAll("td:first-child, td:nth-child(2), td:nth-last-child(2), td:last-child"),
-          (cell) => cell.textContent,
-        ),
+        Array.from(row.querySelectorAll("td"), (cell) => cell.textContent),
       ),
     ),
   ).toEqual(expected);
@@ -253,6 +249,105 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await online.stop();
     }
   });
+  it("keeps scores visible to the third student when two students leave before publication", async () => {
+    const online = await startOnline({ fourth: true, names: { A: "Asha", B: "Ravi", C: "Meera", D: "Dev" } });
+    try {
+      if (!online.C || !online.D) throw Error("Missing students");
+      const a = online.A.app,
+        b = online.B.app,
+        c = online.C.app,
+        d = online.D.app;
+      const code = await teach(a);
+      for (const student of [b, c, d]) {
+        await sessions(student);
+        await join(student, code);
+        await waitForTestId(student, "session-follow");
+      }
+      await waitForText(a, "session-count", "3 of 10");
+      await clickStill(a, '//label[normalize-space(.)="Puzzles"]');
+      const solve = async (student: App) => {
+        await clickSquares(student, "e2", "e4");
+        await waitForText(student, "round-feedback", "Puzzle solved");
+      };
+      for (let round = 1; round <= 3; round++) {
+        await setOpeningPuzzle(a);
+        for (const student of [b, c, d]) await waitForTestId(student, "round-clock");
+        if (round === 1) {
+          await solve(b);
+          await solve(d);
+        } else if (round === 2) {
+          await solve(c);
+        } else {
+          await clickTestId(a, "round-allow-2");
+          await clickTestId(c, "round-hint");
+          await waitForText(c, "round-hint", "Show where");
+          await solve(b);
+          await solve(c);
+        }
+        await clickTestId(a, "round-end");
+        await waitForText(d, "round-feedback", round === 1 ? "10 pts" : "No attempt");
+        if (round === 1) {
+          await clickTestId(a, "round-publish");
+          for (const student of [b, c, d]) {
+            await checkPoints(student, [
+              ["1", "Ravi", "10", "10"],
+              ["1", "Dev", "10", "10"],
+              ["3", "Meera", "0", "0"],
+            ]);
+            await closeResults(student);
+          }
+        }
+        if (round < 3) await clickTestId(a, "round-new");
+      }
+      // Leave before publishing either of the final two puzzles.
+      for (const student of [b, c]) await clickTestId(student, "session-end");
+      for (const app of [a, d]) await waitForText(app, "session-count", "1 of 10");
+      await clickTestId(d, "session-scoreboard");
+      await checkPoints(d, [
+        ["1", "Ravi", "10", "—", "—", "10"],
+        ["1", "Dev", "10", "—", "—", "10"],
+        ["3", "Meera", "0", "—", "—", "0"],
+      ]);
+      await closeResults(d);
+      await clickTestId(a, "round-publish");
+      await checkPoints(d, [
+        ["1", "Ravi", "10", "—", "10", "20"],
+        ["2", "Dev", "10", "—", "0", "10"],
+        ["3", "Meera", "0", "—", "9", "9"],
+      ]);
+      await shot(d, "departed-scores");
+      await clickTestId(a, "session-scoreboard");
+      const expected = [
+        ["1", "Ravi", "10", "0", "10", "20"],
+        ["2", "Meera", "0", "10", "9", "19"],
+        ["3", "Dev", "10", "0", "0", "10"],
+      ];
+      await checkPoints(a, expected);
+      await shot(a, "teacher-departed");
+      await clickStill(a, '//button[normalize-space(.)="Puzzle 2"]');
+      await clickTestId(a, "publish-selected");
+      await waitForText(d, "published-count", "3/3 published");
+      await checkPoints(d, expected);
+      await shot(d, "all-departed");
+      // A fresh seat with the same name still gets all three completed rounds.
+      await join(b, code);
+      await waitForTestId(b, "session-scoreboard");
+      await clickTestId(b, "session-scoreboard");
+      await waitForText(b, "published-count", "3/3 published");
+      await checkPoints(b, [
+        ["1", "Ravi (1)", "10", "0", "10", "20"],
+        ["2", "Meera", "0", "10", "9", "19"],
+        ["3", "Dev", "10", "0", "0", "10"],
+        ["4", "Ravi (4)", "0", "0", "0", "0"],
+      ]);
+      await shot(b, "late-departed");
+      expect(await b.$('[data-testid="round-results"]').getText()).not.toMatch(
+        /Attempts|Mistakes|Hints|Time/,
+      );
+    } finally {
+      await online.stop();
+    }
+  }, 120000);
   it("publishes the previous puzzle while the next is running and keeps solution access independent", async () => {
     const online = await startOnline({ third: true, names: { A: "Asha", B: "Ravi", C: "Meera" } });
     try {
@@ -299,8 +394,8 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickTestId(a, "round-publish");
       for (const app of [b, c]) {
         await checkPoints(app, [
-          ["1", "Ravi", "0", "10"],
-          ["1", "Meera", "10", "10"],
+          ["1", "Ravi", "10", "0", "10"],
+          ["1", "Meera", "0", "10", "10"],
         ]);
         expect(await app.$('//button[normalize-space(.)="View solution"]').isExisting()).toBe(false);
       }
@@ -347,19 +442,17 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickTestId(c, "session-scoreboard");
       await waitForText(c, "published-count", "1/2 published");
       await checkPoints(c, [
-        ["1", "Ravi", "—", "10"],
-        ["2", "Meera", "—", "0"],
+        ["1", "Ravi", "10", "—", "10"],
+        ["2", "Meera", "0", "—", "0"],
       ]);
-      expect(await details(c, 1)).toEqual(["1", "Ravi", "—", "—", "—", "—", "—", "—", "10"]);
+      expect(await details(c, 1)).toEqual(["1", "Ravi", "10", "—", "10"]);
       const view = '//button[normalize-space(.)="View solution"]';
-      const all = '//label[normalize-space(.)="All puzzles"]';
-      await clickStill(c, all);
+      expect(await c.$('[aria-label="Scoreboard view"]').isExisting()).toBe(false);
       expect(await details(c, 2)).toEqual(["2", "Meera", "0", "—", "0"]);
       await shot(c, "all-puzzles");
       await clickStill(c, '//button[normalize-space(.)="Puzzle 1"]');
-      expect(await details(c, 2)).toEqual(["2", "Meera", "Joined later", "—", "—", "—", "—", "0", "0"]);
+      expect(await details(c, 2)).toEqual(["2", "Meera", "0", "—", "0"]);
       expect(await c.$(view).isExisting()).toBe(false);
-      await clickStill(c, all);
       await clickStill(c, '//button[normalize-space(.)="Puzzle 2"]');
       await clickTestId(a, "session-scoreboard");
       await waitForText(a, "published-count", "1/2 published");
@@ -371,18 +464,11 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickStill(a, '//button[normalize-space(.)="Back to scores"]');
       await clickTestId(a, "publish-selected");
       await waitForText(c, "published-count", "2/2 published");
-      expect(await details(c, 1)).toEqual([
-        "1",
-        "Ravi",
-        "Solved with hints",
-        "1",
-        "0",
-        "1",
-        expect.stringMatching(/^\d+:\d{2}$/),
-        "9",
-        "19",
-      ]);
-      expect(await details(c, 2)).toEqual(["2", "Meera", "Joined later", "—", "—", "—", "—", "0", "0"]);
+      expect(await details(c, 1)).toEqual(["1", "Ravi", "10", "9", "19"]);
+      expect(await c.$('[data-testid="round-results"]').getText()).not.toMatch(
+        /Attempts|Mistakes|Hints|Time/,
+      );
+      expect(await details(c, 2)).toEqual(["2", "Meera", "0", "0", "0"]);
       expect(await c.$(view).isExisting()).toBe(false);
       await shot(c, "late-details");
       await clickTestId(a, "share-solution");
@@ -478,6 +564,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await shot(a, "puzzle-end");
       await clickTestId(a, "round-view");
       await checkPoints(a, first);
+      await clickTestId(a, "score-details");
       expect(await details(a, 1)).toEqual([
         "1",
         "Ravi",
@@ -541,8 +628,8 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickTestId(a, "round-view");
       for (const app of [a, b, c])
         await checkPoints(app, [
-          ["1", "Ravi", "10", "18"],
-          ["2", "Meera", "-1", "-1"],
+          ["1", "Ravi", "8", "10", "18"],
+          ["2", "Meera", "0", "-1", "-1"],
         ]);
       await c.$('[role="dialog"]').waitForStable();
       await shot(c, "puzzle-totals");
@@ -1368,3 +1455,297 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
     }
   });
 });
+
+// Opt in explicitly. CI's desktop-only runs do not require an Android SDK.
+if (process.env.ANDROID_STUDENT_SERIAL) {
+  it("a real Android student follows a desktop teacher, plays White and solves a private puzzle", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { _android: android } = await import("@playwright/test");
+    const { capture } = await import("../scripts/android-screens.mjs");
+    const serial = process.env.ANDROID_STUDENT_SERIAL ?? "";
+    expect(serial).toMatch(/^emulator-\d+$/);
+    const adb = (...args: string[]) =>
+      execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", timeout: 15000 });
+    expect(adb("emu", "avd", "name").split(/\r?\n/)[0]).toBe("Eighth_Rank_UI_Tests");
+    const pkg = "org.eighthrank.chess.debug";
+    const online = await startOnline({ third: true, names: { A: "Asha", B: "Ravi", C: "Meera" } });
+    if (!online.C) throw Error("Missing second desktop student");
+    const others = [online.B.app, online.C.app];
+    const a = online.A.app;
+    const forward = "tcp:18427";
+    let devices: Awaited<ReturnType<typeof android.devices>> = [];
+    let forwarded = false;
+    onTestFinished(async () => {
+      const cleanup = devices.map((d) => d.close());
+      if (forwarded) {
+        for (const args of [
+          ["reverse", "--remove", forward],
+          ["shell", "am", "force-stop", pkg],
+        ]) {
+          cleanup.push(
+            Promise.resolve().then(() => {
+              adb(...args);
+            }),
+          );
+        }
+      }
+      const failure = (await Promise.allSettled(cleanup)).find((r) => r.status === "rejected");
+      if (failure) throw failure.reason;
+    });
+    adb("reverse", "--no-rebind", forward, `tcp:${online.relay.port}`);
+    forwarded = true;
+    adb("shell", "pm", "clear", pkg);
+    adb("shell", "am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
+    // Discover only the fresh app's WebView after clearing the previous process.
+    devices = await android.devices();
+    const d = devices.find((d) => d.serial() === serial);
+    if (!d) throw new Error("Start the test AVD first");
+    const p = await (await d.webView({ pkg }, { timeout: 15000 })).page();
+    await p.getByRole("navigation").waitFor({ timeout: 10000 });
+    p.setDefaultTimeout(10000);
+    const id = (name: string) => p.getByTestId(name);
+    const snap = async (name: string) => {
+      await capture(serial, p, name);
+      expect(await p.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+        1,
+      );
+    };
+    const e4 = async () => {
+      const b = p.locator("cg-board").first();
+      const box = await b.boundingBox();
+      if (!box) throw new Error("No board on phone");
+      for (const rank of [2, 4])
+        await b.click({ position: { x: (4.5 * box.width) / 8, y: ((8.5 - rank) * box.height) / 8 } });
+    };
+    const code = await teach(a);
+    await p.getByRole("button", { name: "Sessions" }).click();
+    const bounds = async (item: ReturnType<typeof id>) => {
+      const rect = await item.boundingBox();
+      if (!rect) throw new Error("Missing element: " + item);
+      return rect;
+    };
+    const back = p.getByRole("button", { name: "Back to Play" });
+    await back.locator("svg").waitFor();
+    const title = await bounds(p.getByRole("heading", { name: "Sessions", exact: true }));
+    const arrow = await bounds(back);
+    expect(Math.abs(title.y + title.height / 2 - arrow.y - arrow.height / 2)).toBeLessThan(3);
+    await snap("59-sessions-join");
+    await back.click();
+    await p.getByRole("button", { name: "Sessions" }).click();
+    await id("session-code-input").fill(code);
+    await id("session-join").click();
+    await id("session-follow").waitFor();
+    await clickSquares(a, "e2", "e4");
+    await p.locator(`[data-testid="session-follow"][data-fen^="${kingsPawn}"]`).waitFor();
+    const boardRect = () => bounds(p.locator("cg-board").first());
+    const free = await boardRect();
+    expect(free.width).toBeGreaterThanOrEqual((await bounds(p.locator("main"))).width - 16);
+    expect(await id("session-people").count()).toBe(0);
+    for (const key of ["chat-open-group", "session-end", "session-participants"]) {
+      const hit = await id(key).boundingBox();
+      expect(hit?.height).toBeGreaterThanOrEqual(48);
+      expect(hit?.width).toBeGreaterThanOrEqual(48);
+    }
+    const centredTabs = async (active: string) => {
+      const tabs = p.locator('[aria-label="Session mode"]');
+      const target = await bounds(tabs);
+      const main = await bounds(p.locator("main"));
+      expect(target.width).toBeGreaterThanOrEqual(main.width - 24);
+      expect(Math.abs(target.x + target.width / 2 - main.x - main.width / 2)).toBeLessThan(1);
+      const labels = tabs.locator("label");
+      expect(await labels.allTextContents()).toEqual(["Free mode", "Proper mode", "Puzzles"]);
+      for (const label of await labels.all()) {
+        const box = await bounds(label);
+        const text = await bounds(label.locator("[data-mode-name]"));
+        expect(Math.abs(box.x + box.width / 2 - text.x - text.width / 2)).toBeLessThan(1);
+        expect(Math.abs(box.y + box.height / 2 - text.y - text.height / 2)).toBeLessThan(1);
+        expect(text.x).toBeGreaterThanOrEqual(box.x + 8);
+      }
+      const dot = await bounds(id("session-teacher-mode").locator("[data-mode-dot]"));
+      const name = await bounds(id("session-teacher-mode").locator("[data-mode-name]"));
+      expect(await id("session-teacher-mode").textContent()).toBe(active);
+      expect(Math.abs(dot.y + dot.height / 2 - name.y - name.height / 2)).toBeLessThan(1);
+      expect(name.x - dot.x - dot.width).toBeGreaterThanOrEqual(3);
+      const activeBox = await bounds(labels.filter({ hasText: active }));
+      expect(dot.x).toBeGreaterThanOrEqual(activeBox.x + 2);
+    };
+    await centredTabs("Free mode");
+    await snap("60-session-free");
+    await sessionMode(a, "Proper");
+    await clickTestId(a, "session-control-1-white");
+    await id("session-access").getByText("You play White").waitFor();
+    const alertOnPhone = async (text: string | RegExp, name: string) => {
+      const note = p.getByText(text, { exact: true });
+      await note.waitFor();
+      // Mantine slides the notification in from the edge of the viewport.
+      await expect
+        .poll(
+          () =>
+            note.evaluate((el) => {
+              const box = el.getBoundingClientRect();
+              return (
+                box.left >= -1 &&
+                box.top >= -1 &&
+                box.top < 100 &&
+                Math.abs((box.left + box.right - innerWidth) / 2) < 4 &&
+                box.right <= innerWidth + 1 &&
+                box.bottom <= innerHeight + 1
+              );
+            }),
+          { timeout: 2000 },
+        )
+        .toBe(true);
+      await snap(name);
+    };
+    await alertOnPhone("You can now play White.", "61-white-access");
+    expect((await boardRect()).width).toBeGreaterThanOrEqual(free.width - 1);
+    await id("session-participants").click();
+    await id("session-owner-1-white").waitFor();
+    const rowSizes = await id("session-person").evaluateAll((rows) =>
+      rows.map((r) => [r.clientWidth, r.clientHeight]),
+    );
+    expect(rowSizes).toHaveLength(2);
+    expect(rowSizes[0]).toEqual(rowSizes[1]);
+    expect(rowSizes[0]?.[1]).toBeLessThanOrEqual(48);
+    await p.getByText("You can now play White.", { exact: true }).waitFor({ state: "hidden" });
+    await snap("61-participants");
+    await p.getByRole("button", { name: "Close participants" }).click();
+    await id("session-people").waitFor({ state: "hidden" });
+    await e4();
+    await board(a, kingsPawn);
+    await centredTabs("Proper mode");
+    await snap("61-session-proper");
+    for (const app of others) {
+      await sessions(app);
+      await join(app, code);
+      await waitForTestId(app, "session-follow");
+    }
+    await waitForText(a, "session-count", "3 of 10");
+    await clickStill(a, '//label[normalize-space(.)="Puzzles"]');
+    await setOpeningPuzzle(a);
+    await id("round-board").waitFor();
+    await alertOnPhone(/^New puzzle\./, "62-new-puzzle");
+    const goal = id("round-board").getByText("Find the best move", { exact: true });
+    expect(await goal.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+    const square = await boardRect();
+    expect(square.width).toBeGreaterThanOrEqual(free.width - 1);
+    expect((await bounds(goal)).y).toBeGreaterThanOrEqual(square.y + square.height - 1);
+    await centredTabs("Puzzles");
+    await p.getByText(/^New puzzle\./).waitFor({ state: "hidden" });
+    await snap("62-session-puzzle");
+    await clickTestId(a, "round-allow-1");
+    await alertOnPhone("Hints are available below your board.", "62-hints");
+    await id("round-hint").click();
+    await id("round-hint").getByText("Show where").waitFor();
+    expect((await boardRect()).width).toBe(square.width);
+    await snap("62-show-where");
+    await e4();
+    await waitForText(a, "round-progress-1", "Solved");
+    for (const app of others) {
+      await clickSquares(app, "e2", "e4");
+      await waitForText(app, "round-feedback", "Puzzle solved");
+    }
+    await clickTestId(a, "round-end");
+    for (const app of others) await clickTestId(app, "session-end");
+    await waitForText(a, "session-count", "1 of 10");
+    await id("session-participants").click();
+    await id("session-people").waitFor();
+    await clickTestId(a, "round-publish");
+    await id("round-results").waitFor();
+    await id("session-people").waitFor({ state: "hidden", timeout: 2000 });
+    expect(await id("round-results").locator("tbody tr td").allTextContents()).toEqual([
+      "1",
+      "Ravi",
+      "10",
+      "10",
+      "1",
+      "Meera",
+      "10",
+      "10",
+      "3",
+      "Student 1",
+      "9",
+      "9",
+    ]);
+    expect(await id("score-scroll").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const cells = await id("round-results")
+      .locator("tbody tr")
+      .first()
+      .locator("td")
+      .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().toJSON()));
+    expect(cells[2].right).toBeLessThanOrEqual(cells.at(-1).left + 1);
+    await alertOnPhone("Results published.", "63-results-alert");
+    // Wait until the published notice clears the table on short phones.
+    await p.getByText("Results published.", { exact: true }).waitFor({ state: "hidden" });
+    await snap("63-session-results");
+    // At the far end both the student's name and the last score must remain readable.
+    await id("score-scroll").evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await expect
+      .poll(async () =>
+        id("round-results")
+          .locator("tbody tr")
+          .first()
+          .evaluate((tr) => {
+            const cells = [...tr.children].map((cell) => cell.getBoundingClientRect());
+            const name = cells[1],
+              points = cells.at(-2),
+              total = cells.at(-1);
+            return (
+              !!name &&
+              !!points &&
+              !!total &&
+              name.left >= 0 &&
+              name.right <= points.left + 1 &&
+              points.right <= total.left + 1
+            );
+          }),
+      )
+      .toBe(true);
+    await p.getByRole("button", { name: "Close results" }).click();
+    await clickTestId(a, "round-reveal");
+    await id("round-line").waitFor();
+    await p.getByText("The teacher revealed the solution.", { exact: true }).waitFor({ state: "hidden" });
+    await snap("64-session-solution");
+    for (const round of [2, 3]) {
+      await clickTestId(a, "round-new");
+      await setOpeningPuzzle(a);
+      await id("round-clock").waitFor();
+      if (round === 2) {
+        await e4();
+        await waitForText(a, "round-progress-1", "Solved");
+      }
+      await clickTestId(a, "round-end");
+      await clickTestId(a, "round-publish");
+      await id("round-results").waitFor();
+      await p.getByText(`${round}/${round} published`, { exact: true }).waitFor();
+      await p.getByText("Results published.", { exact: true }).waitFor({ state: "hidden" });
+      await snap(`65-results-${round}`);
+      if (round === 3) {
+        expect(await id("round-results").locator("tbody tr td").allTextContents()).toEqual([
+          "1",
+          "Student 1",
+          "9",
+          "10",
+          "0",
+          "19",
+          "2",
+          "Ravi",
+          "10",
+          "0",
+          "0",
+          "10",
+          "2",
+          "Meera",
+          "10",
+          "0",
+          "0",
+          "10",
+        ]);
+      }
+      await p.getByRole("button", { name: "Close results" }).click();
+    }
+    await id("session-end").click();
+  }, 90000);
+}

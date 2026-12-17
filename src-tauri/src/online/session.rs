@@ -1365,7 +1365,11 @@ impl Session {
                     self.end(now, OnlineEnd::RoomExpired)
                 }
                 Closed::Expired | Closed::BadTicket | Closed::InUse => {
-                    if closed == Closed::BadTicket {
+                    // A saved seat may have expired while the app was closed.
+                    // Once seated in this run, a rejected ticket is unexpected.
+                    if closed == Closed::BadTicket
+                        && (self.ever_seated || self.seat_ticket.is_none())
+                    {
                         self.report(now, Problem::UnexpectedClose);
                     }
                     if self.seat_ticket.is_none() && self.me == Role::Joiner {

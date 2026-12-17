@@ -6,7 +6,7 @@ resolver = "3"
 
 [package]
 name = "eighth-rank"
-version = "0.9.0"
+version = "0.9.2"
 description = "Open-source, offline chess learning app"
 authors = ["8th Rank contributors"]
 license = "GPL-3.0-or-later"
@@ -46,6 +46,12 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.13.0", features = [] }
+tauri-plugin-opener = "=2.7.3"
+ureq = "3"
+# Voice calls in online games (src/online/call.rs, media.rs): the `talk`
+# crate (crates/talk; docs/voice-channel-plan.md) carries the audio, end to
+# end encrypted, through Cloudflare Realtime SFU. It knows nothing of chess.
+talk = { path = "crates/talk" }
 tauri-plugin-log = "2.10.2"
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -57,32 +63,10 @@ rusqlite_migration = "2.9.0"
 uuid = { version = "1.29.3", features = ["v7"] }
 # Release candidates: pinned to exact versions on purpose (docs/architecture.md).
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
-tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
-specta-typescript = "=0.0.16"
-# Blindfold listening: the microphone, and the one-time download of the voice
-# pack (checked with sha2). The speech model runs on ONNX Runtime (`ort`, below).
-cpal = "0.18"
-ureq = "3"
 # Reads the bundled puzzle set (resources/puzzles.tsv.gz).
 flate2 = "1"
 # Tells whether an update shipped a different puzzle set.
 sha2 = "0.11.3"
-nnnoiseless = { version = "0.5.2", default-features = false }
-# In-app updates (docs/architecture.md, "Updates"): Tauri's own updater checks
-# GitHub's latest.json and verifies every download against the public key in
-# tauri.conf.json; `process` restarts the app afterwards; `opener` opens the
-# Releases and Support pages in the browser (scoped in capabilities/default.json).
-# Pinned to exact versions: the update path must not change under a release.
-tauri-plugin-updater = "=2.14.1"
-tauri-plugin-process = "=2.4.0"
-tauri-plugin-opener = "=2.7.3"
-# Required updates (updates.rs, `prepare`): a .deb or .rpm copy, which cannot
-# install the file itself, checks the release key's signature of the version
-# in latest.json (Ed25519, ring) and asks the server whether the file is there
-# (a HEAD request, reqwest). Both are already in the build through the updater
-# and rustls: the same versions, no new code. Pinned with the updater.
-reqwest = { version = "=0.13.5", default-features = false }
-ring = "=0.17.14"
 
 # Online play with a friend (src/online/, docs/online-play.md): the key
 # exchange (SPAKE2, RustCrypto, behind our own `Pake` interface in
@@ -96,10 +80,6 @@ chacha20poly1305 = { version = "=0.11.0", default-features = false, features = [
 getrandom = "=0.4.4"
 # The relay's receipts and tickets travel as base64url (docs/online-relay-protocol.md).
 base64 = "=0.23.1"
-# Voice calls in online games (src/online/call.rs, media.rs): the `talk`
-# crate (crates/talk; docs/voice-channel-plan.md) carries the audio, end to
-# end encrypted, through Cloudflare Realtime SFU. It knows nothing of chess.
-talk = { path = "crates/talk" }
 # The connection to the relay (online/transport.rs): a WebSocket over TLS,
 # with the rustls (aws-lc-rs) already in the build and Mozilla's root
 # certificates. Pre-1.0: pinned.
@@ -108,14 +88,47 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 webpki-roots = "1.0.12"
 
+# std::fs::File::try_lock is unsupported on Android. Exercise the same
+# nonblocking flock path on Linux in the saved-game tests.
+[target.'cfg(target_os = "android")'.dependencies]
+rustix = {version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = {version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+specta-typescript = "=0.0.16"
+# Blindfold listening: the microphone, and the one-time download of the voice
+# pack (checked with sha2). The speech model runs on ONNX Runtime (`ort`, below).
+cpal = "0.18"
+nnnoiseless = { version = "0.5.2", default-features = false }
+# In-app updates (docs/architecture.md, "Updates"): Tauri's own updater checks
+# GitHub's latest.json and verifies every download against the public key in
+# tauri.conf.json; `process` restarts the app afterwards; `opener` opens the
+# Releases and Support pages in the browser (scoped in capabilities/default.json).
+# Pinned to exact versions: the update path must not change under a release.
+tauri-plugin-updater = "=2.14.1"
+tauri-plugin-process = "=2.4.0"
+# Required updates (updates.rs, `prepare`): a .deb or .rpm copy, which cannot
+# install the file itself, checks the release key's signature of the version
+# in latest.json (Ed25519, ring) and asks the server whether the file is there
+# (a HEAD request, reqwest). Both are already in the build through the updater
+# and rustls: the same versions, no new code. Pinned with the updater.
+reqwest = { version = "=0.13.5", default-features = false }
+ring = "=0.17.14"
+
+
+
 # Speaking with a natural voice (prototype, voice/tts.rs): eSpeak NG's text to
 # phonemes (a pure-Rust port, GPL-3.0-or-later; its English data is compiled
 # in) and ONNX Runtime for the Piper and Kokoro voices. `ort` downloads a
 # prebuilt ONNX Runtime 1.31 at build time from its own CDN (cdn.pyke.io,
 # checked against a SHA-256 listed in ort-sys) and links it statically; it
 # has none for Intel macOS, so the module is left out there.
-[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", all(target_os = "macos", target_arch = "x86_64"))))'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31"] }
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 espeak-ng = { version = "=0.3.0", default-features = false, features = ["bundled-data-en"] }
 
 [dev-dependencies]

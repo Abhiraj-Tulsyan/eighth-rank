@@ -1,4 +1,4 @@
-import { Alert, Button, Group, ScrollArea, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Group, ScrollArea, Text } from "@mantine/core";
 import {
   IconAlertTriangle,
   IconArrowBack,
@@ -10,7 +10,7 @@ import {
   IconRotate,
   IconX,
 } from "@tabler/icons-react";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useContext, useEffect, useRef, useState } from "react";
 import { Board } from "@/features/board/Board";
 import { PromotionDialog } from "@/features/board/PromotionDialog";
 import type { Color, SquareName } from "@/features/game/game";
@@ -18,7 +18,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound } from "@/features/sound/player";
 import { soundForMove } from "@/features/sound/sounds";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, ReplayBoard, START } from "../LearnShell";
+import { LearnShell, PanelHeader, RestartStep, TouchLessons } from "../LearnShell";
 import vision from "../vision/BoardVision.module.css";
 import classes from "./Basics.module.css";
 import { useBasicsStore } from "./basicsStore";
@@ -32,7 +32,6 @@ import {
   isMultiMove,
   learnerOf,
   needsPromotionChoice,
-  readTyped,
   type Step,
   type StepState,
 } from "./steps";
@@ -57,9 +56,9 @@ function LessonList() {
   const next = suggestedLesson(progress, LESSONS);
   const finished = LESSONS.filter((l) => isFinished(progress, l.id)).length;
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       <ScrollArea className={vision.scroll} type="auto">
-        <Text size="sm" c="dimmed" px="sm" pt="sm">
+        <Text data-lesson-intro="" size="sm" c="dimmed" px="sm" pt="sm">
           The rules of chess in short lessons. You make every move on the board and are told at once whether
           it is right, and why. Start anywhere; the suggested next lesson is marked.
         </Text>
@@ -240,7 +239,7 @@ const VERDICT: Record<string, string> = {
   illegal: "Not allowed",
 };
 
-function Feedback({ state }: { state: StepState }) {
+function Feedback({ state, restart }: { state: StepState; restart?: boolean }) {
   const f = state.feedback;
   return (
     <div role="status" aria-live="polite">
@@ -260,6 +259,7 @@ function Feedback({ state }: { state: StepState }) {
               <IconCircleX size={22} color="var(--mantine-color-red-7)" aria-hidden />
             )}
             <span>{VERDICT[f.kind]}</span>
+            {restart && <RestartStep onClick={() => basics().restartStep()} />}
           </div>
           <Text size="sm" data-testid="basics-explanation">
             {f.text}
@@ -289,45 +289,6 @@ function Progress({ step, state }: { step: Step; state: StepState }) {
   ) : null;
 }
 
-/** A move or square typed in, for those who use the keyboard. */
-function TypeIn({ step, state }: { step: Step; state: StepState }) {
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  if (step.kind === "choice" || state.status !== "playing") return null;
-  const label = step.kind === "tap" ? "Or type a square" : "Or type your move";
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        const typed = readTyped(step, state, text);
-        if (typed.kind === "unclear") {
-          setError(typed.text);
-          return;
-        }
-        setError(null);
-        setText("");
-        if (typed.kind === "square") basics().tap(typed.square);
-        else if (needsPromotionChoice(step, state, typed.from, typed.to) && !typed.promotion) {
-          setError("Add the new piece, such as e8=Q.");
-          setText(text);
-        } else basics().move(typed.from, typed.to, typed.promotion);
-      }}
-    >
-      <TextInput
-        size="xs"
-        label={label}
-        placeholder={step.kind === "tap" ? "e4" : "Nf3 or g1f3"}
-        value={text}
-        error={error}
-        onChange={(e) => setText(e.currentTarget.value)}
-        autoComplete="off"
-        spellCheck={false}
-        classNames={{ input: classes.typeInput }}
-      />
-    </form>
-  );
-}
-
 function StepPanel({
   lesson,
   index,
@@ -339,29 +300,68 @@ function StepPanel({
   step: Step;
   state: StepState;
 }) {
+  const touch = useContext(TouchLessons);
   const hint = useBasicsStore((s) => s.hint);
   const saveError = useBasicsStore((s) => s.saveError);
   const done = state.status === "done";
   const last = index === lesson.steps.length - 1;
   const canHint = !done && state.misses >= HINT_AFTER_MISSES && !hint && hintFor(step, state) !== null;
   const side = step.orientation ?? learnerOf(step);
-  return (
-    <ScrollArea className={vision.scroll} type="auto">
-      <div className={vision.section}>
-        <Group gap="xs" justify="space-between" wrap="nowrap">
-          <SideTag side={side} />
-          {step.kind === "play" && (
-            <Text size="sm" c="dimmed" data-testid="basics-you-play">
-              You play {sideName(learnerOf(step))}
-            </Text>
+  const canRestart =
+    step.kind !== "choice" && (state.moves > 0 || state.found.length > 0 || state.misses > 0);
+  const retry = touch && canRestart && !!state.feedback && !done;
+  if (touch && done)
+    return (
+      <ScrollArea className={vision.scroll} type="auto">
+        <div className={vision.section}>
+          <Group gap="xs" wrap="nowrap" grow>
+            <Button
+              variant="default"
+              aria-label="Start the step again"
+              leftSection={<IconRotate size={16} />}
+              onClick={() => basics().restartStep()}
+            >
+              Restart
+            </Button>
+            <Button aria-keyshortcuts="Enter" onClick={() => basics().next()}>
+              {last ? "Finish the lesson" : "Next step"}
+            </Button>
+          </Group>
+          <div role="status" data-testid="basics-feedback" data-correct="true">
+            {state.feedback?.text && (
+              <Text size="sm" data-testid="basics-explanation">
+                {state.feedback.text}
+              </Text>
+            )}
+          </div>
+          {saveError && (
+            <Alert color="red" data-testid="basics-save-error">
+              Your progress could not be saved. {saveError}
+            </Alert>
           )}
-        </Group>
+        </div>
+      </ScrollArea>
+    );
+  return (
+    <ScrollArea key={retry ? state.misses : 0} className={vision.scroll} type="auto">
+      <div className={vision.section}>
+        {retry && <Feedback state={state} restart />}
+        {!touch && (
+          <Group gap="xs" justify="space-between" wrap="nowrap">
+            <SideTag side={side} />
+            {step.kind === "play" && (
+              <Text size="sm" c="dimmed" data-testid="basics-you-play">
+                You play {sideName(learnerOf(step))}
+              </Text>
+            )}
+          </Group>
+        )}
         <Text className={classes.text} data-testid="basics-text">
           {step.text}
         </Text>
         <Progress step={step} state={state} />
         {step.kind === "choice" && <Choices step={step} state={state} />}
-        <Feedback state={state} />
+        {!retry && <Feedback state={state} />}
         {saveError && (
           <Alert color="red" variant="light" py="xs" data-testid="basics-save-error">
             Your progress could not be saved: {saveError}
@@ -373,7 +373,7 @@ function StepPanel({
               Show a hint
             </Button>
           )}
-          {step.kind !== "choice" && (state.moves > 0 || state.found.length > 0 || state.misses > 0) && (
+          {canRestart && !retry && (
             <Button
               variant="default"
               leftSection={<IconRotate size={16} />}
@@ -392,7 +392,6 @@ function StepPanel({
             </Button>
           )}
         </Group>
-        <TypeIn key={`${lesson.id}-${index}`} step={step} state={state} />
       </div>
     </ScrollArea>
   );
@@ -509,6 +508,7 @@ function useReply(state: StepState | null) {
 }
 
 function LessonPlay({ lesson }: { lesson: Lesson }) {
+  const touch = useContext(TouchLessons);
   const index = useBasicsStore((s) => s.index);
   const state = useBasicsStore((s) => s.step);
   const ended = useBasicsStore((s) => s.ended);
@@ -519,24 +519,38 @@ function LessonPlay({ lesson }: { lesson: Lesson }) {
   if (!step || !state) return null;
   const number = LESSONS.findIndex((l) => l.id === lesson.id) + 1;
   return (
-    <LearnShell board={<LessonBoard step={step} state={state} />}>
-      <PanelHeader
-        title={
-          <span data-testid="basics-lesson">
-            {number}. {lesson.title}
-          </span>
-        }
-        backLabel="Back to the lessons"
-        onBack={() => basics().openLesson(null)}
-        right={
-          !ended && (
-            <span className={vision.counter} data-testid="basics-counter">
-              Step {index + 1} / {lesson.steps.length}
-            </span>
-          )
-        }
-      />
-      <StepDots lesson={lesson} index={ended ? -1 : index} />
+    <LearnShell
+      board={<LessonBoard step={step} state={state} />}
+      heading={
+        <>
+          <PanelHeader
+            title={
+              <span data-testid="basics-lesson">
+                {number}. {lesson.title}
+              </span>
+            }
+            backLabel="Back to the lessons"
+            onBack={() => basics().openLesson(null)}
+            right={
+              !ended && (
+                <span className={vision.counter} data-testid="basics-counter">
+                  {touch && state.status === "done" && (
+                    <IconCircleCheck
+                      size={20}
+                      color="var(--mantine-color-teal-7)"
+                      aria-label="Step complete"
+                      style={{ verticalAlign: "middle", marginRight: 4 }}
+                    />
+                  )}
+                  Step {index + 1} / {lesson.steps.length}
+                </span>
+              )
+            }
+          />
+          <StepDots lesson={lesson} index={ended ? -1 : index} />
+        </>
+      }
+    >
       {ended ? (
         <LessonEnd lesson={lesson} />
       ) : (

@@ -257,6 +257,7 @@ struct Inner {
 /// The app's online play: every game, by id.
 pub struct Online {
     inner: Arc<Inner>,
+    #[cfg(not(target_os = "android"))]
     pub gate: super::gate::GateMemory,
     /// The person confirmed closing the window during a game.
     close_allowed: AtomicBool,
@@ -686,6 +687,7 @@ impl Online {
                 #[cfg(test)]
                 tasks: Mutex::default(),
             }),
+            #[cfg(not(target_os = "android"))]
             gate: super::gate::GateMemory::default(),
             close_allowed: AtomicBool::new(false),
         }

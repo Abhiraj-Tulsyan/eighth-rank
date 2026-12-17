@@ -69,7 +69,7 @@ fn is_digits(s: &str) -> bool {
 }
 
 /// "0.4.1" or "0.5.0-rc.1": a version as the release tags carry it.
-fn is_version(s: &str) -> bool {
+pub(crate) fn is_version(s: &str) -> bool {
     let (core, pre) = match s.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
         None => (s, None),
@@ -148,6 +148,7 @@ pub fn is_allowed_link(url: &str) -> bool {
     if url == releases
         || url == format!("{releases}/latest")
         || url == SUPPORT_URL
+        || url == "https://8thrank.app/privacy/"
         || url == format!("{REPO}/blob/main/docs/error-reports.md")
     {
         return true;
@@ -239,12 +240,14 @@ mod tests {
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.4.1",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.5.0-rc.1",
             "https://buymeacoffee.com/abhiraj_tulsyan",
+            "https://8thrank.app/privacy/",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/blob/main/docs/error-reports.md",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/12",
         ] {
             assert!(is_allowed_link(url), "{url}");
         }
         for url in [
+            "https://8thrank.app/privacy/untrusted",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.4",
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/tag/v0.4.1/../../x",

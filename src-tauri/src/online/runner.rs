@@ -41,6 +41,8 @@ use super::session::{Action, Input, Session};
 use super::spacer::{Permit, Priority, Spacer};
 use super::transport::{Connector, Incoming, Link, LinkEnds, Outgoing};
 
+use crate::error_reports::with_panic_context;
+
 /// Everything a running game needs from the app (the same for every game).
 #[derive(Clone)]
 pub struct Env {
@@ -1172,12 +1174,12 @@ async fn run(
                     }
                 };
                 let context = task.context.clone();
-                crate::error_reports::with_panic_context(context, || task.session.handle(now, input))
+                with_panic_context(context, || task.session.handle(now, input))
             }
             _ = tokio::time::sleep(sleep.unwrap_or(Duration::ZERO)), if sleep.is_some() => {
                 let context = task.context.clone();
                 let now = task.clock.now();
-                crate::error_reports::with_panic_context(context, || task.session.handle(now, Input::Tick))
+                with_panic_context(context, || task.session.handle(now, Input::Tick))
             }
         };
         over = task.execute(actions).await;

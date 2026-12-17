@@ -87,7 +87,11 @@ export function materialLost(fenBefore: string, played: string, line: readonly s
 export const JUDGE_DEPTH = 14;
 
 /** Judging needs searches at least this deep on both sides of the move. */
-export const MIN_JUDGE_DEPTH = 10;
+export const MIN_JUDGE_DEPTH = 7;
+
+export function moveFeedbackEnabled(settings: { showMoveFeedback: boolean; analysisDepth: number }): boolean {
+  return settings.showMoveFeedback && settings.analysisDepth >= MIN_JUDGE_DEPTH;
+}
 
 /** What happened after the move when the game ended there. */
 export type AfterMove = PositionEval | "checkmate" | "draw";

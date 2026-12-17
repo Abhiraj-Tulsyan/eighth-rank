@@ -222,3 +222,30 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+[data-phone-editor] .content {
+  flex: none;
+  overflow: visible;
+}
+
+[data-phone-editor] .editorFrame.withTools {
+  --above: 54px;
+  --below: 110px;
+}
+[data-phone-editor] .paletteRow {
+  height: 48px;
+  margin-block: 0;
+}
+[data-phone-editor] .paletteRow:first-child {
+  margin-bottom: 6px;
+}
+[data-phone-editor] .paletteRow:not(:first-child) {
+  margin-top: 6px;
+}
+[data-phone-editor] .palette {
+  gap: clamp(0px, (100% - 288px) / 5, 6px);
+}
+[data-phone-editor] .paletteButton {
+  width: min(48px, 16.6667%);
+  flex-shrink: 0;
+}

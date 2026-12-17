@@ -17,7 +17,6 @@
  * its rule; after two misses a hint is offered.
  */
 import type { Chess } from "chessops/chess";
-import { parseSan } from "chessops/san";
 import type { NormalMove, Role, Square } from "chessops/types";
 import { makeSquare, opposite, parseSquare, squareFile, squareRank } from "chessops/util";
 import type { Color, SquareName } from "@/features/game/game";
@@ -679,57 +678,4 @@ export function boardDests(step: Step, state: StepState): Map<SquareName, Square
     dests.set(makeSquare(from), to);
   }
   return dests;
-}
-
-const PROMOTION_LETTERS: Record<string, Role> = { q: "queen", r: "rook", b: "bishop", n: "knight" };
-
-/** What a typed answer means: a move (play steps), a square (tap steps), or why it is not understood. */
-export type Typed =
-  | { kind: "move"; from: SquareName; to: SquareName; promotion?: Role }
-  | { kind: "square"; square: SquareName }
-  | { kind: "unclear"; text: string };
-
-/**
- * Reads a move or square typed instead of clicked: "c2c7", "c2-c7", "e7e8=N",
- * or a move in SAN ("Rc7", "exd6", "O-O", "e8=N"). Castling is read even
- * when it is not allowed, so the rules can say why.
- */
-export function readTyped(step: Step, state: StepState, typed: string): Typed {
-  const text = typed.trim();
-  if (step.kind === "tap") {
-    const m = /^([a-h][1-8])$/i.exec(text);
-    return m
-      ? { kind: "square", square: (m[1] as string).toLowerCase() as SquareName }
-      : { kind: "unclear", text: "Type a square, such as e4." };
-  }
-  if (step.kind !== "play") return { kind: "unclear", text: "Answer with the buttons, or their keys." };
-  const coords = /^([a-h][1-8])\s*[-x ]?\s*([a-h][1-8])\s*=?\s*([qrbn])?$/i.exec(text);
-  if (coords) {
-    const promotion = coords[3] ? PROMOTION_LETTERS[coords[3].toLowerCase()] : undefined;
-    return {
-      kind: "move",
-      from: (coords[1] as string).toLowerCase() as SquareName,
-      to: (coords[2] as string).toLowerCase() as SquareName,
-      ...(promotion ? { promotion } : {}),
-    };
-  }
-  const pos = lessonPosition(state.fen);
-  const castle = /^(o-o(-o)?|0-0(-0)?)[+#]?$/i.exec(text);
-  const king = pos.board.kingOf(pos.turn);
-  if (castle && king !== undefined) {
-    const queenSide = !!(castle[2] || castle[3]);
-    return { kind: "move", from: makeSquare(king), to: makeSquare(king + (queenSide ? -2 : 2)) };
-  }
-  const move = parseSan(pos, text);
-  if (move && "from" in move) {
-    const uci = uciOf(pos, move);
-    const promotion = uci[4] ? PROMOTION_LETTERS[uci[4]] : undefined;
-    return {
-      kind: "move",
-      from: uci.slice(0, 2) as SquareName,
-      to: uci.slice(2, 4) as SquareName,
-      ...(promotion ? { promotion } : {}),
-    };
-  }
-  return { kind: "unclear", text: "Not a move here. Type it like Rc7, or by its squares: c2c7." };
 }

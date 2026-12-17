@@ -67,3 +67,26 @@
   border-color: var(--mantine-primary-color-filled);
   color: var(--mantine-color-text);
 }
+
+.box[data-result="missed"] {
+  position: relative;
+}
+.retry {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.retry::after {
+  content: "";
+  position: absolute;
+  inset: -8px -2px;
+}
+.box[data-result="missed"][aria-current] {
+  background: var(--mantine-color-red-light);
+  box-shadow: 0 0 0 2px var(--mantine-color-red-light);
+}

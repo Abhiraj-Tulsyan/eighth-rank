@@ -214,10 +214,37 @@ describe("desktop test isolation", () => {
     expect(remote).toHaveBeenCalledWith(
       expect.objectContaining({
         connectionRetryCount: 0,
-        connectionRetryTimeout: 30_000,
+        connectionRetryTimeout: process.platform === "win32" ? 105_000 : 30_000,
       }),
     );
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("allows a slow Windows session handshake once, then restores the normal command deadline", async () => {
+    const { driver, app, finish } = fixture();
+    vi.spyOn(driver, "startDriver").mockResolvedValue(undefined);
+    vi.spyOn(driver, "saveScreenshot").mockResolvedValue(undefined);
+    const options = { connectionRetryTimeout: 105_000 };
+    const waitUntil = vi.fn(async () => {
+      throw Error("stop before board checks");
+    });
+    Object.assign(app, { options, waitUntil });
+    vi.mocked(remote).mockResolvedValueOnce(app);
+    finish();
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!original) throw Error("Missing platform");
+    try {
+      Object.defineProperty(process, "platform", { ...original, value: "win32" });
+      await expect(driver.launchApp("test-profile")).rejects.toThrow("stop before board checks");
+    } finally {
+      Object.defineProperty(process, "platform", original);
+    }
+    expect(remote).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectionRetryTimeout: 105_000, connectionRetryCount: 0 }),
+    );
+    expect(options.connectionRetryTimeout).toBe(30_000);
+    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(app.deleteSession).toHaveBeenCalledOnce();
   });
 
   it("never relaunches an old profile when teardown interrupts a restart", async () => {
@@ -251,7 +278,7 @@ describe("desktop test isolation", () => {
     const { driver, app, stop, finish } = fixture();
     vi.spyOn(driver, "startDriver").mockResolvedValue(undefined);
     const screenshot = vi.spyOn(driver, "saveScreenshot").mockResolvedValue(undefined);
-    Object.assign(app, { waitUntil: vi.fn().mockRejectedValue(Error("engine failed")) });
+    Object.assign(app, { options: {}, waitUntil: vi.fn().mockRejectedValue(Error("engine failed")) });
     vi.mocked(remote).mockResolvedValueOnce(app);
     finish();
     await expect(driver.launchApp("test-profile")).rejects.toThrow("engine failed");

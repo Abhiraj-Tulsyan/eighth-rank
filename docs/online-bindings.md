@@ -91,6 +91,7 @@ The underlying exchange is described in [the relay contract](online-relay-protoc
   completed round. Student totals include only published scores. A late join
   receives a recap per round with private scores and unrevealed solutions
   omitted. Missed rounds show **Joined later** and 0 once published.
+  The teacher retains earlier scores and names after a student disconnects.
   Leaving and rejoining creates a fresh seat even if the name matches.
   After revealing the solution, the teacher can use ← and → to step, or
   Home and End to jump. Students follow the selected position and see up to
@@ -143,16 +144,17 @@ replies Re1 automatically. The other student should still have the initial
 position. Finish with Rxe1# and check that only the solver and teacher see
 the result. Use **End round** below the board. Check that the solver has
 8 points and the other student has 0 using **View results**. Close the table
-and click **Publish results**. Check the names, ranks and scores on both
-students' screens. Higher totals come first. Equal totals share the same
+and click **Publish scores**. Check the names, ranks and scores on both
+students' screens. Check that only the teacher sees attempts, mistakes,
+hints and solve times. Higher totals come first. Equal totals share the same
 rank, so two students tied for first are followed by third place.
 Press Escape, reveal and step through the solution. Use **New puzzle**
 and check that hints and attempts reset while session totals carry forward.
 Finish a second puzzle without publishing. Start a third, open **Puzzle
 scoreboard** and publish the second. Students can see the new totals and
 keep solving the third. Students can replay only the first solution. In
-**All puzzles**, pick the second puzzle as teacher, check its details and
-click **Reveal to students**. Students can now replay it too. Verify that
+the scoreboard, pick the second puzzle as teacher, check its details and
+click **Share solution**. Students can now replay it too. Verify that
 the third puzzle stays playable after closing the scoreboard.
 
 Open **Group chat** in all three windows. Send a group message and turn on

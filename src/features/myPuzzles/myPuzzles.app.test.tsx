@@ -385,7 +385,7 @@ describe("Puzzles → My puzzles", () => {
     expect(board.marked).toEqual(["c7"]);
     expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Here is the solution.");
     expect(board.marked).toEqual([]);
     // The board stays where the solution starts (by hand: after 1.Nc7+ Kd7).
@@ -473,7 +473,7 @@ describe("Puzzles → My puzzles", () => {
     await mockCommandsSaveGame(game);
     await openMine();
     await screen.findByTestId("my-puzzle-feedback");
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("my-puzzle-feedback")).toHaveTextContent("Here is the solution.");
     await waitFor(() =>
       expect(calls.calls.find((c) => c.command === "myPuzzlesRecord")?.args).toMatchObject({

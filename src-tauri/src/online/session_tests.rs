@@ -615,6 +615,39 @@ fn a_long_absence_never_sends_a_resend_storm() {
 }
 
 #[test]
+fn rejected_seat_ticket_only_reports_on_a_live_connection() {
+    // A saved board can outlive its room. A rejection after successfully
+    // resuming the same board is still an unexpected live disconnect.
+    let mut net = Net::started(14, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    let saved = net.apps[1].saved.clone().unwrap();
+    let reject = |session: &mut Session, now| {
+        let out = session.handle(
+            now,
+            Input::Closed {
+                code: Some(4403),
+                no_pong: false,
+            },
+        );
+        assert!(out.contains(&Action::Emit(OnlineEvent::Ended {
+            reason: OnlineEnd::CannotResume
+        })));
+        out.contains(&Action::Report(Problem::UnexpectedClose))
+    };
+    let (mut stale, _) = Session::restore(net.now, &saved, sim::APP_VERSION, 91).unwrap();
+    stale.handle(net.now, Input::Connected);
+    assert!(!reject(&mut stale, net.now + 1));
+    let (live, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 92).unwrap();
+    net.apps[1].session = Some(live);
+    net.run_actions_for(1, actions);
+    net.run_for(3_000);
+    let live = net.apps[1].session.as_mut().unwrap();
+    assert!(live.ever_seated);
+    assert!(reject(live, net.now));
+}
+
+#[test]
 fn two_copies_on_one_seat_do_not_fight() {
     // A second copy of the joiner's app resumes the same saved session: the
     // first is replaced (4001) and stops for good; it never reconnects.
