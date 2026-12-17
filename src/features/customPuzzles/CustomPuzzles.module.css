@@ -17,9 +17,15 @@
   margin-bottom: 8px;
 }
 
-.paletteRow:last-child,
-.paletteRow + .paletteRow {
+.paletteRow:not(:first-child) {
   margin-top: 8px;
+}
+
+/* Chessground rounds down to whole device pixels per square. Split the spare
+ * pixels evenly between the two palettes. */
+.editorFrame :global(cg-container) {
+  inset: 0;
+  margin: auto;
 }
 
 /* With the board's own buttons under the lower palette (30 px + 8 px gap more below). */
@@ -41,15 +47,17 @@
 .palette {
   display: flex;
   justify-content: center;
+  align-items: center;
   gap: 6px;
   height: 100%;
 }
 
+/* Six to a row, never wider than the board: smaller on a small board (the smallest window). */
 .paletteButton {
   position: relative;
-  height: 100%;
+  width: min(56px, calc((100% - 5 * 6px) / 6));
   aspect-ratio: 1;
-  padding: 3px;
+  padding: 0;
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-sm);
   background: var(--mantine-color-default);
@@ -76,11 +84,13 @@
   color: var(--mantine-color-blue-7);
 }
 
-/* chessground's drawing of the piece fills the button. */
+/* Keep the piece inside the square. An in-flow icon with height: 100% makes
+ * WebKit add the button padding and borders to the height a second time. */
 .paletteButton.paletteButton :global(.cg-wrap) {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 3px;
+  width: auto;
+  height: auto;
 }
 
 .paletteButton.paletteButton :global(.cg-wrap) > * {

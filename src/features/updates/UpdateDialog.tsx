@@ -25,6 +25,7 @@ import { outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useSessionInProgress } from "@/features/sessions/classroom";
 import { useNameAskStore } from "@/features/settings/NameAsk";
 import { INSTALL_SAFETY, ReleaseNotes } from "./UpdateSection";
 import { useUpdateStore } from "./updateStore";
@@ -37,7 +38,7 @@ export interface DialogMoment {
   gameInProgress: boolean;
   /** Another dialog the app opened by itself is open (the game review, an error report, the voice offer). */
   otherDialog: boolean;
-  /** An online game goes on (online-play.md §10: installing waits until it is over). */
+  /** An online game or session goes on (online-play.md §10: installing waits until it is over). */
   onlineGame?: boolean;
 }
 
@@ -67,6 +68,7 @@ export function UpdateDialog() {
   const voiceOfferOpen = useVoiceOfferStore((s) => s.open);
   const nameAskOpen = useNameAskStore((s) => s.open);
   const onlineGame = useOnlineStore(onlineGameInProgress);
+  const session = useSessionInProgress();
   // A required update has its own window (RequiredUpdate.tsx).
   const requiredOnItsWay = useUpdateStore((s) => s.required.kind !== "none");
   const navigate = useNavigate();
@@ -76,7 +78,7 @@ export function UpdateDialog() {
     hash,
     gameInProgress,
     otherDialog: reviewOpen || reportOpen || voiceOfferOpen || nameAskOpen,
-    onlineGame,
+    onlineGame: onlineGame || session,
   });
   useEffect(() => {
     if (dialog && moment === "seen") dialogSeen();

@@ -1,10 +1,5 @@
-/**
- * Guards the rule in docs/testing.md, "Every test stands alone": the first
- * test leaves a mess everywhere a test can, the second checks that the global
- * hooks in src/test/setup.ts cleaned all of it up. Tests in a file run in
- * order, so the second always runs after the first.
- */
-
+/** Exercise the same cleanup the test runner uses without relying on file order. */
+import { notifications, notificationsStore } from "@mantine/notifications";
 import { invoke } from "@tauri-apps/api/core";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -19,17 +14,27 @@ import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { playSound, setAudioBackend } from "@/features/sound/player";
 import { mockCommands } from "@/lib/bindings";
+import { isolate } from "./setup";
 
 const { storeRegistry } = (await import("zustand")) as unknown as {
   storeRegistry: Map<{ getState: () => unknown }, unknown>;
 };
 
 const fakeTransport = { start: async () => {}, send: async () => {}, stop: async () => {} };
-const said: string[] = [];
-const played: string[] = [];
 
 describe("every test stands alone", () => {
-  it("1. leaves a mess everywhere", async () => {
+  it("clears both visible and queued notifications", () => {
+    const limit = notificationsStore.getState().limit;
+    for (let i = 0; i <= limit; i++) notifications.show({ message: `Test ${i}` });
+    expect(notificationsStore.getState().notifications).toHaveLength(limit);
+    expect(notificationsStore.getState().queue).toHaveLength(1);
+    isolate();
+    expect(notificationsStore.getState().notifications).toHaveLength(0);
+    expect(notificationsStore.getState().queue).toHaveLength(0);
+  });
+  it("finds everything as new after resetting a used app", async () => {
+    const said: string[] = [];
+    const played: string[] = [];
     useGameStore.getState().tryMove("e2", "e4");
     useBlindfoldStore.getState().setOn(true);
     useSettingsStore.setState({
@@ -54,9 +59,8 @@ describe("every test stands alone", () => {
     expect(said).toEqual(["x"]);
     expect(played).toEqual(["move"]);
     expect(screen.getByText("left on screen")).toBeInTheDocument();
-  });
 
-  it("2. finds everything as new", async () => {
+    isolate();
     // Every store this file loaded is registered, and every registered store
     // (including ones added after this test was written) is at its start.
     for (const store of [
@@ -77,13 +81,17 @@ describe("every test stands alone", () => {
     // The swappable parts are the real ones again.
     expect(createTransport(1)).not.toBe(fakeTransport);
     expect(listening()).toBe(nativeListening);
-    await say("y"); // the real speech (none in jsdom) — not the fake from test 1
+    // Confirm IPC cleanup before installing a silent stand-in for native speech.
+    await expect(invoke("app_info")).rejects.toBeDefined();
+    const speak = vi.fn(async () => null);
+    mockCommands({ speechSay: speak });
+    await say("y");
+    expect(speak).toHaveBeenCalledOnce();
     await playSound("move", 50);
     expect(said).toEqual(["x"]);
     expect(played).toEqual(["move"]);
 
-    // No IPC mocks, storage, fake timers or rendered output left over.
-    await expect(invoke("app_info")).rejects.toBeDefined();
+    // No storage, fake timers or rendered output left over.
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
     expect(vi.isFakeTimers()).toBe(false);

@@ -206,6 +206,9 @@ export const commands = {
 	 * latest.json); refused when GitHub cannot be reached.
 	 */
 	onlineGate: (options?: InvokeOptions) => __TAURI_INVOKE<OnlineGate_Serialize>("online_gate", undefined, options),
+	classroomOpen: (start: ClassroomStart_Deserialize, onEvent: Channel<ClassroomEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("classroom_open", { start, onEvent }, options),
+	classroomUpdate: (id: number, update: ClassroomUpdate_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("classroom_update", { id, update }, options),
+	classroomLeave: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("classroom_leave", { id }, options),
 	/**
 	 * Makes a code and waits for the friend; the new game's id. Its events
 	 * follow on `on_event`. `name`: only this computer knows it (none: the
@@ -595,6 +598,44 @@ export type ChatView_Serialize = {
 	phase: ChatPhase,
 	notice: ChatNotice | null,
 };
+
+export type ClassroomEvent = ClassroomEvent_Serialize | ClassroomEvent_Deserialize;
+
+export type ClassroomEvent_Deserialize = { type: "chat"; line: SessionChatLine_Deserialize } | { type: "muted"; muted: boolean } | { type: "chatFailed"; message: string } | { type: "created"; code: string } | { type: "previous"; position: SessionPosition_Deserialize; annotations: number[] } | { type: "view"; me: number; people: Participant_Deserialize[]; position: SessionPosition_Deserialize; annotations: number[] } | { type: "attempt"; id: number; attempt: PuzzleAttempt } | { type: "puzzle"; notice: PuzzleNotice_Deserialize } | { type: "proposed"; id: number; proposal: SessionMove } | { type: "ended"; message: string };
+
+export type ClassroomEvent_Serialize = { type: "chat"; line: SessionChatLine_Serialize } | { type: "muted"; muted: boolean } | { type: "chatFailed"; message: string } | { type: "created"; code: string } | { type: "previous"; position: SessionPosition_Serialize; annotations: number[] } | { type: "view"; me: number; people: Participant_Serialize[]; position: SessionPosition_Serialize; annotations: number[] } | { type: "attempt"; id: number; attempt: PuzzleAttempt } | { type: "puzzle"; notice: PuzzleNotice_Serialize } | { type: "proposed"; id: number; proposal: SessionMove } | { type: "ended"; message: string };
+
+export type ClassroomStart = ClassroomStart_Serialize | ClassroomStart_Deserialize;
+
+export type ClassroomStart_Deserialize = {
+	id: number,
+	code?: string | null,
+	position: SessionPosition_Deserialize,
+};
+
+export type ClassroomStart_Serialize = {
+	id: number,
+	code: string | null,
+	position: SessionPosition_Serialize,
+};
+
+export type ClassroomUpdate = ClassroomUpdate_Serialize | ClassroomUpdate_Deserialize;
+
+export type ClassroomUpdate_Deserialize = ({ board: SessionPosition_Deserialize }) & { annotations?: never; attempt?: never; background?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ background: SessionPosition_Deserialize }) & { annotations?: never; attempt?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ propose: SessionMove }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; mute?: never; puzzle?: never } | ({ attempt: PuzzleAttempt }) & { annotations?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ puzzle: {
+	to: number,
+	notice: PuzzleNotice_Deserialize,
+} }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never } | ({ chat: {
+	to?: number | null,
+	text: string,
+} }) & { annotations?: never; attempt?: never; background?: never; board?: never; mute?: never; propose?: never; puzzle?: never } | ({ mute: boolean }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; propose?: never; puzzle?: never } | ({ annotations: number[] }) & { attempt?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never };
+
+export type ClassroomUpdate_Serialize = ({ board: SessionPosition_Serialize }) & { annotations?: never; attempt?: never; background?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ background: SessionPosition_Serialize }) & { annotations?: never; attempt?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ propose: SessionMove }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; mute?: never; puzzle?: never } | ({ attempt: PuzzleAttempt }) & { annotations?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never } | ({ puzzle: {
+	to: number,
+	notice: PuzzleNotice_Serialize,
+} }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never } | ({ chat: {
+	to: number | null,
+	text: string,
+} }) & { annotations?: never; attempt?: never; background?: never; board?: never; mute?: never; propose?: never; puzzle?: never } | ({ mute: boolean }) & { annotations?: never; attempt?: never; background?: never; board?: never; chat?: never; propose?: never; puzzle?: never } | ({ annotations: number[] }) & { attempt?: never; background?: never; board?: never; chat?: never; mute?: never; propose?: never; puzzle?: never };
 
 /**  A colour. */
 export type Color = "white" | "black";
@@ -1406,6 +1447,18 @@ export type PartStatus = {
 	downloadMb: number,
 };
 
+export type Participant = Participant_Serialize | Participant_Deserialize;
+
+export type Participant_Deserialize = {
+	id: number,
+	name?: string | null,
+};
+
+export type Participant_Serialize = {
+	id: number,
+	name: string | null,
+};
+
 /**  A stored puzzle with its schedule. */
 export type PersonalPuzzle = PersonalPuzzle_Serialize | PersonalPuzzle_Deserialize;
 
@@ -1504,6 +1557,25 @@ export type Puzzle = {
 	themes: string[],
 };
 
+export type PuzzleAction = { kind: "move"; uci: string } | { kind: "hint"; grant: number };
+
+/**
+ *  Only these two requests can come from a solver. The encrypted channel
+ *  identifies the student, and a retry has its own sequence number.
+ */
+export type PuzzleAttempt = {
+	round: number,
+	step: number,
+	seq: number,
+	action: PuzzleAction,
+};
+
+export type PuzzleData = PuzzleData_Serialize | PuzzleData_Deserialize;
+
+export type PuzzleData_Deserialize = { kind: "start"; fen: string; goal: number; total: number; remaining: number; allowed: boolean; active: boolean; closed: boolean } | { kind: "tab"; active: boolean } | { kind: "allow"; grant: number; allowed: boolean } | { kind: "hint"; seq: number; step: number; grant: number; mark: string } | { kind: "answer"; seq: number; step: number; correct: boolean; reply: string } | { kind: "stop" } | { kind: "review"; line: string; motif: number } | { kind: "drawings"; ply: number; marks: number[] } | { kind: "results"; scores: ([number, number, number, number, number | null])[] } | { kind: "recap"; scores?: ([number, number, number, number, number | null])[] | null } | { kind: "solution"; fen: string; line: string; notify: boolean } | { kind: "clear" };
+
+export type PuzzleData_Serialize = { kind: "start"; fen: string; goal: number; total: number; remaining: number; allowed: boolean; active: boolean; closed: boolean } | { kind: "tab"; active: boolean } | { kind: "allow"; grant: number; allowed: boolean } | { kind: "hint"; seq: number; step: number; grant: number; mark: string } | { kind: "answer"; seq: number; step: number; correct: boolean; reply: string } | { kind: "stop" } | { kind: "review"; line: string; motif: number } | { kind: "drawings"; ply: number; marks: number[] } | { kind: "results"; scores: ([number, number, number, number, number | null])[] } | { kind: "recap"; scores: ([number, number, number, number, number | null])[] | null } | { kind: "solution"; fen: string; line: string; notify: boolean } | { kind: "clear" };
+
 export type PuzzleFilter = {
 	minRating: number,
 	maxRating: number,
@@ -1518,6 +1590,30 @@ export type PuzzleFilter = {
  *  "Find a safe move": several moves keep the position; yours did not.
  */
 export type PuzzleKind = "win" | "safe";
+
+/**
+ *  A message for exactly one student. Start contains no answers. During
+ *  play even a correct attempt can receive at most one opponent reply.
+ */
+export type PuzzleNotice = PuzzleNotice_Serialize | PuzzleNotice_Deserialize;
+
+/**
+ *  A message for exactly one student. Start contains no answers. During
+ *  play even a correct attempt can receive at most one opponent reply.
+ */
+export type PuzzleNotice_Deserialize = {
+	round: number,
+	data: PuzzleData_Deserialize,
+};
+
+/**
+ *  A message for exactly one student. Start contains no answers. During
+ *  play even a correct attempt can receive at most one opponent reply.
+ */
+export type PuzzleNotice_Serialize = {
+	round: number,
+	data: PuzzleData_Serialize,
+};
 
 export type PuzzleProgress = {
 	puzzleId: string,
@@ -1668,6 +1764,85 @@ export type SentMessage = {
 	game: number,
 	seq: number,
 };
+
+/**
+ *  No recipient means group chat. A private conversation always includes
+ *  seat zero. Only the teacher distributes and acknowledges accepted lines.
+ */
+export type SessionChatLine = SessionChatLine_Serialize | SessionChatLine_Deserialize;
+
+/**
+ *  No recipient means group chat. A private conversation always includes
+ *  seat zero. Only the teacher distributes and acknowledges accepted lines.
+ */
+export type SessionChatLine_Deserialize = {
+	from: number,
+	to?: number | null,
+	text: string,
+};
+
+/**
+ *  No recipient means group chat. A private conversation always includes
+ *  seat zero. Only the teacher distributes and acknowledges accepted lines.
+ */
+export type SessionChatLine_Serialize = {
+	from: number,
+	to: number | null,
+	text: string,
+};
+
+/**
+ *  A side belongs to seat zero (teacher) until the teacher assigns it.
+ *  The revision identifies a visit to a position with these permissions.
+ */
+export type SessionControl = {
+	white: number,
+	black: number,
+	revision: number,
+};
+
+/**  Only a proposal. The sender's seat comes from the authenticated channel. */
+export type SessionMove = {
+	uci: string,
+	fingerprint: string,
+	revision: number,
+};
+
+export type SessionPosition = SessionPosition_Serialize | SessionPosition_Deserialize;
+
+export type SessionPosition_Deserialize = {
+	fen: string,
+	fingerprint: string,
+	last: string,
+	/**  The selected Proper path in UCI, separated by spaces. Empty on Free. */
+	line: string,
+	flipped: boolean,
+	proper: boolean,
+	fivefold: boolean,
+	bar: boolean,
+	score?: SessionScore | null,
+	quality?: SessionQuality | null,
+	control?: SessionControl | null,
+};
+
+export type SessionPosition_Serialize = {
+	fen: string,
+	fingerprint: string,
+	last: string,
+	/**  The selected Proper path in UCI, separated by spaces. Empty on Free. */
+	line: string,
+	flipped: boolean,
+	proper: boolean,
+	fivefold: boolean,
+	bar: boolean,
+	score: SessionScore | null,
+	quality: SessionQuality | null,
+	control: SessionControl | null,
+};
+
+export type SessionQuality = "best" | "excellent" | "good" | "inaccuracy" | "miss" | "mistake" | "blunder";
+
+export type SessionScore = { kind: "cp"; value: number } | { kind: "mate"; value: number };
 
 export type SettingEntry = {
 	key: string,
@@ -1982,6 +2157,9 @@ export type MockCommandHandlers = {
     userReportAbout: () => UserReportApp | Promise<UserReportApp>,
     userReportSend: (args: { title: string; description: string; kind: UserReportKind }) => UserReportOutcome | Promise<UserReportOutcome>,
     onlineGate: () => OnlineGate_Serialize | Promise<OnlineGate_Serialize>,
+    classroomOpen: (args: { start: ClassroomStart_Deserialize; onEvent: Channel<ClassroomEvent_Serialize> }) => null | Promise<null>,
+    classroomUpdate: (args: { id: number; update: ClassroomUpdate_Deserialize }) => null | Promise<null>,
+    classroomLeave: (args: { id: number }) => null | Promise<null>,
     onlineCreate: (args: { setup: OnlineSetup; name: string | null; onEvent: Channel<GameEvent_Serialize> }) => GameId | Promise<GameId>,
     onlineJoin: (args: { code: string; name: string | null; onEvent: Channel<GameEvent_Serialize> }) => GameId | Promise<GameId>,
     onlineAccept: (args: { id: GameId }) => null | Promise<null>,
@@ -2137,6 +2315,9 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "user_report_about": calls.push({ command: "userReportAbout", args }); return mockCommandHandler(mockHandlers.userReportAbout, "user_report_about", args);
             case "user_report_send": calls.push({ command: "userReportSend", args }); return mockCommandHandler(mockHandlers.userReportSend, "user_report_send", args);
             case "online_gate": calls.push({ command: "onlineGate", args }); return mockCommandHandler(mockHandlers.onlineGate, "online_gate", args);
+            case "classroom_open": calls.push({ command: "classroomOpen", args }); return mockCommandHandler(mockHandlers.classroomOpen, "classroom_open", args);
+            case "classroom_update": calls.push({ command: "classroomUpdate", args }); return mockCommandHandler(mockHandlers.classroomUpdate, "classroom_update", args);
+            case "classroom_leave": calls.push({ command: "classroomLeave", args }); return mockCommandHandler(mockHandlers.classroomLeave, "classroom_leave", args);
             case "online_create": calls.push({ command: "onlineCreate", args }); return mockCommandHandler(mockHandlers.onlineCreate, "online_create", args);
             case "online_join": calls.push({ command: "onlineJoin", args }); return mockCommandHandler(mockHandlers.onlineJoin, "online_join", args);
             case "online_accept": calls.push({ command: "onlineAccept", args }); return mockCommandHandler(mockHandlers.onlineAccept, "online_accept", args);

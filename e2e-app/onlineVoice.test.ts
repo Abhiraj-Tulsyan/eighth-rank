@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildFakeRealtime, startFakeRealtime } from "../scripts/online/fake-realtime.mjs";
+import { watchAudio } from "./audioProcess";
 import { playMove } from "./driver";
 import {
   clickTestId,
@@ -81,26 +82,27 @@ const dir = mkdtempSync(join(tmpdir(), "eighth-rank-voice-"));
 
 let online: Online | undefined;
 let fake: Awaited<ReturnType<typeof startFakeRealtime>> | undefined;
-const children: ReturnType<typeof spawn>[] = [];
+const children: ReturnType<typeof watchAudio>[] = [];
 /** The tone each virtual microphone's feed is playing in this test, with what its player said. */
 const tones = new Map<string, { hz: number; child: ReturnType<typeof spawn>; said: string[] }>();
 
 afterEach(async () => {
-  tones.clear();
-  for (const child of children.splice(0)) {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise((r) => child.once("exit", r));
-      child.kill("SIGINT");
-      await exited;
-    }
-  }
-  const running = online;
+  const running = online,
+    server = fake,
+    audio = children.splice(0);
   online = undefined;
+  fake = undefined;
+  tones.clear();
   try {
-    await running?.stop();
+    const stopped = await Promise.allSettled(audio.map((child) => child.stop()));
+    const failure = stopped.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
   } finally {
-    await fake?.stop();
-    fake = undefined;
+    try {
+      await running?.stop();
+    } finally {
+      await server?.stop();
+    }
   }
 }, 120_000);
 
@@ -164,7 +166,7 @@ function playTone(feed: string, hz = 1_000): void {
   const child = spawn("pw-play", ["--target", feed, tone]);
   const said: string[] = [];
   child.stderr?.on("data", (d) => said.push(String(d)));
-  children.push(child);
+  children.push(watchAudio(child));
   tones.set(feed, { hz, child, said });
 }
 
@@ -252,22 +254,23 @@ async function recordTones(
   monitor: boolean,
 ): Promise<Record<number, Heard>> {
   const file = join(mkdtempSync(join(dir, "rec-")), "out.wav");
-  const recorder = spawn("pw-record", [
-    ...(monitor ? ["-P", "{ stream.capture.sink=true }"] : []),
-    "--target",
-    target,
-    "--rate",
-    "48000",
-    "--channels",
-    "1",
-    "--format",
-    "s16",
-    file,
-  ]);
+  const recorder = watchAudio(
+    spawn("pw-record", [
+      ...(monitor ? ["-P", "{ stream.capture.sink=true }"] : []),
+      "--target",
+      target,
+      "--rate",
+      "48000",
+      "--channels",
+      "1",
+      "--format",
+      "s16",
+      file,
+    ]),
+  );
+  children.push(recorder);
   await new Promise((r) => setTimeout(r, ms));
-  const exited = new Promise((r) => recorder.once("exit", r));
-  recorder.kill("SIGINT");
-  await exited;
+  await recorder.finishRecording();
   const { data, rate } = samples(file);
   const last = data.subarray(Math.max(0, data.length - rate));
   return Object.fromEntries(pitches.map((hz) => [hz, heardTone(last, rate, hz)]));
@@ -334,6 +337,28 @@ async function callBetween(o: Online, shots: string): Promise<void> {
     waitForTestId(o.B.app, "online-call-on", 30_000),
   ]);
 }
+
+it.runIf(ONLINE && canRecord)(
+  "the virtual microphone keeps its tone and buffer size across recorder changes",
+  async () => {
+    // Ask the running private server. Opening a call can otherwise resize a live pw-play buffer.
+    const dump = spawnSync("pw-dump", ["0"], { encoding: "utf8", timeout: 5_000 });
+    expect(dump.status, dump.stderr).toBe(0);
+    const clock = JSON.parse(dump.stdout)[0].info.props;
+    const quantum = clock["default.clock.quantum"];
+    expect(quantum).toBeGreaterThan(0);
+    expect(clock["default.clock.min-quantum"]).toBe(quantum);
+    expect(clock["default.clock.max-quantum"]).toBe(quantum);
+
+    playTone(MIC2_FEED, B_HZ);
+    const microphone = MICROPHONE_OF[MIC2_FEED] as string;
+    for (const step of ["first recording", "reopened microphone"]) {
+      const heard = await recordTones(1_000, [A_HZ, B_HZ], microphone, false);
+      expectQuiet(heard[A_HZ] as Heard, step);
+      expectHeard(heard[B_HZ] as Heard, heard[A_HZ] as Heard, step);
+    }
+  },
+);
 
 describe.runIf(ONLINE)("voice calls between two real apps", () => {
   it("without voice settings the relay says no: Talk shows, and pressing it says so", async () => {

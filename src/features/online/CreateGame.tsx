@@ -1,14 +1,12 @@
 import { Alert, Button, Group, Loader, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
-import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { timeControlName } from "@/features/game/clock";
 import { choiceFor, controlFor, TimeControlTiles } from "@/features/play/TimeControlTiles";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { copyText } from "@/lib/clipboard";
 import type { ColorChoice, OnlineSetup } from "./backend";
 import { codeLife, endMessage } from "./messages";
-import classes from "./Online.module.css";
 import { useOnlineStore } from "./onlineStore";
+import { RoomCode } from "./RoomCode";
 import { SupportButton } from "./SupportButton";
 
 const COLORS: { value: ColorChoice; label: string }[] = [
@@ -136,38 +134,12 @@ export function CodeShown({
   onCopied?: () => void;
 }) {
   const { timeControl: control, color } = setup;
-  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
   const now = useTick(5_000);
-  const copy = () =>
-    copyText(code).then(
-      () => {
-        setCopied("yes");
-        onCopied?.();
-      },
-      () => setCopied("failed"),
-    );
 
   return (
     <Stack gap="sm" data-testid="online-code">
       <Text size="sm">Send this code to your friend. It works once, for 30 minutes.</Text>
-      <Group gap="sm" wrap="wrap">
-        <span className={classes.code} data-testid="online-code-text">
-          {code}
-        </span>
-        <Button
-          variant="default"
-          leftSection={copied === "yes" ? <IconCheck size={16} /> : <IconCopy size={16} />}
-          onClick={() => void copy()}
-          data-testid="online-copy-code"
-        >
-          {copied === "yes" ? "Copied" : "Copy"}
-        </Button>
-      </Group>
-      {copied === "failed" && (
-        <Text size="xs" c="red">
-          The code could not be copied. Select it and copy it by hand.
-        </Text>
-      )}
+      <RoomCode code={code} prefix="online" onCopied={onCopied} />
       <Text size="xs" c="dimmed" data-testid="online-code-life">
         {timeControlName(control)}, you play{" "}
         {color === "random" ? "a colour drawn at random" : color === "white" ? "White" : "Black"}. The code

@@ -6,8 +6,16 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { appEnv, DEFAULT_PORTS, guide, primaryMonitor, sideBySide } from "../online-local.mjs";
+import { describe, expect, it, vi } from "vitest";
+import {
+  appEnv,
+  DEFAULT_PORTS,
+  guide,
+  launchWindows,
+  localWindows,
+  primaryMonitor,
+  sideBySide,
+} from "../online-local.mjs";
 import { HELP, requestFor, summary } from "./chaos.mjs";
 import { normalFaults } from "./chaos-proxy.mjs";
 import { codeValid, codeValues, wrongCodeFor } from "./codes.mjs";
@@ -122,6 +130,38 @@ describe("pnpm online:chaos", () => {
 });
 
 describe("pnpm online:local", () => {
+  it("stopping during startup cancels the remaining windows", async () => {
+    vi.useFakeTimers();
+    try {
+      const opened: string[] = [];
+      let stopping = false;
+      const run = launchWindows(
+        localWindows(true),
+        (label: string) => opened.push(label),
+        () => stopping,
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(opened).toEqual(["A", "B"]);
+      stopping = true;
+      await vi.runAllTimersAsync();
+      await run;
+      expect(opened).toEqual(["A", "B"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prepares a teacher and two independent student profiles for manual testing", () => {
+    const windows = localWindows(true);
+    expect(Object.keys(windows)).toEqual(["A", "B", "C"]);
+    expect(Object.values(windows)).toEqual(["Teacher", "Student 1", "Student 2"]);
+    expect(localWindows(false)).toEqual({ A: "A", B: "B" });
+    const text = guide({ runDir: "run", ports: DEFAULT_PORTS, binaries: { A: "app", B: "app", C: "app" } });
+    expect(text).toContain("Sessions");
+    expect(text).toContain("Join session");
+    expect(text).toContain("Ctrl-C");
+  });
+
   it("gives each app its own folders, its proxy as the relay, and no version check", () => {
     const home = join("scratch", "app-a");
     const env = appEnv("A", home, 8801, { PATH: "/bin", HOME: "/home/owner" });

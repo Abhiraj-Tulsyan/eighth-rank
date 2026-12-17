@@ -333,7 +333,10 @@ test.describe("playing the computer", () => {
     }
     await page.getByRole("button", { name: "Play the computer" }).click();
     const dialog = page.getByRole("dialog", { name: "Play the computer" });
+    // Mantine slides the dialog into place as it fades in.
+    await expect(dialog).toHaveCSS("opacity", "1");
     await dialog.getByText(color, { exact: true }).click();
+    await expect(dialog.getByRole("radio", { name: color, exact: true })).toBeChecked();
     if (level !== undefined) {
       const slider = dialog.getByRole("slider");
       await slider.focus();

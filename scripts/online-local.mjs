@@ -5,6 +5,7 @@
  * B) of the `online-test` debug build, each with its own data folder.
  *
  *   pnpm online:local                 build the online-test app, then start everything
+ *   pnpm online:local --sessions      one teacher and two students, no automatic navigation or joins
  *   pnpm online:local --no-build      use the last build
  *   pnpm online:local --app <binary> [--app-b <binary>]   other builds (B may be another version)
  *   pnpm online:local --keep          keep the run folder (logs, data) after stopping
@@ -45,6 +46,7 @@ export const DEFAULT_PORTS = { relay: 8799, A: 8801, B: 8802, control: 8810 };
 function parseArgs(argv) {
   const out = {
     build: true,
+    sessions: false,
     keep: false,
     app: null,
     appB: null,
@@ -56,6 +58,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--no-build") out.build = false;
+    else if (arg === "--sessions") out.sessions = true;
     else if (arg === "--keep") out.keep = true;
     else if (arg === "--app") out.app = resolve(argv[++i] ?? "");
     else if (arg === "--app-b") out.appB = resolve(argv[++i] ?? "");
@@ -67,7 +70,7 @@ function parseArgs(argv) {
       if (!out.screen) throw new Error("--screen takes WIDTHxHEIGHT+X+Y, as xrandr shows a monitor");
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "usage: pnpm online:local [--no-build] [--app <binary>] [--app-b <binary>] [--keep] [--screen WxH+X+Y] [--voice-keys <prefix>] [--voice-limit-gb <n>]",
+        "usage: pnpm online:local [--sessions] [--no-build] [--app <binary>] [--app-b <binary>] [--keep] [--screen WxH+X+Y] [--voice-keys <prefix>] [--voice-limit-gb <n>]",
       );
       process.exit(0);
     } else throw new Error(`unknown option ${arg} (see --help)`);
@@ -122,8 +125,29 @@ export function appEnv(label, home, proxyPort, base = process.env, geometry = nu
   };
 }
 
+/** Window titles only. Each user enters a name and chooses a role in Sessions. */
+export function localWindows(sessions) {
+  return sessions ? { A: "Teacher", B: "Student 1", C: "Student 2" } : { A: "A", B: "B" };
+}
+
+export async function launchWindows(titles, openApp, stopping) {
+  for (const label of Object.keys(titles)) {
+    if (label !== "A") await new Promise((r) => setTimeout(r, 2_000));
+    if (stopping()) return;
+    openApp(label);
+  }
+}
+
 /** The short guide printed once everything runs. */
 export function guide({ runDir, ports, binaries, placed = false }) {
+  if (binaries.C)
+    return [
+      "8th Rank · Sessions on this computer",
+      "Choose a name in each window. Open Sessions in all three.",
+      "Teacher → Start session → Copy",
+      "Student 1 and Student 2 → Paste the same code → Join session",
+      "Press Ctrl-C here to stop the three apps and the local relay.",
+    ].join("\n");
   const sameBuild = binaries.A === binaries.B;
   return [
     "",
@@ -163,7 +187,8 @@ export function guide({ runDir, ports, binaries, placed = false }) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const ports = DEFAULT_PORTS;
+  const titles = localWindows(args.sessions);
+  const ports = args.sessions ? { ...DEFAULT_PORTS, C: 8803 } : DEFAULT_PORTS;
   for (const [name, port] of Object.entries(ports))
     if (await portOpen(port))
       throw new Error(
@@ -221,13 +246,19 @@ async function main() {
         : "Voice calls: Talk shows, but the relay says voice is not available (start with --voice-keys <prefix>).",
     );
     const target = { host: "127.0.0.1", port: ports.relay };
-    const proxies = {
-      A: await startChaosProxy({ listen: ports.A, target, name: "A", seed: 1 }),
-      B: await startChaosProxy({ listen: ports.B, target, name: "B", seed: 2 }),
-    };
-    started.proxies.push(proxies.A, proxies.B);
-    const binaries = { A: binaryA, B: binaryB };
-
+    const proxies = {};
+    const binaries = {};
+    for (const label of Object.keys(titles)) {
+      const proxy = await startChaosProxy({
+        listen: ports[label],
+        target,
+        name: label,
+        seed: started.proxies.length + 1,
+      });
+      proxies[label] = proxy;
+      started.proxies.push(proxy);
+      binaries[label] = label === "A" ? binaryA : binaryB;
+    }
     const layout = screenLayout(args.screen);
     const openApp = (label) => {
       const home = join(runDir, `app-${label.toLowerCase()}`);
@@ -235,7 +266,7 @@ async function main() {
       const log = openSync(join(runDir, `app-${label.toLowerCase()}.log`), "a");
       const child = startGroup(binaries[label], [], {
         cwd: home,
-        env: appEnv(label, home, ports[label], process.env, layout?.[label] ?? null),
+        env: appEnv(titles[label], home, ports[label], process.env, layout?.[label] ?? null),
         stdio: ["ignore", log, log],
       });
       closeSync(log);
@@ -244,6 +275,10 @@ async function main() {
       started.apps[label] = app;
       child.once("exit", (code, signal) => {
         if (stopping || started.apps[label] !== app) return;
+        if (args.sessions) {
+          console.log(`${titles[label]} closed.`);
+          return;
+        }
         console.log(
           `Window ${label} closed (${signal ?? `exit ${code}`}). Open it again on the same data: pnpm online:chaos ${label} reopen`,
         );
@@ -253,6 +288,7 @@ async function main() {
 
     // One API for `pnpm online:chaos`: /A/… and /B/… go to that side's proxy; reopen and kill act on its app.
     started.control = jsonServer(async (method, path, input) => {
+      if (stopping) return { status: 409, body: { error: "Stopping" } };
       if (method === "GET" && path === "/status")
         return { status: 200, body: { A: proxies.A.status(), B: proxies.B.status(), runDir } };
       const match = /^\/(A|B)(\/.*)$/.exec(path);
@@ -279,11 +315,8 @@ async function main() {
     });
     writeFileSync(STATE_FILE, JSON.stringify({ pid: process.pid, control: ports.control, runDir }, null, 2));
 
-    openApp("A");
-    // B a little later, so A's window is the first to appear.
-    await new Promise((r) => setTimeout(r, 2_000));
-    openApp("B");
-    console.log(guide({ runDir, ports, binaries, placed: layout !== null }));
+    await launchWindows(titles, openApp, () => stopping);
+    if (!stopping) console.log(guide({ runDir, ports, binaries, placed: layout !== null }));
   } catch (err) {
     console.error(err instanceof Error ? err.message : err);
     await stop(1);

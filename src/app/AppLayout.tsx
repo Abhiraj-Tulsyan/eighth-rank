@@ -1,6 +1,7 @@
 import { AppShell, Badge, Group, Image, NavLink, ScrollArea, Text } from "@mantine/core";
 import {
   IconBulb,
+  IconChalkboard,
   IconChartLine,
   IconChess,
   IconChevronDown,
@@ -35,6 +36,7 @@ import { StatusBar } from "./StatusBar";
 type Destination =
   | "/"
   | "/online"
+  | "/sessions"
   | "/games"
   | "/analysis"
   | "/puzzles"
@@ -46,6 +48,7 @@ type Destination =
 const NAV: { to: Destination; label: string; icon: ReactNode }[] = [
   { to: "/", label: "Play", icon: <IconChess size={18} /> },
   { to: "/online", label: "Online", icon: <IconWorld size={18} /> },
+  { to: "/sessions", label: "Sessions", icon: <IconChalkboard size={18} /> },
   { to: "/games", label: "Games", icon: <IconHistory size={18} /> },
   { to: "/analysis", label: "Analysis", icon: <IconChartLine size={18} /> },
   { to: "/puzzles", label: "Puzzles", icon: <IconPuzzle size={18} /> },

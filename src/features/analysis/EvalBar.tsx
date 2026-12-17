@@ -26,7 +26,7 @@ export function evalBarState(props: Omit<EvalBarProps, "orientation">): { white:
 }
 
 /** A vertical bar: White's share from White's side of the board. */
-export function EvalBar(props: EvalBarProps) {
+export function EvalBar(props: EvalBarProps & { previous?: boolean }) {
   const { white, label } = evalBarState(props);
   const whiteAtBottom = props.orientation === "white";
   const whiteAhead = white >= 50;
@@ -37,6 +37,7 @@ export function EvalBar(props: EvalBarProps) {
       data-testid="eval-bar"
       role="meter"
       aria-label="Evaluation"
+      title={props.previous ? "Last completed evaluation" : undefined}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(white)}

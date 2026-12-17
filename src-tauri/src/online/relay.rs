@@ -231,7 +231,7 @@ pub fn receipt_text(bytes: &[u8; RECEIPT_LEN]) -> String {
 }
 
 /// A stamp floor for `resume` (contract §4.1): base64url of a receipt and
-/// the SHA-256 of its 296-byte frame (56 bytes, 75 characters).
+/// the SHA-256 of its sealed frame (56 bytes, 75 characters).
 pub fn floor_text(receipt: &[u8; RECEIPT_LEN], frame_hash: &[u8; 32]) -> String {
     let mut bytes = receipt.to_vec();
     bytes.extend_from_slice(frame_hash);

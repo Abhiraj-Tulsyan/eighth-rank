@@ -37,7 +37,7 @@ use sha2::{Digest, Sha256};
 
 use super::Role;
 use super::frame::RECEIPT_LEN;
-use super::message::{Message, OnlineMessage};
+use super::message::{BODY_LEN, Message, OnlineMessage};
 
 /// The friend's frames further ahead than this are not kept (a broken or
 /// hostile app could otherwise fill the memory).
@@ -50,7 +50,7 @@ pub struct OwnEntry {
     pub message: Message,
     /// Our acknowledgement of the friend inside this frame.
     pub ack: u64,
-    /// The sealed 296 bytes, kept until the friend's app acknowledges them.
+    /// The sealed frame, kept until the friend's app acknowledges them.
     pub frame: Option<Vec<u8>>,
     pub frame_hash: [u8; 32],
     /// The receipt with the earliest stamp, and that stamp.
@@ -690,7 +690,7 @@ pub struct SavedPeer {
 #[error("the saved online game is damaged: {0}")]
 pub struct Damaged(pub &'static str);
 
-fn body_array(body: &[u8]) -> Result<[u8; 220], Damaged> {
+fn body_array(body: &[u8]) -> Result<[u8; BODY_LEN], Damaged> {
     body.try_into().map_err(|_| Damaged("a message body"))
 }
 
@@ -896,7 +896,7 @@ mod tests {
             seq,
             message,
             ack,
-            frame: Some(vec![seq as u8; 296]),
+            frame: Some(vec![seq as u8; super::super::frame::FRAME_LEN]),
             frame_hash: [seq as u8; 32],
             receipt: stamp.map(|_| [1; 24]),
             receipt_stamp: stamp,
@@ -1393,7 +1393,7 @@ mod tests {
         log.arrive(peer(1, chat("rematch, and good luck"), 0, 100));
         log.arrive(peer(3, chat("after a gap"), 0, 300));
         let saved = log.save_unshown();
-        assert_eq!(saved.peer[0].body.len(), 220);
+        assert_eq!(saved.peer[0].body.len(), BODY_LEN);
         assert_eq!(saved.buffered.len(), 1);
         let back = GameLog::restore(&saved, Role::Creator).unwrap();
         assert_eq!(back.peer[0].message, chat("rematch, and good luck"));
@@ -1403,7 +1403,7 @@ mod tests {
         assert!(shown.peer[0].body.is_empty() && shown.buffered.is_empty());
         // Words that do not read as a chat message: damaged.
         let mut bad = saved.clone();
-        bad.peer[0].body = vec![0; 220];
+        bad.peer[0].body = vec![0; BODY_LEN];
         assert_eq!(
             GameLog::restore(&bad, Role::Creator).unwrap_err(),
             Damaged("a message")

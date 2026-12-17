@@ -64,7 +64,7 @@ function receiptData(room: string, session: number, stamp: number, frameHash: By
 
 const sha256 = async (bytes: Bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 
-/** The 24-byte receipt for a 296-byte sealed frame stamped `stamp` in this room session. */
+/** The 24-byte receipt for a sealed frame stamped `stamp` in this room session. */
 export async function signReceipt(
   secret: string,
   room: string,

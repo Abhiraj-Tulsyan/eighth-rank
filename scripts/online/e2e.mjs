@@ -41,6 +41,7 @@ const result = spawnSync(
     "--no-build",
     "e2e-app/online.test.ts",
     "e2e-app/onlineBoards.test.ts",
+    "e2e-app/onlineSessions.test.ts",
     "e2e-app/onlineVoice.test.ts",
     "e2e-app/onlineVersions.test.ts",
     ...rest,

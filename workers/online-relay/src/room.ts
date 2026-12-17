@@ -40,10 +40,10 @@
  * was not reported yet.
  */
 
+import { Classroom, SESSION_PATH } from "./classroom";
 import type { Env, RelaySocket, RoomState } from "./env";
 import {
   attemptOf,
-  BUCKET_PER_SECOND,
   BUCKET_SIZE,
   type Bytes,
   CLOSE_CODES,
@@ -71,6 +71,7 @@ import {
   type Role,
   readControl,
   readSealed,
+  refillBucket,
   refusal,
   roleIndex,
   SEAT_WAIT_MS,
@@ -256,6 +257,7 @@ function frameProblem(bytes: Bytes, role: Role | null, kind: number): StatKey {
 }
 
 export class Room {
+  private readonly classroom: Classroom;
   /** The last stamp (or session time) given, in memory; also in every attachment saved. */
   private last = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -276,12 +278,23 @@ export class Room {
   ) {
     // A text "ping" is answered by the runtime itself, without waking the room (§8).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.classroom = new Classroom(
+      ctx,
+      (body) => this.budget("start", body),
+      (body) => this.later("budget", () => this.report(body)),
+    );
     for (const ws of ctx.getWebSockets()) this.last = Math.max(this.last, readFacts(ws)?.last ?? 0);
   }
 
   // ------------------------------------------------------------ the runtime's entry points
 
   fetch(request: Request): Promise<Response> {
+    const session = SESSION_PATH.exec(new URL(request.url).pathname);
+    if (session)
+      return this.run(
+        () => this.classroom.connect(session[1] === "create"),
+        () => refusal("relay-error", {}, SUBPROTOCOL),
+      );
     return this.run(
       async () => this.carryOut(await this.connect(request)),
       () => {
@@ -293,6 +306,11 @@ export class Room {
   }
 
   webSocketMessage(ws: RelaySocket, data: string | ArrayBuffer): Promise<void> {
+    if (this.classroom.owns(ws))
+      return this.run(
+        () => this.classroom.receive(ws, data),
+        () => this.classroom.close(ws, "relay-error"),
+      );
     // The runtime's clock is the time of the last I/O: here, the message's arrival.
     const arrived = Date.now();
     return this.run(
@@ -311,6 +329,11 @@ export class Room {
   }
 
   webSocketClose(ws: RelaySocket, code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    if (this.classroom.owns(ws))
+      return this.run(
+        () => this.classroom.close(ws),
+        () => this.failedClose(),
+      );
     return this.run(
       async () => {
         await this.closed(ws, code);
@@ -321,6 +344,11 @@ export class Room {
   }
 
   webSocketError(ws: RelaySocket, _error: unknown): Promise<void> {
+    if (this.classroom.owns(ws))
+      return this.run(
+        () => this.classroom.close(ws, "relay-error"),
+        () => this.failedClose(),
+      );
     return this.run(
       async () => {
         await this.closed(ws, 1006);
@@ -721,7 +749,13 @@ export class Room {
   }
 
   /** Best effort: a lost report only makes the day's numbers a little low. */
-  private async report(used: { connections: number; messages: number; stats: Stats; end: boolean }) {
+  private async report(used: {
+    connections: number;
+    messages: number;
+    stats?: Stats;
+    end: boolean;
+    session?: string;
+  }) {
     try {
       await this.budget("report", used);
     } catch {
@@ -891,10 +925,7 @@ export class Room {
 
     // Every message is a request for the budget, even one that is dropped.
     s.f.messages += 1;
-    // A clock that went back (another machine after a restart) refills nothing, and takes nothing.
-    const elapsed = Math.max(0, now - s.f.filled);
-    s.f.tokens = Math.min(BUCKET_SIZE, s.f.tokens + (elapsed * BUCKET_PER_SECOND) / 1000);
-    s.f.filled = Math.max(now, s.f.filled);
+    refillBucket(s.f, now);
     const bytes = typeof data === "string" ? null : new Uint8Array(data);
     if (s.f.tokens < 1) {
       // Over the rate: dropped, and the app is told which frame to send again later.

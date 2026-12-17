@@ -234,7 +234,7 @@ subprotocol `eighth-rank.1`.
 | Life of an unused code | 30 min after create, or until the creator cancels (a short drop on the creator's side does not end it, §3) |
 | Join attempts per code | 3 |
 | Longest room life | 12 h after the game starts (seat tickets expire then) |
-| Frames | handshake ≤ 64 bytes (during the handshake only); sealed exactly 296 bytes, or 320 when it carries a receipt; control (JSON) ≤ 256 bytes; anything else closes the socket |
+| Frames | handshake ≤ 64 bytes (during the handshake only); sealed exactly 588 bytes, or 612 when it carries a receipt; control (JSON) ≤ 256 bytes; anything else closes the socket |
 | Rate per connection | 5 frames per second, bursts of up to 20 |
 | New connections per address | 30 a minute (Rate Limiting binding, keyed by a salted hash of the address, as the error relay does) |
 | Storage | **none** in Room. Per-connection facts (role, state, created time, attempts) live in the WebSocket's attachment (≤ 16 KB, gone when the socket closes, V3). |
@@ -437,7 +437,7 @@ the relay costs the relay one line of code and removes the disagreement.
 
 ## 7. Message format
 
-**Client to relay, sealed frame (296 bytes; version 2 since 0.7.0, 1 in 0.6.0):**
+**Client to relay, sealed frame (588 bytes; version 2 since 0.7.0, 1 in 0.6.0):**
 
 | Bytes | Field |
 |---|---|
@@ -448,14 +448,14 @@ the relay costs the relay one line of code and removes the disagreement.
 | 4–7 | game number in the room (u32) |
 | 8–15 | sequence number, per direction and game, from 1 (u64) |
 | 16–39 | nonce (24 bytes) |
-| 40–295 | ciphertext: 240 bytes of plaintext + 16-byte tag |
+| 40–587 | ciphertext: 532 bytes of plaintext + 16-byte tag |
 
 When the frame is sent again, it carries its 24-byte receipt (stamp and MAC) after
-these bytes. The relay forwards the 8-byte stamp followed by the 296 bytes. Control
+these bytes. The relay forwards the 24-byte receipt followed by the 588 bytes. Control
 messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `receipt`,
 `error`) are short JSON text frames that hold no game data.
 
-**Plaintext (240 bytes, padded with zeros):**
+**Plaintext (532 bytes, padded with zeros):**
 
 | Bytes | Field |
 |---|---|
@@ -464,7 +464,7 @@ messages between an app and the relay (`start`, `failed`, `ticket`, `peer`, `rec
 | 2–9 | highest sequence number received in order from the other side (every frame acknowledges) |
 | 10–11 | number of plies the sender has |
 | 12–19 | first 8 bytes of the SHA-256 of the sender's ordered event log |
-| 20–239 | body |
+| 20–531 | body (512 bytes) |
 
 **Types:**
 
@@ -492,7 +492,7 @@ after every move"; `src/features/online/board.ts`):
   current position**: the moves its log holds and the board after the latest
   (the starting position's, `05bd4852088c5cfd`, before any move). Rust knows no
   chess: it carries the bytes (the move's body gains 8 bytes, the sync's 10; both
-  fit the 220 body bytes) and puts the friend's latest sync position in the log
+  fit the 512 body bytes) and puts the friend's latest sync position in the log
   event (`friendBoard`).
 - **8 bytes**: two different positions share a fingerprint by chance with odds
   of 2⁻⁶⁴ (about 5 × 10⁻²⁰) per comparison; a billion compared moves would still
@@ -527,7 +527,7 @@ after every move"; `src/features/online/board.ts`):
 
 **Chat** (owner, 2026-12-12; built):
 
-- **Body:** one length byte, then the text in UTF-8 (at most 201 of the 220 body bytes; the
+- **Body:** one length byte, then the text in UTF-8 (at most 201 of the 512 body bytes; the
   rest zero). The text is at most **200 bytes** and at most **100 characters** (Unicode scalar
   values), whichever comes first, not blank, and without control characters (one line of plain
   text). Both ends check it; a body that breaks the rule (bad UTF-8, too long, empty) is refused
@@ -853,7 +853,7 @@ outputs.
 
 | Layer | What it checks |
 |---|---|
-| **Rust units** | **Codes:** every single-character mistake caught (all positions × all symbols); `I L O` aliases, case, hyphens and spaces; room/secret split. **PAKE wrapper:** same code gives the same key; a different code fails confirmation and burns the code; a man in the middle with one guess fails; identities and transcript bound. **Keys:** the four labels differ, and so do the keys per game and per direction. **Frames:** round trip; flipping any bit of header, nonce, ciphertext or tag is rejected; wrong direction, game or room rejected; every type pads to 296 bytes. **Session:** each state and transition, with time passed in. |
+| **Rust units** | **Codes:** every single-character mistake caught (all positions × all symbols); `I L O` aliases, case, hyphens and spaces; room/secret split. **PAKE wrapper:** same code gives the same key; a different code fails confirmation and burns the code; a man in the middle with one guess fails; identities and transcript bound. **Keys:** the four labels differ, and so do the keys per game and per direction. **Frames:** round trip; flipping any bit of header, nonce, ciphertext or tag is rejected; wrong direction, game or room rejected; every type pads to 588 bytes. **Session:** each state and transition, with time passed in. |
 | **Property tests** (proptest) | Decoding any bytes (frames, control JSON, codes, tickets) never panics. **Chaos simulation:** two sessions through the Rust relay model, in seeded runs that drop, delay, duplicate and reorder frames, cut and resume sockets, restart the relay, and have the friend away. At the end both logs are equal, each event applied once, and the clocks and result equal on both sides. Thousands of runs per CI job; a failing seed is printed so it can be replayed. |
 | **Fuzzing** (cargo-fuzz, nightly) | Frame, envelope, control, code and `session.handle(bytes)` targets. A weekly scheduled job runs each one for 10 minutes; they can also be run by hand. Not part of `pnpm verify`. |
 | **Relay in workerd** (the Workers Vitest integration, V24) | **Room rules (§5.2):** seats, expiry, 3 attempts, sizes, rates, the 12 h limit. **Signing:** receipts valid, tampered, from another room, or under the old secret; tickets likewise. **Forwarding:** with the original stamp; stamps strictly increasing; peer here/away notices. **Rebuild:** after the constructor runs again with existing attachments. **Rooms:** never touch storage and never write to the console. **Budget:** counts and refuses at the cap. |

@@ -7,7 +7,7 @@
  * the stop checks that no app or Stockfish of these builds is left running.
  */
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { ONLINE_APP_BINARY, onlineEngineOf } from "../scripts/online/build.mjs";
 
 export { wrongCodeFor } from "../scripts/online/codes.mjs";
@@ -57,23 +57,40 @@ export function onlineEnv(label: AnyLabel, proxyPort: number): Record<string, st
   };
 }
 
-/** Starts a relay, two proxies and two apps (by default both the online-test build); three with `third`. */
-export async function startOnline(
-  options: {
-    /** A third app, C, with its own proxy and data. */
-    third?: boolean;
-    binaryA?: string;
-    binaryB?: string;
-    connectionsPerMinute?: number;
-    seed?: number;
-    /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
-    voice?: VoiceSettings;
-    /** More environment for one app (a computer with no sound device…). */
-    env?: Partial<Record<AnyLabel, Record<string, string>>>;
-    /** The name each app's player gives at the first start (none: Skip). */
-    names?: Partial<Record<AnyLabel, string>>;
-  } = {},
-): Promise<Online> {
+interface OnlineOptions {
+  /** A third app, C, with its own proxy and data. */
+  third?: boolean;
+  binaryA?: string;
+  binaryB?: string;
+  connectionsPerMinute?: number;
+  seed?: number;
+  /** Voice settings for the relay (calls through a local stand-in for Cloudflare). */
+  voice?: VoiceSettings;
+  /** More environment for one app (a computer with no sound device…). */
+  env?: Partial<Record<AnyLabel, Record<string, string>>>;
+  /** The name each app's player gives at the first start (none: Skip). */
+  names?: Partial<Record<AnyLabel, string>>;
+}
+
+/** A timeout can end a test before its own finally block. The hook holds the
+ * ports until this test's setup and cleanup have both finished. */
+export function startOnline(options: OnlineOptions = {}): Promise<Online> {
+  const starting = launchOnline(options);
+  onTestFinished(async () => {
+    const run = await starting.catch(() => undefined);
+    await run?.stop();
+  });
+  return starting;
+}
+
+// One failed seat must not leave other seats opening or closing in the next test.
+async function allSeats(tasks: Promise<void>[]) {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+async function launchOnline(options: OnlineOptions): Promise<Online> {
   const labels: AnyLabel[] = options.third ? ["A", "B", "C"] : ["A", "B"];
   const binaries: Record<AnyLabel, string> = {
     A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
@@ -83,11 +100,13 @@ export async function startOnline(
   const stops: (() => Promise<void>)[] = [];
   // Every part is stopped even when one fails (a check that an app was left must not leave the
   // relay and the proxies running); the first failure is then thrown.
-  const stopAll = async () => {
+  let stopping: Promise<void> | undefined;
+  const stopAll = () => (stopping ??= stopParts());
+  async function stopParts() {
     const failures: unknown[] = [];
     for (const stop of stops.splice(0).reverse()) await stop().catch((err: unknown) => failures.push(err));
     if (failures.length > 0) throw failures[0];
-  };
+  }
   try {
     const relay = await startRelay({
       runDir: join(freshDataHome(), "relay"),
@@ -114,29 +133,27 @@ export async function startOnline(
     }
     const seats = {} as Record<AnyLabel, Seat>;
     stops.push(async () => {
-      await Promise.all(labels.map((l) => drivers[l].closeApp(seats[l]?.app)));
+      await allSeats(labels.map((l) => drivers[l].closeApp(seats[l]?.app)));
       await expectNothingLeft(labels.map((l) => binaries[l]));
     });
-    const apps = await Promise.all(
-      labels.map((l) =>
-        drivers[l].launchApp(
+    await allSeats(
+      labels.map(async (l) => {
+        const app = await drivers[l].launchApp(
           homes[l],
           true,
           { ...onlineEnv(l, proxies[l].port), ...options.env?.[l] },
           options.names?.[l],
-        ),
-      ),
+        );
+        seats[l] = {
+          label: l,
+          driver: drivers[l],
+          proxy: proxies[l],
+          app,
+          home: homes[l],
+          binary: binaries[l],
+        };
+      }),
     );
-    for (const [n, l] of labels.entries()) {
-      seats[l] = {
-        label: l,
-        driver: drivers[l],
-        proxy: proxies[l],
-        app: apps[n] as App,
-        home: homes[l],
-        binary: binaries[l],
-      };
-    }
     return { relay, A: seats.A, B: seats.B, C: seats.C, stop: stopAll };
   } catch (err) {
     await stopAll().catch(() => undefined);

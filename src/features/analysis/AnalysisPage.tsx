@@ -36,7 +36,6 @@ import { SafetySwitch } from "@/features/coach/SafetySwitch";
 import { freeMark, safetyView } from "@/features/coach/safetyView";
 import {
   checkedColor,
-  type Game,
   gameOutcome,
   legalDests,
   needsPromotion,
@@ -49,7 +48,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import { commands } from "@/lib/bindings";
 import classes from "./AnalysisPage.module.css";
-import { addAnalysisViewer, analysisEngine, useAnalysisStore } from "./analysis";
+import { analysisEngine, useAnalysisStore, useEngineHelp } from "./analysis";
 import { useAnalysisBoard } from "./analysisBoard";
 import { EngineLines } from "./EngineLines";
 import { EngineSettingsFields } from "./EngineSettings";
@@ -57,7 +56,7 @@ import { EvalBar } from "./EvalBar";
 import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
 import { parsePosition } from "./parsePosition";
 import { TreeMoves } from "./TreeMoves";
-import { movesTo, newTree, node, pathTo, ROOT, treeFromGame } from "./tree";
+import { gameAt, movesTo, newTree, node, ROOT, treeFromGame } from "./tree";
 
 const ROLE_LETTER: Record<Role, string> = {
   queen: "q",
@@ -168,19 +167,12 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sync, setSync] = useState(0);
-  useEffect(addAnalysisViewer, []);
 
   const here = node(tree, current);
   const pos = useMemo(() => positionFromFen(here.fen), [here.fen]);
   const ended = gameOutcome(pos);
 
-  // The engine follows the position on the board while this page is open.
-  useEffect(() => {
-    useAnalysisStore.setState({
-      board: { startFen: node(tree, ROOT).fen, moves: movesTo(tree, current), fen: here.fen },
-    });
-  }, [tree, current, here.fen]);
-  useEffect(() => () => useAnalysisStore.setState({ board: null }), []);
+  useEngineHelp(true, node(tree, ROOT).fen, movesTo(tree, current), here.fen);
 
   // "Analyse" from the Games page: open that game, then drop it from the address.
   useEffect(() => {
@@ -205,13 +197,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   }, [gameId, navigate, board.load]);
 
   // Sounds for moves on the analysis board (the line being looked at).
-  const shownGame = useMemo<Game>(
-    () => ({
-      startFen: node(tree, ROOT).fen,
-      moves: pathTo(tree, current).flatMap((id) => node(tree, id).move ?? []),
-    }),
-    [tree, current],
-  );
+  const shownGame = useMemo(() => gameAt(tree, current), [tree, current]);
   useMoveSounds(shownGame);
 
   // Arrow keys step through the moves.

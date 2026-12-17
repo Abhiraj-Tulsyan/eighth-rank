@@ -2,14 +2,13 @@
   <img src="docs/assets/logo-128.png" width="96" height="96" alt="8th Rank logo: half pawn, half queen" />
 </p>
 
-<h1 align="center">8th Rank</h1>
+<h1 align="center">8th Rank — Free, open-source chess trainer for students and teachers</h1>
 
 <p align="center">
-  <b>A free chess learning app and trainer for beginners and advanced players.</b><br/>
-  Learn the rules step by step, solve 250,000+ chess puzzles, and play Stockfish at eight levels.<br/>
-  Play online chess with up to ten friends at once, with chat and voice calls.<br/>
-  A coach tells you in plain words why a move went wrong.<br/>
-  Free and open source: no account, no ads, no tracking.
+  Learn the rules, play Stockfish at eight levels and practise with 250,000+ puzzles offline.<br/>
+  Review your games with a coach that explains mistakes in plain language.<br/>
+  Teach up to ten students in <b>Sessions</b> with a shared chessboard, private puzzles and text chat.<br/>
+  No account, ads or subscription.
 </p>
 
 <p align="center">
@@ -42,19 +41,46 @@
 - **Learning first.** For beginners and advanced players alike: lessons on the rules,
   a puzzle path, 250,000+ puzzles, a coach that explains every mistake, openings, endgames and
   championship games, all built for getting better. ([Roadmap](docs/ROADMAP.md))
-- **Play together.** Play online chess with up to ten friends at once, one game with each, with
-  chat and voice calls. No account: a game code is all it takes. A teacher can play a whole
-  class at once.
-- **Yours, offline.** Everything is stored on your computer in one file. Nothing about you or
-  your games is sent anywhere. The one thing 8th Rank fetches by itself is a small file from
-  GitHub that names the newest version, once per start and only when you are online; you can
-  switch that off in Settings.
+- **Teach a class.** Share a session code, draw an idea in Free mode, then give White and
+  Black to students in Proper mode. Set timed puzzles and decide when to share scores
+  and solutions. Class chat is text only. The app keeps no permanent session history.
+- **Play together.** Play up to ten friends online at once, each in a separate game
+  with its own clock, chat and voice call.
+- **Study offline.** Your saved games, puzzles and progress stay on your computer.
+  Online games and Sessions use a relay for encrypted messages. Both require the latest
+  version. You can turn off the startup update check in Settings.
 - **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
   Chess Zero and Maia (which plays like a human at your level), and adding any UCI engine of
   your own.
 - **Open source for good.** GPL-3.0-or-later, so it stays open source.
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
+
+## Teach a live chess lesson
+
+1. Install the [latest version](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)
+   on each computer. Open **Sessions → Start session** and share the code privately.
+   Students enter it under **Join session**.
+2. In **Free mode**, move pieces without turn restrictions. Right-drag for an arrow or
+   right-click for a circle. Students see the demonstration and can look back at either board.
+3. In **Proper mode**, use the pawn buttons beside a student's name to assign White,
+   Black or both. You can always play either colour. Students can see the move list.
+   Share evaluation and move badges separately. The top three suggestions stay private.
+
+<p align="center">
+  <img src="docs/assets/session-access-teacher.png" width="820" alt="Asha gives White to Ravi and Black to Meera on the shared board in Proper mode" />
+</p>
+
+4. In **Puzzles**, use a puzzle you made or create one during class. Set a timer for
+   1, 3, 5 or 10 minutes. Each student works privately. A solve earns 10 points and
+   each hint used costs one point, including on unfinished attempts.
+5. Reveal the solution, step through the moves and draw on the board. Publish scores
+   independently, even for earlier rounds. Save exercises you want to reuse before
+   ending the session. See [what the class can see](docs/online-privacy.md#sessions).
+
+<p align="center">
+  <img src="docs/assets/session-puzzle-annotations.png" width="820" alt="A student follows a back-rank mate with the teacher's arrow on the d-file and a circle around the king" />
+</p>
 
 ## Features
 

@@ -1,0 +1,50 @@
+/* The toolbar stays one row even in a 900px window. Leave room for
+   eight gaps and the separation before Flip. */
+.toolbar {
+  container-type: inline-size;
+}
+
+.toolbar button {
+  --size: min(34px, calc((100cqw - 48px) / 9));
+  width: var(--size);
+  min-width: var(--size);
+  height: var(--size);
+  min-height: var(--size);
+}
+
+.access {
+  flex-shrink: 0;
+}
+
+.access.access :global(.cg-wrap) {
+  width: 22px;
+  height: 22px;
+}
+
+.candidates {
+  container-type: inline-size;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.candidate {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: clamp(4px, 3cqw, 20px);
+}
+
+.candidate + .candidate {
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+}
+
+/* On small boards keep each score with its move, clear of the toolbar. */
+@container (max-width: 360px) {
+  .candidate {
+    flex-direction: column;
+    gap: 1px;
+  }
+}

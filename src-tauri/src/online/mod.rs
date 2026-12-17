@@ -34,6 +34,7 @@
 
 pub mod call;
 pub mod chat;
+pub mod classroom;
 pub mod code;
 pub mod diary;
 pub mod events;

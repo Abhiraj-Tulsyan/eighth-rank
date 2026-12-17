@@ -93,6 +93,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::user_report_about,
             commands::user_report_send,
             commands::online_gate::<R>,
+            commands::classroom_open::<R>,
+            commands::classroom_update,
+            commands::classroom_leave,
             commands::online_create::<R>,
             commands::online_join::<R>,
             commands::online_accept,
@@ -231,6 +234,16 @@ pub fn run() {
         // Only the Releases and Support pages (capabilities/default.json).
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(with_test_commands(builder.invoke_handler()))
+        // A full reload discards the page's channel and unsaved board. Hash
+        // navigation within the running app does not start a new page load.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(state) = webview.try_state::<AppState>()
+            {
+                state.classroom.reload();
+            }
+        })
         // Closing the window during online games asks first (the window
         // confirms, then calls online_close_window); the event says how many run.
         .on_window_event(|window, event| {

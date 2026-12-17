@@ -457,7 +457,7 @@ async function wsClient(port: number): Promise<Client> {
   return client;
 }
 
-const sealed = (n: number) => new Uint8Array(296).fill(n);
+const sealed = (n: number) => new Uint8Array(588).fill(n);
 
 describe("cuts at a sealed frame", () => {
   it("after send: the relay gets the frame, the app never gets the receipt, the connection ends", async () => {
@@ -471,11 +471,27 @@ describe("cuts at a sealed frame", () => {
     await until(() => app.texts.length === 2, "the receipt of the frame that is not sealed");
     app.ws.send(sealed(2));
     await until(() => server.frames.length === 3, "the relay got the cut frame");
-    expect(server.frames[2]?.length).toBe(296);
+    expect(server.frames[2]?.length).toBe(588);
     await until(() => app.closed, "the app's connection ended", CUT_GRACE_MS + 2_000);
     expect(app.texts).toHaveLength(2); // the receipts of the first two frames only
     expect(proxy.status().counters.cuts).toBe(1);
     expect(proxy.status().pendingCut).toBe(null);
+  });
+
+  it("can release a stalled student frame twice, then deliver the next one once", async () => {
+    const server = await wsRelay();
+    const proxy = await proxyTo(server.port);
+    const app = await wsClient(proxy.port);
+    const first = Buffer.alloc(592, 1);
+    const next = Buffer.alloc(592, 2);
+    proxy.stall();
+    app.ws.send(first);
+    await until(() => proxy.status().links[0]?.up.frames.bySize[592] === 1, "a complete student frame");
+    expect(server.frames).toHaveLength(0);
+    proxy.unstall({ duplicateUp: true });
+    app.ws.send(next);
+    await until(() => server.frames.at(-1)?.equals(next) ?? false, "the next frame");
+    expect(server.frames).toEqual([first, first, next]);
   });
 
   it("before send: the frame never reaches the relay, and the connection ends", async () => {
@@ -491,13 +507,16 @@ describe("cuts at a sealed frame", () => {
     expect(server.frames).toHaveLength(1);
   });
 
-  it("a resend with its receipt (320 bytes) counts as a sealed frame too", async () => {
+  it.each([
+    [592, "a session board"],
+    [612, "a resend with its receipt"],
+  ] as const)("%i bytes (%s) counts as a sealed frame too", async (size) => {
     const server = await wsRelay();
     const proxy = await proxyTo(server.port);
     const app = await wsClient(proxy.port);
     proxy.cut("before-send");
-    app.ws.send(new Uint8Array(320));
-    await until(() => app.closed, "cut at the resend");
+    app.ws.send(new Uint8Array(size));
+    await until(() => app.closed, "cut at the sealed frame");
     expect(server.frames).toHaveLength(0);
   });
 
@@ -523,7 +542,7 @@ describe("cuts at a sealed frame", () => {
     ws.send(Buffer.alloc(40, 1)); // a handshake-sized message, even compressed: passes
     await until(() => frames.length === 1, "the small message");
     proxy.cut("before-send");
-    ws.send(Buffer.from(Array.from({ length: 296 }, (_, i) => (i * 7919) % 256)));
+    ws.send(Buffer.from(Array.from({ length: 588 }, (_, i) => (i * 7919) % 256)));
     await until(() => closed, "cut at the compressed frame");
     expect(frames).toHaveLength(1);
   });
@@ -536,7 +555,7 @@ describe("cuts at a sealed frame", () => {
     app.ws.send("{}");
     await until(() => app.texts.length === 1 && server.frames.length === 1, "one exchange");
     const link = proxy.status().links[0];
-    expect(link?.up.frames).toMatchObject({ binary: 1, text: 1, bySize: { 296: 1 } });
+    expect(link?.up.frames).toMatchObject({ binary: 1, text: 1, bySize: { 588: 1 } });
     expect(link?.down.frames.text).toBe(1);
   });
 });
@@ -634,13 +653,13 @@ describe("FrameTracker", () => {
   it("skips the upgrade, then finds every frame's edges, split anywhere", () => {
     const stream = Buffer.concat([
       http,
-      frame(2, 296),
+      frame(2, 588),
       frame(1, 30),
-      frame(2, 320),
+      frame(2, 612),
       frame(9, 0),
       frame(2, 70_000),
     ]);
-    for (const step of [1, 7, 13, 296, stream.length]) {
+    for (const step of [1, 7, 13, 588, stream.length]) {
       const tracker = new FrameTracker();
       const ends: { opcode: number; length: number; at: number }[] = [];
       for (let i = 0; i < stream.length; i += step) {
@@ -649,35 +668,35 @@ describe("FrameTracker", () => {
           ends.push({ opcode: e.opcode, length: e.length, at: i + e.end });
       }
       expect(ends.map((e) => [e.opcode, e.length])).toEqual([
-        [2, 296],
+        [2, 588],
         [1, 30],
-        [2, 320],
+        [2, 612],
         [9, 0],
         [2, 70_000],
       ]);
-      expect(ends[0]?.at).toBe(http.length + 2 + 2 + 4 + 296);
+      expect(ends[0]?.at).toBe(http.length + 2 + 2 + 4 + 588);
       expect(ends[4]?.at).toBe(stream.length);
-      expect(tracker.frames).toEqual({ text: 1, binary: 3, other: 1, bySize: { 296: 1, 320: 1, 70000: 1 } });
+      expect(tracker.frames).toEqual({ text: 1, binary: 3, other: 1, bySize: { 588: 1, 612: 1, 70000: 1 } });
     }
   });
 
   it("gives where a frame's header starts, also when it began in an earlier chunk", () => {
     const tracker = new FrameTracker();
-    const stream = Buffer.concat([http, frame(1, 5), frame(2, 296)]);
+    const stream = Buffer.concat([http, frame(1, 5), frame(2, 588)]);
     const second = http.length + 2 + 4 + 5;
     tracker.push(stream.subarray(0, second + 1));
     const { starts } = tracker.push(stream.subarray(second + 1));
-    expect(starts).toEqual([{ opcode: 2, length: 296, compressed: false, headerStart: -1 }]);
+    expect(starts).toEqual([{ opcode: 2, length: 588, compressed: false, headerStart: -1 }]);
   });
 
   it("reads 16-bit and 64-bit lengths, and waits for a whole header", () => {
     expect(parseFrameHeader(Buffer.from([0x82]))).toBeNull();
-    expect(parseFrameHeader(Buffer.from([0x82, 0xfe, 0x01]))).toBeNull();
-    expect(parseFrameHeader(Buffer.from([0x82, 0x7e, 0x01, 0x28]))).toEqual({
+    expect(parseFrameHeader(Buffer.from([0x82, 0xfe, 0x02]))).toBeNull();
+    expect(parseFrameHeader(Buffer.from([0x82, 0x7e, 0x02, 0x4c]))).toEqual({
       opcode: 2,
       compressed: false,
       masked: false,
-      length: 296,
+      length: 588,
       headerLength: 4,
     });
     expect(

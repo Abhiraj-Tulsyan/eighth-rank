@@ -3,8 +3,8 @@
  * docs/online-relay-protocol.md). The Worker checks each new connection (path,
  * method, upgrade, per-address limit: /resume has one of its own, protocol
  * version, subprotocol), then hands it to its room's object. All the rest
- * happens in the Room object. The Worker keeps nothing about a room or a
- * player: one person's several games are several ordinary rooms.
+ * happens in the Room object. Successful session lookups briefly share a rate-limit
+ * key by public room number. Only the Room decides who may enter.
  *
  * The address is used only in memory, salted and hashed, as the rate limit's
  * key; it is never stored, logged or forwarded. The connection's country
@@ -16,10 +16,12 @@
  */
 
 import { Budget } from "./budget";
+import { SESSION_PATH } from "./classroom";
 import type { Env } from "./env";
 import {
   CLOSE_CODES,
   type ErrorCode,
+  MINUTE,
   OLD_VERSION,
   ROOM_PATTERN,
   refusal,
@@ -139,6 +141,10 @@ async function stats(request: Request, env: Env, url: URL): Promise<Response> {
  */
 export function createRelay() {
   let waiting: Stats = {};
+  // A cold Worker charges the first lookup to a separate per-address allowance.
+  // Once a session is found, joins use that room's allowance. Never cache misses,
+  // addresses or secrets. The Room enforces its own total across all Workers.
+  const recentSessions = new Map<string, number>();
 
   /** A refusal of the Worker's own: counted by its close code and by what it was. */
   const refuse = (code: ErrorCode, protocol: string | undefined, also: StatKey) => {
@@ -146,6 +152,60 @@ export function createRelay() {
     add(waiting, also);
     return refusal(code, {}, protocol);
   };
+
+  // Students often arrive together. Share only the signal that a first lookup
+  // finished, never its socket, response or authorization. Each student still
+  // pays for a lookup on a miss and the Room still checks every join.
+  const checking = new Map<string, Promise<void>>();
+  async function joinSession(request: Request, env: Env, room: string, protocol: string) {
+    const first = checking.get(room);
+    if (first) {
+      // Another request can disappear on disconnect. Fall back to a limited
+      // lookup if it never signals, even if its Worker context was cancelled.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        first,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 1000);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (checking.get(room) === first) checking.delete(room);
+    }
+    const known = (recentSessions.get(room) ?? 0) > Date.now();
+    let done: (() => void) | undefined;
+    let signal: Promise<void> | undefined;
+    if (!known && !first && checking.size < 1024) {
+      signal = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      checking.set(room, signal);
+    }
+    try {
+      const key = await limitKey(env, request, known ? `session:${room}` : "session-lookup");
+      if (!(await env.RATE_LIMITER.limit({ key })).success)
+        return refuse("rate-limited", protocol, LIMITED.join);
+      const response = await env.ROOM.get(env.ROOM.idFromName(`session:${room}`)).fetch(request);
+      if (response.status === 404) {
+        recentSessions.delete(room);
+        return refusal("not-found", {}, protocol);
+      }
+      if (response.status === 101) {
+        recentSessions.delete(room);
+        if (recentSessions.size >= 1024) {
+          const oldest = recentSessions.keys().next().value;
+          if (oldest) recentSessions.delete(oldest);
+        }
+        recentSessions.set(room, Date.now() + MINUTE);
+      }
+      return response;
+    } finally {
+      if (done) {
+        if (checking.get(room) === signal) checking.delete(room);
+        done();
+      }
+    }
+  }
 
   async function connect(request: Request, env: Env, url: URL): Promise<Response> {
     const path = /^\/v(\d{1,6})\/(.*)$/.exec(url.pathname);
@@ -163,6 +223,17 @@ export function createRelay() {
 
     if (!env.RATE_SALT) return refuse("not-configured", ours, "errors.notConfigured");
     const endpoint = endpointOf(rest);
+    const session = SESSION_PATH.exec(url.pathname);
+    // SESSION_PATH matches protocol 2 only. Other requests, including a
+    // malformed session join, take the ordinary connection path.
+    if (
+      session?.[1] === "join" &&
+      session[2] &&
+      ROOM_PATTERN.test(session[2]) &&
+      protocols.includes(wanted) &&
+      env.RELAY_SECRET
+    )
+      return joinSession(request, env, session[2], wanted);
     const allowed = await withinLimit(env, request, endpoint, () => add(waiting, "errors.noResumeLimiter"));
     if (!allowed) return refuse("rate-limited", ours, LIMITED[endpoint]);
     // Protocol 2 only: any other version, protocol 1 (0.6.0) too, gets the version
@@ -174,9 +245,10 @@ export function createRelay() {
     if (!protocols.includes(wanted)) {
       return answer(400, { error: `expected the subprotocol ${wanted}` });
     }
-    const target = /^(create|join|resume)\/([^/]+)$/.exec(rest);
+    const target = session ?? /^(create|join|resume)\/([^/]+)$/.exec(rest);
     if (!target?.[2] || !ROOM_PATTERN.test(target[2])) return notFound();
     if (!env.RELAY_SECRET) return refuse("not-configured", wanted, "errors.notConfigured");
+    if (session) return env.ROOM.get(env.ROOM.idFromName(`session:${target[2]}`)).fetch(request);
 
     // The room gets the connection, its country, and the counts waiting here.
     const headers = new Headers(request.headers);

@@ -2,7 +2,7 @@
 //! docs/database.md, "Puzzles you make"): a position you set up, the solution
 //! you played on it (your moves and the replies), a name and an optional note.
 //!
-//! Live lessons will load and send puzzles in this format, so it holds only
+//! Live sessions will load and send puzzles in this format, so it holds only
 //! the puzzle itself. As for every other position the app keeps (games, the
 //! puzzles from your mistakes), Rust checks only the shape of a puzzle, when
 //! it is written and again when it is read: a FEN's six fields, a line of 1 to

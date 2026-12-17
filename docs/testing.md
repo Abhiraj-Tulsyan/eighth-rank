@@ -163,8 +163,8 @@ left to each test file:
   after every test in every file. It unmounts what was rendered, puts every
   zustand store back to the state it was created with, puts every swappable
   module part back (engine transport, sound, speech, listening backends,
-  caches), clears the Tauri IPC mocks, `localStorage`, `sessionStorage` and
-  fake timers.
+  caches), clears visible and queued notifications, Tauri IPC mocks,
+  `localStorage`, `sessionStorage` and fake timers.
   - Stores are covered automatically: `__mocks__/zustand.ts` (zustand's
     documented testing setup) remembers every store as it is created.
   - Other module-level state registers its own reset with
@@ -172,8 +172,9 @@ left to each test file:
     (a `let` at the top of a module) must register a reset.**
   - `src/test/setup.ts` imports no app modules, so a test file can still
     replace a module's dependencies with `vi.mock`.
-  - `src/test/isolation.test.tsx` guards all of this: its first test leaves a
-    mess everywhere, its second fails if anything is left.
+  - Each case in `src/test/isolation.test.tsx` creates its own state, runs
+    `isolate()` and asserts that the state was cleared. The checks also run
+    individually and in shuffled order.
   - A test that starts the whole app mocks the backend with
     `mockAppCommands` (`src/test/appCommands.ts`): the commands the app sends
     by itself at start (`online_games`, `error_reports_pending`,
@@ -187,7 +188,15 @@ left to each test file:
 - **Real-app tests (`e2e-app/`):** each test launches its own app on a new,
   empty data folder and closes it afterwards (`launchApp()`, `closeApp()`). A
   test that needs a game plays one itself; `restartApp()` restarts on the same
-  folder within one test.
+  folder within one test. A screenshot and a session shutdown each have a
+  ten-second limit. Delayed cleanup may stop only its own driver. Before the
+  next test, cleanup waits for the driver to exit and checks that both local
+  ports can be bound again. A closing socket can already refuse connections
+  while still preventing a new driver from taking its port. Online tests
+  wait for every seat to finish starting before cleanup, including when a
+  different seat failed. A test-finished hook waits for cleanup even if the
+  test timed out. The virtual audio tests watch their players and recorders
+  from launch and stop any that remain before the next test.
 - **Real-app tests on macOS (`e2e-mac/`):** likewise, a new app on a new data
   folder per test (`launchApp()`, `closeApp()`), and the test fails if the app
   or its Stockfish is still running after it is closed.

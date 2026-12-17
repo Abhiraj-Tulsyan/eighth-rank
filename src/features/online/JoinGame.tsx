@@ -3,7 +3,7 @@ import { useState } from "react";
 import { timeControlKind, timeControlName } from "@/features/game/clock";
 import type { Color } from "@/features/game/game";
 import { BoardName } from "./CreateGame";
-import { formatCode, normalizeCode, readCode } from "./code";
+import { readCode, shownAsTyped } from "./code";
 import type { GameSetup } from "./log";
 import { canTryAgain, codeHint, endMessage } from "./messages";
 import classes from "./Online.module.css";
@@ -14,12 +14,6 @@ import { SupportButton } from "./SupportButton";
 export function invitationText(setup: GameSetup, you: Color, friendName: string | null = null): string {
   const game = `${timeControlName(setup.timeControl)}, you play ${you === "white" ? "White" : "Black"}`;
   return friendName ? `${friendName}'s game: ${game}` : game;
-}
-
-/** The code as typed, grouped by four as it is shown on the friend's screen. */
-function shownAsTyped(input: string): string {
-  const symbols = normalizeCode(input);
-  return symbols.length <= 12 ? formatCode(symbols) : input.toUpperCase();
 }
 
 function CodeForm() {

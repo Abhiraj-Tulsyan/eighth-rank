@@ -1,7 +1,7 @@
 /**
  * Cloudflare's own measures (docs/online-relay-protocol.md §11.5 and §6): the
  * Budget's alarm asks Cloudflare's GraphQL Analytics API two questions every 5
- * minutes while a game or a call runs.
+ * minutes while a game, teaching session or call runs.
  *
  * - **The voice egress** (the plan: docs/voice-channel-plan.md §5.2): the bytes
  *   Realtime sent (`callsUsageAdaptiveGroups`, the SFU, plus

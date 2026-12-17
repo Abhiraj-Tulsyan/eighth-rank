@@ -1,0 +1,56 @@
+.scroll {
+  overflow: auto;
+  max-height: min(54dvh, 29rem);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.table {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.table tr {
+  --row: var(--mantine-color-body);
+}
+
+.table thead tr {
+  --row: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+}
+
+.table tr[data-me] {
+  --row: light-dark(var(--mantine-color-yellow-1), var(--mantine-color-dark-4));
+}
+
+.table :is(th, td) {
+  background: var(--row);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.table :is(th, td):nth-child(2) {
+  position: sticky;
+  left: 0;
+  box-shadow: 1px 0 var(--mantine-color-default-border);
+}
+
+.table :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  box-shadow: -1px 0 var(--mantine-color-default-border);
+}
+
+.table td:is(:nth-child(2), :last-child) {
+  z-index: 1;
+}
+
+.table th:is(:nth-child(2), :last-child) {
+  z-index: 3;
+}

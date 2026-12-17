@@ -12,6 +12,159 @@ so their TypeScript types are generated into `src/lib/bindings.ts`
 `number`). The type names below are the generated ones. Errors are the usual `CommandError` `{ kind, message }`; online play
 adds the kind `"online"`.
 
+## Sessions (0.9.0, in development)
+
+The Sessions page keeps one teaching session in memory across navigation.
+A full reload drops the connection and cancels any pending start. There is
+no session history. Leaving clears round data and scores. Only explicitly
+saved puzzles go into the teacher's personal puzzle library. Update
+dialogs and installation wait while connecting or in a session.
+The underlying exchange is described in [the relay contract](online-relay-protocol.md#55-teaching-sessions).
+
+- `classroom_open({id, code, position}, onEvent)` runs the online version check.
+  Both creating and joining require the latest version. The app can reuse a
+  successful check for ten minutes, just as it does for Online games.
+  When a fresh check is due, a failed check blocks both actions.
+  A null code starts a room with the supplied board. A student supplies a code
+  and waits for the teacher's board. The window chooses a new id for each open
+  so late events and commands cannot affect a later session.
+- `created {code}` opens the teacher's copy dialog. **Done** hides the code
+  until the teacher clicks **Show code**. `view {me, people, position, annotations}`
+  shows the authenticated roster, with id 0 for the teacher. Students apply the
+  snapshot. Teachers keep their local board across roster changes.
+- `classroom_update(id, {board: position})` publishes the teacher's board.
+  Each snapshot carries `fen`, its 16-digit `fingerprint`, `last`, `line`, `flipped`,
+  `proper`, `fivefold`, `bar`, `score`, `quality` and `control`. Free mode accepts
+  arbitrary placements and up to two last-change squares. Proper mode uses
+  a full FEN and the last UCI move, if any. The teacher plays both sides
+  in turn using the Analysis move tree. The selected path from the start
+  is `line`, a space-separated string of UCI moves, empty on Free and at
+  the start of Proper. Students replay it, check the final FEN and last
+  move, then show the path in standard notation without navigation controls.
+  Students can see the result of a fivefold repetition from the flag alone.
+  Each mode retains its own history, orientation and drawings on the teacher's
+  device. Students keep the latest position for each tab in memory.
+- In Proper mode, `control` contains the seat numbers for `white` and `black`
+  and a `revision`. Zero means the teacher. With no student assigned or on
+  Free mode, `control` is null. The teacher can always play the side to move.
+  A student leaving releases their colour or colours. Reset releases both.
+- A student's `classroom_update(id, {propose: {uci, fingerprint, revision}})`
+  reaches the teacher as `proposed {id, proposal}`. Here the event id is
+  the authenticated seat. The teacher's app checks membership, turn, permission,
+  revision, position and legality before advancing the same game used for
+  teacher moves. Students wait for the confirmed position. When Free is
+  live, `classroom_update(id, {background: position})` sends the updated
+  Proper board as `previous` without switching tabs or changing Free drawings.
+- Proper mode reuses the analysis engine on the teacher's computer. Only
+  completed scores and move badges are eligible for sharing. Each switch
+  starts off. A new move travels immediately. While its score is pending,
+  each visible bar keeps its last completed evaluation with the original
+  side to move. Hiding the bar clears that display value.
+  With the bar off, `bar` is false and `score` is null. With
+  feedback off, `quality` is null. The teacher can see up to three suggested
+  moves locally. They never appear in a snapshot. Playing a different legal
+  move after stepping back replaces the old continuation in Sessions.
+  Selecting a move or replaying it preserves Forward. Reset clears the Proper
+  tree and its drawings. Leaving the session clears the sharing choices.
+- A late join can receive `previous {position, annotations}` for the other tab
+  before the first `view`. The window validates both positions and opens on
+  the teacher's current tab. An unused tab starts in the initial position.
+  The green dot follows the teacher. Selecting the other tab is local and
+  keeps the teacher's updates in the background. Automatic following resumes
+  when teacher and student are on the same tab again.
+- `classroom_update(id, {annotations})` sends up to 12 teacher arrows and circles
+  as packed numbers. Only completed changes are sent, in order with board changes.
+  Students can only watch in Free mode. Only the teacher has the board tools.
+- The session puzzle editor has its own draft. **Made by you** supplies a copy
+  of the FEN and solution. Only **Save in your puzzle** writes a puzzle, via
+  the existing create command. The draft and the round disappear on leave.
+- A student sends `classroom_update(id, {attempt})` with a round number, step,
+  sequence number and a move or hint request. Rust delivers the authenticated
+  seat with the teacher's `attempt` event. The teacher app checks it against
+  that seat's game, hint permission and the round deadline.
+- Only the teacher sends `classroom_update(id, {puzzle: {to, notice}})`.
+  The named seat receives a `puzzle` event. The app sends one copy per
+  student for shared changes. Private answers and hints have one recipient.
+  The teacher can publish results independently of stepping through the solution.
+  The teacher's app keeps each finished position, solution, correct move count,
+  mistakes, hints and solve time in memory. It can publish the results for any
+  completed round. Student totals include only published scores. A late join
+  receives a recap per round with private scores and unrevealed solutions
+  omitted. Missed rounds show **Joined later** and 0 once published.
+  Leaving and rejoining creates a fresh seat even if the name matches.
+  After revealing the solution, the teacher can use ← and → to step, or
+  Home and End to jump. Students follow the selected position and see up to
+  12 teacher drawings until the next step. They can independently replay
+  revealed solutions in the puzzle scoreboard.
+- `classroom_update(id, {chat: {to, text}})` sends a group message when
+  `to` is null. A private message goes to the teacher (0) or from the
+  teacher to one student. A `chat` event confirms delivery to the conversation.
+  Only the teacher can send `{mute: true}` or `{mute: false}`. A `muted` event
+  updates group posting rights. A `chatFailed` event reports a rejected message
+  to its sender. Each conversation keeps up to 200 lines in memory.
+- Students get a three-second alert and the Online chime when their playing
+  colours or hint permissions change, a puzzle starts, they solve it, the round
+  ends, or the teacher reveals the solution or publishes results. Alerts come
+  from accepted changes on the student device. They use the existing sound
+  settings and require no extra messages. Duplicate updates and stepping
+  through an already revealed solution do not repeat the chime.
+- Names stay fixed from connection until departure. `online_my_name` only updates games. `classroom_leave(id)` disconnects.
+  An unexpected disconnect or refusal delivers `ended {message}`.
+
+For a manual local check, `pnpm online:local --sessions` launches three isolated
+profiles on one local Worker. Each person chooses their name and opens Sessions.
+Start in one window and use the same code to join in the other two.
+Draw on the Free board. Switch to Proper mode, play 1.e4 e5, step back and
+play 1...c5. Both students should see just 1.e4 c5, with c5 highlighted.
+At the bottom right, Show code should reopen the teacher's invitation. Students
+have Leave session in place of End session. In one student window
+click Free mode to see the original drawing. Play 2.Nf3 as the teacher. Only
+the second student should see the move immediately. In the first student
+window click Proper mode to catch up.
+
+Turn on **Top 3 moves**. Only the teacher sees the suggestions, below the board.
+Check that the teacher is first in each list, with no pawns. Each student
+should see their own name marked (Me) on a yellow background in the second row.
+
+Reset the board. Click the white pawn beside the first student and the black
+pawn beside the second. Each student should get a three-second notice and
+see their colour below the Proper board after the notice disappears.
+Have them play 1.e4 c5 and check all three boards.
+Switch the teacher to Free, select Proper on both student windows and play
+2.Nf3 d6. The teacher should see that line on returning to Proper.
+
+Open **Puzzles** in Sessions and choose **Create puzzle**. Load
+`3r2k1/5ppp/8/8/8/4R3/5PPP/6K1 b - - 0 30` as the FEN. Play
+30...Rd1+ 31.Re1 Rxe1# and choose **Use puzzle**. Both students should
+still see their earlier boards. Set the goal to Find checkmate and start.
+Enable hints for one student. Two presses should mark d8 and show the
+arrow to d1 on that student's board alone. Play Rd1+ and check that White
+replies Re1 automatically. The other student should still have the initial
+position. Finish with Rxe1# and check that only the solver and teacher see
+the result. Use **End round** below the board. Check that the solver has
+8 points and the other student has 0 using **View results**. Close the table
+and click **Publish results**. Check the names, ranks and scores on both
+students' screens. Higher totals come first. Equal totals share the same
+rank, so two students tied for first are followed by third place.
+Press Escape, reveal and step through the solution. Use **New puzzle**
+and check that hints and attempts reset while session totals carry forward.
+Finish a second puzzle without publishing. Start a third, open **Puzzle
+scoreboard** and publish the second. Students can see the new totals and
+keep solving the third. Students can replay only the first solution. In
+**All puzzles**, pick the second puzzle as teacher, check its details and
+click **Reveal to students**. Students can now replay it too. Verify that
+the third puzzle stays playable after closing the scoreboard.
+
+Open **Group chat** in all three windows. Send a group message and turn on
+**Mute group chat** as teacher. Students should still receive announcements.
+Use the chat icon beside the teacher to send a private question. Reply as the
+teacher. Check that neither message appears for the other student. Unmute and
+send another group message.
+
+Run `pnpm e2e:online -t "Teacher and student sessions"` to check the desktop
+workflows in `e2e-app/onlineSessions.test.ts`. The tests start the Worker locally
+with temporary keys. Contributors need no Cloudflare account or deployed relay.
+
 ## Several games at once (0.8.0)
 
 Rust runs up to **10 online games at once** (docs/online-multi-game-plan.md),

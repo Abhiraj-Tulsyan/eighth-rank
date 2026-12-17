@@ -62,7 +62,7 @@ const MICROPHONE_2 = "eighth-rank-test-microphone-2";
 const SPEAKER_2 = "eighth-rank-test-speaker-2";
 const FEED_3 = "eighth-rank-test-mic3-feed";
 const MICROPHONE_3 = "eighth-rank-test-microphone-3";
-const TOOLS = ["pipewire", "wireplumber", "wpctl", "pw-play", "pw-record", "pw-link"];
+const TOOLS = ["pipewire", "wireplumber", "wpctl", "pw-play", "pw-record", "pw-link", "pw-dump"];
 
 const command = process.argv.slice(2);
 if (command.length === 0) {
@@ -109,6 +109,12 @@ context.properties = {
     mem.allow-mlock = false
     default.clock.rate = 48000
     default.clock.allowed-rates = [ 48000 ]
+    # Keep the private graph at the 512 frames a call uses on Ubuntu 24.04.
+    # When inputs open and close, resizing the graph can leave pw-play 1.0.5
+    # feeding silence even though it is still running and linked (issue #37).
+    default.clock.quantum = 512
+    default.clock.min-quantum = 512
+    default.clock.max-quantum = 512
     link.max-buffers = 16
     log.level = 2
 }

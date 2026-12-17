@@ -17,6 +17,23 @@ The secret part of the game code never leaves your two computers. The relay's co
 repository ([`workers/online-relay/`](../workers/online-relay/)), so anyone can check all of
 this. How it works in detail: [online-play.md](online-play.md).
 
+## Sessions
+
+A session code lets someone join a live class. Send it only to invited students.
+The class sees your chosen name or a default label, the participant list, assigned
+colours, the shared boards and group messages. A private message goes between
+one student and the teacher. Muting group replies still permits those messages.
+
+Puzzle attempts and hint requests go to the teacher. Other students can see a
+round's names, results and details only after the teacher publishes scores.
+Revealing a solution is a separate choice. Anyone who joins later can see
+published results and revealed solutions while the session is open.
+
+The app keeps the session in memory. Leaving removes the local copy. It does
+not recall messages or results already shared with others. Ending the session
+closes the room. There is no saved class transcript or attendance history.
+A puzzle the teacher explicitly saves stays in the teacher's local puzzle collection.
+
 ## Voice calls
 
 A call starts only when you press **Talk** and your friend presses **Accept** (or you both press

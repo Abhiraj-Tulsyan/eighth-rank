@@ -92,6 +92,19 @@ describe("Board", () => {
 });
 
 describe("square drawings, square presses and coordinates", () => {
+  it("keeps supplied annotations visible when switching to and from view-only", async () => {
+    const board = props({ interactive: false, annotations: [{ orig: "d5", dest: "d6", brush: "green" }] });
+    const { rerender } = renderWithMantine(<Board {...board} />);
+    const arrow = () => screen.getByTestId("board").querySelector("svg.cg-shapes line");
+    await waitFor(() => expect(arrow()).not.toBeNull());
+    rerender(<Board {...board} viewOnly />);
+    expect(wrap()).not.toHaveClass("manipulable");
+    await waitFor(() => expect(arrow()).not.toBeNull());
+    rerender(<Board {...board} />);
+    expect(wrap()).toHaveClass("manipulable");
+    await waitFor(() => expect(arrow()).not.toBeNull());
+  });
+
   it("draws SVG on squares under the pieces, and replaces them", async () => {
     const svg = (square: "e4" | "d5") => ({
       square,

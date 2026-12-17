@@ -1080,7 +1080,9 @@ test.describe("Parallel view", () => {
     await expect(tile(page, "Tuesday").getByTestId("online-tile-state")).toHaveText("Your move");
     await fromMenu(page, tile(page, "Tuesday"), "online-resign");
     const question = page.getByRole("dialog", { name: "Resign this game?" });
-    await expect(question).toBeVisible();
+    // WebKit can click a visible button while the confirmation is still
+    // sliding down. The fade finishes with the slide in both dialogs.
+    await expect(question).toHaveCSS("opacity", "1");
     await question.getByRole("button", { name: "Resign" }).click();
     await expect(tile(page, "Tuesday").getByTestId("online-result")).toHaveText(
       "Your friend won: You resigned · 0-1",
@@ -1124,10 +1126,9 @@ test.describe("Parallel view", () => {
     await fromMenu(page, tile(page, "Mira"), "online-leave");
     // (Each tile keeps its own closed question's outer element on the page: count the open ones.)
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await page
-      .getByRole("dialog", { name: /^Leave the game\?/ })
-      .getByRole("button", { name: "Stay" })
-      .click();
+    const leave = page.getByRole("dialog", { name: /^Leave the game\?/ });
+    await expect(leave).toHaveCSS("opacity", "1");
+    await leave.getByRole("button", { name: "Stay" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await tile(page, "Tuesday").getByRole("button", { name: "Leave" }).click();
     await expect(page.getByTestId("online-tile-name")).toHaveText(["Rahul 2", "Mira"]);

@@ -2,35 +2,35 @@
 //! All integers big-endian.
 //!
 //! **Handshake frame** (5–64 bytes, forwarded unchanged during a join):
-//! version `1`, kind `1`, sender (`0` creator, `1` joiner), the join attempt
+//! version `2`, kind `1`, sender (`0` creator, `1` joiner), the join attempt
 //! (`1`–`3`, from `joined` / `peer joining`), then the payload: a step byte
 //! (`1` SPAKE2 message, `2` confirmation) and its bytes (33 or 32).
 //!
-//! **Sealed frame** (exactly 296 bytes):
+//! **Sealed frame** (exactly 588 bytes):
 //!
 //! | Bytes | Field |
 //! |---|---|
-//! | 0 | version `1` |
+//! | 0 | version `2` |
 //! | 1 | kind `2` |
 //! | 2 | sender |
 //! | 3 | reserved `0` |
 //! | 4–7 | game number in the room (`u32`, from 1) |
 //! | 8–15 | sequence number (`u64`, per direction and game, from 1; `0` for a `sync`, which is not logged; below 2⁵³) |
 //! | 16–39 | nonce (24 random bytes) |
-//! | 40–295 | XChaCha20-Poly1305 ciphertext of the 240-byte plaintext, then the 16-byte tag |
+//! | 40–587 | XChaCha20-Poly1305 ciphertext of the 532-byte plaintext, then the 16-byte tag |
 //!
 //! The associated data is the 40-byte header followed by the room's five
 //! symbols, so a frame from another room, game, direction or position does
 //! not open. The key is the game's key for the sender's direction (`keys.rs`).
 //!
-//! **Plaintext** (240 bytes): type, flags, the highest sequence number received
+//! **Plaintext** (532 bytes): type, flags, the highest sequence number received
 //! in order from the other side (`u64`: every frame acknowledges), the number of
 //! moves in the log (`u16`), the first 8 bytes of the log hash, and the
-//! 220-byte body (`message.rs`).
+//! 512-byte body (`message.rs`).
 //!
-//! **Stamped frame** (relay → app, 320 bytes): the frame's receipt (the
-//! relay's stamp, `u64` ms, and a 16-byte MAC), then the 296-byte frame.
-//! **Resend** (app → relay, 320 bytes): the frame, then its 24-byte receipt.
+//! **Stamped frame** (relay → app, 612 bytes): the frame's receipt (the
+//! relay's stamp, `u64` ms, and a 16-byte MAC), then the 588-byte frame.
+//! **Resend** (app → relay, 612 bytes): the frame, then its 24-byte receipt.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -42,7 +42,7 @@ use super::{MAX_SEQ, PROTOCOL_VERSION, Role};
 pub const HEADER_LEN: usize = 40;
 pub const NONCE_LEN: usize = 24;
 pub const TAG_LEN: usize = 16;
-pub const PLAINTEXT_LEN: usize = 240;
+pub const PLAINTEXT_LEN: usize = 20 + BODY_LEN;
 pub const FRAME_LEN: usize = HEADER_LEN + PLAINTEXT_LEN + TAG_LEN;
 pub const STAMP_LEN: usize = 8;
 pub const RECEIPT_LEN: usize = 24;
@@ -189,7 +189,7 @@ impl Header {
         h
     }
 
-    /// Reads the header of a 296-byte frame.
+    /// Reads the header of a 588-byte frame.
     pub fn read(frame: &[u8]) -> Result<Header, FrameError> {
         if frame.len() != FRAME_LEN {
             return Err(FrameError::WrongSize(frame.len()));
@@ -310,7 +310,7 @@ pub fn seal_with_nonce(
                 aad: &aad(&h, room),
             },
         )
-        .expect("a 240-byte plaintext always seals");
+        .expect("a 532-byte plaintext always seals");
     let mut f = [0u8; FRAME_LEN];
     f[..HEADER_LEN].copy_from_slice(&h);
     f[HEADER_LEN..].copy_from_slice(&sealed);
@@ -347,7 +347,7 @@ pub fn seal(
     )
 }
 
-/// Opens a 296-byte frame whose header was read with [`Header::read`].
+/// Opens a 588-byte frame whose header was read with [`Header::read`].
 pub fn open(key: &[u8; 32], room: &Room, frame: &[u8]) -> Result<(Header, Plaintext), FrameError> {
     let header = Header::read(frame)?;
     let mut h = [0u8; HEADER_LEN];
@@ -501,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_frame_is_296_bytes_with_the_designs_header() {
+    fn a_sealed_frame_is_588_bytes_with_the_designs_header() {
         let header = Header {
             sender: Role::Joiner,
             game: 0x0102_0304,
@@ -509,7 +509,7 @@ mod tests {
             nonce: [0x55; 24],
         };
         let f = seal_with_nonce(&[1; 32], &room(), header, &plaintext(&mv()));
-        assert_eq!(f.len(), 296);
+        assert_eq!(f.len(), 588);
         // Protocol 2: every move and sync carries the board's fingerprint.
         assert_eq!(&f[..4], &[2, 2, 1, 0]);
         assert_eq!(&f[4..8], &[1, 2, 3, 4]);
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(&f[16..40], &[0x55; 24]);
         // The rest is ciphertext: the plaintext's bytes do not show.
         let p = plaintext(&mv()).write();
-        assert_ne!(&f[40..280], &p[..]);
+        assert_ne!(&f[40..FRAME_LEN - TAG_LEN], &p[..]);
     }
 
     #[test]
@@ -547,14 +547,17 @@ mod tests {
     fn the_plaintext_layout_is_the_designs() {
         let p = Plaintext::new(&mv(), FLAG_GAP, 0x0102030405060708, 0x0A0B, [7; 8]).unwrap();
         let w = p.write();
-        assert_eq!(w.len(), 240);
+        assert_eq!(w.len(), 532);
         assert_eq!(w[0], 0x10);
         assert_eq!(w[1], FLAG_GAP);
         assert_eq!(&w[2..10], &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(&w[10..12], &[0x0A, 0x0B]);
         assert_eq!(&w[12..20], &[7; 8]);
         assert_eq!(Plaintext::read(&w).unwrap(), p);
-        assert_eq!(Plaintext::read(&w[..239]), Err(FrameError::Plaintext));
+        assert_eq!(
+            Plaintext::read(&w[..w.len() - 1]),
+            Err(FrameError::Plaintext)
+        );
     }
 
     #[test]
@@ -602,7 +605,10 @@ mod tests {
         assert_eq!(with(1, 1), Err(FrameError::Kind(1)));
         assert_eq!(with(2, 2), Err(FrameError::Sender(2)));
         assert_eq!(with(3, 1), Err(FrameError::Reserved));
-        assert_eq!(Header::read(&f[..295]), Err(FrameError::WrongSize(295)));
+        assert_eq!(
+            Header::read(&f[..f.len() - 1]),
+            Err(FrameError::WrongSize(587))
+        );
         let mut big_seq = f;
         big_seq[8] = 0x00;
         big_seq[9] = 0x20; // 2^53
@@ -667,13 +673,13 @@ mod tests {
 
     #[test]
     fn stamped_frames_carry_their_receipt_first() {
-        // Contract §3.3: stamp (8), MAC (16), then the 296-byte frame.
+        // Contract §3.3: stamp (8), MAC (16), then the 588-byte frame.
         let p = plaintext(&mv());
         let f = seal(&[1; 32], &room(), Role::Joiner, 1, 2, &p);
         let mut stamped = 1_765_400_012_345u64.to_be_bytes().to_vec();
         stamped.extend([0xAB; 16]);
         stamped.extend_from_slice(&f);
-        assert_eq!(stamped.len(), 320);
+        assert_eq!(stamped.len(), 612);
         let mut receipt = [0xAB; 24];
         receipt[..8].copy_from_slice(&1_765_400_012_345u64.to_be_bytes());
         assert_eq!(
@@ -696,7 +702,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
         #[test]
-        fn reading_any_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..400)) {
+        fn reading_any_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..STAMPED_LEN + 32)) {
             let _ = read_incoming(&bytes);
             let _ = Header::read(&bytes);
             let _ = open(&[3; 32], &room(), &bytes);

@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { notifications } from "@mantine/notifications";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -17,6 +18,7 @@ const { resetAllStores } = (await import("zustand")) as unknown as { resetAllSto
  */
 export function isolate(): void {
   cleanup(); // unmount what a test rendered: its effects and listeners go with it
+  notifications.clean(); // Mantine retains both visible and queued messages after unmount.
   resetAllStores();
   resetModuleState(); // swappable backends back to the real ones, caches emptied
   clearMocks(); // the Tauri IPC mocks a test installed

@@ -116,14 +116,18 @@ export function StepControls({
   total,
   onPly,
   onFlip,
+  tooltipPosition,
+  children,
 }: {
   ply: number;
   total: number;
   onPly(ply: number): void;
   onFlip?: () => void;
+  tooltipPosition?: "top" | "bottom";
+  children?: ReactNode;
 }) {
   const step = (label: string, icon: ReactNode, target: number, disabled: boolean) => (
-    <Tooltip label={label} openDelay={400}>
+    <Tooltip label={label} openDelay={400} position={tooltipPosition}>
       <ActionIcon
         variant="default"
         size="lg"
@@ -136,18 +140,19 @@ export function StepControls({
     </Tooltip>
   );
   return (
-    <Group gap={6} justify="center">
+    <Group gap={children ? 4 : 6} justify="center">
       {step("First move", <IconChevronsLeft size={18} />, 0, ply <= 0)}
       {step("Back", <IconChevronLeft size={18} />, ply - 1, ply <= 0)}
       {step("Forward", <IconChevronRight size={18} />, ply + 1, ply >= total)}
       {step("Last move", <IconChevronsRight size={18} />, total, ply >= total)}
       {onFlip && (
-        <Tooltip label="Flip board" openDelay={400}>
+        <Tooltip label="Flip board" openDelay={400} position={tooltipPosition}>
           <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={onFlip} ml="sm">
             <IconArrowsUpDown size={18} />
           </ActionIcon>
         </Tooltip>
       )}
+      {children}
     </Group>
   );
 }

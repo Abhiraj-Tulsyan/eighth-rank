@@ -17,7 +17,10 @@ import {
   boardPlacement,
   clickMove,
   clickSquare,
+  dragFromPalette,
   dragMove,
+  dragOffBoard,
+  editorBoardProblems,
   greenArrows,
   openApp,
   squaresMarked,
@@ -45,58 +48,6 @@ async function openMadeByYou(page: Page, query = ""): Promise<void> {
   await expect(page.getByRole("tab", { name: "Made by you" })).toHaveAttribute("aria-selected", "true");
 }
 
-/** Centre of a square of the board shown, honouring its orientation. */
-async function squareCenter(page: Page, square: string): Promise<{ x: number; y: number }> {
-  const board = page.getByTestId("board");
-  const box = await board.boundingBox();
-  if (!box) throw new Error("board is not visible");
-  const flipped = (await board.getAttribute("data-orientation")) === "black";
-  const file = square.charCodeAt(0) - 97;
-  const rank = Number(square[1]) - 1;
-  const size = box.width / 8;
-  return {
-    x: box.x + ((flipped ? 7 - file : file) + 0.5) * size,
-    y: box.y + ((flipped ? rank : 7 - rank) + 0.5) * size,
-  };
-}
-
-/** Lets the page draw two frames (chessground moves a dragged piece in animation frames). */
-async function nextFrames(page: Page): Promise<void> {
-  await page.evaluate(
-    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-  );
-}
-
-/** Drags a piece from a palette ("White king") onto a square, as a person does. */
-async function dragOn(page: Page, piece: string, square: string): Promise<void> {
-  const source = await page.getByRole("button", { name: piece, exact: true }).boundingBox();
-  if (!source) throw new Error(`no ${piece} in the palettes`);
-  const from = { x: source.x + source.width / 2, y: source.y + source.height / 2 };
-  const to = await squareCenter(page, square);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
-  await nextFrames(page);
-  await page.mouse.move(to.x, to.y, { steps: 4 });
-  await nextFrames(page);
-  await page.mouse.up();
-}
-
-/** Drags the piece on `square` off the board (onto the panel). */
-async function dragOff(page: Page, square: string): Promise<void> {
-  const from = await squareCenter(page, square);
-  const away = await panel(page).boundingBox();
-  if (!away) throw new Error("no panel");
-  const to = { x: away.x + away.width / 2, y: away.y + away.height - 40 };
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
-  await nextFrames(page);
-  await page.mouse.move(to.x, to.y, { steps: 4 });
-  await nextFrames(page);
-  await page.mouse.up();
-}
-
 /** The board part of the editor's FEN (what is on the board now). */
 const boardFen = (page: Page) => page.getByTestId("board");
 
@@ -117,6 +68,30 @@ test.describe("the editor's picked piece", () => {
   }
 });
 
+test("at the smallest window (900 × 600) the editor's piece rows and buttons fit under its board, none cut", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await openMadeByYou(page);
+  await page.getByRole("button", { name: "New puzzle" }).click();
+  expect(await editorBoardProblems(page)).toEqual([]);
+});
+
+test("undoes removing, moving and placing a piece while setting up a puzzle", async ({ page }) => {
+  await openMadeByYou(page);
+  await page.getByRole("button", { name: "New puzzle" }).click();
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeDisabled();
+  await dragFromPalette(page, "White king", "g1");
+  await dragMove(page, "g1", "g2");
+  await dragOffBoard(page, "g2", panel(page));
+  await expect(boardFen(page)).toHaveAttribute("data-fen", "8/8/8/8/8/8/8/8");
+  for (const fen of ["8/8/8/8/8/8/6K1/8", "8/8/8/8/8/8/8/6K1", "8/8/8/8/8/8/8/8"]) {
+    await undo.click();
+    await expect(boardFen(page)).toHaveAttribute("data-fen", fen);
+  }
+  await expect(undo).toBeDisabled();
+});
 test.describe("create your own puzzle", () => {
   test("set up by dragging, record the solution, name it, save, see it listed, try it, edit it, delete it", async ({
     page,
@@ -132,8 +107,8 @@ test.describe("create your own puzzle", () => {
     const next = page.getByRole("button", { name: "Next: play the solution" });
     await expect(next).toBeDisabled();
 
-    await dragOn(page, "White king", "g1");
-    await dragOn(page, "Black king", "h8");
+    await dragFromPalette(page, "White king", "g1");
+    await dragFromPalette(page, "Black king", "h8");
     await expect(boardFen(page)).toHaveAttribute("data-fen", "7k/8/8/8/8/8/8/6K1");
     // Two bare kings: no checkmate is possible (5.2.2).
     await expect(problems(page)).toHaveText(
@@ -141,11 +116,11 @@ test.describe("create your own puzzle", () => {
     );
 
     // A pawn on the last rank is refused (3.7.5); dragged off the board, it is gone.
-    await dragOn(page, "White pawn", "a8");
+    await dragFromPalette(page, "White pawn", "a8");
     await expect(problems(page)).toContainText(
       "Pawns never stand on the first or the last rank: move the pawn on a8.",
     );
-    await dragOff(page, "a8");
+    await dragOffBoard(page, "a8", panel(page));
     await expect(boardFen(page)).toHaveAttribute("data-fen", "7k/8/8/8/8/8/8/6K1");
 
     // Picked, a piece goes on the squares clicked.
@@ -161,7 +136,7 @@ test.describe("create your own puzzle", () => {
     await expect(blackPawn).toHaveAttribute("aria-pressed", "false");
 
     // A rook dragged on, then moved on the board.
-    await dragOn(page, "White rook", "b1");
+    await dragFromPalette(page, "White rook", "b1");
     await dragMove(page, "b1", "a1");
     await expect(boardFen(page)).toHaveAttribute("data-fen", "7k/6pp/8/8/8/8/8/R5K1");
     await expect(page.getByTestId("editor-ready")).toHaveText("The position is ready.");
@@ -384,8 +359,8 @@ test.describe("create your own puzzle", () => {
     await openMadeByYou(page);
     await page.getByRole("button", { name: "New puzzle" }).click();
     await expect(page.getByRole("button", { name: "Starting position" })).toHaveCount(0);
-    await dragOn(page, "White king", "g1");
-    await dragOn(page, "Black king", "h8");
+    await dragFromPalette(page, "White king", "g1");
+    await dragFromPalette(page, "Black king", "h8");
     await expect(boardFen(page)).toHaveAttribute("data-fen", "7k/8/8/8/8/8/8/6K1");
     const tools = page.getByTestId("editor-tools");
     const clear = tools.getByRole("button", { name: "Clear board" });
@@ -528,7 +503,7 @@ test.describe("create your own puzzle", () => {
     await expect(page.getByTestId("editor-fen")).toHaveText("r3k2r/8/8/3pP3/8/7R/8/R3K3 b kq - 0 20");
 
     // The rook checks Black's king: fine with Black to play, refused with White to play (3.9.2).
-    await dragOff(page, "e5");
+    await dragOffBoard(page, "e5", panel(page));
     await dragMove(page, "h3", "e3");
     await expect(page.getByTestId("editor-ready")).toBeVisible();
     await panel(page).getByText("White to play", { exact: true }).click();
@@ -568,7 +543,7 @@ test.describe("create your own puzzle", () => {
     await expect(
       panel(page).getByText("Changing the position clears the solution you played."),
     ).toBeVisible();
-    await dragOff(page, "a7");
+    await dragOffBoard(page, "a7", panel(page));
     await expect(page.getByTestId("editor-solution-cleared")).toHaveText(
       "The position changed, so the solution you played was cleared.",
     );

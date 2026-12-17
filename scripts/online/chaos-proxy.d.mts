@@ -66,7 +66,7 @@ export interface ChaosProxy {
   drop(mode?: "reset" | "close"): ProxyStatus;
   halfOpen(): ProxyStatus;
   stall(seconds?: number | null): ProxyStatus;
-  unstall(): void;
+  unstall(options?: { duplicateUp?: boolean }): void;
   /** With `room`: only the connections of that room (the start of its name: a code's first group). */
   offline(seconds: number, options?: { silent?: boolean; room?: string | null }): ProxyStatus;
   refuse(on?: boolean): ProxyStatus;

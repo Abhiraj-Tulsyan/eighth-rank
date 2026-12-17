@@ -66,6 +66,7 @@ import { useGameStore } from "@/features/game/gameStore";
 import { EngineAnalyser, setAnalyserFactory } from "@/features/myPuzzles/analyser";
 import { localDay } from "@/features/myPuzzles/days";
 import { setOnlineBackend } from "@/features/online/backend";
+import { boardOfFen } from "@/features/online/board";
 import {
   setUserReportBackend,
   type UserReportKind,
@@ -77,12 +78,14 @@ import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
 import { type AvailableUpdate, setUpdaterBackend } from "@/features/updates/updater";
 import {
   type AppInfo_Serialize,
+  type ClassroomEvent_Serialize,
   type CustomPuzzle_Serialize,
   type CustomPuzzleInput_Deserialize,
   type GameInput_Deserialize,
   type GameRecord_Serialize,
   mockCommands,
   type PersonalPuzzle_Serialize,
+  type PuzzleNotice_Serialize as PuzzleNotice,
   type ReviewResult,
   type VisionAnswer,
   type VisionSessionSummary_Serialize,
@@ -141,6 +144,7 @@ declare global {
       forgottenReports(): string[];
       /** Every try at one of your puzzles the app recorded, in order. */
       myPuzzleTries(): { id: string; result: ReviewResult; today: string }[];
+      sessionPuzzle(notice: PuzzleNotice): void;
       /** Online play: the friend and the network, played by the test (onlineMock.ts). */
       online: OnlineHooks;
       /** Everything the app copied to the clipboard, in order. */
@@ -322,7 +326,103 @@ export function installE2eMocks(): void {
   });
   testHooks.myPuzzleTries = () => [...myPuzzleTries];
 
+  let whileWaiting: (() => void) | undefined;
   mockCommands({
+    // The desktop suite connects separate apps through the real local worker.
+    classroomOpen: ({ start, onEvent }) => {
+      const joining = Boolean(start.code);
+      testHooks.chat = { me: joining ? 1 : 0, receive: onEvent.onmessage };
+      if (joining) testHooks.sessionPuzzle = (notice) => onEvent.onmessage({ type: "puzzle", notice });
+      if (!joining) onEvent.onmessage({ type: "created", code: "7KQ2-M9XA-3FD8" });
+      const people = [{ id: 0, name: "Asha" }];
+      if (joining) people.push({ id: 1, name: "Ravi" });
+      else if (params.get("class") === "two") people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Meera" });
+      if (!joining && params.get("class") === "full") {
+        for (let id = 1; id <= 10; id++) people.push({ id, name: `Student ${id}` });
+      }
+      const longLine = params.get("class") === "long-line";
+      if (joining && (longLine || params.get("class") === "line")) {
+        // Advance the eight pawn pairs twice, then shuffle the knights.
+        const line = longLine
+          ? [
+              "h2h3 h7h6 g2g3 g7g6 f2f3 f7f6 e2e3 e7e6 d2d3 d7d6 c2c3 c7c6 b2b3 b7b6 a2a3 a7a6",
+              "h3h4 h6h5 g3g4 g6g5 f3f4 f6f5 e3e4 e6e5 d3d4 d6d5 c3c4 c6c5 b3b4 b6b5 a3a4 a6a5",
+              "b1c3 b8c6 g1f3 g8f6 c3b1 c6b8 f3g1 f6g8 ".repeat(3).trim(),
+            ].join(" ")
+          : "e2e4 c7c5 g1f3";
+        const fen = longLine
+          ? "rnbqkbnr/8/8/pppppppp/PPPPPPPP/8/8/RNBQKBNR w KQkq - 24 29"
+          : "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2";
+        onEvent.onmessage({
+          type: "view",
+          me: 1,
+          people,
+          annotations: [],
+          position: {
+            ...start.position,
+            fen,
+            fingerprint: boardOfFen(fen),
+            proper: true,
+            last: longLine ? "f6g8" : "g1f3",
+            line,
+            control: null,
+            quality: null,
+            score: null,
+          },
+        });
+        return null;
+      }
+      if (joining && params.get("class") === "both") {
+        // A teacher flip crosses a student move before it is confirmed.
+        const fen = newGame().startFen;
+        const view = (flipped: boolean) =>
+          onEvent.onmessage({
+            type: "view",
+            me: 1,
+            people,
+            annotations: [],
+            position: {
+              ...start.position,
+              fen,
+              fingerprint: boardOfFen(fen),
+              flipped,
+              proper: true,
+              control: { white: 1, black: 1, revision: 1 },
+              score: null,
+              quality: null,
+            },
+          });
+        view(false);
+        whileWaiting = () => view(true);
+        return null;
+      }
+      onEvent.onmessage({
+        type: "view",
+        // A student joins with the teacher's e2-e4 arrow and d5 circle.
+        annotations: joining ? [12 * 64 + 28, 35 * 64 + 35] : [],
+        me: joining ? 1 : 0,
+        people,
+        position: { score: null, quality: null, control: null, ...start.position },
+      });
+      return null;
+    },
+    classroomUpdate: ({ update }) => {
+      if (update.propose) whileWaiting?.();
+      const chat = testHooks.chat;
+      if (chat && update.chat)
+        chat.receive({
+          type: "chat",
+          line: { from: chat.me, to: update.chat.to ?? null, text: update.chat.text },
+        });
+      if (chat?.me === 0 && update.mute !== undefined) chat.receive({ type: "muted", muted: update.mute });
+      return null;
+    },
+    classroomLeave: () => {
+      testHooks.chat = undefined;
+      testHooks.sessionPuzzle = undefined;
+      whileWaiting = undefined;
+      return null;
+    },
     appInfo: () => appInfo(params.get("db")),
     settingsGetAll: () => [...settings].map(([key, valueJson]) => ({ key, valueJson })),
     // Your name changed in Settings: Rust would tell every running game (recorded for the tests).
@@ -615,7 +715,11 @@ export function installE2eMocks(): void {
 }
 
 /** Hooks that need the mocked backend's state (set when the mocks are installed). */
-const testHooks: { myPuzzleTries: () => { id: string; result: ReviewResult; today: string }[] } = {
+const testHooks: {
+  chat?: { me: number; receive: (event: ClassroomEvent_Serialize) => void };
+  myPuzzleTries: () => { id: string; result: ReviewResult; today: string }[];
+  sessionPuzzle?: (notice: PuzzleNotice) => void;
+} = {
   myPuzzleTries: () => [],
 };
 
@@ -950,6 +1054,7 @@ window.__eighthRankE2e = {
   sentUserReports: () => [...sentUserReports],
   copied: () => [...copied],
   myPuzzleTries: () => testHooks.myPuzzleTries(),
+  sessionPuzzle: (notice) => testHooks.sessionPuzzle?.(notice),
   sentReports: () => [...sentReports],
   forgottenReports: () => [...forgottenReports],
   openedUrls: () => [...openedUrls],

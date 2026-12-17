@@ -24,11 +24,12 @@
  * recording stayed silent, and over ALSA the first sound after start was
  * lost as well.)
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { watchAudio } from "./audioProcess";
 import { type App, clickButton, closeApp, launchApp, moves, playMove } from "./driver";
 
 const has = (cmd: string) => spawnSync("which", [cmd]).status === 0;
@@ -161,17 +162,7 @@ function headLevel(
 }
 
 let app: App;
-let recorder: ChildProcess | undefined;
-
-/** Stops the recorder, if it still runs, and waits until it has exited. */
-async function stopRecorder(signal: NodeJS.Signals): Promise<void> {
-  const r = recorder;
-  recorder = undefined;
-  if (!r || r.exitCode !== null || r.signalCode !== null) return;
-  const exited = new Promise((resolve) => r.once("exit", resolve));
-  r.kill(signal);
-  await exited;
-}
+let recorder: ReturnType<typeof watchAudio> | undefined;
 
 describe.skipIf(!canRecord)("the sounds, recorded from the real app", () => {
   beforeEach(async () => {
@@ -179,30 +170,39 @@ describe.skipIf(!canRecord)("the sounds, recorded from the real app", () => {
     expect(existsSync(pulse), "no private PulseAudio server: sudo apt install pipewire-pulse").toBe(true);
     recording = join(mkdtempSync(join(dir, "run-")), "out.wav");
     app = await launchApp();
-    recorder = spawn("pw-record", [
-      "-P",
-      "{ stream.capture.sink=true }",
-      "--target",
-      SPEAKER,
-      "--rate",
-      "44100",
-      "--channels",
-      "2",
-      "--format",
-      "s16",
-      recording,
-    ]);
+    recorder = watchAudio(
+      spawn("pw-record", [
+        "-P",
+        "{ stream.capture.sink=true }",
+        "--target",
+        SPEAKER,
+        "--rate",
+        "44100",
+        "--channels",
+        "2",
+        "--format",
+        "s16",
+        recording,
+      ]),
+    );
     await new Promise((r) => setTimeout(r, 1000));
   });
 
   afterEach(async () => {
-    await stopRecorder("SIGTERM");
-    await closeApp(app);
+    const current = recorder;
+    recorder = undefined;
+    const running = app;
+    try {
+      await current?.stop();
+    } finally {
+      await closeApp(running);
+    }
   });
 
   /** Stops recording and reads what was recorded. */
   async function recorded(): Promise<{ data: Float64Array; rate: number }> {
-    await stopRecorder("SIGINT"); // SIGINT: pw-record finishes the file
+    if (!recorder) throw new Error("Missing test recorder");
+    await recorder.finishRecording();
     return samples(recording);
   }
 

@@ -3931,8 +3931,8 @@ mod tests {
         assert_eq!(t.len(), 38);
         assert_eq!(read_ticket("7KQ2M", &t), Some((2, Role::Joiner, 1234)));
         assert_eq!(read_ticket("7KQ2N", &t), None);
-        let mac = receipt_mac("7KQ2M", 1, 2, &[0; 296]);
-        assert_ne!(mac, receipt_mac("7KQ2M", 1, 3, &[0; 296]));
+        let mac = receipt_mac("7KQ2M", 1, 2, &[0; FRAME_LEN]);
+        assert_ne!(mac, receipt_mac("7KQ2M", 1, 3, &[0; FRAME_LEN]));
         assert_eq!(relay::floor_text(&[0; RECEIPT_LEN], &[0; 32]).len(), 75);
     }
 }

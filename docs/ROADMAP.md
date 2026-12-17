@@ -12,7 +12,7 @@ no account, and play a friend online when you want to.
 
 ## Principles
 
-1. **Offline first.** Everything but online play and calls runs on your computer. There is no
+1. **Offline first.** Games against the computer, analysis and practice run locally. Online games, calls and Sessions need internet access. There is no
    telemetry; error reports are sent only when you choose to.
 2. **Private online play.** No accounts. Games and chat with a friend go through a small relay
    that only passes them on; calls go through Cloudflare Realtime. All of it is encrypted end
@@ -27,7 +27,7 @@ no account, and play a friend online when you want to.
 
 ## What 8th Rank does today
 
-Every release is on [GitHub](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases); the
+The [latest installers are on GitHub](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest). Release
 details are in the [CHANGELOG](../CHANGELOG.md).
 
 | Version | What it brought |
@@ -42,17 +42,15 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | **0.7.0** | **Voice calls** in online games (echo cancelling, reconnects by itself, your choice of microphone and speaker). The board checked after every online move. Create your own puzzles. The 2026 World Championship match; World Rapid and Blitz. Request a feature; required updates; a Credits page. |
 | **0.8.0** | **Play online chess with up to ten friends at once**: one game with each, the others in view and live, "Next: your move", and a red phone when a friend calls in another game. **Talk to one friend at a time**, with Voice off and Voice on. Each online game has an id both computers share. Games: search by name or id. |
 | **0.8.1** | **Parallel view**: every online game a board you can play on, side by side. A board waiting for your move glows until you look at it; the arrow keys step through an online game's moves. |
+| **0.8.2** | Parallel view resizes the boards to fit the available space. |
+| **0.8.3** | Local time for the online budget reset and a fix for the ten-game badge. |
+| **0.8.4** | Optional display names in online games, game history and search. |
+| **0.9.0** | Teacher-led Sessions for up to ten students. Free and Proper boards, colour assignments, private timed puzzles, a live scoreboard, group chat and teacher–student messages. |
 
 ## Next
 
-Not in a fixed order, except that group classes come first.
-
-- **0.9.0, being built: group classes and student boards.** A teacher and a group of students
-  in one live lesson: everyone sees the teacher's board as it is played, and the teacher can let
-  a student make the moves. The teacher sends a position to every student's own board and
-  watches all of them live while the students work it out. A puzzle whose solution only the
-  teacher sees until revealed, and a voice channel for the class. Free, with no account. Never
-  paid.
+- **0.9.1, planned.** Voice for live teaching sessions. In 0.9.0, Sessions use text chat.
+  One-to-one voice calls are already available in Online games.
 - **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.
 - **Human-like opponents** (Maia, 1100 to 1900) and **Leela** at full strength, as optional
   downloads.

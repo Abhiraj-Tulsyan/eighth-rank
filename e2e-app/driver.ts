@@ -8,13 +8,14 @@
  * Every run uses a fresh, temporary data folder, so the owner's games and
  * settings are never touched.
  */
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TestRunner } from "vitest";
 import { remote } from "webdriverio";
+import { portOpen, startGroup, stopGroup, waitFor } from "../scripts/online/processes.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const EXE = process.platform === "win32" ? "eighth-rank.exe" : "eighth-rank";
@@ -58,14 +59,29 @@ async function timed<T>(label: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-function portOpen(port: number): Promise<boolean> {
+// A frozen webview can ignore both screenshot and deleteSession. Leave the
+// teardown hook enough time to stop the driver and release its ports.
+async function cleanupRequest<T>(request: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, fail) => {
+        timer = setTimeout(() => fail(new Error("timed out after 10 s")), 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// A closing driver can refuse connections while the OS still holds its
+// address. Probe the operation the next driver needs (Windows error 10048).
+function canBind(port: number): Promise<boolean> {
   return new Promise((done) => {
-    const socket = createConnection({ port, host: "127.0.0.1" });
-    socket.once("connect", () => {
-      socket.destroy();
-      done(true);
-    });
-    socket.once("error", () => done(false));
+    const probe = createServer((socket) => socket.destroy());
+    probe.once("error", () => done(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
   });
 }
 
@@ -106,6 +122,8 @@ export class AppDriver {
   /** The app this driver launches. */
   readonly binary: string;
   private driver: ChildProcess | null = null;
+  private stopping?: Promise<void>;
+  private closed = 0;
   /** The data home of the app tauri-driver launches now. */
   private currentHome: string | null = null;
   private currentEnv: Record<string, string> = {};
@@ -116,7 +134,9 @@ export class AppDriver {
     this.binary = binary;
   }
 
-  private anyOpen = async () => (await Promise.all([this.port, this.nativePort].map(portOpen))).some(Boolean);
+  async portsAvailable() {
+    return (await Promise.all([this.port, this.nativePort].map(canBind))).every(Boolean);
+  }
   private allOpen = async () =>
     (await Promise.all([this.port, this.nativePort].map(portOpen))).every(Boolean);
 
@@ -152,22 +172,20 @@ export class AppDriver {
   }
 
   private async startNewDriver(dataHome: string, extraEnv: Record<string, string>): Promise<void> {
+    const closed = this.closed;
     await this.stopDriver();
-    if (await this.anyOpen())
-      throw new Error(
-        `port ${this.port} or ${this.nativePort} is still in use: another tauri-driver or WebKitWebDriver is running`,
-      );
+    if (!(await this.portsAvailable()))
+      throw new Error(`cannot bind driver ports ${this.port} and ${this.nativePort}`);
+    if (this.closed !== closed) throw new Error("Test ended during driver startup");
     this.currentHome = dataHome;
     this.currentEnv = extraEnv;
     const dataDir = join(dataHome, "data");
     const tauriDriver = process.env.TAURI_DRIVER ?? "tauri-driver";
-    this.driver = spawn(
+    this.driver = startGroup(
       tauriDriver,
       ["--port", String(this.port), "--native-port", String(this.nativePort)],
       {
         stdio: ["ignore", "inherit", "inherit"],
-        // Its own process group, so stopping it also stops the app and its engines.
-        detached: process.platform !== "win32",
         env: {
           ...process.env,
           // Works on every OS (Windows ignores APPDATA when finding the data folder).
@@ -182,51 +200,43 @@ export class AppDriver {
         },
       },
     );
+    const owner = this.driver;
     // Ready when both listen: a session asked for before the native driver is up
     // is relayed to nothing ("Connection refused", then UND_ERR_SOCKET).
     for (let i = 0; i < 100; i++) {
-      if (await this.allOpen()) return;
+      const ready = await this.allOpen();
+      if (this.driver !== owner) throw new Error("Test ended during driver startup");
+      if (ready) return;
       await new Promise((r) => setTimeout(r, 100));
     }
-    await this.stopDriver();
+    if (this.driver === owner) await this.stopDriver();
     throw new Error("tauri-driver did not start (is WebKitWebDriver / msedgedriver installed?)");
   }
 
   /** Stops tauri-driver and everything it started: the webdriver, the app and its engines. */
   async stopDriver(): Promise<void> {
-    if (this.driver) await timed("stop tauri-driver", () => this.stopCurrentDriver());
+    if (this.stopping) return this.stopping;
+    if (!this.driver) return;
+    this.stopping = timed("stop tauri-driver", () => this.stopCurrentDriver());
+    try {
+      await this.stopping;
+    } finally {
+      this.stopping = undefined;
+    }
   }
 
   private async stopCurrentDriver(): Promise<void> {
     const old = this.driver;
-    const pid = old?.pid;
     this.driver = null;
-    if (!old || pid === undefined) return;
-    const exited =
-      old.exitCode !== null || old.signalCode !== null
-        ? Promise.resolve()
-        : new Promise<void>((done) => old.once("exit", () => done()));
-    try {
-      if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"]);
-      else process.kill(-pid, "SIGTERM"); // the whole process group
-    } catch {
-      // already gone
-    }
-    // Wait until it, and the native driver it started, have really gone and let
-    // go of their ports: a new driver started before that would not get them, and
-    // the next session would reach the dying one ("UND_ERR_SOCKET").
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
-    for (let i = 0; i < 50 && (await this.anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
-    if (await this.anyOpen()) {
-      if (process.platform !== "win32") {
-        try {
-          process.kill(-pid, "SIGKILL");
-        } catch {
-          // already gone
-        }
-      }
-      for (let i = 0; i < 30 && (await this.anyOpen()); i++) await new Promise((r) => setTimeout(r, 100));
-    }
+    if (old?.pid === undefined) return;
+    // On Windows allow immediate forced shutdown, as before. On Unix
+    // give the group time to exit cleanly before escalating.
+    await stopGroup(old, process.platform === "win32" ? { graceMs: 0 } : {});
+    await waitFor(
+      async () => (old.exitCode !== null || old.signalCode !== null) && (await this.portsAvailable()),
+      `driver ${old.pid} to exit and release ports ${this.port} and ${this.nativePort}`,
+      8_000,
+    );
   }
 
   /**
@@ -244,13 +254,18 @@ export class AppDriver {
     name?: string,
   ): Promise<App> {
     await this.startDriver(dataHome, extraEnv);
+    const owner = this.driver;
     const app = await timed("open the app (WebDriver session)", () =>
       remote({
         hostname: "127.0.0.1",
         port: this.port,
+        // A single stuck command must fit inside the test and cleanup budgets.
+        connectionRetryTimeout: 30_000,
+        connectionRetryCount: 0,
         logLevel: "warn",
         capabilities: { "tauri:options": { application: this.binary } } as WebdriverIO.Capabilities,
-      }).catch((err: unknown) => {
+      }).catch(async (err: unknown) => {
+        if (this.driver === owner) await this.stopDriver();
         const hint = elevatedHint();
         if (hint && err instanceof Error) err.message += hint;
         throw err;
@@ -277,8 +292,7 @@ export class AppDriver {
         });
       }
     } catch (err) {
-      await this.saveScreenshot(app, "start");
-      await app.deleteSession().catch(() => undefined);
+      if (this.driver === owner) await this.dispose(app, "start");
       throw err;
     }
     return app;
@@ -293,20 +307,12 @@ export class AppDriver {
   async saveScreenshot(app: App, what: string): Promise<void> {
     if (!this.currentHome) return;
     const file = join(this.currentHome, `failed-${what.replace(/[^\w-]+/g, "-").slice(0, 80)}.png`);
-    let timer: NodeJS.Timeout | undefined;
     try {
-      const shot = await Promise.race([
-        app.takeScreenshot(),
-        new Promise<never>((_, fail) => {
-          timer = setTimeout(() => fail(new Error("timed out after 10 s")), 10_000);
-        }),
-      ]);
+      const shot = await cleanupRequest(app.takeScreenshot());
       writeFileSync(file, Buffer.from(shot, "base64"));
       console.warn(`[real-app] screenshot of the failure: ${file}`);
     } catch (err) {
       console.warn(`[real-app] no screenshot of the failure: ${String(err)}`);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -315,18 +321,39 @@ export class AppDriver {
    * After a failed test, a screenshot of the app as the test left it is saved first.
    */
   async closeApp(app: App | undefined): Promise<void> {
+    this.closed++;
     const test = TestRunner.getCurrentTest();
-    if (app && test?.result?.state === "fail") await this.saveScreenshot(app, test.name);
-    await timed("close the app (end the session)", async () => app?.deleteSession().catch(() => undefined));
-    await this.stopDriver();
+    await this.dispose(app, test?.result?.state === "fail" ? test.name : undefined);
+  }
+
+  private async dispose(app: App | undefined, screenshot?: string): Promise<void> {
+    // A timed-out Vitest hook can resume after another test has begun.
+    // It owns only the child process it started closing.
+    const owner = this.driver;
+    if (!owner) return this.stopping;
+    try {
+      if (app && screenshot) await this.saveScreenshot(app, screenshot);
+      if (app && this.driver === owner)
+        await timed("close the app (end the session)", () => cleanupRequest(app.deleteSession()));
+    } catch (err) {
+      console.warn(`[real-app] ending the session failed, stopping its driver: ${String(err)}`);
+    } finally {
+      if (this.driver === owner) await this.stopDriver();
+      // Another close may have detached the child while we awaited the webview.
+      else if (!this.driver) await this.stopping;
+    }
   }
 
   /** Closes the app and opens it again on the same data folder, with the same settings: a restart. */
   async restartApp(app: App): Promise<App> {
     const home = this.currentHome;
-    if (!home) throw new Error("no app has been launched");
-    await timed("close the app (end the session)", async () => app.deleteSession().catch(() => undefined));
-    return this.launchApp(home, false, this.currentEnv);
+    if (!home || !this.driver) throw new Error("no app to restart");
+    const env = this.currentEnv;
+    const closed = this.closed;
+    await this.dispose(app);
+    if (this.closed !== closed || this.driver || this.currentHome !== home)
+      throw new Error("The test ended or its driver was replaced during restart");
+    return this.launchApp(home, false, env);
   }
 }
 
@@ -401,6 +428,33 @@ async function squareOffset(app: App, square: string): Promise<{ x: number; y: n
 export async function clickSquares(app: App, ...squares: string[]): Promise<void> {
   const board = await app.$('[data-testid="board"]');
   for (const square of squares) await board.click(await squareOffset(app, square));
+}
+
+/** WebKitGTK's driver leaves the right button pressed after pointerUp.
+ * Use chessground's equivalent Shift-drag. Playwright covers the right button. */
+export async function drawOnBoard(app: App, from: string, to = from) {
+  await boardTakesClicks(app, [from, to]);
+  const origin = await app.$('[data-testid="board"]');
+  const start = await squareOffset(app, from);
+  const end = await squareOffset(app, to);
+  const pointer = { id: "drawing" };
+  try {
+    await app.action("key").down("\uE008").perform(true);
+    await app
+      .action("pointer", pointer)
+      .move({ origin, ...start })
+      .down()
+      .move({ origin, ...end, duration: 120 })
+      .perform(true);
+    // Chessground records the destination on a frame, even for a circle.
+    // Let one complete frame pass after the last pointer event.
+    await app.execute(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    await app.action("pointer", pointer).up().perform(true);
+  } finally {
+    await app.releaseActions();
+  }
 }
 
 /** The moves in the move list, in order. */

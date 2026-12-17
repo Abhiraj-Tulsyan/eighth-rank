@@ -21,6 +21,7 @@ import {
 } from "@tabler/icons-react";
 import { ExternalLink } from "@/app/ExternalLink";
 import { onlineGameInProgress, useOnlineStore } from "@/features/online/onlineStore";
+import { useSessionInProgress } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { RELEASES_URL } from "@/lib/links";
 import { noteLines } from "./notes";
@@ -80,6 +81,7 @@ function Available({
   const install = useUpdateStore((s) => s.install);
   // Installing restarts the app: it waits until an online game is over (online-play.md §10).
   const onlineGame = useOnlineStore(onlineGameInProgress);
+  const session = useSessionInProgress();
   const backupFailed = failure?.backupFailed ?? false;
   return (
     <Paper withBorder p="sm" data-testid="update-available">
@@ -142,16 +144,22 @@ function Available({
             <Button
               leftSection={<IconDownload size={16} />}
               onClick={() => void install()}
-              disabled={onlineGame}
+              disabled={onlineGame || session}
             >
               {failure ? "Try again" : "Download and install"}
             </Button>
             {backupFailed && (
-              <Button variant="light" color="orange" onClick={() => void install(true)} disabled={onlineGame}>
+              <Button
+                variant="light"
+                color="orange"
+                onClick={() => void install(true)}
+                disabled={onlineGame || session}
+              >
                 Install without a backup
               </Button>
             )}
           </Group>
+          {session && <Text size="sm">Installing waits until you leave the session.</Text>}
           {onlineGame && (
             <Text size="sm" data-testid="update-waits-for-online-game">
               Installing waits until your online game is over.

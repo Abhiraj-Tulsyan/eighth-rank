@@ -21,17 +21,22 @@ function moveNumber(fenBefore: string, forceBlack: boolean): string | null {
   return forceBlack ? `${full}...` : null;
 }
 
+/** Scroll on selection changes, leaving manual scrolling alone between moves. */
+function useMoveViewport(selection: string | readonly string[]) {
+  const viewport = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selection.length)
+      viewport.current?.querySelector("[data-current]")?.scrollIntoView({ block: "nearest" });
+  }, [selection]);
+  return viewport;
+}
+
 /**
  * The moves as chess books print them: the main line, with side lines in
  * brackets after the move they replace, e.g. "1. e4 e5 (1... c5 2. Nf3) 2. Nf3".
  */
 export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMovesProps) {
-  const viewport = useRef<HTMLDivElement>(null);
-
-  // Keep the selected move in view.
-  useEffect(() => {
-    viewport.current?.querySelector(`[data-node="${current}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [current]);
+  const viewport = useMoveViewport(current);
 
   const move = (id: string, numbered: boolean): ReactNode => {
     const n = node(tree, id);
@@ -112,6 +117,33 @@ export function TreeMoves({ tree, current, onSelect, qualityOf, coach }: TreeMov
     <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
       <section className={classes.moves} aria-label="Moves">
         {line(first, 0)}
+      </section>
+    </ScrollArea>
+  );
+}
+
+/** Show a confirmed line from the starting position, with no navigation or side lines. */
+export function ReadOnlyMoves({ moves }: { moves: readonly string[] }) {
+  const viewport = useMoveViewport(moves);
+  return (
+    <ScrollArea viewportRef={viewport} type="auto" className={classes.scroll}>
+      <section className={`${classes.moves} ${classes.line}`} aria-label="Moves">
+        {moves.map((san, ply) => {
+          const current = ply === moves.length - 1;
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: Move numbers are indexed by ply.
+            <span key={ply} className={classes.pair}>
+              {ply % 2 === 0 && <span className={classes.number}>{ply / 2 + 1}. </span>}
+              <span
+                className={classes.move}
+                data-current={current || undefined}
+                aria-current={current ? "step" : undefined}
+              >
+                {san}
+              </span>{" "}
+            </span>
+          );
+        })}
       </section>
     </ScrollArea>
   );

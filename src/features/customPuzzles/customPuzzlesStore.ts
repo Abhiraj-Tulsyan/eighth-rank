@@ -7,7 +7,7 @@
  * the solution on it (solution.ts) and give it a name. Saving sends it to
  * the database (db/custom_puzzles.rs).
  */
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
 import { node } from "@/features/analysis/tree";
 import type { Color, SquareName } from "@/features/game/game";
@@ -44,6 +44,8 @@ export type Stage = "position" | "solution";
 /** Made by you shows the list of your puzzles, or one of them to solve. */
 export type View = "list" | "solve";
 
+const SETUP_UNDO_LIMIT = 200;
+
 /** The help shown while the solution is played: the engine runs only while one is on. */
 export interface Help {
   evalBar: boolean;
@@ -56,6 +58,7 @@ export interface Draft {
   id: string | null;
   stage: Stage;
   setup: EditorSetup;
+  past: Pick<Draft, "setup" | "orientation" | "solution" | "solutionCleared" | "fen">[];
   /** The palette's piece that clicks put on squares (null: pieces are dragged). */
   picked: PieceCode | null;
   orientation: Color;
@@ -101,6 +104,7 @@ interface CustomPuzzlesState {
   pick(code: PieceCode | null): void;
   place(square: SquareName): void;
   setPlacement(placement: Placement): void;
+  undoSetup(): void;
   clear(): void;
   startFrom(from: "start" | "analysis"): void;
   /** Loads a FEN; returns why not, in plain words, or null when it was loaded. */
@@ -134,6 +138,7 @@ function newDraft(setup: EditorSetup): Draft {
     id: null,
     stage: "position",
     setup,
+    past: [],
     picked: null,
     orientation: setup.turn,
     fen: null,
@@ -159,19 +164,36 @@ export function saveProblem(draft: Draft): string | null {
   return null;
 }
 
-export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => {
+const editorState: StateCreator<CustomPuzzlesState> = (set, get) => {
   /** Changes the open draft (nothing when the editor is closed). */
   const update = (change: (d: Draft) => Partial<Draft>, changed = true) =>
     set((s) =>
       s.draft ? { draft: { ...s.draft, ...change(s.draft), ...(changed ? { changed } : {}) } } : {},
     );
   /** Changes the position; a solution played on another position no longer fits it, so it goes. */
-  const setSetup = (change: (setup: EditorSetup) => EditorSetup) =>
-    update((d) => {
-      const setup = change(d.setup);
-      const stale = d.fen !== null && d.solution.length > 0 && editorFen(setup) !== d.fen;
-      return { setup, error: null, ...(stale ? { solution: [], solutionCleared: true } : {}) };
-    });
+  const setSetup = (change: (setup: EditorSetup) => EditorSetup) => {
+    const d = get().draft;
+    if (d?.stage !== "position") return;
+    const setup = change(d.setup);
+    const next = editorFen(setup);
+    if (next === editorFen(d.setup)) return;
+    // A position edit can invalidate a whole solution. Undo restores it too,
+    // without reverting a name or note entered on the next step.
+    const previous = {
+      setup: d.setup,
+      orientation: d.orientation,
+      fen: d.fen,
+      solution: d.solution,
+      solutionCleared: d.solutionCleared,
+    };
+    const stale = d.fen !== null && d.solution.length > 0 && next !== d.fen;
+    update(() => ({
+      setup,
+      past: [...d.past.slice(1 - SETUP_UNDO_LIMIT), previous],
+      error: null,
+      ...(stale ? { solution: [], solutionCleared: true } : {}),
+    }));
+  };
 
   return {
     puzzles: null,
@@ -245,6 +267,13 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
 
     setPlacement(placement) {
       setSetup((setup) => withPlacement(setup, placement));
+    },
+
+    undoSetup() {
+      const draft = get().draft;
+      const previous = draft?.past.at(-1);
+      if (draft?.stage !== "position" || !previous) return;
+      update(() => ({ ...previous, past: draft.past.slice(0, -1), error: null }));
     },
 
     clear() {
@@ -385,4 +414,8 @@ export const useCustomPuzzlesStore = create<CustomPuzzlesState>()((set, get) => 
       }
     },
   };
-});
+};
+
+export const useCustomPuzzlesStore = create(editorState);
+// A lesson draft must never replace unfinished work in Made by you.
+export const useRoundEditor = create(editorState);
