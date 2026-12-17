@@ -41,8 +41,10 @@ function point(box, square, black, scale, frame) {
     Math.round(frame.y + (box.y + ((rank + 0.5) * box.height) / 8) * scale),
   ];
 }
+let casesRun = 0;
 async function exercise(name, run) {
   if (process.env.ANDROID_CASE && !name.includes(process.env.ANDROID_CASE)) return;
+  casesRun++;
   clear();
   launch();
   const devices = await android.devices();
@@ -1461,3 +1463,5 @@ await exercise(
     return reopened;
   },
 );
+
+assert(casesRun > 0, `No Android test matched ${process.env.ANDROID_CASE}`);

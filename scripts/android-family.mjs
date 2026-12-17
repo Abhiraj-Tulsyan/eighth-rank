@@ -16,8 +16,11 @@ let realtime, relay;
 const adb = (serial, ...args) =>
   execFileSync("adb", ["-s", serial, ...args], { encoding: "utf8", timeout: 15000 });
 const button = (p, name) => p.getByRole("button", { name, exact: true });
-const child = "emulator-5582",
-  adult = "emulator-5584";
+const child = process.env.ANDROID_TEST_SERIAL ?? "emulator-5582";
+const adult = process.env.ANDROID_PEER_SERIAL ?? "emulator-5584";
+assert.match(child, /^emulator-\d+$/);
+assert.match(adult, /^emulator-\d+$/);
+assert.notEqual(child, adult);
 const snap = (p, name) => capture(child, p, name);
 const open = async (serial, reset = true) => {
   assert.equal(adb(serial, "emu", "avd", "name").split(/\r?\n/)[0], "Eighth_Rank_UI_Tests");

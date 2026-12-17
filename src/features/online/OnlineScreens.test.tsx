@@ -465,6 +465,35 @@ function PhoneGame({ id }: { id: string }) {
 }
 
 describe("the online game", () => {
+  it.each(["Chat", "Voice call"])(
+    "lets a restricted phone player dismiss and decline %s without accepting",
+    async (action) => {
+      await openApp();
+      await startGame();
+      useFamily.setState({ ...unanswered, age: "child", safety: true }, true);
+      const id = hooks.ids()[0] as string;
+      const { container } = renderWithMantine(<PhoneGame id={id} />);
+      const control = () => within(container).getByRole("button", { name: action });
+      expect(control()).toBeDisabled();
+      const chat = action === "Chat";
+      const presses = () => (chat ? hooks.chatPresses() : hooks.callPresses());
+      await friendDoes(() => (chat ? hooks.friendInvitesChat() : hooks.friendCalls()));
+      if (chat) fireEvent.click(control());
+      const dialog = () => screen.queryByRole("dialog", { name: chat ? "Game chat" : "Voice call" });
+      for (const response of ["Close", "Decline"]) {
+        if (response === "Decline") fireEvent.click(control());
+        const notice = await screen.findByText(/Chat and Talk are off/);
+        await waitFor(() => expect(notice).toBeVisible());
+        const popup = within(dialog() as HTMLElement);
+        expect(popup.queryByRole("button", { name: /Accept/ })).toBeNull();
+        fireEvent.click(popup.getByText(response));
+        await waitFor(() => expect(dialog()).toBeNull());
+        expect(presses()).toEqual(response === "Close" ? [] : ["decline"]);
+      }
+      expect(control()).toBeDisabled();
+    },
+  );
+
   it("lets the phone user minimise a pending invitation, return to the same chat and close call controls", async () => {
     await openApp();
     await startGame();

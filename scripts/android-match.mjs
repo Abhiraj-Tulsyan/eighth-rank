@@ -1,4 +1,4 @@
-// Opt-in UI demo. Uses two already-open debug apps, no device reset or production Worker.
+// Reset only the two disposable emulators. The phone demo uses already-open apps.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
@@ -13,31 +13,40 @@ import { startRelay } from "./online/relay.mjs";
 const pkg = "org.eighthrank.chess.debug";
 
 const target = process.argv[2];
-const host = target === "--phone" ? "emulator-5580" : "emulator-5584";
+const host = target === "--phone" ? "emulator-5580" : (process.env.ANDROID_PEER_SERIAL ?? "emulator-5584");
+const guest = process.env.ANDROID_TEST_SERIAL ?? "emulator-5582";
 assert(["--phone", "--emulators"].includes(target), "Specify --phone or --emulators");
 const forward = "tcp:18427";
 const reverse = (device, ...args) =>
   execFileSync("adb", ["-s", device.serial(), "reverse", ...args], { stdio: "pipe", timeout: 5000 });
+if (target === "--emulators") {
+  assert.notEqual(host, guest);
+  for (const serial of [host, guest]) {
+    assert.match(serial, /^emulator-\d+$/);
+    const name = execFileSync("adb", ["-s", serial, "emu", "avd", "name"], { encoding: "utf8" });
+    assert.equal(name.split(/\r?\n/)[0], "Eighth_Rank_UI_Tests");
+  }
+  for (const serial of [host, guest]) {
+    const shell = (...args) =>
+      execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 30000 }).trim();
+    assert.equal(shell("pm", "clear", pkg), "Success");
+    shell("pm", "grant", pkg, "android.permission.RECORD_AUDIO");
+    shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
+  }
+}
 const devices = await android.devices();
 const forwarded = [];
 let relay;
 let realtime;
 try {
   const peers = devices.filter((d) =>
-    target === "--phone" ? !d.serial().startsWith("emulator-") : d.serial() === "emulator-5582",
+    target === "--phone" ? !d.serial().startsWith("emulator-") : d.serial() === guest,
   );
   assert.equal(peers.length, 1, "Connect exactly one opponent");
   const players = [devices.find((d) => d.serial() === host), peers[0]];
   const pages = await Promise.all(
     players.map(async (d) => {
       assert(d, `Missing emulator ${host}`);
-      if (target === "--emulators")
-        assert.equal(
-          execFileSync("adb", ["-s", d.serial(), "emu", "avd", "name"], { encoding: "utf8" }).split(
-            /\r?\n/,
-          )[0],
-          "Eighth_Rank_UI_Tests",
-        );
       const focus = String(await d.shell("dumpsys window |grep mCurrentFocus="));
       assert(focus.includes(pkg), "Unlock both devices and bring the debug app to the foreground");
       const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();

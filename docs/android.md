@@ -120,6 +120,24 @@ keyboard can change how much height is available to the board. To restore
 the AVD's display defaults use `wm size reset` and `wm density reset` on
 that emulator and choose the original navigation mode in Android Settings.
 
+## GitHub Actions
+
+[Android](../.github/workflows/android.yml) runs Play, restore and Stockfish on
+one API 36 emulator for ordinary branch pushes. PRs, release branches and
+manual runs use the full suite. The release branch push covers its PR once.
+The full run builds ARM64 and x86-64 debug code, tests two x86-64 emulators
+against a local Worker and local voice service, runs the UI cases and
+installs a separate Play debug build for parental controls. The workflow
+has read-only repository access and uses no release keys.
+
+To reproduce it, build the debug APKs with the workflow commands and run
+`bash scripts/android-emulators.sh full /path/to/local.apk /path/to/play.apk`
+or `bash scripts/android-emulators.sh smoke /path/to/local.apk`. The launcher
+creates a fresh AVD and refuses occupied ports. Set `ANDROID_TEST_SERIAL`
+and `ANDROID_PEER_SERIAL` to two free emulator serials to change ports.
+Each UI case clears its app profile. The match and family scenarios each
+start with fresh app profiles, their own relay and their own voice service.
+
 ## Real app checks
 
 Use disposable AVDs named `Eighth_Rank_UI_Tests` for automated checks.
@@ -141,15 +159,12 @@ voice for the optional speech output check.
 * `ANDROID_SCREENSHOTS=/path/to/output` saves PNGs by screen size. It
   captures only test AVDs. Leave this variable unset for a phone demo.
 * Build with `pnpm android:local` to include the debug-only online commands.
-  For `pnpm android:match --emulators`, put both test AVDs on Play on
-  ports 5584 and 5582. Build the local call service first and grant
-  microphone permission only on the disposable test devices.
+  For `pnpm android:match --emulators`, install the local APK on both
+  disposable test AVDs on ports 5584 and 5582. The script resets both
+  debug apps, grants microphone permission and starts them on Play.
 
   ```sh
   cargo build --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
-  for port in 5582 5584; do
-    adb -s "emulator-$port" shell pm grant org.eighthrank.chess.debug android.permission.RECORD_AUDIO
-  done
   pnpm android:match --emulators
   ```
 
