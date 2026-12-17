@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { remote } from "webdriverio";
 import * as processes from "../scripts/online/processes.mjs";
-import { type App, AppDriver, MAIN_PORTS } from "./driver";
+import { type App, AppDriver, drawOnBoard, MAIN_PORTS } from "./driver";
 
 vi.mock("webdriverio", () => ({ remote: vi.fn() }));
 
@@ -20,10 +20,73 @@ function fixture() {
   return { driver, stop, app, finish };
 }
 
+/** A slow board has not seen the destination until it has had a frame to draw it. */
+function drawingFixture() {
+  const events: string[] = [];
+  const board = { getSize: () => ({ width: 400 }), getAttribute: () => "white" };
+  const action = (type: string, options?: { id: string }) => {
+    let command: string | undefined;
+    return {
+      move() {
+        return this;
+      },
+      pause() {
+        return this;
+      },
+      down(key?: string) {
+        command = key === "\uE008" ? "Shift down" : "down";
+        return this;
+      },
+      up() {
+        command = "up";
+        return this;
+      },
+      perform(skipRelease = false) {
+        if (command) events.push(`${options?.id ?? type} ${command}`);
+        if (!skipRelease) events.push("release");
+      },
+    };
+  };
+  const app = {
+    $: () => board,
+    waitUntil: vi.fn(), // No overlay in this fixture.
+    action,
+    actions: (actions: { perform(skipRelease: boolean): void }[]) => {
+      for (const input of actions) input.perform(true);
+      events.push("release");
+    },
+    execute: (fn: () => Promise<void>) => fn(),
+    releaseActions: () => events.push("release"),
+  } as unknown as App;
+  return { app, events };
+}
+
 describe("desktop test isolation", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("keeps the same pointer down until the slow board can process a circle", async () => {
+    const { app, events } = drawingFixture();
+    vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+      setImmediate(() => {
+        events.push("frame");
+        paint(0);
+      });
+    });
+    await drawOnBoard(app, "c6");
+    expect(events).toEqual(["key Shift down", "drawing down", "frame", "frame", "drawing up", "release"]);
+  });
+
+  it("releases Shift and the pointer even if drawing an arrow is interrupted", async () => {
+    const { app, events } = drawingFixture();
+    vi.stubGlobal("requestAnimationFrame", () => {
+      throw Error("webview closed");
+    });
+    await expect(drawOnBoard(app, "c6", "d4")).rejects.toThrow("webview closed");
+    expect(events).toEqual(["key Shift down", "drawing down", "release"]);
   });
 
   it.each(["port", "nativePort"] as const)(

@@ -435,16 +435,26 @@ export async function clickSquares(app: App, ...squares: string[]): Promise<void
 export async function drawOnBoard(app: App, from: string, to = from) {
   await boardTakesClicks(app, [from, to]);
   const origin = await app.$('[data-testid="board"]');
-  await app.actions([
-    app.action("key").down("\uE008"),
-    app
-      .action("pointer")
-      .move({ origin, ...(await squareOffset(app, from)) })
+  const start = await squareOffset(app, from);
+  const end = await squareOffset(app, to);
+  const pointer = { id: "drawing" };
+  try {
+    await app.action("key").down("\uE008").perform(true);
+    await app
+      .action("pointer", pointer)
+      .move({ origin, ...start })
       .down()
-      .move({ origin, ...(await squareOffset(app, to)), duration: 120 })
-      .pause(100)
-      .up(),
-  ]);
+      .move({ origin, ...end, duration: 120 })
+      .perform(true);
+    // Chessground records the destination on a frame, even for a circle.
+    // Let one complete frame pass after the last pointer event.
+    await app.execute(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    await app.action("pointer", pointer).up().perform(true);
+  } finally {
+    await app.releaseActions();
+  }
 }
 
 /** The moves in the move list, in order. */
