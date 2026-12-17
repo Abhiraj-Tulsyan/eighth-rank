@@ -338,6 +338,28 @@ async function callBetween(o: Online, shots: string): Promise<void> {
   ]);
 }
 
+it.runIf(ONLINE && canRecord)(
+  "the virtual microphone keeps its tone and buffer size across recorder changes",
+  async () => {
+    // Ask the running private server. Opening a call can otherwise resize a live pw-play buffer.
+    const dump = spawnSync("pw-dump", ["0"], { encoding: "utf8", timeout: 5_000 });
+    expect(dump.status, dump.stderr).toBe(0);
+    const clock = JSON.parse(dump.stdout)[0].info.props;
+    const quantum = clock["default.clock.quantum"];
+    expect(quantum).toBeGreaterThan(0);
+    expect(clock["default.clock.min-quantum"]).toBe(quantum);
+    expect(clock["default.clock.max-quantum"]).toBe(quantum);
+
+    playTone(MIC2_FEED, B_HZ);
+    const microphone = MICROPHONE_OF[MIC2_FEED] as string;
+    for (const step of ["first recording", "reopened microphone"]) {
+      const heard = await recordTones(1_000, [A_HZ, B_HZ], microphone, false);
+      expectQuiet(heard[A_HZ] as Heard, step);
+      expectHeard(heard[B_HZ] as Heard, heard[A_HZ] as Heard, step);
+    }
+  },
+);
+
 describe.runIf(ONLINE)("voice calls between two real apps", () => {
   it("without voice settings the relay says no: Talk shows, and pressing it says so", async () => {
     online = await startOnline();
