@@ -7,6 +7,7 @@ export default defineConfig({
     environment: "node",
     fileParallelism: false,
     testTimeout: 60_000,
-    hookTimeout: 90_000,
+    // WebView2 can spend 105 s on the initial session, before engine and first-run checks.
+    hookTimeout: process.platform === "win32" ? 210_000 : 90_000,
   },
 });

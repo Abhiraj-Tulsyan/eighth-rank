@@ -179,7 +179,7 @@ Get the installer for your system from the
 
 | System                                     | File to download                                  |
 | ------------------------------------------ | ------------------------------------------------- |
-| Android 10+, 64-bit ARM or x86             | the signed `…android.apk`                          |
+| Android 10+, 64-bit ARM or x86             | the signed `…android.apk`                         |
 | Windows 10 and 11                          | the `…x64-setup.exe` (or the `.msi`)              |
 | macOS with Apple silicon (M1 and later)    | the `…aarch64.dmg`                                |
 | macOS with an Intel processor              | the `…x64.dmg`                                    |
