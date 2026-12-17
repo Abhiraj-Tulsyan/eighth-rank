@@ -1,0 +1,525 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { useAppStore } from "@/app/appStore";
+import { AnalysisBoardPage } from "@/features/analysis/AnalysisPage";
+import { useAnalysisStore } from "@/features/analysis/analysis";
+import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
+import { positionKey } from "@/features/analysis/moveQuality";
+import { newTree, ROOT } from "@/features/analysis/tree";
+import { useGameStore } from "@/features/game/gameStore";
+import { toGameInput, useAutosaveStore } from "@/features/games/savedGames";
+import { useBasicsStore } from "@/features/learn/basics/basicsStore";
+import { nativeOnline, setOnlineBackend } from "@/features/online/backend";
+import { useClassroom } from "@/features/sessions/classroom";
+import { useSettingsStore } from "@/features/settings/settingsStore";
+import { mockCommands } from "@/lib/bindings";
+import { SUPPORT_URL, setLinkOpener } from "@/lib/links";
+import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
+import { renderWithMantine } from "@/test/render";
+import { AndroidApp } from "./AndroidApp";
+import { reminderOnLaunch } from "./PhoneSettings";
+
+it("opens a pass-and-play game, saves moves and keeps the board while switching tabs", async () => {
+  const save = vi.fn(() => "game-id");
+  const stockfish = {
+    id: 1,
+    name: "Stockfish 19",
+    isBundled: true,
+    path: "bundled:stockfish",
+    optionsJson: "{}",
+  };
+  const { calls } = mockCommands({
+    enginesList: () => [stockfish],
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    gamesSave: save,
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => {
+    useGameStore.getState().tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ plyCount: 1, mode: "two_player" }) }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Learn" }));
+  fireEvent.click(screen.getByRole("button", { name: "Basics" }));
+  expect(screen.getByRole("button", { name: "The board" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  expect(screen.getByText("Black to move")).toBeInTheDocument();
+  expect(useAppStore.getState().engines).toEqual([stockfish]);
+  expect(calls.map((c) => c.command)).toEqual(["enginesList", "settingsGetAll", "gamesList", "gamesSave"]);
+});
+
+it("restores the latest local game from PGN without creating a duplicate", async () => {
+  useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
+  useGameStore.getState().tryMove("d2", "d4");
+  const input = toGameInput(useGameStore.getState(), "");
+  const record = {
+    ...input,
+    online: false,
+    termination: input.termination ?? null,
+    engineSetupJson: input.engineSetupJson ?? null,
+    startFen: input.startFen ?? null,
+    id: "saved",
+    createdAt: 123,
+    updatedAt: 456,
+    onlineGameId: null,
+    name: null,
+  };
+  useGameStore.getState().newBoard();
+  localStorage.setItem("android.feedback.v1", JSON.stringify({ due: Date.now() - 1 }));
+  const save = vi.fn(() => "saved");
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [record],
+    gamesGet: () => record,
+    gamesSave: save,
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("Black to move");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(useGameStore.getState().savedId).toBe("saved");
+  expect(save).not.toHaveBeenCalled();
+  act(() => {
+    useGameStore.getState().tryMove("d7", "d5");
+  });
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ id: "saved", plyCount: 2 }) }),
+    ),
+  );
+});
+
+it("offers a retry if local storage is unavailable and never overwrites the previous game", async () => {
+  const save = vi.fn(() => "id");
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue([]),
+    gamesSave: save,
+  });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await screen.findByText("White to move");
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("reviews local moves in the strip without an extra sheet or return banner", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "id" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  expect(screen.queryByRole("banner")).toBeNull();
+  expect(screen.getByRole("button", { name: "Analysis" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Settings" })).toBeEnabled();
+  act(() => useGameStore.getState().tryMove("e2", "e4"));
+  expect(screen.queryByRole("button", { name: "All moves" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.queryByText("Return to game")).toBeNull();
+  expect(screen.queryByText(/Move 0 of/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Voice move" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /e4/ }));
+  expect(screen.getByRole("button", { name: "Forward" })).toBeDisabled();
+  expect(screen.queryByTestId("eval-bar")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Computer settings" })).toBeNull();
+});
+
+it("keeps progress beside Puzzles for the selected level and skips without recording a result", async () => {
+  const next = vi.fn(() => TWO_MATES);
+  const record = vi.fn();
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    myPuzzlesDueCount: () => 2,
+    puzzlesNext: next,
+    puzzlesThemes: () => [],
+    puzzlesStats: ({ levels }) => levels.map((_, i) => ({ solved: i, total: 60000 })),
+    puzzlesRecord: record,
+  });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Puzzles" }));
+  const stats = await screen.findByTestId("puzzle-stats");
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(stats.parentElement).toContainElement(screen.getByRole("heading", { name: "Puzzles" }));
+  expect(stats).toHaveTextContent("1 / 60,000 solved");
+  expect(screen.queryByText(`Puzzle ${TWO_MATES.id}`)).toBeNull();
+  expect(screen.queryByTestId("puzzle-last-move")).toBeNull();
+  expect(screen.queryByText(/Your turn: find the best move/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  const skip = screen.getByRole("button", { name: "Skip puzzle" });
+  expect(skip.textContent).toBe("");
+  fireEvent.click(skip);
+  await screen.findByRole("button", { name: "Hint" });
+  expect(next).toHaveBeenCalledTimes(2);
+  expect(record).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("Hard"));
+  expect(stats).toHaveTextContent("3 / 60,000 solved");
+  await waitFor(() => expect(next).toHaveBeenCalledTimes(3));
+});
+
+it("replays a puzzle starting with Black on move 24 without renumbering the moves", async () => {
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    puzzlesNext: () => LICHESS_00008,
+    puzzlesThemes: () => [],
+    puzzlesStats: () => [],
+    puzzlesRecord: ({ puzzleId, solved }) => ({
+      puzzleId,
+      solved,
+      attempts: 1,
+      firstTriedAt: 1,
+      lastTriedAt: 1,
+    }),
+  });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Puzzles" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Solution" }));
+  const strip = await screen.findByTestId("move-strip");
+  expect(strip).toHaveTextContent("24…Bxg3");
+  expect(strip).toHaveTextContent("25.Rxe7");
+  expect(screen.queryByText("Here is the solution.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Rxe7/ }));
+  expect(strip.querySelector("[aria-current]")).toHaveTextContent("25.Rxe7");
+  fireEvent.click(screen.getByRole("button", { name: "First move" }));
+  expect(strip.querySelector("[aria-current]")).toBeNull();
+});
+
+it("opens Learn on just the lesson list, with touch-only answers in a lesson", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Learn" }));
+  expect(screen.queryByTestId("board")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Basics" }));
+  fireEvent.click(screen.getByRole("button", { name: "The board" }));
+  expect(screen.getByTestId("board")).toBeVisible();
+  expect(screen.queryByLabelText("Or type a square")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to the lessons" }));
+  expect(screen.queryByTestId("board")).toBeNull();
+});
+
+it("lets a learner replay a completed exercise and navigate between steps", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], settingsSet: () => null });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Learn" }));
+  fireEvent.click(screen.getByRole("button", { name: "Basics" }));
+  fireEvent.click(screen.getByRole("button", { name: "The board" }));
+  const complete = () =>
+    act(() => {
+      for (const square of ["e1", "e2", "e3"] as const) useBasicsStore.getState().tap(square);
+    });
+  complete();
+  fireEvent.click(screen.getByRole("button", { name: "Start the step again" }));
+  expect(screen.getByText(/Tap three squares of the e-file/)).toBeVisible();
+  complete();
+  fireEvent.click(screen.getByRole("button", { name: "Next step" }));
+  expect(screen.getByText(/Tap three squares of the 4th rank/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^Step 1/ }));
+  expect(screen.getByText(/Tap three squares of the e-file/)).toBeVisible();
+});
+
+it("updates the Computer meter with the new depth while preserving the score used to grade moves", async () => {
+  const stockfish = {
+    id: 1,
+    name: "Stockfish 19",
+    isBundled: true,
+    path: "bundled:stockfish",
+    optionsJson: "{}",
+  };
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    gamesSave: () => "g",
+    enginesList: () => [stockfish],
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  const fen = useGameStore.getState().game.startFen;
+  act(() => {
+    const settings = useSettingsStore.getState().settings;
+    useSettingsStore.setState({
+      settings: { ...settings, showEvalBar: true, showEngineLines: true, analysisDepth: 10 },
+    });
+    useAnalysisStore.setState({
+      fen,
+      finished: true,
+      status: "running",
+      evals: {
+        [positionKey(fen)]: {
+          score: { kind: "cp", value: 20 },
+          turn: "white",
+          depth: 9,
+          best: "e2e4",
+          line: ["e2e4"],
+          final: true,
+        },
+      },
+      lines: [
+        { score: { kind: "cp", value: 90 }, depth: 10, pv: ["e2e4"], bound: null, multipv: 1, nodes: 100 },
+      ],
+    });
+  });
+  expect(screen.getByTestId("engine-line")).toHaveTextContent("+0.9");
+  expect(screen.getByTestId("play-score")).toHaveTextContent("+0.9");
+  expect(screen.getByTestId("eval-bar")).toHaveAttribute("aria-valuetext", "+0.9");
+  expect(useAnalysisStore.getState().evals[positionKey(fen)]?.depth).toBe(9);
+});
+it("offers computer and same-device play without replacing a game on cancel", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().tryMove("d2", "d4"));
+  expect(screen.getByRole("button", { name: "Friend" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Computer" }));
+  await screen.findByText("Computer level");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(useGameStore.getState().game.moves[0]?.san).toBe("d4");
+});
+
+it("shows a rematch after mate and keeps move review independent of the game", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const move = useGameStore.getState().tryMove;
+  act(() => {
+    move("f2", "f3");
+    move("e7", "e5");
+    move("g2", "g4");
+    move("d8", "h4");
+  });
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Black wins");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("button", { name: /g4/ })).toHaveAttribute("aria-current", "step");
+  fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+  expect(useGameStore.getState().game.moves).toHaveLength(4);
+  expect(screen.queryByRole("button", { name: "Game result" })).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByText("Checkmate — Black wins")).toBeVisible();
+  expect(useGameStore.getState().mode).toBe("vs_friend");
+});
+
+it.each([
+  [undefined, 9],
+  [5, 5],
+  [13, 13],
+  [16, 15],
+  [40, 15],
+  [0, 9],
+])("uses phone depth limits for saved depth %s", async (saved, expected) => {
+  mockCommands({
+    settingsGetAll: () => (saved === undefined ? [] : [{ key: "analysis.depth", valueJson: String(saved) }]),
+    gamesList: () => [],
+    enginesList: () => [],
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  expect(useSettingsStore.getState().settings.analysisDepth).toBe(expected);
+});
+
+it("confirms removal of just the selected Analysis branch and returns to its parent", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  const board = useAnalysisBoard.getState();
+  board.load(newTree());
+  board.playLine(["e2e4", "e7e5", "g1f3"]);
+  board.playLine(["c7c5", "g1f3", "d7d6"]);
+  renderWithMantine(<AnalysisBoardPage phone />);
+  const button = (name: string) => screen.getByRole("button", { name });
+  fireEvent.click(button("Forward"));
+  fireEvent.click(button("c5"));
+  fireEvent.click(button("Delete move"));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("c5");
+  fireEvent.click(button("Cancel"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(useAnalysisBoard.getState().current).toBe("e2e4 c7c5");
+  expect(button("d6")).toBeVisible();
+  fireEvent.click(button("Delete move"));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(useAnalysisBoard.getState().current).toBe("e2e4");
+  expect(Object.keys(useAnalysisBoard.getState().tree.nodes)).toEqual([
+    ROOT,
+    "e2e4",
+    "e2e4 e7e5",
+    "e2e4 e7e5 g1f3",
+  ]);
+  fireEvent.click(button("First move"));
+  expect(screen.queryByRole("button", { name: "Delete move" })).toBeNull();
+});
+
+it("offers feedback after three days, lets Later postpone it once, then respects dismissal", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  localStorage.setItem("android.support.v1", "{}");
+  const day = 86400000;
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now");
+  const launch = async (days: number) => {
+    now.mockReturnValue(start + days * day);
+    const app = renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    return app;
+  };
+  try {
+    (await launch(0)).unmount();
+    const early = await launch(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    early.unmount();
+    useClassroom.setState({ phase: "opening" });
+    const busy = await launch(3);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    busy.unmount();
+    useClassroom.setState({ phase: "idle" });
+    const first = await launch(4);
+    expect(screen.getByRole("button", { name: "Report an issue" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Request a feature" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    first.unmount();
+    const week = await launch(10);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    week.unmount();
+    const last = await launch(11);
+    expect(screen.queryByRole("button", { name: "Later" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Don’t show again" }));
+    last.unmount();
+    await launch(120);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    now.mockRestore();
+  }
+});
+it("can skip the first reminder permanently", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  localStorage.setItem("android.feedback.v1", JSON.stringify({ due: Date.now() - 1 }));
+  const first = renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Don’t show again" }));
+  first.unmount();
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("shows save failures without dropping a clock in a timed game", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => {
+    useGameStore.getState().startFriendGame({ timeControl: { minutes: 5, increment: 0 }, turnBoard: false });
+    useAutosaveStore.setState({ error: "The game could not be saved: disk full" });
+  });
+  expect(screen.getAllByRole("timer")).toHaveLength(2);
+  expect(screen.getByText(/disk full/)).toBeVisible();
+});
+it("schedules support by the first local Sunday, snoozes across the year, and can be dismissed forever", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  localStorage.setItem("android.feedback.v1", "{}");
+  const now = vi.spyOn(Date, "now");
+  const launch = async (year: number, month: number, day: number) => {
+    now.mockReturnValue(new Date(year, month - 1, day, 12).getTime());
+    const app = renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    return app;
+  };
+  try {
+    const newInstall = await launch(2026, 12, 1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    newInstall.unmount();
+    const saturday = await launch(2026, 12, 5);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    saturday.unmount();
+    const sunday = await launch(2026, 12, 6);
+    fireEvent.click(screen.getByRole("button", { name: "Remind me next month" }));
+    sunday.unmount();
+    const newYear = await launch(2027, 1, 2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    newYear.unmount();
+    const monday = await launch(2027, 1, 4);
+    fireEvent.click(screen.getByRole("button", { name: "Don’t show again" }));
+    monday.unmount();
+    await launch(2027, 2, 15);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    now.mockRestore();
+  }
+});
+it("offers feedback before support and opens only the existing support address by explicit choice", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], enginesList: () => [] });
+  const open = vi.fn(async () => {});
+  setLinkOpener(open);
+  for (const name of ["feedback", "support"])
+    localStorage.setItem(`android.${name}.v1`, JSON.stringify({ due: 1 }));
+  const launch = async () => {
+    const app = renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    return app;
+  };
+  const first = await launch();
+  expect(screen.getByRole("button", { name: "Report an issue" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Donate now" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Don’t show again" }));
+  first.unmount();
+  const second = await launch();
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Donate now" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(open).toHaveBeenCalledExactlyOnceWith(SUPPORT_URL);
+  second.unmount();
+  await launch();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("clears an unfinished resignation when time runs out before the rematch", async () => {
+  mockCommands({
+    settingsGetAll: () => [],
+    gamesList: () => [],
+    enginesList: () => [],
+    gamesSave: () => "id",
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    store.startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+    store.tryMove("e2", "e4");
+  });
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  await press("Game options");
+  await press("Black resigns");
+  await screen.findByRole("button", { name: "Confirm resignation" });
+  const time = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61000);
+  try {
+    act(() => {
+      store.checkFlag();
+    });
+  } finally {
+    time.mockRestore();
+  }
+  await press("Rematch");
+  await screen.findByText("White to move");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm resignation" })).toBeNull());
+  expect(useGameStore.getState().game.moves).toHaveLength(0);
+});
+
+it("keeps a due reminder pending until restored online play is over", async () => {
+  localStorage.setItem("android.feedback.v1", JSON.stringify({ due: 1 }));
+  const game = { id: "saved", name: "Practice", saved: null, life: 1, running: true, over: false };
+  const games = vi.fn(async () => [game]);
+  setOnlineBackend({ ...nativeOnline, games });
+  expect(await reminderOnLaunch(true, true)).toBeNull();
+  expect(games).not.toHaveBeenCalled();
+  expect(await reminderOnLaunch(false, true)).toBeNull();
+  game.over = true;
+  expect(await reminderOnLaunch(false, true)).toBe("first");
+  expect(await reminderOnLaunch(false, true)).toBeNull();
+  expect(games).toHaveBeenCalledTimes(2);
+});
+
+it("links Android Settings to the published privacy policy", async () => {
+  const open = vi.fn(async () => {});
+  setLinkOpener(open);
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByText("Privacy policy"));
+  expect(open).toHaveBeenCalledWith("https://8thrank.app/privacy/");
+});

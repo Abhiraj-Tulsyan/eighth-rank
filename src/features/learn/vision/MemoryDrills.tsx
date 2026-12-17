@@ -4,9 +4,9 @@
  */
 import { Alert, Button, ScrollArea, Text } from "@mantine/core";
 import { IconPlayerPlay } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import type { VisionSessionSummary_Serialize } from "@/lib/bindings";
-import { LearnShell, PanelHeader } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import { Segmented, StillBoard } from "./BoardVisionSection";
 import { type DrillGroup, modeOf } from "./drills";
@@ -146,9 +146,10 @@ function DrillPage({
   children: ReactNode;
   progress: ReactNode;
 }) {
+  const touch = useContext(TouchLessons);
   const side = useVisionStore((s) => s.settings.side);
   return (
-    <LearnShell board={<StillBoard orientation={side === "black" ? "black" : "white"} coordinates />}>
+    <LearnShell preview board={<StillBoard orientation={side === "black" ? "black" : "white"} coordinates />}>
       <PanelHeader
         title={<span data-testid="vision-drill">{group.title}</span>}
         backLabel="Back to the drills"
@@ -157,7 +158,11 @@ function DrillPage({
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
           <Text size="sm" data-testid="vision-how">
-            {modeOf(group.modes[0]?.drill ?? "remember-position").how}
+            {touch
+              ? group.id === "remember-position"
+                ? "Memorise the position, then put the pieces back."
+                : "Follow the moves in your head, then answer a question."
+              : modeOf(group.modes[0]?.drill ?? "remember-position").how}
           </Text>
           {children}
         </div>

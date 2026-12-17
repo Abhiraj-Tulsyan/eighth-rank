@@ -116,7 +116,3 @@
   white-space: normal;
   overflow: visible;
 }
-
-.typeInput {
-  font-family: var(--mantine-font-family-monospace);
-}

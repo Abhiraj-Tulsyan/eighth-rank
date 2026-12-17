@@ -62,3 +62,11 @@ CODEX.md
 
 # pnpm online:local's run folders (relay secrets, app data, logs); removed when it stops
 /.online-local/
+
+# Android WebView assets (built separately from the desktop app)
+/dist-android/
+*.jks
+*.keystore
+
+# Local release paths only
+/codex.local.env

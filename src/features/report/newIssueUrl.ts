@@ -14,7 +14,12 @@ export { FEATURE_REQUEST_FORM, MAX_NEW_ISSUE_URL, NEW_ISSUE_FORM };
 export const MAX_TITLE = 100;
 export const MAX_DESCRIPTION = 2000;
 
-const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
+const SYSTEMS: Record<string, string> = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
+  android: "Android",
+};
 
 /** Characters as the limits count them: code points, so 🙂 is one (not two UTF-16 units). */
 export function characters(text: string): number {
@@ -70,7 +75,7 @@ export function newIssueUrl(
   const head = [...wellFormed(title.trim())].slice(0, MAX_TITLE).join("");
   const words = [...wellFormed(description.trim())];
   const version = about?.version ?? "";
-  const os = (about && SYSTEMS[about.os]) ?? "Other";
+  const os = about?.os === "android" ? "Other" : ((about && SYSTEMS[about.os]) ?? "Other");
   const url = (text: string) => {
     const what = [text, about ? aboutLine(about) : ""].filter(Boolean).join("\n\n");
     if (kind === "feature") {

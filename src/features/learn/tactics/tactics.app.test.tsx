@@ -125,6 +125,29 @@ const boxes = () =>
     .map((li) => li.getAttribute("data-result"));
 
 describe("Learn → Tactics and mates", () => {
+  it("replays a crossed puzzle and returns to the active one without recording practice as another puzzle", async () => {
+    const calls = backend();
+    await openTactics();
+    await userEvent.click(await screen.findByRole("button", { name: "Mate in 1" }));
+    const click = async (name: string) => userEvent.click(await screen.findByRole("button", { name }));
+    await click("Solve 10 puzzles");
+    await click("Solution");
+    await click("Next puzzle");
+    await click("Hint");
+    const second = board.fen;
+    await click("Retry puzzle 1");
+    expect(board.fen).not.toBe(second);
+    expect(screen.getByTestId("tactics-counter")).toHaveTextContent("1 of 10");
+    playOnBoard(MATE_IN_1_ROUND[0]?.moves[1] ?? "");
+    await waitFor(() =>
+      expect(screen.getByTestId("puzzle-feedback")).toHaveAttribute("data-feedback", "solved"),
+    );
+    await click("Return to puzzle 2");
+    expect(board.fen).toBe(second);
+    expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled();
+    expect(calls.calls.filter((c) => c.command === "puzzlesRecord")).toHaveLength(1);
+    expect(boxes().slice(0, 2)).toEqual(["missed", "current"]);
+  });
   it("lists the seven steps, the first suggested; the patterns are one click away", async () => {
     backend();
     await openTactics();
@@ -253,7 +276,7 @@ describe("Learn → Tactics and mates", () => {
     // Lichess coPpg: 18…Qxb5, then 19.Qxh7# (by hand: the queen from d3 takes on h7).
     const afterQxb5 = "2b2rk1/1p2nppp/2n1p3/1q1pP3/2rP2P1/P2Q1N2/2B2P1P/R3K2R";
     expect(board.fen.split(" ")[0]).toBe(afterQxb5);
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
     // The board stays at the move to find; the solution is a step away.
     expect(board.fen.split(" ")[0]).toBe(afterQxb5);
@@ -416,7 +439,7 @@ describe("Learn → Tactics and mates", () => {
       expect(screen.getByTestId("puzzle-feedback")).toHaveAttribute("data-feedback", "your-turn"),
     );
     // Lichess KeEgv: 24. Qf3 Qe1+ 25. Rxe1 Rxe1# (Black mates); the solution shown counts as missed.
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     await userEvent.click(await screen.findByRole("button", { name: "See your score" }));
     expect(screen.getByTestId("tactics-score")).toHaveTextContent("9 of 10 at the first try");
     expect(screen.getByTestId("tactics-verdict")).toHaveTextContent("Pattern done!");

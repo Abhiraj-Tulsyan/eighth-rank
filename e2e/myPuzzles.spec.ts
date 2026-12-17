@@ -114,7 +114,7 @@ test.describe("your mistakes become your puzzles", () => {
     // See the game: the analysis board, at the move played.
     await page.getByRole("button", { name: "See the game" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
-    await expect(page.getByText("Nc3", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Nc3", exact: true })).toBeVisible();
   });
 
   test("a puzzle solved at the first try comes back later; practising one not due changes nothing", async ({
@@ -197,7 +197,7 @@ test.describe("your mistakes become your puzzles", () => {
     await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
     await page.getByRole("tab", { name: /^My puzzles/ }).click();
     await expect(feedback(page)).toHaveText("Your turn: find the win for White.");
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     // The board stays at the puzzle's position; → steps through 1.Nc7+ Kd7 2.Nxa8 (by hand).
     const shown = page.getByRole("list", { name: "Moves" }).locator("[data-current]");

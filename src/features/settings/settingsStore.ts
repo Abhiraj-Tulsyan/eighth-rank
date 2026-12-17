@@ -34,7 +34,7 @@ export interface Settings {
   /** Display only: shown or hidden at any time, never part of a game. */
   showEvalBar: boolean;
   showEngineLines: boolean;
-  /** How many engine lines to show (1–5). */
+  /** How many engine lines to show (1–3). */
   engineLineCount: number;
   /** How deep the analysis searches (5–40 plies). */
   analysisDepth: number;
@@ -48,6 +48,8 @@ export interface Settings {
   listenKey: string;
   /** Blindfold: voice setup was completed (downloaded, microphone checked, voice heard). */
   voiceReady: boolean;
+  /** Announce Blindfold moves with the phone’s offline voice. */
+  computerVoice: boolean;
   /** The one-time voice download was offered at first start (taken or not): never asked again. */
   voiceOffered: boolean;
   /** Ask GitHub for a newer version once each time the app starts (only when online). */
@@ -111,6 +113,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   showSafetyView: false,
   listenKey: DEFAULT_LISTEN_KEY,
   voiceReady: false,
+  computerVoice: false,
   voiceOffered: false,
   updatesCheckOnStart: true,
   updatesLaterVersion: null,
@@ -193,7 +196,9 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   engineLineCount: {
     key: "analysis.lines",
-    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5 ? v : undefined),
+    // Older builds allowed four and five lines.
+    parse: (v) =>
+      typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5 ? Math.min(v, 3) : undefined,
   },
   analysisDepth: {
     key: "analysis.depth",
@@ -215,6 +220,7 @@ export const SETTING_DEFINITIONS: Definitions = {
     key: "blindfold.listenKey",
     parse: (v) => (typeof v === "string" && isAllowedListenKey(v) ? v : undefined),
   },
+  computerVoice: { key: "blindfold.computerVoice", parse: (v) => (typeof v === "boolean" ? v : undefined) },
   voiceReady: {
     key: "blindfold.voiceReady",
     parse: (v) => (typeof v === "boolean" ? v : undefined),
@@ -285,9 +291,13 @@ function parseDeviceId(v: unknown): string | null | undefined {
  * from a newer app version) and unreadable values fall back to the default,
  * so a bad value can never stop the app from starting.
  */
-export function settingsFromEntries(entries: SettingEntry[]): Settings {
+export function settingsFromEntries(entries: SettingEntry[], platform?: "android"): Settings {
   const stored = new Map(entries.map((e) => [e.key, e.valueJson]));
-  const result: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  const result: Settings = { ...DEFAULT_SETTINGS };
+  if (platform === "android") {
+    result.analysisDepth = ANDROID_DEPTH.initial;
+    result.engineLineCount = 2;
+  }
   for (const [name, def] of Object.entries(SETTING_DEFINITIONS) as [
     keyof Settings,
     Definitions[keyof Settings],
@@ -301,17 +311,22 @@ export function settingsFromEntries(entries: SettingEntry[]): Settings {
       value = undefined;
     }
     if (value === undefined) console.warn(`ignoring unreadable setting ${def.key}: ${raw}`);
-    else result[name] = value;
+    else Object.assign(result, { [name]: value });
   }
-  return result as unknown as Settings;
+  if (platform === "android") {
+    result.analysisDepth = Math.min(result.analysisDepth, ANDROID_DEPTH.max);
+  }
+  return result;
 }
+
+export const ANDROID_DEPTH = { initial: 9, max: 15 } as const;
 
 interface SettingsStore {
   settings: Settings;
   loaded: boolean;
   /** The last save that failed, for the UI to show. */
   saveError: string | null;
-  load(): Promise<void>;
+  load(platform?: "android"): Promise<void>;
   update<K extends keyof Settings>(name: K, value: Settings[K]): Promise<boolean>;
 }
 
@@ -320,9 +335,9 @@ export const useSettingsStore = create<SettingsStore>()((set, get) => ({
   loaded: false,
   saveError: null,
 
-  async load() {
+  async load(platform) {
     const entries = await commands.settingsGetAll();
-    set({ settings: settingsFromEntries(entries), loaded: true });
+    set({ settings: settingsFromEntries(entries, platform), loaded: true });
   },
 
   async update(name, value) {

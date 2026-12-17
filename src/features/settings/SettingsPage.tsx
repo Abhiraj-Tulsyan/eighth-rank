@@ -1,53 +1,29 @@
 import {
   Alert,
-  Button,
   Code,
   Divider,
-  Group,
-  Modal,
   Paper,
   ScrollArea,
   SegmentedControl,
-  Select,
-  Slider,
   Stack,
   Switch,
   Tabs,
   Text,
   Title,
 } from "@mantine/core";
-import {
-  IconAdjustments,
-  IconBug,
-  IconInfoCircle,
-  IconMicrophone,
-  IconPlayerPlay,
-  IconRefresh,
-} from "@tabler/icons-react";
+import { IconAdjustments, IconBug, IconInfoCircle, IconMicrophone, IconRefresh } from "@tabler/icons-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { ExternalLink } from "@/app/ExternalLink";
 import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
 import { CallDeviceSettings } from "@/features/online/CallDevices";
-import { playMoveSound } from "@/features/sound/player";
 import { UpdateSection } from "@/features/updates/UpdateSection";
-import { commands } from "@/lib/bindings";
 import { ERROR_REPORTS_DOC_URL, SUPPORT_URL } from "@/lib/links";
+import { BoardSoundSettings } from "./BoardSoundSettings";
+import { GameSettings } from "./GameSettings";
 import { ListenKeySetting } from "./ListenKeySetting";
 import { PlayerNameSetting } from "./PlayerNameSetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
-
-const KEEP_OPTIONS = [
-  { value: "0", label: "Forever" },
-  { value: "1", label: "1 year" },
-  { value: "2", label: "2 years" },
-  { value: "3", label: "3 years" },
-  { value: "5", label: "5 years" },
-  { value: "10", label: "10 years" },
-];
-
-const yearsLabel = (y: number) => (y === 1 ? "1 year" : `${y} years`);
 
 /** The tabs, each with its own address (/settings#updates…). */
 export const SETTINGS_TABS = ["general", "voice", "updates", "error-reports", "about"] as const;
@@ -65,8 +41,6 @@ export function tabFromHash(hash: string): SettingsTab {
 export function SettingsPage() {
   const { settings, update, saveError } = useSettingsStore();
   const info = useAppStore((s) => s.info);
-  const [pendingKeep, setPendingKeep] = useState<{ years: number; count: number } | null>(null);
-  const [keepError, setKeepError] = useState<string | null>(null);
   // Each tab has its own address: "Set up voice" in a blindfold game opens
   // #voice, the status bar's update notice #updates.
   const { hash } = useLocation();
@@ -74,29 +48,6 @@ export function SettingsPage() {
   const tab = tabFromHash(hash);
   const chooseTab = (value: string | null) => {
     if (value) void navigate({ to: "/settings", hash: value, replace: true });
-  };
-
-  const chooseKeep = async (value: string | null) => {
-    const years = Number(value ?? 0);
-    setKeepError(null);
-    try {
-      const count = years > 0 ? await commands.gamesCountOlderThan(years) : 0;
-      if (count > 0) setPendingKeep({ years, count });
-      else await update("gamesKeepYears", years);
-    } catch (err) {
-      setKeepError(String((err as { message?: string }).message ?? err));
-    }
-  };
-
-  const confirmKeep = async () => {
-    const target = pendingKeep;
-    setPendingKeep(null);
-    if (!target) return;
-    try {
-      if (await update("gamesKeepYears", target.years)) await commands.gamesPurgeOlderThan(target.years);
-    } catch (err) {
-      setKeepError(String((err as { message?: string }).message ?? err));
-    }
   };
 
   return (
@@ -156,99 +107,9 @@ export function SettingsPage() {
                 />
               </Paper>
 
-              <Paper withBorder p="md">
-                <Title order={4} mb="sm">
-                  Board
-                </Title>
-                <Switch
-                  label="Show coordinates (a–h, 1–8)"
-                  checked={settings.boardCoordinates}
-                  onChange={(e) => void update("boardCoordinates", e.currentTarget.checked)}
-                />
-              </Paper>
+              <BoardSoundSettings />
 
-              <Paper withBorder p="md">
-                <Title order={4} mb="sm">
-                  Sound
-                </Title>
-                <Switch
-                  label="Play sounds for moves"
-                  checked={settings.soundEnabled}
-                  onChange={(e) => void update("soundEnabled", e.currentTarget.checked)}
-                />
-                <Text size="sm" mt="md" mb={6} id="volume-label">
-                  Volume
-                </Text>
-                <Slider
-                  aria-labelledby="volume-label"
-                  disabled={!settings.soundEnabled}
-                  value={settings.soundVolume}
-                  onChange={(v) =>
-                    useSettingsStore.setState((s) => ({ settings: { ...s.settings, soundVolume: v } }))
-                  }
-                  onChangeEnd={(v) => void update("soundVolume", v)}
-                  label={(v) => `${v}%`}
-                  maw={360}
-                />
-                <Button
-                  mt="md"
-                  size="xs"
-                  variant="default"
-                  leftSection={<IconPlayerPlay size={12} />}
-                  disabled={!settings.soundEnabled}
-                  onClick={() => void playMoveSound(settings.soundVolume)}
-                >
-                  Play the move sound
-                </Button>
-              </Paper>
-
-              <Paper withBorder p="md">
-                <Title order={4} mb="sm">
-                  Games
-                </Title>
-                <Select
-                  label="Keep finished games for"
-                  description="Older finished games are removed automatically. Unfinished games are always kept. A game takes about 1–2 KB, so even 10,000 games use only around 20 MB."
-                  data={KEEP_OPTIONS}
-                  value={String(settings.gamesKeepYears)}
-                  onChange={(v) => void chooseKeep(v)}
-                  allowDeselect={false}
-                  maw={360}
-                />
-                {keepError && (
-                  <Alert color="red" mt="sm">
-                    {keepError}
-                  </Alert>
-                )}
-                <Switch
-                  mt="md"
-                  label="Offer a review after every game against the computer"
-                  description="When a game ends, the moments that cost you most are shown, and they can become puzzles (Puzzles → My puzzles). Puzzles stay when their game is removed."
-                  checked={settings.reviewOfferAfterGame}
-                  onChange={(e) => void update("reviewOfferAfterGame", e.currentTarget.checked)}
-                />
-              </Paper>
-
-              <Modal
-                opened={pendingKeep !== null}
-                onClose={() => setPendingKeep(null)}
-                title="Remove old games?"
-                centered
-              >
-                <Text size="sm" mb="md">
-                  {pendingKeep?.count} finished {pendingKeep?.count === 1 ? "game is" : "games are"} older
-                  than {pendingKeep ? yearsLabel(pendingKeep.years) : ""} and will be deleted now. Games older
-                  than that will keep being removed automatically.
-                </Text>
-                <Group justify="flex-end">
-                  <Button variant="default" onClick={() => setPendingKeep(null)}>
-                    Keep them
-                  </Button>
-                  <Button color="red" onClick={() => void confirmKeep()}>
-                    Delete {pendingKeep?.count} {pendingKeep?.count === 1 ? "game" : "games"}
-                  </Button>
-                </Group>
-              </Modal>
+              <GameSettings />
             </Stack>
           </Tabs.Panel>
 

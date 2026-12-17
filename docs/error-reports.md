@@ -9,6 +9,11 @@ People can also write about a problem themselves with **Report an issue**
 works the same way for ideas: it becomes an issue labelled `user report` and
 `enhancement`.
 
+On Android, **What goes to GitHub** shows the report before you decide.
+**Send report** sends it without requiring a GitHub account. A confirmation
+includes the issue number. **Don't send** dismisses it. Android debug builds
+open a GitHub draft for manual review instead.
+
 ## What a report holds, and what it never holds
 
 A report holds only:
@@ -77,7 +82,7 @@ in memory to limit how many reports one sender can make per minute.
 |---|---|
 | `schema` | `1` |
 | `app.version` | semver without a leading `v` (`0.3.1`, `1.0.0-rc.1`), at most 64 characters |
-| `app.os` | `windows`, `macos` or `linux` |
+| `app.os` | `windows`, `macos`, `linux` or `android` |
 | `app.osVersion` | 1 to 40 characters: digits, letters, `.`, `-`, `_`, space |
 | `app.arch` | `x86_64` or `aarch64` |
 | `app.installKind` | `windowsSetup`, `windowsMsi`, `macApp`, `appImage`, `deb`, `rpm` or `other` |
@@ -122,7 +127,7 @@ Send is pressed; what was written stays in the dialog (in memory only) until
 it is sent.
 
 What is sent: the title, the description, the app's version, the system
-(`windows`, `macos` or `linux`) and the processor type. Nothing else: no name,
+(`windows`, `macos`, `linux` or `android`) and the processor type. Nothing else: no name,
 e-mail address, games, settings, files, paths or device names. There are no
 screenshots: to add pictures, **Open it on GitHub instead** opens GitHub's
 bug-report form in the browser, filled in with the same words (this needs a

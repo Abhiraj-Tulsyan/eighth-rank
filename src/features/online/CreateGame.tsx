@@ -7,7 +7,7 @@ import type { ColorChoice, OnlineSetup } from "./backend";
 import { codeLife, endMessage } from "./messages";
 import { useOnlineStore } from "./onlineStore";
 import { RoomCode } from "./RoomCode";
-import { SupportButton } from "./SupportButton";
+import { DailyLimitActions } from "./SupportButton";
 
 const COLORS: { value: ColorChoice; label: string }[] = [
   { value: "white", label: "White" },
@@ -45,8 +45,8 @@ export function BoardName({
   if (!others && !always) return null;
   return (
     <TextInput
-      label="Name (only you see it)"
-      placeholder="The code's first four letters"
+      label="Game name (optional)"
+      placeholder="The code's first four characters"
       value={value}
       maxLength={40}
       onChange={(e) => onChange(e.currentTarget.value)}
@@ -222,23 +222,24 @@ export function CreateGame() {
               ? endMessage(step.end, false)
               : `The game could not be made: ${step.message}`}
           </Alert>
-          {step.step === "ended" && step.end.kind === "full" && (
-            <SupportButton testId="online-full-support" />
+          {step.step === "ended" && step.end.kind === "full" ? (
+            <DailyLimitActions />
+          ) : (
+            <Group justify="flex-end">
+              {step.step === "ended" && step.end.kind === "unreachable" ? (
+                <>
+                  <Button variant="default" onClick={again}>
+                    Back
+                  </Button>
+                  <Button onClick={() => void retry()} data-testid="online-retry">
+                    Retry
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={again}>Make a new code</Button>
+              )}
+            </Group>
           )}
-          <Group justify="flex-end">
-            {step.step === "ended" && step.end.kind === "unreachable" ? (
-              <>
-                <Button variant="default" onClick={again}>
-                  Back
-                </Button>
-                <Button onClick={() => void retry()} data-testid="online-retry">
-                  Retry
-                </Button>
-              </>
-            ) : (
-              <Button onClick={again}>Make a new code</Button>
-            )}
-          </Group>
         </Stack>
       );
   }

@@ -8,7 +8,7 @@
  */
 import { Alert, Button, Group, ScrollArea, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconBulb, IconCheck, IconEye, IconPlayerTrackNext, IconX } from "@tabler/icons-react";
-import { useEffect, useMemo } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Board, type BoardArrow } from "@/features/board/Board";
 import {
   checkedColor,
@@ -25,7 +25,7 @@ import { useSettingsStore } from "@/features/settings/settingsStore";
 import { useMoveSounds } from "@/features/sound/useMoveSounds";
 import basics from "../basics/Basics.module.css";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader, ReplayBoard, START, StepControls } from "../LearnShell";
+import { LearnShell, PanelHeader, StepControls, TouchLessons } from "../LearnShell";
 import { isDone, PASS_MARK, progressOf, ROUND_SIZE, score, suggestedTopic } from "./progress";
 import own from "./Tactics.module.css";
 import { firstPly, useTacticsStore } from "./tacticsStore";
@@ -69,7 +69,7 @@ function TopicList() {
   const finished = topics.filter((t) => isDone(progress, t.id)).length;
   const noun = NOUN[part];
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       <div className={own.part}>
         <SegmentedControl
           fullWidth
@@ -84,7 +84,7 @@ function TopicList() {
         />
       </div>
       <ScrollArea className={learn.scroll} type="auto">
-        <Text size="sm" c="dimmed" px="sm" pt="sm">
+        <Text data-lesson-intro="" size="sm" c="dimmed" px="sm" pt="sm">
           {INTRO[part]}
         </Text>
         <Text size="sm" px="sm" pt={6} data-testid="tactics-overall">
@@ -177,6 +177,7 @@ function ExampleBoard({ topic, ply }: { topic: Topic; ply: number }) {
 }
 
 function TopicIntro({ topic, part }: { topic: Topic; part: Part }) {
+  const touch = useContext(TouchLessons);
   const ply = useTacticsStore((s) => s.ply);
   const loading = useTacticsStore((s) => s.loading);
   const error = useTacticsStore((s) => s.error);
@@ -197,16 +198,20 @@ function TopicIntro({ topic, part }: { topic: Topic; part: Part }) {
       : at.round > 0
         ? `Solve ${ROUND_SIZE} new puzzles`
         : `Solve ${ROUND_SIZE} puzzles`;
+  const controls = <StepControls ply={ply} total={total} onPly={(p) => tactics().setPly(p)} />;
   return (
     <LearnShell
       board={<ExampleBoard topic={topic} ply={ply} />}
-      controls={<StepControls ply={ply} total={total} onPly={(p) => tactics().setPly(p)} />}
+      controls={!touch && controls}
+      heading={
+        <PanelHeader
+          right={touch && controls}
+          title={<span data-testid="tactics-topic">{`${number}. ${topic.title}`}</span>}
+          backLabel={`Back to the ${noun.many}`}
+          onBack={() => tactics().open(null)}
+        />
+      }
     >
-      <PanelHeader
-        title={<span data-testid="tactics-topic">{`${number}. ${topic.title}`}</span>}
-        backLabel={`Back to the ${noun.many}`}
-        onBack={() => tactics().open(null)}
-      />
       <ScrollArea className={learn.scroll} type="auto">
         <Stack gap="sm" p="sm">
           <Text className={basics.text} data-testid="tactics-explanation">
@@ -256,7 +261,15 @@ const BOX_LABEL = {
 const PLACES = Array.from({ length: ROUND_SIZE }, (_, i) => i);
 
 /** The round: one box per puzzle, ticked when solved at the first try, crossed when not. */
-function RoundBoxes({ results, current }: { results: readonly boolean[]; current: number | null }) {
+function RoundBoxes({
+  results,
+  current,
+  retry,
+}: {
+  results: readonly boolean[];
+  current: number | null;
+  retry: (index: number) => void;
+}) {
   return (
     <ol className={own.boxes} aria-label="This round">
       {PLACES.map((i) => {
@@ -269,15 +282,20 @@ function RoundBoxes({ results, current }: { results: readonly boolean[]; current
             data-result={state}
             aria-current={i === current ? "step" : undefined}
           >
-            <span role="img" className={own.boxMark} aria-label={`Puzzle ${i + 1}: ${BOX_LABEL[state]}`}>
-              {r === true ? (
-                <IconCheck size={14} stroke={3} aria-hidden />
-              ) : r === false ? (
+            {r === false ? (
+              <button
+                type="button"
+                aria-label={`Retry puzzle ${i + 1}`}
+                className={own.retry}
+                onClick={() => retry(i)}
+              >
                 <IconX size={14} stroke={3} aria-hidden />
-              ) : (
-                i + 1
-              )}
-            </span>
+              </button>
+            ) : (
+              <span role="img" className={own.boxMark} aria-label={`Puzzle ${i + 1}: ${BOX_LABEL[state]}`}>
+                {r === true ? <IconCheck size={14} stroke={3} aria-hidden /> : i + 1}
+              </span>
+            )}
           </li>
         );
       })}
@@ -285,12 +303,13 @@ function RoundBoxes({ results, current }: { results: readonly boolean[]; current
   );
 }
 
-function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
+type TopicProps = { topic: Topic; part: Part };
+
+function RoundPlay(props: TopicProps) {
   const round = useTacticsStore((s) => s.round);
   const index = useTacticsStore((s) => s.index);
-  const results = useTacticsStore((s) => s.results);
-  const counted = useTacticsStore((s) => s.counted);
-  const saveError = useTacticsStore((s) => s.saveError);
+  const [retry, setRetry] = useState<number | null>(null);
+  // Keep the current exercise mounted so returning restores its position and hints.
   const play = usePuzzlePlay();
   const { start, session } = play;
   const puzzle = round?.puzzles[index] ?? null;
@@ -305,27 +324,73 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
     void tactics().finishPuzzle(session.puzzle.id, solvedAtFirstTry(session), session.status === "solved");
   }, [session, puzzle]);
 
+  return retry === null ? (
+    <Exercise {...props} index={index} play={play} retry={setRetry} />
+  ) : (
+    <Practice {...props} key={retry} index={retry} retry={setRetry} />
+  );
+}
+
+// Practice never calls finishPuzzle or changes the next puzzle in the round.
+function Practice(props: TopicProps & { index: number; retry: (index: number | null) => void }) {
+  const puzzle = useTacticsStore((s) => s.round?.puzzles[props.index] ?? null);
+  const play = usePuzzlePlay();
+  const { start } = play;
+  useEffect(() => start(puzzle), [start, puzzle]);
+  return <Exercise {...props} play={play} practice />;
+}
+
+function Exercise({
+  topic,
+  part,
+  index,
+  play,
+  retry,
+  practice = false,
+}: TopicProps & {
+  index: number;
+  play: ReturnType<typeof usePuzzlePlay>;
+  retry: (index: number | null) => void;
+  practice?: boolean;
+}) {
+  const { round, counted, results, saveError, index: current, view } = useTacticsStore();
+  const touch = useContext(TouchLessons);
+  const { session } = play;
   const total = round?.puzzles.length ?? ROUND_SIZE;
-  const over = counted || play.finished;
+  const over = (!practice && counted) || play.finished;
+  const returnLabel = view === "result" ? "Return to score" : `Return to puzzle ${current + 1}`;
+  const goBack = () => (practice ? retry(null) : tactics().backToIntro());
   const hinted = session?.status === "solved" && session.hinted;
   return (
-    <LearnShell board={<PuzzleBoard play={play} />}>
-      <PanelHeader
-        title={topic.title}
-        backLabel={part === "path" ? "Back to the step" : "Back to the pattern"}
-        onBack={() => tactics().backToIntro()}
-        right={
-          <span className={own.counter} data-testid="tactics-counter">
-            Puzzle {index + 1} of {total}
-          </span>
-        }
-      />
-      <RoundBoxes results={results} current={counted ? null : index} />
+    <LearnShell
+      board={<PuzzleBoard play={play} />}
+      heading={
+        <>
+          <PanelHeader
+            title={topic.title}
+            backLabel={
+              practice ? "Back to round" : part === "path" ? "Back to the step" : "Back to the pattern"
+            }
+            onBack={goBack}
+            right={
+              <span className={own.counter} data-testid="tactics-counter">
+                {practice ? "Practice" : "Puzzle"} {index + 1} of {total}
+              </span>
+            }
+          />
+          <RoundBoxes
+            results={results}
+            current={practice || !counted ? index : null}
+            retry={(i) => (practice && index === i ? play.start(round?.puzzles[i] ?? null) : retry(i))}
+          />
+        </>
+      }
+    >
       <ScrollArea className={learn.scroll} type="auto">
-        <Stack gap="sm" p="sm">
-          <PuzzleFeedback play={play} />
+        <Stack gap={touch ? 2 : "sm"} px="sm" py={touch ? 0 : "sm"}>
+          <PuzzleFeedback play={play} compact={touch} />
           {session && play.finished && (
-            <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />
+            <PuzzleSteps phone={touch} game={session.game} ply={play.ply} onPly={play.showPly} />
           )}
           {hinted && (
             <Text size="sm" c="dimmed" data-testid="tactics-hinted">
@@ -339,11 +404,12 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
           )}
         </Stack>
       </ScrollArea>
-      <div className={learn.actions}>
+      <div className={learn.actions} data-tactics-actions="">
         <Group gap="xs">
           {!over && (
             <>
               <Button
+                data-tactics-help=""
                 variant="light"
                 leftSection={<IconBulb size={16} />}
                 disabled={!play.yourTurn || play.hintStep === 2}
@@ -351,15 +417,26 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
               >
                 {hintButtonLabel(play.hintStep)}
               </Button>
-              <Button variant="default" leftSection={<IconEye size={16} />} onClick={play.revealSolution}>
-                Show solution
+              <Button
+                data-tactics-help=""
+                variant="default"
+                leftSection={<IconEye size={16} />}
+                onClick={play.revealSolution}
+              >
+                Solution
               </Button>
             </>
           )}
-          {counted && (
-            <Button leftSection={<IconPlayerTrackNext size={16} />} onClick={() => tactics().nextPuzzle()}>
-              {index + 1 >= total ? "See your score" : "Next puzzle"}
+          {practice ? (
+            <Button size="sm" variant="subtle" onClick={goBack}>
+              {returnLabel}
             </Button>
+          ) : (
+            counted && (
+              <Button leftSection={<IconPlayerTrackNext size={16} />} onClick={() => tactics().nextPuzzle()}>
+                {index + 1 >= total ? "See your score" : "Next puzzle"}
+              </Button>
+            )
           )}
         </Group>
       </div>
@@ -369,6 +446,7 @@ function RoundPlay({ topic, part }: { topic: Topic; part: Part }) {
 
 function RoundScore({ topic, part }: { topic: Topic; part: Part }) {
   const results = useTacticsStore((s) => s.results);
+  const [retry, setRetry] = useState<number | null>(null);
   const last = useTacticsStore((s) => s.last);
   const loading = useTacticsStore((s) => s.loading);
   const error = useTacticsStore((s) => s.error);
@@ -377,19 +455,27 @@ function RoundScore({ topic, part }: { topic: Topic; part: Part }) {
   const noun = NOUN[part];
   const points = last?.score ?? score(results);
   const passed = last?.passed ?? false;
+  if (retry !== null)
+    return <Practice topic={topic} part={part} key={retry} index={retry} retry={setRetry} />;
   const verdict = passed
     ? next
       ? `${noun.one === "step" ? "Step" : "Pattern"} done!`
       : `${noun.one === "step" ? "Step" : "Pattern"} done, and with it all the ${noun.many}!`
     : `${PASS_MARK} are needed to finish the ${noun.one}. The next ${ROUND_SIZE} puzzles are new ones.`;
   return (
-    <LearnShell board={<ExampleBoard topic={topic} ply={firstPly(topic)} />}>
-      <PanelHeader
-        title={topic.title}
-        backLabel={part === "path" ? "Back to the step" : "Back to the pattern"}
-        onBack={() => tactics().backToIntro()}
-      />
-      <RoundBoxes results={results} current={null} />
+    <LearnShell
+      board={<ExampleBoard topic={topic} ply={firstPly(topic)} />}
+      heading={
+        <>
+          <PanelHeader
+            title={topic.title}
+            backLabel={part === "path" ? "Back to the step" : "Back to the pattern"}
+            onBack={() => tactics().backToIntro()}
+          />
+          <RoundBoxes results={results} current={null} retry={setRetry} />
+        </>
+      }
+    >
       <ScrollArea className={learn.scroll} type="auto">
         <Stack gap="xs" p="sm">
           <Text size="xl" fw={700} data-testid="tactics-score">

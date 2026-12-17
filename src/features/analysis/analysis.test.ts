@@ -88,6 +88,33 @@ afterEach(() => {
 });
 
 describe("when the analysis runs", () => {
+  it("preserves Play lines when a previous Analysis screen finishes starting late", async () => {
+    const slow = new FakeEngineTransport({ name: "Old engine" });
+    const connect = slow.start.bind(slow);
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    slow.start = async (handlers) => {
+      await ready;
+      await connect(handlers);
+    };
+    leave = addAnalysisViewer();
+    start({ transport: () => slow });
+    expect(analysis().status).toBe("starting");
+    stop?.();
+    start({ engine: { id: 1, name: "Play engine" } });
+    try {
+      await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    } finally {
+      resume();
+    }
+    await vi.waitFor(() => expect(slow.stopped).toBe(true));
+    expect(analysis().status).toBe("running");
+    expect(analysis().engineName).toBe("Play engine");
+    expect(analysis().lines[0]?.pv[0]).toBe("a2a3");
+  });
+
   it("does nothing until a Play page is open", async () => {
     start();
     await new Promise((r) => setTimeout(r, 20));
@@ -204,21 +231,21 @@ describe("what it searches", () => {
   });
 
   it("can analyse a teaching board at a fixed depth with three choices without changing Analysis settings", async () => {
-    settings({ engineLineCount: 5, analysisDepth: 6 });
+    settings({ engineLineCount: 2, analysisDepth: 6 });
     start();
     leave = addAnalysisViewer();
     const fen = newGame().startFen;
     const board = { startFen: fen, moves: [], fen };
     useAnalysisStore.setState({ board });
-    await vi.waitFor(() => expect(analysis().lines).toHaveLength(5));
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(2));
     expect(analysis().evals[positionKey(fen)]?.depth).toBe(6);
     useAnalysisStore.setState({ board: { ...board, multiPv: 3, depth: JUDGE_DEPTH } });
     await vi.waitFor(() => expect(analysis().lines).toHaveLength(3));
     expect(analysis().lines[0]?.depth).toBe(JUDGE_DEPTH);
     expect(analysis().evals[positionKey(fen)]?.depth).toBe(6);
-    expect(useSettingsStore.getState().settings).toMatchObject({ engineLineCount: 5, analysisDepth: 6 });
+    expect(useSettingsStore.getState().settings).toMatchObject({ engineLineCount: 2, analysisDepth: 6 });
     useAnalysisStore.setState({ board });
-    await vi.waitFor(() => expect(analysis().lines).toHaveLength(5));
+    await vi.waitFor(() => expect(analysis().lines).toHaveLength(2));
   });
   it("shows as many lines as chosen, to the chosen depth", async () => {
     settings({ showEngineLines: true, engineLineCount: 2, analysisDepth: 9 });
@@ -265,6 +292,39 @@ describe("evaluations for move feedback", () => {
 });
 
 describe("judging your moves", () => {
+  it.each([
+    [5, 0],
+    [6, 0],
+    [7, 1],
+    [8, 1],
+    [9, 1],
+    [10, 1],
+  ] as const)(
+    "grades finished analysis at depth %s only when deep enough",
+    async (analysisDepth, expected) => {
+      settings({ analysisDepth, showMoveFeedback: true });
+      start();
+      leave = addAnalysisViewer();
+      await vi.waitFor(() => expect(analysis().finished).toBe(true));
+      game().tryMove("e2", "e4");
+      await vi.waitFor(() => expect(analysis().fen).toBe(currentFen(game().game)));
+      await vi.waitFor(() => expect(analysis().finished).toBe(true));
+      expect(Object.keys(analysis().judgements)).toHaveLength(expected);
+    },
+  );
+
+  it("can grade when a shallow position is searched again at seven", async () => {
+    settings({ analysisDepth: 6, showMoveFeedback: true });
+    start();
+    leave = addAnalysisViewer();
+    const key = positionKey(currentFen(game().game));
+    await vi.waitFor(() => expect(analysis().evals[key]).toMatchObject({ depth: 6, final: true }));
+    settings({ analysisDepth: 7, showMoveFeedback: true });
+    await vi.waitFor(() => expect(analysis().evals[key]).toMatchObject({ depth: 7, final: true }));
+    game().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(1));
+  });
+
   it("decides once the search is deep enough, and never changes it (no flicker)", async () => {
     // A deepening engine whose verdict swings with depth. Before the move (the
     // start, searched to the end) it says 0.0. After 1.e4 (Black to move) it says

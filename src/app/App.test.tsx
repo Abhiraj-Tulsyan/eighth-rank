@@ -1420,10 +1420,12 @@ describe("blindfold", () => {
 
     await userEvent.type(box, "e four{Enter}");
     await waitFor(() => expect(said()).toHaveTextContent(/^e4$/));
+    expect(screen.getByTestId("blindfold-move")).toHaveTextContent("White e4");
     expect(screen.getByTestId("blindfold-mover")).toHaveTextContent("You played");
     expect(box).toHaveValue("");
     computerPlays("g8f6");
     await waitFor(() => expect(said()).toHaveTextContent(/^knight f6$/));
+    expect(screen.getByText("Black Nf6")).toBeVisible();
     expect(screen.getByTestId("blindfold-mover")).toHaveTextContent(/^Stockfish.* played$/);
     expect(sans()).toEqual(["e4", "Nf6"]);
     expect(pieces()).toBe(0);
@@ -2991,7 +2993,7 @@ describe("puzzles page", () => {
     const calls = puzzleBackend();
     renderApp("/puzzles");
     await screen.findByTestId("puzzle-feedback");
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
     expect(screen.getByTestId("puzzle-rating")).toHaveTextContent("Rating 1866");
     await waitFor(() =>
@@ -3020,7 +3022,7 @@ describe("puzzles page", () => {
     // Not while it is being solved: the list would give the solution away.
     expect(screen.queryByRole("list", { name: "Moves" })).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     expect(screen.getByTestId("puzzle-feedback")).toHaveTextContent("Here is the solution.");
     expect(screen.queryByTestId("puzzle-hint")).toBeNull();
     const moves = within(screen.getByRole("list", { name: "Moves" }));
@@ -3062,7 +3064,7 @@ describe("puzzles page", () => {
     await screen.findByTestId("puzzle-feedback");
     // Not while it is being solved: the engine would give it away.
     expect(screen.queryByRole("button", { name: "Analyse" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Show solution" }));
+    await userEvent.click(screen.getByRole("button", { name: "Solution" }));
     await userEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(await screen.findByRole("heading", { name: "Analysis" })).toBeInTheDocument();
     const board = useAnalysisBoard.getState();
@@ -3977,32 +3979,26 @@ describe("learn the basics (Learn)", () => {
     expect(basics().hint).toBeNull();
   });
 
-  it("a move can be typed instead: SAN or squares; something unclear is said so", async () => {
+  it("rook moves use the board without a text box across steps", async () => {
     resetLearnStore();
     basicsBackend();
     await openLesson("The rook");
-    const input = screen.getByLabelText("Or type your move");
-    await userEvent.type(input, "Rz9{Enter}");
-    expect(
-      screen.getByText("Not a move here. Type it like Rc7, or by its squares: c2c7."),
-    ).toBeInTheDocument();
-    await userEvent.clear(input);
-    await userEvent.type(input, "Rc7{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => basics().move("c2", "c7"));
     expect(feedback()).toHaveAttribute("data-kind", "done");
     await userEvent.click(screen.getByRole("button", { name: "Next step" }));
-    await userEvent.type(screen.getByLabelText("Or type your move"), "a1a5{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => basics().move("a1", "a5"));
     expect(basics().step?.found).toEqual(["a5"]);
     expect(screen.getByTestId("basics-progress")).toHaveTextContent("Stars left: 1 · Moves: 1");
   });
 
-  it("a promotion typed without its piece asks for it; with it, it is played", async () => {
+  it("promotes a pawn without a move entry field", async () => {
     resetLearnStore();
     basicsBackend();
     await openLesson("Promotion");
-    await userEvent.type(screen.getByLabelText("Or type your move"), "e7e8{Enter}");
-    expect(screen.getByText("Add the new piece, such as e8=Q.")).toBeInTheDocument();
-    await userEvent.clear(screen.getByLabelText("Or type your move"));
-    await userEvent.type(screen.getByLabelText("Or type your move"), "e8=Q{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => basics().move("e7", "e8", "queen"));
     expect(feedback()).toHaveAttribute("data-kind", "done");
   });
 
@@ -4023,7 +4019,7 @@ describe("learn the basics (Learn)", () => {
     expect(screen.queryByLabelText("Or type your move")).not.toBeInTheDocument();
   });
 
-  it("tap steps: squares by click or typed; found ones ticked, a wrong one crossed and explained", async () => {
+  it("taps mark correct squares and explain incorrect choices without typing", async () => {
     resetLearnStore();
     basicsBackend();
     await openLesson("The board");
@@ -4033,10 +4029,8 @@ describe("learn the basics (Learn)", () => {
     await waitFor(() => expect(marks("wrong")).toEqual(["d3"]));
     expect(screen.getByTestId("basics-explanation")).toHaveTextContent("d3 is on the d-file.");
     expect(screen.getByTestId("basics-progress")).toHaveTextContent("Found: 1 of 3");
-    await userEvent.type(screen.getByLabelText("Or type a square"), "e9{Enter}");
-    expect(screen.getByText("Type a square, such as e4.")).toBeInTheDocument();
-    await userEvent.clear(screen.getByLabelText("Or type a square"));
-    await userEvent.type(screen.getByLabelText("Or type a square"), "e5{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    act(() => basics().tap("e5"));
     await waitFor(() => expect(marks("right")).toEqual(["e2", "e5"]));
   });
 

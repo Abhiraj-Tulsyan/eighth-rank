@@ -1,5 +1,5 @@
-import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { renderWithMantine } from "@/test/render";
 import { type Game, newGame, playUci } from "./game";
 import { MoveList } from "./MoveList";
@@ -30,6 +30,23 @@ describe("MoveList", () => {
 });
 
 describe("MoveList with move feedback", () => {
+  it("selects the matching ply by tapping the grade on either side", () => {
+    const onSelect = vi.fn();
+    renderWithMantine(
+      <MoveList
+        game={play(["e2e4", "e7e5"])}
+        onSelect={onSelect}
+        qualities={["best", "good"]}
+        words={false}
+      />,
+    );
+    for (const [ply, san] of ["e4", "e5"].entries()) {
+      const button = screen.getByRole("button", { name: san });
+      fireEvent.click(within(button).getByTestId("move-quality"));
+      expect(onSelect).toHaveBeenLastCalledWith(ply);
+    }
+  });
+
   it("marks each judged move and says what the mark means at the end of its row", () => {
     const game = play(["e2e4", "e7e5", "h2h3", "b8c6", "d2d4"]);
     renderWithMantine(<MoveList game={game} qualities={["best", null, "inaccuracy", null, "blunder"]} />);

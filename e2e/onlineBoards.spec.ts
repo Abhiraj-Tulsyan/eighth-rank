@@ -87,7 +87,7 @@ async function openNewBoard(page: Page): Promise<Locator> {
 async function makeBoard(page: Page, name: string, color: "White" | "Black"): Promise<void> {
   const dialog = await openNewBoard(page);
   await dialog.getByText(color, { exact: true }).click();
-  const box = dialog.getByRole("textbox", { name: "Name (only you see it)" });
+  const box = dialog.getByRole("textbox", { name: "Game name (optional)" });
   if (await box.count()) await box.fill(name);
   await dialog.getByRole("button", { name: "Create game" }).click();
   await expect(dialog.getByTestId("online-code-text")).toBeVisible();
@@ -266,7 +266,7 @@ test.describe("switching boards", () => {
     await openApp(page);
     await makeBoard(page, "Rahul 2", "White");
     const dialog = await openNewBoard(page);
-    await dialog.getByRole("textbox", { name: "Name (only you see it)" }).fill("Mira");
+    await dialog.getByRole("textbox", { name: "Game name (optional)" }).fill("Mira");
     await dialog.getByRole("button", { name: "Create game" }).click();
     const code = (await dialog.getByTestId("online-code-text").textContent()) ?? "";
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -289,7 +289,7 @@ test.describe("switching boards", () => {
     await expect(page.getByTestId("online-waiting-list")).toBeHidden();
     // A second code, copied in the window: the window gets out of the way (there is a board to go back to).
     const second = await openNewBoard(page);
-    await second.getByRole("textbox", { name: "Name (only you see it)" }).fill("Tuesday");
+    await second.getByRole("textbox", { name: "Game name (optional)" }).fill("Tuesday");
     await second.getByRole("button", { name: "Create game" }).click();
     await second.getByRole("button", { name: "Copy" }).click();
     await expect(second).toBeHidden();
@@ -543,7 +543,7 @@ test.describe("the layout", () => {
     /** Makes a code and keeps it waiting (Done). */
     const waitingCode = async (name: string) => {
       const dialog = await openNewBoard(page);
-      await dialog.getByRole("textbox", { name: "Name (only you see it)" }).fill(name);
+      await dialog.getByRole("textbox", { name: "Game name (optional)" }).fill(name);
       await dialog.getByRole("button", { name: "Create game" }).click();
       await dialog.getByRole("button", { name: "Done" }).click();
       await expect(dialog).toBeHidden();

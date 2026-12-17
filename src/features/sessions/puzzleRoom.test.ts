@@ -76,7 +76,7 @@ describe("private session puzzles", () => {
     expect(a().local?.locked).toBe(true);
     expect(b().local?.locked).toBe(true);
   });
-  it("publishes the time a move arrived even if grading crosses the ten-minute wire limit", () => {
+  it("records the time a move arrived even if grading crosses the ten-minute deadline", () => {
     const { teacher, start, a, answer, deliver } = setup(1);
     start(scholar, 600);
     a().request("h5f7");
@@ -93,9 +93,10 @@ describe("private session puzzles", () => {
     teacher().finish();
     teacher().share();
     deliver();
-    expect(a().rounds[1]?.scores).toEqual([[1, 1, 0, 0, 599999]]);
+    expect(teacher().rounds[1]?.details?.[1]?.elapsed).toBe(599999);
+    expect(a().rounds[1]?.scores).toEqual([[1, 10]]);
   });
-  it("keeps attempts, mistakes, hints and solve time private until that puzzle is published", () => {
+  it("keeps attempts, mistakes, hints and solve time private even after publication and late joins", () => {
     const { teacher, start, play, deliver, a, b, roster, students } = setup();
     start(back);
     teacher().allow(true);
@@ -110,14 +111,19 @@ describe("private session puzzles", () => {
     deliver();
     start(scholar);
     const rows = [
-      [1, 2, 1, 1, 46000],
-      [2, 0, 0, 1, null],
+      [1, 9],
+      [2, -1],
     ];
+    expect(teacher().rounds[1]?.details).toEqual({
+      1: { result: "Solved with hints", attempts: 3, mistakes: 1, hints: 1, elapsed: 46000 },
+      2: { result: "Unfinished", attempts: 0, mistakes: 0, hints: 1, elapsed: null },
+    });
     expect(teacher().rounds[1]?.scores).toEqual(rows);
     expect(a().rounds[1]?.scores).toBeNull();
     teacher().share(1);
     deliver();
     expect(b().rounds[1]?.scores).toEqual(rows);
+    expect(b().rounds[1]?.details).toBeUndefined();
     expect(roundScores(a().rounds, 1, [1, 2])).toEqual([
       [1, 9, 9],
       [2, -1, -1],
@@ -125,6 +131,7 @@ describe("private session puzzles", () => {
     roster([1, 2, 3]);
     deliver();
     expect(required(students[2])().rounds[1]?.scores).toEqual(rows);
+    expect(required(students[2])().rounds[1]?.details).toBeUndefined();
     expect(a().rounds[1]?.solution).toBeUndefined();
   });
   it("retains every solution for the teacher and can reveal an old puzzle without publishing or moving the live board", () => {
@@ -217,8 +224,14 @@ describe("private session puzzles", () => {
       teacher().shareSolution(i);
       deliver();
     }
+    const shared = Object.fromEntries(
+      Object.entries(teacher().rounds).map(([n, { scores, solution, published, revealed }]) => [
+        n,
+        { scores, solution, published, revealed },
+      ]),
+    );
     for (const student of students) {
-      expect(student().rounds).toEqual(teacher().rounds);
+      expect(student().rounds).toEqual(shared);
       expect(roundScores(student().rounds, 100, [1, 2, 10])).toEqual([
         [1, 10, 120],
         [2, 0, 110],
@@ -253,8 +266,8 @@ describe("private session puzzles", () => {
       data: {
         kind: "results",
         scores: [
-          [1, 1, 0, 0, 0],
-          [2, 0, 0, 0, null],
+          [1, 10],
+          [2, 0],
         ],
       },
     });
@@ -466,8 +479,14 @@ describe("private session puzzles", () => {
     deliver();
     expect(b().rounds[b().round]?.published).toBeFalsy();
     teacher().share();
+    deliver();
+    expect(a().local?.feedback).toBe("solved");
+    expect(a().rounds[a().round]?.published).toBe(true);
+    expect(a().rounds[a().round]?.solution).toBeUndefined();
+    expect(a().review).toBeNull();
     teacher().reveal(0);
     deliver();
+    expect(a().rounds[a().round]?.solution?.line).toBe("h5f7");
     expect(roundScores(b().rounds, b().round, [1, 2])).toEqual([
       [1, 10, 10],
       [2, 0, 0],
@@ -484,7 +503,71 @@ describe("private session puzzles", () => {
     expect(a().review).toBeNull();
     expect(b().rounds[b().round]?.published).toBeFalsy();
   });
-  it("omits departed students from results sent to late joiners", () => {
+  it("keeps scores and teacher details when students leave during play and before publication", () => {
+    const { teacher, students, start, play, deliver, roster, sent } = setup(3);
+    const observer = required(students[2]);
+    start(scholar);
+    teacher().allow(true);
+    deliver();
+    play("h5f7");
+    play(undefined, 1);
+    roster([2, 3]);
+    teacher().finish();
+    roster([3, 4]);
+    deliver();
+    expect(teacher().rounds[1]?.details?.[1]).toMatchObject({ attempts: 1, result: "Solved" });
+    expect(teacher().rounds[1]?.details?.[2]).toMatchObject({ hints: 1, result: "Unfinished" });
+    expect(observer().rounds[1]?.scores).toBeNull();
+    expect(students[3]?.().rounds[1]?.scores).toBeNull();
+    start(scholar);
+    teacher().share(1);
+    expect(sent.map(({ id }) => id)).not.toContain(1);
+    expect(sent.map(({ id }) => id)).not.toContain(2);
+    deliver();
+    for (const student of students.slice(2, 4)) {
+      expect(student().rounds[1]?.scores).toEqual([
+        [1, 10],
+        [2, -1],
+        [3, 0],
+      ]);
+      expect(student().rounds[1]?.details).toBeUndefined();
+      expect(student().former).toEqual({ 1: "Ravi", 2: "Ravi" });
+      expect(student().phase).toBe("playing");
+    }
+    teacher().reset();
+    observer().reset();
+    expect(teacher().former).toEqual({});
+    expect(observer().former).toEqual({});
+  });
+  it("sends a full round in bounded batches when earlier players free seats during play", () => {
+    const { teacher, start, roster, play, deliver, sent, students } = setup(10);
+    start(scholar);
+    play("h5f7", 0);
+    roster([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    roster([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    teacher().finish();
+    deliver();
+    teacher().share();
+    const notices = sent.filter((x) => x.id === 3).map((x) => x.notice);
+    const viewer = required(students[2]);
+    expect(notices.some((n) => n.data.kind === "scorePart")).toBe(true);
+    for (const n of notices) {
+      if ("scores" in n.data) expect(n.data.scores?.length).toBeLessThanOrEqual(10);
+      if (n.data.kind !== "results") expect(viewer().rounds[1]?.scores).toBeNull();
+      viewer().receive(n);
+      viewer().receive(n);
+    }
+    expect(viewer().rounds[1]?.scores).toEqual(teacher().rounds[1]?.scores);
+    expect(viewer().rounds[1]?.scores).toHaveLength(12);
+    expect(roundScores(viewer().rounds, 1, [1])).toEqual([[1, 10, 10]]);
+    deliver();
+    roster([3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    roster([3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
+    const late = createPuzzleRoom({ send: vi.fn(), attempt: vi.fn() });
+    for (const { id, notice } of sent) if (id === 13) late.getState().receive(notice);
+    expect(late.getState().rounds[1]?.scores).toEqual(teacher().rounds[1]?.scores);
+  });
+  it("includes departed students in results sent to late joiners", () => {
     const { teacher, students, start, play, deliver, roster } = setup();
     start(scholar);
     play("h5f7");
@@ -493,7 +576,11 @@ describe("private session puzzles", () => {
     deliver();
     roster([2, 3]);
     deliver();
-    expect(students[2]?.().rounds[1]?.scores).toEqual([[2, 0, 0, 0, null]]);
+    expect(students[2]?.().rounds[1]?.scores).toEqual([
+      [1, 10],
+      [2, 0],
+    ]);
+    expect(students[2]?.().former[1]).toBe("Ravi");
   });
   it("scores one solve and each hint once, with zero for unfinished and unattempted puzzles", () => {
     const { teacher, a, b, students, start, play, deliver, sent, attempts, answer, roster } = setup(4);

@@ -15,6 +15,7 @@ import {
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
+  IconCheck,
   IconChevronDown,
   IconHourglass,
   IconMessage,
@@ -28,6 +29,7 @@ import {
 import { opposite } from "chessops/util";
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useBoardView } from "@/features/game/boardView";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
 import { type OnlineView, useSettingsStore } from "@/features/settings/settingsStore";
@@ -57,6 +59,7 @@ import {
   stampedState,
   useOnlineStore,
   yourMove,
+  yourTimeLeft,
 } from "./onlineStore";
 
 /** How the other boards are shown: a rail of thumbnails, a row of cards, or a drop-down (by the window's width). */
@@ -293,10 +296,24 @@ function RingCorner({ label }: { label: string }) {
 }
 
 /** + Add board: Create or Join. Greyed out at ten boards, saying why. */
-function NewBoard() {
+function NewBoard({ compact = false }: { compact?: boolean }) {
   const open = useOnlineStore((s) => s.openDialog);
   // As Rust counts them: every board, and the games kept to return to.
   const full = useOnlineStore((s) => s.order.length + s.kept.filter((k) => !k.running).length >= MAX_BOARDS);
+  if (compact)
+    return (
+      <ActionIcon
+        variant="subtle"
+        size={48}
+        aria-label="Add board"
+        disabled={full}
+        title={full ? BOARDS_FULL : "Add board"}
+        onClick={open}
+        data-testid="online-new-board"
+      >
+        <IconPlus size={21} />
+      </ActionIcon>
+    );
   return (
     <Stack gap={2}>
       <Button
@@ -348,8 +365,136 @@ function useChime(): void {
   }, []);
 }
 
-/** The other boards with a game: a rail of thumbnails, a row of cards, or a drop-down; with the
- * view switch, the codes waiting and Add board. */
+function phoneBoardStatus(summary: BoardSummary, invited: boolean) {
+  if (summary.ringing) return "Incoming call";
+  if (invited) return "Chat invitation";
+  if (summary.unread) return "New message";
+  if (summary.state === "friendsMove") return "Their move";
+  if (summary.state === "friendAway") return "Away";
+  if (summary.state === "over") return "Ended";
+  return summary.words;
+}
+
+/** The transient alert can already be gone when a player looks up. Keep the
+ * board numbers in menu order, including gaps for turns we don't own. */
+function PhoneTurns() {
+  const { boards, order, main, show } = useOnlineStore();
+  const current = useRef<HTMLButtonElement>(null);
+  useTick(1_000);
+  const now = Date.now();
+  const turns = order.filter((id) => {
+    const board = boards[id];
+    return board?.session && yourMove(board) && (yourTimeLeft(board.session, now) ?? 1) > 0;
+  });
+  const selected = turns.indexOf(main ?? "");
+  function showTurn(id: GameId) {
+    // Reselecting this board should also leave move history and allow play.
+    if (id === main) useBoardView.getState().reset();
+    else show(id);
+  }
+  useLayoutEffect(() => {
+    if (selected >= 0) current.current?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [selected]);
+  if (!turns.length) return null;
+  return (
+    <nav className={classes.turns} aria-label="Your move" data-board-turns="">
+      <div>
+        {turns.map((id) => {
+          const n = order.indexOf(id) + 1;
+          return (
+            <button
+              type="button"
+              key={id}
+              aria-label={`Board ${n}`}
+              ref={id === main ? current : undefined}
+              aria-current={id === main || undefined}
+              onClick={() => showTurn(id)}
+            >
+              <span>B{n}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+/** On a phone the board number identifies the game even if two names match. */
+export function PhoneBoards({ children }: { children?: ReactNode }) {
+  const [renaming, setRenaming] = useState(false);
+  const { boards, main, order, show } = useOnlineStore();
+  const calls = useCallStore((s) => s.calls);
+  useChime();
+  if (!main || !boards[main]) return null;
+  const current = boards[main];
+  const multiple = order.length > 1;
+  return (
+    <>
+      {multiple && <PhoneTurns />}
+      <div className={classes.phoneHeader} data-multiple-boards={multiple || undefined}>
+        <Menu position="bottom-start" width={230} disabled={!multiple}>
+          <Menu.Target>
+            <UnstyledButton
+              className={classes.boardSelector}
+              disabled={!multiple}
+              data-testid="phone-board-selector"
+            >
+              Board {order.indexOf(main) + 1}
+              {multiple && <IconChevronDown size={16} aria-hidden />}
+            </UnstyledButton>
+          </Menu.Target>
+          <Menu.Dropdown className={classes.boardMenu}>
+            {order.map((id, index) => {
+              const board = boards[id];
+              if (!board) return null;
+              const sum = summarize(board, callOf({ calls }, id), Date.now());
+              const status = phoneBoardStatus(sum, board.chatConsent?.phase === "invited");
+              return (
+                <Menu.Item
+                  key={id}
+                  aria-current={main === id ? "true" : undefined}
+                  leftSection={
+                    main === id ? <IconCheck size={17} aria-hidden /> : <span style={{ width: 17 }} />
+                  }
+                  rightSection={
+                    <Group gap={6} wrap="nowrap">
+                      {sum.inCall &&
+                        (sum.paused ? (
+                          <IconPlayerPause size={15} aria-label="Call paused" />
+                        ) : (
+                          <IconPhone size={15} aria-label="In call" />
+                        ))}
+                      <Text size="xs" c={sum.state === "yourMove" ? "teal.9" : "dimmed"}>
+                        {status}
+                      </Text>
+                    </Group>
+                  }
+                  onClick={() => show(id)}
+                >
+                  Board {index + 1}
+                </Menu.Item>
+              );
+            })}
+          </Menu.Dropdown>
+        </Menu>
+        <UnstyledButton
+          data-testid="online-rename-board"
+          className={classes.phoneName}
+          aria-label="Rename this board"
+          onClick={() => setRenaming(true)}
+        >
+          <span data-testid="online-board-name">{current.name}</span>
+          {children}
+          <IconPencil size={15} aria-hidden />
+        </UnstyledButton>
+        <NewBoard compact />
+        {renaming && <RenameBoard key={current.id} board={current} onClose={() => setRenaming(false)} />}
+      </div>
+    </>
+  );
+}
+
+/** The other boards on desktop, along with waiting codes and Add board. */
 function Switcher({ layout }: { layout: Layout }) {
   const order = useOnlineStore((s) => s.order);
   const boards = useOnlineStore((s) => s.boards);
@@ -484,8 +629,8 @@ function RenameBoard({ board, onClose }: { board: Board; onClose(): void }) {
       >
         <Stack gap="sm">
           <TextInput
-            label="Name (only you see it)"
-            description="Leave it empty for the code's first four letters."
+            label="Game name (optional)"
+            description="Leave it empty for the code's first four characters."
             value={name}
             maxLength={40}
             error={error}
@@ -665,7 +810,7 @@ function WaitingCodes({ className }: { className?: string }) {
 }
 
 /** A code on the main board, waiting for its friend: the code to send, or why it ended. */
-function WaitingBoard({ board, header }: { board: Board; header: ReactNode }) {
+export function WaitingBoard({ board, header }: { board: Board; header: ReactNode }) {
   const leave = useOnlineStore((s) => s.leave);
   const w = board.waiting;
   return (

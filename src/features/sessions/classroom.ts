@@ -35,6 +35,7 @@ import { assignedColours, switchTab, useSessionStore } from "./sessionStore";
 
 type Thread = "group" | number;
 interface Session {
+  mobile: boolean;
   phase: "idle" | "opening" | "live";
   code: string | null;
   me: number | null;
@@ -49,6 +50,7 @@ interface Session {
   lastChat: number;
 }
 const initial: Session = {
+  mobile: false,
   phase: "idle",
   code: null,
   me: null,
@@ -251,13 +253,20 @@ function clearNotice(topic: Topic) {
 
 function notifySession(title: Topic, message: string, color = "teal") {
   clearNotice(title);
+  const { mobile } = useClassroom.getState();
   const id = notifications.show({
+    position: mobile ? "top-center" : "bottom-right",
     title,
     message,
     color,
     autoClose: 3000,
     withCloseButton: false,
-    style: { width: 300, marginBottom: 64, marginLeft: "auto", pointerEvents: "none" },
+    style: {
+      width: mobile ? "100%" : 300,
+      marginBottom: mobile ? 0 : 64,
+      marginInline: mobile ? "auto" : "auto 0",
+      pointerEvents: "none",
+    },
   });
   notices.set(title, id);
   const { soundEnabled, soundVolume } = useSettingsStore.getState().settings;
@@ -272,7 +281,7 @@ function announcePuzzle(
 ) {
   const after = usePuzzleRoom.getState();
   if (after === before) return;
-  if (notice.data.kind === "recap" || notice.data.kind === "drawings") return;
+  if (["recap", "drawings", "scoreName", "scorePart"].includes(notice.data.kind)) return;
   if (notice.data.kind === "solution") {
     if (notice.data.notify)
       notifySession(
@@ -317,10 +326,10 @@ function announcePuzzle(
   }
 }
 
-export function openSession(code: string | null) {
+export function openSession(code: string | null, mobile = false) {
   if (useClassroom.getState().phase !== "idle") return;
   const id = ++generation;
-  useClassroom.setState({ ...initial, phase: "opening" });
+  useClassroom.setState({ ...initial, mobile, phase: "opening" });
   useSessionStore.getState().start();
   const position = snapshot();
   enqueue(id, async () => {
@@ -434,8 +443,8 @@ export function openSession(code: string | null) {
         }));
       }
       useClassroom.setState({ phase: "live", people: event.people, me: event.me });
+      usePuzzleRoom.getState().roster(event.people, event.me === 0);
       if (event.me === 0) {
-        usePuzzleRoom.getState().roster(event.people);
         const { control, assign } = useSessionStore.getState();
         for (const side of ["white", "black"] as const) {
           if (control[side] && !event.people.some((p) => p.id === control[side])) assign(side, 0);

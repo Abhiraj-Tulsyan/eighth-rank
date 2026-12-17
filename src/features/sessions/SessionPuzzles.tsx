@@ -249,7 +249,7 @@ export function RoundPanel({ teacher }: { teacher: boolean }) {
   const choose = () => usePuzzleRoom.setState({ choosing: true });
   return (
     <>
-      <Stack p="sm" gap="sm">
+      <Stack p="sm" gap="sm" data-round-panel="">
         <Group justify="space-between">
           <Text fw={600} size="sm">
             {phase === "setup"
@@ -298,7 +298,7 @@ export function RoundPanel({ teacher }: { teacher: boolean }) {
                 </Text>
               ) : (
                 <Button size="xs" variant="light" data-testid="round-publish" onClick={() => share()}>
-                  Publish results
+                  Publish scores
                 </Button>
               ))}
           </Group>

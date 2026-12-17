@@ -49,6 +49,15 @@
   background: var(--mantine-color-teal-6);
 }
 
+.awayTime {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.awayTime,
 .connection[data-tone="slow"],
 .connection[data-tone="away"],
 .connection[data-tone="waiting"] {
@@ -80,7 +89,7 @@
   margin: var(--mantine-spacing-sm) var(--mantine-spacing-sm) 0;
 }
 
-/* "You vs Friend 5+3 Beta": wraps onto a second line rather than cutting a name off. */
+/* "You vs Friend 5+3": wraps onto a second line rather than cutting a name off. */
 .players {
   display: flex;
   flex-wrap: wrap;
@@ -783,4 +792,178 @@
   max-height: 320px;
   overflow-y: auto;
   min-width: 220px;
+}
+
+.turns {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.turns > div {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.turns button {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  min-width: 44px;
+  min-height: 40px;
+  color: inherit;
+  font: inherit;
+}
+.turns button span {
+  display: block;
+  line-height: 26px;
+  border-radius: 8px;
+  padding-inline: 6px;
+  background: var(--mantine-color-teal-1);
+}
+.turns button:is([aria-current], :active) span {
+  background: var(--mantine-color-teal-9);
+  color: white;
+}
+/* Equal sides keep the game name centred even with a two-digit board number. */
+.phoneHeader {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  align-items: center;
+  width: 100%;
+  font-size: 14px;
+}
+.phoneHeader > :last-child {
+  justify-self: end;
+}
+.phoneHeader .boardSelector,
+.phoneHeader .phoneName {
+  display: flex;
+  justify-self: start;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+  min-height: 48px;
+  white-space: nowrap;
+  font-size: inherit;
+}
+.phoneHeader .boardSelector:enabled {
+  color: var(--mantine-color-teal-9);
+}
+.phoneHeader .phoneName {
+  max-width: min(100%, 100cqw - 190px);
+  gap: 5px;
+  justify-self: center;
+}
+.phoneName > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phoneName > :not(:first-child) {
+  flex: none;
+  color: var(--mantine-color-dimmed);
+  font-size: 13px;
+  font-weight: 400;
+}
+.boardMenu {
+  max-height: min(60dvh, 440px);
+  overflow-y: auto;
+}
+.boardMenu button {
+  min-height: 46px;
+  font-weight: 600;
+}
+.boardMenu button[aria-current] {
+  color: var(--mantine-color-teal-9);
+  background-color: var(--mantine-color-teal-0);
+}
+
+/* Keep the whole invitation visible, including when the keyboard resizes the viewport. */
+.phoneDialog.phoneDialog {
+  max-height: 85dvh;
+  padding-bottom: 10px;
+  border-radius: 16px;
+}
+.phoneDialog .invite {
+  display: flex;
+  justify-content: center;
+  padding: 4px 16px 10px;
+}
+.phoneDialog .invite button {
+  min-width: 156px;
+  padding-inline: 18px;
+  border-radius: 10px;
+}
+.phoneDialog .talk .invite button {
+  min-width: 0;
+  padding-inline: 12px;
+  min-height: 44px;
+  border-radius: 9px;
+}
+.phoneDialog .chatPending {
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.phoneDialog .chatPending button {
+  min-height: 44px;
+  padding-inline: 12px;
+}
+.phoneDialog :is(.talk, .chat) {
+  border-top: 0;
+}
+.phoneDialog .chatHeader {
+  padding: 2px 8px 2px 2px;
+  gap: 4px;
+}
+.phoneDialog .sectionTitle {
+  flex: 1;
+}
+.phoneDialog .chatLines {
+  max-height: 42dvh;
+  padding-block: 6px;
+}
+.phoneDialog .sectionQuestion {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+  gap: 14px;
+  padding-bottom: 6px;
+}
+.phoneDialog .sectionQuestion > :last-child {
+  gap: 20px;
+}
+.phoneDialog .callButtons {
+  gap: 8px;
+}
+.phoneDialog .callButtons button {
+  padding: 0;
+  width: 48px;
+  border-radius: 50%;
+}
+.phoneDialog .callButtons :global(.mantine-Button-section) {
+  margin: 0;
+}
+.phoneDialog .callButtons svg {
+  width: 19px;
+  height: 19px;
+}
+.phoneDialog .callStatus {
+  white-space: normal;
+}
+.phoneDialog button {
+  min-height: 48px;
+  min-width: 48px;
+}
+.phoneDialog input {
+  min-height: 46px;
 }

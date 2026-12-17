@@ -46,10 +46,11 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | **0.8.3** | Local time for the online budget reset and a fix for the ten-game badge. |
 | **0.8.4** | Optional display names in online games, game history and search. |
 | **0.9.0** | Teacher-led Sessions for up to ten students. Free and Proper boards, colour assignments, private timed puzzles, a live scoreboard, group chat and teacher–student messages. |
+| **0.9.1** | Android with Stockfish 19, online play and student access to Sessions. Scores survive departures for the duration of the class. |
 
 ## Next
 
-- **0.9.1, planned.** Voice for live teaching sessions. In 0.9.0, Sessions use text chat.
+- **Voice for live teaching sessions.** Sessions currently use text chat.
   One-to-one voice calls are already available in Online games.
 - **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.
 - **Human-like opponents** (Maia, 1100 to 1900) and **Leela** at full strength, as optional
@@ -58,7 +59,6 @@ details are in the [CHANGELOG](../CHANGELOG.md).
   rating.
 - **Openings by idea**, and practising your own repertoire with spaced repetition.
 - **Endgame methods**, step by step (the queen and rook mates first).
-- **Android.**
 - **More ways to install**: Flathub, winget, Homebrew, AUR.
 
 ## Open items

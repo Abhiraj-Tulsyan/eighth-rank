@@ -8,7 +8,7 @@ import type { GameSetup } from "./log";
 import { canTryAgain, codeHint, endMessage } from "./messages";
 import classes from "./Online.module.css";
 import { codeGroup, useOnlineStore } from "./onlineStore";
-import { SupportButton } from "./SupportButton";
+import { DailyLimitActions } from "./SupportButton";
 
 /** "5+3, you play Black"; "Asha's game: 5+3, you play Black" once the friend's app sent a name. */
 export function invitationText(setup: GameSetup, you: Color, friendName: string | null = null): string {
@@ -131,25 +131,26 @@ export function JoinGame() {
           >
             {join.step === "ended" ? endMessage(join.end, false) : `Joining did not work: ${join.message}`}
           </Alert>
-          {join.step === "ended" && join.end.kind === "full" && (
-            <SupportButton testId="online-full-support" />
+          {join.step === "ended" && join.end.kind === "full" ? (
+            <DailyLimitActions />
+          ) : (
+            <Group justify="flex-end">
+              {join.step === "ended" && join.end.kind === "unreachable" ? (
+                <>
+                  <Button variant="default" onClick={again}>
+                    Enter another code
+                  </Button>
+                  <Button onClick={() => void retry()} data-testid="online-retry">
+                    Retry
+                  </Button>
+                </>
+              ) : (
+                <Button onClick={again}>
+                  {join.step === "ended" && canTryAgain(join.end) ? "Try again" : "Enter another code"}
+                </Button>
+              )}
+            </Group>
           )}
-          <Group justify="flex-end">
-            {join.step === "ended" && join.end.kind === "unreachable" ? (
-              <>
-                <Button variant="default" onClick={again}>
-                  Enter another code
-                </Button>
-                <Button onClick={() => void retry()} data-testid="online-retry">
-                  Retry
-                </Button>
-              </>
-            ) : (
-              <Button onClick={again}>
-                {join.step === "ended" && canTryAgain(join.end) ? "Try again" : "Enter another code"}
-              </Button>
-            )}
-          </Group>
         </Stack>
       );
   }

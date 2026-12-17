@@ -162,7 +162,7 @@ test.describe("learn: tactics and mates", () => {
     await expect(feedback(page)).toHaveText(/^Your turn/);
     // Lichess l5ZKO: 21…Nf6, then 22.Qxg7# (by hand from its position).
     const afterNf6 = "r2q2k1/4b1p1/1n2pn1r/p2p3N/1p1P1PQ1/1P2P3/P2B2PP/R4RK1";
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     // The board stays at the move to find; → shows the mate.
     const shown = page.getByRole("list", { name: "Moves" }).locator("[data-current]");

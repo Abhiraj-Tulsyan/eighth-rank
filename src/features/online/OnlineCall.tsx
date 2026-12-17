@@ -7,7 +7,7 @@ import {
   IconPhoneOff,
   IconX,
 } from "@tabler/icons-react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { openLink, SUPPORT_URL } from "@/lib/links";
 import type { CallAction, GameId } from "./backend";
 import { CallDeviceNotice } from "./CallDevices";
@@ -61,31 +61,43 @@ function Speaker({
  * The microphone and speaker are chosen in Settings. Rust decides
  * everything; this shows it and passes the presses on.
  */
-export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
+export function OnlineCall({ game, ended, back }: { game: GameId; ended: boolean; back?: ReactNode }) {
   const { view, me, friend, busy, error } = useCallStore((s) => callOf(s, game));
   // Plain values (a new object each time would redraw without end).
   const elsewhereGame = useCallStore((s) => voiceElsewhere(s.calls, game)?.game ?? null);
   const elsewhereHold = useCallStore((s) => voiceElsewhere(s.calls, game)?.hold ?? null);
   const elsewhereName = useOnlineStore((s) => (elsewhereGame ? (s.boards[elsewhereGame]?.name ?? "") : ""));
+  const elsewhereNumber = useOnlineStore((s) => (elsewhereGame ? s.order.indexOf(elsewhereGame) + 1 : 0));
   const friendName = useOnlineStore((s) => s.boards[game]?.friendName ?? null);
   const pressFor = useCallStore((s) => s.press);
   // The game this bar was drawn for: a press goes to it, whatever is shown later.
   const press = (action: CallAction) => pressFor(action, game);
-  if (!view) return null;
+  if (!view)
+    return back ? (
+      <div className={classes.chatHeader}>
+        {back}
+        <Text size="sm">Voice is unavailable.</Text>
+      </div>
+    ) : null;
   const phase = view.phase;
   const notice = view.notice ? callNotice(view.notice, friendName) : null;
   const live = phase === "connecting" || phase === "inCall" || phase === "reconnecting";
   // Why this board cannot take your voice now (as Rust would answer a press).
+  const where = back
+    ? elsewhereNumber
+      ? `on Board ${elsewhereNumber}`
+      : "on the other board"
+    : `in '${elsewhereName}'`;
   const blocked =
     elsewhereHold === "calling"
-      ? `Cancel your call in '${elsewhereName}' first.`
+      ? `Cancel your call ${where} first.`
       : elsewhereHold === "on"
-        ? `Turn off voice in '${elsewhereName}' first.`
+        ? `Turn off voice ${where} first.`
         : null;
   const blockedLine = (shown: boolean) =>
     shown &&
     blocked && (
-      <Text size="xs" c="dimmed" px="sm" data-testid="online-call-blocked">
+      <Text size="xs" c="dimmed" px="sm" ta={back ? "center" : undefined} data-testid="online-call-blocked">
         {blocked}
       </Text>
     );
@@ -123,11 +135,11 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
   // Not in a call: Invite to talk when calls are possible, a word when the friend's app cannot.
   const idle = phase === "idle";
   const talk =
-    idle && !ended && view.available === "yes" ? (
+    idle && !ended && view.available === "yes" && !(back && view.notice === "notThisMonth") ? (
       <Tooltip label={`Talk to ${friendIn(friendName)}.`} openDelay={400}>
         <Button
           size="compact-sm"
-          variant="default"
+          variant={back ? "filled" : "default"}
           leftSection={<IconMicrophone size={14} />}
           onClick={() => void press("talk")}
           disabled={busy || blocked !== null}
@@ -143,7 +155,8 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
         {FRIEND_TOO_OLD}
       </Text>
     ) : null;
-  if (idle && !talk && !tooOld && !noticeLine && !error) return null;
+  const unavailable = idle && !talk && !tooOld && !noticeLine && !error;
+  if (unavailable && !back) return null;
 
   // In a call that a side paused: why nobody is heard.
   const silence = view.paused
@@ -166,9 +179,16 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
   return (
     <section className={classes.talk} data-testid="online-call" data-phase={phase} aria-label="Talk">
       <div className={classes.chatHeader}>
-        <span className={classes.sectionTitle}>Talk</span>
-        {talk}
+        {back}
+        <span className={classes.sectionTitle}>{back ? "Voice call" : "Talk"}</span>
+        {!back && talk}
       </div>
+      {back && talk && <div className={classes.invite}>{talk}</div>}
+      {unavailable && (
+        <Text size="sm" px="sm">
+          Voice is unavailable for this game.
+        </Text>
+      )}
       {blockedLine(talk !== null)}
       {tooOld}
       {phase === "ringing" && (
@@ -183,24 +203,53 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
             {friendIn(friendName, true)} wants to talk.
           </Text>
           <Group gap={6} wrap="nowrap">
-            <Button
-              size="compact-sm"
-              leftSection={<IconPhone size={14} />}
-              onClick={() => void press("accept")}
-              disabled={busy || blocked !== null}
-              data-testid="online-call-accept"
-            >
-              Accept
-            </Button>
-            <Button
-              size="compact-sm"
-              variant="default"
-              onClick={() => void press("decline")}
-              disabled={busy}
-              data-testid="online-call-decline"
-            >
-              Decline
-            </Button>
+            {back ? (
+              <>
+                <ActionIcon
+                  size={48}
+                  radius="xl"
+                  color="teal.8"
+                  aria-label="Accept call"
+                  onClick={() => void press("accept")}
+                  disabled={busy || blocked !== null}
+                  data-testid="online-call-accept"
+                >
+                  <IconPhone size={22} />
+                </ActionIcon>
+                <ActionIcon
+                  size={48}
+                  radius="xl"
+                  color="red.7"
+                  aria-label="Decline call"
+                  onClick={() => void press("decline")}
+                  disabled={busy}
+                  data-testid="online-call-decline"
+                >
+                  <IconX size={22} />
+                </ActionIcon>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="compact-sm"
+                  leftSection={<IconPhone size={14} />}
+                  onClick={() => void press("accept")}
+                  disabled={busy || blocked !== null}
+                  data-testid="online-call-accept"
+                >
+                  Accept
+                </Button>
+                <Button
+                  size="compact-sm"
+                  variant="default"
+                  onClick={() => void press("decline")}
+                  disabled={busy}
+                  data-testid="online-call-decline"
+                >
+                  Decline
+                </Button>
+              </>
+            )}
           </Group>
         </div>
       )}
@@ -248,33 +297,42 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
               variant={view.paused ? "filled" : "default"}
               color={view.paused ? "orange" : undefined}
               className={classes.voiceButton}
-              leftSection={view.paused ? <IconMicrophone size={14} /> : <IconMicrophoneOff size={14} />}
+              aria-label={back ? (view.paused ? "Voice on" : "Voice off") : undefined}
+              leftSection={
+                (back ? !view.paused : view.paused) ? (
+                  <IconMicrophone size={14} />
+                ) : (
+                  <IconMicrophoneOff size={14} />
+                )
+              }
               onClick={() => void press(view.paused ? "voiceOn" : "voiceOff")}
               disabled={busy || (view.paused && blocked !== null)}
               data-testid="online-call-voice"
             >
-              {view.paused ? "Voice on" : "Voice off"}
+              {!back && (view.paused ? "Voice on" : "Voice off")}
             </Button>
             <Button
               size="compact-sm"
               color="red"
+              aria-label={back ? "Hang up" : undefined}
               leftSection={<IconPhoneOff size={14} />}
               onClick={() => void press("hangUp")}
               data-testid="online-call-hang-up"
             >
-              Hang up
+              {!back && "Hang up"}
             </Button>
           </Group>
         </div>
       )}
       {/* One line under the row for the whole call, so the row never moves: why Voice on
           waits, why nobody is heard, or that the friend's voice is not arriving. */}
-      {live && (
+      {live && (!back || status) && (
         <Text
           size="xs"
           px="sm"
           c={status?.[0] === "online-call-paused" ? undefined : "dimmed"}
           className={classes.callStatus}
+          ta={back ? "center" : undefined}
           aria-live="polite"
           title={status?.[1]}
           data-testid={status?.[0] ?? "online-call-status"}
@@ -286,7 +344,7 @@ export function OnlineCall({ game, ended }: { game: GameId; ended: boolean }) {
       {/* The month's voice hours are used up: a donation helps raise the limit for everyone
           (it never brings voice back for one person). */}
       {view.notice === "notThisMonth" && (
-        <Group px="sm" gap={6}>
+        <Group px="sm" gap={6} justify={back ? "center" : undefined}>
           <Button
             size="compact-sm"
             variant="light"

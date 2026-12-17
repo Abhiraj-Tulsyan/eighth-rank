@@ -287,7 +287,7 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   The hint is the Play page's two-step hint (`src/features/game/hint.ts`: the piece, then the
   move as an arrow), again on every move to find. Once a puzzle is over, `PuzzleSteps` lists
   its moves with Learn's `StepControls` and `useStepKeys` and the board shows the move stepped
-  to (`play.ply`); Show solution leaves the board where the solution starts. My puzzles keeps
+  to (`play.ply`); Solution leaves the board where the solution starts. My puzzles keeps
   its own session (`src/features/myPuzzles/session.ts`) but uses the same hint and `PuzzleSteps`.
 
 ## Puzzles: Made by you
@@ -312,7 +312,7 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
 - **Two views** (`CustomPuzzlesSection.tsx`, the store's `view`), as Learn goes from a list to a
   lesson: the list ("Your puzzles (N)", New puzzle, a row per puzzle with its "⋯" menu: Edit,
   Delete after asking in the menu) and one puzzle open to solve ("← Your puzzles", its menu, the
-  task, Hint and Show solution). The board shows the open puzzle, or in the list the one chosen
+  task, Hint and Solution). The board shows the open puzzle, or in the list the one chosen
   last (the newest at first); a move on it there opens that puzzle. Saving opens the puzzle
   saved; Cancel goes back to the view the editor was opened from.
 

@@ -16,7 +16,14 @@ import { currentFen, type Game, newGame, playUci, positionFromFen } from "@/feat
 import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
-import { type MoveQuality, newJudgements, type PositionEval, positionKey } from "./moveQuality";
+import {
+  MIN_JUDGE_DEPTH,
+  type MoveQuality,
+  moveFeedbackEnabled,
+  newJudgements,
+  type PositionEval,
+  positionKey,
+} from "./moveQuality";
 
 /** A hint is shown once the search is at least this deep (or finished). */
 export const HINT_MIN_DEPTH = 12;
@@ -82,7 +89,8 @@ export function positionEval(turn: Color, info: InfoLine): PositionEval | null {
 function recordEval(fen: string, turn: Color, info: InfoLine): void {
   const key = positionKey(fen);
   const known = useAnalysisStore.getState().evals[key];
-  if (known && (known.final || known.depth > info.depth)) return;
+  // A finished shallow search must not pin the position below the grading threshold.
+  if (known && ((known.final && known.depth >= MIN_JUDGE_DEPTH) || known.depth > info.depth)) return;
   const entry = positionEval(turn, info);
   if (!entry) return;
   useAnalysisStore.setState((s) => ({ evals: { ...s.evals, [key]: entry } }));
@@ -204,7 +212,12 @@ function wanted(): Want | null {
     );
   // The free board is a plain board: the engine only helps during a game.
   if (useGameStore.getState().mode !== "vs_engine") return null;
-  if (!settings.showEvalBar && !settings.showEngineLines && !settings.showMoveFeedback && hintStep === 0) {
+  if (
+    !settings.showEvalBar &&
+    !settings.showEngineLines &&
+    !moveFeedbackEnabled(settings) &&
+    hintStep === 0
+  ) {
     return null;
   }
   const multiPv = settings.showEngineLines ? settings.engineLineCount : 1;
@@ -270,7 +283,12 @@ export function useEngineHelp(
 
 /** Keeps the analysis in step with the board and the display settings. Returns a stop function. */
 export function startAnalysis(deps: AnalysisDeps): () => void {
-  const set = useAnalysisStore.setState;
+  // A slow UCI handshake can outlive its screen. Only the active service
+  // may publish lines or clear the next screen's results.
+  const set = (patch: Partial<AnalysisState>) => {
+    if (!stopped) useAnalysisStore.setState(patch);
+  };
+  const reset = () => set({ status: "off", error: null, lines: [], fen: null, finished: false });
   let connection: EngineConnection | null = null;
   /** The engine `connection` belongs to, and the last one that failed to start. */
   let connectedEngine: number | null = null;
@@ -295,7 +313,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const want = stopped ? null : wanted();
     if (!want) {
       // A new viewer may attach before the old engine has shut down.
-      set({ status: "off", error: null, lines: [], fen: null, finished: false });
+      reset();
       await closeEngine();
       return;
     }
@@ -316,6 +334,10 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
             }
           },
         });
+        if (stopped) {
+          await c.close();
+          return;
+        }
         connection = c;
         connectedEngine = engine.id;
         failedEngine = null;
@@ -353,12 +375,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       await connection.configure({ MultiPV: want.multiPv });
       configuredLines = want.multiPv;
     }
+    if (stopped) return;
     const target = want.target;
     set({ status: "running", error: null, fen: target.fen, lines: [], finished: false });
     const lines: InfoLine[] = [];
     const turn = positionFromFen(target.fen).turn;
     const done = connection
       .analyse({ startFen: target.startFen, moves: target.moves, depth: want.depth }, (info) => {
+        if (stopped) return;
         // Kept even when the board has moved on: a stopped search still says what it found.
         if (!target.independent) recordEval(target.fen, turn, info);
         if (running?.key !== target.key || info.bound !== null || info.multipv > want.multiPv) return;
@@ -367,6 +391,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       })
       .then(
         () => {
+          if (stopped) return;
           if (!target.independent) markFinal(target.fen); // finished or stopped: no deeper result will come
           if (running?.key === target.key) set({ finished: true });
         },
@@ -418,8 +443,9 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   void reconcile();
 
   return () => {
-    stopped = true;
     for (const unsubscribe of unsubscribers) unsubscribe();
+    reset();
+    stopped = true;
     void reconcile();
   };
 }

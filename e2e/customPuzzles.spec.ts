@@ -256,7 +256,7 @@ test.describe("create your own puzzle", () => {
     await expect(page.getByTestId("custom-puzzle").getByText("White to play", { exact: true })).toBeVisible();
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await expect(page.getByRole("button", { name: "Hint" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Show solution" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Solution" })).toBeVisible();
     await expect(page.getByRole("button", { name: "New puzzle" })).toHaveCount(0);
     await expect(rows(page)).toHaveCount(0);
     await expect
@@ -302,7 +302,7 @@ test.describe("create your own puzzle", () => {
     );
     await expect(feedback(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Hint" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Show solution" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Solution" })).toHaveCount(0);
     await page.getByTestId("custom-puzzles").getByRole("button", { name: "Puzzle menu" }).click();
     await expect(page.getByRole("menuitem", { name: "Delete" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
@@ -420,7 +420,7 @@ test.describe("create your own puzzle", () => {
     await expect.poll(() => boardPlacement(page)).toBe("6k1/5ppp/8/8/8/8/5PPP/3rR1K1");
   });
 
-  test("Show solution: the board stays at the puzzle's position, and the solution is stepped through", async ({
+  test("Solution: the board stays at the puzzle's position, and the solution is stepped through", async ({
     page,
   }) => {
     await openMadeByYou(page, "?madepuzzles=sample");
@@ -428,7 +428,7 @@ test.describe("create your own puzzle", () => {
     await expect(feedback(page)).toHaveText("Your turn: find the best move for Black.");
     const start = "3r2k1/5ppp/8/8/8/4R3/5PPP/6K1"; // BACK_RANK_FEN
     await expect.poll(() => boardPlacement(page)).toBe(start);
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     const list = page.getByRole("list", { name: "Moves" });
     const shown = list.locator("[data-current]");
@@ -455,7 +455,7 @@ test.describe("create your own puzzle", () => {
     await page.getByRole("button", { name: "Your puzzles" }).click();
     await openPuzzle(page, "Mate on f7");
     await expect(page.getByTestId("custom-puzzle-name")).toHaveText("Mate on f7");
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     await expect
       .poll(() => boardPlacement(page))

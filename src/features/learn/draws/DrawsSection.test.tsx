@@ -164,15 +164,12 @@ describe("theoretical draws (Learn)", () => {
     expect(screen.getByRole("button", { name: "Step 4, done" })).toBeInTheDocument();
   });
 
-  it("a hold step takes a typed move, and says when it is not one", async () => {
+  it("a hold step accepts a board move without a text field", async () => {
     backend();
     await openLesson("The Philidor position");
     await userEvent.click(screen.getByRole("button", { name: "Step 2" }));
-    const input = screen.getByLabelText("Or type your move");
-    await userEvent.type(input, "Rz9{Enter}");
-    expect(await screen.findByText(/Not a move here/)).toBeInTheDocument();
-    await userEvent.clear(input);
-    await userEvent.type(input, "Rb6{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    move("b8b6");
     expect(verdict()).toHaveAttribute("data-kind", "holds");
     expect(explanation()).toHaveTextContent("Rb6 is Philidor's move");
   });
@@ -227,11 +224,12 @@ describe("theoretical draws (Learn)", () => {
     expect(draws().practice?.status).toBe("playing");
   });
 
-  it("the practice takes a typed move", async () => {
+  it("practice replies to a board move without a text field", async () => {
     backend();
     await openLesson("King and pawn against king");
     await userEvent.click(screen.getByRole("button", { name: "Step 6" }));
-    await userEvent.type(screen.getByLabelText("Or type your move"), "Kd6{Enter}");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    move("e6d6");
     await waitFor(() => expect(draws().practice?.game.moves.map((m) => m.san)).toEqual(["Kd6", "Kc3"]));
     expect(verdict()).toHaveTextContent("Stockfish: still a draw");
     expect(explanation()).toHaveTextContent("Kd6 keeps the draw.");

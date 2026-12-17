@@ -460,14 +460,18 @@ export async function drawOnBoard(app: App, from: string, to = from) {
 /** The moves in the move list, in order. */
 export async function moves(app: App): Promise<string[]> {
   return app.execute(() =>
-    [...document.querySelectorAll('[aria-label="Moves"] [data-ply]')].map((el) => el.textContent ?? ""),
+    [...document.querySelectorAll('[aria-label="Moves"] [data-ply]')].map(
+      (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+    ),
   );
 }
 
 /** The moves on the analysis board, main line and side lines, in the order shown. */
 export async function treeMoves(app: App): Promise<string[]> {
   return app.execute(() =>
-    [...document.querySelectorAll('[aria-label="Moves"] [data-node]')].map((el) => el.textContent ?? ""),
+    [...document.querySelectorAll('[aria-label="Moves"] [data-node]')].map(
+      (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+    ),
   );
 }
 

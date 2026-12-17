@@ -3,10 +3,10 @@ import { IconWorld } from "@tabler/icons-react";
 import { useState } from "react";
 import { online } from "./backend";
 import classes from "./Online.module.css";
-import { Beta, OnlineDialog } from "./OnlineDialog";
+import { OnlineDialog } from "./OnlineDialog";
 import { isFinal, onlineGameInProgress, toReturnTo, useOnlineStore } from "./onlineStore";
 
-/** Play's start: "Play a friend online", marked Beta (only where this build can play online). */
+/** Play's start: "Play a friend online" (only where this build can play online). */
 export function OnlineButton() {
   const open = useOnlineStore((s) => s.openDialog);
   const busy = useOnlineStore((s) => s.order.length > 0 || s.kept.length > 0);
@@ -17,7 +17,6 @@ export function OnlineButton() {
         fullWidth
         variant="default"
         leftSection={<IconWorld size={18} />}
-        rightSection={<Beta />}
         onClick={open}
         // Return to the games going on first (more boards are made from there).
         disabled={busy}

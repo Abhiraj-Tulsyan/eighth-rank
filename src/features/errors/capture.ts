@@ -17,7 +17,9 @@ import { useErrorReportStore } from "./errorReportStore";
 export function currentModule(): string {
   const path = window.location.hash.replace(/^#/, "").split(/[?#]/)[0] ?? "";
   const first = path.split("/").filter(Boolean)[0];
-  return first ?? "play";
+  return (
+    first ?? document.querySelector<HTMLElement>("main[data-android-page]")?.dataset.androidPage ?? "play"
+  );
 }
 
 /** Whether `error` is worth a report. */

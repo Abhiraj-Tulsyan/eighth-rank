@@ -1,5 +1,23 @@
-import { Alert, Badge, Button, Group, Paper, SegmentedControl, Select, Stack, Text } from "@mantine/core";
-import { IconBulb, IconChartLine, IconEye, IconPlayerTrackNext, IconRepeat } from "@tabler/icons-react";
+import {
+  ActionIcon,
+  Alert,
+  Badge,
+  Button,
+  Group,
+  Paper,
+  SegmentedControl,
+  Select,
+  Stack,
+  Text,
+} from "@mantine/core";
+import {
+  IconArrowRight,
+  IconBulb,
+  IconChartLine,
+  IconEye,
+  IconPlayerTrackNext,
+  IconRepeat,
+} from "@tabler/icons-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useOpenInAnalysis } from "@/features/analysis/openInAnalysis";
 import { hintButtonLabel } from "@/features/game/hint";
@@ -12,7 +30,23 @@ export { lastMoveBy, REPLY_DELAY_MS } from "./PuzzlePlayer";
 
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32);
 
-export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; tabs?: ReactNode }) {
+export function PuzzlesPage(props: { seed?: () => number; tabs?: ReactNode; phone?: boolean }) {
+  const openInAnalysis = useOpenInAnalysis();
+  return <PuzzlePractice {...props} openInAnalysis={openInAnalysis} />;
+}
+
+/** The same puzzle player on desktop and phone. */
+export function PuzzlePractice({
+  phone = false,
+  seed = randomSeed,
+  tabs,
+  openInAnalysis,
+}: {
+  phone?: boolean;
+  seed?: () => number;
+  tabs?: ReactNode;
+  openInAnalysis?: ReturnType<typeof useOpenInAnalysis>;
+}) {
   const [level, setLevel] = useState<LevelName>("easy");
   const [phase, setPhase] = useState<string | null>(null);
   const [theme, setTheme] = useState<string | null>(null);
@@ -87,51 +121,67 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
   const themeOptions = themes
     .filter((t) => !(PHASES as readonly string[]).includes(t.theme))
     .map((t) => ({ value: t.theme, label: `${themeLabel(t.theme)} (${t.count.toLocaleString()})` }));
-  // Once a puzzle is over (solved, or the solution shown): its moves on the analysis board.
-  const openInAnalysis = useOpenInAnalysis();
 
+  const filters = (
+    <>
+      {" "}
+      <SegmentedControl
+        fullWidth
+        size="xs"
+        aria-label="Level"
+        value={level}
+        onChange={(v) => setLevel(v as LevelName)}
+        data={LEVELS.map((l) => ({ value: l.name, label: l.label }))}
+      />
+      <Group grow gap="xs">
+        <Select
+          size="xs"
+          aria-label="Phase"
+          placeholder="Any phase"
+          clearable
+          value={phase}
+          onChange={setPhase}
+          data={PHASES.map((p) => ({ value: p, label: themeLabel(p) }))}
+        />
+        <Select
+          size="xs"
+          aria-label="Theme"
+          placeholder="Any theme"
+          clearable
+          searchable
+          value={theme}
+          onChange={setTheme}
+          data={themeOptions}
+          nothingFoundMessage="No theme"
+        />
+      </Group>
+    </>
+  );
   return (
-    <div className={classes.page}>
-      <div className={classes.boardArea}>
+    <div className={classes.page} data-board-page="puzzles">
+      {phone && (
+        <div data-board-top="">
+          <Group component="header" justify="space-between" wrap="nowrap" gap="xs">
+            <h2>Puzzles</h2>
+            {levelStats && (
+              <Text size="sm" fw={600} c="teal.9" data-testid="puzzle-stats">
+                {levelStats.solved.toLocaleString()} / {levelStats.total.toLocaleString()} solved
+              </Text>
+            )}
+          </Group>
+          {filters}
+        </div>
+      )}
+      <div className={classes.boardArea} data-board-area="">
         <div className={classes.boardFrame}>
           <PuzzleBoard play={play} />
         </div>
       </div>
 
-      <Paper className={classes.panel} withBorder radius={0}>
+      <Paper className={classes.panel} data-board-panel="" withBorder radius={0}>
         {tabs}
-        <Stack gap="sm" p="sm">
-          <SegmentedControl
-            fullWidth
-            size="xs"
-            aria-label="Level"
-            value={level}
-            onChange={(v) => setLevel(v as LevelName)}
-            data={LEVELS.map((l) => ({ value: l.name, label: l.label }))}
-          />
-          <Group grow gap="xs">
-            <Select
-              size="xs"
-              aria-label="Phase"
-              placeholder="Any phase"
-              clearable
-              value={phase}
-              onChange={setPhase}
-              data={PHASES.map((p) => ({ value: p, label: themeLabel(p) }))}
-            />
-            <Select
-              size="xs"
-              aria-label="Theme"
-              placeholder="Any theme"
-              clearable
-              searchable
-              value={theme}
-              onChange={setTheme}
-              data={themeOptions}
-              nothingFoundMessage="No theme"
-            />
-          </Group>
-
+        <Stack gap={phone ? undefined : "sm"} p={phone ? undefined : "sm"}>
+          {!phone && filters}
           {error && (
             <Alert color="red" variant="light" py="xs">
               {error}
@@ -149,19 +199,29 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
           )}
           {session && (
             <>
-              <PuzzleFeedback play={play} />
-              {finished && <PuzzleSteps game={session.game} ply={play.ply} onPly={play.showPly} />}
-              <Group gap="xs">
-                {finished && (
-                  <Badge variant="light" data-testid="puzzle-rating">
-                    Rating {session.puzzle.rating}
-                  </Badge>
-                )}
-                <Text size="xs" c="dimmed">
-                  Puzzle {session.puzzle.id}
-                </Text>
-              </Group>
-              <Group gap="xs">
+              <PuzzleFeedback play={play} compact={phone} />
+              {finished && (
+                <PuzzleSteps phone={phone} game={session.game} ply={play.ply} onPly={play.showPly} />
+              )}
+              {(!phone || finished) && (
+                <Group gap="xs" data-puzzle-info="">
+                  {finished && (
+                    <Badge variant="light" data-testid="puzzle-rating">
+                      Rating {session.puzzle.rating}
+                    </Badge>
+                  )}
+                  {!phone && (
+                    <Text size="xs" c="dimmed">
+                      Puzzle {session.puzzle.id}
+                    </Text>
+                  )}
+                </Group>
+              )}
+              <Group
+                gap={phone ? undefined : "xs"}
+                data-puzzle-actions=""
+                data-solving={!finished || undefined}
+              >
                 {!finished && (
                   <>
                     <Button
@@ -179,19 +239,25 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
                       leftSection={<IconEye size={14} />}
                       onClick={play.revealSolution}
                     >
-                      Show solution
+                      Solution
                     </Button>
                   </>
                 )}
-                <Button
-                  size="xs"
-                  variant={finished ? "filled" : "subtle"}
-                  leftSection={<IconPlayerTrackNext size={14} />}
-                  onClick={() => void next()}
-                >
-                  {finished ? "Next puzzle" : "Skip"}
-                </Button>
-                {finished && (
+                {phone && !finished ? (
+                  <ActionIcon variant="subtle" aria-label="Skip puzzle" onClick={() => void next()}>
+                    <IconArrowRight size={22} />
+                  </ActionIcon>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant={finished ? "filled" : "subtle"}
+                    leftSection={<IconPlayerTrackNext size={14} />}
+                    onClick={() => void next()}
+                  >
+                    {finished ? "Next puzzle" : "Skip"}
+                  </Button>
+                )}
+                {finished && openInAnalysis && (
                   <Button
                     size="xs"
                     variant="default"
@@ -219,7 +285,7 @@ export function PuzzlesPage({ seed = randomSeed, tabs }: { seed?: () => number; 
               </Group>
             </>
           )}
-          {levelStats && (
+          {!phone && levelStats && (
             <Text size="xs" c="dimmed" data-testid="puzzle-stats">
               Solved {levelStats.solved.toLocaleString()} of {levelStats.total.toLocaleString()}{" "}
               {range?.label.toLowerCase()} puzzles

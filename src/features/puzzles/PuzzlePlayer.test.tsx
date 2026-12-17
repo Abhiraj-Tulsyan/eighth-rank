@@ -51,7 +51,7 @@ vi.mock("@/features/board/Board", () => ({
   },
 }));
 
-/** The player as the pages put it together: board, feedback, moves once over, Hint and Show solution. */
+/** The player as the pages put it together: board, feedback, moves once over, Hint and Solution. */
 function Player({ puzzle, opening }: { puzzle: Puzzle; opening?: PuzzleOpening }) {
   const play = usePuzzlePlay();
   const { start, session } = play;
@@ -67,7 +67,7 @@ function Player({ puzzle, opening }: { puzzle: Puzzle; opening?: PuzzleOpening }
             {hintButtonLabel(play.hintStep)}
           </button>
           <button type="button" onClick={play.revealSolution}>
-            Show solution
+            Solution
           </button>
         </>
       )}
@@ -105,12 +105,12 @@ const AFTER = {
   Qxc1end: "r6k/pp2R2p/5p2/3p4/8/3P2b1/P1P3PP/2Q4K",
 };
 
-describe("Show solution: the board stays where the solution starts", () => {
+describe("Solution: the board stays where the solution starts", () => {
   it("then steps forward and back through it: buttons, arrow keys, Home and End, a click on a move", async () => {
     const user = userEvent.setup();
     renderWithMantine(<Player puzzle={LICHESS_00008} />);
     expect(placement()).toBe(AFTER.Bxg3);
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     expect(feedback()).toHaveTextContent("Here is the solution.");
     expect(screen.getByTestId("result")).toHaveAttribute("data-status", "failed"); // not solved
     // Still the position to solve, read-only; the whole line is listed.
@@ -166,7 +166,7 @@ describe("Show solution: the board stays where the solution starts", () => {
     move("e6e7");
     await reply(); // 25…Qb1+
     expect(placement()).toBe(AFTER.Qb1);
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     expect(placement()).toBe(AFTER.Qb1);
     expect(current()).toHaveTextContent("Qb1+");
     await user.keyboard("{ArrowRight}");
@@ -179,7 +179,7 @@ describe("Show solution: the board stays where the solution starts", () => {
     renderWithMantine(<Player puzzle={LICHESS_00008} />);
     move("e6e7");
     expect(feedback()).toHaveTextContent("Correct! Keep going.");
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     await reply(); // the reply waiting is called off: the board does not move by itself
     expect(placement()).toBe(AFTER.Rxe7);
     await user.click(button("Forward"));
@@ -196,7 +196,7 @@ describe("Show solution: the board stays where the solution starts", () => {
       themes: [],
     };
     renderWithMantine(<Player puzzle={made} opening="yours" />);
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     expect(placement()).toBe("3r2k1/5ppp/8/8/8/4R3/5PPP/6K1");
     expect(current()).toBeUndefined();
     expect(button("Back")).toBeDisabled();
@@ -218,7 +218,7 @@ describe("Show solution: the board stays where the solution starts", () => {
     renderWithMantine(<Player puzzle={LICHESS_00008} />);
     expect(played).toEqual(["capture"]); // the opponent's first move, 24…Bxg3
     played.length = 0;
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     expect(played).toEqual([]);
     await user.keyboard("{ArrowRight}"); // 25.Rxe7: a capture
     await user.keyboard("{ArrowRight}"); // 25…Qb1+: a check
@@ -334,11 +334,11 @@ describe("the hint: the piece, then the move, on every move to find", () => {
     expect(screen.getByTestId("result")).toHaveAttribute("data-first-try", "true");
   });
 
-  it("Show solution takes the hint away", async () => {
+  it("Solution takes the hint away", async () => {
     const user = userEvent.setup();
     renderWithMantine(<Player puzzle={LICHESS_00008} />);
     await user.click(button("Hint"));
-    await user.click(button("Show solution"));
+    await user.click(button("Solution"));
     expect(board.marked).toEqual([]);
     expect(screen.queryByTestId("puzzle-hint")).toBeNull();
   });

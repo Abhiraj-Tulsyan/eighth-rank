@@ -26,7 +26,7 @@ async function openAnalysis(page: Page) {
 /** Moves on the analysis board and waits until the move list shows it. */
 async function move(page: Page, from: string, to: string, san: string) {
   await clickMove(page, from, to);
-  await expect(current(page)).toHaveText(san);
+  await expect(current(page)).toHaveAccessibleName(san);
 }
 
 test.describe("analysis board", () => {
@@ -45,9 +45,9 @@ test.describe("analysis board", () => {
     await openAnalysis(page);
     await page.getByTestId("engine-line").first().click(); // the test engine's best line: a3 a5
     expect(await treeText(page)).toBe("1. a3 a5");
-    await expect(current(page)).toHaveText("a3");
+    await expect(current(page)).toHaveAccessibleName("a3");
     await page.keyboard.press("ArrowRight");
-    await expect(current(page)).toHaveText("a5");
+    await expect(current(page)).toHaveAccessibleName("a5");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await expect(current(page)).toHaveCount(0); // back at the start
@@ -79,7 +79,7 @@ test.describe("analysis board", () => {
     await page.locator('[aria-label="Moves"] [data-node="e2e4 e7e5"]').click();
     await page.getByRole("button", { name: "Delete" }).click();
     expect(await treeText(page)).toBe("1. e4");
-    await expect(current(page)).toHaveText("e4");
+    await expect(current(page)).toHaveAccessibleName("e4");
   });
 
   test("loads a FEN, and explains a bad one", async ({ page }) => {
@@ -140,11 +140,11 @@ test.describe("analysis board", () => {
     await expect(page.getByText(/Move any piece to start/)).toBeVisible();
     await clickMove(page, "a7", "a8");
     await page.getByRole("button", { name: "Promote to knight" }).click();
-    await expect(current(page)).toHaveText("a8=N");
+    await expect(current(page)).toHaveAccessibleName("a8=N");
     await page.keyboard.press("ArrowLeft");
     await clickMove(page, "a7", "a8");
     await page.getByRole("button", { name: "Promote to queen" }).click();
-    await expect(current(page)).toHaveText("a8=Q+"); // the queen checks the king on a1 along the file
+    await expect(current(page)).toHaveAccessibleName("a8=Q+"); // the queen checks the king on a1 along the file
     expect(await treeText(page)).toBe("1. a8=N (1. a8=Q+)");
   });
 

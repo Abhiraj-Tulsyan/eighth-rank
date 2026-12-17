@@ -251,16 +251,18 @@ function OpeningView({ opening }: { opening: Opening }) {
           />
         )
       }
+      heading={
+        <PanelHeader
+          title={
+            <Text size="sm" fw={600} lh={1.3} data-testid="opening-name">
+              <span className={classes.eco}>{opening.eco}</span> {opening.name}
+            </Text>
+          }
+          backLabel="Back to the openings"
+          onBack={() => useLearnStore.getState().showOpening(null)}
+        />
+      }
     >
-      <PanelHeader
-        title={
-          <Text size="sm" fw={600} lh={1.3} data-testid="opening-name">
-            <span className={classes.eco}>{opening.eco}</span> {opening.name}
-          </Text>
-        }
-        backLabel="Back to the openings"
-        onBack={() => useLearnStore.getState().showOpening(null)}
-      />
       {practice?.wrong && turn === "learner" && (
         <Alert color="orange" variant="light" m="xs" py="xs" data-testid="practice-status">
           <Group justify="space-between" wrap="nowrap">
@@ -288,7 +290,7 @@ function OpeningView({ opening }: { opening: Opening }) {
         shownPly={shownPly - 1}
         onSelect={practice ? undefined : (p) => setPly(p + 1)}
       />
-      <Stack gap="xs" className={classes.actions}>
+      <Stack gap="xs" className={classes.actions} data-opening-actions="">
         {practice ? (
           <Group gap="xs" grow>
             <Button
@@ -357,7 +359,7 @@ export function OpeningsSection() {
   // Keyed, so another opening starts at its position, not practising.
   if (opening) return <OpeningView key={opening.id} opening={opening} />;
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       {error && (
         <Alert color="red" variant="light" m="xs">
           The openings could not be loaded: {error}

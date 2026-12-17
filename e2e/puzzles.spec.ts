@@ -141,7 +141,7 @@ test.describe("puzzles", () => {
     await expect.poll(() => boardPlacement(page)).toBe("1R4k1/5ppp/p7/8/8/8/5PPP/2R3K1");
   });
 
-  test("Show solution: the board stays at the move to find, and the solution is stepped through", async ({
+  test("Solution: the board stays at the move to find, and the solution is stepped through", async ({
     page,
   }) => {
     await openPuzzles(page);
@@ -149,7 +149,7 @@ test.describe("puzzles", () => {
     await page.getByRole("button", { name: "Next puzzle" }).click();
     await expect(feedback(page)).toHaveText("Your turn: find the best move for White.");
     await expect.poll(() => boardPlacement(page)).toBe(LICHESS_00008.Bxg3);
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     await expect(moveList(page).locator("[data-ply]")).toHaveText([
       "Bxg3",
@@ -189,7 +189,7 @@ test.describe("puzzles", () => {
 
   test("the solution can be shown, and a finished puzzle can come back later", async ({ page }) => {
     await openPuzzles(page);
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await expect(feedback(page)).toHaveText("Here is the solution.");
     await page.getByRole("button", { name: "Solve again later" }).click();
     await expect(page.getByRole("button", { name: "It will come back later" })).toBeDisabled();
@@ -200,7 +200,7 @@ test.describe("puzzles", () => {
   }) => {
     await openPuzzles(page);
     await expect(page.getByRole("button", { name: "Analyse" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Show solution" }).click();
+    await page.getByRole("button", { name: "Solution" }).click();
     await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     // The mate in one: 1... a6 (the opponent's move), then Rb8#, shown at the mate.

@@ -86,7 +86,25 @@ pub struct PuzzleStore {
 impl PuzzleStore {
     /// Opens the store at `path`, (re)building it from `source` if it is missing or older.
     pub fn open(path: &Path, source: &Path) -> AppResult<PuzzleStore> {
-        let source_hash = sha256_of(source)?;
+        Self::open_source(path, std::fs::File::open(source)?, source)
+    }
+
+    /// Android assets live inside the APK. Read the bundled gzip directly,
+    /// without copying it to writable storage or changing the index format.
+    pub fn open_bytes(path: &Path, source: &[u8]) -> AppResult<PuzzleStore> {
+        Self::open_source(
+            path,
+            std::io::Cursor::new(source),
+            Path::new("puzzles.tsv.gz"),
+        )
+    }
+
+    fn open_source(
+        path: &Path,
+        mut input: impl Read + std::io::Seek,
+        source: &Path,
+    ) -> AppResult<PuzzleStore> {
+        let source_hash = sha256_of(&mut input)?;
         if path.exists() {
             let conn = Connection::open(path)?;
             let built_from: Option<String> = conn
@@ -102,7 +120,8 @@ impl PuzzleStore {
             }
             drop(conn);
         }
-        build(path, source, &source_hash)?;
+        input.rewind()?;
+        build(path, source, &source_hash, input)?;
         Ok(PuzzleStore {
             conn: Connection::open(path)?,
         })
@@ -272,8 +291,7 @@ fn puzzle_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Puzzle> {
     })
 }
 
-fn sha256_of(path: &Path) -> AppResult<String> {
-    let mut file = std::fs::File::open(path)?;
+fn sha256_of(mut file: impl Read) -> AppResult<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -292,7 +310,7 @@ fn sha256_of(path: &Path) -> AppResult<String> {
 
 /// Builds the store in a temporary file and renames it into place when complete,
 /// so a crash mid-way never leaves a half-built puzzle set.
-fn build(path: &Path, source: &Path, source_hash: &str) -> AppResult<()> {
+fn build(path: &Path, source: &Path, source_hash: &str, input: impl Read) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -319,7 +337,7 @@ fn build(path: &Path, source: &Path, source_hash: &str) -> AppResult<()> {
             let mut insert = tx.prepare(
                 "INSERT INTO puzzles (id, fen, moves, rating, themes) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
-            let mut lines = BufReader::new(GzDecoder::new(std::fs::File::open(source)?)).lines();
+            let mut lines = BufReader::new(GzDecoder::new(input)).lines();
             let header = lines.next().transpose()?.unwrap_or_default();
             if header != HEADER {
                 return Err(AppError::InvalidInput(format!(
@@ -389,6 +407,30 @@ p4\tr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\tf1b5 a7a6 
             themes: themes.iter().map(|t| t.to_string()).collect(),
             seed,
         }
+    }
+
+    #[test]
+    fn android_embedded_puzzles_use_the_same_index_and_survive_a_bad_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = gz(SET, dir.path(), "set.gz");
+        let path = dir.path().join(STORE_FILE_NAME);
+        let data = std::fs::read(&source).unwrap();
+        let store = PuzzleStore::open_bytes(&path, &data).unwrap();
+        assert_eq!(store.count().unwrap(), 4);
+        let candidates = store.candidates(&filter(0, 800, &[], 0), 1).unwrap();
+        assert_eq!(candidates[0].id, "p1");
+        drop(store);
+        assert!(PuzzleStore::open_bytes(&path, &data[..data.len() / 2]).is_err());
+        assert_eq!(
+            PuzzleStore::open(&path, &source).unwrap().count().unwrap(),
+            4
+        );
+        let next = std::fs::read(gz(&SET.replace("p1", "p5"), dir.path(), "next.gz")).unwrap();
+        let store = PuzzleStore::open_bytes(&path, &next).unwrap();
+        assert_eq!(
+            store.candidates(&filter(0, 800, &[], 0), 1).unwrap()[0].id,
+            "p5"
+        );
     }
 
     #[test]

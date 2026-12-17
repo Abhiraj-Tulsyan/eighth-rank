@@ -40,7 +40,7 @@ export function huntPrompt(q: HuntQuestion, phase: HuntPhase | "result"): { big:
 const PHASE_WORD: Record<HuntPhase, string> = { checks: "checks", captures: "captures" };
 
 /** While looking: what was found, the last try, and Done (Enter). */
-export function HuntPanel({ session }: { session: VisionSession }) {
+export function HuntPanel({ session, touch = false }: { session: VisionSession; touch?: boolean }) {
   const q = session.question as HuntQuestion;
   const hunt = session.hunt;
   const promotion = useMemo(() => hasPromotion(q.position.fen, q), [q]);
@@ -52,14 +52,18 @@ export function HuntPanel({ session }: { session: VisionSession }) {
   return (
     <>
       <Text size="sm" c="dimmed">
-        Move a piece by dragging or clicking it; it goes back after each try.
+        {touch
+          ? "Tap or drag. Pieces return after each try."
+          : "Move a piece by dragging or clicking it; it goes back after each try."}
         {promotion && " A pawn reaching the last rank is one move, whatever it would become."}
       </Text>
       <div data-testid="hunt-found">
         <span className={classes.fieldLabel}>
           {hunt.phase === "checks" ? "Checks found" : "Captures found"} ({found.length})
         </span>
-        <Text size="sm">{found.length === 0 ? "None yet." : found.map((m) => m.san).join(", ")}</Text>
+        {(!touch || found.length > 0) && (
+          <Text size="sm">{found.length === 0 ? "None yet." : found.map((m) => m.san).join(", ")}</Text>
+        )}
       </div>
       <div role="status" aria-live="polite" data-testid="hunt-status" data-tries={hunt.tries.length}>
         {shown && (

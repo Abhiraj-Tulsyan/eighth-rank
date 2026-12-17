@@ -18,7 +18,6 @@ import {
   type PlayStep,
   playMove,
   playReply,
-  readTyped,
   type Step,
   type StepState,
   shortestWay,
@@ -455,43 +454,6 @@ describe("the board for a step", () => {
     expect(dests.get("g1")).not.toContain("h1");
     const free = lessonById("castling")?.steps[0] as PlayStep;
     expect(boardDests(free, startStep(free)).get("e1")).toContain("h1"); // the king onto its rook castles
-  });
-});
-
-describe("typing a move or a square", () => {
-  const rook = lessonById("rook")?.steps[0] as PlayStep;
-  const s = startStep(rook);
-
-  it("reads squares, SAN and castling", () => {
-    expect(readTyped(rook, s, "c2c7")).toEqual({ kind: "move", from: "c2", to: "c7" });
-    expect(readTyped(rook, s, " C2-C7 ")).toEqual({ kind: "move", from: "c2", to: "c7" });
-    expect(readTyped(rook, s, "Rc7")).toEqual({ kind: "move", from: "c2", to: "c7" });
-    expect(readTyped(rook, s, "Rd3").kind).toBe("unclear");
-    const castle = lessonById("castling")?.steps.find((x) => x.id === "in-check") as PlayStep;
-    // Read even though it is not allowed, so the rules can say why.
-    expect(readTyped(castle, startStep(castle), "O-O")).toEqual({ kind: "move", from: "e1", to: "g1" });
-    expect(readTyped(castle, startStep(castle), "0-0-0")).toEqual({ kind: "move", from: "e1", to: "c1" });
-    const promo = lessonById("promotion")?.steps.find((x) => x.id === "knight") as PlayStep;
-    expect(readTyped(promo, startStep(promo), "e8=N")).toEqual({
-      kind: "move",
-      from: "e7",
-      to: "e8",
-      promotion: "knight",
-    });
-    expect(readTyped(promo, startStep(promo), "e7e8q")).toEqual({
-      kind: "move",
-      from: "e7",
-      to: "e8",
-      promotion: "queen",
-    });
-  });
-
-  it("reads a square in tap steps; questions are answered with their buttons", () => {
-    const files = lessonById("board")?.steps[0] as TapStep;
-    expect(readTyped(files, startStep(files), "E4")).toEqual({ kind: "square", square: "e4" });
-    expect(readTyped(files, startStep(files), "e9").kind).toBe("unclear");
-    const q = lessonById("bishop")?.steps.find((x) => x.id === "never") as ChoiceStep;
-    expect(readTyped(q, startStep(q), "e4").kind).toBe("unclear");
   });
 });
 

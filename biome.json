@@ -11,6 +11,7 @@
       "!src/lib/bindings.ts",
       "!src/routeTree.gen.ts",
       "!src-tauri",
+      "!dist-android",
       "!**/__fixtures__",
       "!src/features/learn/data",
       "!src/features/credits/libraries.json",

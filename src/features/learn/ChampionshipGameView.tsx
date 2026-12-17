@@ -1,8 +1,9 @@
 import { Button, Stack, Text } from "@mantine/core";
 import { IconChartLine } from "@tabler/icons-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useContext, useMemo, useState } from "react";
 import type { Color } from "@/features/game/game";
 import { MoveList } from "@/features/game/MoveList";
+import { PhoneMoveStrip } from "@/features/game/PhoneBoard";
 import { type ChampionshipGame, championshipGame } from "./championships";
 import classes from "./LearnPage.module.css";
 import {
@@ -10,9 +11,11 @@ import {
   PanelHeader,
   ReplayBoard,
   StepControls,
+  TouchLessons,
   useOpenInAnalysis,
   useStepKeys,
 } from "./LearnShell";
+import { scoreText } from "./rapidBlitz";
 
 /**
  * A championship game move by move: the board, the moves, and Analyse. Used
@@ -22,12 +25,14 @@ export function ChampionshipGameView({
   game,
   title,
   detail,
+  phoneDetail,
   backLabel,
   onBack,
 }: {
   game: ChampionshipGame;
   title: ReactNode;
   detail: ReactNode;
+  phoneDetail: string;
   backLabel: string;
   onBack(): void;
 }) {
@@ -37,33 +42,41 @@ export function ChampionshipGameView({
   const openInAnalysis = useOpenInAnalysis();
   useStepKeys(true, ply, moves.moves.length, setPly);
 
+  const phone = useContext(TouchLessons);
+  const steps = (
+    <StepControls
+      ply={ply}
+      total={moves.moves.length}
+      onPly={setPly}
+      onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
+    />
+  );
   return (
     <LearnShell
       board={<ReplayBoard game={moves} ply={ply} orientation={orientation} />}
-      controls={
-        <StepControls
-          ply={ply}
-          total={moves.moves.length}
-          onPly={setPly}
-          onFlip={() => setOrientation((o) => (o === "white" ? "black" : "white"))}
+      controls={phone ? <PhoneMoveStrip game={moves} ply={ply} onSelect={setPly} /> : steps}
+      heading={
+        <PanelHeader
+          title={
+            <Stack gap={0}>
+              <Text size="sm" lineClamp={phone ? 2 : undefined} fw={600} data-testid="wcc-game">
+                {title} · <span style={{ whiteSpace: "nowrap" }}>{scoreText(game.result)}</span>
+              </Text>
+              <Text size="xs" c="dimmed" data-testid="wcc-game-detail">
+                {phone ? phoneDetail : detail}
+              </Text>
+            </Stack>
+          }
+          backLabel={backLabel}
+          onBack={onBack}
         />
       }
     >
-      <PanelHeader
-        title={
-          <Stack gap={0}>
-            <Text size="sm" fw={600} data-testid="wcc-game">
-              {title}
-            </Text>
-            <Text size="xs" c="dimmed" data-testid="wcc-game-detail">
-              {detail}
-            </Text>
-          </Stack>
-        }
-        backLabel={backLabel}
-        onBack={onBack}
-      />
-      <MoveList game={moves} shownPly={ply - 1} onSelect={(p) => setPly(p + 1)} />
+      {phone ? (
+        <div className={classes.replaySteps}>{steps}</div>
+      ) : (
+        <MoveList game={moves} shownPly={ply - 1} onSelect={(p) => setPly(p + 1)} />
+      )}
       <Stack gap="xs" className={classes.actions}>
         <Button
           size="xs"

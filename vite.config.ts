@@ -46,10 +46,28 @@ function localSounds(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_ANDROID_RELEASE": JSON.stringify(
+      process.env.TAURI_ENV_PLATFORM === "android" && !process.env.TAURI_ENV_DEBUG ? "1" : "0",
+    ),
+  },
   plugins: [
     // File-based routes in src/routes -> src/routeTree.gen.ts (generated, do not edit).
     tanstackRouter({ target: "react", autoCodeSplitting: false }),
     react(),
+    // Select the phone shell at build time. Desktop routes and startup
+    // services must never be mounted (or started) by the Android WebView.
+    ...(process.env.TAURI_ENV_PLATFORM === "android"
+      ? [
+          {
+            name: "eighth-rank-android",
+            transformIndexHtml: {
+              order: "pre" as const,
+              handler: (html: string) => html.replace("/src/main.tsx", "/src/android/main.tsx"),
+            },
+          },
+        ]
+      : []),
     localSounds(),
   ],
   resolve: {
@@ -73,6 +91,7 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   build: {
+    outDir: process.env.TAURI_ENV_PLATFORM === "android" ? "dist-android" : "dist",
     target: "es2022",
     sourcemap: true,
   },

@@ -108,7 +108,9 @@ async function dragAlong(
 export async function moves(page: Page): Promise<string[]> {
   const list = page.getByRole("list", { name: "Moves" });
   if ((await list.count()) === 0) return [];
-  return list.locator("[data-ply]").allTextContents();
+  return list
+    .locator("[data-ply]")
+    .evaluateAll((nodes) => nodes.map((el) => el.getAttribute("aria-label") ?? el.textContent ?? ""));
 }
 
 /**

@@ -51,7 +51,7 @@ import classes from "./AnalysisPage.module.css";
 import { analysisEngine, useAnalysisStore, useEngineHelp } from "./analysis";
 import { useAnalysisBoard } from "./analysisBoard";
 import { EngineLines } from "./EngineLines";
-import { EngineSettingsFields } from "./EngineSettings";
+import { EngineSettingsFields, MoveFeedbackSwitch, useMoveFeedback } from "./EngineSettings";
 import { EvalBar } from "./EvalBar";
 import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
 import { parsePosition } from "./parsePosition";
@@ -67,7 +67,36 @@ const ROLE_LETTER: Record<Role, string> = {
   pawn: "",
 };
 
-function AnalysisSettings() {
+/** Keyed by position so a confirmation can never delete a newly selected move. */
+function DeleteMove({ san, remove }: { san: string; remove(): void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ActionIcon
+        aria-label="Delete move"
+        variant="subtle"
+        color="gray"
+        size={44}
+        onClick={() => setOpen(true)}
+      >
+        <IconTrash size={17} />
+      </ActionIcon>
+      <Modal opened={open} onClose={() => setOpen(false)} title={`Delete ${san}?`} centered size="xs">
+        <Text size="sm">This removes {san} and all its continuations from this analysis.</Text>
+        <Group justify="flex-end" mt="md">
+          <Button variant="default" data-autofocus onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button color="red" onClick={remove}>
+            Delete
+          </Button>
+        </Group>
+      </Modal>
+    </>
+  );
+}
+
+function AnalysisSettings({ phone }: { phone: boolean }) {
   const settings = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
   const engines = useAppStore((s) => s.engines);
@@ -97,19 +126,15 @@ function AnalysisSettings() {
             checked={settings.showEvalBar}
             onChange={(e) => void update("showEvalBar", e.currentTarget.checked)}
           />
-          <Switch
-            label="Move feedback"
-            checked={settings.showMoveFeedback}
-            onChange={(e) => void update("showMoveFeedback", e.currentTarget.checked)}
-          />
-          <EngineSettingsFields />
+          <MoveFeedbackSwitch />
+          <EngineSettingsFields phone={phone} />
         </Stack>
       </Popover.Dropdown>
     </Popover>
   );
 }
 
-function LoadDialog({ opened, onClose }: { opened: boolean; onClose(): void }) {
+function LoadDialog({ opened, onClose, phone }: { opened: boolean; onClose(): void; phone: boolean }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -129,6 +154,25 @@ function LoadDialog({ opened, onClose }: { opened: boolean; onClose(): void }) {
   return (
     <Modal opened={opened} onClose={onClose} title="Load a position or game" centered size="lg">
       <Stack>
+        {phone && (
+          <Button
+            variant="light"
+            onClick={async () => {
+              try {
+                const { invoke } = await import("@tauri-apps/api/core");
+                const pgn = await invoke<string>("import_pgn");
+                if (pgn) {
+                  setText(pgn);
+                  setError(null);
+                }
+              } catch {
+                setError("Unable to open the file. Choose a UTF-8 PGN under 1 MB.");
+              }
+            }}
+          >
+            Open PGN file
+          </Button>
+        )}
         <Textarea
           label="FEN or PGN"
           placeholder={
@@ -139,7 +183,7 @@ function LoadDialog({ opened, onClose }: { opened: boolean; onClose(): void }) {
           maxRows={12}
           value={text}
           onChange={(e) => setText(e.currentTarget.value)}
-          data-autofocus
+          data-autofocus={phone ? undefined : true}
         />
         {error && (
           <Alert color="red" variant="light" py="xs">
@@ -158,11 +202,29 @@ function LoadDialog({ opened, onClose }: { opened: boolean; onClose(): void }) {
 }
 
 export function AnalysisPage({ gameId }: { gameId?: string }) {
+  const navigate = useNavigate();
+  const clearGame = useCallback(
+    () => void navigate({ to: "/analysis", search: {}, replace: true }),
+    [navigate],
+  );
+  return <AnalysisBoardPage gameId={gameId} clearGame={clearGame} />;
+}
+
+/** Also used directly on Android, where there is no desktop address bar. */
+export function AnalysisBoardPage({
+  gameId,
+  clearGame,
+  phone = false,
+}: {
+  phone?: boolean;
+  gameId?: string;
+  clearGame?: () => void;
+}) {
   const board = useAnalysisBoard();
   const { tree, current, orientation } = board;
+  const showMoveFeedback = useMoveFeedback();
   const settings = useSettingsStore((s) => s.settings);
   const analysis = useAnalysisStore();
-  const navigate = useNavigate();
   const [promotion, setPromotion] = useState<{ from: SquareName; to: SquareName } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -188,13 +250,13 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
         if (!cancelled)
           setLoadError(`That game could not be opened: ${(err as Error).message ?? String(err)}`);
       } finally {
-        if (!cancelled) void navigate({ to: "/analysis", search: {}, replace: true });
+        if (!cancelled) clearGame?.();
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [gameId, navigate, board.load]);
+  }, [gameId, clearGame, board.load]);
 
   // Sounds for moves on the analysis board (the line being looked at).
   const shownGame = useMemo(() => gameAt(tree, current), [tree, current]);
@@ -221,10 +283,10 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   const qualityOf = useCallback(
     (id: string): MoveQuality | null => {
       const n = node(tree, id);
-      if (!settings.showMoveFeedback || !n.move || n.parent === null) return null;
+      if (!showMoveFeedback || !n.move || n.parent === null) return null;
       return analysis.judgements[moveKey(node(tree, n.parent).fen, n.move.uci)] ?? null;
     },
-    [tree, analysis.judgements, settings.showMoveFeedback],
+    [tree, analysis.judgements, showMoveFeedback],
   );
   // The badge sits on the square the move being looked at landed on.
   const badges = useMemo<BoardBadge[]>(() => {
@@ -274,16 +336,79 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
   }, [tree, here]);
 
   const step = (label: string, icon: ReactNode, onClick: () => void, disabled: boolean) => (
-    <Tooltip label={label} openDelay={400}>
+    <Tooltip label={label} openDelay={400} disabled={phone}>
       <ActionIcon variant="default" size="lg" aria-label={label} disabled={disabled} onClick={onClick}>
         {icon}
       </ActionIcon>
     </Tooltip>
   );
 
+  const reset = (
+    <Button
+      size={phone ? "compact-sm" : "xs"}
+      variant={phone ? "subtle" : "filled"}
+      leftSection={phone ? undefined : <IconPlus size={14} />}
+      onClick={() => board.load(newTree())}
+    >
+      New board
+    </Button>
+  );
+  const heading = (
+    <>
+      {" "}
+      <Group justify="space-between" wrap="nowrap" className={classes.header}>
+        <Title order={4}>Analysis</Title>
+        <Group gap={4} wrap="nowrap">
+          {phone && reset}
+          <Button
+            size="compact-sm"
+            variant="subtle"
+            leftSection={phone ? undefined : <IconFileImport size={16} />}
+            onClick={() => setLoading(true)}
+          >
+            Load
+          </Button>
+          <AnalysisSettings phone={phone} />
+        </Group>
+      </Group>
+      {loadError && (
+        <Alert color="red" variant="light" m="xs" py="xs">
+          {loadError}
+        </Alert>
+      )}
+      {ended && (
+        <Text size="sm" className={classes.status} data-testid="analysis-status">
+          {ended.kind === "checkmate" ? "Checkmate" : ended.kind === "stalemate" ? "Stalemate" : "Draw"}: no
+          moves to analyse.
+        </Text>
+      )}
+      <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
+    </>
+  );
+  const navigation = (
+    <Group gap={6} justify="center" data-steps="">
+      {step("First move", <IconChevronsLeft size={18} />, board.toStart, current === ROOT)}
+      {step("Back", <IconChevronLeft size={18} />, board.back, current === ROOT)}
+      {step("Forward", <IconChevronRight size={18} />, board.forward, here.children.length === 0)}
+      {step("Last move", <IconChevronsRight size={18} />, board.toEnd, here.children.length === 0)}
+      <Tooltip label="Flip board" openDelay={400} disabled={phone}>
+        <ActionIcon
+          variant="default"
+          size="lg"
+          aria-label="Flip board"
+          onClick={board.flip}
+          ml={phone ? 0 : "sm"}
+        >
+          <IconArrowsUpDown size={18} />
+        </ActionIcon>
+      </Tooltip>
+      <SafetySwitch />
+    </Group>
+  );
   return (
-    <div className={classes.page}>
-      <div className={classes.boardArea}>
+    <div className={classes.page} data-board-page="analysis">
+      {phone && <div data-board-top="">{heading}</div>}
+      <div className={classes.boardArea} data-board-area="">
         <div className={classes.boardFrame}>
           <Board
             fen={here.fen}
@@ -311,84 +436,59 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
             }
           />
         </div>
-        <Group gap={6} justify="center">
-          {step("First move", <IconChevronsLeft size={18} />, board.toStart, current === ROOT)}
-          {step("Back", <IconChevronLeft size={18} />, board.back, current === ROOT)}
-          {step("Forward", <IconChevronRight size={18} />, board.forward, here.children.length === 0)}
-          {step("Last move", <IconChevronsRight size={18} />, board.toEnd, here.children.length === 0)}
-          <Tooltip label="Flip board" openDelay={400}>
-            <ActionIcon variant="default" size="lg" aria-label="Flip board" onClick={board.flip} ml="sm">
-              <IconArrowsUpDown size={18} />
-            </ActionIcon>
-          </Tooltip>
-          <SafetySwitch />
-        </Group>
+        {!phone && navigation}
       </div>
 
-      <Paper className={classes.panel} withBorder radius={0}>
+      <Paper className={classes.panel} data-board-panel="" withBorder radius={0}>
         <Stack gap={0} h="100%">
-          <Group justify="space-between" wrap="nowrap" className={classes.header}>
-            <Title order={4}>Analysis</Title>
-            <Group gap={4}>
-              <Button
-                size="compact-sm"
-                variant="subtle"
-                leftSection={<IconFileImport size={16} />}
-                onClick={() => setLoading(true)}
-              >
-                Load
-              </Button>
-              <AnalysisSettings />
-            </Group>
-          </Group>
-          {loadError && (
-            <Alert color="red" variant="light" m="xs" py="xs">
-              {loadError}
-            </Alert>
-          )}
-          {ended && (
-            <Text size="sm" className={classes.status} data-testid="analysis-status">
-              {ended.kind === "checkmate" ? "Checkmate" : ended.kind === "stalemate" ? "Stalemate" : "Draw"}:
-              no moves to analyse.
-            </Text>
-          )}
-          <EngineLines fen={here.fen} selected={null} onSelect={(line) => board.playLine(line.pv)} />
+          {phone ? navigation : heading}
           <TreeMoves
+            phone={phone}
+            phoneAction={
+              phone && here.move && <DeleteMove key={current} san={here.move.san} remove={board.removeHere} />
+            }
             tree={tree}
             current={current}
             onSelect={board.select}
             qualityOf={qualityOf}
             coach={coach}
           />
-          <Group gap="xs" p="sm" justify="space-between" wrap="nowrap" className={classes.actions}>
-            <Group gap="xs" wrap="nowrap">
-              <Tooltip label="Make this side line the main line" openDelay={400}>
-                <Button
-                  size="xs"
-                  variant="default"
-                  leftSection={<IconStar size={14} />}
-                  disabled={!inSideLine}
-                  onClick={board.promote}
-                >
-                  Main line
-                </Button>
-              </Tooltip>
-              <Tooltip label="Delete this move and everything after it" openDelay={400}>
-                <Button
-                  size="xs"
-                  variant="default"
-                  leftSection={<IconTrash size={14} />}
-                  disabled={current === ROOT}
-                  onClick={board.removeHere}
-                >
-                  Delete
-                </Button>
-              </Tooltip>
+          {!phone && (
+            <Group
+              data-analysis-actions=""
+              gap="xs"
+              p="sm"
+              justify="space-between"
+              wrap="nowrap"
+              className={classes.actions}
+            >
+              <Group gap="xs" wrap="nowrap">
+                <Tooltip label="Make this side line the main line" openDelay={400}>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconStar size={14} />}
+                    disabled={!inSideLine}
+                    onClick={board.promote}
+                  >
+                    Main line
+                  </Button>
+                </Tooltip>
+                <Tooltip label="Delete this move and everything after it" openDelay={400}>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconTrash size={14} />}
+                    disabled={current === ROOT}
+                    onClick={board.removeHere}
+                  >
+                    Delete
+                  </Button>
+                </Tooltip>
+              </Group>
+              {reset}
             </Group>
-            <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => board.load(newTree())}>
-              New board
-            </Button>
-          </Group>
+          )}
         </Stack>
       </Paper>
 
@@ -404,7 +504,7 @@ export function AnalysisPage({ gameId }: { gameId?: string }) {
           setSync((n) => n + 1);
         }}
       />
-      <LoadDialog opened={loading} onClose={() => setLoading(false)} />
+      <LoadDialog phone={phone} opened={loading} onClose={() => setLoading(false)} />
     </div>
   );
 }

@@ -27,13 +27,14 @@ import {
 import {
   IconArrowBack,
   IconArrowsUpDown,
+  IconChevronDown,
   IconDeviceFloppy,
   IconEraser,
   IconFileImport,
   IconPlayerSkipBack,
   IconPlayerTrackNext,
 } from "@tabler/icons-react";
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import { createContext, type FocusEvent, type ReactNode, useContext, useMemo, useState } from "react";
 import { useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EvalBar } from "@/features/analysis/EvalBar";
@@ -61,7 +62,11 @@ import { PickedNote } from "./PickedNote";
 import { MAX_SOLUTION_PLIES, solutionGame, solutionProblem } from "./solution";
 
 const EditorContext = createContext(useCustomPuzzlesStore);
-type EditorProps = { tabs: ReactNode; onUse?: ((fen: string, line: string[]) => void) | undefined };
+type EditorProps = {
+  tabs: ReactNode;
+  phone?: boolean;
+  onUse?: ((fen: string, line: string[]) => void) | undefined;
+};
 const SIDE = { white: "White", black: "Black" } as const;
 const PROMOTION_LETTER: Partial<Record<Role, string>> = { queen: "q", rook: "r", bishop: "b", knight: "n" };
 const CASTLING_LABEL: Record<CastlingRight, string> = {
@@ -71,29 +76,39 @@ const CASTLING_LABEL: Record<CastlingRight, string> = {
   q: "Black can castle long (O-O-O)",
 };
 
-export function PuzzleEditor({ tabs, onUse }: EditorProps) {
+export function PuzzleEditor({ tabs, onUse, phone = false }: EditorProps) {
   const useEditor = onUse ? useRoundEditor : useCustomPuzzlesStore;
   const draft = useEditor((s) => s.draft);
   if (!draft) return null;
   return (
     <EditorContext.Provider value={useEditor}>
       {draft.stage === "position" ? (
-        <PositionStep tabs={tabs} draft={draft} allowAnalysis={!onUse} />
+        <PositionStep phone={phone} tabs={tabs} draft={draft} allowAnalysis={!onUse} />
       ) : (
-        <SolutionStep tabs={tabs} draft={draft} onUse={onUse} />
+        <SolutionStep phone={phone} tabs={tabs} draft={draft} onUse={onUse} />
       )}
     </EditorContext.Provider>
   );
 }
 
 /** The editor's title, which step this is, and Cancel (asking first when something was changed). */
-function EditorHeader({ draft, step }: { draft: Draft; step: string }) {
+function EditorHeader({ draft, step, phone = false }: { draft: Draft; step: string; phone?: boolean }) {
   const store = useContext(EditorContext).getState;
   const [confirm, setConfirm] = useState(false);
   return (
     <div className={own.header}>
       <Group justify="space-between" wrap="nowrap" mih={32}>
-        <Title order={4}>{draft.id ? "Edit puzzle" : "New puzzle"}</Title>
+        {(!phone || !confirm) && (
+          <Title order={4}>
+            {phone
+              ? draft.stage === "position"
+                ? "1. Set the position"
+                : "2. Play the solution"
+              : draft.id
+                ? "Edit puzzle"
+                : "New puzzle"}
+          </Title>
+        )}
         {confirm ? (
           <Group gap={4} wrap="nowrap">
             <Text size="xs">Leave without saving?</Text>
@@ -115,21 +130,40 @@ function EditorHeader({ draft, step }: { draft: Draft; step: string }) {
           </Button>
         )}
       </Group>
-      <Text size="xs" c="dimmed" fw={600} data-testid="editor-step">
-        {step}
-      </Text>
+      {!phone && (
+        <Text size="xs" c="dimmed" fw={600} data-testid="editor-step">
+          {step}
+        </Text>
+      )}
     </div>
   );
+}
+
+// The keyboard and bottom navigation reduce the usable part of the form.
+// Wait until WebView has performed its own focus scroll before centering.
+function revealField({ target }: FocusEvent<HTMLDivElement>) {
+  if (!target.matches("input[type=text], input:not([type]), textarea")) return;
+  requestAnimationFrame(() => {
+    if (target === document.activeElement) target.scrollIntoView({ block: "center" });
+  });
 }
 
 function FenLoader() {
   const store = useContext(EditorContext).getState;
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const load = () => {
+  const load = (control: HTMLElement) => {
     const why = store().loadFen(text);
     setError(why);
-    if (!why) setText("");
+    if (!why) {
+      setText("");
+      // A phone has one scroll area for the board and the form.
+      const editor = control.closest("[data-phone-editor]");
+      if (editor) {
+        control.blur();
+        editor.scrollTop = 0;
+      }
+    }
   };
   return (
     <Stack gap={4}>
@@ -146,10 +180,15 @@ function FenLoader() {
             setError(null);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") load();
+            if (e.key === "Enter") load(e.currentTarget);
           }}
         />
-        <Button size="xs" variant="default" leftSection={<IconFileImport size={14} />} onClick={load}>
+        <Button
+          size="xs"
+          variant="default"
+          leftSection={<IconFileImport size={14} />}
+          onClick={(e) => load(e.currentTarget)}
+        >
           Load
         </Button>
       </Group>
@@ -158,12 +197,14 @@ function FenLoader() {
 }
 
 function PositionStep({
+  phone,
   tabs,
   draft,
   allowAnalysis,
 }: {
   tabs: ReactNode;
   draft: Draft;
+  phone: boolean;
   allowAnalysis: boolean;
 }) {
   const store = useContext(EditorContext).getState;
@@ -175,7 +216,11 @@ function PositionStep({
   const fen = editorFen(setup);
 
   return (
-    <div className={classes.page}>
+    <div
+      className={classes.page}
+      data-phone-editor={phone ? "setup" : undefined}
+      onFocusCapture={phone ? revealField : undefined}
+    >
       <div className={classes.boardArea}>
         <div className={classes.boardFrame}>
           <EditorBoard
@@ -187,37 +232,82 @@ function PositionStep({
             onPlace={(square) => store().place(square)}
             onPick={(code) => store().pick(code)}
             tools={
-              <>
-                <Tooltip label="Undo" openDelay={400}>
-                  <ActionIcon
-                    variant="default"
-                    size={30}
-                    aria-label="Undo"
+              phone ? (
+                <>
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    leftSection={<IconArrowBack size={18} />}
                     disabled={!draft.past.length}
                     onClick={() => store().undoSetup()}
                   >
-                    <IconArrowBack size={16} />
-                  </ActionIcon>
-                </Tooltip>
-                <Button
-                  size="xs"
-                  variant="default"
-                  leftSection={<IconEraser size={14} />}
-                  onClick={() => store().clear()}
-                >
-                  Clear board
-                </Button>
-                <Tooltip label="Flip board" openDelay={400}>
-                  <ActionIcon
-                    variant="default"
-                    size={30}
+                    Undo
+                  </Button>
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    aria-label="Clear board"
+                    leftSection={<IconEraser size={18} />}
+                    onClick={() => store().clear()}
+                  >
+                    Clear
+                  </Button>
+                  <Button
+                    variant="subtle"
+                    color="gray"
                     aria-label="Flip board"
+                    leftSection={<IconArrowsUpDown size={18} />}
                     onClick={() => store().flip()}
                   >
-                    <IconArrowsUpDown size={16} />
+                    Flip
+                  </Button>
+                  <ActionIcon
+                    data-show-setup
+                    aria-label="Show setup"
+                    variant="light"
+                    onClick={(e) => {
+                      const editor = e.currentTarget.closest("[data-phone-editor]");
+                      editor
+                        ?.querySelector('[data-testid="puzzle-editor"]')
+                        ?.scrollIntoView({ block: "start" });
+                    }}
+                  >
+                    <IconChevronDown size={20} />
                   </ActionIcon>
-                </Tooltip>
-              </>
+                </>
+              ) : (
+                <>
+                  <Tooltip label="Undo" openDelay={400}>
+                    <ActionIcon
+                      variant="default"
+                      size={30}
+                      aria-label="Undo"
+                      disabled={!draft.past.length}
+                      onClick={() => store().undoSetup()}
+                    >
+                      <IconArrowBack size={16} />
+                    </ActionIcon>
+                  </Tooltip>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconEraser size={14} />}
+                    onClick={() => store().clear()}
+                  >
+                    Clear board
+                  </Button>
+                  <Tooltip label="Flip board" openDelay={400}>
+                    <ActionIcon
+                      variant="default"
+                      size={30}
+                      aria-label="Flip board"
+                      onClick={() => store().flip()}
+                    >
+                      <IconArrowsUpDown size={16} />
+                    </ActionIcon>
+                  </Tooltip>
+                </>
+              )
             }
           />
         </div>
@@ -225,13 +315,15 @@ function PositionStep({
 
       <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="puzzle-editor">
         {tabs}
-        <EditorHeader draft={draft} step="Step 1 of 2: set up the position" />
+        <EditorHeader phone={phone} draft={draft} step="Step 1 of 2: set up the position" />
         <div className={own.content}>
           <Stack gap="sm" p="sm">
-            <Text size="sm">
-              Drag pieces onto the board from above and under it; drag a piece off the board to take it away.
-              Or pick a piece, then click squares.
-            </Text>
+            {!phone && (
+              <Text size="sm">
+                Drag pieces onto the board from above and under it; drag a piece off the board to take it
+                away. Or pick a piece, then click squares.
+              </Text>
+            )}
             {draft.picked && <PickedNote picked={draft.picked} onStop={() => store().pick(null)} />}
             {allowAnalysis && (
               <Group gap="xs">
@@ -334,7 +426,7 @@ function PositionStep({
   );
 }
 
-function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
+function SolutionStep({ tabs, draft, onUse, phone = false }: EditorProps & { draft: Draft }) {
   const useEditor = useContext(EditorContext);
   const store = useEditor.getState;
   const coordinates = useSettingsStore((s) => s.settings.boardCoordinates);
@@ -390,7 +482,11 @@ function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
   const blackFirst = start.turn === "black";
 
   return (
-    <div className={classes.page}>
+    <div
+      className={classes.page}
+      data-phone-editor={phone ? "solution" : undefined}
+      onFocusCapture={phone ? revealField : undefined}
+    >
       <div className={classes.boardArea}>
         <div className={classes.boardFrame}>
           <Board
@@ -417,14 +513,14 @@ function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
             }
           />
         </div>
-        <Group gap={6} justify="center">
+        <Group gap={6} justify="center" data-solution-tools="">
           <Button
             variant="default"
             leftSection={<IconArrowBack size={16} />}
             disabled={draft.solution.length === 0}
             onClick={() => store().takeBack()}
           >
-            Take back
+            {phone ? "Undo" : "Take back"}
           </Button>
           <Button
             variant="default"
@@ -432,25 +528,38 @@ function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
             disabled={draft.solution.length === 0}
             onClick={() => store().restart()}
           >
-            Start again
+            {phone ? "Restart" : "Start again"}
           </Button>
-          <Tooltip label="Flip board" openDelay={400}>
-            <ActionIcon
-              variant="default"
-              size="lg"
+          {phone ? (
+            <Button
+              variant="subtle"
+              color="gray"
+              leftSection={<IconArrowsUpDown size={18} />}
               aria-label="Flip board"
               onClick={() => store().flip()}
-              ml="sm"
             >
-              <IconArrowsUpDown size={18} />
-            </ActionIcon>
-          </Tooltip>
+              Flip
+            </Button>
+          ) : (
+            <Tooltip label="Flip board" openDelay={400}>
+              <ActionIcon
+                variant="default"
+                size="lg"
+                aria-label="Flip board"
+                onClick={() => store().flip()}
+                ml="sm"
+              >
+                <IconArrowsUpDown size={18} />
+              </ActionIcon>
+            </Tooltip>
+          )}
         </Group>
       </div>
 
       <Paper className={`${classes.panel} ${own.panel}`} withBorder radius={0} data-testid="puzzle-editor">
         {tabs}
         <EditorHeader
+          phone={phone}
           draft={draft}
           step={
             onUse ? "Step 2 of 2 · Play the solution" : "Step 2 of 2: play the solution, then name the puzzle"
@@ -459,8 +568,14 @@ function SolutionStep({ tabs, draft, onUse }: EditorProps & { draft: Draft }) {
         <div className={own.content}>
           <Stack gap="sm" p="sm">
             <Text size="sm">
-              Play the solution on the board: {SIDE[solver]}'s moves and the replies. It ends with{" "}
-              {SIDE[solver]}'s move.
+              {phone ? (
+                `Play both sides. Finish with ${SIDE[solver]}.`
+              ) : (
+                <>
+                  Play the solution on the board: {SIDE[solver]}'s moves and the replies. It ends with{" "}
+                  {SIDE[solver]}'s move.
+                </>
+              )}
             </Text>
             <Group gap="md">
               <Switch

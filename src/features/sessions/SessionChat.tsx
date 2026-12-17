@@ -17,7 +17,7 @@ import classes from "@/features/online/Online.module.css";
 import { muteGroup, openChat, sendChat, sessionStudentName, useClassroom } from "./classroom";
 
 export function ChatButton({ id }: { id?: number }) {
-  const { me, people, unread } = useClassroom();
+  const { me, people, unread, mobile } = useClassroom();
   if (id !== undefined && (id === me || (id !== 0 && me !== 0))) return null;
   const thread = id ?? "group";
   const label =
@@ -28,11 +28,11 @@ export function ChatButton({ id }: { id?: number }) {
         : `Private chat with ${sessionStudentName(people, id)}`;
   return (
     <Tooltip label={label} openDelay={250}>
-      <Indicator disabled={!unread.includes(thread)} color="teal" size={9} offset={3}>
+      <Indicator disabled={!unread.includes(thread)} color="teal" size={9} offset={mobile ? 10 : 3}>
         <ActionIcon
-          size={id === undefined ? "lg" : "sm"}
-          variant={id === undefined ? "default" : "subtle"}
-          color={id === undefined ? undefined : "gray"}
+          size={mobile ? 48 : id === undefined ? "lg" : "sm"}
+          variant={id === undefined && !mobile ? "default" : "subtle"}
+          color={id === undefined && !mobile ? undefined : "gray"}
           aria-label={label}
           data-testid={`chat-open-${thread}`}
           data-unread={unread.includes(thread) || undefined}

@@ -1,11 +1,22 @@
 import { Alert, Button, ScrollArea, SegmentedControl, Text } from "@mantine/core";
-import { IconPlayerPlay } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useId, useMemo } from "react";
+import {
+  IconAbc,
+  IconArrowUpRight,
+  IconBrain,
+  IconChessKing,
+  IconChessKnight,
+  IconContrast,
+  IconFocus2,
+  IconLayoutGrid,
+  IconPlayerPlay,
+  IconRoute,
+} from "@tabler/icons-react";
+import { type ReactNode, useContext, useEffect, useId, useMemo } from "react";
 import { Board } from "@/features/board/Board";
 import type { Color, SquareName } from "@/features/game/game";
 import type { VisionSessionSummary_Serialize } from "@/lib/bindings";
 import learn from "../LearnPage.module.css";
-import { LearnShell, PanelHeader } from "../LearnShell";
+import { LearnShell, PanelHeader, TouchLessons } from "../LearnShell";
 import classes from "./BoardVision.module.css";
 import {
   DRILL_GROUPS,
@@ -123,20 +134,33 @@ function latestScore(group: DrillGroup, overview: VisionSessionSummary_Serialize
   return latest ? `${latest.correct}/${latest.answers}` : null;
 }
 
+const drillIcons: Record<string, typeof IconPlayerPlay> = {
+  "find-square": IconFocus2,
+  "name-square": IconAbc,
+  "light-dark": IconContrast,
+  "piece-moves": IconChessKnight,
+  diagonals: IconArrowUpRight,
+  distance: IconRoute,
+  "checks-captures": IconChessKing,
+  "remember-position": IconLayoutGrid,
+  "moves-in-head": IconBrain,
+};
 function DrillList() {
+  const touch = useContext(TouchLessons);
   const overview = useVisionStore((s) => s.overview);
   useEffect(() => {
     void useVisionStore.getState().loadOverview();
   }, []);
   return (
-    <LearnShell board={<StillBoard orientation="white" coordinates />}>
+    <LearnShell preview board={<StillBoard orientation="white" coordinates />}>
       <ScrollArea className={classes.scroll} type="auto">
-        <Text size="sm" c="dimmed" px="sm" pt="sm">
+        <Text data-lesson-intro="" size="sm" c="dimmed" px="sm" pt="sm">
           Short drills for seeing the board in your head, on the way to blindfold play.
         </Text>
         <ul className={learn.list} aria-label="Board vision drills">
           {DRILL_GROUPS.map((g) => {
             const score = latestScore(g, overview);
+            const Icon = drillIcons[g.id] ?? IconFocus2;
             return (
               <li key={g.id}>
                 <button
@@ -145,9 +169,14 @@ function DrillList() {
                   aria-label={g.title}
                   onClick={() => useVisionStore.getState().openGroup(g.id)}
                 >
+                  {touch && (
+                    <span aria-hidden>
+                      <Icon size={24} />
+                    </span>
+                  )}
                   <span className={learn.rowText}>
                     {g.title}
-                    <span className={classes.drillSummary}>{g.summary}</span>
+                    {!touch && <span className={classes.drillSummary}>{g.summary}</span>}
                   </span>
                   {score && (
                     <span className={learn.count} title="Your last session: right first time">
@@ -233,6 +262,7 @@ function HeatLegend({ kind }: { kind: HeatKind }) {
 }
 
 function DrillPage({ group }: { group: DrillGroup }) {
+  const touch = useContext(TouchLessons);
   const modes = useVisionStore((s) => s.modes);
   const pieces = useVisionStore((s) => s.pieces[group.id] ?? "all");
   const settings = useVisionStore((s) => s.settings);
@@ -262,19 +292,24 @@ function DrillPage({ group }: { group: DrillGroup }) {
 
   return (
     <LearnShell
+      preview={!(squares && summary.answers > 0)}
       board={<StillBoard orientation={statsSide} coordinates squareSvgs={marks} />}
       controls={squares && summary.answers > 0 ? <HeatLegend kind={heat} /> : undefined}
+      heading={
+        <PanelHeader
+          title={<span data-testid="vision-drill">{group.title}</span>}
+          backLabel="Back to the drills"
+          onBack={() => store().openGroup(null)}
+        />
+      }
     >
-      <PanelHeader
-        title={<span data-testid="vision-drill">{group.title}</span>}
-        backLabel="Back to the drills"
-        onBack={() => store().openGroup(null)}
-      />
       <ScrollArea className={classes.scroll} type="auto">
         <div className={classes.section}>
-          <Text size="sm" data-testid="vision-how">
-            {modeOf(drill).how}
-          </Text>
+          {!touch && (
+            <Text size="sm" data-testid="vision-how">
+              {modeOf(drill).how}
+            </Text>
+          )}
           {group.modes.length > 1 && (
             <Segmented
               label="Mode"
@@ -315,71 +350,73 @@ function DrillPage({ group }: { group: DrillGroup }) {
           </Button>
         </div>
 
-        <section className={classes.section} aria-label="Progress">
-          <Text fw={600}>Progress</Text>
-          {progressError && (
-            <Alert color="red" variant="light" py="xs">
-              Your progress could not be loaded: {progressError}
-            </Alert>
-          )}
-          <Segmented
-            label="Show progress"
-            value={statsSide}
-            data={[
-              { value: "white" as const, label: "As White" },
-              { value: "black" as const, label: "As Black" },
-            ]}
-            onChange={(s) => useVisionStore.setState({ statsSide: s })}
-          />
-          {summary.answers === 0 ? (
-            // Nothing to show from this side yet: no heat map switch, no legend.
-            <Text size="sm" c="dimmed" data-testid="vision-summary">
-              Do a session from this side to see your progress here.
-            </Text>
-          ) : (
-            <>
-              <Text size="sm" data-testid="vision-summary">
-                {`Your last ${summary.answers} ${answerWord}${summary.answers === 1 ? "" : "s"} as ${side}: ` +
-                  `${percent(summary.accuracy)} right first time, median time ${seconds(summary.medianMs)}.`}
+        {(!touch || sessions.length > 0 || progressError) && (
+          <section className={classes.section} aria-label="Progress">
+            <Text fw={600}>Progress</Text>
+            {progressError && (
+              <Alert color="red" variant="light" py="xs">
+                Your progress could not be loaded: {progressError}
+              </Alert>
+            )}
+            <Segmented
+              label="Show progress"
+              value={statsSide}
+              data={[
+                { value: "white" as const, label: "As White" },
+                { value: "black" as const, label: "As Black" },
+              ]}
+              onChange={(s) => useVisionStore.setState({ statsSide: s })}
+            />
+            {summary.answers === 0 ? (
+              // Nothing to show from this side yet: no heat map switch, no legend.
+              <Text size="sm" c="dimmed" data-testid="vision-summary">
+                Do a session from this side to see your progress here.
               </Text>
-              {squares && (
-                <Segmented
-                  label="Heat map on the board"
-                  value={heat}
-                  data={[
-                    { value: "accuracy" as const, label: "Accuracy" },
-                    { value: "speed" as const, label: "Speed" },
-                  ]}
-                  onChange={(h) => useVisionStore.setState({ heat: h })}
-                />
-              )}
-            </>
-          )}
-          {weakest.length > 0 && (
-            <Text size="sm" data-testid="vision-weakest">
-              Weakest squares:{" "}
-              {weakest.map((sq) => `${sq} (${percent(stats.get(sq)?.accuracy ?? null)})`).join(", ")}
-            </Text>
-          )}
-          {sessions.length > 0 && (
-            <div>
-              <span className={classes.fieldLabel}>Last sessions</span>
-              <ul className={classes.sessions} aria-label="Last sessions">
-                {sessions.slice(0, 10).map((s) => (
-                  <li key={s.id}>
-                    <span className={classes.sessionDate}>
-                      {DATE.format(new Date(s.endedAt))} · {SIDE_LABEL[s.side] ?? s.side} · {sessionLine(s)}
-                    </span>
-                    <span>
-                      {s.correct}/{s.answers}
-                    </span>
-                    <span>{seconds(s.medianMs ?? null)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
+            ) : (
+              <>
+                <Text size="sm" data-testid="vision-summary">
+                  {`Your last ${summary.answers} ${answerWord}${summary.answers === 1 ? "" : "s"} as ${side}: ` +
+                    `${percent(summary.accuracy)} right first time, median time ${seconds(summary.medianMs)}.`}
+                </Text>
+                {squares && (
+                  <Segmented
+                    label="Heat map on the board"
+                    value={heat}
+                    data={[
+                      { value: "accuracy" as const, label: "Accuracy" },
+                      { value: "speed" as const, label: "Speed" },
+                    ]}
+                    onChange={(h) => useVisionStore.setState({ heat: h })}
+                  />
+                )}
+              </>
+            )}
+            {weakest.length > 0 && (
+              <Text size="sm" data-testid="vision-weakest">
+                Weakest squares:{" "}
+                {weakest.map((sq) => `${sq} (${percent(stats.get(sq)?.accuracy ?? null)})`).join(", ")}
+              </Text>
+            )}
+            {sessions.length > 0 && (
+              <div>
+                <span className={classes.fieldLabel}>Last sessions</span>
+                <ul className={classes.sessions} aria-label="Last sessions">
+                  {sessions.slice(0, 10).map((s) => (
+                    <li key={s.id}>
+                      <span className={classes.sessionDate}>
+                        {DATE.format(new Date(s.endedAt))} · {SIDE_LABEL[s.side] ?? s.side} · {sessionLine(s)}
+                      </span>
+                      <span>
+                        {s.correct}/{s.answers}
+                      </span>
+                      <span>{seconds(s.medianMs ?? null)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+        )}
       </ScrollArea>
     </LearnShell>
   );

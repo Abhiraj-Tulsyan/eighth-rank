@@ -8,7 +8,7 @@ import { IconSearch } from "@tabler/icons-react";
 import { type ReactNode, useMemo } from "react";
 import { ChampionshipGameView } from "./ChampionshipGameView";
 import classes from "./LearnPage.module.css";
-import { LearnShell, Loading, PanelHeader, ReplayBoard, START, useLoaded } from "./LearnShell";
+import { LearnShell, Loading, PanelHeader, useLoaded } from "./LearnShell";
 import { SWISS_START, type SwissPlace, useLearnStore } from "./learnStore";
 import {
   GROUP_LABEL,
@@ -270,15 +270,16 @@ function LoadedSection({
       <ChampionshipGameView
         key={`${info.id} ${game.roundName} ${game.board}`}
         game={game}
-        title={`${game.white} – ${game.black} · ${scoreText(game.result)}`}
+        title={`${game.white} – ${game.black}`}
         detail={`${where(game)} · ${game.event} · ${game.site} · ${game.date}`}
+        phoneDetail={where(game) + " · " + game.date}
         backLabel="Back to the games"
         onBack={() => useLearnStore.getState().swissTo(kind, { game: null })}
       />
     );
   }
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       {tabs}
       {error && (
         <Alert color="red" variant="light" m="xs">
@@ -309,7 +310,7 @@ export function SwissPart({ kind, tabs }: { kind: SwissKind; tabs: ReactNode }) 
     );
   }
   return (
-    <LearnShell board={<ReplayBoard game={START} ply={0} orientation="white" />}>
+    <LearnShell>
       {tabs}
       {error && (
         <Alert color="red" variant="light" m="xs">

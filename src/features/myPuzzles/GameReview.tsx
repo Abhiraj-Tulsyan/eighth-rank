@@ -25,7 +25,7 @@ import type { Moment } from "./review";
 import { useReviewStore } from "./reviewStore";
 import { puzzleTitle } from "./session";
 
-function MomentCard({ moment, you }: { moment: Moment; you: "white" | "black" }) {
+function MomentCard({ moment, you, phone }: { moment: Moment; you: "white" | "black"; phone: boolean }) {
   const chosen = useReviewStore((s) => s.chosen.includes(moment.ply));
   const toggle = useReviewStore((s) => s.toggle);
   const locked = useReviewStore((s) => s.phase !== "ready");
@@ -33,8 +33,9 @@ function MomentCard({ moment, you }: { moment: Moment; you: "white" | "black" })
   const title = `${moment.moveNumber} ${moment.move.san}`;
   return (
     <Paper withBorder p="sm" radius="md" data-testid="review-moment" data-ply={moment.ply}>
-      <Group wrap="nowrap" align="flex-start" gap="md">
+      <Group wrap="nowrap" align="flex-start" gap={phone ? "xs" : "md"}>
         <MiniBoard
+          size={phone ? 104 : 148}
           fen={moment.fen}
           orientation={you}
           lastMove={moment.lastMove?.uci}
@@ -42,7 +43,7 @@ function MomentCard({ moment, you }: { moment: Moment; you: "white" | "black" })
           label={`The position before ${title}, your move drawn as a red arrow`}
         />
         <Stack gap={6} className={classes.momentText}>
-          <Group gap="xs" wrap="nowrap">
+          <Group gap={phone ? 4 : "xs"} wrap={phone ? "wrap" : "nowrap"}>
             <Text fw={700}>
               {title}
               {label.symbol.startsWith("?") ? label.symbol : ""}
@@ -54,19 +55,20 @@ function MomentCard({ moment, you }: { moment: Moment; you: "white" | "black" })
           <Text size="sm" data-testid="review-explanation">
             {moment.explanation.text}
           </Text>
-          {moment.puzzle ? (
-            <Checkbox
-              mt={4}
-              checked={chosen}
-              disabled={locked}
-              onChange={() => toggle(moment.ply)}
-              label={`Make a puzzle: ${puzzleTitle(moment.puzzle.kind, moment.theme)}`}
-            />
-          ) : (
-            <Text size="xs" c="dimmed">
-              No puzzle from this one: {moment.noPuzzleReason?.replace(/^./, (c) => c.toLowerCase())}
-            </Text>
-          )}
+          {!phone &&
+            (moment.puzzle ? (
+              <Checkbox
+                mt={4}
+                checked={chosen}
+                disabled={locked}
+                onChange={() => toggle(moment.ply)}
+                label={`Make a puzzle: ${puzzleTitle(moment.puzzle.kind, moment.theme)}`}
+              />
+            ) : (
+              <Text size="xs" c="dimmed">
+                No puzzle from this one: {moment.noPuzzleReason?.replace(/^./, (c) => c.toLowerCase())}
+              </Text>
+            ))}
         </Stack>
       </Group>
     </Paper>
@@ -83,7 +85,10 @@ function savedText(added: number, again: number): string {
   return `${parts.join("; ")}. Find them in Puzzles → My puzzles.`;
 }
 
-export function GameReview({ onOpenMyPuzzles }: { onOpenMyPuzzles(): void }) {
+export function GameReview({
+  onOpenMyPuzzles,
+  phone = false,
+}: { phone: true; onOpenMyPuzzles?: never } | { phone?: false; onOpenMyPuzzles(): void }) {
   const review = useReviewStore();
   const offer = useSettingsStore((s) => s.settings.reviewOfferAfterGame);
   const update = useSettingsStore((s) => s.update);
@@ -142,7 +147,7 @@ export function GameReview({ onOpenMyPuzzles }: { onOpenMyPuzzles(): void }) {
                 </Text>
                 <Stack gap="sm">
                   {moments.map((m) => (
-                    <MomentCard key={m.ply} moment={m} you={you} />
+                    <MomentCard key={m.ply} moment={m} you={you} phone={phone} />
                   ))}
                 </Stack>
               </>
@@ -154,7 +159,7 @@ export function GameReview({ onOpenMyPuzzles }: { onOpenMyPuzzles(): void }) {
               </Alert>
             )}
 
-            {phase === "saved" && saved ? (
+            {!phone && phase === "saved" && saved ? (
               <>
                 <Alert color="teal" variant="light" icon={<IconCheck size={18} />} data-testid="review-saved">
                   {savedText(saved.added, saved.again)}
@@ -168,7 +173,7 @@ export function GameReview({ onOpenMyPuzzles }: { onOpenMyPuzzles(): void }) {
                   </Button>
                 </Group>
               </>
-            ) : withPuzzle > 0 ? (
+            ) : !phone && withPuzzle > 0 ? (
               <Group justify="space-between" wrap="nowrap">
                 <Text fw={600}>Make puzzles from these?</Text>
                 <Group gap="xs" wrap="nowrap">
@@ -195,12 +200,14 @@ export function GameReview({ onOpenMyPuzzles }: { onOpenMyPuzzles(): void }) {
           </>
         )}
 
-        <Switch
-          size="xs"
-          label="Offer this after every game against the computer"
-          checked={offer}
-          onChange={(e) => void update("reviewOfferAfterGame", e.currentTarget.checked)}
-        />
+        {!phone && (
+          <Switch
+            size="xs"
+            label="Offer this after every game against the computer"
+            checked={offer}
+            onChange={(e) => void update("reviewOfferAfterGame", e.currentTarget.checked)}
+          />
+        )}
       </Stack>
     </Modal>
   );

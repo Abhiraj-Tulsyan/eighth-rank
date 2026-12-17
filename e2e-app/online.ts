@@ -18,14 +18,15 @@ import { type LocalRelay, startRelay, type VoiceSettings } from "../scripts/onli
 import { type App, AppDriver, freshDataHome, moves, playMove, text, waitUntilStill } from "./driver";
 
 export type Label = "A" | "B";
-/** A, B, and C: a third app, only when a flow needs one. */
-type AnyLabel = Label | "C";
+/** Additional apps only start for flows that need them. */
+type AnyLabel = Label | "C" | "D";
 
 /** The drivers' ports, off the main tests' 4444/4445 (E3 in docs/online-testing.md). */
 export const SEAT_PORTS: Record<AnyLabel, { port: number; nativePort: number }> = {
   A: { port: 4460, nativePort: 4461 },
   B: { port: 4462, nativePort: 4463 },
   C: { port: 4464, nativePort: 4465 },
+  D: { port: 4466, nativePort: 4467 },
 };
 
 /** One app: its driver, its proxy (between it and the relay), its window and its data. */
@@ -44,6 +45,7 @@ export interface Online {
   B: Seat;
   /** A third app, when asked for (`third`). */
   C?: Seat;
+  D?: Seat;
   /** Stops both apps, the proxies and the relay; fails if an app or engine of these builds is left. */
   stop(): Promise<void>;
 }
@@ -60,6 +62,8 @@ export function onlineEnv(label: AnyLabel, proxyPort: number): Record<string, st
 interface OnlineOptions {
   /** A third app, C, with its own proxy and data. */
   third?: boolean;
+  /** Start C and D for a teacher with three students. */
+  fourth?: boolean;
   binaryA?: string;
   binaryB?: string;
   connectionsPerMinute?: number;
@@ -91,11 +95,16 @@ async function allSeats(tasks: Promise<void>[]) {
 }
 
 async function launchOnline(options: OnlineOptions): Promise<Online> {
-  const labels: AnyLabel[] = options.third ? ["A", "B", "C"] : ["A", "B"];
+  const labels: AnyLabel[] = options.fourth
+    ? ["A", "B", "C", "D"]
+    : options.third
+      ? ["A", "B", "C"]
+      : ["A", "B"];
   const binaries: Record<AnyLabel, string> = {
     A: options.binaryA ?? process.env.ONLINE_APP_A ?? ONLINE_APP_BINARY,
     B: options.binaryB ?? process.env.ONLINE_APP_B ?? ONLINE_APP_BINARY,
     C: ONLINE_APP_BINARY,
+    D: ONLINE_APP_BINARY,
   };
   const stops: (() => Promise<void>)[] = [];
   // Every part is stopped even when one fails (a check that an app was left must not leave the
@@ -154,7 +163,7 @@ async function launchOnline(options: OnlineOptions): Promise<Online> {
         };
       }),
     );
-    return { relay, A: seats.A, B: seats.B, C: seats.C, stop: stopAll };
+    return { relay, A: seats.A, B: seats.B, C: seats.C, D: seats.D, stop: stopAll };
   } catch (err) {
     await stopAll().catch(() => undefined);
     throw err;

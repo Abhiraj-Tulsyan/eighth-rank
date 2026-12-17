@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><b>⬇ Download 8th Rank for free</b></a><br/>
-  <sub>Windows · macOS · Linux</sub>
+  <sub>Windows · macOS · Linux · Android</sub>
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@
   and solutions. Class chat is text only. The app keeps no permanent session history.
 - **Play together.** Play up to ten friends online at once, each in a separate game
   with its own clock, chat and voice call.
-- **Study offline.** Your saved games, puzzles and progress stay on your computer.
+- **Study offline.** Your saved games, puzzles and progress stay on your device.
   Online games and Sessions use a relay for encrypted messages. Both require the latest
   version. You can turn off the startup update check in Settings.
 - **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
@@ -56,11 +56,17 @@
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
 
+## Play and learn on Android
+
+Play Stockfish 19 offline, solve puzzles, work through lessons and review
+saved games on your phone. Play friends online, switch between boards or join
+a class by code. [Android installation and build guide](docs/android.md).
+
 ## Teach a live chess lesson
 
 1. Install the [latest version](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)
-   on each computer. Open **Sessions → Start session** and share the code privately.
-   Students enter it under **Join session**.
+   on each device. On desktop, open **Sessions → Start session** and share the code privately.
+   Students enter it under **Join session** on desktop or **Play → Sessions** on Android.
 2. In **Free mode**, move pieces without turn restrictions. Right-drag for an arrow or
    right-click for a circle. Students see the demonstration and can look back at either board.
 3. In **Proper mode**, use the pawn buttons beside a student's name to assign White,
@@ -90,7 +96,8 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Learn while you play:**
   - a two-step **hint** (first which piece, then where it goes);
   - an **eval bar**;
-  - **engine lines** (1–5 lines, depth 5–40). Click a line to step through it on the board.
+  - **engine lines** (1–3 lines, depth 5–40 on desktop or 5–15 on Android). Select a line to explore it.
+    Move feedback requires depth 7 or higher.
 - **Move feedback:** your moves are marked Best ★, Excellent !, Good ✓, Inaccuracy ?!, Mistake ?
   or Blunder ??, by how much they change your winning chances.
 - **A coach in plain words:** after a mistake, one sentence says why ("Your knight on f6 can be
@@ -131,11 +138,12 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 - **Your mistakes become your puzzles:** after a game against the computer, a review shows the
   2–3 moments that cost you most and why; the ones you pick come back in **My puzzles** after
   1, 3, 7, 16 and 35 days until you have learned them.
-- **Blindfold:** play the computer without seeing the pieces. Type your moves or say them (press
+- **Blindfold:** play the computer without seeing the pieces. On Android, tap the squares or drag
+  and enable optional spoken moves in Computer settings. On desktop, type moves or say them (press
   I), and hear the computer's. Speech runs on your computer from a one-time voice pack (offered at
   first start, or in Settings → Voice); your voice is never sent anywhere. Misheard words are
   matched by sound to the legal moves, and you are asked when in doubt. (Saying moves is not
-  available on Intel Macs yet; typing works everywhere.)
+  available on Intel Macs yet; typing works on all desktop platforms.)
 - **Learn:**
   - **The basics:** the rules of chess in 16 short lessons, every step done on the board, every
     mistake explained with its rule;
@@ -171,6 +179,7 @@ Get the installer for your system from the
 
 | System                                     | File to download                                  |
 | ------------------------------------------ | ------------------------------------------------- |
+| Android 10+, 64-bit ARM or x86             | the signed `…android.apk`                          |
 | Windows 10 and 11                          | the `…x64-setup.exe` (or the `.msi`)              |
 | macOS with Apple silicon (M1 and later)    | the `…aarch64.dmg`                                |
 | macOS with an Intel processor              | the `…x64.dmg`                                    |
@@ -180,7 +189,7 @@ Get the installer for your system from the
 
 Stockfish 19 is included; nothing else to install.
 
-**The installers are not code-signed yet** (signing needs paid certificates; see
+**The Windows and macOS installers lack paid certificates** (signing needs paid certificates; see
 [docs/signing.md](docs/signing.md)), so your system warns you the first time you open the app:
 
 - **Windows 10 and 11:** "Windows protected your PC" → **More info** → **Run anyway**.
@@ -190,16 +199,16 @@ Stockfish 19 is included; nothing else to install.
 - **macOS 14 and earlier:** Control-click the app → **Open** → **Open**.
 - **Linux:** no warning.
 
-**Check your download (optional).** Each file's SHA-256 checksum is on the release page and in
-`SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
+**Check your download (optional).** The desktop release includes `SHA256SUMS.txt`. For the APK and Stockfish
+source archive, use `Android-SHA256SUMS.txt`. Compare it with `sha256sum <file>` (Linux), `shasum -a 256 <file>` (macOS) or
 `Get-FileHash <file>` (Windows PowerShell). With the [GitHub CLI](https://cli.github.com) you
-can also confirm that a file was built by this repository's release workflow:
+can also confirm that a desktop file was built by this repository's release workflow:
 
 ```bash
 gh attestation verify <file> --repo Abhiraj-Tulsyan/eighth-rank
 ```
 
-Your games and settings stay on your computer, in one database file. Updating keeps them (a
+Your games and settings stay on your device, in one database file. Updating keeps them (a
 verified backup is taken before any upgrade changes your data).
 
 ### Updates

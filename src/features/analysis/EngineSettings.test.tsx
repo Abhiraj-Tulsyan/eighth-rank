@@ -1,9 +1,9 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
 import { renderWithMantine } from "@/test/render";
-import { EngineSettingsFields } from "./EngineSettings";
+import { EngineSettingsFields, MoveFeedbackSwitch } from "./EngineSettings";
 
 const update = vi.fn();
 beforeEach(() => {
@@ -24,10 +24,38 @@ describe("engine settings", () => {
     expect(update).toHaveBeenCalledWith("analysisDepth", 23);
   });
 
+  it("only offers one to three lines on Android", async () => {
+    renderWithMantine(<EngineSettingsFields phone />);
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.getByLabelText("3")).toBeChecked();
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuemax", "15");
+    await userEvent.click(screen.getByLabelText("2"));
+    expect(update).toHaveBeenCalledWith("engineLineCount", 2);
+  });
+
+  it("keeps the preference while feedback is unavailable below depth seven", () => {
+    renderWithMantine(<MoveFeedbackSwitch />);
+    const feedback = screen.getByLabelText("Move feedback");
+    for (const depth of [6, 5, 7]) {
+      act(() => useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, analysisDepth: depth } }));
+      if (depth < 7) {
+        expect(feedback).toBeDisabled();
+        expect(feedback).not.toBeChecked();
+        expect(screen.getByText(/Requires depth 7/)).toBeVisible();
+      } else {
+        expect(feedback).toBeEnabled();
+        expect(feedback).toBeChecked();
+        expect(screen.queryByText(/Requires depth 7/)).toBeNull();
+      }
+    }
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it("sets the number of lines, unless the lines are switched off", async () => {
     const { rerender } = renderWithMantine(<EngineSettingsFields />);
-    await userEvent.click(screen.getByLabelText("5"));
-    expect(update).toHaveBeenCalledWith("engineLineCount", 5);
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    await userEvent.click(screen.getByLabelText("1"));
+    expect(update).toHaveBeenCalledWith("engineLineCount", 1);
     update.mockReset();
     rerender(<EngineSettingsFields linesDisabled />);
     expect(screen.getByLabelText("1")).toBeDisabled();
