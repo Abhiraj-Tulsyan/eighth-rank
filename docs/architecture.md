@@ -232,6 +232,23 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   relay, the skipped gate, window titles and placement, and `online_test_log`; a release check
   keeps it out of releases.
 
+## Teacher and student Sessions
+
+- In `src/features/sessions/`, `sessionStore.ts` keeps Free and Proper positions
+  independently. `classroom.ts` applies snapshots. The store checks proposed moves against
+  the current position, assigned side and revision. The teacher's app sends the
+  accepted position to the class automatically. A new continuation replaces
+  the old one in Sessions. Local Analysis retains variations.
+- `puzzleRoom.ts` owns the current task and the completed rounds. Students
+  receive the starting position, then feedback on private attempts. Publishing
+  scores and revealing a solution are independent actions. These rounds never
+  enter the desktop database. An explicit puzzle save uses the existing editor.
+- `src-tauri/src/online/classroom.rs` manages a session connection with a
+  separate encrypted channel for each teacher–student pair. Each message uses
+  the same 512-byte body limit as an online game. The relay enforces room
+  capacity and budgets. See the [wire protocol](online-relay-protocol.md#55-teaching-sessions)
+  and [session privacy](online-privacy.md#sessions).
+
 ## Learn: Basics
 
 - **Lessons are data.** `src/features/learn/basics/lessons.ts` holds the 16 lessons; each

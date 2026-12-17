@@ -24,6 +24,18 @@ daily health numbers it keeps are in
   the relay.
 - `src/stats.ts`: the names of the health numbers (nothing else can be stored).
 
+## Teaching sessions
+
+Sessions use separate create and join routes for a teacher and up to ten
+students. Each teacher–student channel carries encrypted messages with the
+same 512-byte body as Online. The teacher's app checks moves and puzzle
+answers. The relay manages room membership, join limits and the shared
+request budget. [Session protocol](../../docs/online-relay-protocol.md#55-teaching-sessions)
+
+For a local class, run `pnpm online:local --sessions` from the repository
+root. The launcher opens three independent profiles and a local relay.
+No production credentials are needed.
+
 ## Test
 
 ```sh
