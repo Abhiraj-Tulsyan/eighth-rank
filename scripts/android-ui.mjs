@@ -57,6 +57,9 @@ async function exercise(name, run) {
       return p;
     };
     const p = await page();
+    await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
+    await p.getByRole("button", { name: "Yes", exact: true }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
     const runningView = () => shell("dumpsys activity top | grep -F '.RustWebView{' || true");
     // The WebView can connect to Playwright before Android has laid out
     // the activity on a cold boot. Only measure the actual visible frame.
@@ -1267,6 +1270,7 @@ await exercise("Android PGN document save and load", async ({ p, click, touch })
 });
 await exercise("Draw buttons pair the icon and label", async ({ p, click, touch }) => {
   await touch("e2", "e4");
+  await expect(p.getByTestId("move-strip")).toContainText("e4");
   await click("Game options");
   await click("Offer draw");
   await click("Accept draw");

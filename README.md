@@ -60,7 +60,9 @@ The logo is half a pawn and half a queen: every learner starts as a pawn.
 
 Play Stockfish 19 offline, solve puzzles, work through lessons and review
 saved games on your phone. Play friends online, switch between boards or join
-a class by code. [Android installation and build guide](docs/android.md).
+a class by code. Both the direct download and Google Play ask whether
+you are 13 or older. For younger players, a parent can enable Chat and
+Talk in Settings. [Android installation and build guide](docs/android.md).
 
 ## Teach a live chess lesson
 

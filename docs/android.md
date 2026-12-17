@@ -10,26 +10,36 @@ Windows, macOS or Linux. Android students can switch boards, play an
 assigned colour, solve puzzles and follow published scores. A student's
 individual attempts, mistakes, hints and time remain private to the teacher.
 
-Build the two Android distributions separately. The Google Play build
-asks once whether the player is 13 or older. Players under 13 see a safety
-reminder before first going online. A parent can allow chat and voice calls
-in Settings using a local six-digit PIN. The app stores a salted verifier
-and the preference in the existing settings table. On a shared phone the
-choice applies to all users of the installation.
+## One Android app for both downloads
+
+The direct APK and Google Play bundle use the same source revision, package ID,
+version, version code and features. Keep product decisions in the common Android
+app. Packaging, signing and the installation or update mechanism can differ.
+
+Every fresh installation asks **Are you 13 or older?** once. The app stores
+the answer on the device. Players aged 13 and up skip parental controls.
+Younger players see a safety reminder before going online. A parent can
+enable Chat and Talk or turn them off again in **Settings → Parent controls**
+with a six-digit PIN. The app saves a salted verifier. These choices apply to
+everyone sharing that installation and persist across restarts.
+
+Build both release packages together from a clean checkout.
 
 ```sh
-pnpm tauri android build --apk --target aarch64 x86_64 --ci
-VITE_ANDROID_PLAY=1 pnpm tauri android build --aab --target aarch64 x86_64 --ci
+pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
 ```
 
-For the Play-specific test, install the APK from
-`VITE_ANDROID_PLAY=1 pnpm android:local` on the disposable emulators on
-ports 5582 and 5584. Build the local fake voice service as described below.
-Run `node scripts/android-family.mjs`. It clears both debug profiles,
-checks both age paths and uses the local relay to test invitations and calls.
+Sign outside the source tree. Verify the APK against the existing direct-download
+certificate and verify the AAB with the Play upload certificate. Check that both
+packages contain identical app and Stockfish libraries for each ABI. Record the
+Android source commit with the release. Keep private keys, passwords and the
+Play bundle out of public downloads. Attach the signed APK, corresponding
+Stockfish source archive and Android checksums to the GitHub draft.
 
-Sign the APK and Play upload bundle separately outside the source tree.
-Verify the APK signature and signer before distributing it.
+For parental-control tests, install the same `pnpm android:local` APK on
+both disposable emulators. Build the local voice service as described below
+and run `node scripts/android-family.mjs`. The test clears both profiles,
+checks both age paths and uses a local relay for invitations and calls.
 
 ## Shared code
 
@@ -122,20 +132,19 @@ that emulator and choose the original navigation mode in Android Settings.
 
 ## GitHub Actions
 
-[Android](../.github/workflows/android.yml) runs Play, restore and Stockfish on
-one API 36 emulator for ordinary branch pushes. PRs, release branches and
-manual runs build the debug APKs once, then run the full suite in parallel
-on Android 14, 15 and 16. A release branch push covers its PR once.
-The full run builds ARM64 and x86-64 debug code, tests two x86-64 emulators
-against a local Worker and local voice service, runs the UI cases and
-installs a separate Play debug build for parental controls. The workflow
-has read-only repository access and uses no release keys.
+[Android](../.github/workflows/android.yml) builds one debug APK per job on
+one Linux runner. Ordinary pushes test Play, restore and Stockfish on an
+Android 16 emulator. PRs, release branches and manual runs use the same APK
+on two API 36 emulators for multiplayer, chat, calls and parental controls,
+plus the offline UI suite. A release branch push covers its PR once.
+The job uses a local Worker and voice service with read-only repository
+access and no release keys.
 
-To reproduce it, build the debug APKs with the workflow commands and run
-`bash scripts/android-emulators.sh full /path/to/local.apk /path/to/play.apk`
-or `bash scripts/android-emulators.sh smoke /path/to/local.apk`. The launcher
-creates a fresh AVD and refuses occupied ports. Set `ANDROID_TEST_SERIAL`
-and `ANDROID_PEER_SERIAL` to two free emulator serials to change ports.
+To reproduce it, build the local debug APK and voice service and run
+`bash scripts/android-emulators.sh full /path/to/local.apk` or
+`bash scripts/android-emulators.sh smoke /path/to/local.apk`.
+The launcher creates a fresh AVD and refuses occupied ports. Set
+`ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
 

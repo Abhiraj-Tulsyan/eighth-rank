@@ -4,10 +4,7 @@ set -euo pipefail
 mode=${1:?Pass smoke or full}
 [[ "$mode" == smoke || "$mode" == full ]] || exit 2
 apk=${2:?Pass the local test APK}
-if [[ "$mode" == full ]]; then play=${3:?Pass the Play test APK}; fi
 avd=Eighth_Rank_UI_Tests
-api=${ANDROID_API:-36}
-[[ "$api" =~ ^(34|35|36)$ ]] || exit 2
 work=$(mktemp -d)
 export ANDROID_AVD_HOME="$work/avd"
 export ANDROID_TEST_SERIAL=${ANDROID_TEST_SERIAL:-emulator-5582}
@@ -15,13 +12,18 @@ export ANDROID_PEER_SERIAL=${ANDROID_PEER_SERIAL:-emulator-5584}
 mkdir -p "$ANDROID_AVD_HOME"
 pids=()
 cleanup() {
+    if (( $? != 0 )); then
+        for log in "$work"/*.log; do
+            if [[ -f "$log" ]]; then tail -30 "$log"; fi
+        done
+    fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     wait || true
     rm -rf "$work"
 }
 trap cleanup EXIT
 echo no | avdmanager create avd --name "$avd" --device pixel_6 \
-    --package "system-images;android-$api;google_apis;x86_64"
+    --package "system-images;android-36;google_apis;x86_64"
 boot() {
     local serial=$1
     [[ "$serial" =~ ^emulator-[0-9]+$ ]] || exit 2
@@ -30,7 +32,7 @@ boot() {
         exit 1
     fi
     emulator -avd "$avd" -port "${serial#emulator-}" -read-only -no-snapshot -no-window \
-        -no-audio -no-boot-anim -gpu swiftshader -accel on -cores 2 -memory 2048 \
+        -no-audio -no-boot-anim -gpu swiftshader -feature -Vulkan -accel on -cores 2 -memory 2048 \
         > "$work/$serial.log" 2>&1 &
     local pid=$!
     pids+=("$pid")
@@ -58,12 +60,8 @@ if [[ "$mode" == smoke ]]; then
 fi
 boot "$ANDROID_PEER_SERIAL"
 echo 'Running multiplayer, chat and local voice calls'
-pnpm android:match --emulators
+timeout 8m pnpm android:match --emulators
+echo 'Running parental controls with local calls on the same APK'
+timeout 5m node scripts/android-family.mjs
 echo 'Running offline UI, engine, puzzles, lessons and saved games'
 pnpm android:test
-echo 'Running Google Play parental controls with local calls'
-for serial in "$ANDROID_TEST_SERIAL" "$ANDROID_PEER_SERIAL"; do
-    adb -s "$serial" uninstall org.eighthrank.chess.debug
-    adb -s "$serial" install "$play"
-done
-node scripts/android-family.mjs

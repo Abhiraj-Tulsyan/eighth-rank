@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { commands } from "@/lib/bindings";
 
-// Set only for the Google Play Android entry point. Other builds don't read or
-// write family preferences, even when someone has used the same device before.
-export const playEdition = import.meta.env.VITE_ANDROID_PLAY === "1";
+// Both Android packages use the same first-run prompt and saved preferences.
+// Retain the original settings key so existing choices survive an upgrade.
+const android = import.meta.env.VITE_ANDROID === "1";
 const KEY = "play.family.v1";
 type Pin = { salt: string; hash: string; failures: number; retryAt: number };
 type Family = { age: "child" | "older" | null; safety: boolean; enabled: boolean; pin: Pin | null };
@@ -31,7 +31,7 @@ export function readFamily(data?: string): Family {
   }
 }
 export const useFamily = create<Family>()(() =>
-  playEdition ? unanswered : { ...unanswered, age: "older", safety: true },
+  android ? unanswered : { ...unanswered, age: "older", safety: true },
 );
 export function allowed(f: Family) {
   return f.age === "older" || (f.age === "child" && !!f.pin && f.enabled);
@@ -40,7 +40,7 @@ export function canCommunicate() {
   return allowed(useFamily.getState());
 }
 export async function loadFamily() {
-  if (!playEdition) return;
+  if (!android) return;
   const entries = await commands.settingsGetAll();
   useFamily.setState(readFamily(entries.find((e) => e.key === KEY)?.valueJson));
 }

@@ -51,6 +51,10 @@ try {
       assert(focus.includes(pkg), "Unlock both devices and bring the debug app to the foreground");
       const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();
       p.setDefaultTimeout(10000);
+      if (target === "--emulators") {
+        await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
+        await p.getByRole("button", { name: "Yes", exact: true }).click();
+      }
       await expect(p.getByTestId("online-open")).toBeVisible();
       await expect(p.getByRole("dialog")).toHaveCount(0);
       return p;

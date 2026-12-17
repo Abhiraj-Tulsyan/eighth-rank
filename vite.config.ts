@@ -47,9 +47,7 @@ function localSounds(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   define: {
-    "import.meta.env.VITE_ANDROID_PLAY": JSON.stringify(
-      process.env.TAURI_ENV_PLATFORM === "android" && process.env.VITE_ANDROID_PLAY === "1" ? "1" : "0",
-    ),
+    "import.meta.env.VITE_ANDROID": JSON.stringify(process.env.TAURI_ENV_PLATFORM === "android" ? "1" : "0"),
     "import.meta.env.VITE_ANDROID_RELEASE": JSON.stringify(
       process.env.TAURI_ENV_PLATFORM === "android" && !process.env.TAURI_ENV_DEBUG ? "1" : "0",
     ),
