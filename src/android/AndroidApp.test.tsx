@@ -369,6 +369,7 @@ it("warns before Home discards a failed save, and lets the player stay", async (
   await press("Home");
   await press("Leave without saving");
   expect(useGameStore.getState().game.moves).toHaveLength(0);
+  expect(useAutosaveStore.getState().unsavedPrevious).toBe(0);
   expect(screen.queryByText(/disk full/)).toBeNull();
 });
 
