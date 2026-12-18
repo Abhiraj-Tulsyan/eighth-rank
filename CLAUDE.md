@@ -72,14 +72,18 @@ Design, data-safety and testing details live in `docs/` (start with
 2. Push the branch; CI must pass on Linux, Windows and macOS (re-run macOS if it
    only lacked a runner). If the update path changed, run the Update test
    workflow on the branch too (Actions → Update test → Run workflow).
-3. Fast-forward `main` to it, push, then push the tag `vX.Y.Z`: the release
-   workflow builds every installer into a draft (a tag with a `-`, such as
-   `v0.4.0-rc.1`, is always a pre-release, which installed copies never get).
+3. Merge the pull request into `main` and tag the merge commit `vX.Y.Z`.
+   Once both main push runs exist, Release can build desktop installers into
+   a draft while the tests run. Wait for CI, Android and Release to pass
+   for that commit. A tag with a `-`, such as `v0.4.0-rc.1`, is a pre-release.
+   Follow [the release guide](docs/signing.md#publishing-a-release) for Android
+   packaging, verification and recovery after failed checks.
 4. Check every file is there: Windows `-setup.exe` and `.msi`, macOS
    Apple-silicon and Intel `.dmg` and `.app.tar.gz`, Linux `.deb`, `.rpm` and
    `.AppImage`, a `.sig` next to each update file (`-setup.exe`, `.msi`,
-   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`. Then
-   publish it as a full release marked Latest: the README links to
+   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`. Keep the
+   draft unpublished until the owner approves publication. For a full
+   release, mark it Latest. The README links to
    `/releases/latest`, and every installed copy checks its `latest.json`.
 5. After publishing, the Published update check workflow must pass: it reads
    `latest.json` from `/releases/latest` as installed copies do and checks

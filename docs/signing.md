@@ -116,29 +116,37 @@ Tauri's updater signs update files with its own key pair
    [Critical updates](#critical-updates)); only if no one may go on without it (a security or
    fair-play hole), mark it required with a `### Required` heading instead (see
    [Required updates](#required-updates)).
-2. Wait for both CI and Android to pass on the same main commit. Tag that commit
-   `vx.y.z`. The release workflow checks both main runs and the version before
-   building desktop installers. Build the Android packages together locally
-   from a clean checkout of that tag following [the Android guide](android.md).
-   Confirm that the tag, local HEAD and source revision in the verified Android
-   artifact from that main run match. Run the package check from the guide on
-   the local APK and AAB before signing. Their app and engine hashes must agree
-   with each other. Separate builds may embed different build paths, so compare
-   hashes within each build. Attach the signed APK and keep the AAB private.
-   The release workflow builds every desktop installer and update file into a
-   **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
-   signature does not match the key in the app, or an update file is missing, that job fails
-   and the draft must not be published (re-run it after fixing the cause).
-3. Check the draft: it has `latest.json`, a `.sig` next to each update file, and
-   `SHA256SUMS.txt`. Optionally run **Actions → Update test → Run workflow** on the tag's commit
-   first.
-4. **Publish** it with **Set as the latest release** ticked and **Set as a pre-release**
-   unticked (the workflow creates it as a full release). Installed copies of 0.3.0 and later
-   then offer it at their next start: the app checks
+2. Merge the version change into `main`. Push the tag `vx.y.z` on the exact
+   merge commit. Desktop installers can build while CI and Android run. The
+   Release workflow checks the version, main ancestry and both main push
+   runs for the tag's commit. It polls for up to two minutes for the runs
+   to appear. An absent or failed run blocks the build. The workflow puts
+   signed desktop installers in a **draft**. It never publishes them.
+3. Build the Android packages together locally from a clean checkout of
+   that tag following [the Android guide](android.md). Confirm that the tag,
+   local HEAD and source revision in the verified Android artifact from that
+   main run match. Run the package check from the guide on the local APK and
+   AAB before signing. Their app and engine hashes must agree with each other.
+   Separate builds may embed different build paths, so compare hashes within
+   each build. Attach the signed APK and keep the AAB private.
+4. **Wait for CI, Android and Release to pass for the same commit.** After
+   the installers build, Release waits up to 90 minutes for both main push
+   runs to succeed before checking signatures, generating the update manifest
+   and checksums, and attesting the files. Leave the draft unpublished on
+   failure, cancellation or timeout. If a run had a temporary infrastructure
+   problem, rerun it on the same commit. Once both main checks pass, rerun the
+   failed Release jobs. A source fix needs a new tested commit and tag.
+5. Check that the draft has `latest.json`, a `.sig` next to each update
+   file and `SHA256SUMS.txt`. Optionally run **Actions → Update test → Run
+   workflow** on the tag's commit first.
+6. After maintainer approval, **Publish** it with **Set as the latest release**
+   ticked and **Set as a pre-release** unticked for a full release.
+   Installed copies of 0.3.0 and later offer it at their next start.
+   The app checks
    `https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json`, and
    GitHub's `/releases/latest` only ever points at the newest published full release (never a
    draft or a pre-release).
-5. Publishing starts **Published update check** (`.github/workflows/published-update-check.yml`;
+7. Publishing starts **Published update check** (`.github/workflows/published-update-check.yml`;
    by hand: Actions → Run workflow with the tag, or `pnpm check:published --tag vx.y.z`). It
    fetches `latest.json` from that address the way the app does, asking again for up to two
    minutes while GitHub starts serving it, checks it is for x.y.z with an update file of this
@@ -146,10 +154,10 @@ Tauri's updater signs update files with its own key pair
    CHANGELOG section, then downloads every file and checks its signature against the app's public key and
    version. **If it fails, installed copies cannot update to this release**:
    without `latest.json` they say nothing (it looks like being offline), and with a wrong one they
-   are not offered x.y.z or refuse to install it. The message names the first problem. Fix it at
-   once (a missing `latest.json`: re-run the release workflow's last job, which uploads it,
-   unless the release is immutable; otherwise a new patch release), then run the check again.
-6. To let a few people try a version before everyone is offered it, publish it as a
+   are not offered x.y.z or refuse to install it. The message names the first problem.
+   Fix it promptly with a new patch release, then run the check again. Release
+   jobs only finalize drafts and cannot repair a published release.
+8. To let a few people try a version before everyone is offered it, publish it as a
    **pre-release**: installed copies are not offered it until it is marked as the latest
    release. The published update check skips it, and runs when it becomes a full release.
 
