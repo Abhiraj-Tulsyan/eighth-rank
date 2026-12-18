@@ -41,7 +41,7 @@ slow; later runs reuse the caches. To run one command instead, add it:
 the space, run `docker volume rm eighth-rank-node-modules eighth-rank-target eighth-rank-cache` and
 `docker image rm eighth-rank-test`.
 
-**In CI.** GitHub Actions runs all of it on every push and pull request, on Linux, Windows and macOS
+**In CI.** GitHub Actions runs all of it on every pull request and every push to main, on Linux, Windows and macOS
 ([docs/testing.md](docs/testing.md#running-the-tests) lists what runs where). A pull request is
 merged only when CI passes.
 

@@ -20,29 +20,37 @@ env:
   RUST_BACKTRACE: full
   NODE_OPTIONS: --trace-uncaught
 
+# As in ci.yml: a newer push to a pull request stops the older run; runs on
+# main (pushes, the weekly run) are never stopped.
 concurrency:
-  group: android-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# The emulators need only the debug APK, so they start once the debug job is
+# done; the release packages are built and compared next to them.
 jobs:
-  build:
-    name: Android build and package checks
+  debug:
+    name: Android debug APK and unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 65
-    env:
+    env: &android-env
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       OUTPUT: src-tauri/gen/android/app/build/outputs
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - &pnpm
+        uses: pnpm/action-setup@v6
+      - &node
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Set up JDK 21, Android SDK and NDK
+      - &sdk
+        name: Set up JDK 21, Android SDK and NDK
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
@@ -56,18 +64,21 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-      - run: rustup target add x86_64-linux-android aarch64-linux-android
+      - &targets
+        run: rustup target add x86_64-linux-android aarch64-linux-android
+      # Only main saves; every other run restores main's copy.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           key: android-ndk29
-      - uses: actions/cache@v6
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - &stockfish
+        uses: actions/cache@v6
         with:
           path: src-tauri/target/android-stockfish/19/jniLibs
           key: android-stockfish-ndk29-${{ hashFiles('scripts/android-stockfish.sh') }}
-      - run: pnpm install --frozen-lockfile
-      - run: python3 scripts/test-check-android.py
-      - run: python3 scripts/test-release-source.py
+      - &install
+        run: pnpm install --frozen-lockfile
       - name: Build local test APK
         run: |
           pnpm android:local
@@ -88,6 +99,24 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+  # Off the emulators' path, so it keeps no Rust cache of its own (most of
+  # these release builds started cold anyway, and the 10 GB is full).
+  build:
+    name: Android build and package checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env: *android-env
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *sdk
+      - *targets
+      - *stockfish
+      - *install
+      - run: python3 scripts/test-check-android.py
+      - run: python3 scripts/test-release-source.py
       - name: Build unsigned release packages and compare both supported architectures
         run: |
           pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
@@ -106,7 +135,7 @@ jobs:
           if-no-files-found: error
 
   emulator:
-    needs: build
+    needs: debug
     strategy:
       fail-fast: false
       matrix:
@@ -118,15 +147,10 @@ jobs:
       ANDROID_API: ${{ matrix.api }}
       MODE: ${{ matrix.api == 36 && (inputs.multiplayer && 'full' || 'single') || 'smoke' }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
       - uses: actions/download-artifact@v8
         with:
           name: android-debug
@@ -154,8 +178,11 @@ jobs:
 
   checks:
     name: Android checks
-    needs: [build, emulator]
+    needs: [debug, build, emulator]
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.build.result }}" = success && test "${{ needs.emulator.result }}" = success
+      - run: |
+          test "${{ needs.debug.result }}" = success
+          test "${{ needs.build.result }}" = success
+          test "${{ needs.emulator.result }}" = success

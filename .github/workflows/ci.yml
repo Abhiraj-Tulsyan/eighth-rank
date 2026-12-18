@@ -1,9 +1,11 @@
 name: CI
 
-# Every push to any branch, and every pull request (including from forks).
+# Every pull request (including from forks), and every push to main and to
+# release branches. A branch with no pull request yet: Actions -> CI -> Run
+# workflow (`gh workflow run ci.yml --ref <branch>`).
 on:
   push:
-    branches: ["**"]
+    branches: [main, "release/**"]
   pull_request:
   workflow_dispatch:
 
@@ -14,9 +16,12 @@ env:
   RUST_BACKTRACE: full
   NODE_OPTIONS: --trace-uncaught
 
+# A newer push to a pull request or a release branch stops the older run.
+# Runs on main are never stopped: each main commit gets a full result, and
+# only main saves the shared caches (a stopped run would save a half-built one).
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # These jobs run at the same time; a run takes as long as the longest:
 #   test      on Linux, Windows and macOS: types, lint, unit tests, Rust tests
@@ -62,10 +67,12 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       # Also keeps the tools installed with `cargo install` below (cargo-llvm-cov)
       # in ~/.cargo/bin between runs. Saved even when a test fails, so one red
-      # run does not mean rebuilding them all.
+      # run does not mean rebuilding them all. Only main saves: every other run
+      # restores main's copy, and the 10 GB of Actions cache keeps main's.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
@@ -136,7 +143,8 @@ jobs:
       # The voice pack (the listening and speaking models, about 1.2 GB) for
       # the voice tests under coverage. Cached under the pins in
       # src-tauri/voice-pack.lock, so it is downloaded again only when a pin
-      # changes; saved at once, so a later failing step does not lose it.
+      # changes; saved at once (by main only), so a later failing step does not
+      # lose it.
       - name: Voice pack from the cache
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         id: voice-pack
@@ -151,7 +159,7 @@ jobs:
         run: EIGHTH_RANK_VOICE_PACK="$HOME/.cache/eighth-rank-voice-pack" pnpm voice-pack
 
       - name: Cache the voice pack
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.voice-pack-download.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.voice-pack-download.outcome == 'success' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/eighth-rank-voice-pack
@@ -219,10 +227,13 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # Also keeps tauri-driver (installed below) in ~/.cargo/bin between runs.
+      # Boards builds only the online-test app, which sessions' copy already
+      # holds: it restores that one and saves none of its own.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.suite }}
+          key: ${{ matrix.suite == 'boards' && 'sessions' || matrix.suite }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite != 'boards' }}
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
@@ -319,16 +330,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
-      # The browsers themselves, under the Playwright version in the lockfile;
+      # The browsers themselves, under the Playwright version in the lockfile,
+      # downloaded each run (about 11 s: not worth 0.4 GB of the 10 GB cache);
       # their system libraries come from apt each time (install-deps).
-      - name: Playwright browsers from the cache
-        id: playwright-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Playwright browsers
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium webkit
       - name: Playwright system libraries
         run: pnpm exec playwright install-deps chromium webkit
