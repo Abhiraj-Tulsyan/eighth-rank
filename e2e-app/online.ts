@@ -295,15 +295,42 @@ async function clickCreate(app: App): Promise<void> {
           const hovered = create.matches(":hover");
           if (create.disabled || !hovered || !centreHit)
             return { ready: false, disabled: create.disabled, hovered, centreHit, at: [x, y, width, height] };
+          // Where the press and the click landed, so a missed click says why (E9 on CI: a real
+          // click that was not on Create). Kept on the page: the button may be a new node by then.
+          const describe = (event: MouseEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const now = document.querySelector<HTMLElement>('[data-testid="online-create"]');
+            const rect = now?.getBoundingClientRect();
+            return {
+              at: [Math.round(event.clientX), Math.round(event.clientY)],
+              target: target
+                ? `${target.tagName.toLowerCase()}.${String(target.className).slice(0, 40)}`
+                : null,
+              onButton: create.contains(event.target as Node),
+              sameNode: now === create,
+              button: rect && [rect.x, rect.y, rect.width, rect.height].map(Math.round),
+              trusted: event.isTrusted,
+            };
+          };
+          const record = (kind: string) => (event: Event) => {
+            const log = JSON.parse(document.body.dataset.createClicks ?? "[]");
+            log.push({ kind, ...describe(event as MouseEvent) });
+            document.body.dataset.createClicks = JSON.stringify(log);
+          };
+          const signal = AbortSignal.timeout(5_000);
+          document.body.dataset.createClicks = "[]";
+          for (const kind of ["pointerdown", "pointerup"])
+            document.addEventListener(kind, record(kind), { capture: true, once: true, signal });
           document.addEventListener(
             "click",
             (event) => {
+              record("click")(event);
               create.dataset.createClick = JSON.stringify({
                 onButton: create.contains(event.target as Node),
                 trusted: event.isTrusted,
               });
             },
-            { capture: true, once: true, signal: AbortSignal.timeout(5_000) },
+            { capture: true, once: true, signal },
           );
           return { ready: true, focused: document.hasFocus(), centreHit };
         }, button);
@@ -333,9 +360,11 @@ async function clickCreate(app: App): Promise<void> {
     const click = await app.execute(
       () => document.querySelector<HTMLElement>('[data-testid="online-create"]')?.dataset.createClick,
     );
-    throw new Error(`Create game stayed open (before=${JSON.stringify(before)}, click=${click ?? "none"})`, {
-      cause,
-    });
+    const events = await app.execute(() => document.body.dataset.createClicks);
+    throw new Error(
+      `Create game stayed open (before=${JSON.stringify(before)}, click=${click ?? "none"}, events=${events ?? "none"})`,
+      { cause },
+    );
   }
 }
 
