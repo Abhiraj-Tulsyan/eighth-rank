@@ -495,11 +495,17 @@ test.describe("a session's free board", () => {
     page,
   }) => {
     await startSession(page);
-    for (const size of [
-      { width: 1280, height: 820 },
-      { width: 900, height: 600 },
+    for (const { width, height, wideFont } of [
+      { width: 1280, height: 820, wideFont: false },
+      { width: 900, height: 600, wideFont: false },
+      { width: 900, height: 600, wideFont: true },
     ]) {
-      await page.setViewportSize(size);
+      // Linux runners can use a wider system font than the development machine.
+      if (wideFont)
+        await page.addStyleTag({
+          content: ':root { --mantine-font-family: "DejaVu Sans", sans-serif !important; }',
+        });
+      await page.setViewportSize({ width, height });
       await expect(mode(page)).toBeVisible();
       const button = await mode(page).boundingBox();
       const board = await page.getByTestId("board").boundingBox();
