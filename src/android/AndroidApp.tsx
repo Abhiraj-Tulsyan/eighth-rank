@@ -51,7 +51,7 @@ import {
 import { isHumanTurn, useGameStore } from "@/features/game/gameStore";
 import { hintArrows, hintButtonLabel, hintSquares } from "@/features/game/hint";
 import { PhoneBoard } from "@/features/game/PhoneBoard";
-import { startAutosave, useAutosaveStore } from "@/features/games/savedGames";
+import { fromRecord, startAutosave, useAutosaveStore } from "@/features/games/savedGames";
 import { useCallStore } from "@/features/online/callStore";
 import { PhoneBoards, WaitingBoard } from "@/features/online/OnlineBoards";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
@@ -196,6 +196,58 @@ function Play({ analyse }: { analyse: () => void }) {
     </div>
   );
 }
+function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; onResume: () => void }) {
+  const [match, setMatch] = useState<{ game: ReturnType<typeof fromRecord>; updatedAt: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void commands
+      .gamesLatestUnfinished(opponent)
+      .then((record) => {
+        if (!active || !record) return;
+        const game = fromRecord(record);
+        if (game.mode === (opponent === "computer" ? "vs_engine" : "vs_friend") && !outcomeOf(game.game))
+          setMatch({ game, updatedAt: record.updatedAt });
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [opponent]);
+  if (failed)
+    return (
+      <Text size="sm" c="red">
+        Could not load the last game. Check Games.
+      </Text>
+    );
+  if (!match) return null;
+  const count = match.game.game.moves.length;
+  return (
+    <Group justify="space-between" wrap="nowrap" gap="xs">
+      <div>
+        <Text size="sm" fw={600}>
+          Unfinished game
+        </Text>
+        <Text size="xs" c="dimmed">
+          {new Date(match.updatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} ·{" "}
+          {count} {count === 1 ? "move" : "moves"}
+        </Text>
+      </div>
+      <Button
+        variant="light"
+        onClick={() => {
+          useGameStore.getState().loadGame(match.game);
+          onResume();
+        }}
+      >
+        Continue
+      </Button>
+    </Group>
+  );
+}
+
 function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }) {
   const { enter, prompt } = useOnlineEntry();
   const store = useGameStore();
@@ -333,7 +385,22 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   }
   const reset = practice && !store.savedId;
   const homeLabel = reset ? "Reset board" : "Home";
-  const requestHome = () => (saveError ? setConfirmHome(true) : home());
+  // Leaving from history still pauses the real game at its latest move.
+  const unfinished = !practice && total > 0 && !outcome;
+  useEffect(() => {
+    if (!unfinished && !saveError) setConfirmHome(false);
+  }, [unfinished, saveError]);
+  const requestHome = () => (saveError || unfinished ? setConfirmHome(true) : home());
+  const resume = practice && setup && (
+    <ResumeMatch
+      key={setup}
+      opponent={setup}
+      onResume={() => {
+        setPly(null);
+        setSetup(null);
+      }}
+    />
+  );
   const homeButton = (
     <button type="button" aria-label={homeLabel} title={homeLabel} disabled={saving} onClick={requestHome}>
       {reset ? <IconRefresh /> : <IconHome />}
@@ -622,14 +689,35 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           }
         />
       </PhoneBoard>
-      <Modal opened={confirmHome} onClose={() => setConfirmHome(false)} centered title="Game not saved">
-        <Stack>
-          <Text size="sm">Going Home will lose your unsaved changes.</Text>
-          <Button onClick={() => setConfirmHome(false)}>Stay</Button>
-          <Button variant="light" color="red" disabled={saving} onClick={home}>
-            Leave without saving
-          </Button>
-        </Stack>
+      <Modal
+        opened={confirmHome}
+        onClose={() => setConfirmHome(false)}
+        centered
+        title={saveError ? "Game not saved" : "Return to Home?"}
+      >
+        {saveError ? (
+          <Stack>
+            <Text size="sm">Going Home will lose your unsaved changes.</Text>
+            <Button onClick={() => setConfirmHome(false)}>Stay</Button>
+            <Button variant="light" color="red" disabled={saving} onClick={home}>
+              Leave without saving
+            </Button>
+          </Stack>
+        ) : (
+          <Stack>
+            <Text size="sm">
+              Your game is saved. Continue later from {computer ? "Computer" : "Friend"} or Games.
+            </Text>
+            <Group grow wrap="nowrap">
+              <Button variant="default" onClick={() => setConfirmHome(false)}>
+                Cancel
+              </Button>
+              <Button disabled={saving} onClick={home}>
+                Go Home
+              </Button>
+            </Group>
+          </Stack>
+        )}
       </Modal>
       <Modal opened={viewSettings} onClose={() => setViewSettings(false)} title="Computer settings" centered>
         <Stack>
@@ -640,6 +728,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
       </Modal>
       <ComputerGameDialog
         opened={setup === "computer"}
+        resume={setup === "computer" ? resume : null}
         onClose={() => setSetup(null)}
         onStart={(settings) => {
           store.startGame(settings);
@@ -655,6 +744,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
       />
       <FriendGameDialog
         opened={setup === "friend"}
+        resume={setup === "friend" ? resume : null}
         onClose={() => setSetup(null)}
         onStart={(config) => {
           blindfold.setOn(false);

@@ -233,6 +233,12 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await expect(options).toHaveCount(0);
   await click("Forward");
   await click("Home");
+  await expect(p.getByText("Return to Home?")).toBeVisible();
+  await shot(p, "03-home");
+  await click("Cancel");
+  await expect(p.getByTestId("move-strip")).toContainText("dxe5");
+  await click("Home");
+  await click("Go Home");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
   await expect(options).toHaveCount(0);
   await click("Games");
@@ -246,6 +252,57 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await shot(reopened, "05-continued-friend");
   return reopened;
 });
+await exercise(
+  "Resume local matches by opponent and filter saved games",
+  async ({ p, click, button, touch, restart }) => {
+    const moves = p.getByTestId("move-strip");
+    await click("Friend");
+    await click("Start game");
+    await touch("e2", "e4");
+    await expect(moves).toContainText("e4");
+    await click("Home");
+    await click("Go Home");
+    await click("Computer");
+    await p.getByText("White", { exact: true }).click();
+    await click("Start game");
+    await touch("d2", "d4");
+    await expect(moves.getByRole("button")).toHaveCount(2, { timeout: 18000 });
+    await click("Home");
+    await click("Go Home");
+    await click("Computer");
+    await expect(button("Continue")).toBeVisible();
+    await shot(p, "06-continue-computer");
+    await click("Continue");
+    await expect(moves).toContainText("d4");
+    await click("Home");
+    await click("Go Home");
+    await click("Games");
+    const games = p.locator("[data-games]");
+    await click("Local Friend");
+    await expect(games.getByText("White vs Black")).toBeVisible();
+    await expect(games.getByText(/Stockfish/)).toHaveCount(0);
+    await shot(p, "07-game-filters");
+    await click("Computer");
+    await expect(games.getByText(/Stockfish/)).toBeVisible();
+    await expect(games.getByText("White vs Black")).toHaveCount(0);
+    await click("Online");
+    await expect(p.getByText("No matching games.")).toBeVisible();
+    await click("Online");
+    await expect(games.getByText(/Stockfish/)).toBeVisible();
+    await expect(games.getByText("White vs Black")).toBeVisible();
+    await fits(p);
+    const reopened = await restart();
+    const press = async (name) => reopened.getByRole("button", { name, exact: true }).click();
+    await press("Friend");
+    await expect(reopened.getByRole("button", { name: "Continue" })).toBeVisible();
+    await shot(reopened, "08-continue-friend");
+    await press("Continue");
+    await expect(reopened.getByTestId("move-strip")).toContainText("e4");
+    await expect(reopened.getByRole("timer", { name: "Black's clock" })).toBeVisible();
+    return reopened;
+  },
+);
+
 await exercise("native Stockfish, move, variation, back and stop", async ({ p, click, touch, button }) => {
   await click("Analysis");
   await expect(p.getByTestId("engine-name")).toContainText("Stockfish 19");

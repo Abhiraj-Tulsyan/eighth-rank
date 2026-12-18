@@ -221,8 +221,11 @@ both apps agree on:
   player's name holds it (LIKE, A to Z in any case, `%` and `_` as typed, at
   most 100 characters); Games shows each id by its last 8 characters (a v7 game
   id starts with the time it was made, the same for every game of that minute).
-  The game continued at start (`games_latest_unfinished`) is the latest
-  unfinished game against the computer, never a newer one of another kind.
+  The optional opponent filter selects computer, local friend or online games
+  before applying the page limit. Desktop startup uses `games_latest_unfinished`
+  without a filter to resume the latest computer game. Android asks for a
+  specific local opponent and skips games without moves. Online games use
+  their own reconnection flow.
 
 ## Migration rules
 

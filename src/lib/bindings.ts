@@ -31,11 +31,11 @@ export const commands = {
 	 * Saved games, most recently played first; with `search`, only those whose
 	 * board name, game id, online game id or a player's name holds it.
 	 */
-	gamesList: (limit: number, offset: number, search: string | null, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset, search }, options),
+	gamesList: (limit: number, offset: number, search: string | null, opponent: GameOpponent | null, options?: InvokeOptions) => __TAURI_INVOKE<GameSummary_Serialize[]>("games_list", { limit, offset, search, opponent }, options),
 	/** One saved game with its moves (PGN). */
 	gamesGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<GameRecord_Serialize>("games_get", { id }, options),
 	/** The most recent unfinished game, to continue it. */
-	gamesLatestUnfinished: (options?: InvokeOptions) => __TAURI_INVOKE<GameRecord_Serialize | null>("games_latest_unfinished", undefined, options),
+	gamesLatestUnfinished: (opponent: GameOpponent | null, options?: InvokeOptions) => __TAURI_INVOKE<GameRecord_Serialize | null>("games_latest_unfinished", { opponent }, options),
 	/** Deletes a saved game. Returns false if it did not exist. */
 	gamesDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("games_delete", { id }, options),
 	/** How many finished games are older than `years` (0 = none). */
@@ -888,6 +888,8 @@ export type GameInput_Serialize = {
 	termination: string | null,
 	plyCount: number,
 };
+
+export type GameOpponent = "computer" | "friend" | "online";
 
 /**  A stored game, for opening or continuing it. */
 export type GameRecord = GameRecord_Serialize | GameRecord_Deserialize;
@@ -2107,9 +2109,9 @@ export type MockCommandHandlers = {
     enginesList: () => EngineRecord[] | Promise<EngineRecord[]>,
     gamesSave: (args: { input: GameInput_Deserialize }) => string | Promise<string>,
     gamesSaveOnline: (args: { input: GameInput_Deserialize; onlineGameId: string; board: GameId; name: string }) => string | Promise<string>,
-    gamesList: (args: { limit: number; offset: number; search: string | null }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
+    gamesList: (args: { limit: number; offset: number; search: string | null; opponent: GameOpponent | null }) => GameSummary_Serialize[] | Promise<GameSummary_Serialize[]>,
     gamesGet: (args: { id: string }) => GameRecord_Serialize | Promise<GameRecord_Serialize>,
-    gamesLatestUnfinished: () => GameRecord_Serialize | null | Promise<GameRecord_Serialize | null>,
+    gamesLatestUnfinished: (args: { opponent: GameOpponent | null }) => GameRecord_Serialize | null | Promise<GameRecord_Serialize | null>,
     gamesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     gamesCountOlderThan: (args: { years: number }) => number | Promise<number>,
     gamesPurgeOlderThan: (args: { years: number }) => number | Promise<number>,

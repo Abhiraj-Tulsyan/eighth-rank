@@ -243,6 +243,7 @@ pub fn run() {
                     settings_set,
                     games_save,
                     games_list,
+                    games_latest_unfinished,
                     games_get,
                     my_puzzles_save,
                     my_puzzles_list,

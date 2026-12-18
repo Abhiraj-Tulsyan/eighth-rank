@@ -5,13 +5,15 @@ import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
 import { useGameStore } from "@/features/game/gameStore";
 import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
 import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
-import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
+import { commands, type GameOpponent, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import classes from "./AndroidApp.module.css";
 
 const PAGE_SIZE = 30;
+const opponents = { computer: "Computer", friend: "Local Friend", online: "Online" } as const;
 export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void }) {
   const saving = useAutosaveStore((s) => s.saving);
+  const [opponent, setOpponent] = useState<GameOpponent | null>(null);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
   const inRoom = useOnlineStore(
@@ -37,7 +39,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
     const timer = setTimeout(
       () =>
         void commands
-          .gamesList(PAGE_SIZE, offset, search.trim() || null)
+          .gamesList(PAGE_SIZE, offset, search.trim() || null, opponent)
           .then((games) => {
             if (!active) return;
             setRows((prev) => (offset ? [...prev, ...games] : games));
@@ -55,7 +57,12 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       clearTimeout(timer);
       active = false;
     };
-  }, [offset, search, saving]);
+  }, [offset, search, saving, opponent]);
+  function resetList() {
+    setOffset(0);
+    setRows([]);
+    setNotice("");
+  }
   async function open(id: string, analyse = false) {
     setBusy(true);
     try {
@@ -107,6 +114,21 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
     <div className={classes.saved} data-games="">
       <header>
         <h2>Your games</h2>
+        <fieldset className={classes.gameFilters} aria-label="Filter games">
+          {(Object.keys(opponents) as GameOpponent[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={opponent === key}
+              onClick={() => {
+                setOpponent(opponent === key ? null : key);
+                resetList();
+              }}
+            >
+              {opponents[key]}
+            </button>
+          ))}
+        </fieldset>
         <TextInput
           type="search"
           aria-label="Search games"
@@ -115,9 +137,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
           value={search}
           onChange={(e) => {
             setSearch(e.currentTarget.value);
-            setOffset(0);
-            setRows([]);
-            setNotice("");
+            resetList();
           }}
         />
       </header>
@@ -129,7 +149,9 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       {error && <Alert color="red">Could not complete that action. Please try again.</Alert>}
       {!busy && !error && !rows.length && (
         <Text c="dimmed">
-          {search.trim() ? "No matching games." : "Your first game will appear here after you make a move."}
+          {search.trim() || opponent
+            ? "No matching games."
+            : "Your first game will appear here after you make a move."}
         </Text>
       )}
       {rows.map((g) => (

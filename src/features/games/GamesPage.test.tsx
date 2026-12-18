@@ -194,7 +194,7 @@ describe("the search", () => {
     await waitFor(() => expect(asked.at(-1)?.search).toBe("rahul"));
     fireEvent.click(await screen.findByRole("button", { name: "Show older games" }));
     await waitFor(() =>
-      expect(asked.at(-1)).toEqual({ limit: PAGE_SIZE, offset: PAGE_SIZE, search: "rahul" }),
+      expect(asked.at(-1)).toEqual({ limit: PAGE_SIZE, offset: PAGE_SIZE, search: "rahul", opponent: null }),
     );
   });
 });

@@ -57,7 +57,29 @@ it("starts on an unsaved practice board and keeps it while switching tabs", asyn
   expect(calls.map((c) => c.command)).toEqual(["enginesList", "settingsGetAll"]);
 });
 
-it("opens an unfinished game only from Games and keeps its saved ID", async () => {
+it("filters saved games by opponent, keeps the search and clears a filter on a second tap", async () => {
+  const list = vi.fn(() => []);
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesList: list });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Games" }));
+  fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "test" } });
+  for (const [name, opponent] of [
+    ["Computer", "computer"],
+    ["Local Friend", "friend"],
+    ["Online", "online"],
+    ["Online", null],
+  ] as const) {
+    const filter = screen.getByRole("button", { name });
+    fireEvent.click(filter);
+    expect(filter).toHaveAttribute("aria-pressed", String(opponent !== null));
+    await waitFor(() =>
+      expect(list).toHaveBeenLastCalledWith({ limit: 30, offset: 0, search: "test", opponent }),
+    );
+  }
+});
+
+it("opens an unfinished game from Games and keeps its saved ID", async () => {
   useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
   useGameStore.getState().tryMove("d2", "d4");
   const input = toGameInput(useGameStore.getState(), "");
@@ -116,6 +138,11 @@ it.each([null, { minutes: 10, increment: 0 }])(
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(menu()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await waitFor(() => expect(screen.getByText("Return to Home?")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(useGameStore.getState().savedId).toBe("match");
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go Home" }));
     expect(useGameStore.getState()).toMatchObject({
       mode: "two_player",
       clock: null,
@@ -124,6 +151,51 @@ it.each([null, { minutes: 10, increment: 0 }])(
     });
     expect(menu()).toBeNull();
     expect(save).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["Friend", "Computer"])(
+  "offers the saved %s match on Home and resumes the same game",
+  async (mode) => {
+    const store = useGameStore.getState();
+    if (mode === "Friend") store.startFriendGame({ timeControl: null, turnBoard: false });
+    else store.startGame({ color: "white", level: 3 });
+    store.tryMove("e2", "e4");
+    const input = toGameInput(useGameStore.getState(), "Stockfish");
+    const record = {
+      ...input,
+      id: "existing",
+      createdAt: 123,
+      updatedAt: 456,
+      engineSetupJson: input.engineSetupJson ?? null,
+      startFen: null,
+      termination: null,
+    };
+    store.newBoard();
+    const latest = vi.fn(() => record);
+    const save = vi.fn(() => "existing");
+    mockCommands({
+      settingsGetAll: () => [],
+      enginesList: () => [],
+      gamesLatestUnfinished: latest,
+      gamesSave: save,
+    });
+    renderWithMantine(<AndroidApp />);
+    await screen.findByText("White to move");
+    const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    press(mode);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    expect(latest).toHaveBeenCalledWith({ opponent: mode.toLowerCase() });
+    expect(useGameStore.getState()).toMatchObject({
+      savedId: "existing",
+      mode: mode === "Friend" ? "vs_friend" : "vs_engine",
+    });
+    expect(save).not.toHaveBeenCalled();
+    press("Home");
+    await waitFor(() => expect(screen.getByText("Return to Home?")).toBeVisible());
+    press("Go Home");
+    expect(useGameStore.getState().mode).toBe("two_player");
+    expect(save).not.toHaveBeenCalled();
   },
 );
 
@@ -156,6 +228,7 @@ it("keeps Home unavailable until the last queued save finishes", async () => {
   await act(async () => finish());
   await waitFor(() => expect(home).toBeEnabled());
   fireEvent.click(home);
+  fireEvent.click(await screen.findByRole("button", { name: "Go Home" }));
   expect(useGameStore.getState().game.moves).toHaveLength(0);
 });
 

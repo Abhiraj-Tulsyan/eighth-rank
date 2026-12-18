@@ -96,7 +96,15 @@ build instructions when distributing APKs.
 
 Play starts on a fresh practice board. You can move both colours there without
 saving a game. Choose Computer or Friend to start a match. After the first
-move, use Home to return to practice and **Games → Continue** to resume.
+move, Home asks before returning to practice. Leaving keeps the game unfinished.
+From practice, tap the same mode and choose **Continue** for its most recently
+played unfinished game. **Start game** keeps previous games in **Games**.
+A timed Friend game resumes from the clock values at the last saved move.
+
+In **Games**, tap **Computer**, **Local Friend** or **Online** to filter the
+list. Tap the active filter again for all games. Search works within the filter.
+Open an older local game labelled **Continue** to resume it.
+
 Only a live match at its latest position allows resignation. In Computer games,
 Take back also requires a live position. After a game, **Analyse** opens its
 moves in Analysis without running a full-game scan.

@@ -1,17 +1,18 @@
 import { Button, Group, Modal, SegmentedControl, Slider, Stack, Text } from "@mantine/core";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { ColorChoice, ComputerGameSettings } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { COMPUTER_LEVELS, computerLevel } from "./levels";
 
 export interface ComputerGameDialogProps {
   opened: boolean;
+  resume?: ReactNode;
   onClose(): void;
   onStart(settings: ComputerGameSettings): void;
 }
 
 /** Choose your colour and the computer's level. The choices are remembered. */
-export function ComputerGameDialog({ opened, onClose, onStart }: ComputerGameDialogProps) {
+export function ComputerGameDialog({ opened, onClose, onStart, resume }: ComputerGameDialogProps) {
   const saved = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
   const [color, setColor] = useState<ColorChoice>(saved.newGameColor);
@@ -35,6 +36,7 @@ export function ComputerGameDialog({ opened, onClose, onStart }: ComputerGameDia
   return (
     <Modal opened={opened} onClose={onClose} title="Play the computer" centered size="md">
       <Stack gap="lg">
+        {resume}
         <div>
           <Text size="sm" fw={600} mb={6}>
             You play
