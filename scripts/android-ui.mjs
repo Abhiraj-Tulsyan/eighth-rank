@@ -8,6 +8,9 @@ export function webviewBounds(activity, windows) {
   const frame = activity.match(/\.RustWebView\{[^\n]*? (\d+),(\d+)-(\d+),(\d+)/);
   assert(frame, "No running 8th Rank WebView");
   const [x, y, right, bottom] = frame.slice(1, 5).map(Number);
+  // Android 10 reports stable content bounds instead of separate bar frames.
+  const stable = windows.match(/mStable=\[0,(\d+)\]\[\d+,(\d+)\]/);
+  if (stable) assert(y >= Number(stable[1]) && bottom <= Number(stable[2]), "System bars overlap");
   const status = windows.match(/type=statusBars frame=\[0,0\]\[\d+,(\d+)\] visible=true/);
   const gesture = windows.match(/type=navigationBars frame=\[0,(\d+)\]\[\d+,\d+\] visible=true/);
   if (status) assert(y >= Number(status[1]), "Android status bar overlaps the app");
@@ -95,7 +98,7 @@ async function exercise(name, run) {
     await expect.poll(runningView, { timeout: 10000 }).toMatch(/RustWebView.*-\d{3,},\d{3,}/);
     const frame = webviewBounds(
       runningView(),
-      shell("dumpsys window |grep -E 'type=(statusBars|navigationBars) frame='"),
+      shell("dumpsys window |grep -E 'type=(statusBars|navigationBars) frame=|mStable=\\['"),
     );
     const scale = await p.evaluate(() => devicePixelRatio);
     const button = (name) => p.getByRole("button", { name, exact: true });

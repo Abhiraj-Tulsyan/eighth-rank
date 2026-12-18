@@ -116,7 +116,13 @@ Tauri's updater signs update files with its own key pair
    [Critical updates](#critical-updates)); only if no one may go on without it (a security or
    fair-play hole), mark it required with a `### Required` heading instead (see
    [Required updates](#required-updates)).
-2. Push the tag `vx.y.z`. The release workflow builds every installer and update file into a
+2. Wait for both CI and Android to pass on the same main commit. Tag that commit
+   `vx.y.z`. The release workflow checks both main runs and the version before
+   building desktop installers. Build the Android packages together locally
+   from a clean checkout of that tag following [the Android guide](android.md).
+   Compare the app and engine hashes with the verified Android artifact from
+   that main run before signing and attaching the APK. Keep the AAB private.
+   The release workflow builds every desktop installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
    and the draft must not be published (re-run it after fixing the cause).

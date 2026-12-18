@@ -157,13 +157,19 @@ that emulator and choose the original navigation mode in Android Settings.
 
 ## GitHub Actions
 
-[Android](../.github/workflows/android.yml) builds one debug APK per job on
-one Linux runner. Ordinary pushes test Play, restore and Stockfish on an
-Android 16 emulator. PRs, release branches and manual runs use the same APK
-on two API 36 emulators for multiplayer, chat, calls and parental controls,
-plus the offline UI suite. A release branch push covers its PR once.
-The job uses a local Worker and voice service with read-only repository
-access and no release keys.
+[Android](../.github/workflows/android.yml) runs on pull requests, main and
+manual dispatch. Android 14 and 15 check Play, restore and Stockfish. Two
+Android 16 emulators use the same debug APK for the full suite, including
+multiplayer, calls and parent controls. The weekly run also checks Android
+10 with an updated WebView from the Android 15 SDK image. Install both
+system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
+or 36 (default).
+
+CI builds the unsigned production APK and AAB together. The verification
+artifact lists the app version, source revision and native library hashes.
+No signing keys, Play bundles or production services are used in emulator tests.
+Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
+with the Android command-line tools on PATH to compare local packages.
 
 To reproduce it, build the local debug APK and voice service and run
 `bash scripts/android-emulators.sh full /path/to/local.apk` or
