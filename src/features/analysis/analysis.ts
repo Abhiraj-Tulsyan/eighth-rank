@@ -85,24 +85,17 @@ export function positionEval(turn: Color, info: InfoLine): PositionEval | null {
   return { score: info.score, turn, depth: info.depth, best, line: info.pv.slice(0, 6) };
 }
 
-/** Keeps the deepest evaluation seen for a position, then judges any move that became ready. */
-function recordEval(fen: string, turn: Color, info: InfoLine): void {
+/** Prefer a completed search to a provisional line, even after lowering the requested depth. */
+function recordEval(fen: string, turn: Color, info: InfoLine, final = false): void {
   const key = positionKey(fen);
   const known = useAnalysisStore.getState().evals[key];
   // A finished shallow search must not pin the position below the grading threshold.
-  if (known && ((known.final && known.depth >= MIN_JUDGE_DEPTH) || known.depth > info.depth)) return;
+  if (known && ((known.final && known.depth >= MIN_JUDGE_DEPTH) || (!final && known.depth > info.depth)))
+    return;
   const entry = positionEval(turn, info);
   if (!entry) return;
+  if (final) entry.final = true;
   useAnalysisStore.setState((s) => ({ evals: { ...s.evals, [key]: entry } }));
-  judgeReadyMoves();
-}
-
-/** The search of `fen` has ended: its evaluation is as good as it will get. */
-function markFinal(fen: string): void {
-  const key = positionKey(fen);
-  const known = useAnalysisStore.getState().evals[key];
-  if (!known || known.final) return;
-  useAnalysisStore.setState((s) => ({ evals: { ...s.evals, [key]: { ...known, final: true } } }));
   judgeReadyMoves();
 }
 
@@ -382,18 +375,22 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const turn = positionFromFen(target.fen).turn;
     const done = connection
       .analyse({ startFen: target.startFen, moves: target.moves, depth: want.depth }, (info) => {
-        if (stopped) return;
-        // Kept even when the board has moved on: a stopped search still says what it found.
+        if (stopped || running?.key !== target.key) return;
         if (!target.independent) recordEval(target.fen, turn, info);
-        if (running?.key !== target.key || info.bound !== null || info.multipv > want.multiPv) return;
+        if (info.bound !== null || info.multipv > want.multiPv) return;
         lines[info.multipv - 1] = info;
         set({ lines: lines.filter(Boolean) });
       })
       .then(
         () => {
-          if (stopped) return;
-          if (!target.independent) markFinal(target.fen); // finished or stopped: no deeper result will come
-          if (running?.key === target.key) set({ finished: true });
+          if (stopped || running?.key !== target.key) return;
+          // A bestmove can arrive early. Only this search's completed primary
+          // line may settle a grade below the normal judging depth.
+          const best = lines[0];
+          if (!target.independent && best && best.depth >= want.depth) {
+            recordEval(target.fen, turn, best, true);
+          }
+          set({ finished: true });
         },
         (err) => {
           if (running?.key === target.key) set({ status: "error", error: errorMessage(err) });

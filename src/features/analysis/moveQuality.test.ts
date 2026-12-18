@@ -267,12 +267,12 @@ describe("judging the moves of a game, once", () => {
       [1, cp(-25, "black", "e7e5", JUDGE_DEPTH)],
     ]);
     expect(Object.values(newJudgements(g, deep, {}))).toEqual(["excellent"]);
-    // A search that was stopped early still counts, if it got deep enough to judge at all.
-    const stopped = evalsFor(g, [
+    // A completed search at the minimum selectable grading depth still counts.
+    const completed = evalsFor(g, [
       [0, cp(30, "white", "d2d4")],
       [1, { ...cp(-25, "black", "e7e5", MIN_JUDGE_DEPTH), final: true }],
     ]);
-    expect(Object.values(newJudgements(g, stopped, {}))).toEqual(["excellent"]);
+    expect(Object.values(newJudgements(g, completed, {}))).toEqual(["excellent"]);
     expect(newJudgements(g, {}, {})).toEqual({});
   });
 

@@ -293,6 +293,64 @@ describe("evaluations for move feedback", () => {
 
 describe("judging your moves", () => {
   it.each([
+    { partial: 7, retry: 12, stopped: true },
+    { partial: 9, retry: 7, stopped: true },
+    { partial: 9, retry: 12, stopped: false },
+  ])(
+    "replaces a partial depth $partial line on a depth $retry revisit (stop: $stopped)",
+    async ({ partial, retry, stopped }) => {
+      settings({ analysisDepth: 12, showMoveFeedback: true });
+      const fake = new FakeEngineTransport({ silentSearch: true });
+      let handlers: TransportHandlers;
+      let searches = 0;
+      let afterMove = false;
+      start({
+        transport: () => ({
+          start(h) {
+            handlers = h;
+            return fake.start(h);
+          },
+          async send(command) {
+            await fake.send(command);
+            if (command.startsWith("position ")) afterMove = command.endsWith("moves e2e4");
+            if (command === "stop") handlers.onLine("bestmove e2e4");
+            if (!command.startsWith("go ")) return;
+            searches++;
+            if (searches === 1) {
+              handlers.onLine(`info depth ${partial} score cp 0 pv e2e4`);
+              if (!stopped) handlers.onLine("bestmove e2e4");
+            } else if (afterMove) {
+              handlers.onLine(`info depth ${command.split(" ").at(-1)} score cp 400 pv e7e5`);
+              handlers.onLine("bestmove e7e5");
+            } else {
+              handlers.onLine(`info depth ${retry} score cp 0 pv d2d4`);
+              handlers.onLine("bestmove d2d4");
+            }
+          },
+          stop: () => fake.stop(),
+        }),
+      });
+      const fen = currentFen(game().game);
+      const key = moveKey(fen, "e2e4");
+      leave = addAnalysisViewer();
+      await vi.waitFor(() => expect(analysis().lines[0]?.depth).toBe(partial));
+      game().tryMove("e2", "e4");
+      await vi.waitFor(() =>
+        expect(analysis()).toMatchObject({ fen: currentFen(game().game), finished: true }),
+      );
+      expect(fake.sent.includes("stop")).toBe(stopped);
+      expect.soft(analysis().judgements[key]).toBeUndefined();
+      if (retry !== 12) settings({ analysisDepth: retry, showMoveFeedback: true });
+      useAnalysisStore.setState({ board: { startFen: fen, moves: [], fen } });
+      await vi.waitFor(() => expect(analysis()).toMatchObject({ fen, finished: true }));
+      expect
+        .soft(analysis().evals[positionKey(fen)])
+        .toMatchObject({ depth: retry, final: true, best: "d2d4" });
+      expect(analysis().judgements[key]).toBe("blunder");
+    },
+  );
+
+  it.each([
     [5, 0],
     [6, 0],
     [7, 1],
