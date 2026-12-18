@@ -217,6 +217,26 @@ it.each(["Computer", "Friend"])("asks before leaving a new %s game with no moves
   expect(save).not.toHaveBeenCalled();
 });
 
+it("ignores a late Stockfish reply after going Home while the engine thinks", async () => {
+  const save = vi.fn(() => "saved");
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: save });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    store.startGame({ color: "white", level: 3 });
+    store.tryMove("e2", "e4");
+    store.setThinking(true);
+  });
+  const generation = useGameStore.getState().generation;
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await screen.findByText(/Your game is saved/);
+  fireEvent.click(screen.getByRole("button", { name: "Go Home" }));
+  expect(store.applyComputerMove("e7e5", generation)).toBe(false);
+  expect(useGameStore.getState().game.moves).toHaveLength(0);
+  expect(save).toHaveBeenCalledOnce();
+});
+
 it.each(["Computer", "Friend"])("opens Home during a %s save and waits for the final move", async (mode) => {
   let finish = () => {};
   const save = vi.fn(
