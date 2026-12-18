@@ -1,5 +1,6 @@
 """Exercise both release gates without GitHub, signing keys or real waits."""
 import importlib.util
+import json
 import subprocess
 import unittest
 from contextlib import chdir
@@ -61,6 +62,13 @@ class ReleaseChecks(unittest.TestCase):
                     self.api.side_effect = [response(run()), response(newer, run())]
                     release.wait_for_runs('org/repo', 'abc', start_build=early)
         self.sleep.assert_not_called()
+
+    def test_tag_must_match_the_app_versions(self):
+        with chdir(Path(__file__).resolve().parents[1]):
+            tag = 'v' + json.loads(Path('package.json').read_text())['version']
+            release.check_version(tag)
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                release.check_version(tag + '-other')
 
     def test_all_three_versions_must_match_the_tag(self):
         with TemporaryDirectory() as tmp, chdir(tmp):
