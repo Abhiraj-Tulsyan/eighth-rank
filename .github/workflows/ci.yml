@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_BACKTRACE: full
+  NODE_OPTIONS: --trace-uncaught
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true

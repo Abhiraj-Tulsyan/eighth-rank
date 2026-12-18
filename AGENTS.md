@@ -6,6 +6,8 @@ Run this review when preparing or updating a pull request. Group related edits i
 2. Use `systematic-debugging` for failures. Reproduce the problem, identify the failing boundary, test one hypothesis at a time, and rerun the original case after the fix.
 3. Use `verification-before-completion` to run the relevant checks on the final revision. Record the commands, results, skips and outstanding CI jobs. Distinguish local results from GitHub results and check the commit SHA.
 
+Keep GitHub runner and step diagnostics enabled for each PR. Capture full Rust backtraces and uncaught Node.js stacks on the first run. Keep secrets, signing material and personal data out of diagnostics.
+
 When a named skill is unavailable, follow the corresponding steps above. Keep signing keys and live services out of emulator tests.
 
 ## Android
