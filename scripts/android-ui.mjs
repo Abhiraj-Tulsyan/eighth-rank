@@ -253,6 +253,31 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   return reopened;
 });
 await exercise(
+  "Computer Home confirms before move one and during a game",
+  async ({ p, click, touch, button }) => {
+    await click("Computer");
+    await p.getByText("White", { exact: true }).click();
+    await click("Start game");
+    await click("Home");
+    await expect(p.getByText("Return to Home?")).toBeVisible();
+    await expect(p.getByText(/No moves yet/)).toBeVisible();
+    await shot(p, "06-computer-empty-home");
+    await click("Cancel");
+    await touch("e2", "e4");
+    await expect(p.getByTestId("move-strip")).toContainText("e4");
+    await click("Home");
+    await expect(p.getByText("Return to Home?")).toBeVisible();
+    await expect(p.getByText(/Your game is saved/)).toBeVisible();
+    await expect(button("Go Home")).toBeEnabled();
+    await shot(p, "06-computer-home");
+    await click("Go Home");
+    await expect(button("Reset board")).toBeVisible();
+    await click("Computer");
+    await expect(button("Continue")).toBeVisible();
+  },
+);
+
+await exercise(
   "Resume local matches by opponent and filter saved games",
   async ({ p, click, button, touch, restart }) => {
     const moves = p.getByTestId("move-strip");

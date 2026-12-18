@@ -199,7 +199,25 @@ it.each(["Friend", "Computer"])(
   },
 );
 
-it("keeps Home unavailable until the last queued save finishes", async () => {
+it.each(["Computer", "Friend"])("asks before leaving a new %s game with no moves", async (mode) => {
+  const save = vi.fn(() => "unused");
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: save });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    if (mode === "Computer") store.startGame({ color: "white", level: 3 });
+    else store.startFriendGame({ timeControl: null, turnBoard: false });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByText(/No moves yet/)).toBeInTheDocument();
+  expect(screen.queryByText(/Your game is saved/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Go Home" }));
+  expect(useGameStore.getState().mode).toBe("two_player");
+  expect(save).not.toHaveBeenCalled();
+});
+
+it.each(["Computer", "Friend"])("opens Home during a %s save and waits for the final move", async (mode) => {
   let finish = () => {};
   const save = vi.fn(
     () =>
@@ -212,24 +230,90 @@ it("keeps Home unavailable until the last queued save finishes", async () => {
   await screen.findByText("White to move");
   const store = useGameStore.getState();
   act(() => {
-    store.startFriendGame({ timeControl: null, turnBoard: false });
+    if (mode === "Computer") store.startGame({ color: "white", level: 3 });
+    else store.startFriendGame({ timeControl: null, turnBoard: false });
     store.tryMove("e2", "e4");
-    store.tryMove("e7", "e5");
+    if (mode === "Computer") store.setThinking(true);
   });
   const home = screen.getByRole("button", { name: "Home" });
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
-  expect(home).toBeDisabled();
+  fireEvent.click(home);
+  const go = await screen.findByRole("button", { name: "Go Home" });
+  expect(go).toBeDisabled();
+  expect(screen.getByText("Saving your game…")).toBeInTheDocument();
+  act(() => {
+    if (mode === "Computer") store.applyComputerMove("e7e5", useGameStore.getState().generation);
+    else store.tryMove("e7", "e5");
+  });
   await act(async () => finish());
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save).toHaveBeenLastCalledWith(
     expect.objectContaining({ input: expect.objectContaining({ id: "slow", plyCount: 2 }) }),
   );
-  expect(home).toBeDisabled();
+  expect(go).toBeDisabled();
   await act(async () => finish());
-  await waitFor(() => expect(home).toBeEnabled());
-  fireEvent.click(home);
-  fireEvent.click(await screen.findByRole("button", { name: "Go Home" }));
+  await waitFor(() => expect(go).toBeEnabled());
+  expect(screen.getByText(/Your game is saved/)).toBeInTheDocument();
+  fireEvent.click(go);
   expect(useGameStore.getState().game.moves).toHaveLength(0);
+});
+
+it("switches the Home prompt to a warning if a pending Computer save fails", async () => {
+  let fail = () => {};
+  const save = () =>
+    new Promise<string>((_, reject) => {
+      fail = () => reject(new Error("disk full"));
+    });
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: save });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    store.startGame({ color: "white", level: 3 });
+    store.tryMove("e2", "e4");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  expect(await screen.findByRole("button", { name: "Go Home" })).toBeDisabled();
+  await act(async () => fail());
+  expect(await screen.findByText("Game not saved")).toBeInTheDocument();
+  expect(screen.queryByText(/Your game is saved/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+  expect(useGameStore.getState().game.moves).toHaveLength(1);
+});
+
+it.each(["Computer", "Friend"])("closes Home if the %s game ends during confirmation", async (mode) => {
+  mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesSave: () => "game" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  const store = useGameStore.getState();
+  act(() => {
+    if (mode === "Computer") {
+      store.startGame({ color: "white", level: 3 });
+      store.tryMove("f2", "f3");
+      store.applyComputerMove("e7e5", useGameStore.getState().generation);
+      store.tryMove("g2", "g4");
+    } else {
+      store.startFriendGame({ timeControl: { minutes: 1, increment: 0 }, turnBoard: false });
+      store.tryMove("e2", "e4");
+    }
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home" }));
+  await waitFor(() => expect(screen.getByText("Return to Home?")).toBeVisible());
+  act(() => {
+    if (mode === "Computer") store.applyComputerMove("d8h4", useGameStore.getState().generation);
+    else {
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61000);
+      try {
+        expect(store.checkFlag()).toBe(true);
+      } finally {
+        now.mockRestore();
+      }
+    }
+  });
+  await waitFor(() => expect(screen.queryByText("Return to Home?")).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "Rematch" }));
+  expect(useGameStore.getState().game.moves).toHaveLength(0);
+  expect(screen.queryByText("Return to Home?")).toBeNull();
 });
 
 it("waits for the result to be saved before listing games that can be reopened or deleted", async () => {

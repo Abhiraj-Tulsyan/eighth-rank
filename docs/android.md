@@ -95,8 +95,9 @@ build instructions when distributing APKs.
 ## Local Play
 
 Play starts on a fresh practice board. You can move both colours there without
-saving a game. Choose Computer or Friend to start a match. After the first
-move, Home asks before returning to practice. Leaving keeps the game unfinished.
+saving a game. Choose Computer or Friend to start a match. Home asks before you
+leave an unfinished game, even before the first move. A game with no moves
+is discarded. After the first move, Go Home waits for the save to finish.
 From practice, tap the same mode and choose **Continue** for its most recently
 played unfinished game. **Start game** keeps previous games in **Games**.
 A timed Friend game resumes from the clock values at the last saved move.

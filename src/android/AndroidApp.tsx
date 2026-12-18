@@ -386,7 +386,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const reset = practice && !store.savedId;
   const homeLabel = reset ? "Reset board" : "Home";
   // Leaving from history still pauses the real game at its latest move.
-  const unfinished = !practice && total > 0 && !outcome;
+  const unfinished = !practice && !outcome;
   useEffect(() => {
     if (!unfinished && !saveError) setConfirmHome(false);
   }, [unfinished, saveError]);
@@ -402,7 +402,13 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     />
   );
   const homeButton = (
-    <button type="button" aria-label={homeLabel} title={homeLabel} disabled={saving} onClick={requestHome}>
+    <button
+      type="button"
+      aria-label={homeLabel}
+      title={homeLabel}
+      disabled={saving && !unfinished}
+      onClick={requestHome}
+    >
       {reset ? <IconRefresh /> : <IconHome />}
     </button>
   );
@@ -706,7 +712,11 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
         ) : (
           <Stack>
             <Text size="sm">
-              Your game is saved. Continue later from {computer ? "Computer" : "Friend"} or Games.
+              {saving
+                ? "Saving your game…"
+                : total === 0
+                  ? "No moves yet. This game won’t be saved."
+                  : `Your game is saved. Continue later from ${computer ? "Computer" : "Friend"} or Games.`}
             </Text>
             <Group grow wrap="nowrap">
               <Button variant="default" onClick={() => setConfirmHome(false)}>
