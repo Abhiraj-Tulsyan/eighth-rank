@@ -115,7 +115,14 @@ async fn speak_move(voice: tauri::State<'_, PhoneVoice>, text: String) -> Result
         .0
         .run_mobile_plugin_async("speakMove", serde_json::json!({"text":text}))
         .await
-        .map_err(|_| "unavailable".into())
+        .map_err(|error| match error {
+            tauri::plugin::mobile::PluginInvokeError::InvokeRejected(response)
+                if response.code.as_deref() == Some("timeout") =>
+            {
+                "timeout".into()
+            }
+            _ => "unavailable".into(),
+        })
 }
 
 #[tauri::command]

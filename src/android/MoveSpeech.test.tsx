@@ -50,3 +50,13 @@ it("does not speak old moves on enable and handles an unavailable offline voice 
   await act(async () => app.rerender(<MoveSpeech game={play(game, "c7c5", "g1f3")} say={say} stop={stop} />));
   expect(say).toHaveBeenCalledOnce();
 });
+it("restarts speech on the next move after an Android timeout", async () => {
+  const say = vi.fn().mockRejectedValueOnce("timeout").mockResolvedValue(undefined);
+  const stop = vi.fn();
+  const show = (game: Game) => <MoveSpeech game={game} say={say} stop={stop} />;
+  const app = renderWithMantine(show(newGame()));
+  const one = play(newGame(), "e2e4");
+  await act(async () => app.rerender(show(one)));
+  await act(async () => app.rerender(show(play(one, "e7e5"))));
+  expect(say.mock.calls.map(([text]) => text)).toEqual(["White e 4", "Black e 5"]);
+});

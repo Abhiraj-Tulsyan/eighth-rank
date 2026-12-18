@@ -32,9 +32,10 @@ export function MoveSpeech({
     if (last >= game.moves.length || document.hidden || failed.current) return;
     const text = announcement(game);
     if (!text) return;
-    void say(text).catch(() => {
+    void say(text).catch((error: unknown) => {
       if (failed.current) return;
-      failed.current = true;
+      // A timeout drops stale announcements. Retry with the next new move.
+      if (error !== "timeout") failed.current = true;
       notifications.show({
         id: "offline-voice",
         message: "Offline voice unavailable. Moves will still appear on the board.",

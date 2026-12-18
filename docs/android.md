@@ -127,7 +127,9 @@ stay hidden while the pieces are hidden.
 
 **Computer settings → Computer voice** starts off. Switch it on to hear
 both sides during Blindfold using an installed offline English voice.
-The board and written moves work without a voice. Local games use no
+If Android stops responding for 20 seconds during voice startup or an
+announcement, the app drops pending announcements and tries again on
+the next move. The board and written moves work without a voice. Local games use no
 microphone. Only an online call can request microphone permission.
 
 The phone starts at depth 9 with two engine lines. You can choose a depth
@@ -178,6 +180,13 @@ The launcher creates a fresh AVD and refuses occupied ports. Set
 `ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
+
+## Kotlin unit tests
+
+After `pnpm android:local` generates the Tauri Gradle files, run
+`(cd src-tauri/gen/android && ./gradlew :app:testUniversalDebugUnitTest)`.
+The JVM tests use a simulated speech engine and timer to exercise timeouts,
+voice fallback, late callbacks and cancellation without a device or installed voice.
 
 ## Real app checks
 
