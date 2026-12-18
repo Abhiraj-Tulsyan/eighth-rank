@@ -150,17 +150,16 @@ that emulator and choose the original navigation mode in Android Settings.
 
 ## GitHub Actions
 
-[Android](../.github/workflows/android.yml) builds one debug APK per job on
-one Linux runner. Ordinary pushes test Play, restore and Stockfish on an
-Android 16 emulator. PRs, release branches and manual runs use the same APK
-on two API 36 emulators for multiplayer, chat, calls and parental controls,
-plus the offline UI suite. A release branch push covers its PR once.
-The job uses a local Worker and voice service with read-only repository
-access and no release keys.
+[Android](../.github/workflows/android.yml) runs the complete single-device
+suite on a fresh Android 16 emulator. This includes real touch input, Play,
+restore, Stockfish, lessons, puzzles and saved games. Use
+`bash scripts/android-emulators.sh single /path/to/local.apk` to reproduce it.
 
-To reproduce it, build the local debug APK and voice service and run
-`bash scripts/android-emulators.sh full /path/to/local.apk` or
-`bash scripts/android-emulators.sh smoke /path/to/local.apk`.
+Before release, run `bash scripts/android-emulators.sh full /path/to/local.apk`
+locally for two-device multiplayer, calls, chat and parental controls as well.
+For GitHub diagnostics, select **Run workflow** and enable **Also run multiplayer
+and parental controls on two emulators**. These tests use a local relay and
+voice service without signing keys. Use `smoke` for Play, restore and Stockfish.
 The launcher creates a fresh AVD and refuses occupied ports. Set
 `ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each

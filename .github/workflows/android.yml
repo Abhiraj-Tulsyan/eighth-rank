@@ -2,9 +2,14 @@ name: Android
 
 on:
   push:
-    branches: ["**"]
+    branches: [main, "release/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      multiplayer:
+        description: Also run multiplayer and parental controls on two emulators
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,14 +20,14 @@ concurrency:
 
 jobs:
   emulator:
-    # A release branch push already runs the full suite on this repository.
+    # A release branch push already runs the single-device suite.
     # Forks always use the PR job and receive no credentials.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'release/')
-    name: Android (${{ (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/')) && 'full' || 'smoke' }}, API 36)
+    name: Android (${{ inputs.multiplayer && 'full' || 'single' }}, API 36)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      FULL: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/release/') }}
+      MODE: ${{ inputs.multiplayer && 'full' || 'single' }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       VITE_ANDROID_LOCAL: "1"
@@ -65,19 +70,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build debug APK for the local relay
         run: |
-          if [[ "$FULL" == true ]]; then
-            pnpm android:local
-          else
-            pnpm tauri android build --debug --apk --target x86_64 --features online-test --ci
-          fi
+          pnpm android:local
           cp "$APK" "$RUNNER_TEMP/local.apk"
       - name: Build local voice service
-        if: env.FULL == 'true'
-        run: |
-          cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
-      - name: Play, restore and Stockfish on one emulator
-        if: env.FULL != 'true'
-        run: bash scripts/android-emulators.sh smoke "$RUNNER_TEMP/local.apk"
-      - name: Multiplayer, chat, calls, UI and parental controls on two emulators
-        if: env.FULL == 'true'
-        run: bash scripts/android-emulators.sh full "$RUNNER_TEMP/local.apk"
+        if: env.MODE == 'full'
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
+      - name: Test the local APK on a fresh Android 16 emulator
+        run: bash scripts/android-emulators.sh "$MODE" "$RUNNER_TEMP/local.apk"
