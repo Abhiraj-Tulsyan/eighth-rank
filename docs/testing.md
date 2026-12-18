@@ -33,10 +33,10 @@ relay's tests (also in workerd), Rust tests, Playwright and the real-app tests. 
   instead of the whole suite.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request (including from
-forks), on every push to main and to `release/**`, and by hand (Actions → CI →
-Run workflow, or `gh workflow run ci.yml --ref <branch>`) for a branch with no
-pull request yet. A newer push to a pull request or a release branch stops
-the older run; runs on main are never stopped. Only runs on main save the
+forks; a release branch is tested through its pull request into main), on
+every push to main, and by hand (Actions → CI → Run workflow, or
+`gh workflow run ci.yml --ref <branch>`) for a branch with no pull request
+yet. A newer push to a pull request stops the older run; runs on main are never stopped. Only runs on main save the
 large caches (Rust builds, the voice pack); every other run restores main's.
 The Linux app jobs use three independent machines. One runs the desktop,
 single-game and version checks. Another runs Sessions and voice calls.

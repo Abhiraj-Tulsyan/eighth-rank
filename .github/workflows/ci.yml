@@ -1,11 +1,12 @@
 name: CI
 
-# Every pull request (including from forks), and every push to main and to
-# release branches. A branch with no pull request yet: Actions -> CI -> Run
-# workflow (`gh workflow run ci.yml --ref <branch>`).
+# Every pull request (including from forks; a release branch is tested
+# through its pull request into main), and every push to main. A branch with
+# no pull request yet: Actions -> CI -> Run workflow (`gh workflow run ci.yml
+# --ref <branch>`).
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -16,7 +17,7 @@ env:
   RUST_BACKTRACE: full
   NODE_OPTIONS: --trace-uncaught
 
-# A newer push to a pull request or a release branch stops the older run.
+# A newer push to a pull request (or a newer run by hand) stops the older run.
 # Runs on main are never stopped: each main commit gets a full result, and
 # only main saves the shared caches (a stopped run would save a half-built one).
 concurrency:

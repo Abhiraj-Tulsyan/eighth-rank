@@ -69,8 +69,9 @@ Design, data-safety and testing details live in `docs/` (start with
    `main` (each commit's files equal a state that passed the full suite), bump
    the version (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
    and `Cargo.lock`) and date the CHANGELOG section.
-2. Push the branch; CI must pass on Linux, Windows and macOS (re-run macOS if it
-   only lacked a runner). If the update path changed, run the Update test
+2. Push the branch and open a pull request from it into `main`: CI runs on the
+   pull request (a push to a release branch alone runs no CI) and must pass on
+   Linux, Windows and macOS (re-run macOS if it only lacked a runner). If the update path changed, run the Update test
    workflow on the branch too (Actions → Update test → Run workflow).
 3. Fast-forward `main` to it, push, then push the tag `vX.Y.Z`: the release
    workflow builds every installer into a draft (a tag with a `-`, such as

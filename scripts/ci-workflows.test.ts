@@ -43,6 +43,12 @@ describe("CI caches", () => {
   }
 });
 
+describe("When CI runs", () => {
+  it("a push runs CI on main only: a branch is tested once, through its pull request", () => {
+    expect(workflow("ci.yml")).toMatch(/^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n/m);
+  });
+});
+
 /** The required checks of the ruleset "Changes through pull requests with CI passing". */
 const REQUIRED = [
   "Test (ubuntu-24.04)",
