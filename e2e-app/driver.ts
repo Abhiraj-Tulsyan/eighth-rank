@@ -102,6 +102,10 @@ async function answerName(app: App, name: string | undefined): Promise<void> {
     const input = await app.$('[data-testid="name-ask-input"]');
     await input.waitForClickable({ timeout: 10_000, timeoutMsg: "the name field never became usable" });
     await input.setValue(name);
+    await app.waitUntil(async () => (await input.getValue()) === name, {
+      timeout: 5_000,
+      timeoutMsg: "the first-start name field did not contain the requested name",
+    });
   }
   const button = await app.$(`[data-testid="name-ask-${name !== undefined ? "save" : "skip"}"]`);
   await button.waitForClickable({
@@ -109,8 +113,14 @@ async function answerName(app: App, name: string | undefined): Promise<void> {
     timeoutMsg: "the name question's button never became usable",
   });
   await waitUntilStill(app, button, "the name question");
-  await button.click();
-  await app.waitUntil(async () => !(await app.$('[data-testid="name-ask"]').isExisting()), {
+  if (name === undefined) {
+    await button.click();
+  } else {
+    // Multiple setup windows open at once. Avoid relying on pointer focus during setup.
+    // Activate the real submit button once. name.test.ts covers the pointer in a single app.
+    await app.execute((save) => (save as HTMLButtonElement).click(), button);
+  }
+  await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="name-ask"]')), {
     timeout: 5_000,
     timeoutMsg: "the name question did not close",
   });
@@ -289,7 +299,7 @@ export class AppDriver {
         // (seen on CI: the offer stayed open, its answer never saved).
         await waitUntilStill(app, notNow, "the voice offer");
         await notNow.click();
-        await app.waitUntil(async () => !(await app.$('[data-testid="voice-offer"]').isExisting()), {
+        await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="voice-offer"]')), {
           timeout: 5_000,
           timeoutMsg: "the voice offer did not close",
         });

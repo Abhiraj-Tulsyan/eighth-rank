@@ -33,6 +33,14 @@ async function shot(app: App, name: string) {
   );
   await app.saveScreenshot(filePath(folder, `session-${name}.png`));
 }
+// React removes the button on revocation. Return a boolean in one browser call
+// so WebKit never has to serialise a handle to a node that just disappeared.
+async function waitForHintRemoval(app: App) {
+  await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="round-hint"]')), {
+    timeoutMsg: "the student still has the hint button after the teacher disabled hints",
+  });
+}
+
 async function sessions(app: App) {
   await clickStill(app, '//nav[@aria-label="Main"]//a[normalize-space(.)="Sessions"]');
   await waitForTestId(app, "sessions-start");
@@ -540,14 +548,14 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await waitForTestId(c, "round-hint");
       await drawings(c, 0, 1);
       await clickTestId(a, "round-allow-2");
-      await c.$('[data-testid="round-hint"]').waitForExist({ reverse: true });
+      await waitForHintRemoval(c);
       await drawings(b, 0, 0);
       await clickSquares(c, "d8", "d7");
       await waitForText(c, "round-feedback", "Try again");
       await clickTestId(a, "round-allow-all");
       await waitForTestId(c, "round-hint");
       await clickTestId(a, "round-allow-all");
-      await c.$('[data-testid="round-hint"]').waitForExist({ reverse: true });
+      await waitForHintRemoval(c);
       await clickSquares(b, "d1", "e1");
       await waitForText(b, "round-feedback", "Puzzle solved");
       await waitForText(a, "round-progress-1", "Solved");
