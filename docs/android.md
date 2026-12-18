@@ -158,9 +158,8 @@ that emulator and choose the original navigation mode in Android Settings.
 ## GitHub Actions
 
 [Android](../.github/workflows/android.yml) runs on pull requests, main and
-manual dispatch. Android 14 and 15 check Play, restore and Stockfish. Two
-Android 16 emulators use the same debug APK for the full suite, including
-multiplayer, calls and parent controls. The weekly run also checks Android
+manual dispatch. Android 14 and 15 check Play, restore and Stockfish. A single
+Android 16 emulator runs the complete offline UI suite. The weekly run also checks Android
 10 with an updated WebView from the Android 15 SDK image. Install both
 system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
 or 36 (default).
@@ -171,9 +170,13 @@ No signing keys, Play bundles or production services are used in emulator tests.
 Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
 with the Android command-line tools on PATH to compare local packages.
 
-To reproduce it, build the local debug APK and voice service and run
-`bash scripts/android-emulators.sh full /path/to/local.apk` or
-`bash scripts/android-emulators.sh smoke /path/to/local.apk`.
+To reproduce Android 16 CI, run
+`bash scripts/android-emulators.sh single /path/to/local.apk`.
+Use `smoke` for Play, restore and Stockfish. Before release, build the
+local voice service and run `bash scripts/android-emulators.sh full /path/to/local.apk`
+locally for two-device multiplayer, calls, chat and parental controls as well.
+To diagnose this on GitHub, select **Run workflow** and enable **Also run
+multiplayer and parental controls on two emulators**.
 The launcher creates a fresh AVD and refuses occupied ports. Set
 `ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each
