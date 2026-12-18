@@ -125,7 +125,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
                 resetList();
               }}
             >
-              {opponents[key]}
+              <span>{opponents[key]}</span>
             </button>
           ))}
         </fieldset>

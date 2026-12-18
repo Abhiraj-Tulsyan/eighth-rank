@@ -42,12 +42,10 @@
 .gameFilters {
   display: grid;
   grid-template-columns: 1fr 1.15fr 0.85fr;
-  margin: 0 0 8px;
+  margin: 0;
   padding: 0;
   border: 0;
   min-width: 0;
-  border-radius: 10px;
-  background: var(--mantine-color-default-hover);
 }
 .gameFilters button {
   background: transparent;
@@ -56,17 +54,21 @@
   font-weight: 600;
   color: inherit;
   border: none;
-  border-radius: inherit;
   min-height: 44px;
-  padding: 0 4px;
+  padding: 0;
 }
-.gameFilters button[aria-pressed="true"] {
+.gameFilters span {
+  display: block;
+  line-height: 30px;
+  border-radius: 7px;
+}
+.gameFilters button[aria-pressed="true"] span {
   color: var(--mantine-color-teal-light-color);
   background: var(--mantine-color-teal-light);
 }
 .saved h2 {
   font-size: 20px;
-  margin: 0 0 8px;
+  margin: 0;
 }
 
 /* Includes buttons in dialogs rendered outside the main application. */

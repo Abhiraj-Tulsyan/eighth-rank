@@ -281,6 +281,20 @@ await exercise(
     await click("Local Friend");
     await expect(games.getByText("White vs Black")).toBeVisible();
     await expect(games.getByText(/Stockfish/)).toHaveCount(0);
+    const selected = games.getByRole("button", { name: "Local Friend", pressed: true });
+    const filter = await selected.evaluate((el) => {
+      const tap = el.getBoundingClientRect();
+      const highlight = (el.firstElementChild ?? el).getBoundingClientRect();
+      return {
+        height: highlight.height,
+        target: tap.height,
+        center: highlight.y + highlight.height / 2 - tap.y - tap.height / 2,
+      };
+    });
+    assert(
+      filter.height <= 32 && filter.target >= 44 && Math.abs(filter.center) < 1,
+      `Expected a compact centred filter with a full tap area, got ${JSON.stringify(filter)}`,
+    );
     await shot(p, "07-game-filters");
     await click("Computer");
     await expect(games.getByText(/Stockfish/)).toBeVisible();
