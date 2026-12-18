@@ -170,8 +170,16 @@ Android 16 emulator runs the complete offline UI suite. The weekly run also chec
 system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
 or 36 (default).
 
-CI builds the unsigned production APK and AAB together. The verification
-artifact lists the app version, source revision and native library hashes.
+CI builds the unsigned production APK and AAB together while a second runner
+builds one local test APK and runs the Kotlin unit tests. Each emulator
+downloads the same test APK as soon as the debug job succeeds. **Android
+checks** requires the debug job, package verification and every emulator
+to pass. The verification artifact lists the app version, source revision
+and native library hashes.
+
+Only main pushes save the Rust and Android Stockfish caches. The two build
+jobs use separate Rust caches and share Stockfish binaries for the same
+host, ABIs, NDK version and build script. Each emulator starts fresh.
 No signing keys, Play bundles or production services are used in emulator tests.
 Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
 with the Android command-line tools on PATH to compare local packages.

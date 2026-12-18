@@ -682,7 +682,7 @@ licences (MIT, Apache-2.0, ISC, NCSA) are compatible with GPL-3.0.
 
 | Where | S games | P cases | T games | Other |
 |---|---|---|---|---|
-| CI, every push (about 2 min for these layers together) | about 2,000 random-fault games plus every regression seed | 256 | 100 | real app: the 7 flows below |
+| Each CI run (about 2 min for these layers together) | about 2,000 random-fault games plus every regression seed | 256 | 100 | real app: the 7 flows below |
 | Nightly or by hand (soak) | 100,000+ | 10,000 | 5,000 | 1 h of two Rust clients through `wrangler dev` with random proxy faults; fuzzing 10 min per target |
 
 The numbers are a starting point. Measure a game's cost first (A), then set the counts

@@ -1,8 +1,7 @@
 # Testing
 
-Every feature ships with tests. CI runs every layer below on every push and
-pull request (see [Running the tests](#running-the-tests) for which system
-runs what).
+Every feature ships with tests. See [Running the tests](#running-the-tests)
+for which checks run on each system.
 
 ## Layers
 
@@ -32,10 +31,15 @@ relay's tests (also in workerd), Rust tests, Playwright and the real-app tests. 
   Docker is needed. `pnpm verify:docker pnpm test:rust` runs one command
   instead of the whole suite.
 
-CI (`.github/workflows/ci.yml`) runs on every push and pull request.
-The Linux app jobs use two independent machines. One runs the desktop,
-single-game and version checks. The other runs Sessions and voice calls.
-Both must pass the required **Real app (ubuntu-24.04)** check.
+CI (`.github/workflows/ci.yml`) runs on pull requests, on pushes to `main`
+and `release/**`, and by hand via **Actions → CI → Run workflow**. A new PR
+revision cancels the previous run for that PR. Main pushes run independently
+so release verification can check the exact tagged commit.
+
+Each Linux app group has its own runner. The desktop group runs the WebKitGTK
+tests, smoke test and scripted relay integration. The online groups cover
+single games and versions on one runner, Sessions and voice calls on another.
+Every group must pass for **Real app (ubuntu-24.04)** to succeed.
 
 While [#59](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/59) is open,
 the real-app multi-board suite runs on manual **CI → Run workflow** runs
@@ -56,12 +60,13 @@ Without that variable the local command still runs all five test files.
 | Playwright (Chromium and WebKit) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
-On Linux the work runs as three jobs at the same time (a run takes as long
-as the longest, about 10 minutes instead of 20): **test** (checks, unit
-tests, Rust coverage), **real-app** (the debug build, the real-app tests and
-the smoke test) and **browser** (Playwright; no Rust). Stockfish (pinned
-with its checksum) and Playwright's browsers are cached. The real-app tests
-and the smoke test run in a private D-Bus session with no services
+The Linux test, app and browser jobs run in parallel. Only main pushes
+save the Rust dependency and voice pack caches. Sessions populates the
+shared online cache, including dependencies for the local voice service.
+Each runner builds its own app from the checked-out revision. Stockfish
+and Playwright browsers are cached too.
+
+The real-app tests and the smoke test run in a private D-Bus session with no services
 (`e2e-app/dbus-session.conf`): on a machine with no desktop, WebKitGTK's
 question to the settings portal otherwise waits 25 s for a keyring at every
 app start. With `E2E_APP_TIMINGS=1` (set in CI) the real-app driver prints

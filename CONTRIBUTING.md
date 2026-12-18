@@ -41,9 +41,10 @@ slow; later runs reuse the caches. To run one command instead, add it:
 the space, run `docker volume rm eighth-rank-node-modules eighth-rank-target eighth-rank-cache` and
 `docker image rm eighth-rank-test`.
 
-**In CI.** GitHub Actions runs all of it on every push and pull request, on Linux, Windows and macOS
-([docs/testing.md](docs/testing.md#running-the-tests) lists what runs where). A pull request is
-merged only when CI passes.
+**In CI.** GitHub Actions tests pull requests and pushes to `main` and `release/**` on Linux,
+Windows and macOS. To test a feature branch before opening a PR, select **Actions → CI → Run
+workflow**. See [docs/testing.md](docs/testing.md#running-the-tests) for the checks on each system.
+A pull request is merged only when CI passes.
 
 ## Where things are
 
