@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml"><img src="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml/badge.svg" alt="Tests on Windows, macOS and Linux" /></a>
   <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><img src="https://img.shields.io/github/v/release/Abhiraj-Tulsyan/eighth-rank?include_prereleases&label=download" alt="Latest version" /></a>
-  <a href="https://buymeacoffee.com/abhiraj_tulsyan"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support-ffdd00?logo=buymeacoffee&logoColor=000" alt="Buy me a coffee" /></a>
+  <a href="https://github.com/sponsors/Abhiraj-Tulsyan"><img src="https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor 8th Rank on GitHub" /></a>
 </p>
 
 <p align="center">
@@ -266,8 +266,9 @@ same 3 a day. [Details](docs/error-reports.md#request-a-feature).
 
 ## Support 8th Rank
 
-8th Rank is free and open source, with no ads and no tracking. If it helps you, you can
-[**buy me a coffee ☕**](https://buymeacoffee.com/abhiraj_tulsyan). Thank you!
+[Sponsor 8th Rank on GitHub](https://github.com/sponsors/Abhiraj-Tulsyan) with a one-time or
+monthly contribution. Your support helps cover the cost of running online games and live
+classes and keeps the chess trainer free for students and teachers.
 
 ## Build from source
 
