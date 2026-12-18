@@ -10,6 +10,12 @@ Keep GitHub runner and step diagnostics enabled for each PR. Capture full Rust b
 
 When a named skill is unavailable, follow the corresponding steps above. Keep signing keys and live services out of emulator tests.
 
+## Merging pull requests
+
+For an approved merge, use a regular merge commit by default (`gh pr merge --merge`).
+This preserves commit history for dependent pull requests. Use squash or rebase only
+when the maintainer requests it.
+
 ## Android
 
 Use the `eighth-rank-android` skill when available and follow [the Android guide](docs/android.md). Build the APK and AAB from one source revision. Both use the same age question, parental controls, app features and version. Keep distribution differences in packaging, signing and delivery.
