@@ -523,10 +523,9 @@ describe("the online game", () => {
     expect(useOnlineStore.getState().boards[id]?.chatConsent?.phase).toBe("inviting");
     tap("Game menu");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Leave" }));
-    const confirm = await screen.findAllByTestId("online-leave-confirm");
-    const phone = confirm.find((d) => d.textContent?.includes("Tap Online"));
-    expect(phone).toBeDefined();
-    fireEvent.click(within(phone as HTMLElement).getByRole("button", { name: "Stay" }));
+    // The desktop dialog can mount first. Wait for the phone's own instructions.
+    const phone = await screen.findByRole("dialog", { description: /Tap Online in Play to return/ });
+    fireEvent.click(within(phone).getByRole("button", { name: "Stay" }));
     expect(useOnlineStore.getState().confirmLeave).toBeNull();
   });
 
