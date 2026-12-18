@@ -272,6 +272,51 @@ export async function openOnline(app: App): Promise<void> {
 /** The time control as the tiles name it ("3+2"), or a custom one. */
 export type TimeChoice = string | { minutes: number; increment: number };
 
+// WebKitGTK can send pointerover and pointerdown together. If the button
+// moves on entry, pointerup can land elsewhere with a successful WebDriver
+// response. Move first and check the actual hit target before pressing once.
+async function clickCreate(app: App): Promise<void> {
+  const button = await app.$(byTestId("online-create"));
+  await button.waitForClickable({ timeout: 15_000 });
+  await app.action("pointer").move({ origin: button, duration: 0 }).perform();
+  await waitUntilStill(app, button, "Create game");
+  const before = await app.waitUntil(
+    () =>
+      app.execute((element) => {
+        const create = element as HTMLButtonElement;
+        const { x, y, width, height } = create.getBoundingClientRect();
+        const centreHit = create.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        if (create.disabled || !create.matches(":hover") || !centreHit) return false;
+        document.addEventListener(
+          "click",
+          (event) => {
+            create.dataset.createClick = JSON.stringify({
+              onButton: create.contains(event.target as Node),
+              trusted: event.isTrusted,
+            });
+          },
+          { capture: true, once: true, signal: AbortSignal.timeout(5_000) },
+        );
+        return { focused: document.hasFocus(), centreHit };
+      }, button),
+    { timeout: 5_000, timeoutMsg: "The pointer did not reach the centre of Create game" },
+  );
+  await app.elementClick(button.elementId);
+  // The form goes away before the relay is asked for a code.
+  try {
+    await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="online-create"]')), {
+      timeout: 5_000,
+    });
+  } catch (cause) {
+    const click = await app.execute(
+      () => document.querySelector<HTMLElement>('[data-testid="online-create"]')?.dataset.createClick,
+    );
+    throw new Error(`Create game stayed open (before=${JSON.stringify(before)}, click=${click ?? "none"})`, {
+      cause,
+    });
+  }
+}
+
 /** A creates a game and returns the code its window shows. */
 export async function createGame(
   app: App,
@@ -291,7 +336,7 @@ export async function createGame(
     await app.$(`//*[@aria-labelledby="online-color-label"]//label[normalize-space(.)="${colourName}"]`),
     `the colour ${colourName}`,
   );
-  await clickTestId(app, "online-create");
+  await clickCreate(app);
   await waitForTestId(app, "online-code-text", 30_000);
   return (await text(app, byTestId("online-code-text"))).trim();
 }
