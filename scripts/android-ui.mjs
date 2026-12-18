@@ -162,18 +162,6 @@ async function fits(p) {
   assert.deepEqual(problems, [], `Horizontal overflow: ${JSON.stringify(problems)}`);
 }
 async function centered(p) {
-  const center = async (selector) =>
-    p.locator(selector).evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return [r.x + r.width / 2, r.y + r.height / 2];
-    });
-  const board = await center("cg-board");
-  const meter = await p
-    .getByTestId("eval-bar")
-    .boundingBox({ timeout: 400 })
-    .catch(() => null);
-  if (meter) board[0] -= (meter.width + 4) / 2;
-  const main = await center("main");
   const compactLesson = await p
     .locator(
       '[data-testid="tactics-topic"],[data-testid="tactics-counter"],[data-testid="basics-lesson"],[data-testid="draws-lesson"]',
@@ -188,12 +176,22 @@ async function centered(p) {
     );
     return rect;
   }
-  assert(
-    board.every((n, i) => Math.abs(n - main[i]) < 5),
-    "Board is off centre",
-  );
-  const bounds = await p.locator("cg-board").boundingBox();
-  assert(bounds.width > (await p.evaluate(() => innerWidth)) * 0.68, "Board is too small");
+  // Measure the whole play area in one frame. A busy WebView can take
+  // longer than 400 ms to answer even when the eval bar is already visible.
+  const { bounds, dx, dy, viewport } = await p.locator("cg-board").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const main = document.querySelector("main").getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="eval-bar"]')?.getBoundingClientRect();
+    const left = bar?.width ? bar.left : rect.left;
+    return {
+      bounds: rect.toJSON(),
+      dx: (left + rect.right - main.left - main.right) / 2,
+      dy: (rect.top + rect.bottom - main.top - main.bottom) / 2,
+      viewport: innerWidth,
+    };
+  });
+  assert(Math.abs(dx) < 5 && Math.abs(dy) < 5, `Board is off centre by (${dx}, ${dy})`);
+  assert(bounds.width > viewport * 0.68, "Board is too small");
   return bounds;
 }
 async function aboveBoard(p, controls) {
@@ -316,6 +314,9 @@ await exercise(
     await click("Cancel");
     await touch("e2", "e4");
     await expect(p.getByTestId("move-strip")).toContainText("e4");
+    // Stockfish's reply starts another save and can disable Go Home between
+    // pointer down and up. Wait for both moves before checking the saved state.
+    await expect(p.getByTestId("move-strip").getByRole("button")).toHaveCount(2, { timeout: 18000 });
     await click("Home");
     await expect(p.getByText("Return to Home?")).toBeVisible();
     await expect(p.getByText(/Your game is saved/)).toBeVisible();
@@ -516,6 +517,7 @@ await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, c
   });
   for (const sample of positions.samples) assert.deepEqual(sample, positions.full);
   await touch("e2", "e4");
+  await expect(p.locator('[data-node="e2e4"]')).toBeVisible();
   await expect(lines).toHaveCount(3, { timeout: 30000 });
   await aboveBoard(p, [lines.last()]);
   await expect(lines.last()).toBeInViewport({ ratio: 0.98 });
