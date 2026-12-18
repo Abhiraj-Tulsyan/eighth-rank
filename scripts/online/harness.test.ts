@@ -23,7 +23,7 @@ import { devConfig, RELAY_DIR, readVoiceKeys, voiceVars, wranglerEnv } from "./r
 import { onlineTestFiles } from "./suites.mjs";
 
 describe("real-app test groups", () => {
-  it("runs every local file once and leaves only the multi-board suite for manual CI", () => {
+  it("runs every local file once across the automatic CI groups", () => {
     const games = onlineTestFiles("games");
     const sessions = onlineTestFiles("sessions");
     const boards = onlineTestFiles("boards");
