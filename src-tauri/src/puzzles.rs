@@ -97,7 +97,7 @@ impl PuzzleStore {
     /// Play has repackaged the asset with ZIP compression.
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn open_apk(path: &Path, apk: &Path) -> AppResult<PuzzleStore> {
-        const ASSET: &str = "assets/puzzles.tsv.gz";
+        const ASSET: &str = "assets/puzzles.bin";
         let mut archive =
             zip::ZipArchive::new(std::fs::File::open(apk)?).map_err(std::io::Error::from)?;
         let hash = sha256_of(archive.by_name(ASSET).map_err(std::io::Error::from)?)?;
@@ -425,7 +425,7 @@ p4\tr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\tf1b5 a7a6 
             let mut archive = zip::ZipWriter::new(std::fs::File::create(&apk).unwrap());
             archive
                 .start_file(
-                    "assets/puzzles.tsv.gz",
+                    "assets/puzzles.bin",
                     zip::write::SimpleFileOptions::default().compression_method(compression),
                 )
                 .unwrap();

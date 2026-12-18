@@ -14,6 +14,24 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Android expands .gz assets during packaging. Keep the original gzip bytes
+// under a neutral filename so the app can use the same hash as desktop.
+abstract class PuzzleAssets : DefaultTask() {
+    @get:InputFile abstract val archive: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun copyArchive() {
+        archive.get().asFile.copyTo(output.file("puzzles.bin").get().asFile, overwrite = true)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val assetsTask = tasks.register<PuzzleAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Puzzles") {
+        archive.set(layout.projectDirectory.file("../../../resources/puzzles.tsv.gz"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, PuzzleAssets::output)
+}
+
 android {
     compileSdk = 37
     ndkVersion = "29.0.14206865"
@@ -26,7 +44,6 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
-    sourceSets.getByName("main").assets.srcDir("../../../resources")
     sourceSets.getByName("main").jniLibs.srcDir("../../../target/android-stockfish/19/jniLibs")
     packaging {
         // Android must install the UCI executable into nativeLibraryDir.

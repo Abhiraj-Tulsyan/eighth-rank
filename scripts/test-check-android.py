@@ -37,7 +37,7 @@ class AndroidChecks(unittest.TestCase):
                 with self.subTest(prefix=prefix, case=case), ZipFile(BytesIO(), 'w') as archive:
                     source = b'test puzzle collection'
                     if case != 'missing':
-                        archive.writestr(prefix + 'assets/puzzles.tsv.gz', b'wrong' if case == 'different' else source)
+                        archive.writestr(prefix + 'assets/puzzles.bin', b'wrong' if case == 'different' else source)
                     if case == 'duplicate':
                         archive.writestr(prefix + 'assets/extra/puzzles.tsv.gz', source)
                     archive.writestr(prefix + 'lib/x86_64/libeighth_rank_lib.so',

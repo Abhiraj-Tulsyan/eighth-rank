@@ -44,8 +44,8 @@ def check_metadata(direct, play, config):
 
 
 def check_puzzles(archive, prefix, source):
-    asset = prefix + 'assets/puzzles.tsv.gz'
-    if [name for name in archive.namelist() if name.endswith('/puzzles.tsv.gz')] != [asset]:
+    asset = prefix + 'assets/puzzles.bin'
+    if [name for name in archive.namelist() if name.endswith(('/puzzles.bin', '/puzzles.tsv.gz', '/puzzles.tsv'))] != [asset]:
         raise ValueError('Expected one shared puzzle asset')
     if archive.read(asset) != source:
         raise ValueError('Unexpected puzzle data')
