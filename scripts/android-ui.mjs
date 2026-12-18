@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { _android as android, expect } from "@playwright/test";
 import { capture } from "./android-screens.mjs";
+import { openAppPage } from "./android-webview.mjs";
 export function webviewBounds(activity, windows) {
   const frame = activity.match(/\.RustWebView\{[^\n]*? (\d+),(\d+)-(\d+),(\d+)/);
   assert(frame, "No running 8th Rank WebView");
@@ -53,41 +54,7 @@ async function exercise(name, run) {
   const devices = await android.devices();
   try {
     const device = devices.find((d) => d.serial() === serial);
-    const page = async () => {
-      // The debug socket can appear before the first page on cold boot.
-      // Playwright's WebView.page() otherwise waits without a timeout.
-      const pid = shell("pidof", pkg);
-      assert.match(pid, /^\d+$/);
-      const socketName = `webview_devtools_remote_${pid}`;
-      const view = await device.webView({ socketName }, { timeout: 15000 });
-      assert.equal(view.pkg(), pkg);
-      const port = adb("forward", "tcp:0", `localabstract:${socketName}`).trim();
-      try {
-        await expect
-          .poll(
-            async () => {
-              try {
-                const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
-                  signal: AbortSignal.timeout(1500),
-                });
-                return (await response.json()).some(
-                  (entry) => entry.url.startsWith("http://tauri.localhost/") && entry.title === "8th Rank",
-                );
-              } catch {
-                return false;
-              }
-            },
-            { timeout: 15000 },
-          )
-          .toBe(true);
-      } finally {
-        adb("forward", "--remove", `tcp:${port}`);
-      }
-      const p = await view.page();
-      p.setDefaultTimeout(10000);
-      await p.getByRole("navigation").waitFor();
-      return p;
-    };
+    const page = () => openAppPage(device, pkg);
     const p = await page();
     await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
     await p.getByRole("button", { name: "Yes", exact: true }).click();
@@ -964,7 +931,7 @@ await exercise(
     const stats = p.getByTestId("puzzle-stats");
     await expect(stats).toHaveText(/^1 \/ .+ solved$/, { timeout: 90000 });
     assert(Number(shell("run-as", pkg, "stat", "-c", "%s", "cache/puzzles.db")) > 0);
-    const expected = await stats.innerText();
+    const expected = await stats.textContent();
     const restored = await restart();
     await restored.getByRole("button", { name: "Puzzles", exact: true }).click();
     await expect(restored.getByTestId("puzzle-stats")).toHaveText(expected, { timeout: 30000 });

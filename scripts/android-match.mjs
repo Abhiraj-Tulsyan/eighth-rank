@@ -8,6 +8,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { _android as android, expect } from "@playwright/test";
 import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
+import { openAppPage } from "./android-webview.mjs";
 import { startFakeRealtime } from "./online/fake-realtime.mjs";
 import { startRelay } from "./online/relay.mjs";
 
@@ -53,8 +54,7 @@ try {
       shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
     }
     await checkAppFocus(d, pkg, target);
-    const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();
-    p.setDefaultTimeout(10000);
+    const p = await openAppPage(d, pkg);
     if (target === "--emulators") {
       await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
       await p.getByRole("button", { name: "Yes", exact: true }).click();
