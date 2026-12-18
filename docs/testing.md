@@ -38,14 +38,17 @@ so release verification can check the exact tagged commit.
 
 Each Linux app group has its own runner. The desktop group runs the WebKitGTK
 tests, smoke test and scripted relay integration. The online groups cover
-single games and versions on one runner, Sessions and voice calls on another.
+single games and versions on one runner, Sessions and voice calls on a second,
+and multi-board scenarios on a third.
 Every group must pass for **Real app (ubuntu-24.04)** to succeed.
 
-While [#59](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/59) is open,
-the real-app multi-board suite runs on manual **CI → Run workflow** runs
-and locally. Run just that suite with
+Run just the multi-board suite locally with
 `E2E_ONLINE_SUITE=boards pnpm virtual-audio pnpm e2e:online`.
 Without that variable the local command still runs all five test files.
+To investigate [#59](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/59),
+the suite checks that the pointer reaches Create game and the form closes
+before waiting for a code. A stuck form reports window focus and whether
+a trusted click reached the button.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|

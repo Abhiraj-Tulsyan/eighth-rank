@@ -753,6 +753,31 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     }
   }, 300_000);
 
+  it("a single real click creates board three when Create moves as the pointer arrives", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    await startBoard(A, B);
+    await startBoard(A, B);
+    // Reproduce a late layout shift without depending on window focus or CPU speed.
+    await A.app.execute(() => {
+      function move(event: PointerEvent) {
+        const button = (event.target as Element).closest<HTMLElement>('[data-testid="online-create"]');
+        if (!button) return;
+        document.removeEventListener("pointerover", move, true);
+        button.style.transform = "translateY(-60px)";
+        requestAnimationFrame(() => requestAnimationFrame(() => button.style.removeProperty("transform")));
+        const trace = document.documentElement.dataset;
+        trace.createClicks = "";
+        button.addEventListener("click", (click) => {
+          trace.createClicks += click.isTrusted ? "trusted" : "synthetic";
+        });
+      }
+      document.addEventListener("pointerover", move, true);
+    });
+    await startBoard(A, B);
+    expect(await A.app.execute(() => document.documentElement.dataset.createClicks)).toBe("trusted");
+  }, 180_000);
+
   it("E9: with ten boards, Add board is greyed out, saying why; the ten keep playing", async () => {
     online = await startOnline();
     const { A, B } = online;
