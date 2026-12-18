@@ -41,7 +41,11 @@ large caches (Rust builds, the voice pack); every other run restores main's.
 The Linux app jobs use three independent machines. One runs the desktop,
 single-game and version checks. Another runs Sessions and voice calls.
 The third runs the multi-board scenarios. All three must pass the required
-**Real app (ubuntu-24.04)** check.
+**Real app (ubuntu-24.04)** check. The Playwright tests likewise run in three
+parts on three machines (`pnpm e2e --shard=<n>/3`, a third of the tests each),
+and all three must pass the required **Browser (ubuntu-24.04)** check.
+`scripts/ci-workflows.test.ts` fails if a required check's name disappears
+from `ci.yml`, or if one of these two checks could pass with a part not green.
 
 Run just the multi-board suite locally with
 `E2E_ONLINE_SUITE=boards pnpm virtual-audio pnpm e2e:online`.
@@ -67,7 +71,7 @@ a trusted click reached the button.
 On Linux the work runs as three jobs at the same time (a run takes as long
 as the longest, about 10 minutes instead of 20): **test** (checks, unit
 tests, Rust coverage), **real-app** (the debug build, the real-app tests and
-the smoke test) and **browser** (Playwright; no Rust). Stockfish (pinned
+the smoke test) and **browser** (Playwright in three parts; no Rust). Stockfish (pinned
 with its checksum) is cached; Playwright downloads its browsers each run
 (about 11 seconds). The real-app tests
 and the smoke test run in a private D-Bus session with no services

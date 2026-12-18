@@ -84,14 +84,23 @@ fn rooms(first: u64, count: u64) -> sim::Outcome {
 fn simulated_block(block: u64) {
     let o = rooms(10_000 + block * ROOMS_PER_TEST, ROOMS_PER_TEST);
     assert_eq!(o.games, ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
-    assert_eq!(o.rate_drops, 0, "an honest app never goes over the relay's rate");
-    assert!(o.chats > ROOMS_PER_TEST as usize, "the players chatted: {o:?}");
+    assert_eq!(
+        o.rate_drops, 0,
+        "an honest app never goes over the relay's rate"
+    );
+    assert!(
+        o.chats > ROOMS_PER_TEST as usize,
+        "the players chatted: {o:?}"
+    );
     // Chat asks first: chats were opened and lines shown in them,
     // lines were refused while chat was closed, invitations crossed,
     // and some rooms had an older app (open without asking).
     assert!(o.chats_opened > ROOMS_PER_TEST as usize, "{o:?}");
     assert!(o.chat_lines_shown > ROOMS_PER_TEST as usize, "{o:?}");
-    assert!(o.chat_refused > 0 && o.both_inviting > 0 && o.chat_dropped > 0, "{o:?}");
+    assert!(
+        o.chat_refused > 0 && o.both_inviting > 0 && o.chat_dropped > 0,
+        "{o:?}"
+    );
     assert!(o.legacy_rooms > 0, "{o:?}");
 }
 

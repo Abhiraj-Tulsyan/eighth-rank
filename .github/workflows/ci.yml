@@ -30,7 +30,8 @@ concurrency:
 #             real-app);
 #   real-app  on Linux: the built app in WebKitGTK through tauri-driver, and
 #             the smoke test;
-#   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust).
+#   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust),
+#             in three parts on three machines.
 # The same real-app tests on Windows (WebView2) are slow, so they run in their
 # own workflow, real-app-windows.yml: on release branches and by hand.
 jobs:
@@ -315,8 +316,14 @@ jobs:
 
   # The window in Chromium and WebKit through Playwright, against a browser
   # build with the backend mocked (src/test/e2e/installMocks.ts): no Rust.
-  browser:
-    name: Browser (ubuntu-24.04)
+  # Split in three parts on three machines (Playwright's --shard: every part
+  # gets a third of the tests); about 20 minutes on one machine.
+  browser-parts:
+    name: Browser part ${{ matrix.part }} of 3 (ubuntu-24.04)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     env:
       CI: "true"
@@ -338,16 +345,27 @@ jobs:
       - name: Playwright system libraries
         run: pnpm exec playwright install-deps chromium webkit
 
-      - name: End-to-end tests (Chromium + WebKit)
-        run: pnpm e2e
+      - name: End-to-end tests (Chromium + WebKit, part ${{ matrix.part }} of 3)
+        run: pnpm e2e --shard=${{ matrix.part }}/3
 
       - name: Upload Playwright report and traces
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.part }}
           path: |
             playwright-report
             test-results
           if-no-files-found: ignore
           retention-days: 14
+
+  # The required check: green only when all three parts are (a failed,
+  # cancelled or skipped part never turns into a green result).
+  browser:
+    name: Browser (ubuntu-24.04)
+    if: always()
+    needs: browser-parts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all three parts of the browser tests
+        run: test "${{ needs.browser-parts.result }}" = success
