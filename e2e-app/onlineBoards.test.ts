@@ -756,26 +756,58 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
   it("a single real click creates board three when Create moves as the pointer arrives", async () => {
     online = await startOnline();
     const { A, B } = online;
-    await startBoard(A, B);
-    await startBoard(A, B);
-    // Reproduce a late layout shift without depending on window focus or CPU speed.
+    const one = await startBoard(A, B);
+    const two = await startBoard(A, B);
+    // createGame clicks the colour last, then clickCreate moves the pointer onto Create.
+    // Arm the shift on that colour click so an earlier pass over a Create button (a dialog
+    // opening under a resting pointer, a path across it, a remounted form) cannot use it up.
+    // Both listeners sit on document in the capture phase, so they follow whichever Create
+    // node React renders.
     await A.app.execute(() => {
-      function move(event: PointerEvent) {
-        const button = (event.target as Element).closest<HTMLElement>('[data-testid="online-create"]');
-        if (!button) return;
-        document.removeEventListener("pointerover", move, true);
-        button.style.transform = "translateY(-60px)";
-        requestAnimationFrame(() => requestAnimationFrame(() => button.style.removeProperty("transform")));
-        const trace = document.documentElement.dataset;
-        trace.createClicks = "";
-        button.addEventListener("click", (click) => {
-          trace.createClicks += click.isTrusted ? "trusted" : "synthetic";
-        });
-      }
-      document.addEventListener("pointerover", move, true);
+      const trace = { armed: false, shifts: 0, clicks: [] as string[], clickedShifted: false };
+      let shifted: HTMLElement | undefined;
+      const createIn = (event: Event) =>
+        event.target instanceof Element
+          ? (event.target.closest<HTMLElement>('[data-testid="online-create"]') ?? undefined)
+          : undefined;
+      document.addEventListener(
+        "click",
+        (event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest('[aria-labelledby="online-color-label"]')
+          )
+            trace.armed = true;
+          const button = createIn(event);
+          if (!button) return;
+          trace.clicks.push(event.isTrusted ? "trusted" : "synthetic");
+          trace.clickedShifted = button === shifted;
+        },
+        true,
+      );
+      document.addEventListener(
+        "pointerover",
+        (event) => {
+          const button = createIn(event);
+          if (!trace.armed || shifted || !button) return;
+          shifted = button;
+          trace.shifts += 1;
+          button.style.transform = "translateY(-60px)";
+          requestAnimationFrame(() => requestAnimationFrame(() => button.style.removeProperty("transform")));
+        },
+        true,
+      );
+      Object.assign(window, { createTrace: trace });
     });
-    await startBoard(A, B);
-    expect(await A.app.execute(() => document.documentElement.dataset.createClicks)).toBe("trusted");
+    const three = await startBoard(A, B);
+    expect(await A.app.execute(() => (window as unknown as { createTrace: unknown }).createTrace)).toEqual({
+      armed: true,
+      shifts: 1,
+      clicks: ["trusted"],
+      clickedShifted: true,
+    });
+    // One click made exactly one new board, on both apps: none lost, none doubled.
+    for (const seat of [A, B]) expect((await boardIds(seat)).map((g) => g.name)).toEqual([one, two, three]);
   }, 180_000);
 
   it("E9: with ten boards, Add board is greyed out, saying why; the ten keep playing", async () => {
