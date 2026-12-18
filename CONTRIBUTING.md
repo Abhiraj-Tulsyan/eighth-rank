@@ -79,7 +79,7 @@ Read [docs/architecture.md](docs/architecture.md) first. In short:
    the pull request updates.
 6. **Merge with a merge commit by default.** This keeps each commit and its author in the
    history of `main`. Use `git log --first-parent main` for a shorter view of merged changes.
-   Squash and rebase are still available when the maintainer chooses them.
+   The maintainer can still choose a squash merge when appropriate.
 
 `main` is where all work lands. Releases are made by the maintainer only: a `release/vX.Y.Z`
 branch is cut from `main`, tested on all three systems, tagged `vX.Y.Z` and published. Nobody

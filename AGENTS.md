@@ -13,7 +13,7 @@ When a named skill is unavailable, follow the corresponding steps above. Keep si
 ## Merging pull requests
 
 For an approved merge, use a regular merge commit by default (`gh pr merge --merge`).
-This preserves commit history for dependent pull requests. Use squash or rebase only
+This preserves commit history for dependent pull requests. Use squash only
 when the maintainer requests it.
 
 ## Android

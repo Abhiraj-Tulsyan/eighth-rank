@@ -4,6 +4,36 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [0.9.3] — 2026-12-19
+
+### Changed
+
+- Android opens the Play tab on a fresh practice board. Use Home to leave a local
+  game, then choose Continue under Computer or Friend to pick it up again.
+  Filter saved games by Computer, Local Friend or Online.
+- On Android, choose Analyse after a game to explore the moves at your own
+  pace. The full-game scan no longer starts on the phone.
+- Android checks GitHub for updates. The Update button opens Google Play
+  for apps installed from the store and GitHub Releases for direct APK installs.
+  A newer Android build can now join Online games and Sessions even when
+  GitHub still lists an earlier version.
+- Android excludes Online reconnect keys from cloud backups and device transfers.
+- Android now stores one copy of the built-in puzzles for both processor types.
+  If Android clears the puzzle index, 8th Rank rebuilds it from the bundled puzzles.
+
+### Fixed
+
+- Android recognises a quick first swipe even if the screen has yet to refresh.
+  A drag now lands on the square where you lift your finger. Stockfish
+  also starts on older Android WebViews that lack a newer JavaScript feature.
+- Going back through a finished game keeps the original result. If saving fails
+  during a rematch, you can retry the previous save before closing 8th Rank.
+- Interrupted analysis no longer locks in a shallow move grade. Completed
+  searches still qualify for grading from depth 7.
+- The Sessions mode selector fits narrower desktop windows with wider fonts.
+- If an offline voice stalls during Blindfold on Android, 8th Rank stops waiting
+  and tries another available voice on the next move.
+
 ## [0.9.2] — 2026-12-18
 
 ### Required
