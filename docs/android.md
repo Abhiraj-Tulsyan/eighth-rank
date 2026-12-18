@@ -177,9 +177,12 @@ checks** requires the debug job, package verification and every emulator
 to pass. The verification artifact lists the app version, source revision
 and native library hashes.
 
-Only main pushes save the Rust and Android Stockfish caches. The two build
-jobs use separate Rust caches and share Stockfish binaries for the same
-host, ABIs, NDK version and build script. Each emulator starts fresh.
+Only main pushes save the Android build caches for Rust, Stockfish and
+Gradle dependencies. The two jobs use separate Rust caches and share
+Stockfish binaries for the same host, ABIs, NDK version and build script.
+They also share downloaded Gradle modules and metadata for the same
+wrapper version. Gradle fetches missing dependencies normally. Each
+emulator starts fresh.
 No signing keys, Play bundles or production services are used in emulator tests.
 Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
 with the Android command-line tools on PATH to compare local packages.

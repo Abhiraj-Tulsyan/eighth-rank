@@ -77,6 +77,21 @@ jobs:
         with:
           path: &engine-path src-tauri/target/android-stockfish/19/jniLibs
           key: android-stockfish-${{ runner.os }}-${{ runner.arch }}-arm64-v8a-x86_64-ndk-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/android-stockfish.sh') }}
+      # Both builds resolve the same Kotlin plugins in buildSrc. Copy just
+      # Gradle's downloaded modules and metadata, excluding locks and gc.properties.
+      - &gradle
+        name: Restore Gradle dependencies
+        id: gradle
+        uses: actions/cache/restore@v6
+        with:
+          path: &gradle-paths |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/caches/modules-2/metadata-2.*
+          key: >-
+            android-modules-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}-${{
+              hashFiles('src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle.properties', 'src-tauri/Cargo.lock') }}
+          restore-keys: android-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}-
       - &install
         run: pnpm install --frozen-lockfile
       - name: Build local test APK
@@ -99,6 +114,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Save Gradle dependencies for both builds
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *gradle-paths
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
       - name: Save Stockfish for both builds
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stockfish.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -120,6 +141,7 @@ jobs:
       - *targets
       - *rust-cache
       - *stockfish
+      - *gradle
       - *install
       - run: python3 scripts/test-check-android.py
       - run: python3 scripts/test-release-source.py
