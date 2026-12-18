@@ -644,7 +644,9 @@ await exercise(
     const before = await back.boundingBox();
     await start.click();
     const counter = p.getByTestId("tactics-counter");
-    await expect(counter).toHaveText("Puzzle 1 of 10");
+    // This is the first puzzle request after clearing app data. Building the
+    // index can take as long as the first visit to the Puzzles tab.
+    await expect(counter).toHaveText("Puzzle 1 of 10", { timeout: 60000 });
     await shot(p, "67-forks-start");
     const after = await back.boundingBox();
     assert(
