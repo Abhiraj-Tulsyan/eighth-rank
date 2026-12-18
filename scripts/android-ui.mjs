@@ -51,7 +51,36 @@ async function exercise(name, run) {
   try {
     const device = devices.find((d) => d.serial() === serial);
     const page = async () => {
-      const p = await (await device.webView({ pkg }, { timeout: 15000 })).page();
+      // The debug socket can appear before the first page on cold boot.
+      // Playwright's WebView.page() otherwise waits without a timeout.
+      const pid = shell("pidof", pkg);
+      assert.match(pid, /^\d+$/);
+      const socketName = `webview_devtools_remote_${pid}`;
+      const view = await device.webView({ socketName }, { timeout: 15000 });
+      assert.equal(view.pkg(), pkg);
+      const port = adb("forward", "tcp:0", `localabstract:${socketName}`).trim();
+      try {
+        await expect
+          .poll(
+            async () => {
+              try {
+                const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+                  signal: AbortSignal.timeout(1500),
+                });
+                return (await response.json()).some(
+                  (entry) => entry.url.startsWith("http://tauri.localhost/") && entry.title === "8th Rank",
+                );
+              } catch {
+                return false;
+              }
+            },
+            { timeout: 15000 },
+          )
+          .toBe(true);
+      } finally {
+        adb("forward", "--remove", `tcp:${port}`);
+      }
+      const p = await view.page();
       p.setDefaultTimeout(10000);
       await p.getByRole("navigation").waitFor();
       return p;
@@ -71,7 +100,7 @@ async function exercise(name, run) {
     const scale = await p.evaluate(() => devicePixelRatio);
     const button = (name) => p.getByRole("button", { name, exact: true });
     const click = async (name) => button(name).click();
-    const touch = async (from, to, screen = p) => {
+    const touch = async (from, to, screen = p, lastMove) => {
       // Android input bypasses Playwright's hit testing. A closing settings
       // dialog can still intercept the first finger down on the board.
       const hit = () =>
@@ -89,7 +118,15 @@ async function exercise(name, run) {
       assert(
         shell("dumpsys activity activities |grep -E 'topResumedActivity|mResumedActivity'").includes(pkg),
       );
-      if (to) shell("input", "swipe", ...coord(from).map(String), ...coord(to).map(String), "360");
+      if (lastMove) {
+        // A busy WebView can coalesce MOVE events. Send one intermediate
+        // square and lift directly on the destination without another MOVE.
+        shell(
+          `input motionevent DOWN ${coord(from).join(" ")} && ` +
+            `input motionevent MOVE ${coord(lastMove).join(" ")} && sleep 0.1 && ` +
+            `input motionevent UP ${coord(to).join(" ")}`,
+        );
+      } else if (to) shell("input", "swipe", ...coord(from).map(String), ...coord(to).map(String), "360");
       else shell("input", "tap", ...coord(from).map(String));
     };
     const restart = async () => {
@@ -182,6 +219,17 @@ async function localControls(p, action = "New game") {
   assert(Math.abs(board.width - board.height) < 1);
   await expect(p.getByRole("button", { name: action, exact: true })).toBeInViewport({ ratio: 0.99 });
 }
+await exercise("release square wins over the last touchmove", async ({ p, touch }) => {
+  await touch("d2", "d4");
+  const strip = p.getByTestId("move-strip");
+  await expect(strip).toContainText("d4");
+  await touch("e7", "e5", p, "e6");
+  await expect(strip).toContainText("e5");
+  await expect(strip).not.toContainText("e6");
+  await touch("d4", "e5");
+  await expect(strip).toContainText("dxe5");
+});
+
 await exercise("centered Play, tap, drag, history and restore", async ({ p, restart, touch, click }) => {
   await expect(p.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light");
   await centered(p);
