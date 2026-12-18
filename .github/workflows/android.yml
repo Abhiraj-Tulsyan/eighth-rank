@@ -62,6 +62,7 @@ jobs:
       - name: Build local test APK and fake voice service
         run: |
           pnpm android:local
+          (cd src-tauri/gen/android && ./gradlew :app:testUniversalDebugUnitTest)
           cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
           mkdir "$RUNNER_TEMP/android-tests"
           cp "$OUTPUT/apk/universal/debug/app-universal-debug.apk" "$RUNNER_TEMP/android-tests/local.apk"
