@@ -74,7 +74,7 @@ update this package.
 The local build uses a loopback relay on port 18427 and skips the release
 check. Without the test feature, Android checks the installed version against
 the same GitHub `latest.json` as desktop before creating or joining an online
-game or joining a class. Mismatched versions and failed checks block new
+game or joining a class. Older installed versions and failed checks block new
 connections. Offline play stays available. Settings checks the same GitHub release.
 **Update** opens Google Play for Play installations and the GitHub release
 page for direct APK installations. The user decides when to install it.

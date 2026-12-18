@@ -25,13 +25,13 @@ pub(crate) fn latest_version(version: &str, url: &str) -> Result<Version, String
     Version::parse(latest).map_err(|_| UNAVAILABLE.into())
 }
 
-// Settings only offers upgrades. Online still requires the published version.
+// Settings and Online use the same release ordering. Build labels do not change precedence.
 pub(crate) fn update_available(installed: &Version, latest: &Version) -> bool {
-    latest > installed
+    latest.cmp_precedence(installed).is_gt()
 }
 
 pub(crate) fn require_current(version: &Version, latest: &Version) -> Result<(), String> {
-    if latest != version {
+    if update_available(version, latest) {
         return Err(format!(
             "Online play needs 8th Rank {latest}. You have {version}. Check for updates in Settings."
         ));
@@ -84,6 +84,7 @@ mod tests {
             ("0.9.2", false),
             ("0.9.1", false),
             ("1.0.0", true),
+            ("0.9.2+build.1", false),
         ] {
             let latest = fetch("200 OK", &format!(r#"{{"version":"{tag}"}}"#)).unwrap();
             assert_eq!(update_available(&Version::new(0, 9, 2), &latest), expected);
@@ -110,17 +111,17 @@ mod tests {
     }
 
     #[test]
-    fn online_requires_the_same_github_version_for_apk_and_play() {
+    fn online_and_sessions_accept_current_or_newer_installs() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert_eq!(
             config["plugins"]["updater"]["endpoints"][0],
             "https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest/download/latest.json"
         );
-        for version in ["0.9.1", "v0.9.1"] {
+        for version in ["0.9.1", "v0.9.1", "0.9.0", "0.9.1-beta.1", "0.9.1+build.1"] {
             assert!(check("200 OK", &format!(r#"{{"version":"{version}"}}"#)).is_ok());
         }
-        for version in ["0.9.2", "0.9.10", "0.9.0"] {
+        for version in ["0.9.2", "0.9.10", "0.10.0"] {
             let error = check("200 OK", &format!(r#"{{"version":"{version}"}}"#)).unwrap_err();
             assert!(error.contains(version) && error.contains("0.9.1"));
         }
