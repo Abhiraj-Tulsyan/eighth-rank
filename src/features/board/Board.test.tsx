@@ -1,8 +1,11 @@
-import { screen, waitFor } from "@testing-library/react";
+import * as chessground from "@lichess-org/chessground";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { currentPosition, legalDests, newGame } from "@/features/game/game";
 import { renderWithMantine } from "@/test/render";
 import { Board, type BoardProps, badgeSvg } from "./Board";
+
+vi.mock("@lichess-org/chessground", { spy: true });
 
 const start = newGame();
 
@@ -27,6 +30,56 @@ const wrap = () => screen.getByTestId("board").querySelector("cg-container")?.pa
 const pieces = () => screen.getByTestId("board").querySelectorAll("piece:not(.ghost)");
 
 describe("Board", () => {
+  async function firstTouch() {
+    // Allow synthetic touches on this instance only. Force first-touch behaviour.
+    const { Chessground: create } = await vi.importActual<typeof chessground>("@lichess-org/chessground");
+    vi.mocked(chessground.Chessground).mockImplementationOnce((el, config) => {
+      const api = create(el, { ...config, trustAllEvents: true });
+      api.state.stats.dragged = false;
+      return api;
+    });
+    const onMove = vi.fn();
+    try {
+      renderWithMantine(<Board {...props({ onMove })} />);
+    } finally {
+      vi.mocked(chessground.Chessground).mockReset();
+    }
+    const board = screen.getByTestId("board").querySelector("cg-board");
+    if (!board) throw new Error("Expected Chessground board");
+    vi.spyOn(board, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 400));
+    const finger = (y: number) => ({ clientX: 175, clientY: y });
+    const swipe = (startY: number, endY: number, lastY = startY) => {
+      // All events in one task. No animation frame can run before the lift.
+      fireEvent.touchStart(board, { touches: [finger(startY)], targetTouches: [finger(startY)] });
+      fireEvent.touchMove(board, { touches: [finger(lastY)], targetTouches: [finger(lastY)] });
+      fireEvent.touchEnd(board, { touches: [], changedTouches: [finger(endY)] });
+    };
+    return { onMove, swipe };
+  }
+
+  it("uses the lift square when the first swipe finishes before the next animation frame", async () => {
+    const { onMove, swipe } = await firstTouch();
+    swipe(325, 225, 275); // d2, last move on d3, lift on d4
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("d2", "d4"));
+    expect(onMove).toHaveBeenCalledOnce();
+  });
+
+  it.each([175, -5])("ignores an illegal or off-board first swipe ending at y=%i", async (endY) => {
+    const { onMove, swipe } = await firstTouch();
+    swipe(325, endY, 275);
+    swipe(325, 225);
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("d2", "d4"));
+    expect(onMove).toHaveBeenCalledOnce();
+  });
+
+  it("keeps tap selection when the finger shifts slightly", async () => {
+    const { onMove, swipe } = await firstTouch();
+    swipe(325, 324);
+    swipe(225, 225);
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("d2", "d4"));
+    expect(onMove).toHaveBeenCalledOnce();
+  });
+
   it("draws the position with chessground", () => {
     renderWithMantine(<Board {...props()} />);
     expect(screen.getByTestId("board")).toHaveClass("cg-wrap");

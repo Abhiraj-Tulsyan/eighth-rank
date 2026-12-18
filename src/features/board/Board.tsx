@@ -3,6 +3,7 @@ import type { Api } from "@lichess-org/chessground/api";
 import type { Config } from "@lichess-org/chessground/config";
 import { cancel as cancelDrawing, type DrawShape } from "@lichess-org/chessground/draw";
 import type { Key } from "@lichess-org/chessground/types";
+import { distanceSq, samePiece } from "@lichess-org/chessground/util";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import type { Color, SquareName } from "@/features/game/game";
@@ -166,11 +167,22 @@ export function Board(props: BoardProps) {
     // coalesce moves, leaving that point a square behind the actual drop.
     // Correct an active drag before Chessground's document handler runs.
     const release = (event: TouchEvent) => {
-      const drag = api.current?.state.draggable.current;
-      if (!drag?.started || drag.originTarget !== event.target) return;
+      const state = api.current?.state;
+      const drag = state?.draggable.current;
+      if (!state || !drag || drag.originTarget !== event.target) return;
       if (event.touches.length || event.changedTouches.length !== 1) return;
       const finger = event.changedTouches[0];
-      if (finger) drag.pos = [finger.clientX, finger.clientY];
+      if (!finger) return;
+      const pos: [number, number] = [finger.clientX, finger.clientY];
+      if (!drag.started) {
+        // A fast first swipe can finish before Chessground's next animation
+        // frame. Apply its drag threshold here too, leaving taps unchanged.
+        const piece = state.pieces.get(drag.orig);
+        if (drag.newPiece || !piece || !samePiece(piece, drag.piece)) return;
+        if (distanceSq(pos, drag.origPos) < state.draggable.distance ** 2) return;
+        drag.started = true;
+      }
+      drag.pos = pos;
     };
     el.addEventListener("touchend", release, { capture: true, passive: true });
     el.addEventListener("mousedown", measure, { capture: true });
