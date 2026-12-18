@@ -12,7 +12,9 @@ import { setOnlineBackend } from "@/features/online/backend";
 import { UserReportDialog } from "@/features/report/UserReportDialog";
 import { AndroidApp } from "./AndroidApp";
 import { directReports, phoneOnline } from "./phoneServices";
+import { installPromiseWithResolvers } from "./promiseWithResolvers";
 
+installPromiseWithResolvers(Promise);
 setOnlineBackend(phoneOnline());
 installErrorCapture();
 const root = document.getElementById("root");
