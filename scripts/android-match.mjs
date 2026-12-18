@@ -27,14 +27,6 @@ if (target === "--emulators") {
     const name = execFileSync("adb", ["-s", serial, "emu", "avd", "name"], { encoding: "utf8" });
     assert.equal(name.split(/\r?\n/)[0], "Eighth_Rank_UI_Tests");
   }
-  for (const serial of [host, guest]) {
-    const shell = (...args) =>
-      execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 30000 }).trim();
-    console.log(`Starting the test app on ${serial}`);
-    assert.equal(shell("pm", "clear", pkg), "Success");
-    shell("pm", "grant", pkg, "android.permission.RECORD_AUDIO");
-    shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
-  }
 }
 console.log("Connecting to the Android WebViews");
 const devices = await android.devices();
@@ -47,21 +39,30 @@ try {
   );
   assert.equal(peers.length, 1, "Connect exactly one opponent");
   const players = [devices.find((d) => d.serial() === host), peers[0]];
-  const pages = await Promise.all(
-    players.map(async (d) => {
-      assert(d, `Missing emulator ${host}`);
-      await checkAppFocus(d, pkg, target);
-      const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();
-      p.setDefaultTimeout(10000);
-      if (target === "--emulators") {
-        await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
-        await p.getByRole("button", { name: "Yes", exact: true }).click();
-      }
-      await expect(p.getByTestId("online-open")).toBeVisible();
-      await expect(p.getByRole("dialog")).toHaveCount(0);
-      return p;
-    }),
-  );
+  // Complete one cold start, including the WebView, before launching the other.
+  const pages = [];
+  for (const d of players) {
+    assert(d, "Missing Android player");
+    if (target === "--emulators") {
+      const serial = d.serial();
+      const shell = (...args) =>
+        execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 30000 }).trim();
+      console.log(`Starting the test app on ${serial}`);
+      assert.equal(shell("pm", "clear", pkg), "Success");
+      shell("pm", "grant", pkg, "android.permission.RECORD_AUDIO");
+      shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
+    }
+    await checkAppFocus(d, pkg, target);
+    const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();
+    p.setDefaultTimeout(10000);
+    if (target === "--emulators") {
+      await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
+      await p.getByRole("button", { name: "Yes", exact: true }).click();
+    }
+    await expect(p.getByTestId("online-open")).toBeVisible();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+    pages.push(p);
+  }
   console.log("Both boards ready, starting the local test services");
   if (target === "--emulators") realtime = await startFakeRealtime();
   relay = await startRelay({

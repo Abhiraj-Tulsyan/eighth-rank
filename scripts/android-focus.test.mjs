@@ -28,3 +28,10 @@ test("a phone must already show the app on the first check", async () => {
   );
   assert.equal(windows.length, 1);
 });
+
+test("an Android hang fails even if the app would regain focus next", async () => {
+  const windows = [`mCurrentFocus=Window{90e0846 u0 Application Not Responding: ${pkg}}`, app];
+  const device = { serial: () => "emulator-5584", shell: () => windows.shift() };
+  await assert.rejects(checkAppFocus(device, pkg, "--emulators"), /Android ANR on emulator-5584/);
+  assert.equal(windows.length, 1);
+});

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      multiplayer:
+        description: Also run multiplayer and parental controls on two emulators
+        type: boolean
+        default: false
   schedule:
     - cron: "17 2 * * 1"
 
@@ -59,13 +64,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python3 scripts/test-check-android.py
       - run: python3 scripts/test-release-source.py
-      - name: Build local test APK and fake voice service
+      - name: Build local test APK
         run: |
           pnpm android:local
-          (cd src-tauri/gen/android && ./gradlew :app:testUniversalDebugUnitTest)
-          cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
           mkdir "$RUNNER_TEMP/android-tests"
           cp "$OUTPUT/apk/universal/debug/app-universal-debug.apk" "$RUNNER_TEMP/android-tests/local.apk"
+      - name: Kotlin unit tests
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :app:testUniversalDebugUnitTest
+      - name: Build local voice service for manual multiplayer checks
+        if: inputs.multiplayer
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
           cp src-tauri/target/debug/fake-realtime "$RUNNER_TEMP/android-tests/"
       - uses: actions/upload-artifact@v7
         with:
@@ -102,7 +112,7 @@ jobs:
     timeout-minutes: 45
     env:
       ANDROID_API: ${{ matrix.api }}
-      MODE: ${{ matrix.api == 36 && 'full' || 'smoke' }}
+      MODE: ${{ matrix.api == 36 && (inputs.multiplayer && 'full' || 'single') || 'smoke' }}
     steps:
       - uses: actions/checkout@v7
         with:

@@ -14,6 +14,16 @@ export async function checkAppFocus(device, pkg, target, timeout = 15000) {
   }
   // A cold emulator can report a null or launcher window just after am start -W.
   await expect
-    .poll(focus, { timeout, message: `Waiting for app focus on ${device.serial()}` })
+    .poll(
+      async () => {
+        const current = await focus();
+        assert(
+          !current.includes(`Application Not Responding: ${pkg}`),
+          `Android ANR on ${device.serial()} - ${current}`,
+        );
+        return current;
+      },
+      { timeout, message: `Waiting for app focus on ${device.serial()}` },
+    )
     .toContain(component);
 }
