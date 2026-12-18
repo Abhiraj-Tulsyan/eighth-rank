@@ -18,18 +18,25 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Verify tag against main and both CI runs
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - &verify-checkout
+        uses: actions/checkout@v7
         with:
+          fetch-depth: 0 # Check that the tagged commit is on main.
           persist-credentials: false
-      - run: python3 scripts/check-release-source.py
+      - run: python3 scripts/check-release-source.py --start-build
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -176,7 +183,9 @@ jobs:
     name: Update manifest, checksums and build attestations
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     permissions:
+      actions: read # recheck both main workflows before finalizing the draft
       contents: write # attach latest.json and SHA256SUMS.txt to the release
       id-token: write # sign the attestations
       attestations: write
@@ -185,8 +194,13 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
     steps:
-      # The manifest script, CHANGELOG.md (the update's notes) and the public key.
-      - uses: actions/checkout@v7
+      # Keep this check in the manifest job so rerunning this job alone
+      # also waits for both main workflows and checks the live tag.
+      - *verify-checkout
+      - name: Require successful CI and Android for the tagged main commit
+        run: python3 scripts/check-release-source.py
+      - name: Only finalize an unpublished draft
+        run: test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
