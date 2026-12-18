@@ -165,13 +165,6 @@ export function startAutosave(deps: AutosaveDeps): () => void {
       for (const [serial, job] of pending) {
         pending.delete(serial);
         failed.delete(serial);
-        // A newer save of a reopened game must supersede any old retry, even
-        // if the old save failed while the new one was already queued.
-        if (job.state.savedId !== null) {
-          for (const [other, previous] of failed) {
-            if (previous.state.savedId === job.state.savedId) failed.delete(other);
-          }
-        }
         // Undoing the first move needs an update only if the insert succeeded.
         if (!job.state.game.moves.length && job.state.savedId === null) {
           if (active && useGameStore.getState().gameSerial === serial)
@@ -180,6 +173,11 @@ export function startAutosave(deps: AutosaveDeps): () => void {
         }
         try {
           const id = await save(toGameInput(job.state, job.engine));
+          // Only a successful save can supersede an earlier failed copy.
+          // The reopened position may itself fail and be discarded.
+          for (const [other, previous] of failed) {
+            if (other < serial && previous.state.savedId === id) failed.delete(other);
+          }
           // The queued position may predate the ID assigned by this insert.
           const next = pending.get(serial);
           if (next) next.state = { ...next.state, savedId: id };
