@@ -32,7 +32,7 @@ boot() {
         exit 1
     fi
     emulator -avd "$avd" -port "${serial#emulator-}" -read-only -no-snapshot -no-window \
-        -no-audio -no-boot-anim -gpu swiftshader -feature -Vulkan -accel on -cores 2 -memory 2048 \
+        -no-audio -no-boot-anim -gpu swangle -feature -Vulkan -accel on -cores 2 -memory 2048 \
         > "$work/$serial.log" 2>&1 &
     local pid=$!
     pids+=("$pid")

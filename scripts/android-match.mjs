@@ -29,11 +29,13 @@ if (target === "--emulators") {
   for (const serial of [host, guest]) {
     const shell = (...args) =>
       execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 30000 }).trim();
+    console.log(`Starting the test app on ${serial}`);
     assert.equal(shell("pm", "clear", pkg), "Success");
     shell("pm", "grant", pkg, "android.permission.RECORD_AUDIO");
     shell("am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
   }
 }
+console.log("Connecting to the Android WebViews");
 const devices = await android.devices();
 const forwarded = [];
 let relay;
@@ -60,6 +62,7 @@ try {
       return p;
     }),
   );
+  console.log("Both boards ready, starting the local test services");
   if (target === "--emulators") realtime = await startFakeRealtime();
   relay = await startRelay({
     voice: realtime?.voice,
@@ -70,6 +73,7 @@ try {
     reverse(d, "--no-rebind", forward, `tcp:${relay.port}`);
     forwarded.push(d);
   }
+  console.log("Local relay connected to both devices");
   const [a, b] = pages;
   const snap = (p, name) =>
     target === "--emulators" ? capture(players[pages.indexOf(p)].serial(), p, name) : undefined;
