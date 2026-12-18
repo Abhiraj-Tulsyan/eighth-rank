@@ -33,15 +33,18 @@ relay's tests (also in workerd), Rust tests, Playwright and the real-app tests. 
   instead of the whole suite.
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request.
-The Linux app jobs use two independent machines. One runs the desktop,
-single-game and version checks. The other runs Sessions and voice calls.
-Both must pass the required **Real app (ubuntu-24.04)** check.
+The Linux app jobs use three independent machines. One runs the desktop,
+single-game and version checks. Another runs Sessions and voice calls.
+The third runs the multi-board scenarios. All three must pass the required
+**Real app (ubuntu-24.04)** check.
 
-While [#59](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/59) is open,
-the real-app multi-board suite runs on manual **CI → Run workflow** runs
-and locally. Run just that suite with
+Run just the multi-board suite locally with
 `E2E_ONLINE_SUITE=boards pnpm virtual-audio pnpm e2e:online`.
 Without that variable the local command still runs all five test files.
+To investigate [#59](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/59),
+the suite checks that the pointer reaches Create game and the form closes
+before waiting for a code. A stuck form reports window focus and whether
+a trusted click reached the button.
 
 | | Linux | Windows | macOS |
 |---|---|---|---|

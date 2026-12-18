@@ -5,7 +5,7 @@ on:
   push:
     branches: ["**"]
   pull_request:
-  workflow_dispatch: # Also runs the multi-board scenarios while #59 is under investigation.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -193,9 +193,9 @@ jobs:
     strategy:
       fail-fast: false
       # Separate displays, sound servers and ports. The default local command
-      # still includes all three groups. Restore boards to automatic CI in #59.
+      # still includes all three groups.
       matrix:
-        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["games","sessions","boards"]' || '["games","sessions"]') }}
+        suite: [games, sessions, boards]
     runs-on: ubuntu-24.04
     env:
       CI: "true"
