@@ -1,4 +1,6 @@
 """Verify backup and packaging guards against isolated broken examples."""
+from io import BytesIO
+from zipfile import ZipFile
 import runpy
 import shutil
 import tempfile
@@ -28,6 +30,23 @@ class AndroidChecks(unittest.TestCase):
                 tree.write(path)
                 with self.assertRaisesRegex(ValueError, 'Online reconnect'):
                     checks['check_backup'](main)
+
+    def test_one_puzzle_asset_shared_across_abis(self):
+        for prefix in ('', 'base/'):
+            for case in ('ok', 'missing', 'duplicate', 'different', 'embedded'):
+                with self.subTest(prefix=prefix, case=case), ZipFile(BytesIO(), 'w') as archive:
+                    source = b'test puzzle collection'
+                    if case != 'missing':
+                        archive.writestr(prefix + 'assets/puzzles.tsv.gz', b'wrong' if case == 'different' else source)
+                    if case == 'duplicate':
+                        archive.writestr(prefix + 'assets/extra/puzzles.tsv.gz', source)
+                    archive.writestr(prefix + 'lib/x86_64/libeighth_rank_lib.so',
+                                     b'ELF' + (source if case == 'embedded' else b''))
+                    if case == 'ok':
+                        checks['check_puzzles'](archive, prefix, source)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'puzzle'):
+                            checks['check_puzzles'](archive, prefix, source)
 
     def test_package_metadata_must_match(self):
         config = {'identifier': 'org.example.test', 'version': '1.0.0'}

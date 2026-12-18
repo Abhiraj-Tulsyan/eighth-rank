@@ -80,7 +80,7 @@ pub async fn puzzles_next(
     state: State<'_, AppState>,
     filter: PuzzleFilter,
 ) -> Result<Option<Puzzle>, CommandError> {
-    let store = state.puzzles()?;
+    let store = state.puzzles().await?;
     let db = state.db()?.lock();
     Ok(store
         .as_ref()
@@ -115,7 +115,12 @@ pub async fn games_latest_unfinished(
 /// Every theme of the puzzle set and how many puzzles have it.
 #[tauri::command]
 pub async fn puzzles_themes(state: State<'_, AppState>) -> Result<Vec<ThemeCount>, CommandError> {
-    Ok(state.puzzles()?.as_ref().expect("opened above").themes()?)
+    Ok(state
+        .puzzles()
+        .await?
+        .as_ref()
+        .expect("opened above")
+        .themes()?)
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -136,16 +141,10 @@ pub async fn puzzles_stats(
     state: State<'_, AppState>,
     levels: Vec<RatingRange>,
 ) -> Result<Vec<LevelStats>, CommandError> {
-    let solved_ratings = {
-        let ids = db_puzzles::solved_ids(&state.db()?.lock())?;
-        state
-            .puzzles()?
-            .as_ref()
-            .expect("opened above")
-            .ratings_of(&ids)?
-    };
-    let store = state.puzzles()?;
+    let ids = db_puzzles::solved_ids(&state.db()?.lock())?;
+    let store = state.puzzles().await?;
     let store = store.as_ref().expect("opened above");
+    let solved_ratings = store.ratings_of(&ids)?;
     levels
         .iter()
         .map(|l| {
@@ -273,7 +272,8 @@ pub async fn puzzles_round(
     filter: RoundFilter,
 ) -> Result<PuzzleRound, CommandError> {
     Ok(state
-        .puzzles()?
+        .puzzles()
+        .await?
         .as_ref()
         .expect("opened above")
         .round(&filter)?)

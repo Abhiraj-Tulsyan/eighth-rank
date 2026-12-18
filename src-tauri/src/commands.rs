@@ -73,7 +73,9 @@ impl AppState {
     }
 
     /// The puzzle store, built from the bundled set on first use.
-    fn puzzles(&self) -> Result<std::sync::MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
+    async fn puzzles(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
         let mut guard = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             let path = self.data_dir.join(crate::puzzles::STORE_FILE_NAME);

@@ -1,11 +1,12 @@
 //! Android app, with an optional loopback relay for debug builds.
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Arc;
 
 use tauri::Manager;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::db::{self, Db};
-use crate::error::CommandError;
+use crate::error::{AppError, CommandError};
 use crate::puzzles::{PuzzleStore, STORE_FILE_NAME};
 
 #[path = "offline.rs"]
@@ -144,7 +145,7 @@ pub struct AppState {
     classroom: crate::online::classroom::Classroom,
     db: Result<Db, CommandError>,
     puzzle_path: PathBuf,
-    puzzle_store: Mutex<Option<PuzzleStore>>,
+    puzzle_store: Arc<Mutex<Option<PuzzleStore>>>,
 }
 
 impl AppState {
@@ -152,15 +153,24 @@ impl AppState {
         self.db.as_ref().map_err(Clone::clone)
     }
 
-    fn puzzles(&self) -> Result<MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
-        let mut store = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
-        if store.is_none() {
-            *store = Some(PuzzleStore::open_bytes(
-                &self.puzzle_path,
-                include_bytes!("../resources/puzzles.tsv.gz"),
-            )?);
+    async fn puzzles(&self) -> Result<OwnedMutexGuard<Option<PuzzleStore>>, CommandError> {
+        let mut store = self.puzzle_store.clone().lock_owned().await;
+        if store.is_some() && self.puzzle_path.is_file() {
+            return Ok(store);
         }
-        Ok(store)
+        // The APK is read and SQLite built on a blocking thread. Keep the lock
+        // there even if the requesting page closes so concurrent requests cannot
+        // race the same .building file. An evicted index may still have an open FD.
+        let path = self.puzzle_path.clone();
+        tokio::task::spawn_blocking(move || {
+            *store = None;
+            let apk = std::env::var_os("EIGHTH_RANK_BASE_APK")
+                .ok_or_else(|| AppError::NotFound("Android package".into()))?;
+            *store = Some(PuzzleStore::open_apk(&path, &PathBuf::from(apk))?);
+            Ok(store)
+        })
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::other(e)))?
     }
 }
 
@@ -242,7 +252,7 @@ pub fn run() {
                 classroom: Default::default(),
                 db,
                 puzzle_path: app.path().app_cache_dir()?.join(STORE_FILE_NAME),
-                puzzle_store: Mutex::new(None),
+                puzzle_store: Default::default(),
             });
             Ok(())
         })

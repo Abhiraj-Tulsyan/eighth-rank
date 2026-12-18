@@ -8,6 +8,7 @@ import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        android.system.Os.setenv("EIGHTH_RANK_BASE_APK", applicationInfo.sourceDir, true)
         android.system.Os.setenv("EIGHTH_RANK_NATIVE_LIBRARY_DIR", applicationInfo.nativeLibraryDir, true)
         android.system.Os.setenv("EIGHTH_RANK_ANDROID_VERSION", android.os.Build.VERSION.RELEASE, true)
         if (BuildConfig.DEBUG) {

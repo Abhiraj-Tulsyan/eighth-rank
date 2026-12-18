@@ -26,6 +26,7 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    sourceSets.getByName("main").assets.srcDir("../../../resources")
     sourceSets.getByName("main").jniLibs.srcDir("../../../target/android-stockfish/19/jniLibs")
     packaging {
         // Android must install the UCI executable into nativeLibraryDir.

@@ -136,7 +136,11 @@ The phone starts at depth 9 with two engine lines. You can choose a depth
 from 5 to 15 and one to three lines. Older four- or five-line settings open
 with three lines.
 The Android puzzle screen is for practice. Puzzle creation and personal
-collections remain available on desktop.
+collections remain available on desktop. Both Android architectures read one
+shared `assets/puzzles.tsv.gz` from the base APK. Puzzle practice and Learn
+rebuild the disposable `cache/puzzles.db` index offline on first use, after
+cache eviction and when the bundled set changes. Solved progress lives in
+the separate user database.
 
 ## Matching a phone screen
 

@@ -939,6 +939,40 @@ await exercise("Draws keep the next step within reach in long lessons", async ({
     await click("Back to the lessons");
   }
 });
+await exercise(
+  "puzzle cache eviction preserves progress and personal puzzles",
+  async ({ p, click, restart }) => {
+    const saved = await p.evaluate(async () => {
+      const api = window.__TAURI_INTERNALS__;
+      const puzzle = await api.invoke("puzzles_next", {
+        filter: { minRating: 1000, maxRating: 1399, themes: [], seed: 0 },
+      });
+      await api.invoke("puzzles_record", { puzzleId: puzzle.id, solved: true });
+      return api.invoke("custom_puzzles_create", {
+        puzzle: {
+          name: "Mate on f7",
+          fen: "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+          solution: { v: 1, line: ["h5f7"] },
+          note: "",
+        },
+      });
+    });
+    // Android may evict the cache while SQLite still has an open handle.
+    // Delete only the disposable index, never the user database.
+    shell("run-as", pkg, "rm", "cache/puzzles.db");
+    await click("Puzzles");
+    const stats = p.getByTestId("puzzle-stats");
+    await expect(stats).toHaveText(/^1 \/ .+ solved$/, { timeout: 90000 });
+    assert(Number(shell("run-as", pkg, "stat", "-c", "%s", "cache/puzzles.db")) > 0);
+    const expected = await stats.innerText();
+    const restored = await restart();
+    await restored.getByRole("button", { name: "Puzzles", exact: true }).click();
+    await expect(restored.getByTestId("puzzle-stats")).toHaveText(expected, { timeout: 30000 });
+    const personal = await restored.evaluate(() => window.__TAURI_INTERNALS__.invoke("custom_puzzles_list"));
+    assert.deepEqual(personal, [saved]);
+    return restored;
+  },
+);
 await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, button }) => {
   await click("Puzzles");
   await expect(button("Hint")).toBeEnabled({ timeout: 60000 });

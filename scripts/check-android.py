@@ -43,6 +43,17 @@ def check_metadata(direct, play, config):
                 raise ValueError(f'Packaged manifest missing {attr}')
 
 
+def check_puzzles(archive, prefix, source):
+    asset = prefix + 'assets/puzzles.tsv.gz'
+    if [name for name in archive.namelist() if name.endswith('/puzzles.tsv.gz')] != [asset]:
+        raise ValueError('Expected one shared puzzle asset')
+    if archive.read(asset) != source:
+        raise ValueError('Unexpected puzzle data')
+    for name in archive.namelist():
+        if name.endswith('/libeighth_rank_lib.so') and source in archive.read(name):
+            raise ValueError(f'Duplicate puzzle data in {name}')
+
+
 def check_packages(apk, bundle, bundletool):
     direct_manifest = subprocess.check_output(['apkanalyzer', 'manifest', 'print', apk])
     play_manifest = subprocess.check_output(['java', '-jar', bundletool, 'dump', 'manifest', '--bundle=' + bundle])
@@ -50,6 +61,10 @@ def check_packages(apk, bundle, bundletool):
     check_metadata(ET.fromstring(direct_manifest), ET.fromstring(play_manifest), config)
     print('PASS Android package ID, version, version code and backup references', config['version'])
     with ZipFile(apk) as direct, ZipFile(bundle) as play:
+        source = (MAIN.parents[4] / 'resources/puzzles.tsv.gz').read_bytes()
+        check_puzzles(direct, '', source)
+        check_puzzles(play, 'base/', source)
+        print('PASS One shared Android puzzle asset', hashlib.sha256(source).hexdigest())
         for arch in ('arm64-v8a', 'x86_64'):
             for lib in ('libeighth_rank_lib.so', 'libstockfish.so'):
                 name = f'lib/{arch}/{lib}'
