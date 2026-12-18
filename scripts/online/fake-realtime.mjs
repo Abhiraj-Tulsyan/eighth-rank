@@ -12,7 +12,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { stopGroup } from "./processes.mjs";
+import { recordGroup, stopGroup } from "./processes.mjs";
 import { ROOT } from "./relay.mjs";
 
 export const FAKE_REALTIME_BINARY = join(
@@ -55,6 +55,7 @@ export async function startFakeRealtime({ binary = FAKE_REALTIME_BINARY, limitGb
     stdio: ["ignore", "pipe", "inherit"],
     detached: process.platform !== "win32",
   });
+  recordGroup(child.pid);
   const lines = createInterface({ input: child.stdout });
   const first = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("fake-realtime did not start in 30 s")), 30_000);

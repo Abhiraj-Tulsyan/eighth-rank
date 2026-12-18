@@ -97,18 +97,8 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        // Running a file just written can fail with "Text file busy" (ETXTBSY)
-        // while another test thread is starting a process: its child holds our
-        // write handle until it execs. Wait (a probe run, not logged) until the
-        // script runs, so the test itself never meets that race.
-        for _ in 0..200 {
-            match Command::new(&program).env("FAKE_PROBE", "1").status() {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(std::time::Duration::from_millis(5))
-                }
-                _ => break,
-            }
-        }
+        // A file just written can be "busy" while another test thread starts a process.
+        crate::test_scripts::wait_until_runnable(&program);
         (program.display().to_string(), log)
     }
 

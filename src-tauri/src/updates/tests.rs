@@ -922,11 +922,9 @@ fn the_same_or_an_older_version_is_up_to_date() {
 #[test]
 fn no_internet_is_unreachable_not_an_error() {
     // A port where nothing listens: the connection is refused, as when offline.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Port 1: nothing listens there and only root may open it, so it is refused, and no other test
+    // thread can take it (a port freed by this test could be handed to another test's server).
+    let port = 1;
     let app = app_checking(&format!("http://127.0.0.1:{port}/latest.json"), &Key::new());
     assert!(matches!(
         app.check().unwrap(),
@@ -2028,11 +2026,9 @@ fn online_play_needs_the_newest_version_and_github_to_answer() {
     );
     assert_eq!(app.invoke("online_gate", json!({})).unwrap()["kind"], "ok");
     // GitHub cannot be reached: refused (the owner's decision 3).
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Port 1: nothing listens there and only root may open it, so it is refused, and no other test
+    // thread can take it (a port freed by this test could be handed to another test's server).
+    let port = 1;
     let app = app_checking(&format!("http://127.0.0.1:{port}/latest.json"), &Key::new());
     let gate = decide(app.check());
     assert!(matches!(gate, OnlineGate::Unreachable { .. }), "{gate:?}");

@@ -607,12 +607,9 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_a_lost_connection() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Port 1: nothing listens there and only root may open it, so it is refused, and no other test
+        // thread can take it (a port freed by this test could be handed to another test's server).
+        let port = 1;
         let mut link = connector().connect(&format!("ws://127.0.0.1:{port}/v1/join/00000"));
         assert_eq!(
             link.rx.recv().await,

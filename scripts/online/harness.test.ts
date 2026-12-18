@@ -19,6 +19,7 @@ import {
 import { HELP, requestFor, summary } from "./chaos.mjs";
 import { normalFaults } from "./chaos-proxy.mjs";
 import { codeValid, codeValues, wrongCodeFor } from "./codes.mjs";
+import { GROUPS_FILE_ENV, groupMembers, startGroup, stopRecordedGroups } from "./processes.mjs";
 import { devConfig, RELAY_DIR, readVoiceKeys, voiceVars, wranglerEnv } from "./relay.mjs";
 import { onlineTestFiles } from "./suites.mjs";
 
@@ -338,4 +339,39 @@ describe("voice settings for the local relay", () => {
     for (const name of ["REALTIME_APP_ID", "REALTIME_APP_SECRET", "VOICE_MONTHLY_LIMIT_GB"])
       expect(vars).not.toMatch(new RegExp(`^${name}\\s*=`, "m"));
   });
+});
+
+describe("what a test run leaves running", () => {
+  it.runIf(process.platform !== "win32")(
+    "every group a test starts is noted, and the run stops the ones still running at its end",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "eighth-rank-groups-"));
+      const file = join(dir, "groups");
+      vi.stubEnv(GROUPS_FILE_ENV, file);
+      try {
+        // A driver a test never got to stop (the run was interrupted), and one it did stop.
+        const left = startGroup("sleep", ["60"], { stdio: "ignore" });
+        const stopped = startGroup("sleep", ["60"], { stdio: "ignore" });
+        expect(readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number)).toEqual([
+          left.pid,
+          stopped.pid,
+        ]);
+        process.kill(-(stopped.pid as number), "SIGKILL");
+        await new Promise<void>((done) => stopped.once("exit", () => done()));
+
+        expect(stopRecordedGroups(file)).toEqual([left.pid]);
+        await new Promise<void>((done) =>
+          left.exitCode !== null || left.signalCode ? done() : left.once("exit", () => done()),
+        );
+        expect(left.signalCode).toBe("SIGKILL");
+        if (process.platform === "linux") expect(groupMembers(left.pid as number)).toEqual([]);
+        // Nothing is left to stop the second time, and no file means nothing to do.
+        expect(stopRecordedGroups(file)).toEqual([]);
+        expect(stopRecordedGroups(undefined)).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
