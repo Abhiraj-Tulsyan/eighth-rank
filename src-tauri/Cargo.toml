@@ -48,6 +48,7 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-opener = "=2.7.3"
 ureq = "3"
+semver = "1"
 # Voice calls in online games (src/online/call.rs, media.rs): the `talk`
 # crate (crates/talk; docs/voice-channel-plan.md) carries the audio, end to
 # end encrypted, through Cloudflare Realtime SFU. It knows nothing of chess.

@@ -43,18 +43,39 @@ fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, C
     Ok(PathBuf::from(dir).join("libstockfish.so"))
 }
 
-struct PlayUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
+struct AndroidUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[tauri::command]
-async fn play_update(
-    updates: tauri::State<'_, PlayUpdates>,
+async fn android_update(
+    app: tauri::AppHandle,
+    updates: tauri::State<'_, AndroidUpdates>,
     install: bool,
 ) -> Result<String, String> {
-    updates
+    use crate::online::android_release;
+    use tauri_plugin_opener::OpenerExt;
+    if cfg!(debug_assertions) {
+        return Ok("preview".into());
+    }
+    if !install {
+        let latest = local::latest_version(&app).await?;
+        return Ok(
+            if android_release::update_available(&app.package_info().version, &latest) {
+                "available"
+            } else {
+                "current"
+            }
+            .into(),
+        );
+    }
+    let installer: String = updates
         .0
-        .run_mobile_plugin_async(if install { "install" } else { "check" }, ())
+        .run_mobile_plugin_async("installer", ())
         .await
-        .map_err(|_| "Google Play could not check for updates.".into())
+        .map_err(|_| "Could not identify the installer.")?;
+    app.opener()
+        .open_url(android_release::update_page(&installer), None::<&str>)
+        .map_err(|_| "Could not open the update page.")?;
+    Ok("available".into())
 }
 
 struct Documents(tauri::plugin::PluginHandle<tauri::Wry>);
@@ -141,9 +162,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("playupdates")
+            tauri::plugin::Builder::<tauri::Wry>::new("androidupdates")
                 .setup(|app, api| {
-                    app.manage(PlayUpdates(api.register_android_plugin(
+                    app.manage(AndroidUpdates(api.register_android_plugin(
                         "org.eighthrank.chess",
                         "UpdatesPlugin",
                     )?));
@@ -228,7 +249,7 @@ pub fn run() {
                     error_report_forget,
                     user_report_about,
                     open_link,
-                    play_update,
+                    android_update,
                     import_pgn,
                     export_pgn,
                     speak_move,

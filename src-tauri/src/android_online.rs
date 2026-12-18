@@ -4,30 +4,34 @@ use crate::online::{runner::Env, transport::WsConnector};
 use std::sync::Arc;
 use tauri::Manager;
 
-// Only a debug build with the loopback relay can skip the release check.
-async fn require_current<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Result<(), String> {
-    #[cfg(feature = "online-test")]
-    return Ok(());
+use crate::online::android_release;
 
-    #[cfg(not(feature = "online-test"))]
-    {
-        use crate::online::android_release;
-        let version = _app.package_info().version.to_string();
-        let endpoint = _app
-            .config()
-            .plugins
-            .0
-            .get("updater")
-            .and_then(|config| config["endpoints"][0].as_str())
-            .filter(|url| url.starts_with("https://"))
-            .ok_or(android_release::UNAVAILABLE)?
-            .to_owned();
-        tauri::async_runtime::spawn_blocking(move || {
-            android_release::require_current(&version, &endpoint)
-        })
-        .await
-        .map_err(|_| android_release::UNAVAILABLE)?
+pub(super) async fn latest_version<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<semver::Version, String> {
+    let version = app.package_info().version.to_string();
+    let endpoint = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config["endpoints"][0].as_str())
+        .filter(|url| url.starts_with("https://"))
+        .ok_or(android_release::UNAVAILABLE)?
+        .to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        android_release::latest_version(&version, &endpoint)
+    })
+    .await
+    .map_err(|_| android_release::UNAVAILABLE)?
+}
+
+// Only a debug build with the loopback relay can skip the release check.
+async fn require_current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
+    if cfg!(feature = "online-test") {
+        return Ok(());
     }
+    android_release::require_current(&app.package_info().version, &latest_version(app).await?)
 }
 
 #[tauri::command]

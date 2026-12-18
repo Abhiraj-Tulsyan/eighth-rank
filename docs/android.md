@@ -75,8 +75,15 @@ The local build uses a loopback relay on port 18427 and skips the release
 check. Without the test feature, Android checks the installed version against
 the same GitHub `latest.json` as desktop before creating or joining an online
 game or joining a class. Mismatched versions and failed checks block new
-connections. Offline play stays available. Play users can check for a store
-update in Settings. APK users install the matching signed APK manually. Use
+connections. Offline play stays available. Settings checks the same GitHub release.
+**Update** opens Google Play for Play installations and the GitHub release
+page for direct APK installations. The user decides when to install it.
+
+Android excludes the Online reconnect files in `online-games/` from cloud
+backup and device transfers. A new phone cannot resume an active seat from
+those files. Regular saved games and settings keep their usual backup rules.
+
+Use
 `pnpm android:debug` to check that configuration compiles. Always rebuild
 with `pnpm android:local` before testing against a local Worker.
 
