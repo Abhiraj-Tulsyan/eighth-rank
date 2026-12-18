@@ -97,6 +97,21 @@ class MoveSpeechQueueTest {
         assertEquals(listOf("e4" to Result.TIMEOUT, "e5" to Result.DONE), results)
     }
 
+    @Test fun nextMoveSkipsAStalledVoiceAndDropsOldReplies() = with(Fixture()) {
+        read("e4")
+        queue.ready(id, 2)
+        val old = id
+        read("e5")
+        timers.single().run()
+        read("Nf3")
+        queue.ready(id, 2)
+        queue.finished(old, true)
+        queue.finished(id, true)
+        assertEquals(listOf("e4" to 0, "Nf3" to 1), calls)
+        assertEquals(listOf("e4" to Result.TIMEOUT, "e5" to Result.TIMEOUT, "Nf3" to Result.DONE), results)
+        assertTrue(timers.isEmpty())
+    }
+
     @Test fun stopSettlesEachRequestOnceWithoutAWarning() = with(Fixture()) {
         read("d4")
         queue.ready(id, 1)

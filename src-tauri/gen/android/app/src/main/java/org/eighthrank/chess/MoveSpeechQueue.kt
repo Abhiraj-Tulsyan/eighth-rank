@@ -55,6 +55,7 @@ internal class MoveSpeechQueue(
     fun ready(id: String, count: Int) {
         if (!isCurrent(id)) return
         voices = count
+        if (voice >= count) voice = 0
         speakNext()
     }
 
@@ -81,7 +82,8 @@ internal class MoveSpeechQueue(
 
     fun close(result: Result = Result.DONE) {
         clearDeadline()
-        voice = 0
+        // Skip a voice that accepted a move but never called back.
+        voice = if (result == Result.TIMEOUT && voices > 0) (voice + 1) % voices else 0
         voices = 0
         engine.shutdown()
         while (moves.isNotEmpty()) moves.removeFirst().second(result)

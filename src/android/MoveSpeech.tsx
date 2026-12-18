@@ -25,6 +25,7 @@ export function MoveSpeech({
 }) {
   const previous = useRef(game.moves.length);
   const failed = useRef(false);
+  const warned = useRef(false);
   useEffect(() => {
     const last = previous.current;
     previous.current = game.moves.length;
@@ -36,6 +37,8 @@ export function MoveSpeech({
       if (failed.current) return;
       // A timeout drops stale announcements. Retry with the next new move.
       if (error !== "timeout") failed.current = true;
+      if (warned.current) return;
+      warned.current = true;
       notifications.show({
         id: "offline-voice",
         message: "Offline voice unavailable. Moves will still appear on the board.",

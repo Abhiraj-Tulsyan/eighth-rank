@@ -1,3 +1,4 @@
+import { notifications } from "@mantine/notifications";
 import { act, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { type Game, newGame, playUci } from "@/features/game/game";
@@ -59,4 +60,26 @@ it("restarts speech on the next move after an Android timeout", async () => {
   await act(async () => app.rerender(show(one)));
   await act(async () => app.rerender(show(play(one, "e7e5"))));
   expect(say.mock.calls.map(([text]) => text)).toEqual(["White e 4", "Black e 5"]);
+});
+it("warns once when several moves time out and still tries the next move", async () => {
+  const notice = vi.spyOn(notifications, "show").mockReturnValue("offline-voice");
+  try {
+    const say = vi
+      .fn()
+      .mockRejectedValueOnce("timeout")
+      .mockRejectedValueOnce("timeout")
+      .mockResolvedValue(undefined);
+    const stop = vi.fn();
+    const show = (game: Game) => <MoveSpeech game={game} say={say} stop={stop} />;
+    let game = newGame();
+    const app = renderWithMantine(show(game));
+    for (const move of ["e2e4", "e7e5", "g1f3"]) {
+      game = play(game, move);
+      await act(async () => app.rerender(show(game)));
+    }
+    expect(say).toHaveBeenCalledTimes(3);
+    expect(notice).toHaveBeenCalledOnce();
+  } finally {
+    notice.mockRestore();
+  }
 });
