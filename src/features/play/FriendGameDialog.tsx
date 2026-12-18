@@ -1,11 +1,12 @@
 import { Button, Group, Modal, Stack, Switch } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { FriendGameSettings } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { choiceFor, controlFor, TimeControlTiles } from "./TimeControlTiles";
 
 export interface FriendGameDialogProps {
   opened: boolean;
+  resume?: ReactNode;
   onClose(): void;
   onStart(settings: FriendGameSettings): void;
 }
@@ -15,7 +16,7 @@ export interface FriendGameDialogProps {
  * of their own, or no clock) and whether the board turns for each player. The
  * choices are remembered.
  */
-export function FriendGameDialog({ opened, onClose, onStart }: FriendGameDialogProps) {
+export function FriendGameDialog({ opened, onClose, onStart, resume }: FriendGameDialogProps) {
   const saved = useSettingsStore((s) => s.settings);
   const update = useSettingsStore((s) => s.update);
   const [choice, setChoice] = useState(() => choiceFor(saved.friendTimeControl));
@@ -48,6 +49,7 @@ export function FriendGameDialog({ opened, onClose, onStart }: FriendGameDialogP
   return (
     <Modal opened={opened} onClose={onClose} title="Play a friend here" centered size="md">
       <Stack gap="md">
+        {resume}
         <TimeControlTiles
           choice={choice}
           onChoice={setChoice}

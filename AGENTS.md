@@ -7,3 +7,7 @@ Run this review when preparing or updating a pull request. Group related edits i
 3. Use `verification-before-completion` to run the relevant checks on the final revision. Record the commands, results, skips and outstanding CI jobs. Distinguish local results from GitHub results and check the commit SHA.
 
 When a named skill is unavailable, follow the corresponding steps above. Keep signing keys and live services out of emulator tests.
+
+## Android
+
+Use the `eighth-rank-android` skill when available and follow [the Android guide](docs/android.md). Build the APK and AAB from one source revision. Both use the same age question, parental controls, app features and version. Keep distribution differences in packaging, signing and delivery.

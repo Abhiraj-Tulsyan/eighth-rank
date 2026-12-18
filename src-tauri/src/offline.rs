@@ -54,11 +54,13 @@ pub async fn games_list(
     limit: u32,
     offset: u32,
     search: Option<String>,
+    opponent: Option<games::GameOpponent>,
 ) -> Result<Vec<games::GameSummary>, CommandError> {
     Ok(games::list(
         &state.db()?.lock(),
         limit,
         offset,
+        opponent,
         search.as_deref(),
     )?)
 }
@@ -105,8 +107,9 @@ pub async fn puzzles_record(
 #[tauri::command]
 pub async fn games_latest_unfinished(
     state: State<'_, AppState>,
+    opponent: Option<games::GameOpponent>,
 ) -> Result<Option<games::GameRecord>, CommandError> {
-    Ok(games::latest_unfinished(&state.db()?.lock())?)
+    Ok(games::latest_unfinished(&state.db()?.lock(), opponent)?)
 }
 
 /// Every theme of the puzzle set and how many puzzles have it.

@@ -509,7 +509,7 @@ function Session() {
     <SegmentedControl<Tab>
       size="xs"
       mx="auto"
-      styles={mobile ? undefined : { label: { paddingInline: 14 } }}
+      styles={mobile ? undefined : { label: { paddingInline: 12 } }}
       aria-label="Session mode"
       value={puzzles ? "puzzles" : tab}
       onChange={(value) => {

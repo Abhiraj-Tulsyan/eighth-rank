@@ -39,9 +39,36 @@
   padding-block: 12px;
   background: var(--mantine-color-body);
 }
+.gameFilters {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 0.85fr;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.gameFilters button {
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  border: none;
+  min-height: 44px;
+  padding: 0;
+}
+.gameFilters span {
+  display: block;
+  line-height: 30px;
+  border-radius: 7px;
+}
+.gameFilters button[aria-pressed="true"] span {
+  color: var(--mantine-color-teal-light-color);
+  background: var(--mantine-color-teal-light);
+}
 .saved h2 {
   font-size: 20px;
-  margin: 0 0 8px;
+  margin: 0;
 }
 
 /* Includes buttons in dialogs rendered outside the main application. */

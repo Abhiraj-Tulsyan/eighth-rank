@@ -10,26 +10,36 @@ Windows, macOS or Linux. Android students can switch boards, play an
 assigned colour, solve puzzles and follow published scores. A student's
 individual attempts, mistakes, hints and time remain private to the teacher.
 
-Build the two Android distributions separately. The Google Play build
-asks once whether the player is 13 or older. Players under 13 see a safety
-reminder before first going online. A parent can allow chat and voice calls
-in Settings using a local six-digit PIN. The app stores a salted verifier
-and the preference in the existing settings table. On a shared phone the
-choice applies to all users of the installation.
+## One Android app for both downloads
+
+The direct APK and Google Play bundle use the same source revision, package ID,
+version, version code and features. Keep product decisions in the common Android
+app. Packaging, signing and the installation or update mechanism can differ.
+
+Every fresh installation asks **Are you 13 or older?** once. The app stores
+the answer on the device. Players aged 13 and up skip parental controls.
+Younger players see a safety reminder before going online. A parent can
+enable Chat and Talk or turn them off again in **Settings → Parent controls**
+with a six-digit PIN. The app saves a salted verifier. These choices apply to
+everyone sharing that installation and persist across restarts.
+
+Build both release packages together from a clean checkout.
 
 ```sh
-pnpm tauri android build --apk --target aarch64 x86_64 --ci
-VITE_ANDROID_PLAY=1 pnpm tauri android build --aab --target aarch64 x86_64 --ci
+pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
 ```
 
-For the Play-specific test, install the APK from
-`VITE_ANDROID_PLAY=1 pnpm android:local` on the disposable emulators on
-ports 5582 and 5584. Build the local fake voice service as described below.
-Run `node scripts/android-family.mjs`. It clears both debug profiles,
-checks both age paths and uses the local relay to test invitations and calls.
+Sign outside the source tree. Verify the APK against the existing direct-download
+certificate and verify the AAB with the Play upload certificate. Check that both
+packages contain identical app and Stockfish libraries for each ABI. Record the
+Android source commit with the release. Keep private keys, passwords and the
+Play bundle out of public downloads. Attach the signed APK, corresponding
+Stockfish source archive and Android checksums to the GitHub draft.
 
-Sign the APK and Play upload bundle separately outside the source tree.
-Verify the APK signature and signer before distributing it.
+For parental-control tests, install the same `pnpm android:local` APK on
+both disposable emulators. Build the local voice service as described below
+and run `node scripts/android-family.mjs`. The test clears both profiles,
+checks both age paths and uses a local relay for invitations and calls.
 
 ## Shared code
 
@@ -82,6 +92,24 @@ Analysis closes. Repeated builds reuse the two binaries in
 a fresh build. Include corresponding engine source, network, licences and
 build instructions when distributing APKs.
 
+## Local Play
+
+Play starts on a fresh practice board. You can move both colours there without
+saving a game. Choose Computer or Friend to start a match. Home asks before you
+leave an unfinished game, even before the first move. A game with no moves
+is discarded. After the first move, Go Home waits for the save to finish.
+From practice, tap the same mode and choose **Continue** for its most recently
+played unfinished game. **Start game** keeps previous games in **Games**.
+A timed Friend game resumes from the clock values at the last saved move.
+
+In **Games**, tap **Computer**, **Local Friend** or **Online** to filter the
+list. Tap the active filter again for all games. Search works within the filter.
+Open an older local game labelled **Continue** to resume it.
+
+Only a live match at its latest position allows resignation. In Computer games,
+Take back also requires a live position. After a game, **Analyse** opens its
+moves in Analysis without running a full-game scan.
+
 ## Blindfold and speech
 
 In a computer game, tap **Blindfold** to hide the pieces. Tap two squares
@@ -122,19 +150,18 @@ that emulator and choose the original navigation mode in Android Settings.
 
 ## GitHub Actions
 
-[Android](../.github/workflows/android.yml) runs Play, restore and Stockfish on
-one API 36 emulator for ordinary branch pushes. PRs, release branches and
-manual runs use the full suite. The release branch push covers its PR once.
-The full run builds ARM64 and x86-64 debug code, tests two x86-64 emulators
-against a local Worker and local voice service, runs the UI cases and
-installs a separate Play debug build for parental controls. The workflow
-has read-only repository access and uses no release keys.
+[Android](../.github/workflows/android.yml) runs the complete single-device
+suite on a fresh Android 16 emulator. This includes real touch input, Play,
+restore, Stockfish, lessons, puzzles and saved games. Use
+`bash scripts/android-emulators.sh single /path/to/local.apk` to reproduce it.
 
-To reproduce it, build the debug APKs with the workflow commands and run
-`bash scripts/android-emulators.sh full /path/to/local.apk /path/to/play.apk`
-or `bash scripts/android-emulators.sh smoke /path/to/local.apk`. The launcher
-creates a fresh AVD and refuses occupied ports. Set `ANDROID_TEST_SERIAL`
-and `ANDROID_PEER_SERIAL` to two free emulator serials to change ports.
+Before release, run `bash scripts/android-emulators.sh full /path/to/local.apk`
+locally for two-device multiplayer, calls, chat and parental controls as well.
+For GitHub diagnostics, select **Run workflow** and enable **Also run multiplayer
+and parental controls on two emulators**. These tests use a local relay and
+voice service without signing keys. Use `smoke` for Play, restore and Stockfish.
+The launcher creates a fresh AVD and refuses occupied ports. Set
+`ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
 
@@ -150,7 +177,7 @@ voice for the optional speech output check.
   `ANDROID_TEST_SERIAL` to target another test emulator. The suite uses
   touches, drags and restarts to check local play, analysis, puzzles,
   all Learn menus, saved progress, settings, report previews and Blindfold.
-  It also exercises clocks, PGN files, game deletion and Coach review.
+  It also exercises clocks, PGN files, game deletion and opening completed games in Analysis.
   Set `ANDROID_LEARN_TOUR=1` to include the extended lesson tour.
   Set `ANDROID_REQUIRE_TTS=1` on the test image to require two completed
   move announcements with microphone permission denied. Other images

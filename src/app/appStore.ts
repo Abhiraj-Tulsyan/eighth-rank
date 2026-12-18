@@ -50,7 +50,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       set({ engines });
       const engine = engines.find((e) => e.isBundled) ?? engines[0];
       if (engine) void useEngineStore.getState().start(engine.id, engine.name);
-      const unfinished = await commands.gamesLatestUnfinished();
+      const unfinished = await commands.gamesLatestUnfinished(null);
       // Only games against the computer are resumed (the free board starts empty).
       if (unfinished && unfinished.mode === "vs_engine") {
         try {

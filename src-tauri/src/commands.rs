@@ -1126,6 +1126,39 @@ mod ipc_tests {
     }
 
     #[test]
+    fn continue_with_a_friend_never_offers_a_computer_game_or_a_finished_game() {
+        let app = app();
+        let mut game = json!({
+            "id": null, "status": "in_progress", "mode": "vs_engine", "white": "You",
+            "black": "Stockfish", "engineSetupJson": null, "startFen": null,
+            "pgn": "1. e4 *", "result": "*", "termination": null, "plyCount": 1
+        });
+        let save = |g: &Value| invoke(&app, "games_save", json!({"input":g})).unwrap();
+        let latest =
+            |mode: &str| invoke(&app, "games_latest_unfinished", json!({"opponent":mode})).unwrap();
+        let computer = save(&game);
+        let friends = invoke(
+            &app,
+            "games_list",
+            json!({"limit":1, "offset":0, "opponent":"friend"}),
+        )
+        .unwrap();
+        assert_eq!(friends, json!([]));
+        assert_eq!(latest("friend"), Value::Null);
+        game["mode"] = json!("two_player");
+        game["engineSetupJson"] = json!(r#"{"opponent":"friend"}"#);
+        let friend = save(&game);
+        assert_eq!(latest("friend")["id"], friend);
+        assert_eq!(latest("computer")["id"], computer);
+        game["id"] = friend;
+        game["status"] = json!("finished");
+        game["result"] = json!("1-0");
+        game["pgn"] = json!("1. e4 1-0");
+        save(&game);
+        assert_eq!(latest("friend"), Value::Null);
+    }
+
+    #[test]
     fn games_are_saved_listed_continued_and_deleted_through_ipc() {
         let app = app();
         let game = json!({

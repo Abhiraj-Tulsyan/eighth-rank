@@ -318,14 +318,47 @@ pub fn get(conn: &Connection, id: &str) -> AppResult<GameRecord> {
         .ok_or_else(|| AppError::NotFound(format!("game {id}")))
 }
 
-/// The most recently played unfinished game against the computer, if any
-/// (the one the app continues at start). Other unfinished games, such as an
-/// online game, never hide it.
-pub fn latest_unfinished(conn: &Connection) -> AppResult<Option<GameRecord>> {
+#[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum GameOpponent {
+    Computer,
+    Friend,
+    Online,
+}
+
+impl GameOpponent {
+    // Only fixed predicates are interpolated. Search text is always bound separately.
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::Computer => "mode = 'vs_engine' AND online_game_id IS NULL",
+            Self::Friend => {
+                "mode = 'two_player' AND online_game_id IS NULL AND json_extract(engine_setup, '$.opponent') = 'friend'"
+            }
+            Self::Online => "online_game_id IS NOT NULL",
+        }
+    }
+}
+
+/// Desktop startup defaults to the last computer game. Android explicitly
+/// asks for a local opponent. Online games reconnect through the relay.
+pub fn latest_unfinished(
+    conn: &Connection,
+    opponent: Option<GameOpponent>,
+) -> AppResult<Option<GameRecord>> {
+    let filter = match opponent {
+        None => "mode = 'vs_engine'",
+        Some(GameOpponent::Online) => return Ok(None),
+        Some(mode) => mode.predicate(),
+    };
+    let moves = if opponent.is_some() {
+        "AND ply_count > 0"
+    } else {
+        ""
+    };
     Ok(conn
         .query_row(
             &format!(
-                "{RECORD} WHERE status = 'in_progress' AND mode = 'vs_engine' ORDER BY updated_at DESC, id DESC LIMIT 1"
+                "{RECORD} WHERE status = 'in_progress' AND {filter} {moves} ORDER BY updated_at DESC, id DESC LIMIT 1"
             ),
             [],
             record,
@@ -344,6 +377,7 @@ pub fn list(
     conn: &Connection,
     limit: u32,
     offset: u32,
+    opponent: Option<GameOpponent>,
     search: Option<&str>,
 ) -> AppResult<Vec<GameSummary>> {
     let limit = limit.clamp(1, 500);
@@ -366,14 +400,15 @@ pub fn list(
         p.push('%');
         p
     });
-    let mut stmt = conn.prepare(
+    let filter = opponent.map_or("1", GameOpponent::predicate);
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id, name
          FROM games
-         WHERE ?3 IS NULL
+         WHERE {filter} AND (?3 IS NULL
             OR name LIKE ?3 ESCAPE '\\' OR id LIKE ?3 ESCAPE '\\' OR online_game_id LIKE ?3 ESCAPE '\\'
             OR white LIKE ?3 ESCAPE '\\' OR black LIKE ?3 ESCAPE '\\'
-         ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
-    )?;
+         ) ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
+    ))?;
     let rows = stmt.query_map(params![limit, offset, pattern], |r| {
         Ok(GameSummary {
             id: r.get(0)?,
@@ -574,9 +609,9 @@ mod tests {
         let ids: Vec<String> = (0..5)
             .map(|i| save(&conn, &input("in_progress", "*"), NOW + i * 1000).unwrap())
             .collect();
-        let page1 = list(&conn, 2, 0, None).unwrap();
-        let page2 = list(&conn, 2, 2, None).unwrap();
-        let page3 = list(&conn, 2, 4, None).unwrap();
+        let page1 = list(&conn, 2, 0, None, None).unwrap();
+        let page2 = list(&conn, 2, 2, None, None).unwrap();
+        let page3 = list(&conn, 2, 4, None, None).unwrap();
         let order: Vec<&str> = page1
             .iter()
             .chain(&page2)
@@ -587,7 +622,7 @@ mod tests {
         assert_eq!(order, expected);
         assert_eq!(page1[0].white, "You");
         assert_eq!(
-            list(&conn, 0, 0, None).unwrap().len(),
+            list(&conn, 0, 0, None, None).unwrap().len(),
             1,
             "limit is at least 1"
         );
@@ -611,7 +646,7 @@ mod tests {
         no_setup.engine_setup_json = None;
         save(&conn, &no_setup, NOW + 2).unwrap();
         save(&conn, &input("finished", "1-0"), NOW + 3).unwrap();
-        let marks: Vec<bool> = list(&conn, 10, 0, None)
+        let marks: Vec<bool> = list(&conn, 10, 0, None, None)
             .unwrap()
             .iter()
             .map(|g| g.online)
@@ -629,15 +664,62 @@ mod tests {
     }
 
     #[test]
+    fn local_resume_and_filters_use_all_pages_and_last_played_time() {
+        use GameOpponent::{Computer, Friend, Online};
+        let conn = migrated_memory_db();
+        let mut friend = input("in_progress", "*");
+        friend.mode = "two_player".into();
+        friend.engine_setup_json = Some(r#"{"opponent":"friend"}"#.into());
+        let first = save(&conn, &friend, NOW).unwrap();
+        let second = save(&conn, &friend, NOW + 1).unwrap();
+        assert_eq!(
+            latest_unfinished(&conn, Some(Friend)).unwrap().unwrap().id,
+            second
+        );
+        friend.id = Some(first.clone());
+        save(&conn, &friend, NOW + 2).unwrap();
+        for i in 3..43 {
+            save(&conn, &input("in_progress", "*"), NOW + i).unwrap();
+        }
+        save_online(
+            &conn,
+            &online_game("in_progress", "*", 2),
+            ONLINE_ID,
+            BOARD,
+            "Practice",
+            NOW + 44,
+        )
+        .unwrap();
+        assert_eq!(
+            latest_unfinished(&conn, Some(Friend)).unwrap().unwrap().id,
+            first
+        );
+        assert_eq!(list(&conn, 1, 1, Some(Friend), None).unwrap()[0].id, second);
+        assert_eq!(list(&conn, 50, 0, Some(Computer), None).unwrap().len(), 40);
+        assert_eq!(
+            list(&conn, 50, 0, Some(Online), Some("practice"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            list(&conn, 50, 0, Some(Friend), Some("practice"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(latest_unfinished(&conn, Some(Online)).unwrap().is_none());
+    }
+
+    #[test]
     fn the_latest_unfinished_game_is_found_to_continue() {
         let conn = migrated_memory_db();
-        assert_eq!(latest_unfinished(&conn).unwrap(), None);
+        assert_eq!(latest_unfinished(&conn, None).unwrap(), None);
         let old = save(&conn, &input("in_progress", "*"), NOW).unwrap();
         let newer = save(&conn, &input("in_progress", "*"), NOW + 10).unwrap();
         save(&conn, &input("finished", "0-1"), NOW + 20).unwrap();
-        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, newer);
+        assert_eq!(latest_unfinished(&conn, None).unwrap().unwrap().id, newer);
         delete(&conn, &newer).unwrap();
-        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, old);
+        assert_eq!(latest_unfinished(&conn, None).unwrap().unwrap().id, old);
     }
 
     #[test]
@@ -696,11 +778,11 @@ mod tests {
         let path = dir.path().join(crate::db::DB_FILE_NAME);
         std::fs::copy(fixture, &path).unwrap();
         let (conn, _) = crate::db::open(&path, &dir.path().join("backups"), NOW).unwrap();
-        let games = list(&conn, 10, 0, None).unwrap();
+        let games = list(&conn, 10, 0, None, None).unwrap();
         assert_eq!(games.len(), 3);
         assert!(games.iter().any(|g| g.status == "in_progress"));
         assert_eq!(
-            latest_unfinished(&conn).unwrap().unwrap().id,
+            latest_unfinished(&conn, None).unwrap().unwrap().id,
             "01938a6b-0000-7000-8000-000000000002"
         );
     }
@@ -751,7 +833,7 @@ mod tests {
         )
         .unwrap();
         assert_ne!(rematch, row);
-        let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0, None)
+        let listed: Vec<(String, Option<String>, bool)> = list(&conn, 10, 0, None, None)
             .unwrap()
             .into_iter()
             .map(|g| (g.id, g.online_game_id, g.online))
@@ -1058,14 +1140,17 @@ mod tests {
         here.mode = "two_player".into();
         here.engine_setup_json = Some(r#"{"opponent":"friend","timeControl":null}"#.into());
         save(&conn, &here, NOW + 20).unwrap();
-        assert_eq!(latest_unfinished(&conn).unwrap().unwrap().id, computer);
+        assert_eq!(
+            latest_unfinished(&conn, None).unwrap().unwrap().id,
+            computer
+        );
         delete(&conn, &computer).unwrap();
-        assert_eq!(latest_unfinished(&conn).unwrap(), None);
+        assert_eq!(latest_unfinished(&conn, None).unwrap(), None);
     }
 
     /// What the list shows of each game: (id, name), newest first.
     fn names(conn: &Connection, search: Option<&str>) -> Vec<(String, Option<String>)> {
-        list(conn, 50, 0, search)
+        list(conn, 50, 0, None, search)
             .unwrap()
             .into_iter()
             .map(|g| (g.id, g.name))
@@ -1289,14 +1374,17 @@ mod tests {
         assert_eq!(names(&conn, Some("   ")).len(), 4);
         assert_eq!(names(&conn, None).len(), 4);
         // Pages of what is found.
-        assert_eq!(list(&conn, 1, 1, Some("friend")).unwrap()[0].id, tuesday);
+        assert_eq!(
+            list(&conn, 1, 1, None, Some("friend")).unwrap()[0].id,
+            tuesday
+        );
         // Nothing found, and a search too long to be one.
         assert_eq!(found("no such game"), Vec::<String>::new());
         assert!(
-            list(&conn, 50, 0, Some(&"x".repeat(MAX_SEARCH_CHARS)))
+            list(&conn, 50, 0, None, Some(&"x".repeat(MAX_SEARCH_CHARS)))
                 .unwrap()
                 .is_empty()
         );
-        assert!(list(&conn, 50, 0, Some(&"x".repeat(MAX_SEARCH_CHARS + 1))).is_err());
+        assert!(list(&conn, 50, 0, None, Some(&"x".repeat(MAX_SEARCH_CHARS + 1))).is_err());
     }
 }

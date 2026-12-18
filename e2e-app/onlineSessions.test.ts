@@ -1503,6 +1503,8 @@ if (process.env.ANDROID_STUDENT_SERIAL) {
     const p = await (await d.webView({ pkg }, { timeout: 15000 })).page();
     await p.getByRole("navigation").waitFor({ timeout: 10000 });
     p.setDefaultTimeout(10000);
+    await p.getByRole("button", { name: "Yes", exact: true }).click();
+    await p.getByRole("dialog").waitFor({ state: "hidden" });
     const id = (name: string) => p.getByTestId(name);
     const snap = async (name: string) => {
       await capture(serial, p, name);

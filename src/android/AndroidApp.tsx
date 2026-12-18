@@ -10,8 +10,10 @@ import {
   IconEye,
   IconEyeOff,
   IconHistory,
+  IconHome,
   IconPlus,
   IconPuzzle,
+  IconRefresh,
   IconSchool,
   IconSettings,
   IconUsers,
@@ -50,8 +52,6 @@ import { isHumanTurn, useGameStore } from "@/features/game/gameStore";
 import { hintArrows, hintButtonLabel, hintSquares } from "@/features/game/hint";
 import { PhoneBoard } from "@/features/game/PhoneBoard";
 import { fromRecord, startAutosave, useAutosaveStore } from "@/features/games/savedGames";
-import { GameReview } from "@/features/myPuzzles/GameReview";
-import { useReviewStore } from "@/features/myPuzzles/reviewStore";
 import { useCallStore } from "@/features/online/callStore";
 import { PhoneBoards, WaitingBoard } from "@/features/online/OnlineBoards";
 import { OnlineDialog } from "@/features/online/OnlineDialog";
@@ -89,10 +89,6 @@ const pages = [
   ["Settings", IconSettings],
 ] as const;
 type Page = (typeof pages)[number][0];
-
-function newGame() {
-  useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
-}
 
 function OnlineChoice({ enter }: { enter: (go: () => void) => void }) {
   // A result may still be waiting for relay confirmation. Keep that game
@@ -200,12 +196,65 @@ function Play({ analyse }: { analyse: () => void }) {
     </div>
   );
 }
+function ResumeMatch({ opponent, onResume }: { opponent: "computer" | "friend"; onResume: () => void }) {
+  const [match, setMatch] = useState<{ game: ReturnType<typeof fromRecord>; updatedAt: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void commands
+      .gamesLatestUnfinished(opponent)
+      .then((record) => {
+        if (!active || !record) return;
+        const game = fromRecord(record);
+        if (game.mode === (opponent === "computer" ? "vs_engine" : "vs_friend") && !outcomeOf(game.game))
+          setMatch({ game, updatedAt: record.updatedAt });
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [opponent]);
+  if (failed)
+    return (
+      <Text size="sm" c="red">
+        Could not load the last game. Check Games.
+      </Text>
+    );
+  if (!match) return null;
+  const count = match.game.game.moves.length;
+  return (
+    <Group justify="space-between" wrap="nowrap" gap="xs">
+      <div>
+        <Text size="sm" fw={600}>
+          Unfinished game
+        </Text>
+        <Text size="xs" c="dimmed">
+          {new Date(match.updatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} ·{" "}
+          {count} {count === 1 ? "move" : "moves"}
+        </Text>
+      </div>
+      <Button
+        variant="light"
+        onClick={() => {
+          useGameStore.getState().loadGame(match.game);
+          onResume();
+        }}
+      >
+        Continue
+      </Button>
+    </Group>
+  );
+}
+
 function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }) {
   const { enter, prompt } = useOnlineEntry();
   const store = useGameStore();
   const { game, pendingPromotion } = store;
   const [ply, setPly] = useState<number | null>(null);
   const [setup, setSetup] = useState<"computer" | "friend" | null>(null);
+  const [confirmHome, setConfirmHome] = useState(false);
   const [options, setOptions] = useState(false);
   const [resigning, setResigning] = useState<"white" | "black" | null>(null);
   const [viewSettings, setViewSettings] = useState(false);
@@ -214,6 +263,9 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   );
   const [closed, setClosed] = useState<number | null>(null);
   const computer = store.mode === "vs_engine";
+  const friend = store.mode === "vs_friend";
+  const practice = !computer && !friend;
+  const saving = useAutosaveStore((s) => s.saving);
   const blindfold = useBlindfoldStore();
   const hidden = computer && blindfold.on;
   const saveError = useAutosaveStore((s) => s.error);
@@ -251,12 +303,9 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   useMoveSounds(game);
   useGameEndSound(game, outcome, store.gameSerial);
   usePhoneOpponent(computer && !outcome);
-  const reviewOpen = useReviewStore((s) => s.phase !== "closed");
   const analysis = useAnalysisStore();
   const analysePosition =
-    computer &&
-    !reviewOpen &&
-    (showEvalBar || linesOn || (!hidden && (showMoveFeedback || analysis.hintStep > 0)));
+    computer && (showEvalBar || linesOn || (!hidden && (showMoveFeedback || analysis.hintStep > 0)));
   const failed = usePhoneAnalysis(analysePosition);
   // Follow the displayed position, including when stepping through the game.
   const line = useMemo(() => game.moves.slice(0, base.ply).map((move) => move.uci), [game.moves, base.ply]);
@@ -315,19 +364,54 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
     () => (visibleComputer && showSafetyView ? safetyView(shown.fen, store.playerColor) : null),
     [visibleComputer, showSafetyView, shown.fen, store.playerColor],
   );
-  const canUndo = computer && total > 0 && !(total === 1 && store.playerColor === "black");
-  const reviewable = computer && total > (positionFromFen(game.startFen).turn === store.playerColor ? 0 : 1);
-  function review() {
-    useReviewStore.getState().open(game, store.playerColor, {
-      gameId: store.savedId,
-      startedAt: store.startedAt,
-      opponent: `Stockfish 19 · Level ${store.level}`,
-    });
-  }
+  // History and engine suggestions are views, never targets for game actions.
+  // Taking back a move in a finished game would also erase its result.
+  const liveGame = !practice && shown.live && !outcome && total > 0;
+  const canUndo = computer && liveGame && !(total === 1 && store.playerColor === "black");
   useEffect(() => {
-    if (outcome && resigning) setResigning(null);
-  }, [outcome, resigning]);
-  useEffect(() => () => useReviewStore.getState().close(), []);
+    if (!liveGame) {
+      setResigning(null);
+      if (!computer) setOptions(false);
+    }
+  }, [liveGame, computer]);
+  function home() {
+    setConfirmHome(false);
+    blindfold.setOn(false);
+    setPly(null);
+    setPreview(null);
+    setOptions(false);
+    setResigning(null);
+    store.newBoard();
+  }
+  const reset = practice && !store.savedId;
+  const homeLabel = reset ? "Reset board" : "Home";
+  // Leaving from history still pauses the real game at its latest move.
+  const unfinished = !practice && !outcome;
+  useEffect(() => {
+    if (!unfinished && !saveError) setConfirmHome(false);
+  }, [unfinished, saveError]);
+  const requestHome = () => (saveError || unfinished ? setConfirmHome(true) : home());
+  const resume = practice && setup && (
+    <ResumeMatch
+      key={setup}
+      opponent={setup}
+      onResume={() => {
+        setPly(null);
+        setSetup(null);
+      }}
+    />
+  );
+  const homeButton = (
+    <button
+      type="button"
+      aria-label={homeLabel}
+      title={homeLabel}
+      disabled={saving && !unfinished}
+      onClick={requestHome}
+    >
+      {reset ? <IconRefresh /> : <IconHome />}
+    </button>
+  );
   const clock = (color: "white" | "black") =>
     store.clock && (
       <ClockBar
@@ -360,7 +444,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                 <IconCpu />
                 Computer
               </button>
-              <button type="button" aria-pressed={!computer} onClick={() => setSetup("friend")}>
+              <button type="button" aria-pressed={friend} onClick={() => setSetup("friend")}>
                 <IconUsers />
                 Friend
               </button>
@@ -480,7 +564,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                 type="button"
                 aria-label="Take back"
                 title="Take back"
-                disabled={!canUndo || !!branch}
+                disabled={!canUndo}
                 onClick={() => {
                   setPly(null);
                   store.takeBack();
@@ -507,6 +591,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   <IconBulb />
                 </button>
               )}
+              {!outcome && homeButton}
             </>
           ) : (
             <>
@@ -518,17 +603,27 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
               >
                 <IconChartLine />
               </button>
-              <button
-                type="button"
-                onClick={() => setOptions(true)}
-                aria-label="Game options"
-                title="Game options"
-              >
-                <IconDots />
-              </button>
-              <button type="button" aria-label="New game" title="New game" onClick={() => setSetup("friend")}>
-                <IconPlus />
-              </button>
+              {friend && liveGame && (
+                <button
+                  type="button"
+                  onClick={() => setOptions(true)}
+                  aria-label="Game options"
+                  title="Game options"
+                >
+                  <IconDots />
+                </button>
+              )}
+              {friend && (
+                <button
+                  type="button"
+                  aria-label="New game"
+                  title="New game"
+                  onClick={() => setSetup("friend")}
+                >
+                  <IconPlus />
+                </button>
+              )}
+              {homeButton}
             </>
           )
         }
@@ -537,16 +632,14 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
             <Group gap="xs" grow wrap="nowrap">
               <Button onClick={() => setSetup("computer")}>New game</Button>
               {outcome ? (
-                reviewable && (
-                  <Button variant="light" onClick={review}>
-                    Review game
-                  </Button>
-                )
+                <Button variant="light" disabled={saving} onClick={requestHome}>
+                  Home
+                </Button>
               ) : (
                 <Button
                   color="red"
                   variant="light"
-                  disabled={!total}
+                  disabled={!liveGame}
                   onClick={() => setResigning(store.playerColor)}
                 >
                   Resign
@@ -592,19 +685,50 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                 <GameOverCard
                   text={gameOverText(outcome, computer, store.playerColor, "Stockfish")}
                   onClose={() => setClosed(store.gameSerial)}
-                  onReview={reviewable ? review : undefined}
                   onAnalyse={openAnalysis}
                   playAgainLabel="Rematch"
-                  onPlayAgain={() => {
-                    if (computer || store.mode === "vs_friend") store.playAgain();
-                    else newGame();
-                  }}
+                  onNewGame={practice ? home : undefined}
+                  onPlayAgain={practice ? undefined : () => store.playAgain()}
                 />
               ) : undefined}
             </>
           }
         />
       </PhoneBoard>
+      <Modal
+        opened={confirmHome}
+        onClose={() => setConfirmHome(false)}
+        centered
+        title={saveError ? "Game not saved" : "Return to Home?"}
+      >
+        {saveError ? (
+          <Stack>
+            <Text size="sm">Going Home will lose your unsaved changes.</Text>
+            <Button onClick={() => setConfirmHome(false)}>Stay</Button>
+            <Button variant="light" color="red" disabled={saving} onClick={home}>
+              Leave without saving
+            </Button>
+          </Stack>
+        ) : (
+          <Stack>
+            <Text size="sm">
+              {saving
+                ? "Saving your game…"
+                : total === 0
+                  ? "No moves yet. This game won’t be saved."
+                  : `Your game is saved. Continue later from ${computer ? "Computer" : "Friend"} or Games.`}
+            </Text>
+            <Group grow wrap="nowrap">
+              <Button variant="default" onClick={() => setConfirmHome(false)}>
+                Cancel
+              </Button>
+              <Button disabled={saving} onClick={home}>
+                Go Home
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
       <Modal opened={viewSettings} onClose={() => setViewSettings(false)} title="Computer settings" centered>
         <Stack>
           <EvaluationSwitches />
@@ -614,6 +738,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
       </Modal>
       <ComputerGameDialog
         opened={setup === "computer"}
+        resume={setup === "computer" ? resume : null}
         onClose={() => setSetup(null)}
         onStart={(settings) => {
           store.startGame(settings);
@@ -629,6 +754,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
       />
       <FriendGameDialog
         opened={setup === "friend"}
+        resume={setup === "friend" ? resume : null}
         onClose={() => setSetup(null)}
         onStart={(config) => {
           blindfold.setOn(false);
@@ -647,44 +773,38 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           {computer ? (
             <Text size="sm">{coach}</Text>
           ) : (
-            <>
-              <Button variant="default" onClick={openAnalysis}>
-                Analyse position
-              </Button>
-              {!outcome && (
-                <>
+            friend &&
+            liveGame && (
+              <>
+                <Button
+                  variant="default"
+                  onClick={() => {
+                    setOptions(false);
+                    store.offerDraw();
+                  }}
+                >
+                  Offer draw
+                </Button>
+                {(["white", "black"] as const).map((color) => (
                   <Button
-                    variant="default"
-                    disabled={!total}
+                    key={color}
+                    color="red"
+                    variant="light"
                     onClick={() => {
                       setOptions(false);
-                      store.offerDraw();
+                      setResigning(color);
                     }}
                   >
-                    Offer draw
+                    {color === "white" ? "White resigns" : "Black resigns"}
                   </Button>
-                  {(["white", "black"] as const).map((color) => (
-                    <Button
-                      key={color}
-                      color="red"
-                      variant="light"
-                      disabled={!total}
-                      onClick={() => {
-                        setOptions(false);
-                        setResigning(color);
-                      }}
-                    >
-                      {color === "white" ? "White resigns" : "Black resigns"}
-                    </Button>
-                  ))}
-                </>
-              )}
-            </>
+                ))}
+              </>
+            )
           )}
         </Stack>
       </Modal>
       <Modal
-        opened={!!resigning && !outcome}
+        opened={!!resigning && liveGame}
         onClose={() => setResigning(null)}
         title="Resign this game?"
         centered
@@ -696,7 +816,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           <Button
             color="red"
             onClick={() => {
-              if (resigning) store.resign(resigning);
+              if (resigning && liveGame) store.resign(resigning);
               setPly(null);
               setResigning(null);
             }}
@@ -725,7 +845,6 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           </Button>
         </Group>
       </Modal>
-      <GameReview phone />
     </>
   );
 }
@@ -759,21 +878,14 @@ export function AndroidApp() {
       ]);
       if (!active) return;
       useAppStore.setState({ engines });
-      // gamesLatestUnfinished is intentionally restricted to desktop computer games.
-      const [latest] = await commands.gamesList(1, 0, null);
-      const game =
-        latest?.status === "in_progress" && !latest.online
-          ? fromRecord(await commands.gamesGet(latest.id))
-          : null;
-      if (!active) return;
       if (useSettingsStore.getState().settings.updatesCheckOnStart && !import.meta.env.TEST) {
         void requestUpdate(false, () => false)
           .then((result) => setUpdateAvailable(result === "available"))
           .catch(() => {});
       }
-      if (game) useGameStore.getState().loadGame(game);
-      else newGame();
-      const prompt = await reminderOnLaunch(!!game, onlineEnabled);
+      // Only Games → Continue resumes saved local games. Online restores separately.
+      useGameStore.getState().newBoard();
+      const prompt = await reminderOnLaunch(false, onlineEnabled);
       if (!active) return;
       setReminder(prompt);
       setStatus("ready");
@@ -793,7 +905,7 @@ export function AndroidApp() {
             <Loader aria-label="Opening games" />
           ) : (
             <>
-              <Text>Could not open your saved game.</Text>
+              <Text>Could not load your settings.</Text>
               <Button onClick={() => setStatus("opening")}>Try again</Button>
             </>
           )}

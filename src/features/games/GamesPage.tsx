@@ -95,7 +95,7 @@ export function GamesPage() {
   const load = useCallback(async (offset: number, wanted: string) => {
     const asked = ++latest.current;
     try {
-      const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null);
+      const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null, null);
       if (asked !== latest.current) return;
       if (offset === 0 && !wanted) setNoGames(page.length === 0);
       setGames((prev) => (offset === 0 ? page : [...prev, ...page]));

@@ -262,9 +262,9 @@ jobs:
 
       - name: Online play, two real apps through the local relay
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # About 31 minutes on this runner with the soak of ten boards and the
-        # calls through a relay restart (it was 24 before them).
-        timeout-minutes: 45
+        # Boards and Sessions alone took 41 minutes on a busy runner. Leave
+        # room for the build and voice suite. Each test keeps its own timeout.
+        timeout-minutes: 60
         env:
           TMPDIR: ${{ runner.temp }}/e2e-app
           E2E_APP_TIMINGS: "1"

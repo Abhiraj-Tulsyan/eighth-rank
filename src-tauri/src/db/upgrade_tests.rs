@@ -678,14 +678,14 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
         ]
     );
     // Listed as before: the online games marked online (the newest first).
-    let marks: Vec<bool> = super::games::list(&conn, 10, 0, None)
+    let marks: Vec<bool> = super::games::list(&conn, 10, 0, None, None)
         .unwrap()
         .iter()
         .map(|g| g.online)
         .collect();
     assert_eq!(marks, [false, false, false, true, true]);
     // No board on this computer is known for them: no name.
-    let names: Vec<Option<String>> = super::games::list(&conn, 10, 0, None)
+    let names: Vec<Option<String>> = super::games::list(&conn, 10, 0, None, None)
         .unwrap()
         .into_iter()
         .map(|g| g.name)
@@ -723,7 +723,7 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
     // ends in "a2" too: this test once failed so on Windows).
     assert_ne!(row, "01938a6b-0000-7000-8000-0000000000a2");
     // The new game has its board's name; the old ones keep none.
-    let found = super::games::list(&conn, 10, 0, Some("rahul")).unwrap();
+    let found = super::games::list(&conn, 10, 0, None, Some("rahul")).unwrap();
     assert_eq!(
         found
             .iter()
@@ -741,7 +741,10 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
     assert_eq!(super::games::count(&conn).unwrap(), 6);
     // The game continued at start is still the one against the computer.
     assert_eq!(
-        super::games::latest_unfinished(&conn).unwrap().unwrap().id,
+        super::games::latest_unfinished(&conn, None)
+            .unwrap()
+            .unwrap()
+            .id,
         game(4)
     );
 }

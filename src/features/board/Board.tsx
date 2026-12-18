@@ -162,6 +162,17 @@ export function Board(props: BoardProps) {
     // would take a press on the wrong square: measured afresh at each press, before chessground
     // reads it (a listener on this parent, in the capture phase, runs first).
     const measure = () => api.current?.state.dom.bounds.clear();
+    // Chessground falls back to the last touchmove on touchend. Android can
+    // coalesce moves, leaving that point a square behind the actual drop.
+    // Correct an active drag before Chessground's document handler runs.
+    const release = (event: TouchEvent) => {
+      const drag = api.current?.state.draggable.current;
+      if (!drag?.started || drag.originTarget !== event.target) return;
+      if (event.touches.length || event.changedTouches.length !== 1) return;
+      const finger = event.changedTouches[0];
+      if (finger) drag.pos = [finger.clientX, finger.clientY];
+    };
+    el.addEventListener("touchend", release, { capture: true, passive: true });
     el.addEventListener("mousedown", measure, { capture: true });
     el.addEventListener("touchstart", measure, { capture: true, passive: true });
     // chessground watches its own size (ResizeObserver) and moves the pieces
@@ -169,6 +180,7 @@ export function Board(props: BoardProps) {
     // after start-up left WebKitGTK showing an empty board until the next click.
 
     return () => {
+      el.removeEventListener("touchend", release, { capture: true });
       el.removeEventListener("mousedown", measure, { capture: true });
       el.removeEventListener("touchstart", measure, { capture: true });
       api.current?.destroy();

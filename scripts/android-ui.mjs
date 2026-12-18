@@ -51,12 +51,44 @@ async function exercise(name, run) {
   try {
     const device = devices.find((d) => d.serial() === serial);
     const page = async () => {
-      const p = await (await device.webView({ pkg }, { timeout: 15000 })).page();
+      // The debug socket can appear before the first page on cold boot.
+      // Playwright's WebView.page() otherwise waits without a timeout.
+      const pid = shell("pidof", pkg);
+      assert.match(pid, /^\d+$/);
+      const socketName = `webview_devtools_remote_${pid}`;
+      const view = await device.webView({ socketName }, { timeout: 15000 });
+      assert.equal(view.pkg(), pkg);
+      const port = adb("forward", "tcp:0", `localabstract:${socketName}`).trim();
+      try {
+        await expect
+          .poll(
+            async () => {
+              try {
+                const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+                  signal: AbortSignal.timeout(1500),
+                });
+                return (await response.json()).some(
+                  (entry) => entry.url.startsWith("http://tauri.localhost/") && entry.title === "8th Rank",
+                );
+              } catch {
+                return false;
+              }
+            },
+            { timeout: 15000 },
+          )
+          .toBe(true);
+      } finally {
+        adb("forward", "--remove", `tcp:${port}`);
+      }
+      const p = await view.page();
       p.setDefaultTimeout(10000);
       await p.getByRole("navigation").waitFor();
       return p;
     };
     const p = await page();
+    await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
+    await p.getByRole("button", { name: "Yes", exact: true }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
     const runningView = () => shell("dumpsys activity top | grep -F '.RustWebView{' || true");
     // The WebView can connect to Playwright before Android has laid out
     // the activity on a cold boot. Only measure the actual visible frame.
@@ -68,7 +100,7 @@ async function exercise(name, run) {
     const scale = await p.evaluate(() => devicePixelRatio);
     const button = (name) => p.getByRole("button", { name, exact: true });
     const click = async (name) => button(name).click();
-    const touch = async (from, to, screen = p) => {
+    const touch = async (from, to, screen = p, lastMove) => {
       // Android input bypasses Playwright's hit testing. A closing settings
       // dialog can still intercept the first finger down on the board.
       const hit = () =>
@@ -86,7 +118,15 @@ async function exercise(name, run) {
       assert(
         shell("dumpsys activity activities |grep -E 'topResumedActivity|mResumedActivity'").includes(pkg),
       );
-      if (to) shell("input", "swipe", ...coord(from).map(String), ...coord(to).map(String), "360");
+      if (lastMove) {
+        // A busy WebView can coalesce MOVE events. Send one intermediate
+        // square and lift directly on the destination without another MOVE.
+        shell(
+          `input motionevent DOWN ${coord(from).join(" ")} && ` +
+            `input motionevent MOVE ${coord(lastMove).join(" ")} && sleep 0.1 && ` +
+            `input motionevent UP ${coord(to).join(" ")}`,
+        );
+      } else if (to) shell("input", "swipe", ...coord(from).map(String), ...coord(to).map(String), "360");
       else shell("input", "tap", ...coord(from).map(String));
     };
     const restart = async () => {
@@ -119,18 +159,6 @@ async function fits(p) {
   assert.deepEqual(problems, [], `Horizontal overflow: ${JSON.stringify(problems)}`);
 }
 async function centered(p) {
-  const center = async (selector) =>
-    p.locator(selector).evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return [r.x + r.width / 2, r.y + r.height / 2];
-    });
-  const board = await center("cg-board");
-  const meter = await p
-    .getByTestId("eval-bar")
-    .boundingBox({ timeout: 400 })
-    .catch(() => null);
-  if (meter) board[0] -= (meter.width + 4) / 2;
-  const main = await center("main");
   const compactLesson = await p
     .locator(
       '[data-testid="tactics-topic"],[data-testid="tactics-counter"],[data-testid="basics-lesson"],[data-testid="draws-lesson"]',
@@ -145,12 +173,22 @@ async function centered(p) {
     );
     return rect;
   }
-  assert(
-    board.every((n, i) => Math.abs(n - main[i]) < 5),
-    "Board is off centre",
-  );
-  const bounds = await p.locator("cg-board").boundingBox();
-  assert(bounds.width > (await p.evaluate(() => innerWidth)) * 0.68, "Board is too small");
+  // Measure the whole play area in one frame. A busy WebView can take
+  // longer than 400 ms to answer even when the eval bar is already visible.
+  const { bounds, dx, dy, viewport } = await p.locator("cg-board").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const main = document.querySelector("main").getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="eval-bar"]')?.getBoundingClientRect();
+    const left = bar?.width ? bar.left : rect.left;
+    return {
+      bounds: rect.toJSON(),
+      dx: (left + rect.right - main.left - main.right) / 2,
+      dy: (rect.top + rect.bottom - main.top - main.bottom) / 2,
+      viewport: innerWidth,
+    };
+  });
+  assert(Math.abs(dx) < 5 && Math.abs(dy) < 5, `Board is off centre by (${dx}, ${dy})`);
+  assert(bounds.width > viewport * 0.68, "Board is too small");
   return bounds;
 }
 async function aboveBoard(p, controls) {
@@ -167,7 +205,7 @@ async function aboveBoard(p, controls) {
     assert(rect && rect.y + rect.height <= board.y + 1, "Controls must stay above the board");
   }
 }
-async function localControls(p) {
+async function localControls(p, action = "New game") {
   const board = await p.locator("cg-board").boundingBox();
   const moves = await p.getByRole("button", { name: "Back", exact: true }).boundingBox();
   const flip = await p.getByRole("button", { name: "Flip board" }).boundingBox();
@@ -177,14 +215,28 @@ async function localControls(p) {
     `Local Play control gaps: ${gaps.join(", ")}`,
   );
   assert(Math.abs(board.width - board.height) < 1);
-  await expect(p.getByRole("button", { name: "New game", exact: true })).toBeInViewport({ ratio: 0.99 });
+  await expect(p.getByRole("button", { name: action, exact: true })).toBeInViewport({ ratio: 0.99 });
 }
+await exercise("release square wins over the last touchmove", async ({ p, touch }) => {
+  await touch("d2", "d4");
+  const strip = p.getByTestId("move-strip");
+  await expect(strip).toContainText("d4");
+  await touch("e7", "e5", p, "e6");
+  await expect(strip).toContainText("e5");
+  await expect(strip).not.toContainText("e6");
+  await touch("d4", "e5");
+  await expect(strip).toContainText("dxe5");
+});
+
 await exercise("centered Play, tap, drag, history and restore", async ({ p, restart, touch, click }) => {
   await expect(p.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light");
   await centered(p);
   await fits(p);
   await shot(p, "01-play");
-  await localControls(p);
+  await localControls(p, "Reset board");
+  for (const name of ["Friend", "Computer"]) {
+    await expect(p.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "false");
+  }
   await touch("e2");
   await touch("e4");
   await expect(p.getByTestId("move-strip")).toContainText("e4");
@@ -203,13 +255,142 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await shot(p, "03-move-list");
   await click("Forward");
   await expect(current).toContainText("e5");
+  const options = p.getByRole("button", { name: "Game options" });
+  await expect(options).toHaveCount(0);
   await click("Games");
-  await expect(p.getByText(/2 moves/)).toBeVisible();
+  await expect(p.getByText(/Your first game/)).toBeVisible();
+  await click("Play");
+  await click("Reset board");
+  await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await click("Friend");
+  await p.getByText("No clock", { exact: true }).click();
+  await click("Start game");
+  await expect(options).toHaveCount(0);
+  for (const [from, to, san] of [
+    ["d2", "d4", "d4"],
+    ["e7", "e5", "e5"],
+    ["d4", "e5", "dxe5"],
+  ]) {
+    await touch(from, to);
+    await expect(p.getByTestId("move-strip")).toContainText(san);
+  }
+  await expect(options).toBeVisible();
+  await click("Back");
+  await expect(options).toHaveCount(0);
+  await click("Forward");
+  await click("Home");
+  await expect(p.getByText("Return to Home?")).toBeVisible();
+  await shot(p, "03-home");
+  await click("Cancel");
+  await expect(p.getByTestId("move-strip")).toContainText("dxe5");
+  await click("Home");
+  await click("Go Home");
+  await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await expect(options).toHaveCount(0);
+  await click("Games");
+  await expect(p.getByText(/3 moves/)).toBeVisible();
   await shot(p, "04-games");
   const reopened = await restart();
-  await expect(reopened.getByTestId("move-strip")).toContainText("e5");
+  await expect(reopened.getByTestId("move-strip")).toBeEmpty();
+  await reopened.getByRole("button", { name: "Games", exact: true }).click();
+  await reopened.getByRole("button", { name: /White vs Black/ }).click();
+  await expect(reopened.getByTestId("move-strip")).toContainText("dxe5");
+  await shot(reopened, "05-continued-friend");
   return reopened;
 });
+await exercise(
+  "Computer Home confirms before move one and during a game",
+  async ({ p, click, touch, button }) => {
+    await click("Computer");
+    await p.getByText("White", { exact: true }).click();
+    await click("Start game");
+    await click("Home");
+    await expect(p.getByText("Return to Home?")).toBeVisible();
+    await expect(p.getByText(/No moves yet/)).toBeVisible();
+    await shot(p, "06-computer-empty-home");
+    await click("Cancel");
+    await touch("e2", "e4");
+    await expect(p.getByTestId("move-strip")).toContainText("e4");
+    // Stockfish's reply starts another save and can disable Go Home between
+    // pointer down and up. Wait for both moves before checking the saved state.
+    await expect(p.getByTestId("move-strip").getByRole("button")).toHaveCount(2, { timeout: 18000 });
+    await click("Home");
+    await expect(p.getByText("Return to Home?")).toBeVisible();
+    await expect(p.getByText(/Your game is saved/)).toBeVisible();
+    await expect(button("Go Home")).toBeEnabled();
+    await shot(p, "06-computer-home");
+    await click("Go Home");
+    await expect(button("Reset board")).toBeVisible();
+    await click("Computer");
+    await expect(button("Continue")).toBeVisible();
+  },
+);
+
+await exercise(
+  "Resume local matches by opponent and filter saved games",
+  async ({ p, click, button, touch, restart }) => {
+    const moves = p.getByTestId("move-strip");
+    await click("Friend");
+    await click("Start game");
+    await touch("e2", "e4");
+    await expect(moves).toContainText("e4");
+    await click("Home");
+    await click("Go Home");
+    await click("Computer");
+    await p.getByText("White", { exact: true }).click();
+    await click("Start game");
+    await touch("d2", "d4");
+    await expect(moves.getByRole("button")).toHaveCount(2, { timeout: 18000 });
+    await click("Home");
+    await click("Go Home");
+    await click("Computer");
+    await expect(button("Continue")).toBeVisible();
+    await shot(p, "06-continue-computer");
+    await click("Continue");
+    await expect(moves).toContainText("d4");
+    await click("Home");
+    await click("Go Home");
+    await click("Games");
+    const games = p.locator("[data-games]");
+    await click("Local Friend");
+    await expect(games.getByText("White vs Black")).toBeVisible();
+    await expect(games.getByText(/Stockfish/)).toHaveCount(0);
+    const selected = games.getByRole("button", { name: "Local Friend", pressed: true });
+    const filter = await selected.evaluate((el) => {
+      const tap = el.getBoundingClientRect();
+      const highlight = (el.firstElementChild ?? el).getBoundingClientRect();
+      return {
+        height: highlight.height,
+        target: tap.height,
+        center: highlight.y + highlight.height / 2 - tap.y - tap.height / 2,
+      };
+    });
+    assert(
+      filter.height <= 32 && filter.target >= 44 && Math.abs(filter.center) < 1,
+      `Expected a compact centred filter with a full tap area, got ${JSON.stringify(filter)}`,
+    );
+    await shot(p, "07-game-filters");
+    await click("Computer");
+    await expect(games.getByText(/Stockfish/)).toBeVisible();
+    await expect(games.getByText("White vs Black")).toHaveCount(0);
+    await click("Online");
+    await expect(p.getByText("No matching games.")).toBeVisible();
+    await click("Online");
+    await expect(games.getByText(/Stockfish/)).toBeVisible();
+    await expect(games.getByText("White vs Black")).toBeVisible();
+    await fits(p);
+    const reopened = await restart();
+    const press = async (name) => reopened.getByRole("button", { name, exact: true }).click();
+    await press("Friend");
+    await expect(reopened.getByRole("button", { name: "Continue" })).toBeVisible();
+    await shot(reopened, "08-continue-friend");
+    await press("Continue");
+    await expect(reopened.getByTestId("move-strip")).toContainText("e4");
+    await expect(reopened.getByRole("timer", { name: "Black's clock" })).toBeVisible();
+    return reopened;
+  },
+);
+
 await exercise("native Stockfish, move, variation, back and stop", async ({ p, click, touch, button }) => {
   await click("Analysis");
   await expect(p.getByTestId("engine-name")).toContainText("Stockfish 19");
@@ -333,6 +514,7 @@ await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, c
   });
   for (const sample of positions.samples) assert.deepEqual(sample, positions.full);
   await touch("e2", "e4");
+  await expect(p.locator('[data-node="e2e4"]')).toBeVisible();
   await expect(lines).toHaveCount(3, { timeout: 30000 });
   await aboveBoard(p, [lines.last()]);
   await expect(lines.last()).toBeInViewport({ ratio: 0.98 });
@@ -464,7 +646,9 @@ await exercise(
     const before = await back.boundingBox();
     await start.click();
     const counter = p.getByTestId("tactics-counter");
-    await expect(counter).toHaveText("Puzzle 1 of 10");
+    // This is the first puzzle request after clearing app data. Building the
+    // index can take as long as the first visit to the Puzzles tab.
+    await expect(counter).toHaveText("Puzzle 1 of 10", { timeout: 60000 });
     await shot(p, "67-forks-start");
     const after = await back.boundingBox();
     assert(
@@ -953,6 +1137,7 @@ await exercise(
     await expect(button("Take back")).toBeEnabled();
     await lines.first().click();
     await expect(button("Take back")).toBeDisabled();
+    await expect(button("Resign")).toBeDisabled();
     await click("Close line 1");
     await expect(button("Take back")).toBeEnabled();
     await expect(p.getByTestId("move-strip").locator("button")).toHaveCount(2);
@@ -1239,6 +1424,8 @@ async function pickDocument(selector) {
   shell("input", "tap", String(Math.floor((x + r) / 2)), String(Math.floor((y + b) / 2)));
 }
 await exercise("Android PGN document save and load", async ({ p, click, touch }) => {
+  await click("Friend");
+  await click("Start game");
   // Android input can return before WebView dispatches the last touch.
   // Confirm the setup move on the board before leaving Play to export it.
   await touch("e2");
@@ -1266,7 +1453,10 @@ await exercise("Android PGN document save and load", async ({ p, click, touch })
   }
 });
 await exercise("Draw buttons pair the icon and label", async ({ p, click, touch }) => {
+  await click("Friend");
+  await click("Start game");
   await touch("e2", "e4");
+  await expect(p.getByTestId("move-strip")).toContainText("e4");
   await click("Game options");
   await click("Offer draw");
   await click("Accept draw");
@@ -1361,11 +1551,26 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
   await expect(p.getByText(/Your first game/)).toBeVisible();
   await click("Play");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await expect(p.getByRole("button", { name: "Friend", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await click("Settings");
   await expect(p.getByRole("combobox", { name: "Keep finished games for" })).toBeAttached();
 });
+async function finishedComputerActions(p) {
+  const action = (name) => p.getByRole("button", { name, exact: true });
+  await expect(action("Home")).toHaveText("Home");
+  await expect(action("Home")).toBeInViewport({ ratio: 0.99 });
+  await expect(action("New game")).toBeInViewport({ ratio: 0.99 });
+  const game = await action("New game").boundingBox();
+  const home = await action("Home").boundingBox();
+  assert(Math.abs(game.y - home.y) < 1 && home.x >= game.x + game.width);
+  assert(Math.abs(game.width - home.width) < 1 && game.height === home.height && home.height >= 44);
+}
+
 await exercise(
-  "Computer training tools, take back, resign and review",
+  "Computer training tools, take back, resign and return Home",
   async ({ p, click, button, touch }) => {
     await click("Computer");
     await p.getByText("White", { exact: true }).click();
@@ -1381,7 +1586,7 @@ await exercise(
     await touch("e2", "e4");
     await expect(moves).toHaveCount(2, { timeout: 18000 });
     await expect(button("Game options")).toHaveCount(0);
-    const icons = ["Flip board", "Blindfold", "Take back", "Analyse position"];
+    const icons = ["Flip board", "Blindfold", "Take back", "Analyse position", "Home"];
     const boxes = await Promise.all(
       icons.map(async (name) => {
         const icon = button(name);
@@ -1401,6 +1606,10 @@ await exercise(
     await expect(moves).toHaveCount(0);
     await touch("d2", "d4");
     await expect(moves).toHaveCount(2, { timeout: 18000 });
+    await click("Back");
+    await expect(button("Resign")).toBeDisabled();
+    await expect(button("Take back")).toBeDisabled();
+    await click("Forward");
     await click("Resign");
     await click("Cancel");
     await expect(moves).toHaveCount(2);
@@ -1409,22 +1618,30 @@ await exercise(
     await expect(p.getByTestId("game-over")).toBeVisible();
     await expect(p.getByTestId("game-review")).toHaveCount(0);
     await shot(p, "85-computer-result");
-    await click("Review this game");
-    await expect(p.getByTestId("game-review")).toHaveAttribute("data-phase", "ready", { timeout: 60000 });
-    await expect(p.getByText(/Offer this after every game/)).toHaveCount(0);
-    await shot(p, "86-review");
+    await expect(button("Review this game")).toHaveCount(0);
+    await click("Close");
+    await expect(button("Review game")).toHaveCount(0);
+    await finishedComputerActions(p);
+    await shot(p, "86-computer-home");
+    await click("New game");
+    await expect(p.getByText("Computer level", { exact: true })).toBeVisible();
+    await click("Cancel");
+    await finishedComputerActions(p);
+    await click("Home");
+    await expect(p.getByTestId("move-strip")).toBeEmpty();
+    await expect(button("Game options")).toHaveCount(0);
+    await expect(button("Resign")).toHaveCount(0);
   },
 );
 
 await exercise(
-  "Coach on a cold start explains the missed mate without links to hidden collections",
+  "Computer result stays final on a cold start and Analyse opens the saved line",
   async ({ p, restart }) => {
-    // Reproduce a completed game without relying on a randomly weakened opponent.
-    // Only the setup uses IPC. The review uses native Stockfish.
+    // Seed a finished game with a known line, independent of Stockfish's random move choice.
     await p.evaluate(async () => {
       const invoke = window.__TAURI_INTERNALS__.invoke;
       for (const key of ["display.evalBar", "display.moveFeedback", "display.engineLines"]) {
-        await invoke("settings_set", { key, valueJson: "false" });
+        await invoke("settings_set", { key, valueJson: String(key !== "display.evalBar") });
       }
       const fen = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
       await invoke("games_save", {
@@ -1448,18 +1665,30 @@ await exercise(
     await press("Games");
     await reopened.getByRole("button", { name: /You vs Stockfish/ }).click();
     await expect(reopened.getByTestId("eval-bar")).toHaveCount(0);
-    await press("Review this game");
-    await expect(reopened.getByTestId("game-review")).toHaveAttribute("data-phase", "ready", {
-      timeout: 60000,
-    });
-    const quality = reopened.getByTestId("review-moment").locator(".mantine-Badge-label");
-    expect(await quality.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await expect(reopened.getByText("Make puzzles from these?")).toHaveCount(0);
-    await shot(reopened, "91-coach-missed-mate");
-    await expect(reopened.getByRole("button", { name: /Save .*puzzle/ })).toHaveCount(0);
-    await expect(reopened.getByText(/Make a puzzle/)).toHaveCount(0);
-    await reopened.getByTestId("game-review").getByRole("button", { name: "Close", exact: true }).click();
+    await press("Close");
+    await press("Back");
+    await finishedComputerActions(reopened);
+    await shot(reopened, "91-finished-history");
+    const undo = reopened.getByRole("button", { name: "Take back" });
+    await expect(undo).toBeDisabled();
+    await expect(reopened.getByRole("button", { name: "Resign" })).toHaveCount(0);
+    await press("Back");
+    await expect(reopened.getByTestId("engine-line").first()).toContainText("Qxf7#", { timeout: 18000 });
+    await expect(reopened.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 18000 });
+    await press("Forward");
+    await expect(reopened.getByRole("button", { name: "Coach explanation" })).toBeVisible({ timeout: 18000 });
+    await shot(reopened, "91-history-coach");
+    await fits(reopened);
+    await expect(reopened.getByRole("button", { name: "Home", exact: true })).toBeInViewport({ ratio: 0.99 });
+    await press("Forward");
+    await expect(undo).toBeDisabled();
+    await press("Home");
+    await press("Games");
+    await reopened.getByRole("button", { name: /You vs Stockfish/ }).click();
+    await press("Analyse");
+    await expect(reopened.locator('[data-node="h5e5"]')).toBeVisible();
     await expect(reopened.getByTestId("game-review")).toHaveCount(0);
+    await shot(reopened, "92-analyse-result");
     return reopened;
   },
 );
