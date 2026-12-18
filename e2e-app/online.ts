@@ -275,32 +275,54 @@ export type TimeChoice = string | { minutes: number; increment: number };
 // WebKitGTK can send pointerover and pointerdown together. If the button
 // moves on entry, pointerup can land elsewhere with a successful WebDriver
 // response. Move first and check the actual hit target before pressing once.
+// Aim again at each check: the button can move or be drawn anew after the
+// pointer reached it, and WebKitGTK works out :hover again only when the
+// pointer moves, so a pointer left where the button was never counts as on it
+// (E7 on CI: the dialog still and in view, but no :hover for 5 s).
 async function clickCreate(app: App): Promise<void> {
   const button = await app.$(byTestId("online-create"));
   await button.waitForClickable({ timeout: 15_000 });
-  await app.action("pointer").move({ origin: button, duration: 0 }).perform();
-  await waitUntilStill(app, button, "Create game");
-  const before = await app.waitUntil(
-    () =>
-      app.execute((element) => {
-        const create = element as HTMLButtonElement;
-        const { x, y, width, height } = create.getBoundingClientRect();
-        const centreHit = create.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-        if (create.disabled || !create.matches(":hover") || !centreHit) return false;
-        document.addEventListener(
-          "click",
-          (event) => {
-            create.dataset.createClick = JSON.stringify({
-              onButton: create.contains(event.target as Node),
-              trusted: event.isTrusted,
-            });
-          },
-          { capture: true, once: true, signal: AbortSignal.timeout(5_000) },
-        );
-        return { focused: document.hasFocus(), centreHit };
-      }, button),
-    { timeout: 5_000, timeoutMsg: "The pointer did not reach the centre of Create game" },
-  );
+  let last: unknown;
+  const before = await app
+    .waitUntil(
+      async () => {
+        await app.action("pointer").move({ origin: button, duration: 0 }).perform();
+        await waitUntilStill(app, button, "Create game");
+        const seen = await app.execute((element) => {
+          const create = element as HTMLButtonElement;
+          const { x, y, width, height } = create.getBoundingClientRect();
+          const centreHit = create.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          const hovered = create.matches(":hover");
+          if (create.disabled || !hovered || !centreHit)
+            return { ready: false, disabled: create.disabled, hovered, centreHit, at: [x, y, width, height] };
+          document.addEventListener(
+            "click",
+            (event) => {
+              create.dataset.createClick = JSON.stringify({
+                onButton: create.contains(event.target as Node),
+                trusted: event.isTrusted,
+              });
+            },
+            { capture: true, once: true, signal: AbortSignal.timeout(5_000) },
+          );
+          return { ready: true, focused: document.hasFocus(), centreHit };
+        }, button);
+        last = seen;
+        return seen.ready && seen;
+      },
+      {
+        timeout: 10_000,
+        timeoutMsg: "The pointer did not reach the centre of Create game",
+      },
+    )
+    .catch((cause: unknown) => {
+      throw new Error(
+        `The pointer did not reach the centre of Create game (last check: ${JSON.stringify(last)})`,
+        {
+          cause,
+        },
+      );
+    });
   await app.elementClick(button.elementId);
   // The form goes away before the relay is asked for a code.
   try {
