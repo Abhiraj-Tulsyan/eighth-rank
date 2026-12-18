@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { _android as android, expect } from "@playwright/test";
+import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
 import { startFakeRealtime } from "./online/fake-realtime.mjs";
 import { startRelay } from "./online/relay.mjs";
@@ -49,8 +50,7 @@ try {
   const pages = await Promise.all(
     players.map(async (d) => {
       assert(d, `Missing emulator ${host}`);
-      const focus = String(await d.shell("dumpsys window |grep mCurrentFocus="));
-      assert(focus.includes(pkg), "Unlock both devices and bring the debug app to the foreground");
+      await checkAppFocus(d, pkg, target);
       const p = await (await d.webView({ pkg }, { timeout: 10000 })).page();
       p.setDefaultTimeout(10000);
       if (target === "--emulators") {

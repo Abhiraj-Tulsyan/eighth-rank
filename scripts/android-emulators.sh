@@ -58,6 +58,7 @@ if [[ "$mode" == smoke ]]; then
     ANDROID_CASE='native Stockfish' pnpm android:test
     exit 0
 fi
+node --test scripts/android-focus.test.mjs
 boot "$ANDROID_PEER_SERIAL"
 echo 'Running multiplayer, chat and local voice calls'
 timeout 8m pnpm android:match --emulators

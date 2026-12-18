@@ -39,22 +39,19 @@ jobs:
       - name: Set up JDK 21, Android SDK and KVM
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          python3 scripts/test-android-sdk.py
+          source scripts/android-sdk.sh
           javac -version
           sudo chown "$USER" /dev/kvm
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-          if ! grep -q 'Pkg.Revision=24.0' "$ANDROID_HOME/cmdline-tools/latest/source.properties"; then
-            sdkmanager "cmdline-tools;24.0"
-            export PATH="$ANDROID_HOME/cmdline-tools/24.0/bin:$PATH"
-            echo "$ANDROID_HOME/cmdline-tools/24.0/bin" >> "$GITHUB_PATH"
-          fi
           sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" \
             "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-          printf '%s\n' "$JAVA_HOME/bin" "$ANDROID_HOME/cmdline-tools/latest/bin" \
+          printf '%s\n' "$JAVA_HOME/bin" \
             "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - run: rustup target add x86_64-linux-android aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
