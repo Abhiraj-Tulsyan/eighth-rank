@@ -19,7 +19,22 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Verify tag against main and both CI runs
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-release-source.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    needs: verify
     name: Build (${{ matrix.target }})
     strategy:
       fail-fast: false

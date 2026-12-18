@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _android as android, expect } from "@playwright/test";
 import { capture } from "./android-screens.mjs";
+import { openAppPage } from "./android-webview.mjs";
 import { startFakeRealtime } from "./online/fake-realtime.mjs";
 import { startRelay } from "./online/relay.mjs";
 
@@ -38,16 +39,7 @@ const open = async (serial, reset = true) => {
   }
   adb(serial, "shell", "am", "start", "-W", "-n", `${pkg}/org.eighthrank.chess.MainActivity`);
   const d = devices.find((d) => d.serial() === serial);
-  // After pm clear, Playwright can still list the previous game's WebView.
-  // Connect only to the process Android just launched for this profile.
-  const pid = adb(serial, "shell", "pidof", pkg).trim();
-  assert.match(pid, /^\d+$/);
-  const view = await d.webView({ socketName: `webview_devtools_remote_${pid}` }, { timeout: 15000 });
-  assert.equal(view.pkg(), pkg);
-  const page = await view.page();
-  page.setDefaultTimeout(10000);
-  await page.getByRole("navigation").waitFor();
-  return page;
+  return openAppPage(d, pkg);
 };
 const safe = async (p) => {
   await expect(button(p, "Continue")).toBeDisabled();

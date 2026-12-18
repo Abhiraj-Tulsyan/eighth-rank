@@ -297,7 +297,7 @@ export function PhoneSettings({ available = false }: { available?: boolean }) {
             onClick={check}
             mt="sm"
           >
-            {status === "available" ? "Update with Google Play" : "Check for updates"}
+            {status === "available" ? "Update" : "Check for updates"}
           </Button>
           <Text role="status" size="sm" mt={6}>
             {status === "available" && blocked
@@ -307,7 +307,7 @@ export function PhoneSettings({ available = false }: { available?: boolean }) {
                 : status === "current"
                   ? "You’re up to date."
                   : status === "error"
-                    ? "Could not check Google Play. Try again."
+                    ? "Could not check or open the update. Try again."
                     : null}
           </Text>
         </Paper>

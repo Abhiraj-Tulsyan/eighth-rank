@@ -1,11 +1,12 @@
 //! Android app, with an optional loopback relay for debug builds.
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Arc;
 
 use tauri::Manager;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::db::{self, Db};
-use crate::error::CommandError;
+use crate::error::{AppError, CommandError};
 use crate::puzzles::{PuzzleStore, STORE_FILE_NAME};
 
 #[path = "offline.rs"]
@@ -43,18 +44,39 @@ fn resolve_engine_program(state: &AppState, engine_id: i64) -> Result<PathBuf, C
     Ok(PathBuf::from(dir).join("libstockfish.so"))
 }
 
-struct PlayUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
+struct AndroidUpdates(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[tauri::command]
-async fn play_update(
-    updates: tauri::State<'_, PlayUpdates>,
+async fn android_update(
+    app: tauri::AppHandle,
+    updates: tauri::State<'_, AndroidUpdates>,
     install: bool,
 ) -> Result<String, String> {
-    updates
+    use crate::online::android_release;
+    use tauri_plugin_opener::OpenerExt;
+    if cfg!(debug_assertions) {
+        return Ok("preview".into());
+    }
+    if !install {
+        let latest = local::latest_version(&app).await?;
+        return Ok(
+            if android_release::update_available(&app.package_info().version, &latest) {
+                "available"
+            } else {
+                "current"
+            }
+            .into(),
+        );
+    }
+    let installer: String = updates
         .0
-        .run_mobile_plugin_async(if install { "install" } else { "check" }, ())
+        .run_mobile_plugin_async("installer", ())
         .await
-        .map_err(|_| "Google Play could not check for updates.".into())
+        .map_err(|_| "Could not identify the installer.")?;
+    app.opener()
+        .open_url(android_release::update_page(&installer), None::<&str>)
+        .map_err(|_| "Could not open the update page.")?;
+    Ok("available".into())
 }
 
 struct Documents(tauri::plugin::PluginHandle<tauri::Wry>);
@@ -94,7 +116,14 @@ async fn speak_move(voice: tauri::State<'_, PhoneVoice>, text: String) -> Result
         .0
         .run_mobile_plugin_async("speakMove", serde_json::json!({"text":text}))
         .await
-        .map_err(|_| "unavailable".into())
+        .map_err(|error| match error {
+            tauri::plugin::mobile::PluginInvokeError::InvokeRejected(response)
+                if response.code.as_deref() == Some("timeout") =>
+            {
+                "timeout".into()
+            }
+            _ => "unavailable".into(),
+        })
 }
 
 #[tauri::command]
@@ -116,7 +145,7 @@ pub struct AppState {
     classroom: crate::online::classroom::Classroom,
     db: Result<Db, CommandError>,
     puzzle_path: PathBuf,
-    puzzle_store: Mutex<Option<PuzzleStore>>,
+    puzzle_store: Arc<Mutex<Option<PuzzleStore>>>,
 }
 
 impl AppState {
@@ -124,15 +153,24 @@ impl AppState {
         self.db.as_ref().map_err(Clone::clone)
     }
 
-    fn puzzles(&self) -> Result<MutexGuard<'_, Option<PuzzleStore>>, CommandError> {
-        let mut store = self.puzzle_store.lock().unwrap_or_else(|e| e.into_inner());
-        if store.is_none() {
-            *store = Some(PuzzleStore::open_bytes(
-                &self.puzzle_path,
-                include_bytes!("../resources/puzzles.tsv.gz"),
-            )?);
+    async fn puzzles(&self) -> Result<OwnedMutexGuard<Option<PuzzleStore>>, CommandError> {
+        let mut store = self.puzzle_store.clone().lock_owned().await;
+        if store.is_some() && self.puzzle_path.is_file() {
+            return Ok(store);
         }
-        Ok(store)
+        // The APK is read and SQLite built on a blocking thread. Keep the lock
+        // there even if the requesting page closes so concurrent requests cannot
+        // race the same .building file. An evicted index may still have an open FD.
+        let path = self.puzzle_path.clone();
+        tokio::task::spawn_blocking(move || {
+            *store = None;
+            let apk = std::env::var_os("EIGHTH_RANK_BASE_APK")
+                .ok_or_else(|| AppError::NotFound("Android package".into()))?;
+            *store = Some(PuzzleStore::open_apk(&path, &PathBuf::from(apk))?);
+            Ok(store)
+        })
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::other(e)))?
     }
 }
 
@@ -141,9 +179,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(
-            tauri::plugin::Builder::<tauri::Wry>::new("playupdates")
+            tauri::plugin::Builder::<tauri::Wry>::new("androidupdates")
                 .setup(|app, api| {
-                    app.manage(PlayUpdates(api.register_android_plugin(
+                    app.manage(AndroidUpdates(api.register_android_plugin(
                         "org.eighthrank.chess",
                         "UpdatesPlugin",
                     )?));
@@ -214,7 +252,7 @@ pub fn run() {
                 classroom: Default::default(),
                 db,
                 puzzle_path: app.path().app_cache_dir()?.join(STORE_FILE_NAME),
-                puzzle_store: Mutex::new(None),
+                puzzle_store: Default::default(),
             });
             Ok(())
         })
@@ -228,7 +266,7 @@ pub fn run() {
                     error_report_forget,
                     user_report_about,
                     open_link,
-                    play_update,
+                    android_update,
                     import_pgn,
                     export_pgn,
                     speak_move,

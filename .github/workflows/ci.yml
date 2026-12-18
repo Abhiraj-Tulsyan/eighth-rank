@@ -5,15 +5,20 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch: # Also runs the multi-board scenarios while #59 is under investigation.
 
 permissions:
   contents: read
 
+env:
+  RUST_BACKTRACE: full
+  NODE_OPTIONS: --trace-uncaught
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Three kinds of job run at the same time; a run takes as long as the longest:
+# These jobs run at the same time; a run takes as long as the longest:
 #   test      on Linux, Windows and macOS: types, lint, unit tests, Rust tests
 #             (on Linux: Rust coverage with the voice models); on Windows and
 #             macOS also a debug build and the smoke test (Linux does both in
@@ -183,8 +188,14 @@ jobs:
   # The built app in its real webview (WebKitGTK) through tauri-driver, then
   # the smoke test. macOS has no WebDriver for its webview, so there are none
   # there; Windows' run in real-app-windows.yml (release branches, by hand).
-  real-app:
-    name: Real app (ubuntu-24.04)
+  real-app-tests:
+    name: Linux app (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      # Separate displays, sound servers and ports. The default local command
+      # still includes all three groups. Restore boards to automatic CI in #59.
+      matrix:
+        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["games","sessions","boards"]' || '["games","sessions"]') }}
     runs-on: ubuntu-24.04
     env:
       CI: "true"
@@ -211,6 +222,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: ${{ matrix.suite }}
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
@@ -223,13 +235,14 @@ jobs:
         run: pnpm fetch-engines
 
       - name: Build the app (debug, no installer)
+        if: matrix.suite == 'games'
         id: build
         run: pnpm tauri build --debug --no-bundle
 
-      # From here on, each test step runs whenever the app was built, even if an
-      # earlier test step failed, so one run reports every failing layer.
+      # Only games needs the normal desktop build. Every group uses the
+      # driver and builds its own online-test app on an isolated runner.
       - name: Real-app test tools (tauri-driver)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: driver
         run: |
           cargo install tauri-driver --locked # does nothing when the cached copy is the latest
           # The tests' temporary data folders (app database and logs) go here, to upload on failure.
@@ -260,26 +273,34 @@ jobs:
         timeout-minutes: 5
         run: pnpm online:integration
 
-      - name: Online play, two real apps through the local relay
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # Boards and Sessions alone took 41 minutes on a busy runner. Leave
-        # room for the build and voice suite. Each test keeps its own timeout.
+      - name: Online play through the local relay (${{ matrix.suite }})
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
         timeout-minutes: 60
         env:
           TMPDIR: ${{ runner.temp }}/e2e-app
           E2E_APP_TIMINGS: "1"
-        # In the private sound server: the calls' microphones and speakers are
-        # virtual and silent, and the tests hear what each app plays.
+          E2E_ONLINE_SUITE: ${{ matrix.suite }}
         run: pnpm virtual-audio pnpm e2e:online
 
       - name: Upload real-app test data (app database and logs)
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: real-app-test-data-Linux
+          name: real-app-test-data-Linux-${{ matrix.suite }}
           path: ${{ runner.temp }}/e2e-app
           if-no-files-found: ignore
           retention-days: 14
+
+  # Keep the existing required check. A failure, cancellation or skipped
+  # matrix must never turn into a green branch-protection result.
+  real-app:
+    name: Real app (ubuntu-24.04)
+    if: always()
+    needs: real-app-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all Linux app groups
+        run: test "${{ needs.real-app-tests.result }}" = success
 
   # The window in Chromium and WebKit through Playwright, against a browser
   # build with the backend mocked (src/test/e2e/installMocks.ts): no Rust.

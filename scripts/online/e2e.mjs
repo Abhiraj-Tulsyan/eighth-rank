@@ -15,7 +15,9 @@
 import { spawnSync } from "node:child_process";
 import { buildOnlineApp } from "./build.mjs";
 import { portOpen } from "./processes.mjs";
+import { onlineTestFiles } from "./suites.mjs";
 
+const files = onlineTestFiles(process.env.E2E_ONLINE_SUITE);
 const args = process.argv.slice(2);
 const busy = [];
 for (const port of [4460, 4461, 4462, 4463, 4464, 4465]) if (await portOpen(port)) busy.push(port);
@@ -34,21 +36,8 @@ if (!args.includes("--no-build")) {
   }
 }
 const rest = args.filter((a) => a !== "--no-build");
-const result = spawnSync(
-  process.execPath,
-  [
-    "scripts/e2e-app.mjs",
-    "--no-build",
-    "e2e-app/online.test.ts",
-    "e2e-app/onlineBoards.test.ts",
-    "e2e-app/onlineSessions.test.ts",
-    "e2e-app/onlineVoice.test.ts",
-    "e2e-app/onlineVersions.test.ts",
-    ...rest,
-  ],
-  {
-    stdio: "inherit",
-    env: { ...process.env, E2E_APP_ONLINE: "1" },
-  },
-);
+const result = spawnSync(process.execPath, ["scripts/e2e-app.mjs", "--no-build", ...files, ...rest], {
+  stdio: "inherit",
+  env: { ...process.env, E2E_APP_ONLINE: "1" },
+});
 process.exit(result.status ?? 1);

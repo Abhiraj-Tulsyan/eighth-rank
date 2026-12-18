@@ -74,9 +74,16 @@ update this package.
 The local build uses a loopback relay on port 18427 and skips the release
 check. Without the test feature, Android checks the installed version against
 the same GitHub `latest.json` as desktop before creating or joining an online
-game or joining a class. Mismatched versions and failed checks block new
-connections. Offline play stays available. Play users can check for a store
-update in Settings. APK users install the matching signed APK manually. Use
+game or joining a class. Older installed versions and failed checks block new
+connections. Offline play stays available. Settings checks the same GitHub release.
+**Update** opens Google Play for Play installations and the GitHub release
+page for direct APK installations. The user decides when to install it.
+
+Android excludes the Online reconnect files in `online-games/` from cloud
+backup and device transfers. A new phone cannot resume an active seat from
+those files. Regular saved games and settings keep their usual backup rules.
+
+Use
 `pnpm android:debug` to check that configuration compiles. Always rebuild
 with `pnpm android:local` before testing against a local Worker.
 
@@ -120,14 +127,20 @@ stay hidden while the pieces are hidden.
 
 **Computer settings → Computer voice** starts off. Switch it on to hear
 both sides during Blindfold using an installed offline English voice.
-The board and written moves work without a voice. Local games use no
+If Android stops responding for 20 seconds during voice startup or an
+announcement, the app drops pending announcements and tries again on
+the next move. The board and written moves work without a voice. Local games use no
 microphone. Only an online call can request microphone permission.
 
 The phone starts at depth 9 with two engine lines. You can choose a depth
 from 5 to 15 and one to three lines. Older four- or five-line settings open
 with three lines.
 The Android puzzle screen is for practice. Puzzle creation and personal
-collections remain available on desktop.
+collections remain available on desktop. Both Android architectures read one
+shared `assets/puzzles.bin` from the base APK. Puzzle practice and Learn
+rebuild the disposable `cache/puzzles.db` index offline on first use, after
+cache eviction and when the bundled set changes. Solved progress lives in
+the separate user database.
 
 ## Matching a phone screen
 
@@ -150,20 +163,37 @@ that emulator and choose the original navigation mode in Android Settings.
 
 ## GitHub Actions
 
-[Android](../.github/workflows/android.yml) runs the complete single-device
-suite on a fresh Android 16 emulator. This includes real touch input, Play,
-restore, Stockfish, lessons, puzzles and saved games. Use
-`bash scripts/android-emulators.sh single /path/to/local.apk` to reproduce it.
+[Android](../.github/workflows/android.yml) runs on pull requests, main and
+manual dispatch. Android 14 and 15 check Play, restore and Stockfish. A single
+Android 16 emulator runs the complete offline UI suite. The weekly run also checks Android
+10 with an updated WebView from the Android 15 SDK image. Install both
+system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
+or 36 (default).
 
-Before release, run `bash scripts/android-emulators.sh full /path/to/local.apk`
+CI builds the unsigned production APK and AAB together. The verification
+artifact lists the app version, source revision and native library hashes.
+No signing keys, Play bundles or production services are used in emulator tests.
+Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
+with the Android command-line tools on PATH to compare local packages.
+
+To reproduce Android 16 CI, run
+`bash scripts/android-emulators.sh single /path/to/local.apk`.
+Use `smoke` for Play, restore and Stockfish. Before release, build the
+local voice service and run `bash scripts/android-emulators.sh full /path/to/local.apk`
 locally for two-device multiplayer, calls, chat and parental controls as well.
-For GitHub diagnostics, select **Run workflow** and enable **Also run multiplayer
-and parental controls on two emulators**. These tests use a local relay and
-voice service without signing keys. Use `smoke` for Play, restore and Stockfish.
+To diagnose this on GitHub, select **Run workflow** and enable **Also run
+multiplayer and parental controls on two emulators**.
 The launcher creates a fresh AVD and refuses occupied ports. Set
 `ANDROID_TEST_SERIAL` and `ANDROID_PEER_SERIAL` to change ports.
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
+
+## Kotlin unit tests
+
+After `pnpm android:local` generates the Tauri Gradle files, run
+`(cd src-tauri/gen/android && ./gradlew :app:testUniversalDebugUnitTest)`.
+The JVM tests use a simulated speech engine and timer to exercise timeouts,
+voice fallback, late callbacks and cancellation without a device or installed voice.
 
 ## Real app checks
 

@@ -28,7 +28,7 @@ it("checks availability again before installation and never interrupts a new gam
   expect(check).toHaveBeenCalledTimes(1);
 });
 
-it("only starts an available Play update after a deliberate request", async () => {
+it("only starts an available Android update after a deliberate request", async () => {
   const { requestUpdate } = await import("./phoneServices");
   const idle = () => false;
   for (const status of ["preview", "current", "available"] as const) {

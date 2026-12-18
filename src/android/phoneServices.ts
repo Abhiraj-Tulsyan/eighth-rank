@@ -10,11 +10,11 @@ export const directReports =
 export async function requestUpdate(
   install: boolean,
   blocked: () => boolean,
-  query = (apply: boolean) => invoke<UpdateStatus>("play_update", { install: apply }),
+  query = (apply: boolean) => invoke<UpdateStatus>("android_update", { install: apply }),
 ): Promise<UpdateStatus> {
   if (install && blocked()) return "available";
   const status = await query(false);
-  // Recheck after the store round trip. The user may have joined a game.
+  // Recheck after the GitHub check. The user may have joined a game.
   if (!install || status !== "available" || blocked()) return status;
   return query(true);
 }

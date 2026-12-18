@@ -102,10 +102,19 @@ export function fromRecord(record: GameRecord): LoadedGame {
   };
 }
 
-/** The last automatic save's problem, if any, for the UI. */
-export const useAutosaveStore = create<{ error: string | null; saving: boolean }>()(() => ({
+/** Keep the active board's save state separate from earlier games awaiting recovery. */
+export const useAutosaveStore = create<{
+  error: string | null;
+  saving: boolean;
+  unsavedPrevious: number;
+  retryPrevious(): void;
+  discardCurrent(): void;
+}>()(() => ({
   error: null,
   saving: false,
+  unsavedPrevious: 0,
+  retryPrevious() {},
+  discardCurrent() {},
 }));
 
 export interface AutosaveDeps {
@@ -123,9 +132,30 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
   // Coalesce changes within a game, never across games. A rematch may
   // start while the first insert of the previous game is still in flight.
-  const pending = new Map<number, { state: PlaySession; engine: string }>();
+  type Job = { state: PlaySession; engine: string };
+  const pending = new Map<number, Job>();
+  // Never put failures back into a running flush: Map iteration would retry forever.
+  const failed = new Map<number, Job>();
   let saving = false;
   let active = true;
+
+  function previousCount() {
+    return failed.size - Number(failed.has(useGameStore.getState().gameSerial));
+  }
+
+  useAutosaveStore.setState({
+    retryPrevious() {
+      if (!active || saving) return;
+      const current = useGameStore.getState().gameSerial;
+      for (const [serial, job] of failed) {
+        if (serial !== current) pending.set(serial, job);
+      }
+      if (pending.size) void flush();
+    },
+    discardCurrent() {
+      failed.delete(useGameStore.getState().gameSerial);
+    },
+  });
 
   async function flush(): Promise<void> {
     if (saving) return;
@@ -134,10 +164,20 @@ export function startAutosave(deps: AutosaveDeps): () => void {
     try {
       for (const [serial, job] of pending) {
         pending.delete(serial);
+        failed.delete(serial);
         // Undoing the first move needs an update only if the insert succeeded.
-        if (!job.state.game.moves.length && job.state.savedId === null) continue;
+        if (!job.state.game.moves.length && job.state.savedId === null) {
+          if (active && useGameStore.getState().gameSerial === serial)
+            useAutosaveStore.setState({ error: null });
+          continue;
+        }
         try {
           const id = await save(toGameInput(job.state, job.engine));
+          // Only a successful save can supersede an earlier failed copy.
+          // The reopened position may itself fail and be discarded.
+          for (const [other, previous] of failed) {
+            if (other < serial && previous.state.savedId === id) failed.delete(other);
+          }
           // The queued position may predate the ID assigned by this insert.
           const next = pending.get(serial);
           if (next) next.state = { ...next.state, savedId: id };
@@ -147,21 +187,23 @@ export function startAutosave(deps: AutosaveDeps): () => void {
             useAutosaveStore.setState({ error: null });
           }
         } catch (err) {
+          if (!active || pending.has(serial)) continue;
+          failed.set(serial, job);
           const message =
             typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-          if (active && useGameStore.getState().gameSerial === serial)
+          if (useGameStore.getState().gameSerial === serial)
             useAutosaveStore.setState({ error: `The game could not be saved: ${message}` });
         }
       }
     } finally {
       saving = false;
-      if (active) useAutosaveStore.setState({ saving: false });
+      if (active) useAutosaveStore.setState({ saving: false, unsavedPrevious: previousCount() });
     }
   }
 
   const unsubscribe = useGameStore.subscribe((state, previous) => {
     if (state.gameSerial !== previous.gameSerial) {
-      useAutosaveStore.setState({ error: null });
+      useAutosaveStore.setState({ error: null, unsavedPrevious: previousCount() });
       return;
     }
     if (state.game === previous.game) return;
@@ -172,6 +214,6 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   return () => {
     active = false;
     unsubscribe();
-    if (saving) useAutosaveStore.setState({ saving: false });
+    useAutosaveStore.setState(useAutosaveStore.getInitialState());
   };
 }

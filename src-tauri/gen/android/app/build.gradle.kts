@@ -14,6 +14,24 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Android expands .gz assets during packaging. Keep the original gzip bytes
+// under a neutral filename so the app can use the same hash as desktop.
+abstract class PuzzleAssets : DefaultTask() {
+    @get:InputFile abstract val archive: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun copyArchive() {
+        archive.get().asFile.copyTo(output.file("puzzles.bin").get().asFile, overwrite = true)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val assetsTask = tasks.register<PuzzleAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Puzzles") {
+        archive.set(layout.projectDirectory.file("../../../resources/puzzles.tsv.gz"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, PuzzleAssets::output)
+}
+
 android {
     compileSdk = 37
     ndkVersion = "29.0.14206865"
@@ -72,7 +90,6 @@ rust {
 }
 
 dependencies {
-    implementation("com.google.android.play:app-update:2.1.0")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

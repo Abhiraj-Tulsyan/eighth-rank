@@ -1,3 +1,4 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useAppStore } from "@/app/appStore";
@@ -17,7 +18,7 @@ import { SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { AndroidApp } from "./AndroidApp";
-import { reminderOnLaunch } from "./PhoneSettings";
+import { PhoneSettings, reminderOnLaunch } from "./PhoneSettings";
 
 it("starts on an unsaved practice board and keeps it while switching tabs", async () => {
   const save = vi.fn(() => "game-id");
@@ -388,6 +389,7 @@ it("warns before Home discards a failed save, and lets the player stay", async (
   await press("Home");
   await press("Leave without saving");
   expect(useGameStore.getState().game.moves).toHaveLength(0);
+  expect(useAutosaveStore.getState().unsavedPrevious).toBe(0);
   expect(screen.queryByText(/disk full/)).toBeNull();
 });
 
@@ -886,4 +888,23 @@ it("links Android Settings to the published privacy policy", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
   fireEvent.click(await screen.findByText("Privacy policy"));
   expect(open).toHaveBeenCalledWith("https://8thrank.app/privacy/");
+});
+
+it("rechecks before opening Update and recovers from an unavailable installer", async () => {
+  const calls: boolean[] = [];
+  mockIPC((command, args) => {
+    if (command !== "android_update") return;
+    const { install } = args as { install: boolean };
+    calls.push(install);
+    if (install) throw new Error("No activity");
+    return "available";
+  });
+  renderWithMantine(<PhoneSettings available />);
+  expect(calls).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  expect(await screen.findByText("Could not check or open the update. Try again.")).toBeVisible();
+  expect(calls).toEqual([false, true]);
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(await screen.findByRole("button", { name: "Update" })).toBeEnabled();
+  expect(calls).toEqual([false, true, false]);
 });

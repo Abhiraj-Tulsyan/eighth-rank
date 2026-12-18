@@ -2,7 +2,7 @@ name: Android
 
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -10,28 +10,29 @@ on:
         description: Also run multiplayer and parental controls on two emulators
         type: boolean
         default: false
+  schedule:
+    - cron: "17 2 * * 1"
 
 permissions:
   contents: read
 
+env:
+  RUST_BACKTRACE: full
+  NODE_OPTIONS: --trace-uncaught
+
 concurrency:
-  group: android-${{ github.ref }}
+  group: android-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  emulator:
-    # A release branch push already runs the single-device suite.
-    # Forks always use the PR job and receive no credentials.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'release/')
-    name: Android (${{ inputs.multiplayer && 'full' || 'single' }}, API 36)
+  build:
+    name: Android build and package checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 65
     env:
-      MODE: ${{ inputs.multiplayer && 'full' || 'single' }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      VITE_ANDROID_LOCAL: "1"
-      APK: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+      OUTPUT: src-tauri/gen/android/app/build/outputs
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,23 +42,20 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Set up JDK 21, Android SDK and KVM
+      - name: Set up JDK 21, Android SDK and NDK
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           python3 scripts/test-android-sdk.py
           source scripts/android-sdk.sh
           javac -version
-          sudo chown "$USER" /dev/kvm
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865" \
-            "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-          printf '%s\n' "$JAVA_HOME/bin" \
-            "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
       - run: rustup target add x86_64-linux-android aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
@@ -68,12 +66,96 @@ jobs:
           path: src-tauri/target/android-stockfish/19/jniLibs
           key: android-stockfish-ndk29-${{ hashFiles('scripts/android-stockfish.sh') }}
       - run: pnpm install --frozen-lockfile
-      - name: Build debug APK for the local relay
+      - run: python3 scripts/test-check-android.py
+      - run: python3 scripts/test-release-source.py
+      - name: Build local test APK
         run: |
           pnpm android:local
-          cp "$APK" "$RUNNER_TEMP/local.apk"
-      - name: Build local voice service
-        if: env.MODE == 'full'
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
-      - name: Test the local APK on a fresh Android 16 emulator
-        run: bash scripts/android-emulators.sh "$MODE" "$RUNNER_TEMP/local.apk"
+          mkdir "$RUNNER_TEMP/android-tests"
+          cp "$OUTPUT/apk/universal/debug/app-universal-debug.apk" "$RUNNER_TEMP/android-tests/local.apk"
+      - name: Kotlin unit tests
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :app:testUniversalDebugUnitTest
+      - name: Build local voice service for manual multiplayer checks
+        if: inputs.multiplayer
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml -p talk --features testing --bin fake-realtime
+          cp src-tauri/target/debug/fake-realtime "$RUNNER_TEMP/android-tests/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-debug
+          path: ${{ runner.temp }}/android-tests/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Build unsigned release packages and compare both supported architectures
+        run: |
+          pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$jar"
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $jar" | sha256sum -c -
+          python3 scripts/check-android.py --packages \
+            "$OUTPUT/apk/universal/release/app-universal-release-unsigned.apk" \
+            "$OUTPUT/bundle/universalRelease/app-universal-release.aab" "$jar" | tee "$RUNNER_TEMP/verified.txt"
+          git rev-parse HEAD >> "$RUNNER_TEMP/verified.txt"
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-android-${{ github.sha }}
+          path: ${{ runner.temp }}/verified.txt
+          if-no-files-found: error
+
+  emulator:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ${{ fromJSON(github.event_name == 'schedule' && '[29,34,35,36]' || '[34,35,36]') }}
+    name: Android emulator API ${{ matrix.api }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ANDROID_API: ${{ matrix.api }}
+      MODE: ${{ matrix.api == 36 && (inputs.multiplayer && 'full' || 'single') || 'smoke' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-debug
+          path: ${{ runner.temp }}/android-tests
+      - name: Install emulator and enable KVM
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          source scripts/android-sdk.sh
+          sudo chown "$USER" /dev/kvm
+          if [[ "$ANDROID_API" == 29 ]]; then
+            sdkmanager "system-images;android-35;google_apis;x86_64"
+          fi
+          sdkmanager "platform-tools" "emulator" "system-images;android-$ANDROID_API;google_apis;x86_64"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" \
+            "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Test on fresh emulators with a local-only APK
+        run: |
+          dir="$RUNNER_TEMP/android-tests"
+          if [[ "$MODE" == full ]]; then
+            install -Dm755 "$dir/fake-realtime" src-tauri/target/debug/fake-realtime
+          fi
+          bash scripts/android-emulators.sh "$MODE" "$dir/local.apk"
+
+  checks:
+    name: Android checks
+    needs: [build, emulator]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.build.result }}" = success && test "${{ needs.emulator.result }}" = success

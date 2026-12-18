@@ -705,7 +705,15 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
           <Stack>
             <Text size="sm">Going Home will lose your unsaved changes.</Text>
             <Button onClick={() => setConfirmHome(false)}>Stay</Button>
-            <Button variant="light" color="red" disabled={saving} onClick={home}>
+            <Button
+              variant="light"
+              color="red"
+              disabled={saving}
+              onClick={() => {
+                useAutosaveStore.getState().discardCurrent();
+                home();
+              }}
+            >
               Leave without saving
             </Button>
           </Stack>

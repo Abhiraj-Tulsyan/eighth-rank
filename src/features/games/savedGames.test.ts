@@ -331,6 +331,113 @@ describe("autosave", () => {
     expect(useAutosaveStore.getState().error).toBeNull();
   });
 
+  it("recovers a failed resignation after a rematch without overwriting the new game", async () => {
+    let fail!: (error: Error) => void;
+    const delayed = new Promise<string>((_, reject) => {
+      fail = reject;
+    });
+    const save = vi
+      .fn(async (input: GameInput) => input.id ?? "new")
+      .mockResolvedValueOnce("original")
+      .mockImplementationOnce(() => delayed);
+    stop = startAutosave({ save, engineName: () => "Stockfish" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(store().savedId).toBe("original"));
+    store().resign();
+    store().playAgain();
+    store().tryMove("d2", "d4");
+    fail(new Error("disk full"));
+    await vi.waitFor(() => expect(store().savedId).toBe("new"));
+    expect(useAutosaveStore.getState().error).toBeNull();
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(1);
+    expect(save).toHaveBeenCalledTimes(3);
+    useAutosaveStore.getState().retryPrevious();
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().unsavedPrevious).toBe(0));
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(save.mock.calls[3]?.[0]).toMatchObject({
+      id: "original",
+      status: "finished",
+      result: "0-1",
+      pgn: expect.stringContaining("1. e4"),
+    });
+    expect(store().savedId).toBe("new");
+    expect(store().game.moves[0]?.uci).toBe("d2d4");
+  });
+
+  it("retries each failed game only once per request even when storage is still full", async () => {
+    const save = vi
+      .fn(async (_input: GameInput) => "recovered")
+      .mockRejectedValueOnce(new Error("full"))
+      .mockRejectedValueOnce(new Error("full"))
+      .mockRejectedValueOnce(new Error("full"));
+    stop = startAutosave({ save, engineName: () => "x" });
+    for (const file of ["e", "d"] as const) {
+      computerGame();
+      store().tryMove(`${file}2`, `${file}4`);
+      await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    }
+    store().newBoard();
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(2);
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(1);
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().unsavedPrevious).toBe(0));
+    expect(save).toHaveBeenCalledTimes(5);
+    expect(save.mock.calls[4]?.[0].pgn).toContain("1. e4");
+    expect(store().savedId).toBeNull();
+  });
+
+  it("keeps an unsaved result when a reopened game also fails and is discarded", async () => {
+    const save = vi
+      .fn(async (_input: GameInput) => "saved")
+      .mockRejectedValueOnce(new Error("full"))
+      .mockRejectedValueOnce(new Error("full"));
+    computerGame();
+    store().tryMove("e2", "e4");
+    const loaded = fromRecord(record(toGameInput(store(), "x"), "saved"));
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(loaded);
+    store().resign();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    store().newBoard();
+    store().loadGame(loaded);
+    computerReplies("e7e5");
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    useAutosaveStore.getState().discardCurrent();
+    store().newBoard();
+    expect(useAutosaveStore.getState().unsavedPrevious).toBe(1);
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().unsavedPrevious).toBe(0));
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(save.mock.calls[2]?.[0]).toMatchObject({ id: "saved", status: "finished", result: "0-1" });
+  });
+
+  it("never retries an old failure over a newer save of the same reopened game", async () => {
+    const save = vi.fn(async (_input: GameInput) => "saved").mockRejectedValueOnce(new Error("full"));
+    computerGame();
+    store().tryMove("e2", "e4");
+    const loaded = fromRecord(record(toGameInput(store(), "x"), "saved"));
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(loaded);
+    computerReplies("c7c5");
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    store().newBoard();
+    store().loadGame(loaded);
+    computerReplies("e7e5");
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    useAutosaveStore.getState().retryPrevious();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]?.[0]).toMatchObject({
+      id: "saved",
+      plyCount: 2,
+      pgn: expect.stringContaining("e5"),
+    });
+  });
+
   it("shows a save failure and clears it after the next success", async () => {
     let fail = true;
     const save = vi.fn(async () => {

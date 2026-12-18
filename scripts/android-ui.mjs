@@ -4,10 +4,14 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { _android as android, expect } from "@playwright/test";
 import { capture } from "./android-screens.mjs";
+import { openAppPage } from "./android-webview.mjs";
 export function webviewBounds(activity, windows) {
   const frame = activity.match(/\.RustWebView\{[^\n]*? (\d+),(\d+)-(\d+),(\d+)/);
   assert(frame, "No running 8th Rank WebView");
   const [x, y, right, bottom] = frame.slice(1, 5).map(Number);
+  // Android 10 reports stable content bounds instead of separate bar frames.
+  const stable = windows.match(/mStable=\[0,(\d+)\]\[\d+,(\d+)\]/);
+  if (stable) assert(y >= Number(stable[1]) && bottom <= Number(stable[2]), "System bars overlap");
   const status = windows.match(/type=statusBars frame=\[0,0\]\[\d+,(\d+)\] visible=true/);
   const gesture = windows.match(/type=navigationBars frame=\[0,(\d+)\]\[\d+,\d+\] visible=true/);
   if (status) assert(y >= Number(status[1]), "Android status bar overlaps the app");
@@ -50,41 +54,7 @@ async function exercise(name, run) {
   const devices = await android.devices();
   try {
     const device = devices.find((d) => d.serial() === serial);
-    const page = async () => {
-      // The debug socket can appear before the first page on cold boot.
-      // Playwright's WebView.page() otherwise waits without a timeout.
-      const pid = shell("pidof", pkg);
-      assert.match(pid, /^\d+$/);
-      const socketName = `webview_devtools_remote_${pid}`;
-      const view = await device.webView({ socketName }, { timeout: 15000 });
-      assert.equal(view.pkg(), pkg);
-      const port = adb("forward", "tcp:0", `localabstract:${socketName}`).trim();
-      try {
-        await expect
-          .poll(
-            async () => {
-              try {
-                const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
-                  signal: AbortSignal.timeout(1500),
-                });
-                return (await response.json()).some(
-                  (entry) => entry.url.startsWith("http://tauri.localhost/") && entry.title === "8th Rank",
-                );
-              } catch {
-                return false;
-              }
-            },
-            { timeout: 15000 },
-          )
-          .toBe(true);
-      } finally {
-        adb("forward", "--remove", `tcp:${port}`);
-      }
-      const p = await view.page();
-      p.setDefaultTimeout(10000);
-      await p.getByRole("navigation").waitFor();
-      return p;
-    };
+    const page = () => openAppPage(device, pkg);
     const p = await page();
     await expect(p.getByText("Are you 13 or older?", { exact: true })).toBeVisible();
     await p.getByRole("button", { name: "Yes", exact: true }).click();
@@ -95,7 +65,7 @@ async function exercise(name, run) {
     await expect.poll(runningView, { timeout: 10000 }).toMatch(/RustWebView.*-\d{3,},\d{3,}/);
     const frame = webviewBounds(
       runningView(),
-      shell("dumpsys window |grep -E 'type=(statusBars|navigationBars) frame='"),
+      shell("dumpsys window |grep -E 'type=(statusBars|navigationBars) frame=|mStable=\\['"),
     );
     const scale = await p.evaluate(() => devicePixelRatio);
     const button = (name) => p.getByRole("button", { name, exact: true });
@@ -940,6 +910,40 @@ await exercise("Draws keep the next step within reach in long lessons", async ({
     await click("Back to the lessons");
   }
 });
+await exercise(
+  "puzzle cache eviction preserves progress and personal puzzles",
+  async ({ p, click, restart }) => {
+    const saved = await p.evaluate(async () => {
+      const api = window.__TAURI_INTERNALS__;
+      const puzzle = await api.invoke("puzzles_next", {
+        filter: { minRating: 1000, maxRating: 1399, themes: [], seed: 0 },
+      });
+      await api.invoke("puzzles_record", { puzzleId: puzzle.id, solved: true });
+      return api.invoke("custom_puzzles_create", {
+        puzzle: {
+          name: "Mate on f7",
+          fen: "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+          solution: { v: 1, line: ["h5f7"] },
+          note: "",
+        },
+      });
+    });
+    // Android may evict the cache while SQLite still has an open handle.
+    // Delete only the disposable index, never the user database.
+    shell("run-as", pkg, "rm", "cache/puzzles.db");
+    await click("Puzzles");
+    const stats = p.getByTestId("puzzle-stats");
+    await expect(stats).toHaveText(/^1 \/ .+ solved$/, { timeout: 90000 });
+    assert(Number(shell("run-as", pkg, "stat", "-c", "%s", "cache/puzzles.db")) > 0);
+    const expected = await stats.textContent();
+    const restored = await restart();
+    await restored.getByRole("button", { name: "Puzzles", exact: true }).click();
+    await expect(restored.getByTestId("puzzle-stats")).toHaveText(expected, { timeout: 30000 });
+    const personal = await restored.evaluate(() => window.__TAURI_INTERNALS__.invoke("custom_puzzles_list"));
+    assert.deepEqual(personal, [saved]);
+    return restored;
+  },
+);
 await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, button }) => {
   await click("Puzzles");
   await expect(button("Hint")).toBeEnabled({ timeout: 60000 });

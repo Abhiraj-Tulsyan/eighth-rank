@@ -85,11 +85,16 @@ function canBind(port: number): Promise<boolean> {
   });
 }
 
-/**
- * One tauri-driver and the app it launches. The tests use one on the main
- * ports; online play runs two side by side, each on ports of its own
- * (e2e-app/online.ts), which E3 in docs/online-testing.md proved works.
- */
+// Several online windows launch together on one display. Activate each
+// setup button in its own page. Single-app tests still exercise real clicks.
+async function activateStartupButton(app: App, button: WebdriverIO.Element): Promise<void> {
+  if (process.env.E2E_APP_ONLINE === "1") {
+    await app.execute((element) => (element as HTMLButtonElement).click(), button);
+  } else {
+    await button.click();
+  }
+}
+
 /**
  * Answers the name question of a first start (src/features/settings/NameAsk.tsx):
  * `name` typed and saved, or Skip. Each button is pressed once it can be (the
@@ -102,6 +107,10 @@ async function answerName(app: App, name: string | undefined): Promise<void> {
     const input = await app.$('[data-testid="name-ask-input"]');
     await input.waitForClickable({ timeout: 10_000, timeoutMsg: "the name field never became usable" });
     await input.setValue(name);
+    await app.waitUntil(async () => (await input.getValue()) === name, {
+      timeout: 5_000,
+      timeoutMsg: "the first-start name field did not contain the requested name",
+    });
   }
   const button = await app.$(`[data-testid="name-ask-${name !== undefined ? "save" : "skip"}"]`);
   await button.waitForClickable({
@@ -109,13 +118,18 @@ async function answerName(app: App, name: string | undefined): Promise<void> {
     timeoutMsg: "the name question's button never became usable",
   });
   await waitUntilStill(app, button, "the name question");
-  await button.click();
-  await app.waitUntil(async () => !(await app.$('[data-testid="name-ask"]').isExisting()), {
+  await activateStartupButton(app, button);
+  await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="name-ask"]')), {
     timeout: 5_000,
-    timeoutMsg: "the name question did not close",
+    timeoutMsg: `the name question did not close after ${name === undefined ? "Skip" : "Save"}`,
   });
 }
 
+/**
+ * One tauri-driver and the app it launches. The tests use one on the main
+ * ports; online play runs two side by side, each on ports of its own
+ * (e2e-app/online.ts), which E3 in docs/online-testing.md proved works.
+ */
 export class AppDriver {
   readonly port: number;
   readonly nativePort: number;
@@ -288,8 +302,8 @@ export class AppDriver {
         // It slides in when it opens, late on a busy computer: a click sent while it moves can miss
         // (seen on CI: the offer stayed open, its answer never saved).
         await waitUntilStill(app, notNow, "the voice offer");
-        await notNow.click();
-        await app.waitUntil(async () => !(await app.$('[data-testid="voice-offer"]').isExisting()), {
+        await activateStartupButton(app, notNow);
+        await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="voice-offer"]')), {
           timeout: 5_000,
           timeoutMsg: "the voice offer did not close",
         });

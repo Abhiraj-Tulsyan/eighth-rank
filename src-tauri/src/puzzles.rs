@@ -86,25 +86,31 @@ pub struct PuzzleStore {
 impl PuzzleStore {
     /// Opens the store at `path`, (re)building it from `source` if it is missing or older.
     pub fn open(path: &Path, source: &Path) -> AppResult<PuzzleStore> {
-        Self::open_source(path, std::fs::File::open(source)?, source)
+        use std::io::Seek;
+        let mut input = std::fs::File::open(source)?;
+        let hash = sha256_of(&mut input)?;
+        input.rewind()?;
+        Self::open_source(path, input, source, &hash)
     }
 
-    /// Android assets live inside the APK. Read the bundled gzip directly,
-    /// without copying it to writable storage or changing the index format.
-    pub fn open_bytes(path: &Path, source: &[u8]) -> AppResult<PuzzleStore> {
-        Self::open_source(
-            path,
-            std::io::Cursor::new(source),
-            Path::new("puzzles.tsv.gz"),
-        )
+    /// Both ABIs share the base APK's asset. Stream it directly, including when
+    /// Play has repackaged the asset with ZIP compression.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn open_apk(path: &Path, apk: &Path) -> AppResult<PuzzleStore> {
+        const ASSET: &str = "assets/puzzles.bin";
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(apk)?).map_err(std::io::Error::from)?;
+        let hash = sha256_of(archive.by_name(ASSET).map_err(std::io::Error::from)?)?;
+        let input = archive.by_name(ASSET).map_err(std::io::Error::from)?;
+        Self::open_source(path, input, Path::new(ASSET), &hash)
     }
 
     fn open_source(
         path: &Path,
-        mut input: impl Read + std::io::Seek,
+        input: impl Read,
         source: &Path,
+        source_hash: &str,
     ) -> AppResult<PuzzleStore> {
-        let source_hash = sha256_of(&mut input)?;
         if path.exists() {
             let conn = Connection::open(path)?;
             let built_from: Option<String> = conn
@@ -115,13 +121,12 @@ impl PuzzleStore {
                 )
                 .optional()
                 .unwrap_or(None);
-            if built_from.as_deref() == Some(source_hash.as_str()) {
+            if built_from.as_deref() == Some(source_hash) {
                 return Ok(PuzzleStore { conn });
             }
             drop(conn);
         }
-        input.rewind()?;
-        build(path, source, &source_hash, input)?;
+        build(path, source, source_hash, input)?;
         Ok(PuzzleStore {
             conn: Connection::open(path)?,
         })
@@ -410,23 +415,49 @@ p4\tr1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3\tf1b5 a7a6 
     }
 
     #[test]
-    fn android_embedded_puzzles_use_the_same_index_and_survive_a_bad_update() {
+    fn android_rebuilds_an_evicted_index_and_preserves_the_last_good_index_on_errors() {
+        use zip::CompressionMethod::{Deflated, Stored};
         let dir = tempfile::tempdir().unwrap();
         let source = gz(SET, dir.path(), "set.gz");
-        let path = dir.path().join(STORE_FILE_NAME);
+        let path = dir.path().join("cache").join(STORE_FILE_NAME);
+        let apk = dir.path().join("base.apk");
+        let package = |bytes: &[u8], compression| {
+            let mut archive = zip::ZipWriter::new(std::fs::File::create(&apk).unwrap());
+            archive
+                .start_file(
+                    "assets/puzzles.bin",
+                    zip::write::SimpleFileOptions::default().compression_method(compression),
+                )
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+            archive.finish().unwrap();
+        };
         let data = std::fs::read(&source).unwrap();
-        let store = PuzzleStore::open_bytes(&path, &data).unwrap();
+        package(&data, Stored);
+        let store = PuzzleStore::open_apk(&path, &apk).unwrap();
         assert_eq!(store.count().unwrap(), 4);
-        let candidates = store.candidates(&filter(0, 800, &[], 0), 1).unwrap();
-        assert_eq!(candidates[0].id, "p1");
+        assert_eq!(
+            store.candidates(&filter(0, 800, &[], 0), 1).unwrap()[0].id,
+            "p1"
+        );
         drop(store);
-        assert!(PuzzleStore::open_bytes(&path, &data[..data.len() / 2]).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        package(&data, Deflated);
+        assert_eq!(
+            PuzzleStore::open_apk(&path, &apk).unwrap().count().unwrap(),
+            4
+        );
+
+        package(&data[..data.len() / 2], Stored);
+        assert!(PuzzleStore::open_apk(&path, &apk).is_err());
         assert_eq!(
             PuzzleStore::open(&path, &source).unwrap().count().unwrap(),
             4
         );
+
         let next = std::fs::read(gz(&SET.replace("p1", "p5"), dir.path(), "next.gz")).unwrap();
-        let store = PuzzleStore::open_bytes(&path, &next).unwrap();
+        package(&next, Stored);
+        let store = PuzzleStore::open_apk(&path, &apk).unwrap();
         assert_eq!(
             store.candidates(&filter(0, 800, &[], 0), 1).unwrap()[0].id,
             "p5"

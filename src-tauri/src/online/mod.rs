@@ -32,7 +32,7 @@
 
 #![deny(clippy::await_holding_lock, clippy::await_holding_refcell_ref)]
 
-#[cfg(any(all(target_os = "android", not(feature = "online-test")), test))]
+#[cfg(any(target_os = "android", test))]
 pub(crate) mod android_release;
 pub mod call;
 pub mod chat;

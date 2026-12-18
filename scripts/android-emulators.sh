@@ -2,9 +2,11 @@
 # Run local-only debug builds on fresh, disposable devices.
 set -euo pipefail
 mode=${1:?Pass smoke, single or full}
-[[ "$mode" == smoke || "$mode" == single || "$mode" == full ]] || exit 2
+[[ "$mode" == smoke || "$mode" == single || "$mode" == full || "$mode" == prepare-webview ]] || exit 2
 apk=${2:?Pass the local test APK}
 avd=Eighth_Rank_UI_Tests
+api=${ANDROID_API:-36}
+[[ "$api" =~ ^(29|34|35|36)$ ]] || exit 2
 work=$(mktemp -d)
 export ANDROID_AVD_HOME="$work/avd"
 export ANDROID_TEST_SERIAL=${ANDROID_TEST_SERIAL:-emulator-5582}
@@ -29,8 +31,14 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# Android 10's emulator ships WebView 74, which cannot even parse Tauri.
+# Use the Android 15 SDK image's Google-signed update, locally on this runner.
+# No WebView files are included in the app, cache or uploaded artifacts.
+if [[ "$api" == 29 ]]; then
+    ANDROID_API=35 bash "$0" prepare-webview "$work"
+fi
 echo no | avdmanager create avd --name "$avd" --device pixel_6 \
-    --package "system-images;android-36;google_apis;x86_64"
+    --package "system-images;android-$api;google_apis;x86_64"
 boot() {
     local serial=$1
     [[ "$serial" =~ ^emulator-[0-9]+$ ]] || exit 2
@@ -58,6 +66,25 @@ boot() {
     adb -s "$serial" shell settings put system screen_off_timeout 3600000
     adb -s "$serial" shell wm size 720x1600
     adb -s "$serial" shell wm density 320
+    if [[ "$mode" == prepare-webview ]]; then
+        local webview library
+        webview=$(adb -s "$serial" shell pm path com.google.android.webview | tr -d '\r')
+        library=$(adb -s "$serial" shell dumpsys package com.google.android.webview |
+            awk '/\/TrichromeLibrary.apk/ {print $1}')
+        [[ "$webview" == package:/*.apk && "$library" == /*.apk ]]
+        adb -s "$serial" pull "$library" "$apk/trichrome.apk"
+        adb -s "$serial" pull "${webview#package:}" "$apk/webview.apk"
+        exit 0
+    fi
+    if [[ "$api" == 29 ]]; then
+        adb -s "$serial" install -r "$work/trichrome.apk"
+        adb -s "$serial" install -r "$work/webview.apk"
+        local deadline=$((SECONDS + 30))
+        until adb -s "$serial" shell dumpsys webviewupdate | grep -E 'Current WebView package .*webview, 1[2-9][0-9]\.'; do
+            (( SECONDS < deadline )) || exit 1
+            sleep 1
+        done
+    fi
     adb -s "$serial" install "$apk"
     # sys.boot_completed can precede first-boot broadcast delivery.
     if [[ "$mode" != smoke ]]; then

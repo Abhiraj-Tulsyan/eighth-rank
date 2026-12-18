@@ -752,6 +752,23 @@ test.describe("the end of a game", () => {
     await expectMoves(page, []);
   });
 
+  test("a failed result can be saved after starting a rematch", async ({ page }) => {
+    await openApp(page, "/?save=fail-first-result");
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("k7/8/8/8/8/8/r5PP/7K b - - 0 1", "white"),
+    );
+    await expect(card(page)).toContainText("Stockfish 19 won");
+    await card(page).getByRole("button", { name: "Play again" }).click();
+    const retry = page.getByRole("button", { name: "Retry save" });
+    await retry.click();
+    await expect(retry).toBeHidden();
+    await expectMoves(page, []);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+    const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("0-1");
+  });
+
   test("the computer checkmating you says it won", async ({ page }) => {
     await openApp(page);
     // Black (the computer) to move; the test engine plays its first move in UCI order, Ra1#.

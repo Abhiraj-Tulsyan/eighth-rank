@@ -20,6 +20,23 @@ import { HELP, requestFor, summary } from "./chaos.mjs";
 import { normalFaults } from "./chaos-proxy.mjs";
 import { codeValid, codeValues, wrongCodeFor } from "./codes.mjs";
 import { devConfig, RELAY_DIR, readVoiceKeys, voiceVars, wranglerEnv } from "./relay.mjs";
+import { onlineTestFiles } from "./suites.mjs";
+
+describe("real-app test groups", () => {
+  it("runs every local file once and leaves only the multi-board suite for manual CI", () => {
+    const games = onlineTestFiles("games");
+    const sessions = onlineTestFiles("sessions");
+    const boards = onlineTestFiles("boards");
+    expect(games).toEqual(["e2e-app/online.test.ts", "e2e-app/onlineVersions.test.ts"]);
+    expect(sessions).toEqual(["e2e-app/onlineSessions.test.ts", "e2e-app/onlineVoice.test.ts"]);
+    expect(boards).toEqual(["e2e-app/onlineBoards.test.ts"]);
+    expect(onlineTestFiles(undefined).sort()).toEqual([...games, ...sessions, ...boards].sort());
+  });
+
+  it("rejects a misspelled suite instead of silently losing tests", () => {
+    expect(() => onlineTestFiles("session")).toThrow("Unknown E2E_ONLINE_SUITE");
+  });
+});
 
 describe("game codes", () => {
   it("agree with the codes Rust made (docs/online-bindings.md)", () => {

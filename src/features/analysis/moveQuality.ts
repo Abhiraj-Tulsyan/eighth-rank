@@ -46,7 +46,7 @@ export interface PositionEval {
   best: string;
   /** The engine's best line from here (UCI, a few moves), when known. */
   line?: string[];
-  /** The search of this position has ended (reached its depth or was stopped): no deeper result will come. */
+  /** The search completed at the requested depth. */
   final?: boolean;
 }
 
@@ -81,7 +81,7 @@ export function materialLost(fenBefore: string, played: string, line: readonly s
 
 /**
  * A move is judged once both positions were searched at least this deep (or
- * their searches ended), and the judgement then never changes. Judging earlier
+ * their searches completed at the requested depth), and the judgement then never changes. Judging earlier
  * and re-judging as the search deepens made the mark flicker.
  */
 export const JUDGE_DEPTH = 14;

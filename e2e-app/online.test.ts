@@ -36,6 +36,7 @@ import {
   sayInChat,
   startGame,
   startOnline,
+  testLog,
   typeInto,
   waitForChat,
   waitForMoves,
@@ -661,17 +662,29 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     expect(await invoke(A.app, "online_test_corrupt_board")).toBeNull();
     await playLine(online, RUY_LOPEZ.slice(2, 3));
     const title = "Your boards don't match: the game stops.";
-    await waitForText(B.app, "online-mismatch", title, 30_000);
-    await waitForText(B.app, "online-mismatch", "This app found a different position after 3 moves.");
-    await waitForText(A.app, "online-mismatch", title, 30_000);
-    await waitForText(
-      A.app,
-      "online-mismatch",
-      "Your friend's app found a different position after 3 moves.",
-    );
-    // No more moves on either board, no rematch; both logs agree, stop included.
-    for (const app of [A.app, B.app]) expect(await exists(app, "online-card-rematch")).toBe(false);
+    for (const { app } of [A, B]) await waitForText(app, "online-mismatch", title, 30_000);
     expect(await expectSameGame(online)).toEqual(RUY_LOPEZ_SAN.slice(0, 3));
+
+    // The hook corrupts A's logged move too. Both windows check that log, so
+    // either can report first. Rust orders settled entries by stamp, seat and seq.
+    const log = await testLog(A);
+    expect(log?.settled).toBe(true);
+    const first = log?.entries.find((entry) => (entry.message as { type: string }).type === "boardMismatch");
+    expect(first?.stamp).toBeTypeOf("number");
+    expect(first?.message).toMatchObject({ type: "boardMismatch", ply: 3, on: "move" });
+    expect(["creator", "joiner"]).toContain(first?.by);
+    for (const [seat, role] of [
+      [A, "creator"],
+      [B, "joiner"],
+    ] as const) {
+      const who = first?.by === role ? "This app" : "Your friend's app";
+      await waitForText(
+        seat.app,
+        "online-mismatch",
+        `${who} found a different position after 3 moves. The game is kept unfinished, with no winner.`,
+      );
+      expect(await exists(seat.app, "online-card-rematch")).toBe(false);
+    }
   }, 180_000);
 
   it("a wrong code and a code nobody uses give the right messages", async () => {

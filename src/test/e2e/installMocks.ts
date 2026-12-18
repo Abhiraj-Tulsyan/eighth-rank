@@ -242,6 +242,7 @@ export function installE2eMocks(): void {
   };
   const solvedPuzzles = new Set<string>();
   let nextId = 1;
+  let failResult = params.get("save") === "fail-first-result";
   // Board vision: sessions newest last, each with its answers.
   const visionSessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
   // Your puzzles, by id; the same mistake (position and move) is kept once.
@@ -443,6 +444,10 @@ export function installE2eMocks(): void {
         : []),
     ],
     gamesSave: ({ input }) => {
+      if (failResult && input.status === "finished") {
+        failResult = false;
+        throw { kind: "database", message: "disk full" };
+      }
       // As Rust: an online game is saved only under its online game id.
       if (isOnlineSetup(input.engineSetupJson)) {
         throw {
