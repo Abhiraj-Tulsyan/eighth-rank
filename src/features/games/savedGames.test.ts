@@ -233,6 +233,33 @@ describe("autosave", () => {
     release();
   });
 
+  it("saves a resignation against the original ID even when a rematch starts before the first save finishes", async () => {
+    let release = () => {};
+    const first = new Promise<string>((resolve) => {
+      release = () => resolve("original");
+    });
+    const save = vi.fn(async (input: GameInput) => input.id ?? "rematch").mockImplementationOnce(() => first);
+    stop = startAutosave({ save, engineName: () => "Stockfish" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    computerReplies("e7e5");
+    store().resign();
+    store().playAgain();
+    store().tryMove("d2", "d4");
+    expect(save).toHaveBeenCalledOnce();
+    release();
+    await vi.waitFor(() => expect(store().savedId).toBe("rematch"));
+    expect(save.mock.calls.map(([input]) => input)).toMatchObject([
+      { id: null, plyCount: 1, status: "in_progress" },
+      { id: "original", plyCount: 2, status: "finished", result: "0-1" },
+      { id: null, plyCount: 1, status: "in_progress" },
+    ]);
+    const saved = save.mock.calls[1]?.[0];
+    if (!saved) throw new Error("Missing result");
+    expect(fromRecord(record(saved)).game.resigned).toBe("white");
+    expect(store().game.moves[0]?.san).toBe("d4");
+  });
+
   it("never saves moves on the free board", async () => {
     const save = vi.fn(async (_input: GameInput) => "id");
     stop = startAutosave({ save, engineName: () => "x" });
@@ -280,11 +307,28 @@ describe("autosave", () => {
     let release: () => void = () => undefined;
     const save = vi.fn(() => new Promise<string>((resolve) => (release = () => resolve("old-game"))));
     stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
     store().tryMove("e2", "e4");
+    expect(save).toHaveBeenCalledOnce();
     store().newBoard();
     release();
     await new Promise((r) => setTimeout(r, 10));
     expect(store().savedId).toBeNull();
+  });
+
+  it("does not flag a fresh board as unsaved when the previous game's save fails", async () => {
+    let fail = () => {};
+    const save = () =>
+      new Promise<string>((_, reject) => {
+        fail = () => reject(new Error("disk full"));
+      });
+    stop = startAutosave({ save, engineName: () => "x" });
+    computerGame();
+    store().tryMove("e2", "e4");
+    store().playAgain();
+    fail();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(useAutosaveStore.getState().error).toBeNull();
   });
 
   it("shows a save failure and clears it after the next success", async () => {

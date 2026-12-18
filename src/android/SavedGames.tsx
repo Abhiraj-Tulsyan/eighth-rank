@@ -3,7 +3,7 @@ import { IconDots, IconSearch } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
 import { useGameStore } from "@/features/game/gameStore";
-import { fromRecord } from "@/features/games/savedGames";
+import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
 import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
 import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
@@ -11,6 +11,7 @@ import classes from "./AndroidApp.module.css";
 
 const PAGE_SIZE = 30;
 export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void }) {
+  const saving = useAutosaveStore((s) => s.saving);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
   const inRoom = useOnlineStore(
@@ -28,8 +29,10 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
   const [error, setError] = useState(false);
   const [offset, setOffset] = useState(0);
   useEffect(() => {
-    let active = true;
+    // Let the last move or result reach the database before offering Continue or Delete.
     setBusy(true);
+    if (saving) return;
+    let active = true;
     setError(false);
     const timer = setTimeout(
       () =>
@@ -52,7 +55,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       clearTimeout(timer);
       active = false;
     };
-  }, [offset, search]);
+  }, [offset, search, saving]);
   async function open(id: string, analyse = false) {
     setBusy(true);
     try {
@@ -81,7 +84,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
         await commands.gamesDelete(row.id);
         const current = useGameStore.getState();
         if (current.savedId === row.id) {
-          current.startFriendGame({ timeControl: null, turnBoard: false });
+          current.newBoard();
         }
         setRows((prev) => prev.filter((g) => g.id !== row.id));
       } else {

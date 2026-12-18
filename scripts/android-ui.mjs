@@ -170,7 +170,7 @@ async function aboveBoard(p, controls) {
     assert(rect && rect.y + rect.height <= board.y + 1, "Controls must stay above the board");
   }
 }
-async function localControls(p) {
+async function localControls(p, action = "New game") {
   const board = await p.locator("cg-board").boundingBox();
   const moves = await p.getByRole("button", { name: "Back", exact: true }).boundingBox();
   const flip = await p.getByRole("button", { name: "Flip board" }).boundingBox();
@@ -180,14 +180,17 @@ async function localControls(p) {
     `Local Play control gaps: ${gaps.join(", ")}`,
   );
   assert(Math.abs(board.width - board.height) < 1);
-  await expect(p.getByRole("button", { name: "New game", exact: true })).toBeInViewport({ ratio: 0.99 });
+  await expect(p.getByRole("button", { name: action, exact: true })).toBeInViewport({ ratio: 0.99 });
 }
 await exercise("centered Play, tap, drag, history and restore", async ({ p, restart, touch, click }) => {
   await expect(p.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light");
   await centered(p);
   await fits(p);
   await shot(p, "01-play");
-  await localControls(p);
+  await localControls(p, "Reset board");
+  for (const name of ["Friend", "Computer"]) {
+    await expect(p.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "false");
+  }
   await touch("e2");
   await touch("e4");
   await expect(p.getByTestId("move-strip")).toContainText("e4");
@@ -206,11 +209,41 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await shot(p, "03-move-list");
   await click("Forward");
   await expect(current).toContainText("e5");
+  const options = p.getByRole("button", { name: "Game options" });
+  await expect(options).toHaveCount(0);
   await click("Games");
-  await expect(p.getByText(/2 moves/)).toBeVisible();
+  await expect(p.getByText(/Your first game/)).toBeVisible();
+  await click("Play");
+  await click("Reset board");
+  await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await click("Friend");
+  await p.getByText("No clock", { exact: true }).click();
+  await click("Start game");
+  await expect(options).toHaveCount(0);
+  for (const [from, to, san] of [
+    ["d2", "d4", "d4"],
+    ["e7", "e5", "e5"],
+    ["d4", "e5", "dxe5"],
+  ]) {
+    await touch(from, to);
+    await expect(p.getByTestId("move-strip")).toContainText(san);
+  }
+  await expect(options).toBeVisible();
+  await click("Back");
+  await expect(options).toHaveCount(0);
+  await click("Forward");
+  await click("Home");
+  await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await expect(options).toHaveCount(0);
+  await click("Games");
+  await expect(p.getByText(/3 moves/)).toBeVisible();
   await shot(p, "04-games");
   const reopened = await restart();
-  await expect(reopened.getByTestId("move-strip")).toContainText("e5");
+  await expect(reopened.getByTestId("move-strip")).toBeEmpty();
+  await reopened.getByRole("button", { name: "Games", exact: true }).click();
+  await reopened.getByRole("button", { name: /White vs Black/ }).click();
+  await expect(reopened.getByTestId("move-strip")).toContainText("dxe5");
+  await shot(reopened, "05-continued-friend");
   return reopened;
 });
 await exercise("native Stockfish, move, variation, back and stop", async ({ p, click, touch, button }) => {
@@ -956,6 +989,7 @@ await exercise(
     await expect(button("Take back")).toBeEnabled();
     await lines.first().click();
     await expect(button("Take back")).toBeDisabled();
+    await expect(button("Resign")).toBeDisabled();
     await click("Close line 1");
     await expect(button("Take back")).toBeEnabled();
     await expect(p.getByTestId("move-strip").locator("button")).toHaveCount(2);
@@ -1242,6 +1276,8 @@ async function pickDocument(selector) {
   shell("input", "tap", String(Math.floor((x + r) / 2)), String(Math.floor((y + b) / 2)));
 }
 await exercise("Android PGN document save and load", async ({ p, click, touch }) => {
+  await click("Friend");
+  await click("Start game");
   // Android input can return before WebView dispatches the last touch.
   // Confirm the setup move on the board before leaving Play to export it.
   await touch("e2");
@@ -1269,6 +1305,8 @@ await exercise("Android PGN document save and load", async ({ p, click, touch })
   }
 });
 await exercise("Draw buttons pair the icon and label", async ({ p, click, touch }) => {
+  await click("Friend");
+  await click("Start game");
   await touch("e2", "e4");
   await expect(p.getByTestId("move-strip")).toContainText("e4");
   await click("Game options");
@@ -1365,11 +1403,26 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
   await expect(p.getByText(/Your first game/)).toBeVisible();
   await click("Play");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
+  await expect(p.getByRole("button", { name: "Friend", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await click("Settings");
   await expect(p.getByRole("combobox", { name: "Keep finished games for" })).toBeAttached();
 });
+async function finishedComputerActions(p) {
+  const action = (name) => p.getByRole("button", { name, exact: true });
+  await expect(action("Home")).toHaveText("Home");
+  await expect(action("Home")).toBeInViewport({ ratio: 0.99 });
+  await expect(action("New game")).toBeInViewport({ ratio: 0.99 });
+  const game = await action("New game").boundingBox();
+  const home = await action("Home").boundingBox();
+  assert(Math.abs(game.y - home.y) < 1 && home.x >= game.x + game.width);
+  assert(Math.abs(game.width - home.width) < 1 && game.height === home.height && home.height >= 44);
+}
+
 await exercise(
-  "Computer training tools, take back, resign and review",
+  "Computer training tools, take back, resign and return Home",
   async ({ p, click, button, touch }) => {
     await click("Computer");
     await p.getByText("White", { exact: true }).click();
@@ -1385,7 +1438,7 @@ await exercise(
     await touch("e2", "e4");
     await expect(moves).toHaveCount(2, { timeout: 18000 });
     await expect(button("Game options")).toHaveCount(0);
-    const icons = ["Flip board", "Blindfold", "Take back", "Analyse position"];
+    const icons = ["Flip board", "Blindfold", "Take back", "Analyse position", "Home"];
     const boxes = await Promise.all(
       icons.map(async (name) => {
         const icon = button(name);
@@ -1405,6 +1458,10 @@ await exercise(
     await expect(moves).toHaveCount(0);
     await touch("d2", "d4");
     await expect(moves).toHaveCount(2, { timeout: 18000 });
+    await click("Back");
+    await expect(button("Resign")).toBeDisabled();
+    await expect(button("Take back")).toBeDisabled();
+    await click("Forward");
     await click("Resign");
     await click("Cancel");
     await expect(moves).toHaveCount(2);
@@ -1413,22 +1470,30 @@ await exercise(
     await expect(p.getByTestId("game-over")).toBeVisible();
     await expect(p.getByTestId("game-review")).toHaveCount(0);
     await shot(p, "85-computer-result");
-    await click("Review this game");
-    await expect(p.getByTestId("game-review")).toHaveAttribute("data-phase", "ready", { timeout: 60000 });
-    await expect(p.getByText(/Offer this after every game/)).toHaveCount(0);
-    await shot(p, "86-review");
+    await expect(button("Review this game")).toHaveCount(0);
+    await click("Close");
+    await expect(button("Review game")).toHaveCount(0);
+    await finishedComputerActions(p);
+    await shot(p, "86-computer-home");
+    await click("New game");
+    await expect(p.getByText("Computer level", { exact: true })).toBeVisible();
+    await click("Cancel");
+    await finishedComputerActions(p);
+    await click("Home");
+    await expect(p.getByTestId("move-strip")).toBeEmpty();
+    await expect(button("Game options")).toHaveCount(0);
+    await expect(button("Resign")).toHaveCount(0);
   },
 );
 
 await exercise(
-  "Coach on a cold start explains the missed mate without links to hidden collections",
+  "Computer result stays final on a cold start and Analyse opens the saved line",
   async ({ p, restart }) => {
-    // Reproduce a completed game without relying on a randomly weakened opponent.
-    // Only the setup uses IPC. The review uses native Stockfish.
+    // Seed a finished game with a known line, independent of Stockfish's random move choice.
     await p.evaluate(async () => {
       const invoke = window.__TAURI_INTERNALS__.invoke;
       for (const key of ["display.evalBar", "display.moveFeedback", "display.engineLines"]) {
-        await invoke("settings_set", { key, valueJson: "false" });
+        await invoke("settings_set", { key, valueJson: String(key !== "display.evalBar") });
       }
       const fen = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4";
       await invoke("games_save", {
@@ -1452,18 +1517,30 @@ await exercise(
     await press("Games");
     await reopened.getByRole("button", { name: /You vs Stockfish/ }).click();
     await expect(reopened.getByTestId("eval-bar")).toHaveCount(0);
-    await press("Review this game");
-    await expect(reopened.getByTestId("game-review")).toHaveAttribute("data-phase", "ready", {
-      timeout: 60000,
-    });
-    const quality = reopened.getByTestId("review-moment").locator(".mantine-Badge-label");
-    expect(await quality.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await expect(reopened.getByText("Make puzzles from these?")).toHaveCount(0);
-    await shot(reopened, "91-coach-missed-mate");
-    await expect(reopened.getByRole("button", { name: /Save .*puzzle/ })).toHaveCount(0);
-    await expect(reopened.getByText(/Make a puzzle/)).toHaveCount(0);
-    await reopened.getByTestId("game-review").getByRole("button", { name: "Close", exact: true }).click();
+    await press("Close");
+    await press("Back");
+    await finishedComputerActions(reopened);
+    await shot(reopened, "91-finished-history");
+    const undo = reopened.getByRole("button", { name: "Take back" });
+    await expect(undo).toBeDisabled();
+    await expect(reopened.getByRole("button", { name: "Resign" })).toHaveCount(0);
+    await press("Back");
+    await expect(reopened.getByTestId("engine-line").first()).toContainText("Qxf7#", { timeout: 18000 });
+    await expect(reopened.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 18000 });
+    await press("Forward");
+    await expect(reopened.getByRole("button", { name: "Coach explanation" })).toBeVisible({ timeout: 18000 });
+    await shot(reopened, "91-history-coach");
+    await fits(reopened);
+    await expect(reopened.getByRole("button", { name: "Home", exact: true })).toBeInViewport({ ratio: 0.99 });
+    await press("Forward");
+    await expect(undo).toBeDisabled();
+    await press("Home");
+    await press("Games");
+    await reopened.getByRole("button", { name: /You vs Stockfish/ }).click();
+    await press("Analyse");
+    await expect(reopened.locator('[data-node="h5e5"]')).toBeVisible();
     await expect(reopened.getByTestId("game-review")).toHaveCount(0);
+    await shot(reopened, "92-analyse-result");
     return reopened;
   },
 );

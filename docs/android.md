@@ -92,6 +92,15 @@ Analysis closes. Repeated builds reuse the two binaries in
 a fresh build. Include corresponding engine source, network, licences and
 build instructions when distributing APKs.
 
+## Local Play
+
+Play starts on a fresh practice board. You can move both colours there without
+saving a game. Choose Computer or Friend to start a match. After the first
+move, use Home to return to practice and **Games → Continue** to resume.
+Only a live match at its latest position allows resignation. In Computer games,
+Take back also requires a live position. After a game, **Analyse** opens its
+moves in Analysis without running a full-game scan.
+
 ## Blindfold and speech
 
 In a computer game, tap **Blindfold** to hide the pieces. Tap two squares
@@ -160,7 +169,7 @@ voice for the optional speech output check.
   `ANDROID_TEST_SERIAL` to target another test emulator. The suite uses
   touches, drags and restarts to check local play, analysis, puzzles,
   all Learn menus, saved progress, settings, report previews and Blindfold.
-  It also exercises clocks, PGN files, game deletion and Coach review.
+  It also exercises clocks, PGN files, game deletion and opening completed games in Analysis.
   Set `ANDROID_LEARN_TOUR=1` to include the extended lesson tour.
   Set `ANDROID_REQUIRE_TTS=1` on the test image to require two completed
   move announcements with microphone permission denied. Other images

@@ -103,7 +103,10 @@ export function fromRecord(record: GameRecord): LoadedGame {
 }
 
 /** The last automatic save's problem, if any, for the UI. */
-export const useAutosaveStore = create<{ error: string | null }>()(() => ({ error: null }));
+export const useAutosaveStore = create<{ error: string | null; saving: boolean }>()(() => ({
+  error: null,
+  saving: false,
+}));
 
 export interface AutosaveDeps {
   save?: (input: GameInput) => Promise<string>;
@@ -118,49 +121,57 @@ export interface AutosaveDeps {
  */
 export function startAutosave(deps: AutosaveDeps): () => void {
   const save = deps.save ?? ((input: GameInput) => commands.gamesSave(input));
+  // Coalesce changes within a game, never across games. A rematch may
+  // start while the first insert of the previous game is still in flight.
+  const pending = new Map<number, { state: PlaySession; engine: string }>();
   let saving = false;
-  let pending = false;
-  let lastSaved: unknown = null;
+  let active = true;
 
   async function flush(): Promise<void> {
-    if (saving) {
-      pending = true;
-      return;
-    }
-    const s = useGameStore.getState();
-    if (s.game === lastSaved) return;
-    if (s.game.moves.length === 0 && s.savedId === null) return;
-    // The free board is a scratch pad, not a game to keep (a free-board game
-    // loaded from an older version is still kept up to date).
-    if (s.mode === "two_player" && s.savedId === null) return;
+    if (saving) return;
     saving = true;
-    const serial = s.gameSerial;
-    const snapshot = s.game;
+    useAutosaveStore.setState({ saving: true });
     try {
-      const id = await save(toGameInput(s, deps.engineName()));
-      lastSaved = snapshot;
-      const now = useGameStore.getState();
-      if (now.gameSerial === serial && now.savedId === null) now.setSavedId(id);
-      useAutosaveStore.setState({ error: null });
-    } catch (err) {
-      const message = typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
-      useAutosaveStore.setState({ error: `The game could not be saved: ${message}` });
+      for (const [serial, job] of pending) {
+        pending.delete(serial);
+        // Undoing the first move needs an update only if the insert succeeded.
+        if (!job.state.game.moves.length && job.state.savedId === null) continue;
+        try {
+          const id = await save(toGameInput(job.state, job.engine));
+          // The queued position may predate the ID assigned by this insert.
+          const next = pending.get(serial);
+          if (next) next.state = { ...next.state, savedId: id };
+          const now = useGameStore.getState();
+          if (active && now.gameSerial === serial) {
+            if (now.savedId === null) now.setSavedId(id);
+            useAutosaveStore.setState({ error: null });
+          }
+        } catch (err) {
+          const message =
+            typeof err === "object" && err && "message" in err ? String(err.message) : String(err);
+          if (active && useGameStore.getState().gameSerial === serial)
+            useAutosaveStore.setState({ error: `The game could not be saved: ${message}` });
+        }
+      }
     } finally {
       saving = false;
-      if (pending) {
-        pending = false;
-        void flush();
-      }
+      if (active) useAutosaveStore.setState({ saving: false });
     }
   }
 
   const unsubscribe = useGameStore.subscribe((state, previous) => {
     if (state.gameSerial !== previous.gameSerial) {
-      // A different game: a loaded one is already saved as it is.
-      lastSaved = state.savedId !== null ? state.game : null;
+      useAutosaveStore.setState({ error: null });
       return;
     }
-    if (state.game !== previous.game) void flush();
+    if (state.game === previous.game) return;
+    if (state.mode === "two_player" && state.savedId === null) return;
+    pending.set(state.gameSerial, { state, engine: deps.engineName() });
+    void flush();
   });
-  return unsubscribe;
+  return () => {
+    active = false;
+    unsubscribe();
+    if (saving) useAutosaveStore.setState({ saving: false });
+  };
 }
