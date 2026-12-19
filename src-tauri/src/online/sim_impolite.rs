@@ -301,6 +301,8 @@ pub struct Rudeness {
     pub after_zero: u32,
     /// Resignations sent as the flag falls.
     pub resign_at_flag: u32,
+    /// Resignations sent on the friend's turn as its flag nears (#74).
+    pub resign_on_friends_turn: u32,
     /// Times a player went away in a time scramble (and came back).
     pub away_in_scramble: u32,
     /// Draw offers sent with a move (just before or after it) or on the friend's turn.
@@ -320,6 +322,7 @@ impl Rudeness {
         self.last_second += o.last_second;
         self.after_zero += o.after_zero;
         self.resign_at_flag += o.resign_at_flag;
+        self.resign_on_friends_turn += o.resign_on_friends_turn;
         self.away_in_scramble += o.away_in_scramble;
         self.offers += o.offers;
         self.accepts += o.accepts;
@@ -460,6 +463,31 @@ impl Net {
         };
         debug_assert_ne!(j.to_move(), mine);
         let at = (due as i64 - offset).max(0) as u64;
+        // Now and then resigns as the friend's flag nears, before it falls. The friend may be
+        // away in its scramble: its own late move can come back to it before this resignation,
+        // which is stamped before its deadline (#74). Rolled once per turn of the friend.
+        let key = (self.apps[app].player.game, j.plies);
+        if self.apps[app].player.friend_turn_resign.map(|(k, _)| k) != Some(key) {
+            let mut resign_at = None;
+            if at > now + 200 && self.rude.chance(150) {
+                let before = self.rude.between(200, (at - now).min(3_000));
+                resign_at = Some(at - before);
+            }
+            self.apps[app].player.friend_turn_resign = Some((key, resign_at));
+            if let Some(t) = resign_at {
+                self.at(t, Event::Player(app));
+            }
+        }
+        if let Some((k, Some(t))) = self.apps[app].player.friend_turn_resign
+            && k == key
+            && now >= t
+        {
+            self.apps[app].player.friend_turn_resign = Some((key, None));
+            if self.send(app, OnlineMessage::Resign) {
+                self.rudeness.resign_on_friends_turn += 1;
+            }
+            return;
+        }
         let next = at.max(self.apps[app].player.last_claim + 1_000);
         if now >= next {
             self.apps[app].player.last_claim = now;

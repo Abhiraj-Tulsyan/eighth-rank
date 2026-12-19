@@ -1289,6 +1289,9 @@ struct Player {
     draw_answers: BTreeMap<(u32, u64), impolite::Answer>,
     /// When the window last claimed the friend's flag (sim ms).
     last_claim: u64,
+    /// Impolite rooms: on the friend's turn (game, plies), the sim ms at which
+    /// this player resigns as the friend's flag nears, or None (rolled once).
+    friend_turn_resign: Option<((u32, u32), Option<u64>)>,
 }
 
 impl App {

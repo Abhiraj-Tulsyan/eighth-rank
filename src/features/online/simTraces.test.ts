@@ -9,7 +9,8 @@
 //
 // 1. a result, once final, never changes (in one life of the window, nor after the app restarts);
 // 2. both apps end every game with the same game: the same moves, the same end, the same clocks;
-// 3. a settled log's clocks never change afterwards (only unconfirmed stamps move them);
+// 3. a settled log's clocks, once the horizon has passed its last frame, never change afterwards
+//    (only unconfirmed stamps move them);
 // 4. every game the apps went on from was a rematch both windows agreed to;
 // 5. honest apps never see a move that is not legal, or boards that differ.
 //
@@ -187,7 +188,10 @@ function replayApp(room: Room, app: number, f: Findings) {
       shown.push(JSON.stringify(snap.state.end));
       shownEnds.set(game, shown);
     }
-    if (snap.settled) {
+    // Settled alone is not enough: a frame of the friend's stamped earlier and never announced (a
+    // resignation sent while this app was away) can still end the game before a move of ours (#74).
+    const lastStamp = snap.state.lastStamp;
+    if (snap.settled && horizon !== null && lastStamp !== null && lastStamp < horizon) {
       const list = settledHistories.get(game) ?? [];
       list.push(now.history);
       settledHistories.set(game, list);
@@ -240,7 +244,7 @@ function replayRoom(room: Room, f: Findings): void {
         `${where}: the apps hold different games: ${JSON.stringify(ga)} vs ${JSON.stringify(gb)}`,
       );
     }
-    // A settled log's clocks never change: each is where the final game's begin.
+    // A settled log's clocks, known up to its last frame, never change: each is where the final game's begin.
     for (const [app, x] of apps.entries()) {
       for (const history of x.settledHistories.get(game) ?? []) {
         if (JSON.stringify(history) !== JSON.stringify(ga.history.slice(0, history.length))) {

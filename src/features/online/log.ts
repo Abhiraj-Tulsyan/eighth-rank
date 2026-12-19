@@ -355,6 +355,16 @@ export function endIsFinal(state: OnlineGameState, evidence: Evidence): boolean 
 }
 
 /**
+ * A flag at `at` waits for both sides' frames up to it: the flagged side's (a
+ * move in time would cancel it) and the other side's (a resignation or an
+ * accepted draw stamped before it ended the game first). Even the flagged
+ * side's own app must wait: the friend's frame can still be on its way after
+ * this app's line dropped, while this app's own late move is already back
+ * (#74).
+ */
+const flagProof = (at: number): Proof => ({ seats: ["creator", "joiner"], at });
+
+/**
  * The flag of the side to move once relay time is known to be past its
  * deadline with no message stamped after it: the horizon is past the deadline
  * (relay time has passed it, and every message of the friend up to it is
@@ -362,17 +372,14 @@ export function endIsFinal(state: OnlineGameState, evidence: Evidence): boolean 
  */
 export function withHorizon(
   state: OnlineGameState,
-  setup: GameSetup,
+  _setup: GameSetup,
   horizon: number | null,
 ): OnlineGameState {
   if (state.end || horizon === null) return state;
   const toMove = currentPosition(state.game).turn;
   const due = deadline(state.clock, toMove);
   if (due === null || due >= horizon) return state;
-  return settled(state, flag(state.game), flagClock(state.clock, toMove, due), {
-    seats: [seatOf(setup, toMove)],
-    at: due,
-  });
+  return settled(state, flag(state.game), flagClock(state.clock, toMove, due), flagProof(due));
 }
 
 /** The game over by its own rules (checkmate, a flag, a resignation…): `end` follows the game. */
@@ -427,7 +434,7 @@ function applyMove(
   if (!timing.onTime) {
     // The mover's own clock had run out (or the move came too late): the flag fell before it.
     // A stamp of ours can still be corrected, so this waits for the stamp to be confirmed.
-    return settled(state, flag(state.game), flagClock(state.clock, mover, at), { seats: [e.sender], at });
+    return settled(state, flag(state.game), flagClock(state.clock, mover, at), flagProof(at));
   }
   // A move by the friend declines the offer standing against them (FIDE 9.1.2); the mover may offer again.
   const offer = state.drawOffer;
@@ -571,15 +578,12 @@ function step(state: OnlineGameState, setup: GameSetup, item: Item): OnlineGameS
   let s: OnlineGameState = { ...state, events: state.events + 1, lastStamp: item.at };
   if (!s.end) {
     // Any frame at or after the deadline settles the flag of the side to move first. It was
-    // decided from a move not coming, so it is final only once that side's frames up to the
-    // deadline are confirmed.
+    // decided from frames not coming, so it is final only once both sides' frames up to the
+    // deadline are confirmed (`flagProof`).
     const toMove = currentPosition(s.game).turn;
     const due = deadline(s.clock, toMove);
     if (due !== null && item.at >= due) {
-      s = settled(s, flag(s.game), flagClock(s.clock, toMove, due), {
-        seats: [seatOf(setup, toMove)],
-        at: due,
-      });
+      s = settled(s, flag(s.game), flagClock(s.clock, toMove, due), flagProof(due));
     }
   }
   return s.end ? afterGame(s, item.e) : inGame(s, setup, item);
