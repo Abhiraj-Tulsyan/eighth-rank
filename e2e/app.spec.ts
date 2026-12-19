@@ -148,7 +148,7 @@ test.describe("pages", () => {
     await openApp(page);
     await page.getByRole("navigation", { name: "App" }).getByText("Settings").click();
     const tabs = page.getByRole("tab");
-    await expect(tabs).toHaveText(["General", "Voice", "Updates", "Error reports", "About"]);
+    await expect(tabs).toHaveText(["General", "Voice", "Accounts", "Updates", "Error reports", "About"]);
     // General opens first: appearance and sound, and nothing from the other tabs.
     await expect(page.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByText("Dark", { exact: true })).toBeVisible();
@@ -157,6 +157,7 @@ test.describe("pages", () => {
 
     for (const [name, hash, shown] of [
       ["Voice", "#voice", "voice-setup"],
+      ["Accounts", "#accounts", "chesscom-username"],
       ["Updates", "#updates", "settings-version"],
       ["Error reports", "#error-reports", "error-reports-auto-send"],
       ["About", "#about", "data-dir"],

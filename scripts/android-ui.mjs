@@ -242,7 +242,9 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   const options = p.getByRole("button", { name: "Game options" });
   await expect(options).toHaveCount(0);
   await click("Games");
-  await expect(p.getByText(/Your first game/)).toBeVisible();
+  // Games opens on Computer: one filter is always on.
+  await expect(p.getByRole("button", { name: "Computer", pressed: true })).toBeVisible();
+  await expect(p.getByText("Your games against the computer will appear here.")).toBeVisible();
   await click("Play");
   await click("Reset board");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
@@ -272,11 +274,14 @@ await exercise("centered Play, tap, drag, history and restore", async ({ p, rest
   await expect(p.getByTestId("move-strip")).toBeEmpty();
   await expect(options).toHaveCount(0);
   await click("Games");
+  // Games opens on Computer: a game with a friend here is under Local Friend.
+  await click("Local Friend");
   await expect(p.getByText(/3 moves/)).toBeVisible();
   await shot(p, "04-games");
   const reopened = await restart();
   await expect(reopened.getByTestId("move-strip")).toBeEmpty();
   await reopened.getByRole("button", { name: "Games", exact: true }).click();
+  await reopened.getByRole("button", { name: "Local Friend", exact: true }).click();
   await reopened.getByRole("button", { name: /White vs Black/ }).click();
   await expect(reopened.getByTestId("move-strip")).toContainText("dxe5");
   await shot(reopened, "05-continued-friend");
@@ -358,10 +363,11 @@ await exercise(
     await expect(games.getByText(/Stockfish/)).toBeVisible();
     await expect(games.getByText("White vs Black")).toHaveCount(0);
     await click("Online");
-    await expect(p.getByText("No matching games.")).toBeVisible();
+    await expect(p.getByText("Your online games will appear here.")).toBeVisible();
+    // A second tap keeps Online on (there is no "no filter").
     await click("Online");
-    await expect(games.getByText(/Stockfish/)).toBeVisible();
-    await expect(games.getByText("White vs Black")).toBeVisible();
+    await expect(games.getByRole("button", { name: "Online", pressed: true })).toBeVisible();
+    await expect(games.getByText(/Stockfish/)).toHaveCount(0);
     await fits(p);
     const reopened = await restart();
     const press = async (name) => reopened.getByRole("button", { name, exact: true }).click();
@@ -1026,10 +1032,22 @@ await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, b
 });
 await exercise("Android report preview never sends a report", async ({ p, click, button }) => {
   await click("Settings");
+  // Settings is a menu of its parts, each opened on its own.
+  for (const part of ["General", "Analysis", "Accounts", "Updates", "Help and about"])
+    await expect(button(part)).toBeVisible();
+  await shot(p, "40-settings-menu");
+  await click("General");
   await expect(button("Play the move sound")).toBeVisible();
   await expect(p.getByText("Offer a review after every game against the computer")).toHaveCount(0);
   await fits(p);
   await shot(p, "40-settings");
+  const sound = p.getByRole("switch", { name: "Play sounds for moves" });
+  await sound.click();
+  await expect(button("Play the move sound")).toBeDisabled();
+  await sound.click();
+  await expect(button("Play the move sound")).toBeEnabled();
+  await click("Back to Settings");
+  await click("Analysis");
   const depth = await p.locator("#depth-label").boundingBox();
   const number = await p.getByTestId("depth-value").boundingBox();
   assert(
@@ -1047,13 +1065,16 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await lines.getByText("3", { exact: true }).click();
   await expect(lines.getByRole("radio", { name: "3" })).toBeChecked();
   await shot(p, "40-analysis-settings");
-  const sound = p.getByRole("switch", { name: "Play sounds for moves" });
-  await sound.click();
-  await expect(button("Play the move sound")).toBeDisabled();
-  await sound.click();
-  await expect(button("Play the move sound")).toBeEnabled();
+  await click("Back to Settings");
+  await click("Accounts");
+  await expect(p.getByLabel("Your Chess.com username")).toBeVisible();
+  await shot(p, "40-accounts-settings");
+  await click("Back to Settings");
+  await click("Updates");
   await click("Check for updates");
   await expect(p.getByText(/preview updates by installing/)).toBeVisible();
+  await click("Back to Settings");
+  await click("Help and about");
   await button("Report an issue").scrollIntoViewIfNeeded();
   await shot(p, "41-support");
   await click("Report an issue");
@@ -1450,6 +1471,7 @@ await exercise("Android PGN document save and load", async ({ p, click, touch })
   await touch("e4");
   await expect(p.getByTestId("move-strip")).toContainText("e4");
   await click("Games");
+  await click("Local Friend");
   await click("Saved game actions");
   await click("Save PGN file");
   const unique = `game${Date.now()}.pgn`;
@@ -1538,6 +1560,7 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
   await expect(p.getByText("Draw agreed", { exact: true })).toBeVisible();
   await shot(p, "80-draw-closed");
   await click("Games");
+  await click("Local Friend");
   const search = p.getByRole("searchbox");
   await expect(p.getByRole("heading", { name: "Your games" })).toBeVisible();
   const searchTop = (await search.boundingBox()).y;
@@ -1566,7 +1589,7 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
   await click("Saved game actions");
   await click("Delete game");
   await click("Delete");
-  await expect(p.getByText(/Your first game/)).toBeVisible();
+  await expect(p.getByText("Games with a friend on this phone will appear here.")).toBeVisible();
   await click("Play");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
   await expect(p.getByRole("button", { name: "Friend", exact: true })).toHaveAttribute(
@@ -1574,6 +1597,7 @@ await exercise("Friend clocks and draw, game search, PGN and deletion", async ({
     "false",
   );
   await click("Settings");
+  await click("General");
   await expect(p.getByRole("combobox", { name: "Keep finished games for" })).toBeAttached();
 });
 async function finishedComputerActions(p) {

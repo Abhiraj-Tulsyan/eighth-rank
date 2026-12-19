@@ -439,6 +439,8 @@ try {
     await samePly(i + 1);
     if (target === "--emulators" && i === 1) {
       await button(b, "Games").click();
+      // Games opens on Computer: an online game is under Online.
+      await b.locator("[data-games]").getByRole("button", { name: "Online", exact: true }).click();
       await button(b, "Saved game actions").click();
       await expect(button(b, "Delete game")).toBeDisabled();
       await b.getByRole("dialog").locator(".mantine-Modal-close").click();

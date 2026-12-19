@@ -38,6 +38,11 @@
  *                   a new issue #123), repeat (a known one, #45), fail (the relay
  *                   cannot be reached), panic (a Rust panic's report is waiting
  *                   at start)
+ *   ?chesscom=busy  Chess.com is busy at every Sync (Rust's answer to a 429). Otherwise
+ *                   Chess.com knows one player, "erik" (any case), whose games are
+ *                   chesscomArchive(): the first is his latest when he connects, Sync
+ *                   brings the two he finished after it (one a Chess960 game);
+ *                   "erik_the_red" is the same account, as if renamed on Chess.com.
  *   ?userReport=…   Report an issue and Request a feature (the relay is
  *                   faked): sent (default: issue #321, a feature request #322),
  *                   offline, too-many-now, too-many-you, too-many-today,
@@ -81,8 +86,11 @@ import {
   type ClassroomEvent_Serialize,
   type CustomPuzzle_Serialize,
   type CustomPuzzleInput_Deserialize,
+  type GameAccount_Serialize,
   type GameInput_Deserialize,
   type GameRecord_Serialize,
+  type ImportedGame_Deserialize,
+  type Marker,
   mockCommands,
   type PersonalPuzzle_Serialize,
   type PuzzleNotice_Serialize as PuzzleNotice,
@@ -92,6 +100,7 @@ import {
 } from "@/lib/bindings";
 import { setClipboardWriter } from "@/lib/clipboard";
 import { setLinkOpener } from "@/lib/links";
+import { chesscomArchive, erikLookup } from "../chesscomFixtures";
 import { HAND_EDITED_MADE_PUZZLE, SAMPLE_MADE_PUZZLES } from "../madePuzzleFixtures";
 import { forkPuzzle, personalPuzzle, scheduleLikeTheBackend, storedFrom } from "../myPuzzleFixtures";
 import { MaterialEngineTransport } from "./materialEngine";
@@ -214,6 +223,13 @@ export function installE2eMocks(): void {
   renameBoardRows = (board, name) => {
     for (const row of onlineBoards.values()) if (row.board === board) row.name = name;
   };
+  /** As the database (schema 7): each game brought in from Chess.com, its id there and its account. */
+  const imported = new Map<string, { sourceId: string; account: string }>();
+  let chesscomAccount: GameAccount_Serialize | null = null;
+  // Erik's games on Chess.com, the first ended three days ago (a sync reaches back two months).
+  const chesscomGames = chesscomArchive(Math.floor((Date.now() - 3 * 86_400_000) / 1000) * 1000);
+  /** "2026-11": the month a game is filed under on Chess.com (UTC). */
+  const monthKey = (ms: number) => new Date(ms).toISOString().slice(0, 7);
   const isOnlineSetup = (json: string | null | undefined): boolean => {
     try {
       return JSON.parse(json ?? "null")?.opponent === "online";
@@ -242,6 +258,28 @@ export function installE2eMocks(): void {
   };
   const solvedPuzzles = new Set<string>();
   let nextId = 1;
+  /** As Rust's imports::save: a game already brought in is counted, not saved twice; the next sync starts after `marker`. */
+  const keepImported = (list: ImportedGame_Deserialize[], marker: Marker | null) => {
+    const account = chesscomAccount;
+    if (!account) throw { kind: "notFound", message: "not found: a connected chesscom account" };
+    let added = 0;
+    for (const g of list) {
+      if ([...imported.values()].some((i) => i.sourceId === g.sourceId)) continue;
+      const id = putGame(`00000000-0000-7000-8000-${String(nextId++).padStart(12, "0")}`, g.input);
+      const row = games.get(id);
+      if (row) games.set(id, { ...row, createdAt: g.startTime, updatedAt: g.endTime });
+      imported.set(id, { sourceId: g.sourceId, account: account.accountId });
+      added += 1;
+    }
+    const later =
+      account.lastEndTime === null ||
+      account.lastEndTime < (marker?.endTime ?? 0) ||
+      (account.lastEndTime === marker?.endTime && (account.lastGameId ?? "") < marker.gameId);
+    if (marker && later) {
+      chesscomAccount = { ...account, lastEndTime: marker.endTime, lastGameId: marker.gameId };
+    }
+    return { added, already: list.length - added };
+  };
   let failResult = params.get("save") === "fail-first-result";
   // Board vision: sessions newest last, each with its answers.
   const visionSessions: { summary: VisionSessionSummary_Serialize; answers: VisionAnswer[] }[] = [];
@@ -508,17 +546,25 @@ export function installE2eMocks(): void {
         saved.updatedAt = old.updatedAt;
       return id;
     },
-    gamesList: ({ limit, offset, search }) => {
+    gamesList: ({ limit, offset, search, opponent }) => {
       const wanted = search?.trim().toLowerCase() ?? "";
       if (wanted.length > 100)
         throw { kind: "invalidInput", message: "invalid input: a search is at most 100 characters" };
       // As Rust looks: the board name, the game id, the online game id or a player's name holds it.
       const holds = (g: GameRecord_Serialize) =>
-        [onlineBoards.get(g.id)?.name, g.id, onlineIds.get(g.id), g.white, g.black].some((t) =>
-          t?.toLowerCase().includes(wanted),
-        );
+        [
+          onlineBoards.get(g.id)?.name,
+          g.id,
+          onlineIds.get(g.id),
+          imported.get(g.id)?.sourceId,
+          g.white,
+          g.black,
+        ].some((t) => t?.toLowerCase().includes(wanted));
+      // The two tabs: games played here, and games brought in from Chess.com.
+      const inTab = (g: GameRecord_Serialize) =>
+        opponent === "here" ? !imported.has(g.id) : opponent === "chesscom" ? imported.has(g.id) : true;
       return [...games.values()]
-        .filter((g) => !wanted || holds(g))
+        .filter((g) => inTab(g) && (!wanted || holds(g)))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(offset, offset + limit)
         .map((g) => ({
@@ -535,6 +581,11 @@ export function installE2eMocks(): void {
           online: onlineIds.has(g.id),
           onlineGameId: onlineIds.get(g.id) ?? null,
           name: onlineBoards.get(g.id)?.name ?? null,
+          ...(imported.has(g.id) && {
+            source: "chesscom",
+            sourceId: imported.get(g.id)?.sourceId,
+            sourceDetailsJson: g.engineSetupJson ?? undefined,
+          }),
         }));
     },
     gamesGet: ({ id }) => {
@@ -547,9 +598,103 @@ export function installE2eMocks(): void {
         .filter((g) => g.status === "in_progress" && g.mode === "vs_engine")
         .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null,
     gamesDelete: ({ id }) => {
+      imported.delete(id);
       onlineIds.delete(id);
       onlineBoards.delete(id);
       return games.delete(id);
+    },
+    importsAccount: () => chesscomAccount,
+    chesscomLookup: ({ username }) => {
+      const name = username.trim();
+      if (name.toLowerCase() === "erik") return erikLookup({ latest: chesscomGames[0] });
+      // The same account after a rename on Chess.com.
+      if (name.toLowerCase() === "erik_the_red") {
+        const found = erikLookup({ latest: chesscomGames[0] });
+        return { ...found, player: { ...found.player, username: "Erik_The_Red" } };
+      }
+      throw { kind: "import", message: `No Chess.com player called ${name}, or the account was closed.` };
+    },
+    chesscomConnect: ({ accountId, username, games: list, marker }) => {
+      // As Rust: the same account again (renamed) keeps where its sync was.
+      const same = chesscomAccount?.accountId === accountId ? chesscomAccount : null;
+      chesscomAccount = {
+        source: "chesscom",
+        accountId,
+        username,
+        lastEndTime: same?.lastEndTime ?? null,
+        lastGameId: same?.lastGameId ?? null,
+        connectedAt: same?.connectedAt ?? Date.now(),
+        syncedAt: Date.now(),
+      };
+      // As Rust: the same account under a new name only takes the name.
+      return same ? { added: 0, already: 0 } : keepImported(list, marker);
+    },
+    chesscomSyncPlan: () => {
+      if (!chesscomAccount)
+        throw { kind: "import", message: "Connect your Chess.com account in Settings first." };
+      if (params.get("chesscom") === "busy")
+        throw { kind: "import", message: "Chess.com is busy right now. Try again in a minute." };
+      // As Rust: the months from the newest kept game's month (or two months back) on, oldest first.
+      const fromTime = Date.now() - 61 * 86_400_000;
+      const after = Math.max(chesscomAccount.lastEndTime ?? 0, fromTime);
+      const months = [...new Set(chesscomGames.map((g) => monthKey(g.endTime)))]
+        .filter((key) => key >= monthKey(after))
+        .sort()
+        .map((key) => ({ year: Number(key.slice(0, 4)), month: Number(key.slice(5)) }));
+      const lastEnd = chesscomAccount.lastEndTime;
+      return {
+        accountId: chesscomAccount.accountId,
+        username: chesscomAccount.username,
+        renamedTo: null,
+        fromTime,
+        gapFrom: lastEnd !== null && lastEnd < fromTime ? lastEnd : null,
+        months,
+      };
+    },
+    chesscomMonthGames: ({ accountId, month, fromTime }) => {
+      if (chesscomAccount?.accountId !== accountId)
+        throw {
+          kind: "import",
+          message:
+            "Another Chess.com account was connected during the sync, so nothing was saved. Sync again.",
+        };
+      // As Rust: the month's games after the newest one kept, by when they ended, then by id.
+      const after = chesscomAccount.lastEndTime ?? 0;
+      const kept = chesscomAccount.lastGameId ?? "";
+      const key = `${month.year}-${String(month.month).padStart(2, "0")}`;
+      return {
+        games: chesscomGames.filter(
+          (g) =>
+            monthKey(g.endTime) === key &&
+            g.endTime >= fromTime &&
+            (g.endTime > after || (g.endTime === after && g.sourceId > kept)),
+        ),
+        leftOut: [],
+      };
+    },
+    chesscomSave: ({ accountId, games: list, marker }) => {
+      // As Rust: games fetched for one account never go into another.
+      if (chesscomAccount?.accountId !== accountId)
+        throw {
+          kind: "import",
+          message:
+            "Another Chess.com account was connected during the sync, so nothing was saved. Sync again.",
+        };
+      const counts = keepImported(list, marker);
+      if (chesscomAccount) chesscomAccount = { ...chesscomAccount, syncedAt: Date.now() };
+      return counts;
+    },
+    importsDisconnect: ({ removeGames }) => {
+      const account = chesscomAccount?.accountId;
+      chesscomAccount = null;
+      let removed = 0;
+      for (const [id, row] of imported) {
+        if (!removeGames || row.account !== account) continue;
+        imported.delete(id);
+        games.delete(id);
+        removed += 1;
+      }
+      return removed;
     },
     gamesCountOlderThan: () => 0,
     gamesPurgeOlderThan: () => 0,

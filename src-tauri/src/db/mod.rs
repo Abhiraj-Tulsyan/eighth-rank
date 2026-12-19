@@ -12,6 +12,7 @@ pub mod backup;
 pub mod custom_puzzles;
 pub mod engines;
 pub mod games;
+pub mod imports;
 pub mod migrations;
 pub mod my_puzzles;
 pub mod puzzles;
@@ -241,6 +242,7 @@ mod tests {
             [
                 "custom_puzzles",
                 "engines",
+                "game_accounts",
                 "games",
                 "personal_puzzle_reviews",
                 "personal_puzzles",

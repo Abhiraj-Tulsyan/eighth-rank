@@ -5,6 +5,9 @@
 #[path = "offline.rs"]
 mod offline;
 pub use offline::*;
+#[path = "import_commands.rs"]
+mod import_commands;
+pub use import_commands::*;
 #[path = "play_online.rs"]
 mod play_online;
 #[cfg(feature = "online-test")]
@@ -50,6 +53,8 @@ pub struct AppState {
     /// Where error reports go (the relay's `/report`; "Report an issue" uses
     /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
     pub report_relay: String,
+    /// Chess.com's API (tests: a stand-in server), or EIGHTH_RANK_CHESSCOM_URL.
+    pub chesscom_url: String,
 }
 
 impl AppState {
@@ -63,6 +68,12 @@ impl AppState {
     /// Sends error reports and user reports to the relay at `url` (tests: a local server).
     pub fn with_report_relay(mut self, url: String) -> AppState {
         self.report_relay = url;
+        self
+    }
+
+    /// Asks Chess.com's API at `url` (tests: a stand-in server).
+    pub fn with_chesscom_url(mut self, url: String) -> AppState {
+        self.chesscom_url = url;
         self
     }
 
@@ -125,6 +136,7 @@ impl AppState {
             online: crate::online::manager::Online::default(),
             classroom: Classroom::default(),
             report_relay: crate::error_reports::relay_url(),
+            chesscom_url: crate::chesscom::api_url(),
         }
     }
 
@@ -842,7 +854,7 @@ mod ipc_tests {
         let info = invoke(&app, "app_info", json!({})).unwrap();
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["database"]["ok"], true);
-        assert_eq!(info["database"]["schemaVersion"], 6);
+        assert_eq!(info["database"]["schemaVersion"], 7);
         assert_eq!(info["database"]["migratedFrom"], 0);
         assert_eq!(info["database"]["backupPath"], Value::Null);
         assert!(info["dataDir"].as_str().unwrap().ends_with("data"));
@@ -1158,6 +1170,192 @@ mod ipc_tests {
         game["pgn"] = json!("1. e4 1-0");
         save(&game);
         assert_eq!(latest("friend"), Value::Null);
+    }
+
+    /// Chess.com games through IPC, against a stand-in Chess.com
+    /// (chesscom_stand.rs): look up, connect with the latest game, sync (the
+    /// account was renamed meanwhile), save, list, disconnect.
+    #[test]
+    fn chesscom_games_are_connected_synced_and_disconnected_through_ipc() {
+        use crate::chesscom::stand::*;
+        // The command reads the real clock (a sync reaches back two months from
+        // it): the games ended 3 and 2 days ago (s).
+        let now_s = crate::now_ms() / 1000;
+        let (first, second) = (now_s - 3 * 86_400, now_s - 2 * 86_400);
+        let month_of = |s: i64| crate::chesscom::month_at(s * 1000);
+        let path = |player: &str, (y, m): (u32, u32)| -> &'static str {
+            Box::leak(format!("/pub/player/{player}/games/{y}/{m:02}").into_boxed_str())
+        };
+        let mut months = vec![month_of(first), month_of(second)];
+        months.dedup();
+        let listed: Vec<String> = months.iter().map(|(y, m)| format!("{y}/{m:02}")).collect();
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let in_month = |m: (u32, u32), games: &[(u64, i64)]| {
+            month(
+                &games
+                    .iter()
+                    .filter(|(_, end)| month_of(*end) == m)
+                    .map(|(id, end)| game(*id, *end, "chess"))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut routes = vec![
+            (
+                "/pub/player/erik",
+                200,
+                JSON,
+                profile(41_474_230, "erik", "Erik"),
+            ),
+            (
+                "/pub/player/erik/games/archives",
+                200,
+                JSON,
+                archives("erik", &listed[..1]),
+            ),
+            (
+                path("erik", months[0]),
+                200,
+                JSON,
+                in_month(months[0], &[(150_000_001, first)]),
+            ),
+            // Renamed since: the old name answers with the account, now Erik_The_Red.
+            (
+                "/pub/player/erik_now",
+                200,
+                JSON,
+                profile(41_474_230, "erik_the_red", "Erik_The_Red"),
+            ),
+            (
+                "/pub/player/erik_the_red/games/archives",
+                200,
+                JSON,
+                archives("erik_the_red", &listed),
+            ),
+        ];
+        for m in &months {
+            routes.push((
+                path("erik_the_red", *m),
+                200,
+                JSON,
+                in_month(*m, &[(150_000_001, first), (150_000_002, second)]),
+            ));
+        }
+        let s = stand(routes);
+        let app = start_with(|_| {}, |state| state.with_chesscom_url(s.base.clone()));
+        let account = || invoke(&app, "imports_account", json!({"source": "chesscom"})).unwrap();
+        assert_eq!(account(), Value::Null);
+
+        let found = invoke(&app, "chesscom_lookup", json!({"username": "erik"})).unwrap();
+        assert_eq!(found["player"]["accountId"], "41474230");
+        assert_eq!(found["player"]["username"], "Erik");
+        assert_eq!(found["latest"]["sourceId"], "live/150000001");
+        assert_eq!(found["latest"]["endTime"], first * 1000);
+        assert_eq!(found["latest"]["white"]["result"], "win");
+        let bad = invoke(&app, "chesscom_lookup", json!({"username": "a b"})).unwrap_err();
+        assert_eq!(bad["kind"], "import");
+
+        // The window hands over each game as 8th Rank keeps it.
+        let imported = |id: &str, end_s: i64| {
+            json!({
+                "input": {
+                    "id": null, "status": "finished", "mode": "analysis", "white": "Erik",
+                    "black": "Mira", "engineSetupJson": r#"{"source":"chesscom"}"#, "startFen": null,
+                    "pgn": "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0", "result": "1-0",
+                    "termination": "Checkmate — White wins", "plyCount": 7
+                },
+                "sourceId": id, "startTime": end_s * 1000 - 60_000, "endTime": end_s * 1000
+            })
+        };
+        let counts = invoke(
+            &app,
+            "chesscom_connect",
+            json!({
+                "accountId": "41474230", "username": "erik_now",
+                "games": [imported("live/150000001", first)],
+                "marker": {"endTime": first * 1000, "gameId": "live/150000001"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(counts, json!({"added": 1, "already": 0}));
+        assert_eq!(account()["lastGameId"], "live/150000001");
+
+        // Sync: the plan (the new name is kept), then each month: only the game
+        // after the kept one.
+        let plan = invoke(&app, "chesscom_sync_plan", json!({})).unwrap();
+        assert_eq!(plan["accountId"], "41474230");
+        assert_eq!(plan["username"], "Erik_The_Red");
+        assert_eq!(plan["renamedTo"], "Erik_The_Red");
+        assert_eq!(plan["gapFrom"], Value::Null);
+        assert!(plan["fromTime"].as_i64().unwrap() < first * 1000);
+        assert_eq!(account()["username"], "Erik_The_Red");
+        let mut ids = Vec::new();
+        for m in plan["months"].as_array().unwrap() {
+            let found = invoke(
+                &app,
+                "chesscom_month_games",
+                json!({"accountId": "41474230", "username": plan["username"], "month": m,
+                       "fromTime": plan["fromTime"]}),
+            )
+            .unwrap();
+            assert_eq!(found["leftOut"], json!([]));
+            ids.extend(
+                found["games"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| g["sourceId"].clone()),
+            );
+        }
+        assert_eq!(ids, [json!("live/150000002")]);
+        let other = invoke(
+            &app,
+            "chesscom_month_games",
+            json!({"accountId": "99", "username": "Mira", "month": plan["months"][0],
+                   "fromTime": plan["fromTime"]}),
+        )
+        .unwrap_err();
+        assert_eq!(other["kind"], "import", "{other}");
+
+        let save = |account_id: &str| {
+            invoke(
+                &app,
+                "chesscom_save",
+                json!({
+                    "accountId": account_id,
+                    "games": [imported("live/150000002", second)],
+                    "marker": {"endTime": second * 1000, "gameId": "live/150000002"}
+                }),
+            )
+        };
+        let other = save("99").unwrap_err();
+        assert_eq!(other["kind"], "import", "{other}");
+        assert_eq!(save("41474230").unwrap(), json!({"added": 1, "already": 0}));
+        assert_eq!(account()["lastEndTime"], second * 1000);
+
+        let listed = invoke(
+            &app,
+            "games_list",
+            json!({"limit": 10, "offset": 0, "opponent": "chesscom"}),
+        )
+        .unwrap();
+        let listed: Vec<&Value> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| &g["sourceId"])
+            .collect();
+        assert_eq!(listed, [&json!("live/150000002"), &json!("live/150000001")]);
+
+        let removed = invoke(
+            &app,
+            "imports_disconnect",
+            json!({"source": "chesscom", "removeGames": true}),
+        )
+        .unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(account(), Value::Null);
+        let none = invoke(&app, "chesscom_sync_plan", json!({})).unwrap_err();
+        assert_eq!(none["kind"], "import");
     }
 
     #[test]

@@ -8,6 +8,7 @@ import {
   ScrollArea,
   Stack,
   Table,
+  Tabs,
   Text,
   TextInput,
   Title,
@@ -16,10 +17,14 @@ import {
 } from "@mantine/core";
 import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { IconChartLine, IconCopy, IconPlayerPlay, IconSearch, IconTrash } from "@tabler/icons-react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useGameStore } from "@/features/game/gameStore";
-import { commands, type GameSummary } from "@/lib/bindings";
+import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
+import { chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
+import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
+import { OutcomeMark } from "@/features/imports/OutcomeMark";
+import { commands, type GameOpponent, type GameSummary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
 import { fromRecord } from "./savedGames";
 
@@ -73,8 +78,70 @@ function IdLine({
   );
 }
 
-/** Saved games, newest first: continue, open, copy as PGN or delete; search by name or id. */
+/** The two lists: games played here, and games brought in from Chess.com (each with its own address). */
+export const GAMES_TABS = ["here", "chesscom"] as const;
+export type GamesTab = (typeof GAMES_TABS)[number];
+export const gamesTabFromHash = (hash: string): GamesTab => (hash === "chesscom" ? "chesscom" : "here");
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** Games played in 8th Rank, and those brought in from Chess.com, each in its own tab. */
 export function GamesPage() {
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const tab = gamesTabFromHash(hash);
+  return (
+    <ScrollArea h="100%">
+      <Stack p="lg" gap="md" maw={1280}>
+        <Title order={2}>Games</Title>
+        <Tabs
+          value={tab}
+          onChange={(value) =>
+            value && void navigate({ to: "/games", hash: value === "here" ? "" : value, replace: true })
+          }
+          keepMounted={false}
+        >
+          <Tabs.List>
+            <Tabs.Tab value="here">Played in 8th Rank</Tabs.Tab>
+            <Tabs.Tab value="chesscom">Chess.com</Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="here" pt="md">
+            <GamesList filter="here" />
+          </Tabs.Panel>
+          <Tabs.Panel value="chesscom" pt="md">
+            <ChesscomGames />
+          </Tabs.Panel>
+        </Tabs>
+      </Stack>
+    </ScrollArea>
+  );
+}
+
+/** The Chess.com tab: connect first (in Settings); then Sync and the games brought in. */
+function ChesscomGames() {
+  const navigate = useNavigate();
+  const { account, syncs } = useChesscomStore();
+  return (
+    <Stack gap="md">
+      <ChesscomSyncBar onConnect={() => void navigate({ to: "/settings", hash: "accounts" })} />
+      {/* Without an account: games kept from one disconnected earlier, if any. */}
+      <GamesList filter="chesscom" version={syncs} whenNone={account ? undefined : null} />
+    </Stack>
+  );
+}
+
+/** Saved games, newest first: continue, open, copy as PGN or delete; search by name or id. */
+function GamesList({
+  filter,
+  version = 0,
+  whenNone,
+}: {
+  filter: GameOpponent;
+  /** Bumped to read the list again (after a sync). */
+  version?: number;
+  /** What to say when there is no game (null: nothing at all). */
+  whenNone?: string | null;
+}) {
   const navigate = useNavigate();
   const [games, setGames] = useState<GameSummary[]>([]);
   const [more, setMore] = useState(false);
@@ -92,24 +159,29 @@ export function GamesPage() {
   // The buttons of a row stay on one line, unless the window is small.
   const wide = useMediaQuery("(min-width: 1200px)");
 
-  const load = useCallback(async (offset: number, wanted: string) => {
-    const asked = ++latest.current;
-    try {
-      const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null, null);
-      if (asked !== latest.current) return;
-      if (offset === 0 && !wanted) setNoGames(page.length === 0);
-      setGames((prev) => (offset === 0 ? page : [...prev, ...page]));
-      setMore(page.length === PAGE_SIZE);
-      setError(null);
-    } catch (err) {
-      if (asked !== latest.current) return;
-      setError(`Your games could not be loaded: ${message(err)}`);
-    }
-  }, []);
+  const load = useCallback(
+    async (offset: number, wanted: string) => {
+      const asked = ++latest.current;
+      try {
+        const page = await commands.gamesList(PAGE_SIZE, offset, wanted || null, filter);
+        if (asked !== latest.current) return;
+        if (offset === 0 && !wanted) setNoGames(page.length === 0);
+        setGames((prev) => (offset === 0 ? page : [...prev, ...page]));
+        setMore(page.length === PAGE_SIZE);
+        setError(null);
+      } catch (err) {
+        if (asked !== latest.current) return;
+        setError(`Your games could not be loaded: ${message(err)}`);
+      }
+    },
+    [filter],
+  );
 
+  // `version`: read again after a sync.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version only triggers a reload
   useEffect(() => {
     void load(0, query);
-  }, [load, query]);
+  }, [load, query, version]);
 
   const copied = (what: string) => (ok: boolean) => {
     if (ok) setNotice(`${what} copied.`);
@@ -147,10 +219,10 @@ export function GamesPage() {
     }
   };
 
+  const chesscom = filter === "chesscom";
   return (
-    <ScrollArea h="100%">
-      <Stack p="lg" gap="md" maw={1280}>
-        <Title order={2}>Games</Title>
+    <>
+      <Stack gap="md">
         {noGames === false && (
           <TextInput
             placeholder="Search by name or id"
@@ -180,11 +252,16 @@ export function GamesPage() {
         )}
 
         {games.length === 0 && !error ? (
-          <Text c="dimmed" data-testid="games-none">
-            {query
-              ? `No games match “${query}”.`
-              : "No games yet. Games are saved automatically as you play."}
-          </Text>
+          (query || whenNone !== null) && (
+            <Text c="dimmed" data-testid="games-none">
+              {query
+                ? `No games match “${query}”.`
+                : (whenNone ??
+                  (chesscom
+                    ? "No Chess.com games here yet. Sync brings in the games you finish after connecting."
+                    : "No games yet. Games are saved automatically as you play."))}
+            </Text>
+          )
         ) : (
           // Nothing is cut: the players' names and the buttons may wrap; in the smallest window the
           // table scrolls sideways.
@@ -202,7 +279,7 @@ export function GamesPage() {
                   <Table.Th>Black</Table.Th>
                   <Table.Th>Result</Table.Th>
                   <Table.Th>Moves</Table.Th>
-                  <Table.Th>Name and IDs</Table.Th>
+                  <Table.Th>{chesscom ? "Opening and ID" : "Name and IDs"}</Table.Th>
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -210,6 +287,25 @@ export function GamesPage() {
                 {games.map((g) => {
                   // Rust says so: the game has an online game id (schema 6).
                   const onlineGame = g.online;
+                  // A game brought in from Chess.com (schema 7): what Chess.com says about it.
+                  const site = g.source === "chesscom" ? chesscomDetails(g.sourceDetailsJson) : null;
+                  const player = (
+                    name: string,
+                    rating: number | null | undefined,
+                    color: "white" | "black",
+                  ) => (
+                    <Table.Td style={{ whiteSpace: "normal" }}>
+                      <Text span size="sm" fw={site?.playerColor === color ? 700 : undefined}>
+                        {name}
+                      </Text>
+                      {rating != null && (
+                        <Text span size="xs" c="dimmed">
+                          {" "}
+                          ({rating})
+                        </Text>
+                      )}
+                    </Table.Td>
+                  );
                   return (
                     <Table.Tr key={g.id} data-online={onlineGame || undefined}>
                       <Table.Td style={{ whiteSpace: "normal" }}>
@@ -219,9 +315,21 @@ export function GamesPage() {
                             Online
                           </Badge>
                         )}
+                        {site && (
+                          <Badge
+                            size="xs"
+                            variant="light"
+                            color="gray"
+                            ml={6}
+                            data-testid="games-chesscom-kind"
+                          >
+                            {capital(site.timeClass)} {timeControlLabel(site.timeControl)}
+                            {site.rated ? "" : " · casual"}
+                          </Badge>
+                        )}
                       </Table.Td>
-                      <Table.Td style={{ whiteSpace: "normal" }}>{g.white}</Table.Td>
-                      <Table.Td style={{ whiteSpace: "normal" }}>{g.black}</Table.Td>
+                      {player(g.white, site?.whiteRating, "white")}
+                      {player(g.black, site?.blackRating, "black")}
                       <Table.Td title={g.termination ?? undefined}>
                         {g.status === "in_progress" ? (
                           // An online game that stopped before its end can no longer be continued here.
@@ -233,24 +341,53 @@ export function GamesPage() {
                             {onlineGame && g.termination ? "Unfinished" : "In progress"}
                           </Badge>
                         ) : (
-                          <Text size="sm">{g.result}</Text>
+                          <Group gap={6} wrap="nowrap">
+                            <Text size="sm">{g.result}</Text>
+                            {site && <OutcomeMark outcome={outcomeFor(g.result, site.playerColor)} />}
+                          </Group>
+                        )}
+                        {site?.accuracies?.white != null && site.accuracies.black != null && (
+                          <Text size="xs" c="dimmed" data-testid="games-accuracy">
+                            Accuracy {site.accuracies.white.toFixed(1)} · {site.accuracies.black.toFixed(1)}
+                          </Text>
                         )}
                       </Table.Td>
                       <Table.Td>{Math.ceil(g.plyCount / 2)}</Table.Td>
                       <Table.Td>
                         <Stack gap={0} align="flex-start">
+                          {site?.opening && (
+                            <Text
+                              size="sm"
+                              truncate
+                              maw={220}
+                              title={site.opening}
+                              data-testid="games-opening"
+                            >
+                              {site.opening}
+                            </Text>
+                          )}
                           {g.name && (
                             <Text size="sm" truncate maw={170} title={g.name} data-testid="games-name">
                               {g.name}
                             </Text>
                           )}
-                          <IdLine
-                            id={g.id}
-                            label="game"
-                            what="game ID"
-                            testId="games-id"
-                            onCopied={copied("Game ID")}
-                          />
+                          {g.sourceId ? (
+                            <IdLine
+                              id={g.sourceId}
+                              label="chess.com"
+                              what="Chess.com game ID"
+                              testId="games-chesscom-id"
+                              onCopied={copied("Chess.com game ID")}
+                            />
+                          ) : (
+                            <IdLine
+                              id={g.id}
+                              label="game"
+                              what="game ID"
+                              testId="games-id"
+                              onCopied={copied("Game ID")}
+                            />
+                          )}
                           {g.onlineGameId && (
                             <IdLine
                               id={g.onlineGameId}
@@ -264,8 +401,9 @@ export function GamesPage() {
                       </Table.Td>
                       <Table.Td>
                         <Group gap={6} justify="flex-end" wrap={wide ? "nowrap" : "wrap"}>
-                          {/* An online game is played from Play (Return to your online game); here it can be analysed. */}
-                          {!onlineGame && (
+                          {/* An online game is played from Play (Return to your online game), a game from
+                              Chess.com was played there; here they can be analysed. */}
+                          {!onlineGame && !g.source && (
                             <Button
                               size="compact-xs"
                               variant="light"
@@ -325,6 +463,7 @@ export function GamesPage() {
       <Modal opened={toDelete !== null} onClose={() => setToDelete(null)} title="Delete this game?" centered>
         <Text size="sm" mb="md">
           {toDelete?.white} vs {toDelete?.black} will be deleted. This cannot be undone.
+          {toDelete?.source && " Sync does not bring it back."}
         </Text>
         <Group justify="flex-end">
           <Button variant="default" onClick={() => setToDelete(null)}>
@@ -335,6 +474,6 @@ export function GamesPage() {
           </Button>
         </Group>
       </Modal>
-    </ScrollArea>
+    </>
   );
 }

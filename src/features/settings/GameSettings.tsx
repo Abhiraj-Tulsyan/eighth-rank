@@ -52,7 +52,7 @@ export function GameSettings({ compact = false }: { compact?: boolean }) {
           description={
             compact
               ? "Unfinished games are always kept."
-              : "Older finished games are removed automatically. Unfinished games are always kept. A game takes about 1–2 KB, so even 10,000 games use only around 20 MB."
+              : "Older finished games are removed automatically. Unfinished games and games from Chess.com are always kept. A game takes about 1–2 KB, so even 10,000 games use only around 20 MB."
           }
           data={KEEP_OPTIONS}
           value={String(settings.gamesKeepYears)}

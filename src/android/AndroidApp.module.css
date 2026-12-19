@@ -39,27 +39,31 @@
   padding-block: 12px;
   background: var(--mantine-color-body);
 }
+/* The filters on one line, however many there are. */
 .gameFilters {
-  display: grid;
-  grid-template-columns: 1fr 1.15fr 0.85fr;
+  display: flex;
+  gap: 2px;
   margin: 0;
   padding: 0;
   border: 0;
   min-width: 0;
 }
 .gameFilters button {
+  flex: 1 1 auto;
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: inherit;
   border: none;
   min-height: 44px;
   padding: 0;
+  white-space: nowrap;
 }
 .gameFilters span {
   display: block;
   line-height: 30px;
+  padding-inline: 6px;
   border-radius: 7px;
 }
 .gameFilters button[aria-pressed="true"] span {
@@ -1308,4 +1312,106 @@
 }
 .onlineAlert svg {
   flex-shrink: 0;
+}
+
+/* Settings: a short menu of its parts, each opened on its own. */
+.settingsMenu {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.settingsMenu button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 64px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.settingsMenu button:last-child {
+  border-bottom: 0;
+}
+
+.settingsMenu button > span:not([role]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settingsMenu small {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.settingsMenu .update {
+  position: static;
+}
+
+.settingsBack {
+  align-self: flex-start;
+  margin-left: -10px;
+}
+
+/* Account, last sync and Sync on one line, with room above the first game's rule. */
+.syncBar {
+  padding-bottom: 10px;
+}
+
+/* A game from Chess.com: one compact row (when | who and what kind | result). */
+.chesscomRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-top: var(--rule);
+}
+.chesscomRow > button:first-child {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 0;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+.chesscomRow .when {
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--mantine-color-dimmed);
+}
+.chesscomRow .who {
+  min-width: 0;
+  overflow: hidden;
+}
+.chesscomRow .who > b {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chesscomRow .who > b > i {
+  font-style: normal;
+  font-weight: 400;
+  color: var(--mantine-color-dimmed);
+}
+.chesscomRow small {
+  margin-top: 1px;
+  font-size: 11.5px;
 }

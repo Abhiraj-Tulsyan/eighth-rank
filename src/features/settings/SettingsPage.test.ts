@@ -7,6 +7,6 @@ describe("settings tabs", () => {
     expect(tabFromHash("")).toBe("general");
     expect(tabFromHash("blindfold")).toBe("voice"); // older links (and a game's "Set up voice")
     expect(tabFromHash("nonsense")).toBe("general");
-    expect(SETTINGS_TABS).toEqual(["general", "voice", "updates", "error-reports", "about"]);
+    expect(SETTINGS_TABS).toEqual(["general", "voice", "accounts", "updates", "error-reports", "about"]);
   });
 });

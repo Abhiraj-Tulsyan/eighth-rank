@@ -46,6 +46,10 @@ pub enum AppError {
     /// Online play refused or failed; the text is for the person.
     #[error("{0}")]
     Online(String),
+
+    /// Bringing games in from another site failed; the text is for the person.
+    #[error("{0}")]
+    Import(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -65,6 +69,7 @@ pub enum ErrorKind {
     Update,
     ErrorReport,
     Online,
+    Import,
 }
 
 /// The error shape every command returns to the frontend.
@@ -90,6 +95,7 @@ impl From<AppError> for CommandError {
             AppError::Update(_) => ErrorKind::Update,
             AppError::ErrorReport(_) => ErrorKind::ErrorReport,
             AppError::Online(_) => ErrorKind::Online,
+            AppError::Import(_) => ErrorKind::Import,
         };
         CommandError {
             kind,

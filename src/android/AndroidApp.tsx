@@ -860,6 +860,8 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
 export function AndroidApp() {
   const ask = useFamily((s) => s.age === null);
   const [page, setPage] = useState<Page>("Play");
+  // Settings' "Your Chess.com games" opens Games on the Chess.com games.
+  const [gamesStart, setGamesStart] = useState<"computer" | "chesscom">("computer");
   const [reminder, setReminder] = useState<Awaited<ReturnType<typeof reminderOnLaunch>>>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [status, setStatus] = useState<"opening" | "ready" | "error">("opening");
@@ -928,7 +930,15 @@ export function AndroidApp() {
             <ErrorBoundary resetKey={page}>
               {page === "Play" && <Play analyse={() => setPage("Analysis")} />}
               {page === "Analysis" && <PhoneAnalysis />}
-              {page === "Settings" && <PhoneSettings available={updateAvailable} />}
+              {page === "Settings" && (
+                <PhoneSettings
+                  available={updateAvailable}
+                  showChesscomGames={() => {
+                    setGamesStart("chesscom");
+                    setPage("Games");
+                  }}
+                />
+              )}
               {page === "Learn" && (
                 <AnalysisTab.Provider value={() => setPage("Analysis")}>
                   <PhoneLearn />
@@ -940,7 +950,11 @@ export function AndroidApp() {
                 </AnalysisTab.Provider>
               )}
               {page === "Games" && (
-                <SavedGames onOpen={(analysis) => setPage(analysis ? "Analysis" : "Play")} />
+                <SavedGames
+                  onOpen={(analysis) => setPage(analysis ? "Analysis" : "Play")}
+                  onSettings={() => setPage("Settings")}
+                  start={gamesStart}
+                />
               )}
             </ErrorBoundary>
           </main>
@@ -950,7 +964,10 @@ export function AndroidApp() {
                 type="button"
                 key={name}
                 aria-current={name === page ? "page" : undefined}
-                onClick={() => setPage(name)}
+                onClick={() => {
+                  setGamesStart("computer");
+                  setPage(name);
+                }}
               >
                 <Icon aria-hidden size={23} stroke={1.8} />
                 {name === "Settings" && updateAvailable && (

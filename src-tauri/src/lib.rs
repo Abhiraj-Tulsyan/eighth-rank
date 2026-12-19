@@ -1,3 +1,4 @@
+pub mod chesscom;
 #[cfg_attr(target_os = "android", path = "android.rs")]
 pub mod commands;
 pub mod db;
@@ -73,6 +74,13 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::games_delete,
             commands::games_count_older_than,
             commands::games_purge_older_than,
+            commands::chesscom_lookup,
+            commands::chesscom_connect,
+            commands::chesscom_sync_plan,
+            commands::chesscom_month_games,
+            commands::chesscom_save,
+            commands::imports_account,
+            commands::imports_disconnect,
             commands::engine_start,
             commands::engine_send,
             commands::engine_stop,

@@ -86,6 +86,18 @@ pub struct GameSummary {
     /// An online game's board name on this computer; `None` for every other
     /// game, and for an online game saved before 0.8.0.
     pub name: Option<String>,
+    /// A game brought in from another site (schema 7): the site ("chesscom"),
+    /// its id there ("live/1500000001") and what the site says about it (the
+    /// row's setup JSON: ratings, time control…). Absent for every other game.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_details_json: Option<String>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -126,7 +138,7 @@ fn check_board(board: &str, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn validate(input: &GameInput) -> AppResult<()> {
+pub(crate) fn validate(input: &GameInput) -> AppResult<()> {
     if let Some(id) = &input.id {
         uuid::Uuid::parse_str(id).map_err(|_| invalid(format!("game id is not a UUID: {id:?}")))?;
     }
@@ -324,6 +336,10 @@ pub enum GameOpponent {
     Computer,
     Friend,
     Online,
+    /// Games played in 8th Rank (not brought in from another site).
+    Here,
+    /// Games brought in from Chess.com.
+    Chesscom,
 }
 
 impl GameOpponent {
@@ -335,6 +351,8 @@ impl GameOpponent {
                 "mode = 'two_player' AND online_game_id IS NULL AND json_extract(engine_setup, '$.opponent') = 'friend'"
             }
             Self::Online => "online_game_id IS NOT NULL",
+            Self::Here => "source IS NULL",
+            Self::Chesscom => "source = 'chesscom'",
         }
     }
 }
@@ -347,7 +365,7 @@ pub fn latest_unfinished(
 ) -> AppResult<Option<GameRecord>> {
     let filter = match opponent {
         None => "mode = 'vs_engine'",
-        Some(GameOpponent::Online) => return Ok(None),
+        Some(GameOpponent::Online | GameOpponent::Chesscom) => return Ok(None),
         Some(mode) => mode.predicate(),
     };
     let moves = if opponent.is_some() {
@@ -402,11 +420,12 @@ pub fn list(
     });
     let filter = opponent.map_or("1", GameOpponent::predicate);
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id, name
+        "SELECT id, status, mode, white, black, result, termination, ply_count, created_at, updated_at, online_game_id, name,
+                source, source_id, CASE WHEN source IS NOT NULL THEN engine_setup END
          FROM games
          WHERE {filter} AND (?3 IS NULL
             OR name LIKE ?3 ESCAPE '\\' OR id LIKE ?3 ESCAPE '\\' OR online_game_id LIKE ?3 ESCAPE '\\'
-            OR white LIKE ?3 ESCAPE '\\' OR black LIKE ?3 ESCAPE '\\'
+            OR white LIKE ?3 ESCAPE '\\' OR black LIKE ?3 ESCAPE '\\' OR source_id LIKE ?3 ESCAPE '\\'
          ) ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2",
     ))?;
     let rows = stmt.query_map(params![limit, offset, pattern], |r| {
@@ -424,6 +443,9 @@ pub fn list(
             online: r.get::<_, Option<String>>(10)?.is_some(),
             online_game_id: r.get(10)?,
             name: r.get(11)?,
+            source: r.get(12)?,
+            source_id: r.get(13)?,
+            source_details_json: r.get(14)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -442,25 +464,30 @@ fn cutoff(now_ms: i64, years: u32) -> i64 {
     now_ms - (f64::from(years) * MS_PER_YEAR) as i64
 }
 
-/// How many finished games are older than `years` (0 = none, i.e. keep forever).
+/// How many finished games played in 8th Rank are older than `years` (0 =
+/// none, i.e. keep forever). Games brought in from another site are kept
+/// until you delete them: their time is when they were played there, and a
+/// sync never brings them back.
 pub fn count_finished_older_than(conn: &Connection, years: u32, now_ms: i64) -> AppResult<u32> {
     if years == 0 {
         return Ok(0);
     }
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM games WHERE status = 'finished' AND updated_at < ?1",
+        "SELECT COUNT(*) FROM games WHERE status = 'finished' AND source IS NULL AND updated_at < ?1",
         [cutoff(now_ms, years)],
         |r| r.get(0),
     )?)
 }
 
-/// Deletes finished games older than `years` (0 = keep forever). Returns how many.
+/// Deletes finished games played in 8th Rank older than `years` (0 = keep
+/// forever; games from another site are kept, as [`count_finished_older_than`]
+/// says). Returns how many.
 pub fn purge_finished_older_than(conn: &Connection, years: u32, now_ms: i64) -> AppResult<u32> {
     if years == 0 {
         return Ok(0);
     }
     let n = conn.execute(
-        "DELETE FROM games WHERE status = 'finished' AND updated_at < ?1",
+        "DELETE FROM games WHERE status = 'finished' AND source IS NULL AND updated_at < ?1",
         [cutoff(now_ms, years)],
     )?;
     Ok(u32::try_from(n).unwrap_or(u32::MAX))

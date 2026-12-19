@@ -64,6 +64,15 @@ fn seed(conn: &Connection, version: usize) {
             seed_v5(conn);
             seed_v6(conn);
         }
+        7 => {
+            seed_v1(conn);
+            seed_v2(conn);
+            seed_v3(conn);
+            seed_v4(conn);
+            seed_v5(conn);
+            seed_v6(conn);
+            seed_v7(conn);
+        }
         v => panic!("no seed data defined for schema v{v}: add seed_v{v} in upgrade_tests.rs"),
     }
 }
@@ -200,6 +209,22 @@ fn seed_v6(conn: &Connection) {
            '{"opponent":"online","timeControl":{"minutes":5,"increment":3},"color":"black","protocol":2}', NULL,
            '[TimeControl "300+3"] 1. d4 d5 *', '*', NULL, 2,
            '3e23e8160039594a33894f6564e1b134', '6b86b273ff34fce19d6b804eff5a3f57', 'Tuesday blitz ♞', 1765000370000, 1765000380000);
+        "#,
+    )
+    .unwrap();
+}
+
+fn seed_v7(conn: &Connection) {
+    // A connected Chess.com account and a game brought in for it.
+    conn.execute_batch(
+        r#"
+        INSERT INTO game_accounts (source, account_id, username, last_end_time, last_game_id, connected_at, synced_at) VALUES
+          ('chesscom', '41474230', 'erik', 1765000500000, 'live/150000001', 1765000400000, 1765000450000);
+        INSERT INTO games (id, status, mode, white, black, engine_setup, start_fen, pgn, result, termination, ply_count, source, source_id, source_account, created_at, updated_at) VALUES
+          ('01938a6b-0000-7000-8000-0000000000f1', 'finished', 'analysis', 'erik', 'Hikaru',
+           '{"source":"chesscom","playerColor":"white","timeClass":"blitz","timeControl":"180+2","rated":true,"whiteRating":2100,"blackRating":3200}', NULL,
+           '[Event "Live Chess"] [Site "Chess.com"] 1. e4 e5 2. Nf3 Nc6 1-0', '1-0', 'Black resigned — White wins', 4,
+           'chesscom', 'live/150000001', '41474230', 1765000300000, 1765000500000);
         "#,
     )
     .unwrap();
@@ -746,5 +771,81 @@ fn upgrading_from_v5_gives_each_online_game_a_placeholder_and_keeps_every_game()
             .unwrap()
             .id,
         game(4)
+    );
+}
+
+#[test]
+fn upgrading_from_v6_keeps_every_game_as_played_here_and_connects_no_account() {
+    use super::games::{GameOpponent, list};
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    std::fs::copy(fixture_path(6), &db_path).unwrap();
+    let (conn, report) = open(
+        &db_path,
+        &dir.path().join(BACKUPS_DIR_NAME),
+        1_765_372_500_042,
+    )
+    .unwrap();
+    assert_eq!(report.migrated_from, Some(6));
+    let all = list(&conn, 500, 0, None, None).unwrap();
+    assert!(!all.is_empty());
+    assert_eq!(
+        list(&conn, 500, 0, Some(GameOpponent::Here), None).unwrap(),
+        all
+    );
+    assert_eq!(
+        list(&conn, 500, 0, Some(GameOpponent::Chesscom), None).unwrap(),
+        []
+    );
+    assert_eq!(super::imports::account(&conn, "chesscom").unwrap(), None);
+}
+
+#[test]
+fn a_chesscom_account_and_its_games_saved_with_schema_v7_are_read() {
+    use super::games::{GameOpponent, list};
+    let conn = Connection::open(fixture_path(7)).unwrap();
+    let account = super::imports::account(&conn, "chesscom").unwrap().unwrap();
+    assert_eq!(
+        (
+            account.account_id.as_str(),
+            account.username.as_str(),
+            account.last_end_time,
+            account.last_game_id.as_deref(),
+            account.connected_at,
+            account.synced_at
+        ),
+        (
+            "41474230",
+            "erik",
+            Some(1_765_000_500_000),
+            Some("live/150000001"),
+            1_765_000_400_000,
+            Some(1_765_000_450_000)
+        )
+    );
+    let games = list(&conn, 500, 0, Some(GameOpponent::Chesscom), None).unwrap();
+    assert_eq!(games.len(), 1);
+    let g = &games[0];
+    assert_eq!(
+        (
+            g.white.as_str(),
+            g.black.as_str(),
+            g.result.as_str(),
+            g.mode.as_str()
+        ),
+        ("erik", "Hikaru", "1-0", "analysis")
+    );
+    assert_eq!(g.source_id.as_deref(), Some("live/150000001"));
+    assert!(
+        g.source_details_json
+            .as_deref()
+            .unwrap()
+            .contains(r#""whiteRating":2100"#)
+    );
+    assert!(
+        list(&conn, 500, 0, Some(GameOpponent::Here), None)
+            .unwrap()
+            .iter()
+            .all(|h| h.source.is_none())
     );
 }

@@ -4,16 +4,55 @@ import { useEffect, useState } from "react";
 import { loadInAnalysis } from "@/features/analysis/openInAnalysis";
 import { useGameStore } from "@/features/game/gameStore";
 import { fromRecord, useAutosaveStore } from "@/features/games/savedGames";
+import { ChesscomSyncBar } from "@/features/imports/ChesscomSyncBar";
+import { type ChesscomDetails, chesscomDetails, outcomeFor } from "@/features/imports/chesscomGames";
+import { timeControlLabel, useChesscomStore } from "@/features/imports/chesscomStore";
+import { OutcomeMark } from "@/features/imports/OutcomeMark";
 import { boardsShown, useOnlineStore } from "@/features/online/onlineStore";
-import { commands, type GameOpponent, type GameSummary_Serialize as Summary } from "@/lib/bindings";
+import { commands, type GameSummary_Serialize as Summary } from "@/lib/bindings";
 import { copyText } from "@/lib/clipboard";
+import { allowed, useFamily } from "@/lib/family";
 import classes from "./AndroidApp.module.css";
 
 const PAGE_SIZE = 30;
-const opponents = { computer: "Computer", friend: "Local Friend", online: "Online" } as const;
-export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void }) {
+const opponents = {
+  computer: "Computer",
+  friend: "Local Friend",
+  online: "Online",
+  chesscom: "Chess.com",
+} as const;
+type Filter = keyof typeof opponents;
+/** What an empty list says, for each filter (when nothing is searched). */
+const empty: Record<Filter, string> = {
+  computer: "Your games against the computer will appear here.",
+  friend: "Games with a friend on this phone will appear here.",
+  online: "Your online games will appear here.",
+  chesscom: "Your Chess.com games will appear here.",
+};
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export function SavedGames({
+  onOpen,
+  onSettings,
+  start = "computer",
+}: {
+  onOpen: (analysis?: boolean) => void;
+  /** Opens Settings (to connect a Chess.com account). */
+  onSettings: () => void;
+  /**
+   * The filter to start with: Computer, or Chess.com from Settings' "Your Chess.com games". One
+   * filter is always on: every game the phone keeps is one of these four kinds.
+   */
+  start?: Filter;
+}) {
   const saving = useAutosaveStore((s) => s.saving);
-  const [opponent, setOpponent] = useState<GameOpponent | null>(null);
+  // Games from Chess.com are asked for over the network: for a child, only when a parent allows going online.
+  const chesscomAllowed = useFamily(allowed);
+  const filters = (Object.keys(opponents) as Filter[]).filter((key) => key !== "chesscom" || chesscomAllowed);
+  const [opponent, setOpponent] = useState<Filter>(start);
+  // The list is read again after each sync.
+  const syncs = useChesscomStore((s) => s.syncs);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Summary | null>(null);
   const inRoom = useOnlineStore(
@@ -30,6 +69,14 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(false);
   const [offset, setOffset] = useState(0);
+  // A sync's new games go at the top: after one, the list is read again from its first page
+  // (never a page added again after More games).
+  const [listedSyncs, setListedSyncs] = useState(syncs);
+  if (syncs !== listedSyncs) {
+    setListedSyncs(syncs);
+    setOffset(0);
+  }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: listedSyncs only triggers a reload
   useEffect(() => {
     // Let the last move or result reach the database before offering Continue or Delete.
     setBusy(true);
@@ -57,7 +104,7 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       clearTimeout(timer);
       active = false;
     };
-  }, [offset, search, saving, opponent]);
+  }, [offset, search, saving, opponent, listedSyncs]);
   function resetList() {
     setOffset(0);
     setRows([]);
@@ -67,7 +114,9 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
     setBusy(true);
     try {
       const loaded = fromRecord(await commands.gamesGet(id));
-      if (analyse || rows.find((row) => row.id === id)?.online) {
+      const row = rows.find((g) => g.id === id);
+      // An online game, or one from Chess.com, is analysed here (never continued).
+      if (analyse || row?.online || row?.source) {
         loadInAnalysis(loaded.game, loaded.game.moves.length, loaded.playerColor);
         onOpen(true);
         return;
@@ -115,13 +164,14 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       <header>
         <h2>Your games</h2>
         <fieldset className={classes.gameFilters} aria-label="Filter games">
-          {(Object.keys(opponents) as GameOpponent[]).map((key) => (
+          {filters.map((key) => (
             <button
               key={key}
               type="button"
               aria-pressed={opponent === key}
               onClick={() => {
-                setOpponent(opponent === key ? null : key);
+                if (opponent === key) return;
+                setOpponent(key);
                 resetList();
               }}
             >
@@ -141,6 +191,11 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
           }}
         />
       </header>
+      {opponent === "chesscom" && (
+        <div className={classes.syncBar}>
+          <ChesscomSyncBar onConnect={onSettings} compact />
+        </div>
+      )}
       {notice && (
         <Text c="teal" size="sm" role="status">
           {notice}
@@ -148,38 +203,50 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
       )}
       {error && <Alert color="red">Could not complete that action. Please try again.</Alert>}
       {!busy && !error && !rows.length && (
-        <Text c="dimmed">
-          {search.trim() || opponent
-            ? "No matching games."
-            : "Your first game will appear here after you make a move."}
-        </Text>
+        <Text c="dimmed">{search.trim() ? "No matching games." : empty[opponent]}</Text>
       )}
-      {rows.map((g) => (
-        <div className={classes.record} key={g.id}>
-          <button type="button" disabled={busy} onClick={() => void open(g.id)}>
-            <span>
-              {g.name && <strong>{g.name} · </strong>}
-              {g.white} vs {g.black}
-              <small>
-                {new Date(g.updatedAt).toLocaleString()} · {g.plyCount} {g.plyCount === 1 ? "move" : "moves"}
-              </small>
-            </span>
-            <strong>{g.online ? "Analyse" : g.status === "in_progress" ? "Continue" : g.result}</strong>
-          </button>
-          <ActionIcon
-            disabled={busy}
-            aria-label="Saved game actions"
-            size="xl"
-            variant="subtle"
-            onClick={() => {
-              setNotice("");
-              setSelected(g);
-            }}
-          >
-            <IconDots />
-          </ActionIcon>
-        </div>
-      ))}
+      {rows.map((g) => {
+        const site = g.source === "chesscom" ? chesscomDetails(g.sourceDetailsJson) : null;
+        if (site)
+          return (
+            <ChesscomRow
+              key={g.id}
+              g={g}
+              site={site}
+              busy={busy}
+              open={open}
+              menu={setSelected}
+              clear={() => setNotice("")}
+            />
+          );
+        return (
+          <div className={classes.record} key={g.id}>
+            <button type="button" disabled={busy} onClick={() => void open(g.id)}>
+              <span>
+                {g.name && <strong>{g.name} · </strong>}
+                {g.white} vs {g.black}
+                <small>
+                  {new Date(g.updatedAt).toLocaleString()} · {g.plyCount}{" "}
+                  {g.plyCount === 1 ? "move" : "moves"}
+                </small>
+              </span>
+              <strong>{g.online ? "Analyse" : g.status === "in_progress" ? "Continue" : g.result}</strong>
+            </button>
+            <ActionIcon
+              disabled={busy}
+              aria-label="Saved game actions"
+              size="xl"
+              variant="subtle"
+              onClick={() => {
+                setNotice("");
+                setSelected(g);
+              }}
+            >
+              <IconDots />
+            </ActionIcon>
+          </div>
+        );
+      })}
       <Modal
         centered
         opened={!!selected}
@@ -245,6 +312,72 @@ export function SavedGames({ onOpen }: { onOpen: (analysis?: boolean) => void })
           </Button>
         )
       )}
+    </div>
+  );
+}
+
+/**
+ * A game from Chess.com as one compact row: when it ended | the other player (rating), the kind
+ * of game, your colour and its moves | a tick (won), cross (lost) or equals sign (drawn) | its actions.
+ */
+function ChesscomRow({
+  g,
+  site,
+  busy,
+  open,
+  menu,
+  clear,
+}: {
+  g: Summary;
+  site: ChesscomDetails;
+  busy: boolean;
+  open: (id: string) => Promise<void>;
+  menu: (g: Summary) => void;
+  clear: () => void;
+}) {
+  const ended = new Date(g.updatedAt);
+  const mine = site.playerColor;
+  const other = mine === "white" ? g.black : mine === "black" ? g.white : null;
+  const otherRating = mine === "white" ? site.blackRating : mine === "black" ? site.whiteRating : null;
+  const moves = Math.ceil(g.plyCount / 2);
+  const outcome = outcomeFor(g.result, mine);
+  return (
+    <div className={classes.chesscomRow}>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void open(g.id)}
+        aria-label={`${g.white} vs ${g.black}, ${outcome ?? g.result}`}
+      >
+        <span className={classes.when}>
+          {ended.toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+          <br />
+          {ended.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+        </span>
+        <span className={classes.who}>
+          <b>
+            {other ? `vs ${other}` : `${g.white} vs ${g.black}`}
+            {otherRating != null && <i> ({otherRating})</i>}
+          </b>
+          <small>
+            {capital(site.timeClass)} {timeControlLabel(site.timeControl)}
+            {mine && ` · ${capital(mine)}`} · {moves} {moves === 1 ? "move" : "moves"}
+          </small>
+        </span>
+        <OutcomeMark outcome={outcome} iconOnly />
+      </button>
+      <ActionIcon
+        disabled={busy}
+        aria-label="Saved game actions"
+        size="lg"
+        variant="subtle"
+        onClick={() => {
+          clear();
+          menu(g);
+        }}
+      >
+        <IconDots size={18} />
+      </ActionIcon>
     </div>
   );
 }

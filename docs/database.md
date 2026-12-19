@@ -78,6 +78,7 @@ Added since:
 | 4 | `0004_my_puzzles.sql` | `personal_puzzles` (your mistakes become your puzzles: one row per puzzle made by the game review) and `personal_puzzle_reviews` (one row per try at one). See [Your puzzles](#your-puzzles-schema-4). |
 | 5 | `0005_custom_puzzles.sql` | `custom_puzzles`: the puzzles you make yourself (Puzzles → Made by you). See [Puzzles you make](#puzzles-you-make-schema-5). |
 | 6 | `0006_online_game_id.sql` | `games.online_game_id`: an online game's own id, the same on both players' computers; its row is found by it. `games.name` and `games.online_board`: the board it was played on and the board's name, only on this computer. See [Online games](#online-games-schema-6). |
+| 7 | `0007_imported_games.sql` | `games.source`, `games.source_id`, `games.source_account`: a game brought in from another site (Chess.com first), its id there and the account it came for; `game_accounts`: the account connected for each site. See [Games from Chess.com](#games-from-chesscom-schema-7). |
 
 ### Your puzzles (schema 4)
 
@@ -226,6 +227,122 @@ both apps agree on:
   without a filter to resume the latest computer game. Android asks for a
   specific local opponent and skips games without moves. Online games use
   their own reconnection flow.
+
+### Games from Chess.com (schema 7)
+
+Games → Chess.com lists your games from Chess.com, to analyse them. You
+connect your account in Settings → Accounts by its username; 8th Rank reads
+only what Chess.com's public API gives anyone (no password, no sign-in), from
+Rust (`src-tauri/src/chesscom.rs`), one request at a time (a lock shared by
+every request, whatever asks), with 8th Rank's own User-Agent and contact and
+nothing about you. Nothing is asked of Chess.com unless you look an account
+up, connect it or press Sync.
+
+- **"Is this you?" first:** looking a name up shows the player (picture,
+  name, country, ratings) and their latest finished game, and saves nothing.
+  Only "Yes, that's me" connects the account, with the last games of the newest
+  month Chess.com lists (at most 30; fewer if it has fewer; never an older
+  month's: one request; Rust refuses more than 30). Games 8th Rank cannot keep
+  (Chess960 and other variants) do not come in, and the next sync still starts
+  after the newest of them.
+- **Sync:** brings the games that come after the newest one kept, from the last
+  two months at most (from the same day two calendar months before the day it
+  runs, UTC; a shorter month takes its last day), and never from before the
+  newest game kept, so never from before connecting. When the newest kept game
+  is older than that, the result says which dates were not brought in. Games
+  have one order everywhere (Rust, the window and the database): by when they
+  ended, then by id, since a daily and a live game can end in the same second.
+  Chess.com files a game under the month it ended in its own time: its archives
+  put games that ended in the first hours of a UTC month (up to 04:15 UTC seen)
+  in the month before, never in a later one; so a sync starting on the first day
+  of a month reads the month before too. A sync first makes a plan
+  (`chesscom_sync_plan`: the account checked, the months, oldest first), then
+  reads and saves one month at a time (`chesscom_month_games`, then
+  `chesscom_save`): only one month is ever held, each saved month moves the
+  starting point, and a sync stopped part way goes on exactly where it stopped.
+  Each game is new exactly once (a game deleted since never comes back). A month
+  Chess.com lists but cannot give (seen: a 404 with "An internal error has
+  occurred" for one month of one account) stops the sync with a message; it is
+  never passed over, and it falls out of the two months' reach in time. The
+  window reads each game's moves with chessops (like any PGN) and makes the
+  row; a game 8th Rank cannot keep (a variant, a game Chess.com aborted, which
+  has no result, moves it cannot read, or a game Chess.com lists without
+  moves) is left out and counted, and the next sync still starts after it. A
+  busy month is saved in pieces of 1,000.
+- **Asked past the cache:** Chess.com's lists sit behind Cloudflare, whose
+  copy was served over a minute old (Cache-Control max-age=5, Age 66 to 83 s,
+  19 Dec 2026): through it a game came about three minutes after it ended,
+  asked past it 8 seconds. The list of months and each month's games (the two
+  lists a finished game changes) are asked with a `fresh` mark no copy has
+  seen, a new one each time; the profile and ratings are asked as they are.
+  Still one request per list, one at a time.
+- **A game just finished may not be there yet:** Chess.com says its data can
+  take longer to refresh. The window says so under Sync and when a sync finds
+  nothing new; the starting point stays on the newest game kept, so the next
+  sync brings it.
+- **Never "no games" by mistake:** a list of months, or a month the list names,
+  that Chess.com cannot give now (404) stops the lookup or sync with a message;
+  counting it as empty would move the next sync past its games for good. Only
+  a 410 ("never again") counts as no games.
+- **Saved only for the account fetched for:** a sync is a fetch, then saves.
+  Each save names the account its games were fetched for; Rust refuses it (and
+  saves nothing) if another account was connected, or none, meanwhile. A
+  rename found by the fetch changes only that account. Settings does not let
+  you change or disconnect the account while a sync runs.
+- **`game_accounts`**: one row per site: the account's id there (Chess.com's
+  player id, which never changes, even when the player renames), its username
+  as last seen, the newest game brought in (`last_end_time`, `last_game_id`,
+  which only move forward), when it was connected and last synced. Connecting
+  another account replaces the row (its marker starts from that account's
+  latest game; the games of the account before stay).
+- **A username that changed hands, and renames:** a freed name can be taken by
+  someone else, so every sync first checks the name still belongs to the
+  connected player id; if not, it brings in nothing and says so. When the old
+  name leads to the account (Chess.com answers with it, or sends it on with a
+  301), the sync follows it, asks for the months under the new name and keeps
+  the new name. When it does not, Settings → Accounts → Change username looks
+  the new name up: the same player id only takes the new name. It keeps its
+  games, where its sync was and when it last synced, and saves no game then (a
+  game saved then and deleted before the next sync would come back); the next
+  sync brings every game since, so none in between is lost.
+- **One id per game:** the id comes from the game's address on Chess.com,
+  `live/<number>` or `daily/<number>` (its archives use only these, 2007 to
+  2026), written one way whatever the address looks like (a query, a trailing
+  slash, leading zeros or a page after the number), so the same game can never
+  come in twice under two ids.
+- **The card says what Chess.com says:** a closed account (or one closed for
+  breaking Chess.com's fair-play rules) is named so before anything is
+  connected; countries are named from Chess.com's own codes (XE England, XS
+  Scotland, XX International, …). The card belongs to the name looked up:
+  editing the name takes it away, and an answer to a lookup given up on is
+  never shown.
+- **`source`, `source_id`, `source_account`** on `games`: the site
+  (`'chesscom'`; `'lichess'` later), the game's id there (`live/<n>` or
+  `daily/<n>`, from its address) and the account it came for. A unique index on
+  (`source`, `source_id`) means the same game is never saved twice; a sync that
+  overlaps the last one counts it as already there. Triggers keep the three
+  together, refuse them on an online game, and refuse any change to where a
+  game came from. NULL for every game played in 8th Rank.
+- **The row:** a finished game for analysis (`mode` `analysis`), the players'
+  Chess.com names, Chess.com's PGN as it is, the result and ending from the
+  result code Chess.com gives each side (in the words 8th Rank uses for its own
+  games), `created_at` and `updated_at` the game's start and end. Its setup
+  JSON holds what Chess.com says about it: `{"source":"chesscom","url",
+  "playerColor","timeClass","timeControl","rated","whiteRating","blackRating",
+  "accuracies","opening"}`; the opening is named from the list Learn →
+  Openings shows (lichess's chess-openings), by the deepest position of the game
+  that ends a named line. Games shows it with the ratings, the kind of game, the
+  accuracy and the opening; it can be analysed, copied and deleted, never
+  continued. A deleted game is not brought back by Sync.
+- **Kept until you delete them:** "Keep finished games for N years" removes
+  only games played in 8th Rank. A game's time from Chess.com is when it was
+  played there, and a sync never brings it back.
+- **Disconnect:** removes the account; with "Also remove the games brought in
+  from Chess.com" (ticked anew each time), the games with that
+  `source_account` go too, nothing else.
+- `games_list` takes the filters `here` (games played in 8th Rank) and
+  `chesscom`, and gives `source`, `sourceId` and `sourceDetailsJson` (the
+  setup) for a game from a site; its search also looks in `source_id`.
 
 ## Migration rules
 

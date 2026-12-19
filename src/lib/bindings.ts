@@ -43,6 +43,44 @@ export const commands = {
 	/** Deletes finished games older than `years` (0 = keep all). Returns how many. */
 	gamesPurgeOlderThan: (years: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("games_purge_older_than", { years }, options),
 	/**
+	 * Looks a Chess.com player up: profile, ratings and latest finished game.
+	 * Nothing is saved.
+	 */
+	chesscomLookup: (username: string, options?: InvokeOptions) => __TAURI_INVOKE<ChesscomLookup_Serialize>("chesscom_lookup", { username }, options),
+	/**
+	 * Connects a Chess.com account (in place of any connected before, whose
+	 * games stay) with its latest game, the one the person was shown.
+	 */
+	chesscomConnect: (accountId: string, username: string, games: ImportedGame_Deserialize[], marker: Marker | null, options?: InvokeOptions) => __TAURI_INVOKE<ImportCounts>("chesscom_connect", { accountId, username, games, marker }, options),
+	/**
+	 * What a sync of the connected account will read: the account checked
+	 * (refused when its username now belongs to someone else; a renamed account
+	 * keeps its games and takes its new name), and the months, oldest first, from
+	 * the newest kept game's month or two months back, whichever is later. The
+	 * window then reads and saves one month at a time ([`chesscom_month_games`]).
+	 */
+	chesscomSyncPlan: (options?: InvokeOptions) => __TAURI_INVOKE<ChesscomSyncPlan_Serialize>("chesscom_sync_plan", undefined, options),
+	/**
+	 * One month of a sync (`chesscom_sync_plan`): its games that ended at or
+	 * after `from_time` and come after the newest one kept now (each saved month
+	 * moves that point), for the account `account_id` called `username`. Refused
+	 * if another account was connected (or none) since the plan was made.
+	 */
+	chesscomMonthGames: (accountId: string, username: string, month: ChesscomMonth, fromTime: number, options?: InvokeOptions) => __TAURI_INVOKE<ChesscomMonthGames_Serialize>("chesscom_month_games", { accountId, username, month, fromTime }, options),
+	/**
+	 * Saves games fetched for the Chess.com account `account_id`, and moves its
+	 * newest game to `marker`, in one transaction. Refused if another account
+	 * was connected (or none) since the games were fetched.
+	 */
+	chesscomSave: (accountId: string, games: ImportedGame_Deserialize[], marker: Marker | null, options?: InvokeOptions) => __TAURI_INVOKE<ImportCounts>("chesscom_save", { accountId, games, marker }, options),
+	/** The account connected for a site ("chesscom"), if any. */
+	importsAccount: (source: string, options?: InvokeOptions) => __TAURI_INVOKE<GameAccount_Serialize | null>("imports_account", { source }, options),
+	/**
+	 * Disconnects a site's account; with `remove_games`, its games go too.
+	 * Returns how many games were removed.
+	 */
+	importsDisconnect: (source: string, removeGames: boolean, options?: InvokeOptions) => __TAURI_INVOKE<number>("imports_disconnect", { source, removeGames }, options),
+	/**
 	 * Starts a registered engine. Its output is streamed on `on_event`.
 	 * Returns the session id used by `engine_send` / `engine_stop`.
 	 */
@@ -599,6 +637,302 @@ export type ChatView_Serialize = {
 	notice: ChatNotice | null,
 };
 
+export type ChesscomAccuracies = ChesscomAccuracies_Serialize | ChesscomAccuracies_Deserialize;
+
+export type ChesscomAccuracies_Deserialize = {
+	white?: number | null,
+	black?: number | null,
+};
+
+export type ChesscomAccuracies_Serialize = {
+	white: number | null,
+	black: number | null,
+};
+
+/**  A finished game, as Chess.com gives it. */
+export type ChesscomGame = ChesscomGame_Serialize | ChesscomGame_Deserialize;
+
+/**  A finished game, as Chess.com gives it. */
+export type ChesscomGame_Deserialize = {
+	/**  Its address on Chess.com, and its id there ("live/1500000001"). */
+	url: string,
+	sourceId: string,
+	pgn: string,
+	/**  "180+2"; a daily game "1/259200". */
+	timeControl: string,
+	/**  "bullet", "blitz", "rapid" or "daily". */
+	timeClass: string,
+	/**  "chess" for standard chess; "chess960" and others for variants. */
+	rules: string,
+	rated: boolean,
+	/**  When it started (ms; Chess.com says so for daily games only) and ended. */
+	startTime?: number | null,
+	endTime: number,
+	white: ChesscomSide_Deserialize,
+	black: ChesscomSide_Deserialize,
+	accuracies?: ChesscomAccuracies_Deserialize | null,
+	/**  The opening's page on Chess.com. */
+	eco?: string | null,
+};
+
+/**  A finished game, as Chess.com gives it. */
+export type ChesscomGame_Serialize = {
+	/**  Its address on Chess.com, and its id there ("live/1500000001"). */
+	url: string,
+	sourceId: string,
+	pgn: string,
+	/**  "180+2"; a daily game "1/259200". */
+	timeControl: string,
+	/**  "bullet", "blitz", "rapid" or "daily". */
+	timeClass: string,
+	/**  "chess" for standard chess; "chess960" and others for variants. */
+	rules: string,
+	rated: boolean,
+	/**  When it started (ms; Chess.com says so for daily games only) and ended. */
+	startTime: number | null,
+	endTime: number,
+	white: ChesscomSide_Serialize,
+	black: ChesscomSide_Serialize,
+	accuracies: ChesscomAccuracies_Serialize | null,
+	/**  The opening's page on Chess.com. */
+	eco: string | null,
+};
+
+/**  A game Chess.com lists that 8th Rank cannot read: its id there and when it ended (ms). */
+export type ChesscomLeftOut = {
+	sourceId: string,
+	endTime: number,
+};
+
+/**
+ *  What a lookup finds: the player, their latest finished game (if any), and
+ *  their most recent games: the last [`CONNECT_GAMES`] of the newest month
+ *  Chess.com lists (fewer if it has fewer), oldest first, the latest last. They
+ *  come in when the account is connected.
+ */
+export type ChesscomLookup = ChesscomLookup_Serialize | ChesscomLookup_Deserialize;
+
+/**
+ *  What a lookup finds: the player, their latest finished game (if any), and
+ *  their most recent games: the last [`CONNECT_GAMES`] of the newest month
+ *  Chess.com lists (fewer if it has fewer), oldest first, the latest last. They
+ *  come in when the account is connected.
+ */
+export type ChesscomLookup_Deserialize = {
+	player: ChesscomPlayer_Deserialize,
+	latest?: ChesscomGame_Deserialize | null,
+	recent: ChesscomGame_Deserialize[],
+};
+
+/**
+ *  What a lookup finds: the player, their latest finished game (if any), and
+ *  their most recent games: the last [`CONNECT_GAMES`] of the newest month
+ *  Chess.com lists (fewer if it has fewer), oldest first, the latest last. They
+ *  come in when the account is connected.
+ */
+export type ChesscomLookup_Serialize = {
+	player: ChesscomPlayer_Serialize,
+	latest: ChesscomGame_Serialize | null,
+	recent: ChesscomGame_Serialize[],
+};
+
+/**  A month of games, as Chess.com files them (by when they ended, in UTC). */
+export type ChesscomMonth = {
+	year: number,
+	month: number,
+};
+
+/**
+ *  A month's games that come after the newest one kept, in order (by when
+ *  they ended, then by id), and those Chess.com lists that 8th Rank cannot
+ *  read (no moves, an odd shape): counted, and the next sync starts after
+ *  them all the same.
+ */
+export type ChesscomMonthGames = ChesscomMonthGames_Serialize | ChesscomMonthGames_Deserialize;
+
+/**
+ *  A month's games that come after the newest one kept, in order (by when
+ *  they ended, then by id), and those Chess.com lists that 8th Rank cannot
+ *  read (no moves, an odd shape): counted, and the next sync starts after
+ *  them all the same.
+ */
+export type ChesscomMonthGames_Deserialize = {
+	games: ChesscomGame_Deserialize[],
+	leftOut: ChesscomLeftOut[],
+};
+
+/**
+ *  A month's games that come after the newest one kept, in order (by when
+ *  they ended, then by id), and those Chess.com lists that 8th Rank cannot
+ *  read (no moves, an odd shape): counted, and the next sync starts after
+ *  them all the same.
+ */
+export type ChesscomMonthGames_Serialize = {
+	games: ChesscomGame_Serialize[],
+	leftOut: ChesscomLeftOut[],
+};
+
+/**  A Chess.com player, as their public profile shows them. */
+export type ChesscomPlayer = ChesscomPlayer_Serialize | ChesscomPlayer_Deserialize;
+
+/**  A Chess.com player, as their public profile shows them. */
+export type ChesscomPlayer_Deserialize = {
+	/**  Chess.com's id for the account: it never changes, even when the player renames. */
+	accountId: string,
+	/**  The username as the profile shows it ("Hikaru"). */
+	username: string,
+	name?: string | null,
+	/**  Their picture as a data: URL (the window shows no picture from the web). */
+	avatar?: string | null,
+	/**  The country code ("IN"). */
+	country?: string | null,
+	title?: string | null,
+	/**  When the account was made and last online (ms). */
+	joined?: number | null,
+	lastOnline?: number | null,
+	ratings: ChesscomRatings_Deserialize,
+	/**
+	 *  Chess.com's word for the account: "basic", "premium", … or "closed",
+	 *  "closed:fair_play_violations" for a closed one.
+	 */
+	status?: string | null,
+};
+
+/**  A Chess.com player, as their public profile shows them. */
+export type ChesscomPlayer_Serialize = {
+	/**  Chess.com's id for the account: it never changes, even when the player renames. */
+	accountId: string,
+	/**  The username as the profile shows it ("Hikaru"). */
+	username: string,
+	name: string | null,
+	/**  Their picture as a data: URL (the window shows no picture from the web). */
+	avatar: string | null,
+	/**  The country code ("IN"). */
+	country: string | null,
+	title: string | null,
+	/**  When the account was made and last online (ms). */
+	joined: number | null,
+	lastOnline: number | null,
+	ratings: ChesscomRatings_Serialize,
+	/**
+	 *  Chess.com's word for the account: "basic", "premium", … or "closed",
+	 *  "closed:fair_play_violations" for a closed one.
+	 */
+	status: string | null,
+};
+
+export type ChesscomRatings = ChesscomRatings_Serialize | ChesscomRatings_Deserialize;
+
+export type ChesscomRatings_Deserialize = {
+	rapid?: number | null,
+	blitz?: number | null,
+	bullet?: number | null,
+	daily?: number | null,
+};
+
+export type ChesscomRatings_Serialize = {
+	rapid: number | null,
+	blitz: number | null,
+	bullet: number | null,
+	daily: number | null,
+};
+
+/**  One side of a game. */
+export type ChesscomSide = ChesscomSide_Serialize | ChesscomSide_Deserialize;
+
+/**  One side of a game. */
+export type ChesscomSide_Deserialize = {
+	username: string,
+	rating?: number | null,
+	/**
+	 *  Chess.com's result code for this side: "win", "checkmated", "resigned",
+	 *  "timeout", "agreed", "repetition", "stalemate", "insufficient",
+	 *  "50move", "timevsinsufficient", "abandoned", …
+	 */
+	result: string,
+};
+
+/**  One side of a game. */
+export type ChesscomSide_Serialize = {
+	username: string,
+	rating: number | null,
+	/**
+	 *  Chess.com's result code for this side: "win", "checkmated", "resigned",
+	 *  "timeout", "agreed", "repetition", "stalemate", "insufficient",
+	 *  "50move", "timevsinsufficient", "abandoned", …
+	 */
+	result: string,
+};
+
+/**
+ *  What a sync will read: the account (checked to be the one connected), its
+ *  name now, and the months from the newest kept game's month on, oldest
+ *  first. The window then asks for one month at a time ([`month_games`]) and
+ *  saves it before the next, so only one month is ever held, and a sync
+ *  stopped part way has saved every month before it.
+ */
+export type ChesscomSyncPlan = ChesscomSyncPlan_Serialize | ChesscomSyncPlan_Deserialize;
+
+/**
+ *  What a sync will read: the account (checked to be the one connected), its
+ *  name now, and the months from the newest kept game's month on, oldest
+ *  first. The window then asks for one month at a time ([`month_games`]) and
+ *  saves it before the next, so only one month is ever held, and a sync
+ *  stopped part way has saved every month before it.
+ */
+export type ChesscomSyncPlan_Deserialize = {
+	/**
+	 *  The account the months are read for (Chess.com's player id): a month,
+	 *  or a save, is refused if another account was connected meanwhile.
+	 */
+	accountId: string,
+	/**  The account's name now (the months are asked for under it). */
+	username: string,
+	/**  The account's name now, when it was renamed on Chess.com. */
+	renamedTo?: string | null,
+	/**
+	 *  A sync reaches back two months: games that ended before this (ms) are
+	 *  not brought in, nor asked for.
+	 */
+	fromTime: number,
+	/**
+	 *  When the newest kept game ended, if that is before `from_time`: the games
+	 *  played between it and `from_time` were not brought in (the window says so).
+	 */
+	gapFrom?: number | null,
+	months: ChesscomMonth[],
+};
+
+/**
+ *  What a sync will read: the account (checked to be the one connected), its
+ *  name now, and the months from the newest kept game's month on, oldest
+ *  first. The window then asks for one month at a time ([`month_games`]) and
+ *  saves it before the next, so only one month is ever held, and a sync
+ *  stopped part way has saved every month before it.
+ */
+export type ChesscomSyncPlan_Serialize = {
+	/**
+	 *  The account the months are read for (Chess.com's player id): a month,
+	 *  or a save, is refused if another account was connected meanwhile.
+	 */
+	accountId: string,
+	/**  The account's name now (the months are asked for under it). */
+	username: string,
+	/**  The account's name now, when it was renamed on Chess.com. */
+	renamedTo: string | null,
+	/**
+	 *  A sync reaches back two months: games that ended before this (ms) are
+	 *  not brought in, nor asked for.
+	 */
+	fromTime: number,
+	/**
+	 *  When the newest kept game ended, if that is before `from_time`: the games
+	 *  played between it and `from_time` were not brought in (the window says so).
+	 */
+	gapFrom: number | null,
+	months: ChesscomMonth[],
+};
+
 export type ClassroomEvent = ClassroomEvent_Serialize | ClassroomEvent_Deserialize;
 
 export type ClassroomEvent_Deserialize = { type: "chat"; line: SessionChatLine_Deserialize } | { type: "muted"; muted: boolean } | { type: "chatFailed"; message: string } | { type: "created"; code: string } | { type: "previous"; position: SessionPosition_Deserialize; annotations: number[] } | { type: "view"; me: number; people: Participant_Deserialize[]; position: SessionPosition_Deserialize; annotations: number[] } | { type: "attempt"; id: number; attempt: PuzzleAttempt } | { type: "puzzle"; notice: PuzzleNotice_Deserialize } | { type: "proposed"; id: number; proposal: SessionMove } | { type: "ended"; message: string };
@@ -800,7 +1134,36 @@ export type EngineRecord = {
 	optionsJson: string,
 };
 
-export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport" | "online";
+export type ErrorKind = "database" | "databaseTooNew" | "databaseCorrupt" | "backup" | "io" | "invalidInput" | "notFound" | "engine" | "speech" | "update" | "errorReport" | "online" | "import";
+
+/**  The account connected for a site. */
+export type GameAccount = GameAccount_Serialize | GameAccount_Deserialize;
+
+/**  The account connected for a site. */
+export type GameAccount_Deserialize = {
+	source: string,
+	/**  The site's id for the account (Chess.com's player id). */
+	accountId: string,
+	username: string,
+	/**  When the newest game brought in ended (ms), and its id there. */
+	lastEndTime?: number | null,
+	lastGameId?: string | null,
+	connectedAt: number,
+	syncedAt?: number | null,
+};
+
+/**  The account connected for a site. */
+export type GameAccount_Serialize = {
+	source: string,
+	/**  The site's id for the account (Chess.com's player id). */
+	accountId: string,
+	username: string,
+	/**  When the newest game brought in ended (ms), and its id there. */
+	lastEndTime: number | null,
+	lastGameId: string | null,
+	connectedAt: number,
+	syncedAt: number | null,
+};
 
 /**
  *  Every event Rust sends the window about online play: which game (its id),
@@ -889,7 +1252,11 @@ export type GameInput_Serialize = {
 	plyCount: number,
 };
 
-export type GameOpponent = "computer" | "friend" | "online";
+export type GameOpponent = "computer" | "friend" | "online" | 
+/**  Games played in 8th Rank (not brought in from another site). */
+"here" | 
+/**  Games brought in from Chess.com. */
+"chesscom";
 
 /**  A stored game, for opening or continuing it. */
 export type GameRecord = GameRecord_Serialize | GameRecord_Deserialize;
@@ -964,6 +1331,14 @@ export type GameSummary_Deserialize = {
 	 *  game, and for an online game saved before 0.8.0.
 	 */
 	name?: string | null,
+	/**
+	 *  A game brought in from another site (schema 7): the site ("chesscom"),
+	 *  its id there ("live/1500000001") and what the site says about it (the
+	 *  row's setup JSON: ratings, time control…). Absent for every other game.
+	 */
+	source?: string | null,
+	sourceId?: string | null,
+	sourceDetailsJson?: string | null,
 };
 
 /**  A row of the games list (no moves). */
@@ -990,6 +1365,43 @@ export type GameSummary_Serialize = {
 	 *  game, and for an online game saved before 0.8.0.
 	 */
 	name: string | null,
+	/**
+	 *  A game brought in from another site (schema 7): the site ("chesscom"),
+	 *  its id there ("live/1500000001") and what the site says about it (the
+	 *  row's setup JSON: ratings, time control…). Absent for every other game.
+	 */
+	source?: string,
+	sourceId?: string,
+	sourceDetailsJson?: string,
+};
+
+/**  What a save did: games added, and games that were already there. */
+export type ImportCounts = {
+	added: number,
+	already: number,
+};
+
+/**  A game to bring in, as the window made it from the site's game. */
+export type ImportedGame = ImportedGame_Serialize | ImportedGame_Deserialize;
+
+/**  A game to bring in, as the window made it from the site's game. */
+export type ImportedGame_Deserialize = {
+	input: GameInput_Deserialize,
+	/**  The site's own id of the game (Chess.com: "live/<number>" or "daily/<number>"). */
+	sourceId: string,
+	/**  When it started and ended (ms since 1970, UTC). */
+	startTime: number,
+	endTime: number,
+};
+
+/**  A game to bring in, as the window made it from the site's game. */
+export type ImportedGame_Serialize = {
+	input: GameInput_Serialize,
+	/**  The site's own id of the game (Chess.com: "live/<number>" or "daily/<number>"). */
+	sourceId: string,
+	/**  When it started and ended (ms since 1970, UTC). */
+	startTime: number,
+	endTime: number,
 };
 
 /**
@@ -1094,6 +1506,12 @@ export type ListenEvent =
 { kind: "thinking" } | 
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
+
+/**  The newest game a fetch saw (saved or skipped), so the next sync starts after it. */
+export type Marker = {
+	endTime: number,
+	gameId: string,
+};
 
 /**
  *  Where a board mismatch was found: the friend's move (its fingerprint), or
@@ -2115,6 +2533,13 @@ export type MockCommandHandlers = {
     gamesDelete: (args: { id: string }) => boolean | Promise<boolean>,
     gamesCountOlderThan: (args: { years: number }) => number | Promise<number>,
     gamesPurgeOlderThan: (args: { years: number }) => number | Promise<number>,
+    chesscomLookup: (args: { username: string }) => ChesscomLookup_Serialize | Promise<ChesscomLookup_Serialize>,
+    chesscomConnect: (args: { accountId: string; username: string; games: ImportedGame_Deserialize[]; marker: Marker | null }) => ImportCounts | Promise<ImportCounts>,
+    chesscomSyncPlan: () => ChesscomSyncPlan_Serialize | Promise<ChesscomSyncPlan_Serialize>,
+    chesscomMonthGames: (args: { accountId: string; username: string; month: ChesscomMonth; fromTime: number }) => ChesscomMonthGames_Serialize | Promise<ChesscomMonthGames_Serialize>,
+    chesscomSave: (args: { accountId: string; games: ImportedGame_Deserialize[]; marker: Marker | null }) => ImportCounts | Promise<ImportCounts>,
+    importsAccount: (args: { source: string }) => GameAccount_Serialize | null | Promise<GameAccount_Serialize | null>,
+    importsDisconnect: (args: { source: string; removeGames: boolean }) => number | Promise<number>,
     engineStart: (args: { engineId: number; onEvent: Channel<EngineEvent_Serialize> }) => number | Promise<number>,
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
@@ -2273,6 +2698,13 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "games_delete": calls.push({ command: "gamesDelete", args }); return mockCommandHandler(mockHandlers.gamesDelete, "games_delete", args);
             case "games_count_older_than": calls.push({ command: "gamesCountOlderThan", args }); return mockCommandHandler(mockHandlers.gamesCountOlderThan, "games_count_older_than", args);
             case "games_purge_older_than": calls.push({ command: "gamesPurgeOlderThan", args }); return mockCommandHandler(mockHandlers.gamesPurgeOlderThan, "games_purge_older_than", args);
+            case "chesscom_lookup": calls.push({ command: "chesscomLookup", args }); return mockCommandHandler(mockHandlers.chesscomLookup, "chesscom_lookup", args);
+            case "chesscom_connect": calls.push({ command: "chesscomConnect", args }); return mockCommandHandler(mockHandlers.chesscomConnect, "chesscom_connect", args);
+            case "chesscom_sync_plan": calls.push({ command: "chesscomSyncPlan", args }); return mockCommandHandler(mockHandlers.chesscomSyncPlan, "chesscom_sync_plan", args);
+            case "chesscom_month_games": calls.push({ command: "chesscomMonthGames", args }); return mockCommandHandler(mockHandlers.chesscomMonthGames, "chesscom_month_games", args);
+            case "chesscom_save": calls.push({ command: "chesscomSave", args }); return mockCommandHandler(mockHandlers.chesscomSave, "chesscom_save", args);
+            case "imports_account": calls.push({ command: "importsAccount", args }); return mockCommandHandler(mockHandlers.importsAccount, "imports_account", args);
+            case "imports_disconnect": calls.push({ command: "importsDisconnect", args }); return mockCommandHandler(mockHandlers.importsDisconnect, "imports_disconnect", args);
             case "engine_start": calls.push({ command: "engineStart", args }); return mockCommandHandler(mockHandlers.engineStart, "engine_start", args);
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);

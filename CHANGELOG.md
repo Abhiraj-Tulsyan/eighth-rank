@@ -4,6 +4,28 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- Bring your Chess.com games into 8th Rank to analyse them, on the desktop and on Android.
+  Connect your account in Settings → Accounts with your username: 8th Rank first shows who
+  that name belongs to and their latest game, and connects only after "Yes, that's me".
+  Your last games of the month (up to 30) come in at first; Sync in Games → Chess.com then
+  brings the games you finish later (from the last two months at most). Each game shows
+  the kind of game, your opponent and their rating, and a mark for a win, a loss or a draw;
+  on the desktop also your rating, the accuracy and the opening. Games against Chess.com's
+  computer opponents are not in its public data, so they do not come in. No password and
+  no sign-in: 8th Rank reads only what Chess.com shows everyone. 8th Rank is not affiliated
+  with Chess.com.
+- Games on the desktop has two tabs: the games played in 8th Rank, and your Chess.com games.
+
+### Changed
+
+- On Android, Settings is a short menu of sections: General, Analysis, Accounts, Updates,
+  and Help and about. Games opens on your games against the computer, and its filters fit
+  on one line.
+
 ## [0.9.3] — 2026-12-19
 
 ### Changed

@@ -58,26 +58,36 @@ it("starts on an unsaved practice board and keeps it while switching tabs", asyn
   expect(calls.map((c) => c.command)).toEqual(["enginesList", "settingsGetAll"]);
 });
 
-it("filters saved games by opponent, keeps the search and clears a filter on a second tap", async () => {
+it("Games opens on Computer; one filter is always on and the search is kept", async () => {
   const list = vi.fn(() => []);
   mockCommands({ settingsGetAll: () => [], enginesList: () => [], gamesList: list });
   renderWithMantine(<AndroidApp />);
   await screen.findByText("White to move");
   fireEvent.click(screen.getByRole("button", { name: "Games" }));
-  fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "test" } });
+  expect(screen.getByRole("button", { name: "Computer" })).toHaveAttribute("aria-pressed", "true");
+  await waitFor(() =>
+    expect(list).toHaveBeenLastCalledWith({ limit: 30, offset: 0, search: null, opponent: "computer" }),
+  );
+  expect(await screen.findByText("Your games against the computer will appear here.")).toBeVisible();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "test" } });
   for (const [name, opponent] of [
-    ["Computer", "computer"],
     ["Local Friend", "friend"],
     ["Online", "online"],
-    ["Online", null],
+    // A second tap keeps the filter on: there is no "no filter".
+    ["Online", "online"],
+    ["Computer", "computer"],
   ] as const) {
     const filter = screen.getByRole("button", { name });
     fireEvent.click(filter);
-    expect(filter).toHaveAttribute("aria-pressed", String(opponent !== null));
+    expect(filter).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getAllByRole("button", { pressed: true }).filter((b) => b.closest("fieldset")),
+    ).toHaveLength(1);
     await waitFor(() =>
       expect(list).toHaveBeenLastCalledWith({ limit: 30, offset: 0, search: "test", opponent }),
     );
   }
+  expect(await screen.findByText("No matching games.")).toBeVisible();
 });
 
 it("opens an unfinished game from Games and keeps its saved ID", async () => {
@@ -886,6 +896,7 @@ it("links Android Settings to the published privacy policy", async () => {
   mockCommands({ settingsGetAll: () => [], gamesList: () => [] });
   renderWithMantine(<AndroidApp />);
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Help and about" }));
   fireEvent.click(await screen.findByText("Privacy policy"));
   expect(open).toHaveBeenCalledWith("https://8thrank.app/privacy/");
 });
@@ -899,7 +910,10 @@ it("rechecks before opening Update and recovers from an unavailable installer", 
     if (install) throw new Error("No activity");
     return "available";
   });
-  renderWithMantine(<PhoneSettings available />);
+  renderWithMantine(<PhoneSettings available showChesscomGames={() => undefined} />);
+  // The menu says an update is ready; Updates has the button.
+  expect(screen.getByRole("button", { name: "Updates", description: "An update is ready" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   expect(calls).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "Update" }));
   expect(await screen.findByText("Could not check or open the update. Try again.")).toBeVisible();

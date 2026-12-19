@@ -53,8 +53,11 @@ try {
   await button(b, "No").click();
   await button(b, "Settings").click();
   await expect(button(b, "Manage")).toBeVisible();
-  await expect(b.getByLabel("Your name")).toBeVisible();
   await snap(b, "02-settings-off");
+  // Settings is a menu of its parts: the name is under General.
+  await button(b, "General").click();
+  await expect(b.getByLabel("Your name")).toBeVisible();
+  await button(b, "Back to Settings").click();
   await button(b, "Manage").click();
   await snap(b, "03-parent-setup");
   await b.getByRole("dialog").getByRole("button").first().click();

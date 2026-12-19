@@ -12,6 +12,9 @@ use crate::puzzles::{PuzzleStore, STORE_FILE_NAME};
 #[path = "offline.rs"]
 mod offline;
 pub use offline::*;
+#[path = "import_commands.rs"]
+mod import_commands;
+use import_commands::*;
 
 #[cfg(all(feature = "online-test", not(debug_assertions)))]
 compile_error!("The Android local relay is for debug builds only");
@@ -138,6 +141,8 @@ async fn stop_speaking(voice: tauri::State<'_, PhoneVoice>) -> Result<(), String
 pub struct AppState {
     version: String,
     report_relay: String,
+    /// Chess.com's API, or EIGHTH_RANK_CHESSCOM_URL.
+    chesscom_url: String,
     data_dir: PathBuf,
     sessions: crate::engine::EngineSessions,
     voice: crate::voice::VoiceState,
@@ -246,6 +251,7 @@ pub fn run() {
             app.manage(AppState {
                 version,
                 report_relay: crate::error_reports::relay_url(),
+                chesscom_url: crate::chesscom::api_url(),
                 data_dir: dir,
                 sessions: Default::default(),
                 voice: Default::default(),
@@ -296,6 +302,13 @@ pub fn run() {
                     games_delete,
                     games_count_older_than,
                     games_purge_older_than,
+                    chesscom_lookup,
+                    chesscom_connect,
+                    chesscom_sync_plan,
+                    chesscom_month_games,
+                    chesscom_save,
+                    imports_account,
+                    imports_disconnect,
                     vision_save_session,
                     vision_progress,
                     vision_overview,

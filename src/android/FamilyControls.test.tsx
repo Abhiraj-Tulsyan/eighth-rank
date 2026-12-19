@@ -68,7 +68,7 @@ it("13 or older skips family controls, Play safely and the restricted warning on
   const go = vi.fn();
   renderWithMantine(
     <>
-      <PhoneSettings />
+      <PhoneSettings showChesscomGames={() => undefined} />
       <Entry go={go} />
     </>,
   );
@@ -88,13 +88,18 @@ it.each([false, true])(
     const go = vi.fn();
     renderWithMantine(
       <>
-        <PhoneSettings />
+        <PhoneSettings showChesscomGames={() => undefined} />
         <Entry go={go} />
       </>,
     );
     expect(screen.getByText("Parent controls")).toBeVisible();
+    // Settings is a menu: its parts open one at a time.
+    tap("General");
     expect(screen.getByLabelText("Your name")).toBeVisible();
+    tap("Back to Settings");
+    tap("Help and about");
     expect(screen.getByText("Report an issue")).toBeVisible();
+    tap("Back to Settings");
     tap("Sessions");
     expect(screen.getByText("Play safely")).toBeVisible();
     expect(!!screen.queryByText(/Chat and Talk are off/)).toBe(!enabled);
@@ -175,7 +180,7 @@ it("keeps a paused call reachable after play ends until the call is closed", asy
     notArriving: false,
     notice: null,
   });
-  renderWithMantine(<PhoneSettings />);
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
   tap("Manage");
   await waitFor(() => expect(screen.getByText(/Finish your online game/)).toBeVisible());
   expect(screen.queryByLabelText("Parent PIN")).toBeNull();

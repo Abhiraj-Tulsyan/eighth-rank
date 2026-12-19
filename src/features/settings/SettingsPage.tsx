@@ -11,11 +11,19 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { IconAdjustments, IconBug, IconInfoCircle, IconMicrophone, IconRefresh } from "@tabler/icons-react";
+import {
+  IconAdjustments,
+  IconBug,
+  IconInfoCircle,
+  IconMicrophone,
+  IconPlugConnected,
+  IconRefresh,
+} from "@tabler/icons-react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAppStore } from "@/app/appStore";
 import { ExternalLink } from "@/app/ExternalLink";
 import { VoiceSetup } from "@/features/blindfold/VoiceSetup";
+import { ChesscomAccount } from "@/features/imports/ChesscomAccount";
 import { CallDeviceSettings } from "@/features/online/CallDevices";
 import { UpdateSection } from "@/features/updates/UpdateSection";
 import { ERROR_REPORTS_DOC_URL, SUPPORT_URL } from "@/lib/links";
@@ -26,7 +34,7 @@ import { PlayerNameSetting } from "./PlayerNameSetting";
 import { type ColorSchemeSetting, useSettingsStore } from "./settingsStore";
 
 /** The tabs, each with its own address (/settings#updates…). */
-export const SETTINGS_TABS = ["general", "voice", "updates", "error-reports", "about"] as const;
+export const SETTINGS_TABS = ["general", "voice", "accounts", "updates", "error-reports", "about"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /** Older addresses still lead to the right tab. */
@@ -68,6 +76,9 @@ export function SettingsPage() {
             </Tabs.Tab>
             <Tabs.Tab value="voice" leftSection={<IconMicrophone size={16} />}>
               Voice
+            </Tabs.Tab>
+            <Tabs.Tab value="accounts" leftSection={<IconPlugConnected size={16} />}>
+              Accounts
             </Tabs.Tab>
             <Tabs.Tab value="updates" leftSection={<IconRefresh size={16} />}>
               Updates
@@ -134,6 +145,10 @@ export function SettingsPage() {
               <Divider my="md" />
               <ListenKeySetting />
             </Paper>
+          </Tabs.Panel>
+
+          <Tabs.Panel value="accounts" pt="lg">
+            <ChesscomAccount onShowGames={() => void navigate({ to: "/games", hash: "chesscom" })} />
           </Tabs.Panel>
 
           <Tabs.Panel value="updates" pt="lg">

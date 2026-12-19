@@ -194,7 +194,13 @@ describe("the search", () => {
     await waitFor(() => expect(asked.at(-1)?.search).toBe("rahul"));
     fireEvent.click(await screen.findByRole("button", { name: "Show older games" }));
     await waitFor(() =>
-      expect(asked.at(-1)).toEqual({ limit: PAGE_SIZE, offset: PAGE_SIZE, search: "rahul", opponent: null }),
+      // The first tab lists the games played in 8th Rank (Chess.com games have their own tab).
+      expect(asked.at(-1)).toEqual({
+        limit: PAGE_SIZE,
+        offset: PAGE_SIZE,
+        search: "rahul",
+        opponent: "here",
+      }),
     );
   });
 });
