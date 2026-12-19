@@ -11,7 +11,8 @@
  * never stopped by a newer push, so none saves a half-built cache.
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = process.cwd();
@@ -41,6 +42,61 @@ describe("CI caches", () => {
       expect(workflow(name)).toContain(`group: ${name.slice(0, -4)}-\${{ ${MAIN} && github.run_id ||`);
     });
   }
+});
+
+describe("Releases", () => {
+  // The bundler uses the AppImage tools it finds in its tools folder (the GStreamer plugin when the
+  // hash is its own), so the release fetches them first with retries: a CLI that pins other
+  // versions or folders fails here, not as a download without retries in the middle of a release.
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "the AppImage tools fetched with retries are the ones the Tauri CLI downloads, where it looks for them",
+    () => {
+      const step = steps(workflow("release.yml")).find((s) => s.includes("libgsttauriasset"));
+      expect(step, "the release fetches the tools itself").toBeDefined();
+      const text = step ?? "";
+      expect(text).toContain("--retry");
+      expect(text).toContain("--max-time");
+      const cli = createRequire(createRequire(import.meta.url).resolve("@tauri-apps/cli/package.json"));
+      const binary = readFileSync(
+        join(dirname(cli.resolve("@tauri-apps/cli-linux-x64-gnu/package.json")), "cli.linux-x64-gnu.node"),
+      );
+      const pins = binary.toString("latin1");
+      // The pieces the CLI builds its URLs from, and the URLs it builds from them for x86_64.
+      const gst =
+        "https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2";
+      const apprun = "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-";
+      const linuxdeploy = "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-";
+      const plugin =
+        "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-";
+      for (const piece of [gst, "libgsttauriasset-", apprun, linuxdeploy, plugin]) {
+        expect(pins.includes(piece), `the CLI pins ${piece}`).toBe(true);
+      }
+      const urls = [...text.matchAll(/https:\/\/github\.com\/\S+/g)].map((m) => m[0]);
+      expect(urls.sort()).toEqual(
+        [
+          `${gst}/libgsttauriasset-x86_64.so`,
+          `${apprun}x86_64`,
+          `${linuxdeploy}07333c6/linuxdeploy-x86_64.AppImage`,
+          `${plugin}x86_64.AppImage`,
+        ].sort(),
+      );
+      expect(pins).toContain("07333c6");
+      // Where the CLI looks for them.
+      for (const name of ["gstreamer-1.0", "libgsttauriasset.so", "linuxdeploy-plugin-appimage.AppImage"]) {
+        expect(pins.includes(name), name).toBe(true);
+        expect(text).toContain(name);
+      }
+      expect(text).toContain("$tools/AppRun-x86_64");
+      expect(text).toContain("$tools/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage");
+      // A hash the CLI pins (which of its two is x86_64 the binary cannot say; the other one fails
+      // the release's own sha256sum check of the x86_64 download at once).
+      const hash = /\b[0-9a-f]{64}\b/.exec(text)?.[0] ?? "";
+      expect(pins.includes(hash.toUpperCase()), "the CLI's SHA-256 of the plugin").toBe(true);
+      expect(text).toContain(
+        "tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so",
+      );
+    },
+  );
 });
 
 describe("When CI runs", () => {

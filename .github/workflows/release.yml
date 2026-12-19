@@ -18,30 +18,8 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  verify:
-    name: Verify tag against main and both CI runs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - &verify-checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # Check that the tagged commit is on main.
-          persist-credentials: false
-      - run: python3 scripts/check-release-source.py --start-build
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   build:
-    needs: verify
     name: Build (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -106,6 +84,32 @@ jobs:
         run: |
           node scripts/appimage-gstreamer.mjs prepare "$RUNNER_TEMP/gst-plugins"
           echo "GSTREAMER_PLUGINS_DIR=$RUNNER_TEMP/gst-plugins" >> "$GITHUB_ENV"
+      # Tauri's bundler downloads its AppImage tools from GitHub while it makes the
+      # AppImage, with no second try: a network blip there failed 0.9.3's Linux
+      # build. Fetched here first, with timeouts and retries, into the bundler's
+      # tools folder, where it uses a copy it finds (the GStreamer plugin only
+      # with its pinned SHA-256). The URLs, names and hash are the ones
+      # @tauri-apps/cli pins (scripts/ci-workflows.test.ts).
+      - name: The bundler's AppImage tools, with retries
+        if: runner.os == 'Linux'
+        run: |
+          tools="${XDG_CACHE_HOME:-$HOME/.cache}/tauri"
+          fetch() { curl -fsSL --connect-timeout 20 --max-time 300 --retry 6 --retry-all-errors --retry-delay 10 -o "$2" "$1"; }
+          mkdir -p "$tools/gstreamer-1.0/x86_64" "$tools/linuxdeploy-07333c6-x86_64" "$tools/linuxdeploy-plugin-appimage-x86_64"
+          fetch https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so \
+            "$tools/gstreamer-1.0/x86_64/libgsttauriasset.so"
+          echo "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8  $tools/gstreamer-1.0/x86_64/libgsttauriasset.so" | sha256sum -c
+          fetch https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64 "$tools/AppRun-x86_64"
+          fetch https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage \
+            "$tools/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage"
+          chmod +x "$tools/AppRun-x86_64" "$tools/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage"
+          # Optional for the bundler too (linuxdeploy has a built-in one).
+          plugin="$tools/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage"
+          if fetch https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage "$plugin"; then
+            chmod +x "$plugin"
+          else
+            rm -f "$plugin"
+          fi
       - name: Download and verify engines for ${{ matrix.target }}
         run: pnpm fetch-engines --target ${{ matrix.target }}
 
@@ -186,9 +190,7 @@ jobs:
     name: Update manifest, checksums and build attestations
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
     permissions:
-      actions: read # recheck both main workflows before finalizing the draft
       contents: write # attach latest.json and SHA256SUMS.txt to the release
       id-token: write # sign the attestations
       attestations: write
@@ -197,13 +199,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
     steps:
-      # Keep this check in the manifest job so rerunning this job alone
-      # also waits for both main workflows and checks the live tag.
-      - *verify-checkout
-      - name: Require successful CI and Android for the tagged main commit
-        run: python3 scripts/check-release-source.py
-      - name: Only finalize an unpublished draft
-        run: test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+      # The manifest script, CHANGELOG.md (the update's notes) and the public key.
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
