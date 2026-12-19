@@ -311,6 +311,9 @@ export async function controlSizes(page: Page, selector: string): Promise<number
 export async function closeReview(page: Page): Promise<void> {
   const review = page.getByRole("dialog", { name: "Review of your game" });
   await expect(review.getByTestId("game-review")).not.toHaveAttribute("data-phase", "analysing");
+  // Clicked once it has finished growing in: a click while it still moves can go to neither element
+  // (a starved WebKit on CI, run 50367105881: the review stayed open).
+  await expect(review).toHaveCSS("opacity", "1");
   await review.getByRole("button", { name: /^(Close|Not now)$/ }).click();
   await expect(review).toHaveCount(0);
 }
