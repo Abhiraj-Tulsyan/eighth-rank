@@ -252,8 +252,13 @@ fn not_listening_plays_silence_while_the_friends_voice_still_arrives() {
     // …but what B plays is silence, exactly.
     let last = b.heard.last(9_600);
     assert!(last.iter().all(|v| *v == 0.0), "B played A's voice");
-    // B's own voice still reaches A.
-    assert!(hears(&a, B_HZ));
+    // B's own voice still reaches A. Waited for, not checked once: `hears`
+    // looks at the last half second, and on a busy computer that can hold a
+    // gap the jitter buffer filled with silence (#38: once on macOS, once on
+    // Windows), while B's voice keeps arriving.
+    wait("A still hears B", Duration::from_secs(3), || {
+        hears(&a, B_HZ)
+    });
     let back = Instant::now();
     b.channel.handle().set_listening(true);
     wait("A heard again", Duration::from_secs(3), || hears(&b, A_HZ));
