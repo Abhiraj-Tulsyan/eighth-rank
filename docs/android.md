@@ -210,7 +210,8 @@ test that failed now and then, #63, #67):
 
 The Gradle steps run through `scripts/retry-rate-limited.mjs`: Maven Central
 refuses GitHub's runners for rate now and then (HTTP 429), and such a step runs
-again after one, two and four minutes. Any other failure fails at once.
+again after 2, 4, 8 and 16 minutes (a refusal has lasted over 12). Any other
+failure fails at once.
 
 ## Kotlin unit tests
 

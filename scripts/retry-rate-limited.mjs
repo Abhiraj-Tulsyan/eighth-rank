@@ -37,12 +37,20 @@ export function runOnce(command, args, out = { stdout: process.stdout, stderr: p
 
 /**
  * Runs `command` until it passes, at most `tries` times, but again only after
- * a refusal for rate, waiting longer each time (`waits`, ms). Its exit code.
+ * a refusal for rate, waiting longer each time (`waits`, ms): 2, 4, 8 and 16
+ * minutes, half an hour in all, since a refusal has lasted over 12 minutes.
+ * Its exit code.
  */
 export async function retryRateLimited(
   command,
   args,
-  { tries = 4, waits = [60_000, 120_000, 240_000], run = runOnce, wait = sleep, log = console.error } = {},
+  {
+    tries = 5,
+    waits = [120_000, 240_000, 480_000, 960_000],
+    run = runOnce,
+    wait = sleep,
+    log = console.error,
+  } = {},
 ) {
   for (let attempt = 1; ; attempt++) {
     const { code, limited } = await run(command, args);
