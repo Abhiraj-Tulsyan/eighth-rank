@@ -2960,6 +2960,30 @@ fn a_join_refused_4429_before_the_key_exchange_ends_with_try_again_in_a_minute()
 /// was done (closed at once, or a panic and a restart from the file): the
 /// game restored from its file goes on leaving and ends, file and all,
 /// within the leave's wait. Found by the four-thread race test in
+/// #22: a move or a resignation made while the line is down is saved at once,
+/// not only once the line is back. An app that crashes (or is closed) before
+/// then goes on from its file, and the action reaches the friend once.
+#[test]
+fn an_action_made_while_the_line_is_down_survives_a_crash_before_it_is_back() {
+    for (seed, action) in [(91, mv(0)), (92, OnlineMessage::Resign)] {
+        let mut net = Net::started(seed, (30, 30));
+        net.cut_now(0, 100, 100);
+        net.run_for(150);
+        assert!(
+            !net.apps[0].session.as_ref().unwrap().is_seated(),
+            "seed {seed}: the line is down"
+        );
+        net.send_now(0, action.clone()).unwrap();
+        // A crashes before its line is back, and comes back from its file.
+        net.crash_now(0);
+        net.heal();
+        net.run_for(60_000);
+        agree(&net, 1);
+        let game: Vec<OnlineMessage> = game_entries(&net, 0, 1).into_iter().map(|e| e.2).collect();
+        assert_eq!(game, vec![action], "seed {seed}");
+    }
+}
+
 /// `manager_tests.rs`: a Return right after such a leave ran the game again
 /// as if nothing had happened, while the friend had been told it was over.
 #[test]
