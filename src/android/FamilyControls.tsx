@@ -55,7 +55,7 @@ export function AgeQuestion() {
           </Text>
         )}
         <Group grow>
-          <Button disabled={saving} variant="default" onClick={() => choose(true)}>
+          <Button disabled={saving} color="green" onClick={() => choose(true)}>
             Yes
           </Button>
           <Button disabled={saving} variant="default" onClick={() => choose(false)}>
