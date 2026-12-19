@@ -1034,7 +1034,8 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await click("Settings");
   // Settings is a menu of its parts, each opened on its own. "Analysis" is also the name of a
   // tab in the bar below, so a part is looked for in the Settings menu.
-  const part = (name) => p.getByRole("navigation", { name: "Settings" }).getByRole("button", { name, exact: true });
+  const part = (name) =>
+    p.getByRole("navigation", { name: "Settings" }).getByRole("button", { name, exact: true });
   for (const name of ["General", "Analysis", "Accounts", "Updates", "Help and about"])
     await expect(part(name)).toBeVisible();
   await shot(p, "40-settings-menu");
