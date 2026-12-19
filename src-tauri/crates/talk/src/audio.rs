@@ -312,17 +312,20 @@ mod tests {
             a.mic_frame().is_none(),
             "nothing before the microphone opens"
         );
+        // The third frame is due 60 ms after the microphone opens: timed from before it opens,
+        // so a slow machine between the open and the first look can never shorten the wait
+        // (CI's macOS once took over 5 ms there and saw under 55 ms).
+        let t = Instant::now();
         a.open(Which::Microphone, None).unwrap();
         a.open(Which::Speaker, Some("usb speaker")).unwrap();
         let rec = a.recording();
-        let t = Instant::now();
         let mut frames = Vec::new();
         while frames.len() < 3 {
             if let Some(f) = a.mic_frame() {
                 frames.push(f);
             }
         }
-        assert!(t.elapsed() >= Duration::from_millis(55));
+        assert!(t.elapsed() >= Duration::from_millis(60));
         assert!(frames.iter().all(|f| f.len() == FRAME));
         // Continuous across frames: the third frame goes on where the second stopped.
         let joined: Vec<f32> = frames.concat();
