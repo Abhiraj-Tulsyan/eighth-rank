@@ -1032,11 +1032,13 @@ await exercise("puzzle hints, reveal and send to Analysis", async ({ p, click, b
 });
 await exercise("Android report preview never sends a report", async ({ p, click, button }) => {
   await click("Settings");
-  // Settings is a menu of its parts, each opened on its own.
-  for (const part of ["General", "Analysis", "Accounts", "Updates", "Help and about"])
-    await expect(button(part)).toBeVisible();
+  // Settings is a menu of its parts, each opened on its own. "Analysis" is also the name of a
+  // tab in the bar below, so a part is looked for in the Settings menu.
+  const part = (name) => p.getByRole("navigation", { name: "Settings" }).getByRole("button", { name, exact: true });
+  for (const name of ["General", "Analysis", "Accounts", "Updates", "Help and about"])
+    await expect(part(name)).toBeVisible();
   await shot(p, "40-settings-menu");
-  await click("General");
+  await part("General").click();
   await expect(button("Play the move sound")).toBeVisible();
   await expect(p.getByText("Offer a review after every game against the computer")).toHaveCount(0);
   await fits(p);
@@ -1047,7 +1049,7 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await sound.click();
   await expect(button("Play the move sound")).toBeEnabled();
   await click("Back to Settings");
-  await click("Analysis");
+  await part("Analysis").click();
   const depth = await p.locator("#depth-label").boundingBox();
   const number = await p.getByTestId("depth-value").boundingBox();
   assert(
@@ -1066,15 +1068,15 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await expect(lines.getByRole("radio", { name: "3" })).toBeChecked();
   await shot(p, "40-analysis-settings");
   await click("Back to Settings");
-  await click("Accounts");
+  await part("Accounts").click();
   await expect(p.getByLabel("Your Chess.com username")).toBeVisible();
   await shot(p, "40-accounts-settings");
   await click("Back to Settings");
-  await click("Updates");
+  await part("Updates").click();
   await click("Check for updates");
   await expect(p.getByText(/preview updates by installing/)).toBeVisible();
   await click("Back to Settings");
-  await click("Help and about");
+  await part("Help and about").click();
   await button("Report an issue").scrollIntoViewIfNeeded();
   await shot(p, "41-support");
   await click("Report an issue");
