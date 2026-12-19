@@ -44,26 +44,27 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml -p talk --lib --features talk/testing --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .target.name == "talk") | .executable' | tail -1 > talk-exe.txt
           cat talk-exe.txt
-      - name: Run it 25 times, stopping at a crash
-        shell: bash
-        run: |
-          exe=$(cat talk-exe.txt)
-          for i in $(seq 1 25); do
-            start=$SECONDS
-            code=0
-            "$exe" > run.log 2>&1 || code=$?
-            echo "run $i: exit $code in $((SECONDS - start)) s"
-            if [ "$code" -ne 0 ]; then tail -60 run.log; exit 1; fi
-          done
-      - name: Where it crashed
-        if: failure()
+      # Under the debugger: it stops at the first access violation and prints
+      # every thread's stack with symbols (Windows Error Reporting keeps no dump
+      # on these runners). Ordinary test failures are shown and the runs go on.
+      - name: Run it 25 times under the debugger, stopping at a crash
         shell: pwsh
         run: |
           $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          $syms = Split-Path (Get-Content talk-exe.txt)
-          Get-ChildItem "$env:RUNNER_TEMP\crash-dumps" | Format-Table Name, Length
-          foreach ($d in Get-ChildItem "$env:RUNNER_TEMP\crash-dumps" -Filter *.dmp) {
-            & $cdb -z $d.FullName -y "$syms;srv*" -c ".ecxr; r; kn 60; ~* kn 15; q" 2>&1 | Select-Object -Last 600
+          $exe = (Get-Content talk-exe.txt).Trim()
+          $syms = Split-Path $exe
+          for ($i = 1; $i -le 25; $i++) {
+            $start = Get-Date
+            $out = & $cdb -g -G -lines -y "$syms;srv*" -c 'sxe -c ".ecxr; r; kn 80; ~* kn 30; q" av; g; q' $exe 2>&1
+            $secs = [int]((Get-Date) - $start).TotalSeconds
+            if ($out -match 'Access violation - code c0000005') {
+              "run ${i}: ACCESS VIOLATION after $secs s"
+              $out | Select-Object -Last 1500
+              exit 1
+            }
+            $result = ($out | Select-String 'test result:' | Select-Object -Last 1)
+            "run ${i}: $result ($secs s)"
+            if ("$result" -notmatch ' 0 failed') { $out | Select-String -Context 0,6 'panicked at' }
           }
       - uses: actions/upload-artifact@v7
         if: failure()
