@@ -8,6 +8,7 @@ import {
   exists,
   type Online,
   startOnline,
+  waitForOpened,
   waitForTestId,
   waitForText,
   wrongCodeFor,
@@ -214,8 +215,13 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
         await clickTestId(app, "session-chat-send");
         await waitForText(app, "session-messages", message, 5000);
       };
+      // A chat opens in a drawer that slides in: clicked into once it is in place.
+      const openChat = async (app: App, key: string) => {
+        await clickTestId(app, key);
+        await waitForOpened(app, '[role="dialog"]', "the chat");
+      };
       const group = async (app: App) => {
-        await clickTestId(app, "chat-open-group");
+        await openChat(app, "chat-open-group");
         await waitForTestId(app, "session-chat-input");
       };
       for (const app of [a, b, c]) await group(app);
@@ -233,10 +239,10 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await shot(a, "group-muted");
       await close(b);
       expect(await exists(b, "chat-open-2")).toBe(false);
-      await clickTestId(b, "chat-open-0");
+      await openChat(b, "chat-open-0");
       await post(b, "Private question");
       await close(a);
-      await clickTestId(a, "chat-open-1");
+      await openChat(a, "chat-open-1");
       await waitForText(a, "session-messages", "Private question");
       await post(a, "Private reply");
       await waitForText(b, "session-messages", "Private reply");
@@ -250,7 +256,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       for (const app of [a, c])
         expect(await text(app, '[data-testid="session-messages"]')).not.toContain("Private");
       await close(c);
-      await clickTestId(c, "chat-open-0");
+      await openChat(c, "chat-open-0");
       await waitForTestId(c, "session-messages");
       expect(await text(c, '[data-testid="session-messages"]')).toBe("");
     } finally {

@@ -267,16 +267,28 @@ export async function openOnline(app: App): Promise<void> {
     timeout: 20_000,
     timeoutMsg: "the online dialog never opened Create / Join (the version gate?)",
   });
-  // Clicked into once it has finished growing in (its opacity and size change together). A starved
-  // WebKit can call an element still while the opening transition has not moved on; the next frame
-  // moves it between the press and the release, and the click goes to neither (CI run 50393667620).
+  await waitForOpened(app, '[data-testid="online-dialog"] [role="dialog"]', "the online dialog");
+}
+
+/**
+ * Waits until a dialog or drawer has finished coming in: its opacity 1 and no transition running
+ * on it. A starved WebKit can call an element still while the opening transition has not moved on;
+ * the next frame moves it between the press and the release, or under WebDriver's own check of what
+ * is at the click point, and the click goes elsewhere (CI runs 50393667620: a colour never chosen;
+ * 50426873796: "element click intercepted" on the session chat's Send as its drawer slid in).
+ */
+export async function waitForOpened(
+  app: App,
+  selector = '[role="dialog"]',
+  what = "the dialog",
+): Promise<void> {
   await app.waitUntil(
     () =>
-      app.execute(() => {
-        const dialog = document.querySelector('[data-testid="online-dialog"] [role="dialog"]');
-        return dialog !== null && getComputedStyle(dialog).opacity === "1";
-      }),
-    { timeout: 10_000, timeoutMsg: "the online dialog never finished opening" },
+      app.execute((sel: string) => {
+        const el = document.querySelector(sel);
+        return el !== null && getComputedStyle(el).opacity === "1" && el.getAnimations().length === 0;
+      }, selector),
+    { timeout: 10_000, timeoutMsg: `${what} never finished opening` },
   );
 }
 
