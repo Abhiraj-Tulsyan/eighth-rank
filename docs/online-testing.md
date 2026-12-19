@@ -1116,7 +1116,7 @@ Where this step already changed something about one, it says so.
 | Issue | What | Done in this step |
 |---|---|---|
 | #12 | A rename racing a reconnect rolls back a game's file. Also (found by the four-thread test): a rename that meets the end of the game's task answers "No online game is running." and the new name is only in the list until the game runs again | Partly: a rename of a game that is not running claims it first (Busy) and needs the app lock; a running game's task writes the name itself; the supervisor's stop never takes back a claim (`a_late_stop_never_takes_back_a_claim_on_the_game`) |
-| #13 | A call's crash plus a stuck audio device blocks a thread | Partly: a call's voice channel is dropped and joined on its own thread, and device lists are read on blocking threads, never on the runtime's |
+| #13 | A call's crash plus a stuck audio device blocks a thread | Fixed, closed 19 Dec 2026 (§9.7): a call's voice channel is dropped and joined on its own thread, and device lists are read on blocking threads, never on the runtime's |
 | #14 | The replay kept for a window grows with rematches | Partly: only the latest event of each kind, and the logs of the current and previous game, are kept |
 | #15 | Saved games beyond ten are ignored silently | Partly: they are reported (`too-many-saved-games`), still not started |
 | #16 | A leave is told late when it waits behind the spacer | Partly: a game being left goes first, reconnects at once (no backoff), and waits 15 s at most while away, 3 s once seated |
@@ -1139,6 +1139,38 @@ its hold and failed counts as failing (Sp
 `an_opening_that_outlived_its_hold_and_failed_counts_as_failing`); a game that
 gives up its own opening is no network failure (`runner_tests.rs`
 `a_game_that_gives_up_its_opening_is_no_network_failure`).
+
+### 9.7 Review of the oldest known issues (19 December 2026)
+
+The ten oldest open issues (#12 to #23) were checked against main (572be35)
+twice, separately: by Codex, and by a blind review here whose claims a
+referee then checked line by line against the code, together with Codex's.
+This table keeps what held. "Fix" follows the triage rule: fix at once only
+what can lose a game or the player's data, or shows the player something
+wrong; the rest stays a known issue. Each issue has the review's comment.
+
+| Issue | On main | What a player can see | Decision |
+|---|---|---|---|
+| #12 rename vs reconnect | Partly fixed. The rollback in the issue cannot happen (0.8.0: a running game is renamed by its own task; a kept game is claimed Busy first). Left: `stop()` removes a claimed board when its file cannot be read (manager.rs:507, 522-524); a rename whose save failed answers OK (runner.rs:786-790) | Only a name or a list entry, after a game task crashed four times in ten minutes or a disk read or write failed | Fix (small; Codex's pick), after the fix-now list |
+| #13 stuck audio device after a crash | Fixed as filed (runner.rs:486-509) | None | Closed. The wait while a call's devices open is #76 |
+| #14 history grows with rematches | Partly fixed: the window replay keeps two games' logs; memory and the save file keep every game of the room | Nothing in normal use; after about 30 games in one room, a reconnect can delay an unstamped move by seconds on the mover's clock | Known issue |
+| #15 more than ten saved boards | Partly fixed: reported (`too-many-saved-games`), files kept, ten started; the cut happens before restore | Boards beyond ten are not listed (needs hand-copied files or another fault) | Known issue (Codex suggested closing; the cut before restore remains) |
+| #16 a leave told late | Partly fixed: a leaving board goes first and reconnects at once | Usually seconds late; never, if Leave is pressed while that board's reconnect waits behind others for over 15 s | Known issue |
+| #18 relay statistics | Still present: a game whose seats both drop is reported ended and not counted as running when it resumes; a `/start` answer lost after its 3 s timeout counts twice | None (the relay's budget estimate only, far from the 85 % stop) | Known issue, with #46 (relay deploy) |
+| #19 a stalled reader | Still present: no limit on what the relay buffers for a socket that stopped reading (about 3.1 KB/s per seat with a modified app) | None for honest apps | Known issue; measure first |
+| #20 workerd twin tests | Still present: two workerd scenarios accept outcomes their names overclaim; the relay is right | None | Known issue |
+| #22 actions while offline | Still present: an action made while the line is down is saved only once the line returns (session.rs:2863-2868) | If the app is closed or killed first, that action is gone; the game is intact and both apps agree | Fix (small: save in `finish()` while not seated); Codex's first pick, likelier on Android |
+| #23 an end missed in a reload | Still present: a reload keeps the old page's sink marked attached (runner.rs:98-101), so an end in the gap removes the game (manager.rs:416-417) | The board disappears without its end card | Fix now, with #75 (a reload while a code waits hides it; the game can then start with nothing on screen) |
+
+Found in the independent review of #69 (the relay's message order, pinned by
+`stampOrder` and test/order-model.test.ts, §4.4):
+
+| Issue | What | Decision |
+|---|---|---|
+| #74 | Your own flag is final at once on your own app: a flag's proof names only the flagged side, and `endIsFinal` accepts your own seat. A friend's resignation or draw acceptance stamped before your deadline, still on its way after your line dropped, then changes the result | Fix now (shows a wrong result): a flag waits for both seats, as an abort does; the impolite players also resign on the friend's turn so the replay sample covers it |
+| - | A resend that keeps its old stamp, sent after a frame restamped on reconnect, can let the horizon pass a friend frame not yet held | Mostly closed by "a move that reached nobody goes again at once"; a narrow variant is unproven |
+| #77 | After a relay restart on a host whose clock is behind, `resumed` carries a time below stamps already given | Known issue: very unlikely; one line in the relay, needs a deploy |
+| #78 | The Rust simulation's horizon check is a no-op; only the window replay checks that a final result stays final | Known issue (test gap) |
 
 ## Sources
 
