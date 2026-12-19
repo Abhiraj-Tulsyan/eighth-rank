@@ -449,10 +449,15 @@ mod tests {
         let script = dir.path().join("fake-xdg-open");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\n{{ echo \"$1\"; env; }} > '{}'\n", log.display()),
+            format!(
+                "#!/bin/sh\n[ -n \"$FAKE_PROBE\" ] && exit 0\n{{ echo \"$1\"; env; }} > '{}'\n",
+                log.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A file just written can be "busy" while another test thread starts a process.
+        crate::test_scripts::wait_until_runnable(&script);
         let appdir = "/tmp/.mount_8th.RakHKNml";
         open_with(
             script.to_str().unwrap(),
@@ -467,6 +472,7 @@ mod tests {
 
         // xdg-open's "opening failed" (exit 4) is an error, not a silent success.
         std::fs::write(&script, "#!/bin/sh\nexit 4\n").unwrap();
+        crate::test_scripts::wait_until_runnable(&script);
         assert!(matches!(
             open_with(script.to_str().unwrap(), SUPPORT_URL, Vec::new()),
             Err(AppError::InvalidInput(_))

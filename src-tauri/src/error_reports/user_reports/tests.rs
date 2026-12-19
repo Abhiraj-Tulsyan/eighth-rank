@@ -312,9 +312,9 @@ fn every_answer_of_the_relay_has_its_outcome() {
 #[test]
 fn no_relay_is_offline_and_a_silent_one_is_left_after_the_timeout() {
     // Nothing listening: offline, or the relay is down.
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/issue", closed.local_addr().unwrap());
-    drop(closed);
+    // Port 1: nothing listens there and only root may open it, so it is refused, and no other test
+    // thread can take it (a port freed by this test could be handed to another test's server).
+    let url = "http://127.0.0.1:1/issue".to_string();
     assert_eq!(
         send_to(&url, &report(), Duration::from_secs(10)),
         UserReportOutcome::Offline

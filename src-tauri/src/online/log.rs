@@ -71,6 +71,9 @@ pub struct OwnEntry {
     /// many times it went out on its own schedule.
     pub resend_at: Option<u64>,
     pub resends: u32,
+    /// Not saved: the relay's receipt for the latest copy said the friend was
+    /// away, so that copy reached nobody (the relay keeps nothing).
+    pub undelivered: bool,
 }
 
 impl OwnEntry {
@@ -806,6 +809,7 @@ impl GameLog {
                 receipt_conn: None,
                 resend_at: None,
                 resends: 0,
+                undelivered: false,
             });
         }
         for (i, s) in saved.peer.iter().enumerate() {
@@ -907,6 +911,7 @@ mod tests {
             receipt_conn: None,
             resend_at: None,
             resends: 0,
+            undelivered: false,
         }
     }
 

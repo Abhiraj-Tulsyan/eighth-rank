@@ -195,8 +195,14 @@ left to each test file:
   - `src/test/setup.ts` imports no app modules, so a test file can still
     replace a module's dependencies with `vi.mock`.
   - Each case in `src/test/isolation.test.tsx` creates its own state, runs
-    `isolate()` and asserts that the state was cleared. The checks also run
-    individually and in shuffled order.
+    `isolate()` and asserts that the state was cleared.
+  - CI's Linux test job runs all of these tests a second time in a new random
+    order (`vitest run --sequence.shuffle`), so a test that passes only after
+    another one fails there. The log names the seed; `pnpm exec vitest run
+    --sequence.shuffle --sequence.seed=<seed>` repeats that order. This is how
+    a mock's late events reaching the next test's store were found
+    (`src/test/e2e/onlineMock.ts`: a mock stops delivering once its test is
+    over).
   - A test that starts the whole app mocks the backend with
     `mockAppCommands` (`src/test/appCommands.ts`): the commands the app sends
     by itself at start (`online_games`, `error_reports_pending`,
@@ -218,14 +224,23 @@ left to each test file:
   wait for every seat to finish starting before cleanup, including when a
   different seat failed. A test-finished hook waits for cleanup even if the
   test timed out. The virtual audio tests watch their players and recorders
-  from launch and stop any that remain before the next test.
+  from launch and stop any that remain before the next test. A run stopped
+  part-way (Ctrl-C, a closed terminal) never reaches that cleanup, so every
+  process group a test starts is also noted in a file of the run's
+  (`startGroup`, `E2E_GROUPS_FILE`), and `scripts/e2e-app.mjs` stops any still
+  running when the run ends, however it ends: the next run finds its ports free.
 - **Real-app tests on macOS (`e2e-mac/`):** likewise, a new app on a new data
   folder per test (`launchApp()`, `closeApp()`), and the test fails if the app
   or its Stockfish is still running after it is closed.
 - **Rust tests:** each uses its own temporary folder or in-memory database and
   never changes process-wide state (no `std::env::set_var`). The voice tests
   that play or record share the private sound server, so they take turns:
-  each waits until the last one's sound streams have closed.
+  each waits until the last one's sound streams have closed. A test that
+  writes a script and runs it waits until it can run
+  (`test_scripts::wait_until_runnable`): another thread starting a process can
+  hold the new file open for a moment ("Text file busy"). A test that needs a
+  connection refused uses port 1, where nothing listens, never a port it has
+  just freed, which another test's server could be handed.
 
 A test that only passes after another one, or fails after another one, is a
 bug in the test setup: fix the isolation, never the order.

@@ -642,6 +642,61 @@ fn a_long_absence_never_sends_a_resend_storm() {
     agree(&net, 1);
 }
 
+/// Found by the real-app test "A is offline for 30 s on B's move" (CI run
+/// 50393667620): B's move went out again on its own schedule while A was
+/// away, and A came back under a second later. The relay's receipt said
+/// that copy found A away, yet B's resend for A's return, and the one A's
+/// gap asked for, were both dropped as "sent moments ago", so A had the
+/// move only after its next quiet sync, 28 s later, with its clock running.
+#[test]
+fn a_copy_that_found_the_friend_away_goes_again_the_moment_the_friend_is_back() {
+    let mut net = Net::started(71, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    // A's network goes: the relay notices at once, A soon after, and A
+    // stays away.
+    net.cut_now(0, 50, 100);
+    net.run_for(150);
+    net.sleep_now(0, 600_000);
+    let reply = net.send_now(1, mv(1)).unwrap();
+    // B sends its move again on its own schedule, into a room without A.
+    let resent = |net: &Net| {
+        net.apps[1]
+            .session
+            .as_ref()
+            .unwrap()
+            .diary()
+            .entries
+            .iter()
+            .any(|e| {
+                matches!(e.event, DiaryEvent::Resent { seq, why: ResendWhy::NoAck, .. } if seq == reply.seq)
+            })
+    };
+    let mut waited = 0;
+    while !resent(&net) {
+        assert!(waited < 60_000, "B never sent its move again");
+        net.run_for(10);
+        waited += 10;
+    }
+    // Wait for that copy's receipt, then A is back.
+    net.run_for(200);
+    net.heal();
+    net.run_for(3_000);
+    let held = net.apps[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .log(1)
+        .unwrap()
+        .recv_upto();
+    assert!(
+        held >= reply.seq,
+        "3 s after A is back it holds B's frames up to {held}, not B's move ({})",
+        reply.seq
+    );
+    agree(&net, 1);
+}
+
 #[test]
 fn rejected_seat_ticket_only_reports_on_a_live_connection() {
     // A saved board can outlive its room. A rejection after successfully

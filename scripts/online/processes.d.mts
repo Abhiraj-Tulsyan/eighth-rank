@@ -6,6 +6,9 @@ export function freePorts(count: number): Promise<number[]>;
 export function portOpen(port: number): Promise<boolean>;
 export function waitFor(check: () => boolean | Promise<boolean>, what: string, ms: number): Promise<void>;
 export function startGroup(command: string, args: string[], options?: SpawnOptions): ChildProcess;
+export const GROUPS_FILE_ENV: string;
+export function recordGroup(pid: number | undefined): void;
+export function stopRecordedGroups(file: string | undefined): number[];
 export function stopGroup(
   child: ChildProcess | null | undefined,
   options?: { graceMs?: number },

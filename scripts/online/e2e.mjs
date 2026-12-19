@@ -6,7 +6,7 @@
  * `pnpm virtual-audio pnpm e2e:online`, for the sound checks): builds the
  * online-test app (scripts/online/build.mjs), then runs those tests headless
  * through scripts/e2e-app.mjs, on the online tests' own driver ports
- * (4460–4465), never the main tests' 4444/4445.
+ * (4460–4467), never the main tests' 4444/4445.
  *
  *   pnpm e2e:online              build, then test
  *   pnpm e2e:online --no-build   test the last online-test build
@@ -20,7 +20,8 @@ import { onlineTestFiles } from "./suites.mjs";
 const files = onlineTestFiles(process.env.E2E_ONLINE_SUITE);
 const args = process.argv.slice(2);
 const busy = [];
-for (const port of [4460, 4461, 4462, 4463, 4464, 4465]) if (await portOpen(port)) busy.push(port);
+for (const port of [4460, 4461, 4462, 4463, 4464, 4465, 4466, 4467])
+  if (await portOpen(port)) busy.push(port);
 if (busy.length > 0) {
   console.error(
     `port ${busy.join(", ")} is in use: another online real-app test is running. Never run two at once.`,

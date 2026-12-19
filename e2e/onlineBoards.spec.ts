@@ -80,6 +80,10 @@ async function openNewBoard(page: Page): Promise<Locator> {
   await button.first().click();
   const dialog = page.getByRole("dialog", { name: /^Play a friend online/ });
   await expect(dialog.getByText("Create a game", { exact: true })).toBeVisible();
+  // Clicked into once it has finished growing in. A starved WebKit can call a label still while the
+  // dialog's opening transition has not moved on; the next frame moves it between the press and the
+  // release, and the click goes to neither (CI run 50393667620: Black was never chosen).
+  await expect(dialog).toHaveCSS("opacity", "1");
   return dialog;
 }
 
@@ -87,6 +91,7 @@ async function openNewBoard(page: Page): Promise<Locator> {
 async function makeBoard(page: Page, name: string, color: "White" | "Black"): Promise<void> {
   const dialog = await openNewBoard(page);
   await dialog.getByText(color, { exact: true }).click();
+  await expect(dialog.getByRole("radio", { name: color, exact: true })).toBeChecked();
   const box = dialog.getByRole("textbox", { name: "Game name (optional)" });
   if (await box.count()) await box.fill(name);
   await dialog.getByRole("button", { name: "Create game" }).click();
@@ -103,6 +108,7 @@ async function makeBoard(page: Page, name: string, color: "White" | "Black"): Pr
 async function rename(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name: "Rename this board" }).click();
   const modal = page.getByRole("dialog", { name: "Rename this board" });
+  await expect(modal).toHaveCSS("opacity", "1");
   await modal.getByRole("textbox").fill(name);
   await modal.getByRole("button", { name: "Save" }).click();
   await expect(modal).toBeHidden();
@@ -789,7 +795,11 @@ test.describe("the Games list", () => {
 
   test("each board's games under its name with both ids; the search finds them by name or id; a rename renames them, keeping when they were played", async ({
     page,
+    browserName,
   }, testInfo) => {
+    // About 30 steps: 7 s in WebKit here, but on a starved GitHub runner each took about 1 s and
+    // the test reached its last line at the 30 s limit (CI run 50393667620, both tries).
+    test.slow(browserName === "webkit", "about 30 steps, in WebKit");
     await openApp(page);
     // A game against the computer first (its row has no name, and a Continue button); while online
     // boards are open, Play shows them.

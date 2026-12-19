@@ -9,6 +9,23 @@
  *   pnpm e2e:app --no-build e2e-app/online.test.ts   only these files (passed to Vitest)
  */
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GROUPS_FILE_ENV, stopRecordedGroups } from "./online/processes.mjs";
+
+// Every driver, relay and stand-in a test starts is noted here (processes.mjs, startGroup). A run
+// stopped part-way (Ctrl-C, a killed terminal) never reaches the tests' own clean-up, and what is
+// left would hold the next run's ports: stop it when this run ends, however it ends.
+const groupsDir = process.env[GROUPS_FILE_ENV] ? undefined : mkdtempSync(join(tmpdir(), "eighth-rank-e2e-"));
+if (groupsDir) process.env[GROUPS_FILE_ENV] = join(groupsDir, "groups");
+const cleanUp = () => {
+  const stopped = stopRecordedGroups(process.env[GROUPS_FILE_ENV]);
+  if (stopped.length > 0) console.error(`stopped ${stopped.length} process group(s) a test left running`);
+  if (groupsDir) rmSync(groupsDir, { recursive: true, force: true });
+};
+process.on("exit", cleanUp);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(130));
 
 const run = (cmd, args) => {
   const r = spawnSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });

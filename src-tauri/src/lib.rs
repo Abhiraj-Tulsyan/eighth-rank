@@ -29,6 +29,9 @@ pub mod voice {
 #[cfg(not(target_os = "android"))]
 pub mod window_fit;
 
+#[cfg(all(test, unix))]
+pub(crate) mod test_scripts;
+
 #[cfg(not(target_os = "android"))]
 use std::path::Path;
 

@@ -4,7 +4,7 @@
  * group's id, never by a name pattern (CLAUDE.md, "Processes").
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 
@@ -74,7 +74,46 @@ export async function waitFor(check, what, ms) {
  * also stops whatever it started. Returns the child process.
  */
 export function startGroup(command, args, options = {}) {
-  return spawn(command, args, { ...options, detached: !isWindows, windowsHide: true });
+  const child = spawn(command, args, { ...options, detached: !isWindows, windowsHide: true });
+  recordGroup(child.pid);
+  return child;
+}
+
+/**
+ * The file a test run (scripts/e2e-app.mjs) keeps the process groups of its
+ * drivers, relays and stand-ins in, so it can stop any a test left running:
+ * a run stopped with Ctrl-C never reaches the tests' own clean-up, and its
+ * leftovers would hold the next run's ports.
+ */
+export const GROUPS_FILE_ENV = "E2E_GROUPS_FILE";
+
+/** Notes a process group in the run's groups file, if the run keeps one. */
+export function recordGroup(pid) {
+  const file = process.env[GROUPS_FILE_ENV];
+  if (file && pid !== undefined) appendFileSync(file, `${pid}\n`);
+}
+
+/**
+ * Stops every process group recorded in `file` that still has a process in
+ * it, at once (the run is over). Returns the group ids it stopped.
+ */
+export function stopRecordedGroups(file) {
+  if (!file || !existsSync(file)) return [];
+  const stopped = [];
+  for (const pgid of new Set(readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number))) {
+    try {
+      if (isWindows) {
+        spawnSync("taskkill", ["/PID", String(pgid), "/T", "/F"]);
+      } else {
+        process.kill(-pgid, 0); // throws if the group is gone
+        process.kill(-pgid, "SIGKILL");
+        stopped.push(pgid);
+      }
+    } catch {
+      // already gone
+    }
+  }
+  return stopped;
 }
 
 /** Whether `child` has exited. */

@@ -119,6 +119,14 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm test:coverage
 
+      # Every test stands alone (docs/testing.md): the same tests again, in a new
+      # random order each run, so a test that only passes after another one shows
+      # up. Vitest prints the order's seed; run that order again locally with
+      # `pnpm exec vitest run --sequence.shuffle --sequence.seed=<seed>`.
+      - name: Frontend tests in a random order (every test stands alone)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        run: pnpm exec vitest run --sequence.shuffle
+
       # The online-play relay in workerd (Miniflare), and its coverage. Its Node
       # tests also run in the step above, on every system.
       - name: Online relay tests (workerd)
