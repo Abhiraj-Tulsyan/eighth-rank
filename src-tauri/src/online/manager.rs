@@ -514,12 +514,14 @@ impl Inner {
                 return; // a newer task (a return) is the game now
             }
             // A start or a rename that claimed it meanwhile keeps its claim
-            // (it sets the game back when done): a claim is never taken back.
-            if !matches!(e.run, Run::Busy) {
+            // (it sets the game back when done): a claim is never taken back,
+            // and the game it holds is never removed under it (#12).
+            let claimed = matches!(e.run, Run::Busy);
+            if !claimed {
                 e.run = Run::Kept;
             }
             let sink = e.sink.clone();
-            if !kept {
+            if !kept && !claimed {
                 g.map.remove(id);
             }
             sink

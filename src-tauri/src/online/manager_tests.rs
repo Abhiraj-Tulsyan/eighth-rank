@@ -2973,6 +2973,34 @@ async fn a_late_stop_never_takes_back_a_claim_on_the_game() {
     .await;
 }
 
+/// #12 (its comment): the supervisor's stop that finds no file for a game
+/// that a start or a rename has claimed meanwhile leaves the game to its
+/// claim. Before, it removed the game from the list under the claim.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_finds_no_file_never_removes_a_claimed_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = kept_game(&relay, &a, &b).await;
+        std::fs::remove_file(saved::game_path(a.dir.path(), &ia)).unwrap();
+        let life = {
+            let mut g = a.online.inner.lock();
+            let e = g.map.get_mut(&ia).unwrap();
+            e.run = super::Run::Busy;
+            e.life
+        };
+        a.online.inner.stop(&ia, life).await;
+        assert!(
+            matches!(
+                a.online.inner.lock().map.get(&ia).map(|e| &e.run),
+                Some(super::Run::Busy)
+            ),
+            "the claim stays, and so does its game"
+        );
+    })
+    .await;
+}
+
 /// Review 2, item 1: a game that ends while no window has it waits for the
 /// window with what its file held (the window needs it to show the game and
 /// save its result to Games) and holds none of the ten places meanwhile;
