@@ -795,7 +795,11 @@ test.describe("the Games list", () => {
 
   test("each board's games under its name with both ids; the search finds them by name or id; a rename renames them, keeping when they were played", async ({
     page,
+    browserName,
   }, testInfo) => {
+    // About 30 steps: 7 s in WebKit here, but on a starved GitHub runner each took about 1 s and
+    // the test reached its last line at the 30 s limit (CI run 50393667620, both tries).
+    test.slow(browserName === "webkit", "about 30 steps, in WebKit");
     await openApp(page);
     // A game against the computer first (its row has no name, and a Continue button); while online
     // boards are open, Play shows them.
