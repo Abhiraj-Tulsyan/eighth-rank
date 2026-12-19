@@ -117,8 +117,8 @@ Tauri's updater signs update files with its own key pair
    fair-play hole), mark it required with a `### Required` heading instead (see
    [Required updates](#required-updates)).
 2. Wait for both CI and Android to pass on the same main commit. Tag that commit
-   `vx.y.z`. The release workflow checks both main runs and the version before
-   building desktop installers. Build the Android packages together locally
+   `vx.y.z`: the release workflow builds the desktop installers from the tag (it
+   does not check the main runs itself). Build the Android packages together locally
    from a clean checkout of that tag following [the Android guide](android.md).
    Confirm that the tag, local HEAD and source revision in the verified Android
    artifact from that main run match. Run the package check from the guide on

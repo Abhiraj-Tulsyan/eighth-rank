@@ -11,7 +11,8 @@
  * never stopped by a newer push, so none saves a half-built cache.
  */
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = process.cwd();
@@ -41,6 +42,32 @@ describe("CI caches", () => {
       expect(workflow(name)).toContain(`group: ${name.slice(0, -4)}-\${{ ${MAIN} && github.run_id ||`);
     });
   }
+});
+
+describe("Releases", () => {
+  // The bundler uses a copy in its tools folder as it is when the hash is its own, so the release
+  // fetches (with retries) the one the installed @tauri-apps/cli pins: a CLI that pins another
+  // fails here, not as a download without retries in the middle of a release.
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "the GStreamer asset plugin fetched with retries is the one the Tauri CLI pins",
+    () => {
+      const step = steps(workflow("release.yml")).find((s) => s.includes("libgsttauriasset"));
+      expect(step, "the release fetches the plugin itself").toBeDefined();
+      expect(step).toContain("--retry");
+      const url =
+        /https:\/\/github\.com\/tauri-apps\/tauri-gstreamer-plugin\/releases\/download\/[^/\s]+/.exec(
+          step ?? "",
+        )?.[0];
+      const hash = /\b[0-9a-f]{64}\b/.exec(step ?? "")?.[0];
+      expect(url && hash, step).toBeTruthy();
+      const cli = createRequire(createRequire(import.meta.url).resolve("@tauri-apps/cli/package.json"));
+      const binary = readFileSync(
+        join(dirname(cli.resolve("@tauri-apps/cli-linux-x64-gnu/package.json")), "cli.linux-x64-gnu.node"),
+      );
+      expect(binary.includes(url as string), "the CLI's release URL").toBe(true);
+      expect(binary.includes((hash as string).toUpperCase()), "the CLI's SHA-256 for x86_64").toBe(true);
+    },
+  );
 });
 
 describe("When CI runs", () => {
