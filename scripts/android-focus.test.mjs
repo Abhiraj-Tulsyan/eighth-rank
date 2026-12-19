@@ -29,6 +29,29 @@ test("a phone must already show the app on the first check", async () => {
   assert.equal(windows.length, 1);
 });
 
+test("another app's hang over ours is closed, then the app has focus (#63)", async () => {
+  const launcher =
+    "mCurrentFocus=Window{b042412 u0 Application Not Responding: com.google.android.apps.nexuslauncher}";
+  const windows = [launcher, launcher, app];
+  const sent = [];
+  const device = {
+    serial: () => "emulator-5582",
+    shell: (command) => {
+      if (command.startsWith("am broadcast")) {
+        sent.push(command);
+        return "";
+      }
+      return windows.shift();
+    },
+  };
+  await checkAppFocus(device, pkg, "--emulators");
+  assert.equal(windows.length, 0);
+  assert.deepEqual(sent, [
+    "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS",
+    "am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS",
+  ]);
+});
+
 test("an Android hang fails even if the app would regain focus next", async () => {
   const windows = [`mCurrentFocus=Window{90e0846 u0 Application Not Responding: ${pkg}}`, app];
   const device = { serial: () => "emulator-5584", shell: () => windows.shift() };

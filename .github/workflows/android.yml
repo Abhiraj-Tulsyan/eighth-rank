@@ -79,14 +79,16 @@ jobs:
           key: android-stockfish-ndk29-${{ hashFiles('scripts/android-stockfish.sh') }}
       - &install
         run: pnpm install --frozen-lockfile
+      # Gradle fetches its plugins from Maven Central, which refuses GitHub's
+      # runners for rate now and then (429): such a step runs again, later.
       - name: Build local test APK
         run: |
-          pnpm android:local
+          node scripts/retry-rate-limited.mjs -- pnpm android:local
           mkdir "$RUNNER_TEMP/android-tests"
           cp "$OUTPUT/apk/universal/debug/app-universal-debug.apk" "$RUNNER_TEMP/android-tests/local.apk"
       - name: Kotlin unit tests
         working-directory: src-tauri/gen/android
-        run: ./gradlew :app:testUniversalDebugUnitTest
+        run: node ../../../scripts/retry-rate-limited.mjs -- ./gradlew :app:testUniversalDebugUnitTest
       - name: Build local voice service for manual multiplayer checks
         if: inputs.multiplayer
         run: |
@@ -118,7 +120,7 @@ jobs:
       - run: python3 scripts/test-check-android.py
       - name: Build unsigned release packages and compare both supported architectures
         run: |
-          pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
+          node scripts/retry-rate-limited.mjs -- pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
           jar="$RUNNER_TEMP/bundletool.jar"
           curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$jar"
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $jar" | sha256sum -c -

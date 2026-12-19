@@ -190,6 +190,28 @@ The launcher creates a fresh AVD and refuses occupied ports. Set
 Each UI case clears its app profile. The match and family scenarios each
 start with fresh app profiles, their own relay and their own voice service.
 
+Three things the emulators do that a test must not trip over (each found as a
+test that failed now and then, #63, #67):
+
+- **Play services restarting.** Google pushes updates to Play services on the
+  emulator, which then restarts, and Android kills our app with it (its WebView
+  holds Play services' font provider, #83). So `smoke` and `single` turn the
+  emulator's network off after boot; no UI case needs it (`full` keeps it).
+- **`pm clear` finishing late.** It says Success before its clean-up is done,
+  and a late "remove task" killed the app launched right after it. So each case
+  waits for `am wait-for-broadcast-idle` before it starts the app, and checks
+  that `am start -W` said `Status: ok`.
+- **Another app's hang.** On a busy two-core emulator the launcher can stop
+  answering, and its "Application Not Responding" dialog covers our app: a real
+  touch then goes to the dialog. Before every touch, `checkAppFocus`
+  (`scripts/android-focus.mjs`) waits until our window has focus, closing
+  another app's dialog with `CLOSE_SYSTEM_DIALOGS`. A hang of our own app still
+  fails at once.
+
+The Gradle steps run through `scripts/retry-rate-limited.mjs`: Maven Central
+refuses GitHub's runners for rate now and then (HTTP 429), and such a step runs
+again after one, two and four minutes. Any other failure fails at once.
+
 ## Kotlin unit tests
 
 After `pnpm android:local` generates the Tauri Gradle files, run

@@ -25,6 +25,10 @@ cleanup() {
                 am_proc_died am_kill wm_on_create_called wm_on_destroy_called wm_finish_activity \
                 configuration_changed |
                 grep -E 'org\.eighthrank\.chess|configuration_changed' | tail -30 || true
+            # Why it was stopped (a provider in a dying process, another app's hang), and what had focus.
+            timeout 6 adb -s "$serial" logcat -d -b main,system |
+                grep -E 'Killing .*eighthrank|ANR in |Application Not Responding' | tail -20 || true
+            timeout 6 adb -s "$serial" shell "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp='" || true
         done
         for log in "$work"/*.log; do
             if [[ -f "$log" ]]; then tail -30 "$log"; fi
@@ -70,6 +74,13 @@ boot() {
     adb -s "$serial" shell settings put system screen_off_timeout 3600000
     adb -s "$serial" shell wm size 720x1600
     adb -s "$serial" shell wm density 320
+    # Offline, so no update pushed from Google's servers restarts Play services during a
+    # test: Android then kills our app, whose WebView holds Play services' font provider
+    # (#67, #83). The two-emulator mode keeps the network for its local calls.
+    if [[ "$mode" != full ]]; then
+        adb -s "$serial" shell svc wifi disable
+        adb -s "$serial" shell svc data disable
+    fi
     if [[ "$mode" == prepare-webview ]]; then
         local webview library
         webview=$(adb -s "$serial" shell pm path com.google.android.webview | tr -d '\r')

@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { _android as android, expect } from "@playwright/test";
+import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
 import { openAppPage } from "./android-webview.mjs";
 export function webviewBounds(activity, windows) {
@@ -29,9 +30,20 @@ const adb = (...args) =>
   });
 assert.equal(adb("emu", "avd", "name").split(/\r?\n/)[0], "Eighth_Rank_UI_Tests");
 const shell = (...args) => adb("shell", ...args).trim();
-const clear = () => assert.equal(shell("pm", "clear", pkg), "Success");
+/** A shell command that may take longer than adb's usual 15 s (a cold start on a busy emulator). */
+const slow = (...args) =>
+  execFileSync("adb", ["-s", serial, "shell", ...args], { encoding: "utf8", timeout: 90000 }).trim();
+const clear = () => {
+  assert.equal(shell("pm", "clear", pkg), "Success");
+  // pm clear says Success before its clean-up is done: a "remove task" that came late killed
+  // the app launched right after it (#67). Wait until its broadcasts are delivered.
+  slow("am", "wait-for-broadcast-idle");
+};
 const activity = `${pkg}/org.eighthrank.chess.MainActivity`;
-const launch = () => shell("am", "start", "-W", "-n", activity);
+const launch = () => {
+  const said = slow("am", "start", "-W", "-n", activity);
+  assert.match(said, /Status: ok/, `the app did not start: ${said}`);
+};
 const engine = () => shell("pidof libstockfish.so || true");
 function point(box, square, black, scale, frame) {
   let file = square.charCodeAt(0) - 97;
@@ -88,6 +100,8 @@ async function exercise(name, run) {
       assert(
         shell("dumpsys activity activities |grep -E 'topResumedActivity|mResumedActivity'").includes(pkg),
       );
+      // Resumed is not enough: a real touch goes to the window with focus (#63).
+      await checkAppFocus(device, pkg, "--emulators");
       if (lastMove) {
         // A busy WebView can coalesce MOVE events. Send one intermediate
         // square and lift directly on the destination without another MOVE.
