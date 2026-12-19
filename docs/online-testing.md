@@ -531,7 +531,15 @@ These also send at once, limited to one sync every 2 s:
 ### 4.4 Completeness
 
 `complete_until` moves forward, never back, by two rules. Both depend on the relay
-handling one event at a time, and on each socket delivering in order.
+handling one event at a time, and on each socket delivering in order. The relay's
+tests pin that order: `stampOrder` (workers/online-relay/test/scenarios.ts, on the
+model and in workerd) checks that each seat gets the relay's messages in stamp order,
+and test/order-model.test.ts runs it again with signatures finishing newest first,
+which only a room handling two events at once would notice. The simulator's `late`
+fault breaks the order on purpose; with it, a window can show a result as final too
+early (#69). So the window-replay sample (`simTraces.test.ts`) is made without `late`,
+and the Rust simulation keeps it to check that both apps still end every game with
+the same game.
 
 - **(a) From the friend's word.** A frame or sync from the friend stamped `τ` arrives,
   and I hold every friend frame up to its seq or its `sent_hi`. Then

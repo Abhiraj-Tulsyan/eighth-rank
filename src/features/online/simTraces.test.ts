@@ -14,7 +14,8 @@
 // 5. honest apps never see a move that is not legal, or boards that differ.
 //
 // The sample (src/test/fixtures/online-sim-traces.json.gz) is made by Rust and checked to be
-// current there (`the_impolite_sample_is_current`). One seed by hand: `replay_one_impolite_seed`
+// current there (`the_impolite_sample_is_current`), without the simulator's `late` fault: the
+// window's finality relies on the relay's order (docs/online-testing.md §4.4, #69). One seed by hand: `replay_one_impolite_seed`
 // (session_tests.rs) writes its trace, then SIM_TRACES=<file.json[.gz]> with this file.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

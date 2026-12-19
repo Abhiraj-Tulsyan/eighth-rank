@@ -25,6 +25,7 @@ import {
   resume,
   SUBPROTOCOL,
   sealed,
+  stampsAsTheyCome,
   startGame,
   upToStart,
   within,
@@ -39,6 +40,42 @@ export interface Scenario {
 }
 
 const HOUR = 60 * MINUTE;
+
+/**
+ * The order the apps' finality relies on (docs/online-testing.md §4.4, #69):
+ * each seat gets the relay's messages in stamp order, so a friend's frame
+ * stamped before our own frame reaches us before our receipt. Both seats send
+ * bursts at the same instant, so the relay takes six frames in some order.
+ * test/order-model.test.ts runs it again with signatures finishing newest
+ * first, which a relay that handled two events at once could not survive.
+ */
+export const stampOrder: Scenario = {
+  name: "each seat gets the relay's messages in stamp order: a friend's frame stamped before ours comes before our receipt",
+  async run(relay) {
+    const g = await startGame(relay, newRoom());
+    await relay.advance(1000);
+    const last = { creator: g.started, joiner: g.started };
+    let seq = 0;
+    for (let round = 0; round < 8; round++) {
+      for (let i = 1; i <= 3; i++) {
+        g.creator.send(sealed("creator", 1, seq + i));
+        g.joiner.send(sealed("joiner", 1, seq + i));
+      }
+      seq += 3;
+      for (const role of ["creator", "joiner"] as const) {
+        const came = await stampsAsTheyCome(g[role], 3, 3);
+        const stamps = came.map((c) => c.stamp);
+        // Every stamp above the one before it on this socket, this round and the rounds before.
+        expect(stamps[0]).toBeGreaterThan(last[role]);
+        for (let i = 1; i < stamps.length; i++)
+          expect(stamps[i], JSON.stringify(came)).toBeGreaterThan(stamps[i - 1] as number);
+        last[role] = stamps[stamps.length - 1] as number;
+      }
+      // The bucket refills (5 a second), so no burst is refused for its rate.
+      await relay.advance(1000);
+    }
+  },
+};
 
 export const scenarios: Scenario[] = [
   {
@@ -683,6 +720,7 @@ export const scenarios: Scenario[] = [
       }
     },
   },
+  stampOrder,
   {
     name: "a slow Cloudflare API never delays a move: the frame is stamped when it arrives and forwarded at once",
     timeout: 30_000,
