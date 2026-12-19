@@ -71,7 +71,8 @@ jobs:
             $start = Get-Date
             $out = & $cdb -G -lines -y "$syms;srv*" -c 'sxe -c ".ecxr; r; kn 80; !analyze -v; ~* kn 40; q" av; sxe -c "kn 80; !heap -p; !analyze -v; ~* kn 40; q" bpe; sxd ld; g; q' $exe 2>&1
             $secs = [int]((Get-Date) - $start).TotalSeconds
-            if (($out -match 'Access violation - code c0000005') -or ($out -match 'Break instruction exception')) {
+            $breaks = @($out | Select-String 'Break instruction exception').Count
+            if (($out -match 'Access violation - code c0000005') -or ($out -match 'VERIFIER STOP') -or ($breaks -ge 2)) {
               "run ${i}: CRASH (access violation or heap break) after $secs s"
               $out | Select-Object -Last 2500
               exit 1
