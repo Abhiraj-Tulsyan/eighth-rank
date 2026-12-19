@@ -335,7 +335,9 @@ impl Runner {
                 let Some(mut frame) = self.audio.mic_frame() else {
                     break;
                 };
-                self.echo.capture(&mut frame);
+                if std::env::var_os("PROBE_NO_ECHO").is_none() {
+                    self.echo.capture(&mut frame);
+                }
                 self.core.mic(Instant::now(), &frame);
             }
             let now = Instant::now();
@@ -406,7 +408,9 @@ impl Runner {
                 Output::Signal(s) => (self.signals)(s),
                 Output::Play(pcm) => {
                     // The reference first: what goes to the speaker may come back.
-                    self.echo.render(&pcm);
+                    if std::env::var_os("PROBE_NO_ECHO").is_none() {
+                        self.echo.render(&pcm);
+                    }
                     self.audio.play_frame(&pcm);
                 }
                 Output::Event(e) => (self.events)(e),
