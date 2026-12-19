@@ -727,17 +727,19 @@ async fn leaving_a_game_while_it_reconnects_ends_it_and_no_other() {
         a.online.leave(a.env(), &pairs[2].0).await.unwrap();
         // A's Leave goes out on the line in the instant it is cut (A has not
         // noticed yet), so A counts it as sent and waits for the friend's
-        // acknowledgement up to LEAVE_WAIT (3 s). A is back on the line
-        // within that time, but the frame lost with the cut goes again only
-        // at its resend time, after those 3 s: A is out then, and B only sees
-        // A away. (A Leave made while A knows its line is away reaches the
-        // friend: `a_leave_whose_first_attempt_fails_tries_again_and_tells_the_friend`.)
+        // acknowledgement up to LEAVE_WAIT (3 s). A is back on the line within
+        // that time, and the frame lost with the cut goes again at once on the
+        // new connection (it went on one that closed before the relay had it),
+        // so B is told A left. (Before, it went again only at its resend time,
+        // after those 3 s, and B only saw A away.)
         until("left", 30_000, || {
             ended_of(&a.events_of(&pairs[2].0)) == Some(OnlineEnd::Left)
         })
         .await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(ended_of(&b.events_of(&pairs[2].1)), None);
+        until("B is told", 10_000, || {
+            ended_of(&b.events_of(&pairs[2].1)) == Some(OnlineEnd::FriendLeft)
+        })
+        .await;
         assert!(!crate::online::saved::game_path(a.dir.path(), &pairs[2].0).exists());
         for ids in &pairs[..2] {
             assert_eq!(ended_of(&a.events_of(&ids.0)), None);

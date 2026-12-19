@@ -1762,6 +1762,10 @@ impl Session {
                     if let (Some(game), Some(seq)) = (game, seq)
                         && seq > 0
                     {
+                        // The relay dropped that copy: it reached nobody.
+                        if let Some(e) = self.logs.get_mut(&game).and_then(|l| l.own_mut(seq)) {
+                            e.undelivered = true;
+                        }
                         self.resend_queue.insert((game, seq), ResendWhy::Rate);
                     }
                     return;
@@ -2381,14 +2385,9 @@ impl Session {
         }
         if plain.flags & FLAG_GAP != 0 {
             let log = &self.logs[&game];
-            let wanted: Vec<u64> = log
-                .unacked()
-                .filter(|e| {
-                    e.last_sent
-                        .is_none_or(|t| now.saturating_sub(t) >= SOON_GAP)
-                })
-                .map(|e| e.seq)
-                .collect();
+            // A copy too fresh to send again waits in the resend queue's
+            // drain for its turn (it may still be on its way).
+            let wanted: Vec<u64> = log.unacked().map(|e| e.seq).collect();
             for seq in wanted {
                 self.resend_queue
                     .entry((game, seq))
@@ -2718,6 +2717,7 @@ impl Session {
             resend_at: None,
             resends: 0,
             undelivered: false,
+            sent_conn: None,
         });
         self.dirty = true;
         let _ = now;
@@ -2889,10 +2889,21 @@ impl Session {
                 self.resend_queue.remove(&(game, seq));
                 continue;
             };
-            if !e.undelivered && e.last_sent.is_some_and(|t| now < t + RESEND_MIN_GAP) {
-                // Sent moments ago: its own schedule sends it again if needed.
-                // Not when the relay said that copy found the friend away: it
-                // reached nobody, and the friend, back now, waits for it.
+            // A copy sent moments ago on this connection may still be on its
+            // way: it goes again once it is RESEND_MIN_GAP old, if still not
+            // acknowledged (dropped instead, the friend waited for its next
+            // quiet sync, a clock running). A copy that reached nobody goes
+            // now: the relay found the friend away or refused it, or its
+            // connection closed before the relay had it.
+            let in_flight = !e.undelivered && e.sent_conn == Some(self.conn);
+            if let Some(t) = e
+                .last_sent
+                .filter(|t| in_flight && now < t + RESEND_MIN_GAP)
+            {
+                let again = t + RESEND_MIN_GAP;
+                if let Some(e) = self.logs.get_mut(&game).and_then(|l| l.own_mut(seq)) {
+                    e.resend_at = Some(e.resend_at.map_or(again, |r| r.min(again)));
+                }
                 self.resend_queue.remove(&(game, seq));
                 continue;
             }
@@ -2933,6 +2944,7 @@ impl Session {
                     }
                     e.last_sent = Some(now);
                     e.undelivered = false;
+                    e.sent_conn = Some(self.conn);
                     let step = RESEND_SCHEDULE[(e.resends as usize).min(RESEND_SCHEDULE.len() - 1)];
                     e.resends += 1;
                     let jittered = step * self.jitter.between(80, 121) / 100;
