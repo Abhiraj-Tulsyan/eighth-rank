@@ -723,7 +723,9 @@ test.describe("the end of a game", () => {
     await openApp(page);
     await page.getByRole("button", { name: "Play the computer" }).click();
     const dialog = page.getByRole("dialog", { name: "Play the computer" });
+    await expect(dialog).toHaveCSS("opacity", "1");
     await dialog.getByText("White", { exact: true }).click();
+    await expect(dialog.getByRole("radio", { name: "White", exact: true })).toBeChecked();
     await dialog.getByRole("button", { name: "Start game" }).click();
     await expect(dialog).toBeHidden();
     await playMoves(page, [["e2", "e4"]]);
