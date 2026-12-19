@@ -1,0 +1,28 @@
+/*! 8th-rank-e2e-only: the browser test build's stylesheet (vite.config.ts refuses it in any other build). */
+
+/*
+ * The browser test build (src/main.tsx, VITE_E2E) has no transitions, and no
+ * animation that no test checks, so a test never acts on something still
+ * moving (docs/testing.md, "Animations in the browser tests"). Mantine's own
+ * transitions are made instant in src/app/theme.ts (`noMotion`).
+ *
+ * Keyframe animations that tests check stay on, so none of them may be named
+ * here: the your-move glow, the calling phone (Online.module.css) and the Board
+ * vision side flash (BoardVision.module.css).
+ */
+*,
+*::before,
+*::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+/* The game-over card's pop-in, and the busy animations of loaders, progress bars and indicators. */
+[data-testid="game-over"],
+.mantine-Loader-root,
+.mantine-Loader-root > *,
+.mantine-Loader-root::after,
+.mantine-Progress-section,
+.mantine-Indicator-indicator::before {
+  animation: none !important;
+}

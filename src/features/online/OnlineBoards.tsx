@@ -29,6 +29,7 @@ import {
 import { opposite } from "chessops/util";
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { waitingListTransition } from "@/app/theme";
 import { useBoardView } from "@/features/game/boardView";
 import { formatClock, timeLeft } from "@/features/game/clock";
 import { MiniBoard } from "@/features/myPuzzles/MiniBoard";
@@ -718,7 +719,7 @@ function WaitingCodes({ className }: { className?: string }) {
       width={340}
       trapFocus
       returnFocus
-      transitionProps={{ transition: "pop-top-right" }}
+      transitionProps={waitingListTransition}
     >
       <Popover.Target>
         <Button

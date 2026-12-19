@@ -4,6 +4,7 @@ import { fileURLToPath, URL } from "node:url";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
+import { noTestOnlyCode } from "./scripts/no-test-only-code";
 
 const host = process.env.TAURI_DEV_HOST;
 const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
@@ -45,7 +46,7 @@ function localSounds(): Plugin {
 }
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   define: {
     "import.meta.env.VITE_ANDROID": JSON.stringify(process.env.TAURI_ENV_PLATFORM === "android" ? "1" : "0"),
     "import.meta.env.VITE_ANDROID_RELEASE": JSON.stringify(
@@ -70,6 +71,8 @@ export default defineConfig({
         ]
       : []),
     localSounds(),
+    // Only the browser test build may carry the test-only stylesheet (src/test/e2e/noMotion.css).
+    ...(mode === "e2e" ? [] : [noTestOnlyCode()]),
   ],
   resolve: {
     alias: {
@@ -140,4 +143,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

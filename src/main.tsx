@@ -18,6 +18,8 @@ import { installErrorCapture } from "./features/errors/capture";
 if (import.meta.env.VITE_E2E === "1") {
   const { installE2eMocks } = await import("./test/e2e/installMocks");
   installE2eMocks();
+  // Transitions and the animations no test checks, off (src/app/theme.ts `noMotion` does Mantine's).
+  await import("./test/e2e/noMotion.css");
 }
 
 // Every error nothing else handled is offered as a report (docs/error-reports.md).

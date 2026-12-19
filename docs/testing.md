@@ -245,6 +245,42 @@ left to each test file:
 A test that only passes after another one, or fails after another one, is a
 bug in the test setup: fix the isolation, never the order.
 
+## Animations in the browser tests
+
+A test clicks the moment a dialog appears. A Mantine dialog fades in and slides
+for 200 ms, and on a busy machine WebKit can report its button as still while
+the slide is frozen: the click lands on nothing and the test fails now and then
+(#65, #72; about 115 such clicks were found in e2e/). So the browser test build
+(`--mode e2e`, `VITE_E2E`) has no motion that no test checks, and the app
+people use keeps all of it:
+
+- `src/app/theme.ts` (`noMotion`): Modal, ModalRoot, Drawer, Popover (every
+  Menu), Tooltip, Collapse, Accordion, SegmentedControl and Notifications open
+  and close at once. A component given its own `transitionProps` is not reached
+  by the theme: give it a value from `theme.ts` (as `waitingListTransition`).
+- `src/test/e2e/noMotion.css`, loaded only inside `main.tsx`'s `VITE_E2E`
+  block: no CSS transitions, and no game-over card pop-in or busy loader
+  animation. Its first line carries the marker `8th-rank-e2e-only`; a build
+  that is not `--mode e2e` fails if its output carries it
+  (`scripts/no-test-only-code.ts`).
+
+What stays on, because tests check it: the your-move glow and the calling
+phone (`Online.module.css`), the Board vision side flash
+(`BoardVision.module.css`), and chessground's piece animation (a move is drawn
+at once only on its animated path). So: never `animation: none` on everything,
+never Playwright's `reducedMotion` for the whole run, and never Mantine's
+`env="test"` (it also turns off portals).
+
+The waits a test already has (`toHaveCSS("opacity", "1")` and others) still
+pass, at once. This reaches only the browser tests. The real-app tests
+(`e2e:app`, `e2e:online`, `e2e:mac`, Android) build the frontend people use,
+with its motion, and keep their own waits (`e2e-app/online.ts`
+`waitForOpened`).
+
+When adding motion: a new Collapse, Accordion or a component with its own
+transition goes to 0 under `noMotion`; an animation a test checks is never
+named in `noMotion.css`.
+
 ## Rules
 
 - **Each test creates its own throwaway database** (in memory or in a temp
