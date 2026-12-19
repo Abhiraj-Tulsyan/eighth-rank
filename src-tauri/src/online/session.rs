@@ -2091,6 +2091,7 @@ impl Session {
         e.receipt = Some(bytes);
         e.receipt_stamp = Some(stamp);
         e.receipt_conn = Some(conn);
+        e.undelivered = !here;
         let is_claim = e.message == Message::Game(OnlineMessage::FlagClaim);
         self.dirty = true;
         self.note(
@@ -2716,6 +2717,7 @@ impl Session {
             receipt_conn: None,
             resend_at: None,
             resends: 0,
+            undelivered: false,
         });
         self.dirty = true;
         let _ = now;
@@ -2887,8 +2889,10 @@ impl Session {
                 self.resend_queue.remove(&(game, seq));
                 continue;
             };
-            if e.last_sent.is_some_and(|t| now < t + RESEND_MIN_GAP) {
+            if !e.undelivered && e.last_sent.is_some_and(|t| now < t + RESEND_MIN_GAP) {
                 // Sent moments ago: its own schedule sends it again if needed.
+                // Not when the relay said that copy found the friend away: it
+                // reached nobody, and the friend, back now, waits for it.
                 self.resend_queue.remove(&(game, seq));
                 continue;
             }
@@ -2928,6 +2932,7 @@ impl Session {
                         }
                     }
                     e.last_sent = Some(now);
+                    e.undelivered = false;
                     let step = RESEND_SCHEDULE[(e.resends as usize).min(RESEND_SCHEDULE.len() - 1)];
                     e.resends += 1;
                     let jittered = step * self.jitter.between(80, 121) / 100;

@@ -62,6 +62,7 @@ import { CHAT_GAP_MS, chatFits } from "@/features/online/chat";
 import { makeCode } from "@/features/online/code";
 import type { Seat } from "@/features/online/log";
 import type { AvailableUpdate } from "@/features/updates/updater";
+import { onTestReset } from "@/lib/resettable";
 
 export type CreateOutcome = "waiting" | OnlineEnd["kind"];
 export type JoinOutcome = "invitation" | OnlineEnd["kind"];
@@ -292,6 +293,15 @@ export function installOnlineMock(
     onRenamed?: (board: GameId, name: string) => void;
   } = {},
 ): { backend: OnlineBackend; hooks: OnlineHooks } {
+  /**
+   * False once the test that installed this mock is over (the unit tests' global reset). Its
+   * games' delayed events (a log 5 ms after a send, a resume, a friend leaving) must not reach the
+   * next test's store, which is the same module singleton. In the browser build nothing resets.
+   */
+  let inTest = true;
+  onTestReset(() => {
+    inTest = false;
+  });
   const games: MockGame[] = [];
   /** The game the hooks act on: the latest made, joined or returned to, or the one `select` picked. */
   let current: MockGame | null = null;
@@ -409,7 +419,10 @@ export function installOnlineMock(
     const target = g.onEvent;
     // Rust's events come on a channel: never inside the command's own call (and with no timer,
     // so a test's stopped clock does not hold them), each saying which game it is about.
-    if (target) queueMicrotask(() => target({ game: g.id, life: 1, event }));
+    if (target && inTest)
+      queueMicrotask(() => {
+        if (inTest) target({ game: g.id, life: 1, event });
+      });
   };
   const note = (g: MockGame, what: string) => {
     g.connectionLog.push(`${new Date().toISOString().slice(11, 19)} ${what}`);

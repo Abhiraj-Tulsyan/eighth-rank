@@ -810,6 +810,54 @@ describe.runIf(ONLINE)("several boards between real apps", () => {
     for (const seat of [A, B]) expect((await boardIds(seat)).map((g) => g.name)).toEqual([one, two, three]);
   }, 180_000);
 
+  it("a single real click creates board three when Create has moved away from the resting pointer", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const one = await startBoard(A, B);
+    const two = await startBoard(A, B);
+    // As the pointer first arrives, Create moves 60 px up and stays there, so the
+    // pointer is left where the button was (E7 on CI: a pointer that is no longer
+    // over Create, and WebKitGTK sets :hover again only when the pointer moves).
+    // The click must still be one real click on the button where it is now.
+    await A.app.execute(() => {
+      const trace = { armed: false, moved: 0, clicks: [] as string[] };
+      const createIn = (event: Event) =>
+        event.target instanceof Element
+          ? (event.target.closest<HTMLElement>('[data-testid="online-create"]') ?? undefined)
+          : undefined;
+      document.addEventListener(
+        "click",
+        (event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest('[aria-labelledby="online-color-label"]')
+          )
+            trace.armed = true;
+          if (createIn(event)) trace.clicks.push(event.isTrusted ? "trusted" : "synthetic");
+        },
+        true,
+      );
+      document.addEventListener(
+        "pointerover",
+        (event) => {
+          const button = createIn(event);
+          if (!trace.armed || trace.moved || !button) return;
+          trace.moved += 1;
+          button.style.transform = "translateY(-60px)";
+        },
+        true,
+      );
+      Object.assign(window, { createTrace: trace });
+    });
+    const three = await startBoard(A, B);
+    expect(await A.app.execute(() => (window as unknown as { createTrace: unknown }).createTrace)).toEqual({
+      armed: true,
+      moved: 1,
+      clicks: ["trusted"],
+    });
+    for (const seat of [A, B]) expect((await boardIds(seat)).map((g) => g.name)).toEqual([one, two, three]);
+  }, 180_000);
+
   it("E9: with ten boards, Add board is greyed out, saying why; the ten keep playing", async () => {
     online = await startOnline();
     const { A, B } = online;

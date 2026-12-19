@@ -267,6 +267,17 @@ export async function openOnline(app: App): Promise<void> {
     timeout: 20_000,
     timeoutMsg: "the online dialog never opened Create / Join (the version gate?)",
   });
+  // Clicked into once it has finished growing in (its opacity and size change together). A starved
+  // WebKit can call an element still while the opening transition has not moved on; the next frame
+  // moves it between the press and the release, and the click goes to neither (CI run 50393667620).
+  await app.waitUntil(
+    () =>
+      app.execute(() => {
+        const dialog = document.querySelector('[data-testid="online-dialog"] [role="dialog"]');
+        return dialog !== null && getComputedStyle(dialog).opacity === "1";
+      }),
+    { timeout: 10_000, timeoutMsg: "the online dialog never finished opening" },
+  );
 }
 
 /** The time control as the tiles name it ("3+2"), or a custom one. */
@@ -275,32 +286,81 @@ export type TimeChoice = string | { minutes: number; increment: number };
 // WebKitGTK can send pointerover and pointerdown together. If the button
 // moves on entry, pointerup can land elsewhere with a successful WebDriver
 // response. Move first and check the actual hit target before pressing once.
+// Aim again at each check: the button can move or be drawn anew after the
+// pointer reached it, and WebKitGTK works out :hover again only when the
+// pointer moves, so a pointer left where the button was never counts as on it
+// (E7 on CI: the dialog still and in view, but no :hover for 5 s).
 async function clickCreate(app: App): Promise<void> {
   const button = await app.$(byTestId("online-create"));
   await button.waitForClickable({ timeout: 15_000 });
-  await app.action("pointer").move({ origin: button, duration: 0 }).perform();
-  await waitUntilStill(app, button, "Create game");
-  const before = await app.waitUntil(
-    () =>
-      app.execute((element) => {
-        const create = element as HTMLButtonElement;
-        const { x, y, width, height } = create.getBoundingClientRect();
-        const centreHit = create.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-        if (create.disabled || !create.matches(":hover") || !centreHit) return false;
-        document.addEventListener(
-          "click",
-          (event) => {
-            create.dataset.createClick = JSON.stringify({
+  let last: unknown;
+  const before = await app
+    .waitUntil(
+      async () => {
+        await app.action("pointer").move({ origin: button, duration: 0 }).perform();
+        await waitUntilStill(app, button, "Create game");
+        const seen = await app.execute((element) => {
+          const create = element as HTMLButtonElement;
+          const { x, y, width, height } = create.getBoundingClientRect();
+          const centreHit = create.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          const hovered = create.matches(":hover");
+          if (create.disabled || !hovered || !centreHit)
+            return { ready: false, disabled: create.disabled, hovered, centreHit, at: [x, y, width, height] };
+          // Where the press and the click landed, so a missed click says why (E9 on CI: a real
+          // click that was not on Create). Kept on the page: the button may be a new node by then.
+          const describe = (event: MouseEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const now = document.querySelector<HTMLElement>('[data-testid="online-create"]');
+            const rect = now?.getBoundingClientRect();
+            return {
+              at: [Math.round(event.clientX), Math.round(event.clientY)],
+              target: target
+                ? `${target.tagName.toLowerCase()}.${String(target.className).slice(0, 40)}`
+                : null,
               onButton: create.contains(event.target as Node),
+              sameNode: now === create,
+              button: rect && [rect.x, rect.y, rect.width, rect.height].map(Math.round),
               trusted: event.isTrusted,
-            });
-          },
-          { capture: true, once: true, signal: AbortSignal.timeout(5_000) },
-        );
-        return { focused: document.hasFocus(), centreHit };
-      }, button),
-    { timeout: 5_000, timeoutMsg: "The pointer did not reach the centre of Create game" },
-  );
+            };
+          };
+          const record = (kind: string) => (event: Event) => {
+            const log = JSON.parse(document.body.dataset.createClicks ?? "[]");
+            log.push({ kind, ...describe(event as MouseEvent) });
+            document.body.dataset.createClicks = JSON.stringify(log);
+          };
+          const signal = AbortSignal.timeout(5_000);
+          document.body.dataset.createClicks = "[]";
+          for (const kind of ["pointerdown", "pointerup"])
+            document.addEventListener(kind, record(kind), { capture: true, once: true, signal });
+          document.addEventListener(
+            "click",
+            (event) => {
+              record("click")(event);
+              create.dataset.createClick = JSON.stringify({
+                onButton: create.contains(event.target as Node),
+                trusted: event.isTrusted,
+              });
+            },
+            { capture: true, once: true, signal },
+          );
+          return { ready: true, focused: document.hasFocus(), centreHit };
+        }, button);
+        last = seen;
+        return seen.ready && seen;
+      },
+      {
+        timeout: 10_000,
+        timeoutMsg: "The pointer did not reach the centre of Create game",
+      },
+    )
+    .catch((cause: unknown) => {
+      throw new Error(
+        `The pointer did not reach the centre of Create game (last check: ${JSON.stringify(last)})`,
+        {
+          cause,
+        },
+      );
+    });
   await app.elementClick(button.elementId);
   // The form goes away before the relay is asked for a code.
   try {
@@ -311,9 +371,11 @@ async function clickCreate(app: App): Promise<void> {
     const click = await app.execute(
       () => document.querySelector<HTMLElement>('[data-testid="online-create"]')?.dataset.createClick,
     );
-    throw new Error(`Create game stayed open (before=${JSON.stringify(before)}, click=${click ?? "none"})`, {
-      cause,
-    });
+    const events = await app.execute(() => document.body.dataset.createClicks);
+    throw new Error(
+      `Create game stayed open (before=${JSON.stringify(before)}, click=${click ?? "none"}, events=${events ?? "none"})`,
+      { cause },
+    );
   }
 }
 
@@ -335,6 +397,17 @@ export async function createGame(
     app,
     await app.$(`//*[@aria-labelledby="online-color-label"]//label[normalize-space(.)="${colourName}"]`),
     `the colour ${colourName}`,
+  );
+  await app.waitUntil(
+    () =>
+      app.execute(
+        (value) =>
+          document.querySelector<HTMLInputElement>(
+            `[aria-labelledby="online-color-label"] input[value="${value}"]`,
+          )?.checked === true,
+        color,
+      ),
+    { timeout: 5_000, timeoutMsg: `the colour ${colourName} was clicked but not chosen` },
   );
   await clickCreate(app);
   await waitForTestId(app, "online-code-text", 30_000);

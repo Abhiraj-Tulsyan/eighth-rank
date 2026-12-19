@@ -501,9 +501,9 @@ fn a_repeat_and_the_relays_refusals_are_told_apart() {
     relay.join().unwrap();
 
     // Nothing listening: offline, or the relay is down.
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/report", closed.local_addr().unwrap());
-    drop(closed);
+    // Port 1: nothing listens there and only root may open it, so it is refused, and no other test
+    // thread can take it (a port freed by this test could be handed to another test's server).
+    let url = "http://127.0.0.1:1/report".to_string();
     let err = send_to(&url, &report).unwrap_err().to_string();
     assert!(err.contains("could not be sent"), "{err}");
 }

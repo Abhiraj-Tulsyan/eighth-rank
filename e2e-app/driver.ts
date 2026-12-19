@@ -99,28 +99,41 @@ async function activateStartupButton(app: App, button: WebdriverIO.Element): Pro
  * Answers the name question of a first start (src/features/settings/NameAsk.tsx):
  * `name` typed and saved, or Skip. Each button is pressed once it can be (the
  * dialog fades in), and the dialog must close.
+ *
+ * The waits fit the slowest start measured: the sessions tests start four apps
+ * at once, and on CI's four cores with software drawing the question took 4.5 s
+ * (median) to 14.4 s (a slower machine, run 50388140358) to appear (#64).
  */
+const FIRST_SCREEN_MS = 30_000;
+const NEXT_STEP_MS = 15_000;
+
 async function answerName(app: App, name: string | undefined): Promise<void> {
   const ask = await app.$('[data-testid="name-ask"]');
-  await ask.waitForExist({ timeout: 10_000, timeoutMsg: "your name was not asked at the first start" });
+  await ask.waitForExist({
+    timeout: FIRST_SCREEN_MS,
+    timeoutMsg: "your name was not asked at the first start",
+  });
   if (name !== undefined) {
     const input = await app.$('[data-testid="name-ask-input"]');
-    await input.waitForClickable({ timeout: 10_000, timeoutMsg: "the name field never became usable" });
+    await input.waitForClickable({
+      timeout: FIRST_SCREEN_MS,
+      timeoutMsg: "the name field never became usable",
+    });
     await input.setValue(name);
     await app.waitUntil(async () => (await input.getValue()) === name, {
-      timeout: 5_000,
+      timeout: NEXT_STEP_MS,
       timeoutMsg: "the first-start name field did not contain the requested name",
     });
   }
   const button = await app.$(`[data-testid="name-ask-${name !== undefined ? "save" : "skip"}"]`);
   await button.waitForClickable({
-    timeout: 10_000,
+    timeout: FIRST_SCREEN_MS,
     timeoutMsg: "the name question's button never became usable",
   });
   await waitUntilStill(app, button, "the name question");
   await activateStartupButton(app, button);
   await app.waitUntil(() => app.execute(() => !document.querySelector('[data-testid="name-ask"]')), {
-    timeout: 5_000,
+    timeout: NEXT_STEP_MS,
     timeoutMsg: `the name question did not close after ${name === undefined ? "Skip" : "Save"}`,
   });
 }
