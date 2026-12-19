@@ -245,6 +245,20 @@ impolite_rooms! {
 /// The sample `pnpm test` replays through the window's rules for both seats
 /// (`simTraces.test.ts`): these seeds' traces, gzipped JSON.
 const SAMPLE_FROM: u64 = 50_000;
+
+/// The sample's faults: `faults_for` without `late`. The window's finality
+/// relies on the relay sending each socket its messages in stamp order
+/// (docs/online-testing.md §4.4), which the real relay keeps and its tests
+/// pin; `late` breaks that order on purpose, so a window could show a result
+/// final too early (#69). Rooms with `late` stay in the Rust simulation
+/// (`impolite_rooms_*`, `simulated_rooms_*`), which checks that both apps
+/// still end every game with the same game.
+fn sample_faults_for(seed: u64) -> Faults {
+    Faults {
+        late: 0,
+        ..faults_for(seed)
+    }
+}
 const SAMPLE_COUNT: u64 = 60;
 
 fn sample_path() -> std::path::PathBuf {
@@ -264,7 +278,7 @@ fn sample_path() -> std::path::PathBuf {
 fn the_impolite_sample_is_current() {
     use std::io::{Read, Write};
     let traces =
-        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, faults_for);
+        sim::impolite::impolite_traces(SAMPLE_FROM..SAMPLE_FROM + SAMPLE_COUNT, sample_faults_for);
     let path = sample_path();
     if std::env::var("UPDATE_SIM_TRACES").is_ok_and(|v| v == "1") {
         let file = std::fs::File::create(&path).unwrap();
@@ -298,7 +312,8 @@ fn the_impolite_sample_is_current() {
 }
 
 /// Replays one impolite seed (`SIM_SEED`) with its whole story, and writes
-/// its trace to `SIM_TRACE_OUT` if set.
+/// its trace to `SIM_TRACE_OUT` if set (with the sample's faults, so a
+/// sample seed plays the same room).
 #[test]
 #[ignore]
 fn replay_one_impolite_seed() {
@@ -306,7 +321,8 @@ fn replay_one_impolite_seed() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    let (o, trace) = sim::impolite::play_impolite_room(seed, faults_for(seed), GAMES_PER_ROOM);
+    let (o, trace) =
+        sim::impolite::play_impolite_room(seed, sample_faults_for(seed), GAMES_PER_ROOM);
     println!("{o:?}");
     if let Ok(path) = std::env::var("SIM_TRACE_OUT") {
         let all = serde_json::json!({ "format": 1, "rooms": [trace] });

@@ -382,6 +382,31 @@ export async function receiptAndFrame(app: App) {
   return { receipt, forwarded };
 }
 
+/**
+ * The stamps of `receipts` receipts for a seat's own frames and of `frames`
+ * frames forwarded from its friend, in the order they reach the seat. The
+ * apps' finality relies on this order (docs/online-testing.md §4.4, #69): on
+ * one socket, the relay's new stamps only rise.
+ */
+export async function stampsAsTheyCome(app: App, receipts: number, frames: number) {
+  const came: { what: "receipt" | "frame"; stamp: number }[] = [];
+  let ownSeen = 0;
+  let friendSeen = 0;
+  while (ownSeen < receipts || friendSeen < frames) {
+    const event = await app.event();
+    if (event.kind === "binary" && friendSeen < frames) {
+      came.push({ what: "frame", stamp: readStamped(event.bytes).stamp });
+      friendSeen += 1;
+    } else if (event.kind === "text" && ownSeen < receipts) {
+      const value = JSON.parse(event.text) as Json;
+      if (value.type !== "receipt") throw new Error(`expected a receipt, got ${event.text}`);
+      came.push({ what: "receipt", stamp: value.stamp as number });
+      ownSeen += 1;
+    } else throw new Error(`unexpected ${describe(event)}`);
+  }
+  return came;
+}
+
 /** Sends a sealed frame and reads its receipt, and (if the other seat is there) the forwarded frame. */
 export async function move(from: App, to: App | null, role: Role, game: number, seq: number) {
   const frame = sealed(role, game, seq);
