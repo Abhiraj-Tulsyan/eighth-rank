@@ -1,0 +1,51 @@
+# THROWAWAY PROBE (#36), never merged: which condition the voice test
+# program's crash needs. 20 runs per job, two jobs per variant.
+name: Probe talk crash A/B (#36)
+on:
+  push:
+    branches: ["probe/talk-crash-windows"]
+permissions:
+  contents: read
+jobs:
+  talk:
+    name: Talk tests (${{ matrix.variant }}, ${{ matrix.copy }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["control", "skip-devices", "one-thread"]
+        copy: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          save-if: false
+      - name: Build the talk test program
+        shell: bash
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml -p talk --lib --features talk/testing --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "talk") | .executable' | tail -1 > talk-exe.txt
+          cat talk-exe.txt
+      - name: Run it 20 times
+        shell: bash
+        run: |
+          exe=$(cat talk-exe.txt)
+          case "${{ matrix.variant }}" in
+            control) args="" ;;
+            skip-devices) args="--skip devices::" ;;
+            one-thread) args="--test-threads=1" ;;
+          esac
+          crashes=0
+          for i in $(seq 1 20); do
+            start=$SECONDS
+            code=0
+            "$exe" $args > run.log 2>&1 || code=$?
+            result=$(grep "test result" run.log | tail -1)
+            echo "run $i: exit $code in $((SECONDS - start)) s: $result"
+            if [ "$code" -ne 0 ] && [ -z "$result" ]; then crashes=$((crashes + 1)); tail -5 run.log; fi
+          done
+          echo "VARIANT ${{ matrix.variant }}: $crashes crashes in 20 runs"
