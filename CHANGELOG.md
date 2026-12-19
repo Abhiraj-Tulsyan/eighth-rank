@@ -4,7 +4,12 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.9.5] — 2026-12-19
+
+### Required
+
+- Update on every device: online games and Sessions need 0.9.5 on both sides. Finish any
+  live online game or class before updating.
 
 ### Added
 
@@ -25,6 +30,20 @@ All notable changes are listed here. The format follows
 - On Android, Settings is a short menu of sections: General, Analysis, Accounts, Updates,
   and Help and about. Games opens on your games against the computer, and its filters fit
   on one line.
+- On Android, the Yes answer to "Are you 13 or older?" is a green button.
+
+### Fixed
+
+- Online: a move, resignation, draw offer or rematch made while your connection is down is
+  kept even if 8th Rank closes before the connection comes back.
+- Online: a move that may not have reached your friend is sent again at once, instead of
+  after a wait of up to half a minute with your clock running.
+- Online: a loss on time becomes final only after your friend's earlier moves have arrived,
+  so a resignation or a draw agreed just before the flag is never shown the other way round.
+- Online: reloading the window no longer loses the end of a game. A code still waiting for
+  your friend is cancelled on a reload, so a friend can never start a game you cannot see.
+- Online: a game that keeps failing is never removed while you are returning to it or
+  renaming it.
 
 ## [0.9.3] — 2026-12-19
 
