@@ -18,9 +18,13 @@ cleanup() {
     if (( $? != 0 )); then
         # Restrict failure diagnostics to these disposable AVDs and this app.
         for serial in "${started[@]}"; do
-            echo "Android crash events on $serial"
-            timeout 6 adb -s "$serial" logcat -d -b events -s am_anr am_crash |
-                grep -F 'org.eighthrank.chess.debug' | tail -10 || true
+            # Crashes, and what else ends a page: the activity made again (a configuration
+            # change) or the process stopped (API 34 on CI: the page closed with no crash).
+            echo "Android crash and lifecycle events on $serial"
+            timeout 6 adb -s "$serial" logcat -d -b events -s am_anr am_crash am_proc_start \
+                am_proc_died am_kill wm_on_create_called wm_on_destroy_called wm_finish_activity \
+                configuration_changed |
+                grep -E 'org\.eighthrank\.chess|configuration_changed' | tail -30 || true
         done
         for log in "$work"/*.log; do
             if [[ -f "$log" ]]; then tail -30 "$log"; fi
