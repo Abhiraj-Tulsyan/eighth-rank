@@ -170,7 +170,9 @@ Android 16 emulator runs the complete offline UI suite. The weekly run also chec
 system images to run that check locally. Set `ANDROID_API` to 29, 34, 35
 or 36 (default).
 
-CI builds the unsigned production APK and AAB together. The verification
+The emulators start as soon as the debug APK and the Kotlin unit tests are
+done (job "Android debug APK and unit tests"). Next to them, job "Android build
+and package checks" builds the unsigned production APK and AAB together. The verification
 artifact lists the app version, source revision and native library hashes.
 No signing keys, Play bundles or production services are used in emulator tests.
 Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`

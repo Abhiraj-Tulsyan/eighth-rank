@@ -1,9 +1,12 @@
 name: CI
 
-# Every push to any branch, and every pull request (including from forks).
+# Every pull request (including from forks; a release branch is tested
+# through its pull request into main), and every push to main. A branch with
+# no pull request yet: Actions -> CI -> Run workflow (`gh workflow run ci.yml
+# --ref <branch>`).
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,9 +17,12 @@ env:
   RUST_BACKTRACE: full
   NODE_OPTIONS: --trace-uncaught
 
+# A newer push to a pull request (or a newer run by hand) stops the older run.
+# Runs on main are never stopped: each main commit gets a full result, and
+# only main saves the shared caches (a stopped run would save a half-built one).
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # These jobs run at the same time; a run takes as long as the longest:
 #   test      on Linux, Windows and macOS: types, lint, unit tests, Rust tests
@@ -25,7 +31,8 @@ concurrency:
 #             real-app);
 #   real-app  on Linux: the built app in WebKitGTK through tauri-driver, and
 #             the smoke test;
-#   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust).
+#   browser   on Linux: the Playwright tests in Chromium and WebKit (no Rust),
+#             in three parts on three machines.
 # The same real-app tests on Windows (WebView2) are slow, so they run in their
 # own workflow, real-app-windows.yml: on release branches and by hand.
 jobs:
@@ -62,10 +69,12 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       # Also keeps the tools installed with `cargo install` below (cargo-llvm-cov)
       # in ~/.cargo/bin between runs. Saved even when a test fails, so one red
-      # run does not mean rebuilding them all.
+      # run does not mean rebuilding them all. Only main saves: every other run
+      # restores main's copy, and the 10 GB of Actions cache keeps main's.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
@@ -144,7 +153,8 @@ jobs:
       # The voice pack (the listening and speaking models, about 1.2 GB) for
       # the voice tests under coverage. Cached under the pins in
       # src-tauri/voice-pack.lock, so it is downloaded again only when a pin
-      # changes; saved at once, so a later failing step does not lose it.
+      # changes; saved at once (by main only), so a later failing step does not
+      # lose it.
       - name: Voice pack from the cache
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         id: voice-pack
@@ -159,7 +169,7 @@ jobs:
         run: EIGHTH_RANK_VOICE_PACK="$HOME/.cache/eighth-rank-voice-pack" pnpm voice-pack
 
       - name: Cache the voice pack
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.voice-pack-download.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.voice-pack-download.outcome == 'success' }}
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/eighth-rank-voice-pack
@@ -227,10 +237,13 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # Also keeps tauri-driver (installed below) in ~/.cargo/bin between runs.
+      # Boards builds only the online-test app, which sessions' copy already
+      # holds: it restores that one and saves none of its own.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.suite }}
+          key: ${{ matrix.suite == 'boards' && 'sessions' || matrix.suite }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite != 'boards' }}
           cache-on-failure: true
 
       - run: pnpm install --frozen-lockfile
@@ -312,8 +325,14 @@ jobs:
 
   # The window in Chromium and WebKit through Playwright, against a browser
   # build with the backend mocked (src/test/e2e/installMocks.ts): no Rust.
-  browser:
-    name: Browser (ubuntu-24.04)
+  # Split in three parts on three machines (Playwright's --shard: every part
+  # gets a third of the tests); about 20 minutes on one machine.
+  browser-parts:
+    name: Browser part ${{ matrix.part }} of 3 (ubuntu-24.04)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: ubuntu-24.04
     env:
       CI: "true"
@@ -327,30 +346,35 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
-      # The browsers themselves, under the Playwright version in the lockfile;
+      # The browsers themselves, under the Playwright version in the lockfile,
+      # downloaded each run (about 11 s: not worth 0.4 GB of the 10 GB cache);
       # their system libraries come from apt each time (install-deps).
-      - name: Playwright browsers from the cache
-        id: playwright-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Playwright browsers
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm exec playwright install chromium webkit
       - name: Playwright system libraries
         run: pnpm exec playwright install-deps chromium webkit
 
-      - name: End-to-end tests (Chromium + WebKit)
-        run: pnpm e2e
+      - name: End-to-end tests (Chromium + WebKit, part ${{ matrix.part }} of 3)
+        run: pnpm e2e --shard=${{ matrix.part }}/3
 
       - name: Upload Playwright report and traces
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.part }}
           path: |
             playwright-report
             test-results
           if-no-files-found: ignore
           retention-days: 14
+
+  # The required check: green only when all three parts are (a failed,
+  # cancelled or skipped part never turns into a green result).
+  browser:
+    name: Browser (ubuntu-24.04)
+    if: always()
+    needs: browser-parts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all three parts of the browser tests
+        run: test "${{ needs.browser-parts.result }}" = success

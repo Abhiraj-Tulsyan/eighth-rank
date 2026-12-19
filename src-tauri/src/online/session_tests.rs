@@ -1,11 +1,12 @@
 //! Session tests: single flows by hand through the relay model, and whole
 //! rooms through the simulated network (`sim.rs`) with seeded faults.
 //!
-//! The CI simulation (`simulated_rooms_*`) plays 10,002 games: 3,334 rooms
-//! of three games each (two rematches), on fixed seeds, spread over ten tests
-//! so they run side by side; the players chat in them too. Every seed that
-//! ever failed is replayed from `sim_regressions.txt` (without chat, so each
-//! keeps the story it failed with). A soak on fresh seeds runs by hand:
+//! The CI simulation (`simulated_rooms_*`) plays 10,020 games on Linux: 3,340
+//! rooms of three games each (two rematches), on fixed seeds, spread over ten
+//! tests so they run side by side; Windows and macOS play the first 1,002. The
+//! players chat in them too. Every seed that ever failed is replayed from
+//! `sim_regressions.txt` (without chat, so each keeps the story it failed
+//! with). A soak on fresh seeds runs by hand:
 //! `SIM_FROM=100000 SIM_COUNT=34000 cargo test --release --lib online::session::tests::soak -- --ignored --nocapture`.
 
 use super::*;
@@ -79,27 +80,54 @@ fn rooms(first: u64, count: u64) -> sim::Outcome {
     total
 }
 
+/// One block of the CI simulation: 334 rooms of three games on fixed seeds.
+fn simulated_block(block: u64) {
+    let o = rooms(10_000 + block * ROOMS_PER_TEST, ROOMS_PER_TEST);
+    assert_eq!(o.games, ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
+    assert_eq!(
+        o.rate_drops, 0,
+        "an honest app never goes over the relay's rate"
+    );
+    assert!(
+        o.chats > ROOMS_PER_TEST as usize,
+        "the players chatted: {o:?}"
+    );
+    // Chat asks first: chats were opened and lines shown in them,
+    // lines were refused while chat was closed, invitations crossed,
+    // and some rooms had an older app (open without asking).
+    assert!(o.chats_opened > ROOMS_PER_TEST as usize, "{o:?}");
+    assert!(o.chat_lines_shown > ROOMS_PER_TEST as usize, "{o:?}");
+    assert!(
+        o.chat_refused > 0 && o.both_inviting > 0 && o.chat_dropped > 0,
+        "{o:?}"
+    );
+    assert!(o.legacy_rooms > 0, "{o:?}");
+}
+
+/// The first block runs on every system.
+#[test]
+fn simulated_rooms_0() {
+    simulated_block(0);
+}
+
+// The other nine run on Linux only (owner, 2026-12-19). The simulation is the
+// session's own logic on a simulated network and clock, the same code on every
+// system, and a block took about 90 s on Windows. Run them anywhere with
+// `cargo test -- --include-ignored simulated_rooms`.
 macro_rules! simulated_rooms {
     ($($name:ident: $block:expr),* $(,)?) => {$(
         #[test]
+        #[cfg_attr(
+            not(target_os = "linux"),
+            ignore = "the whole simulation runs on Linux; block 0 runs here"
+        )]
         fn $name() {
-            let o = rooms(10_000 + $block * ROOMS_PER_TEST, ROOMS_PER_TEST);
-            assert_eq!(o.games, ROOMS_PER_TEST as u32 * GAMES_PER_ROOM);
-            assert_eq!(o.rate_drops, 0, "an honest app never goes over the relay's rate");
-            assert!(o.chats > ROOMS_PER_TEST as usize, "the players chatted: {o:?}");
-            // Chat asks first: chats were opened and lines shown in them,
-            // lines were refused while chat was closed, invitations crossed,
-            // and some rooms had an older app (open without asking).
-            assert!(o.chats_opened > ROOMS_PER_TEST as usize, "{o:?}");
-            assert!(o.chat_lines_shown > ROOMS_PER_TEST as usize, "{o:?}");
-            assert!(o.chat_refused > 0 && o.both_inviting > 0 && o.chat_dropped > 0, "{o:?}");
-            assert!(o.legacy_rooms > 0, "{o:?}");
+            simulated_block($block);
         }
     )*};
 }
 
 simulated_rooms! {
-    simulated_rooms_0: 0,
     simulated_rooms_1: 1,
     simulated_rooms_2: 2,
     simulated_rooms_3: 3,

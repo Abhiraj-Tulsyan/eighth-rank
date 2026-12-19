@@ -1,8 +1,8 @@
 # Testing
 
-Every feature ships with tests. CI runs every layer below on every push and
-pull request (see [Running the tests](#running-the-tests) for which system
-runs what).
+Every feature ships with tests. CI runs every layer below on every pull
+request and every push to main (see [Running the tests](#running-the-tests)
+for which system runs what).
 
 ## Layers
 
@@ -32,11 +32,20 @@ relay's tests (also in workerd), Rust tests, Playwright and the real-app tests. 
   Docker is needed. `pnpm verify:docker pnpm test:rust` runs one command
   instead of the whole suite.
 
-CI (`.github/workflows/ci.yml`) runs on every push and pull request.
+CI (`.github/workflows/ci.yml`) runs on every pull request (including from
+forks; a release branch is tested through its pull request into main), on
+every push to main, and by hand (Actions → CI → Run workflow, or
+`gh workflow run ci.yml --ref <branch>`) for a branch with no pull request
+yet. A newer push to a pull request stops the older run; runs on main are never stopped. Only runs on main save the
+large caches (Rust builds, the voice pack); every other run restores main's.
 The Linux app jobs use three independent machines. One runs the desktop,
 single-game and version checks. Another runs Sessions and voice calls.
 The third runs the multi-board scenarios. All three must pass the required
-**Real app (ubuntu-24.04)** check.
+**Real app (ubuntu-24.04)** check. The Playwright tests likewise run in three
+parts on three machines (`pnpm e2e --shard=<n>/3`, a third of the tests each),
+and all three must pass the required **Browser (ubuntu-24.04)** check.
+`scripts/ci-workflows.test.ts` fails if a required check's name disappears
+from `ci.yml`, or if one of these two checks could pass with a part not green.
 
 Run just the multi-board suite locally with
 `E2E_ONLINE_SUITE=boards pnpm virtual-audio pnpm e2e:online`.
@@ -62,8 +71,9 @@ a trusted click reached the button.
 On Linux the work runs as three jobs at the same time (a run takes as long
 as the longest, about 10 minutes instead of 20): **test** (checks, unit
 tests, Rust coverage), **real-app** (the debug build, the real-app tests and
-the smoke test) and **browser** (Playwright; no Rust). Stockfish (pinned
-with its checksum) and Playwright's browsers are cached. The real-app tests
+the smoke test) and **browser** (Playwright in three parts; no Rust). Stockfish (pinned
+with its checksum) is cached; Playwright downloads its browsers each run
+(about 11 seconds). The real-app tests
 and the smoke test run in a private D-Bus session with no services
 (`e2e-app/dbus-session.conf`): on a machine with no desktop, WebKitGTK's
 question to the settings portal otherwise waits 25 s for a keyring at every
@@ -414,8 +424,10 @@ The Rust side (`src-tauri/src/online/`, in `pnpm test:rust`):
   both logs are equal, nothing is lost or doubled, stamps keep each sender's order, moves
   alternate, nothing was sent before it was saved, no honest app was rate-dropped or closed 4400,
   no error report was filed, and the diary holds no move, code, key or ticket.
-  `simulated_rooms_*` plays 10,002 games (3,334 rooms of three games) on fixed seeds in ten
-  tests side by side: about 23 s on 24 threads, 40 s on 4, 140 s on one. The players chat in
+  `simulated_rooms_*` plays 10,020 games (3,340 rooms of three games) on fixed seeds in ten
+  tests side by side: about 23 s on 24 threads, 40 s on 4, 140 s on one. Windows and macOS
+  run the first of the ten only (1,002 games; each block took about 90 s on CI's Windows):
+  the simulation is the same logic on every system, and Linux runs all ten. The players chat in
   them too, and chat asks first: they invite, accept, decline, take back and end chat at any
   time (both at once too, so invitations cross), and try lines in every state (refused unless
   open; about 3 lines and 3 refusals a game: ASCII, Hindi, emoji, markup, the longest allowed).
