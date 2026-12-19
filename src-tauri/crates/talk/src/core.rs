@@ -208,6 +208,25 @@ impl Core {
             .set_reordering_size_audio(0)
             .set_reordering_timeout_audio(None);
         builder.set_max_stun_rto(ICE_CHECK_EVERY);
+        // PROBE (#36) only: with PROBE_NO_AWS_LC set, aws-lc never runs on a
+        // channel thread: dimpl's pure-Rust provider is the default, and one
+        // certificate, made once, serves every connection.
+        if std::env::var_os("PROBE_NO_AWS_LC").is_some() {
+            static INSTALL: std::sync::Once = std::sync::Once::new();
+            INSTALL.call_once(|| {
+                dimpl::crypto::CryptoProvider::install_default(dimpl::crypto::rust_crypto::default_provider())
+            });
+            static CERT: std::sync::OnceLock<str0m::config::DtlsCert> = std::sync::OnceLock::new();
+            let cert = CERT
+                .get_or_init(|| {
+                    str0m::crypto::from_feature_flags()
+                        .dtls_provider
+                        .generate_certificate()
+                        .expect("a certificate")
+                })
+                .clone();
+            builder = builder.set_dtls_cert(cert);
+        }
         let mut rtc = builder.build(now);
         // The ICE agent sends its checks from this host candidate; the SDP
         // we send carries no candidate at all (privacy, see sdp.rs).

@@ -5450,6 +5450,7 @@ name = "talk"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "dimpl",
  "opus",
  "serde_json",
  "sframe",

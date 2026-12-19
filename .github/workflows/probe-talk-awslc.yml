@@ -1,6 +1,6 @@
-# THROWAWAY PROBE (#36), never merged: which condition the voice test
-# program's crash needs. 20 runs per job, two jobs per variant.
-name: Probe talk crash A/B (#36)
+# THROWAWAY PROBE (#36), never merged: does the voice test program still
+# crash on Windows when aws-lc never runs on a channel thread?
+name: Probe talk crash without aws-lc (#36)
 on:
   push:
     branches: ["probe/talk-crash-windows"]
@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ["control", "skip-devices", "one-thread"]
-        copy: [1, 2]
+        variant: ["control", "no-aws-lc"]
+        copy: [1, 2, 3, 4, 5]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -33,19 +33,16 @@ jobs:
       - name: Run it 20 times
         shell: bash
         run: |
+          set +e +o pipefail
           exe=$(cat talk-exe.txt)
-          case "${{ matrix.variant }}" in
-            control) args="" ;;
-            skip-devices) args="--skip devices::" ;;
-            one-thread) args="--test-threads=1" ;;
-          esac
+          if [ "${{ matrix.variant }}" = "no-aws-lc" ]; then export PROBE_NO_AWS_LC=1; fi
           crashes=0
           for i in $(seq 1 20); do
             start=$SECONDS
-            code=0
-            "$exe" $args > run.log 2>&1 || code=$?
+            "$exe" > run.log 2>&1
+            code=$?
             result=$(grep "test result" run.log | tail -1)
             echo "run $i: exit $code in $((SECONDS - start)) s: $result"
-            if [ "$code" -ne 0 ] && [ -z "$result" ]; then crashes=$((crashes + 1)); tail -5 run.log; fi
+            if [ "$code" -ne 0 ] && [ -z "$result" ]; then crashes=$((crashes + 1)); tail -3 run.log; fi
           done
           echo "VARIANT ${{ matrix.variant }}: $crashes crashes in 20 runs"

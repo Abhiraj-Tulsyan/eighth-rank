@@ -20,6 +20,8 @@ testing = ["dep:serde_json"]
 # built for it on Windows, macOS or Linux. (The day-1 trial through
 # Cloudflare and the app's first live test used the aws-lc-rs backend.)
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+# PROBE (#36) only: to install dimpl's pure-Rust provider as the default.
+dimpl = { version = "=0.9.0", default-features = false, features = ["rust-crypto"] }
 # SFrame (RFC 9605): each Opus frame encrypted end to end with the app's keys.
 sframe = { version = "=2.1.0", default-features = false, features = ["rust-crypto"] }
 # Opus, with libopus built from source (bundled: cmake and a C compiler).
