@@ -138,3 +138,17 @@ describe("Required checks", () => {
     }
   });
 });
+
+describe("Android builds", () => {
+  it("android.yml: every Gradle build runs again after a refusal for rate (Maven Central's 429)", () => {
+    const gradle = steps(workflow("android.yml")).filter((s) =>
+      /pnpm android:local|tauri android build|gradlew /.test(s),
+    );
+    expect(gradle.length).toBe(3);
+    for (const step of gradle) {
+      expect(step, step).toMatch(
+        /retry-rate-limited\.mjs -- (pnpm android:local|pnpm tauri android build|\.\/gradlew )/,
+      );
+    }
+  });
+});

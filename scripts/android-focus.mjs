@@ -21,6 +21,11 @@ export async function checkAppFocus(device, pkg, target, timeout = 15000) {
           !current.includes(`Application Not Responding: ${pkg}`),
           `Android ANR on ${device.serial()} - ${current}`,
         );
+        // Another app's hang (the emulator's launcher, on a busy 2-core machine) puts its
+        // dialog over ours, and a touch then goes to it (#63): close it and look again.
+        if (current.includes("Application Not Responding:")) {
+          await device.shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS");
+        }
         return current;
       },
       { timeout, message: `Waiting for app focus on ${device.serial()}` },
