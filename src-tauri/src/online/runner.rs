@@ -99,6 +99,13 @@ impl Sink {
     pub fn attached(&self) -> bool {
         self.lock().1
     }
+
+    /// The window's page reloaded: its Channel may be gone, so an end that
+    /// comes before a window attaches again is kept for it (`Run::Over`)
+    /// instead of being dropped (#23). The sink stays until one attaches.
+    pub fn unseen(&self) {
+        self.lock().1 = false;
+    }
 }
 
 /// Writes and removes the games' files. The app's is [`Files`]; tests plug

@@ -215,6 +215,7 @@ pub fn run() {
                 && let Some(state) = _webview.try_state::<AppState>()
             {
                 state.classroom.reload();
+                state.online.page_reloaded();
             }
         })
         .setup(|app| {

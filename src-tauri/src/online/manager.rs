@@ -1030,6 +1030,33 @@ impl Online {
         self.inner.ask(id, |r| Command::Send(message, r)).await?
     }
 
+    /// The window's page reloaded (F5, Ctrl+R): the old page and its Channels
+    /// are gone, and the new page follows only the games that have a file.
+    /// Every game is marked unseen, so an end that comes before the new page
+    /// attaches waits for it (#23). A game with no file yet (a waiting code,
+    /// a join not yet confirmed) is given up, as closing the dialog and an app
+    /// restart give it up: no page would ever show it (#75).
+    pub fn page_reloaded(&self) {
+        let unseen: Vec<mpsc::Sender<Command>> = {
+            let g = self.inner.lock();
+            g.map
+                .values()
+                .filter_map(|e| {
+                    e.sink.unseen();
+                    match &e.run {
+                        Run::Running { tx } if e.status.get().saved.is_none() => Some(tx.clone()),
+                        _ => None,
+                    }
+                })
+                .collect()
+        };
+        for tx in unseen {
+            let (reply, _) = oneshot::channel();
+            // A full queue or a task already ending: it is going anyway.
+            let _ = tx.try_send(Command::Leave(reply));
+        }
+    }
+
     pub async fn accept(&self, id: &GameId) -> Result<(), String> {
         self.inner.ask(id, Command::Accept).await?
     }

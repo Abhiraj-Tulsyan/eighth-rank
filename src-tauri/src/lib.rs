@@ -276,6 +276,7 @@ pub fn run() {
                 && let Some(state) = webview.try_state::<AppState>()
             {
                 state.classroom.reload();
+                state.online.page_reloaded();
             }
         })
         // Closing the window during online games asks first (the window
