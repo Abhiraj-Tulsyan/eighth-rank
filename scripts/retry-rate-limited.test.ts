@@ -28,14 +28,14 @@ describe("a command refused for rate", () => {
     ]);
     expect(await retryRateLimited("gradle", [], s.options)).toBe(0);
     expect(s.ran).toEqual([1, 2, 3]);
-    expect(s.waited).toEqual([60_000, 120_000]);
+    expect(s.waited).toEqual([120_000, 240_000]);
   });
 
   it("gives up after its tries, with the command's own exit code", async () => {
-    const s = script(Array.from({ length: 6 }, () => ({ code: 7, limited: true })));
+    const s = script(Array.from({ length: 8 }, () => ({ code: 7, limited: true })));
     expect(await retryRateLimited("gradle", [], s.options)).toBe(7);
-    expect(s.ran).toEqual([1, 2, 3, 4]);
-    expect(s.waited).toEqual([60_000, 120_000, 240_000]);
+    expect(s.ran).toEqual([1, 2, 3, 4, 5]);
+    expect(s.waited).toEqual([120_000, 240_000, 480_000, 960_000]);
   });
 
   it("fails at once on any other failure, and passes at once on success", async () => {
