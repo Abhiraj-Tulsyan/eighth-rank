@@ -267,6 +267,17 @@ export async function openOnline(app: App): Promise<void> {
     timeout: 20_000,
     timeoutMsg: "the online dialog never opened Create / Join (the version gate?)",
   });
+  // Clicked into once it has finished growing in (its opacity and size change together). A starved
+  // WebKit can call an element still while the opening transition has not moved on; the next frame
+  // moves it between the press and the release, and the click goes to neither (CI run 50393667620).
+  await app.waitUntil(
+    () =>
+      app.execute(() => {
+        const dialog = document.querySelector('[data-testid="online-dialog"] [role="dialog"]');
+        return dialog !== null && getComputedStyle(dialog).opacity === "1";
+      }),
+    { timeout: 10_000, timeoutMsg: "the online dialog never finished opening" },
+  );
 }
 
 /** The time control as the tiles name it ("3+2"), or a custom one. */
@@ -386,6 +397,17 @@ export async function createGame(
     app,
     await app.$(`//*[@aria-labelledby="online-color-label"]//label[normalize-space(.)="${colourName}"]`),
     `the colour ${colourName}`,
+  );
+  await app.waitUntil(
+    () =>
+      app.execute(
+        (value) =>
+          document.querySelector<HTMLInputElement>(
+            `[aria-labelledby="online-color-label"] input[value="${value}"]`,
+          )?.checked === true,
+        color,
+      ),
+    { timeout: 5_000, timeoutMsg: `the colour ${colourName} was clicked but not chosen` },
   );
   await clickCreate(app);
   await waitForTestId(app, "online-code-text", 30_000);
