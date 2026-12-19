@@ -33,6 +33,36 @@ describe("a game's opening", () => {
     expect(name(gameFromPgn("*"))).toBeNull();
   });
 
+  it("names every line of the list as a full replay of that line does", { timeout: 60_000 }, async () => {
+    // The reference: each line played as a game (gameFromPgn) and its last position looked up,
+    // the first line to reach a position naming it. The namer must agree on all of them.
+    const openings = await loadOpenings();
+    const byPosition = new Map<string, string>();
+    const key = (fen: string) => fen.split(" ").slice(0, 4).join(" ");
+    const games = openings.map((opening) => ({ opening, game: gameFromPgn(opening.pgn) }));
+    for (const { opening, game } of games) {
+      const end = game.moves.at(-1);
+      if (end && !byPosition.has(key(end.fenAfter))) byPosition.set(key(end.fenAfter), opening.name);
+    }
+    let checked = 0;
+    for (const { game } of games) {
+      const end = game.moves.at(-1);
+      if (!end) continue;
+      expect(name(game)).toBe(byPosition.get(key(end.fenAfter)));
+      checked++;
+    }
+    expect(checked).toBe(openings.length);
+  });
+
+  it("a line with a move that cannot be played names nothing", () => {
+    const list: Opening[] = [
+      { id: 0, eco: "A00", name: "Broken", family: "Broken", variation: "", pgn: "1. e4 e5 2. Ke3" },
+      { id: 1, eco: "A01", name: "Fine", family: "Fine", variation: "", pgn: "1. e4" },
+    ];
+    const namer = openingNamer(list);
+    expect(namer(gameFromPgn("1. e4 e5 *"))).toBe("Fine");
+  });
+
   it("the first line to reach a position names it", () => {
     const list: Opening[] = [
       { id: 0, eco: "A00", name: "First", family: "First", variation: "", pgn: "1. e4" },
