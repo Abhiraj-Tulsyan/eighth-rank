@@ -84,19 +84,32 @@ jobs:
         run: |
           node scripts/appimage-gstreamer.mjs prepare "$RUNNER_TEMP/gst-plugins"
           echo "GSTREAMER_PLUGINS_DIR=$RUNNER_TEMP/gst-plugins" >> "$GITHUB_ENV"
-      # Tauri's bundler downloads its asset plugin for GStreamer from GitHub while
-      # it makes the AppImage, with no second try: a network blip there failed
-      # 0.9.3's Linux build. Fetched here with retries into the bundler's tools
-      # folder, where a copy with the pinned SHA-256 is used as it is. The URL and
-      # hash are the ones @tauri-apps/cli pins (scripts/ci-workflows.test.ts).
-      - name: The bundler's GStreamer asset plugin, with retries
+      # Tauri's bundler downloads its AppImage tools from GitHub while it makes the
+      # AppImage, with no second try: a network blip there failed 0.9.3's Linux
+      # build. Fetched here first, with timeouts and retries, into the bundler's
+      # tools folder, where it uses a copy it finds (the GStreamer plugin only
+      # with its pinned SHA-256). The URLs, names and hash are the ones
+      # @tauri-apps/cli pins (scripts/ci-workflows.test.ts).
+      - name: The bundler's AppImage tools, with retries
         if: runner.os == 'Linux'
         run: |
-          dir="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/gstreamer-1.0/x86_64"
-          mkdir -p "$dir"
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 -o "$dir/libgsttauriasset.so" \
-            https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so
-          echo "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8  $dir/libgsttauriasset.so" | sha256sum -c
+          tools="${XDG_CACHE_HOME:-$HOME/.cache}/tauri"
+          fetch() { curl -fsSL --connect-timeout 20 --max-time 300 --retry 6 --retry-all-errors --retry-delay 10 -o "$2" "$1"; }
+          mkdir -p "$tools/gstreamer-1.0/x86_64" "$tools/linuxdeploy-07333c6-x86_64" "$tools/linuxdeploy-plugin-appimage-x86_64"
+          fetch https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so \
+            "$tools/gstreamer-1.0/x86_64/libgsttauriasset.so"
+          echo "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8  $tools/gstreamer-1.0/x86_64/libgsttauriasset.so" | sha256sum -c
+          fetch https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64 "$tools/AppRun-x86_64"
+          fetch https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage \
+            "$tools/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage"
+          chmod +x "$tools/AppRun-x86_64" "$tools/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage"
+          # Optional for the bundler too (linuxdeploy has a built-in one).
+          plugin="$tools/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage"
+          if fetch https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage "$plugin"; then
+            chmod +x "$plugin"
+          else
+            rm -f "$plugin"
+          fi
       - name: Download and verify engines for ${{ matrix.target }}
         run: pnpm fetch-engines --target ${{ matrix.target }}
 
