@@ -672,7 +672,7 @@ describe("flaky connections (docs/online-testing.md)", () => {
     };
     const asleep = replay(SETUP, [...log.events, claim]);
     expect(asleep.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
-    expect(asleep.proof).toEqual({ seats: [B], at: D });
+    expect(asleep.proof).toEqual({ seats: [W, B], at: D });
     // Waiting: A cannot know yet that no message of B's was stamped before D.
     expect(endIsFinal(asleep, holds(W, true, null))).toBe(false);
     expect(endIsFinal(asleep, holds(W, true, D))).toBe(false); // D must be before the horizon
@@ -686,6 +686,45 @@ describe("flaky connections (docs/online-testing.md)", () => {
     expect(woke.clock.left.black).toBe(300_000 - 299_000 + 3_000);
   });
 
+  describe("your own flag, while the friend's earlier frame is still on its way (#74)", () => {
+    // White moves at 1 s: Black's deadline D. Black's line drops; Black's own move, sent when the
+    // line is back, is stamped after D. White's frame stamped before D is still on its way.
+    const D = 301_500;
+    const blackLate = (log: LogBuilder) => log.move(B, D + 3_000, "e7e5", 303_000);
+
+    it("a resignation stamped before the deadline: the flag is not final on Black's own app until White's frames are known", () => {
+      const log = new LogBuilder();
+      log.move(W, 1_000, "e2e4");
+      blackLate(log);
+      const flagged = replay(SETUP, log.events);
+      expect(flagged.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
+      // As Black's own app holds it: its own late move is known, White's frames before D are not.
+      expect(endIsFinal(flagged, holds(B, true, null))).toBe(false);
+      expect(endIsFinal(flagged, holds(B, true, D))).toBe(false);
+      // White's resignation, stamped before D, arrives: the game ended by it (FIDE 5.1.2), not on time.
+      log.add(W, D - 2_000, { type: "resign" });
+      expect(replay(SETUP, log.events).end).toEqual({
+        kind: "over",
+        outcome: { kind: "resignation", winner: "black" },
+      });
+      // Had nothing come before D, the flag is final once the horizon is past it.
+      expect(endIsFinal(flagged, holds(B, true, D + 1))).toBe(true);
+    });
+
+    it("a draw accepted before the deadline: Black's late move does not make its flag final first", () => {
+      const log = new LogBuilder();
+      log.move(W, 1_000, "e2e4");
+      const offer = log.offer(B, 200_000); // Black offers on its own turn; the offer stands
+      blackLate(log);
+      const flagged = replay(SETUP, log.events);
+      expect(flagged.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
+      expect(endIsFinal(flagged, holds(B, true, null))).toBe(false);
+      // White's acceptance, stamped before D, arrives: a draw by agreement (FIDE 9.1.2), not on time.
+      log.add(W, D - 1_000, { type: "drawAccept", offerSeq: offer });
+      expect(replay(SETUP, log.events).end).toEqual({ kind: "over", outcome: { kind: "drawAgreed" } });
+    });
+  });
+
   it("sleep and flag: final once Rust confirms the flagged side sent nothing before the deadline", () => {
     const log = new LogBuilder();
     log.move(W, 1_000, "e2e4");
@@ -693,9 +732,11 @@ describe("flaky connections (docs/online-testing.md)", () => {
     const s = replay(SETUP, log.events);
     expect(s.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
     expect(endIsFinal(s, holds(W, true, 301_501))).toBe(true);
-    // As Black's own app holds it: its own messages are all known; it needs only a settled log.
-    expect(endIsFinal(s, holds(B, true, null))).toBe(true);
-    expect(endIsFinal(s, holds(B, false, null))).toBe(false);
+    // As Black's own app holds it: its own messages are all known, White's only up to the
+    // horizon (a resignation of White's stamped before the deadline could still come, #74).
+    expect(endIsFinal(s, holds(B, true, null))).toBe(false);
+    expect(endIsFinal(s, holds(B, true, 301_501))).toBe(true);
+    expect(endIsFinal(s, holds(B, false, 301_501))).toBe(false);
   });
 
   it("a stamp of our own corrected by the friend's sync: flagged while unconfirmed, on time after", () => {
@@ -723,7 +764,7 @@ describe("flaky connections (docs/online-testing.md)", () => {
     log.move(W, 1_000, "e2e4");
     log.move(B, 301_300, "e7e5", 300_200);
     const s = replay(SETUP, log.events);
-    expect(s.proof).toEqual({ seats: [B], at: 301_300 });
+    expect(s.proof).toEqual({ seats: [W, B], at: 301_300 });
     // As White holds it: Black's move is in, but its stamp must be final and before the horizon.
     expect(endIsFinal(s, holds(W, true, 301_300))).toBe(false);
     expect(endIsFinal(s, holds(W, true, 301_301))).toBe(true);
@@ -967,11 +1008,12 @@ describe("flaky connections (docs/online-testing.md)", () => {
     it("resigning: B's flag fell first by B's stamp; A shows nothing final until B's report", () => {
       const { appA, appB, report } = apps((log) => log.add(B, R, { type: "resign" }), T2);
       // B (receiver's copy T1): the flag fell at T1 + 4.5 s, before the resignation. B's own
-      // flag: final as soon as its log is settled.
+      // flag: final once its log is settled and A's frames are known up to the flag (#74).
       const b = replay(SETUP, appB);
       expect(b.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
-      expect(b.proof).toEqual({ seats: [B], at: T1 + 4_500 });
-      expect(endIsFinal(b, holds(B, true, null))).toBe(true);
+      expect(b.proof).toEqual({ seats: [W, B], at: T1 + 4_500 });
+      expect(endIsFinal(b, holds(B, true, null))).toBe(false);
+      expect(endIsFinal(b, holds(B, true, T1 + 4_501))).toBe(true);
       // A (its own copy T2, not confirmed): a resignation in time. Not final: A's log is not settled.
       const a = replay(SETUP, appA);
       expect(a.end).toEqual({ kind: "over", outcome: { kind: "resignation", winner: "white" } });
@@ -1015,7 +1057,7 @@ describe("flaky connections (docs/online-testing.md)", () => {
     const flagged = withHorizon(s, SETUP, 301_501);
     expect(flagged.end).toEqual({ kind: "over", outcome: { kind: "timeout", winner: "white" } });
     expect(flagged.clock.left.black).toBe(0);
-    expect(flagged.proof).toEqual({ seats: [B], at: 301_500 });
+    expect(flagged.proof).toEqual({ seats: [W, B], at: 301_500 });
     expect(endIsFinal(flagged, holds(W, true, 301_501))).toBe(true);
     // Nothing to decide before White's first move, or after the end.
     expect(withHorizon(replay(SETUP, []), SETUP, 10_000_000).end).toBeNull();

@@ -221,6 +221,7 @@ macro_rules! impolite_rooms {
                 ("moves in the last second", r.last_second),
                 ("moves after zero", r.after_zero),
                 ("resignations as the flag falls", r.resign_at_flag),
+                ("resignations on the friend's turn", r.resign_on_friends_turn),
                 ("going away in a scramble", r.away_in_scramble),
                 ("draw offers with moves", r.offers),
                 ("late accepts", r.accepts),
