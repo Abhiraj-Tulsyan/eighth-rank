@@ -2865,12 +2865,27 @@ impl Session {
         self.chat_refresh(now);
         if self.phase != Phase::Ended && self.is_seated() {
             self.flush(now);
+        } else if self.phase != Phase::Ended && self.save_blocked_until.is_none_or(|t| t <= now) {
+            // Nothing is sent while the line is away, but what changed is saved now, not when
+            // it is back: an action the app closes (or fails) on goes on from the file (#22).
+            self.save_blocked_until = None;
+            self.save_changes();
         }
         if self.phase != Phase::Ended {
             let wake = self.next_wake(now);
             self.out.push(Action::Wake(wake));
         }
         std::mem::take(&mut self.out)
+    }
+
+    /// Saves the session if anything changed since the last save.
+    fn save_changes(&mut self) {
+        if self.dirty && self.saveable() {
+            if let Some(snapshot) = self.snapshot() {
+                self.out.push(Action::Save(Box::new(snapshot)));
+            }
+            self.dirty = false;
+        }
     }
 
     fn flush(&mut self, now: u64) {
@@ -2996,12 +3011,7 @@ impl Session {
         }
         // ...then saved, and only then sent: nothing leaves whose content or
         // acknowledgement is not on disk.
-        if self.dirty && self.saveable() {
-            if let Some(snapshot) = self.snapshot() {
-                self.out.push(Action::Save(Box::new(snapshot)));
-            }
-            self.dirty = false;
-        }
+        self.save_changes();
         self.out.extend(wire);
         if self.phase == Phase::Leaving
             && self

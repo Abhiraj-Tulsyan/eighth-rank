@@ -700,6 +700,18 @@ describe.runIf(ONLINE)("online play between two real apps", () => {
     await findGameExpectingEnd(B, code);
     await waitForText(B.app, "online-join-ended", "This code is not in use. Ask your friend for a new one.");
   }, 180_000);
+
+  it("a reload while a code waits gives the code up: the friend is told, and no game starts unseen (#75)", async () => {
+    online = await startOnline();
+    const { A, B } = online;
+    const code = await createGame(A.app);
+    // F5 in A's window: the new page would never show this code again.
+    await A.app.refresh();
+    await waitForTestId(A.app, "engine-status");
+    await findGameExpectingEnd(B, code);
+    await waitForText(B.app, "online-join-ended", "This code is not in use. Ask your friend for a new one.");
+    expect(await exists(A.app, "online-game")).toBe(false);
+  }, 180_000);
 });
 
 /**

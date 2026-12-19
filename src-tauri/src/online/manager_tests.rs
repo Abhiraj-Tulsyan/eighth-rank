@@ -2973,6 +2973,94 @@ async fn a_late_stop_never_takes_back_a_claim_on_the_game() {
     .await;
 }
 
+/// #12 (its comment): the supervisor's stop that finds no file for a game
+/// that a start or a rename has claimed meanwhile leaves the game to its
+/// claim. Before, it removed the game from the list under the claim.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_finds_no_file_never_removes_a_claimed_game() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, _) = kept_game(&relay, &a, &b).await;
+        std::fs::remove_file(saved::game_path(a.dir.path(), &ia)).unwrap();
+        let life = {
+            let mut g = a.online.inner.lock();
+            let e = g.map.get_mut(&ia).unwrap();
+            e.run = super::Run::Busy;
+            e.life
+        };
+        a.online.inner.stop(&ia, life).await;
+        assert!(
+            matches!(
+                a.online.inner.lock().map.get(&ia).map(|e| &e.run),
+                Some(super::Run::Busy)
+            ),
+            "the claim stays, and so does its game"
+        );
+    })
+    .await;
+}
+
+/// #23: after the window's page reloads, an end that comes before the new
+/// page looks at its games waits for it, as one that ended unseen does, and
+/// the new page takes it once. Before, the end went to the old page's
+/// Channel, gone with that page, and the game was forgotten at once.
+#[tokio::test(start_paused = true)]
+async fn after_a_reload_an_end_waits_for_the_new_page() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let (ia, ib) = start_game(&a, &b).await;
+        let listed =
+            || futures_util::FutureExt::now_or_never(a.online.games(&a.env())).unwrap_or_default();
+        a.online.page_reloaded();
+        b.online.leave(b.env(), &ib).await.unwrap();
+        until("over, kept for the new page", 30_000, || {
+            listed().iter().any(|g| g.id == ia && g.over)
+        })
+        .await;
+        a.resume(&ia).await.unwrap();
+        assert_eq!(ended_of(&a.events_of(&ia)), Some(OnlineEnd::FriendLeft));
+        assert!(
+            !listed().iter().any(|g| g.id == ia),
+            "taken once, then forgotten"
+        );
+    })
+    .await;
+}
+
+/// #75: a reload while a code waits gives the code up, as closing the dialog
+/// and an app restart do: no page would show it any more, so a friend who
+/// enters it must not start a game that plays with nothing on screen.
+#[tokio::test(start_paused = true)]
+async fn a_reload_gives_up_a_code_that_waits() {
+    within("the test", 600_000, async {
+        let relay = MemoryRelay::new();
+        let (a, b) = apps(&relay);
+        let id = a.create(setup()).await.unwrap();
+        let code = code_shown(&a, &id).await;
+        let listed =
+            || futures_util::FutureExt::now_or_never(a.online.games(&a.env())).unwrap_or_default();
+        a.online.page_reloaded();
+        until("given up", 30_000, || !listed().iter().any(|g| g.id == id)).await;
+        // The friend enters it: no game starts on either side.
+        if let Ok(joined) = b.join(code).await {
+            b.wait_game(&joined, "the end of the join", 30_000, |e| {
+                ended_of(e).is_some()
+            })
+            .await;
+            assert!(
+                !b.events_of(&joined)
+                    .iter()
+                    .any(|e| matches!(e, OnlineEvent::Started { .. })),
+                "no game started"
+            );
+        }
+        assert!(listed().is_empty(), "nothing runs on A");
+    })
+    .await;
+}
+
 /// Review 2, item 1: a game that ends while no window has it waits for the
 /// window with what its file held (the window needs it to show the game and
 /// save its result to Games) and holds none of the ten places meanwhile;

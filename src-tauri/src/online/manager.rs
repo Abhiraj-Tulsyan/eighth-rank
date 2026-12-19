@@ -514,12 +514,14 @@ impl Inner {
                 return; // a newer task (a return) is the game now
             }
             // A start or a rename that claimed it meanwhile keeps its claim
-            // (it sets the game back when done): a claim is never taken back.
-            if !matches!(e.run, Run::Busy) {
+            // (it sets the game back when done): a claim is never taken back,
+            // and the game it holds is never removed under it (#12).
+            let claimed = matches!(e.run, Run::Busy);
+            if !claimed {
                 e.run = Run::Kept;
             }
             let sink = e.sink.clone();
-            if !kept {
+            if !kept && !claimed {
                 g.map.remove(id);
             }
             sink
@@ -1026,6 +1028,33 @@ impl Online {
 
     pub async fn send(&self, id: &GameId, message: OnlineMessage) -> Result<SentMessage, String> {
         self.inner.ask(id, |r| Command::Send(message, r)).await?
+    }
+
+    /// The window's page reloaded (F5, Ctrl+R): the old page and its Channels
+    /// are gone, and the new page follows only the games that have a file.
+    /// Every game is marked unseen, so an end that comes before the new page
+    /// attaches waits for it (#23). A game with no file yet (a waiting code,
+    /// a join not yet confirmed) is given up, as closing the dialog and an app
+    /// restart give it up: no page would ever show it (#75).
+    pub fn page_reloaded(&self) {
+        let unseen: Vec<mpsc::Sender<Command>> = {
+            let g = self.inner.lock();
+            g.map
+                .values()
+                .filter_map(|e| {
+                    e.sink.unseen();
+                    match &e.run {
+                        Run::Running { tx } if e.status.get().saved.is_none() => Some(tx.clone()),
+                        _ => None,
+                    }
+                })
+                .collect()
+        };
+        for tx in unseen {
+            let (reply, _) = oneshot::channel();
+            // A full queue or a task already ending: it is going anyway.
+            let _ = tx.try_send(Command::Leave(reply));
+        }
     }
 
     pub async fn accept(&self, id: &GameId) -> Result<(), String> {
