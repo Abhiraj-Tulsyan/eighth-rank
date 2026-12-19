@@ -713,6 +713,179 @@ fn a_copy_that_found_the_friend_away_goes_again_the_moment_the_friend_is_back() 
     agree(&net, 1);
 }
 
+// A copy that reached nobody, or may not have, must not wait for the next
+// quiet sync or its own schedule (8 to 30 s), a clock running meanwhile. Found
+// by an independent review of the fix above; each scenario below failed
+// before (held after 3 to 10 s).
+
+/// How long after `from` app A holds B's frame `seq` (gives up after 60 s).
+fn held_after(net: &mut Net, seq: u64) -> u64 {
+    let mut ms = 0;
+    while ms < 60_000 {
+        if net.apps[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .log(1)
+            .unwrap()
+            .recv_upto()
+            >= seq
+        {
+            break;
+        }
+        net.run_for(10);
+        ms += 10;
+    }
+    ms
+}
+
+/// The relay's stamp on B's frame `seq`, as A's window has it.
+fn stamp_of_b(net: &Net, seq: u64) -> u64 {
+    net.view(0, 1)
+        .unwrap()
+        .iter()
+        .find(|e| e.0 == crate::online::Role::Joiner && e.1 == seq)
+        .and_then(|e| e.2)
+        .expect("A holds B's frame with its stamp")
+}
+
+fn resent(net: &Net, app: usize, seq: u64, why: Option<ResendWhy>) -> usize {
+    net.apps[app]
+        .session
+        .as_ref()
+        .unwrap()
+        .diary()
+        .entries
+        .iter()
+        .filter(|e| {
+            matches!(e.event, DiaryEvent::Resent { seq: s, why: w, .. }
+                if s == seq && why.is_none_or(|why| why == w))
+        })
+        .count()
+}
+
+/// A's line dies without a word: the relay still holds it, so B's copies go
+/// into it and their receipts say A is here. A finds out and comes back 0.2 s
+/// after one of B's copies, on a new connection that replaces the old one with
+/// no word to B. A's gap report came too soon after that copy and was dropped.
+#[test]
+fn a_friend_back_from_a_silent_line_gets_the_move_its_gap_asks_for() {
+    for seed in [71, 72, 73] {
+        let mut net = Net::started(seed, (30, 30));
+        net.send_now(0, mv(0)).unwrap();
+        net.run_for(2_000);
+        net.cut_now(0, 600_000, 600_000);
+        let reply = net.send_now(1, mv(1)).unwrap();
+        let mut waited = 0;
+        while resent(&net, 1, reply.seq, None) == 0 {
+            assert!(waited < 60_000, "B never sent its move again");
+            net.run_for(10);
+            waited += 10;
+        }
+        net.run_for(200);
+        // A's ping finds its line dead now; it reconnects.
+        net.cut_now(0, 600_000, 1);
+        let ms = held_after(&mut net, reply.seq);
+        assert!(
+            ms <= 3_000,
+            "seed {seed}: A held B's move {ms} ms after it came back"
+        );
+        agree(&net, 1);
+    }
+}
+
+/// The same while B moves: A has noticed its dead line and waits out its
+/// first backoff, B's move goes into the old line ("here"), A is back 0.3 to
+/// 0.7 s later.
+#[test]
+fn a_move_into_a_friends_line_that_is_being_replaced_arrives_at_once() {
+    for seed in [71, 72, 73, 74, 75] {
+        let mut net = Net::started(seed, (30, 30));
+        net.send_now(0, mv(0)).unwrap();
+        net.run_for(2_000);
+        net.cut_now(0, 600_000, 5_000);
+        net.run_for(5_100);
+        let reply = net.send_now(1, mv(1)).unwrap();
+        let ms = held_after(&mut net, reply.seq);
+        assert!(
+            ms <= 3_000,
+            "seed {seed}: A held B's move {ms} ms after it was played"
+        );
+        agree(&net, 1);
+    }
+}
+
+/// B's line dies as it moves, before the relay has the move: B reconnects
+/// 0.4 to 0.6 s later and sends it at once, so the relay's stamp (which stops
+/// B's clock) is not seconds late.
+#[test]
+fn a_move_lost_with_its_own_connection_goes_on_the_next_one_and_keeps_its_time() {
+    let mut net = Net::started(72, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    net.cut_now(1, 10, 10);
+    let played = sim::EPOCH + net.now;
+    let reply = net.send_now(1, mv(1)).unwrap();
+    let ms = held_after(&mut net, reply.seq);
+    net.run_for(2_000);
+    let late = stamp_of_b(&net, reply.seq) - played;
+    assert!(
+        ms <= 1_500 && late <= 1_500,
+        "A held B's move after {ms} ms, stamped {late} ms after it was played"
+    );
+    assert!(resent(&net, 1, reply.seq, Some(ResendWhy::Reconnect)) >= 1);
+    agree(&net, 1);
+}
+
+/// The relay restarts 10 ms after B's move left B, before it arrived.
+#[test]
+fn a_move_lost_in_a_relay_restart_keeps_its_time() {
+    for seed in [81, 82, 83] {
+        let mut net = Net::started(seed, (30, 30));
+        net.send_now(0, mv(0)).unwrap();
+        net.run_for(2_000);
+        let played = sim::EPOCH + net.now;
+        let reply = net.send_now(1, mv(1)).unwrap();
+        net.run_for(10);
+        net.restart_relay_now();
+        held_after(&mut net, reply.seq);
+        net.run_for(2_000);
+        let late = stamp_of_b(&net, reply.seq) - played;
+        assert!(
+            late <= 1_500,
+            "seed {seed}: B's move stamped {late} ms after it was played"
+        );
+        agree(&net, 1);
+    }
+}
+
+/// The relay refuses a copy for rate ("send it again later"): it goes again
+/// through the resend pacer, not 8 to 12 s later on its schedule.
+#[test]
+fn a_copy_the_relay_refused_for_rate_goes_again_at_once() {
+    let mut net = Net::started(91, (30, 30));
+    net.send_now(0, mv(0)).unwrap();
+    net.run_for(2_000);
+    let reply = net.send_now(1, mv(1)).unwrap();
+    net.run_for(60);
+    let now = net.now;
+    let text = format!(
+        r#"{{"type":"error","code":"rate","game":1,"seq":{},"now":{}}}"#,
+        reply.seq,
+        sim::EPOCH + now
+    );
+    let actions = net.apps[1]
+        .session
+        .as_mut()
+        .unwrap()
+        .handle(now, Input::Text(text));
+    net.run_actions_for(1, actions);
+    net.run_for(1_000);
+    assert_eq!(resent(&net, 1, reply.seq, Some(ResendWhy::Rate)), 1);
+    net.run_for(5_000);
+    agree(&net, 1);
+}
+
 #[test]
 fn rejected_seat_ticket_only_reports_on_a_live_connection() {
     // A saved board can outlive its room. A rejection after successfully
