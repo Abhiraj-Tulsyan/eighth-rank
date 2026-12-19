@@ -27,7 +27,12 @@ fn canary(round: u64, who: usize) -> u64 {
 }
 
 #[inline(never)]
-fn receive_once(sock: &UdpSocket, timeout_ms: u64, drain: bool) {
+fn receive_once(sock: &UdpSocket, timeout_ms: u64, drain: bool, dead: Option<std::net::SocketAddr>) {
+    // Windows: a datagram to a port nobody listens on comes back as an ICMP
+    // "port unreachable", and the next recvfrom fails with WSAECONNRESET.
+    if let Some(dead) = dead {
+        let _ = sock.send_to(&[1u8; 60], dead);
+    }
     let mut buf = [0u8; 2048];
     let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
     if sock.recv_from(&mut buf).is_ok() && drain {
@@ -40,6 +45,15 @@ fn receive_once(sock: &UdpSocket, timeout_ms: u64, drain: bool) {
 
 fn main() {
     let drain = std::env::args().any(|a| a == "drain");
+    let icmp = std::env::args().any(|a| a == "icmp");
+    let dead = if icmp {
+        let gone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = gone.local_addr().unwrap();
+        drop(gone);
+        Some(addr)
+    } else {
+        None
+    };
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(120);
     let stop = Arc::new(AtomicBool::new(false));
     let corrupt = Arc::new(AtomicU64::new(0));
@@ -53,7 +67,7 @@ fn main() {
         handles.push(std::thread::spawn(move || {
             let mut r = 0u64;
             while !stop.load(Ordering::Relaxed) {
-                receive_once(&sock, 1 + (r % 3), drain);
+                receive_once(&sock, 1 + (r % 3), drain, if r % 2 == 0 { dead } else { None });
                 corrupt.fetch_add(canary(r, who), Ordering::Relaxed);
                 r += 1;
             }
@@ -87,7 +101,7 @@ fn main() {
         let _ = h.join();
     }
     println!(
-        "drain={drain}: {} rounds, {} corrupted words",
+        "drain={drain} icmp={icmp}: {} rounds, {} corrupted words",
         rounds.load(Ordering::Relaxed),
         corrupt.load(Ordering::Relaxed)
     );
