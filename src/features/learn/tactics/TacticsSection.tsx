@@ -227,7 +227,7 @@ function TopicIntro({ topic, part }: { topic: Topic; part: Part }) {
             {topic.example.caption}
           </Text>
           <Text size="sm" c="dimmed" data-testid="tactics-rule">
-            {RULE} the {noun.one}. The puzzles come from lichess, easiest first.
+            {RULE} the {noun.one}. The easiest puzzles come first.
           </Text>
           {standing && (
             <Text size="sm" fw={600} c={done ? "teal" : undefined} data-testid="tactics-standing">

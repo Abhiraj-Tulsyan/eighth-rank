@@ -1,5 +1,5 @@
 /**
- * Puzzles has three tabs: the lichess puzzles; My puzzles (positions from
+ * Puzzles has three tabs: Puzzles (the bundled set); My puzzles (positions from
  * your games, made by the game review), with how many are due today; and
  * Made by you (puzzles you set up yourself, and "New puzzle").
  */
@@ -17,7 +17,7 @@ export function PuzzlesTabList({ phone = false }: { phone?: boolean }) {
     <Tabs value={tab} onChange={(value) => value && useMyPuzzlesStore.getState().setTab(value as PuzzlesTab)}>
       <Tabs.List aria-label="Puzzles" grow>
         <Tabs.Tab value="lichess" className={classes.tab}>
-          {phone ? "Practice" : "Lichess puzzles"}
+          {phone ? "Practice" : "Puzzles"}
         </Tabs.Tab>
         <Tabs.Tab
           value="mine"

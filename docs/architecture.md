@@ -282,7 +282,7 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   so it needs no migration and a round carries on after a restart.
 - **One puzzle player.** `src/features/puzzles/PuzzlePlayer.tsx` (the board, the moves, the
   replies, the hint, the solution, the red tint on a wrong move) is shared by Puzzles →
-  Lichess puzzles, Made by you and Tactics and mates. `TacticsSection` is one of the Learn
+  Puzzles, Made by you and Tactics and mates. `TacticsSection` is one of the Learn
   sections in the menu (`LEARN_SECTIONS` in `LearnPage.tsx`, the route `/learn/tactics`).
   The hint is the Play page's two-step hint (`src/features/game/hint.ts`: the piece, then the
   move as an arrow), again on every move to find. Once a puzzle is over, `PuzzleSteps` lists
