@@ -432,12 +432,12 @@ describe("the Budget with Cloudflare's measure (every 5 minutes, at its alarm)",
     expect(await b.alarm()).toBe(true);
     expect(b.storage.alarm).toBe(T0 + 5 * MIN);
     expect(await b.state()).toMatchObject({ games: 0, verdict: { ok: true } });
-    graphql.invocations = { http: 84_700, hibernation: 2_800, alarm: 0 };
+    graphql.invocations = { http: 84_475, hibernation: 2_800, alarm: 0 };
     vi.setSystemTime(T0 + 5 * MIN);
     expect(await b.alarm()).toBe(true);
-    // 84,840 plus the 150 for the active class and 15 for a new game is over 85,000.
+    // 84,615 plus the 375 for the active class (25 students × 15) and 15 for a new game is over 85,000.
     expect(await b.state()).toMatchObject({
-      cloudflare: { requests: 84_840 },
+      cloudflare: { requests: 84_615 },
       verdict: { ok: false, reason: "requests" },
     });
     expect(await b.call("/start", { session: crypto.randomUUID(), connections: 1 })).toMatchObject({

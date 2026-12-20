@@ -19,7 +19,12 @@ use tokio::sync::mpsc;
 const DISCONNECTED: &str = "The session disconnected. Start or join again.";
 const INVALID: &str = "The session sent an invalid update.";
 const WRONG: &str = "The session code is incorrect. Check it with the teacher.";
-const LIMIT: usize = 10;
+// Students in one class (owner, 2026-12-20). The relay's maximum: the create
+// URL asks for it and the relay sizes the teacher's allowance to match.
+const LIMIT: usize = 25;
+// Score rows in one packet. Worst-case rows fill BODY_LEN at 22, and 0.9.5
+// students accept at most 10, so larger classes send several packets.
+const SCORE_ROWS: usize = 10;
 const MAX_ANNOTATIONS: usize = 12;
 // Bound an unfinished history even if the sender never sends its board.
 // Larger than a legal game of 150 plies between each pawn move or capture.
@@ -128,7 +133,7 @@ pub enum PuzzleData {
         marks: Vec<u16>,
     },
     // A replacement can join mid-round. Keep the same per-packet bound
-    // even when more than ten different seats played over the whole round.
+    // even when more than SCORE_ROWS different seats played over the whole round.
     ScorePart {
         scores: Vec<PuzzleRow>,
     },
@@ -199,7 +204,7 @@ impl PuzzleNotice {
                 | PuzzleData::Recap {
                     scores: Some(scores),
                 } => {
-                    scores.len() <= LIMIT
+                    scores.len() <= SCORE_ROWS
                         && scores.iter().enumerate().all(|(i, &(id, points))| {
                             id > 0
                                 && (-65_535..=10).contains(&points)
@@ -692,7 +697,7 @@ impl Class {
                     "not-found" | "creator-away" => {
                         "Session not found. Check the code with the teacher."
                     }
-                    "busy" => "This session already has ten students.",
+                    "busy" => "This session is full.",
                     "full" => "Online sessions are full for today. Try again tomorrow.",
                     "rate-limited" => "Too many joins. Try again in a minute.",
                     "cancelled" => "The teacher ended the session.",
@@ -765,8 +770,9 @@ impl Class {
                     self.peers.insert(id, peer);
                     return Ok(());
                 }
-                // A group post costs up to ten encrypted copies. Reserve
-                // bandwidth for the board even if the entire class writes.
+                // A group post costs up to LIMIT encrypted copies, so group posts
+                // are paced too. At 25 students a post from everyone in the same
+                // second (625 copies) can hold a board update back about 1.75 s.
                 let now = self.started.elapsed().as_millis() as u64;
                 if !peer.chat.take(now) || (line.to.is_none() && !self.group_chat.take(now)) {
                     out.push(peer.seal(self.code, &Packet::ChatBusy)?);
@@ -1219,8 +1225,14 @@ impl Classroom {
             return Err("Leave the current session first.");
         }
         window.active = Some((id, tx));
+        // Only a new class states its size. The relay keeps it for the room's
+        // life and gives 10 to a create without one (0.9.5 apps).
+        let size = match role {
+            Role::Creator => format!("?students={LIMIT}"),
+            Role::Joiner => String::new(),
+        };
         let link = connector.connect(&format!(
-            "{base}/v{PROTOCOL_VERSION}/{endpoint}/session/{}",
+            "{base}/v{PROTOCOL_VERSION}/{endpoint}/session/{}{size}",
             code.room()
         ));
         let mut class = Class {
@@ -1539,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn ten_separate_channels_follow_the_latest_board_and_each_others_names() {
+    fn a_full_class_of_separate_channels_follows_the_latest_board_and_each_others_names() {
         let mut teacher = app(Role::Creator, "Asha");
         let mut students = vec![];
         let mut out = vec![];
@@ -1555,20 +1567,28 @@ mod tests {
                 assert_eq!(s.position.as_ref(), Some(&board));
             }
         }
-        assert_eq!(teacher.add(11, &mut out), Err(INVALID));
+        // The class holds 25 students (owner). The relay refuses the next
+        // one with "busy" and the teacher never takes a seat past the cap.
+        assert_eq!(students.len(), 25);
+        assert_eq!(teacher.add(LIMIT as u32 + 1, &mut out), Err(INVALID));
+        assert!(out.is_empty());
+        assert_eq!(
+            app(Role::Joiner, "Late").notice(r#"{"type":"error","code":"busy"}"#, &mut out),
+            Err("This session is full.")
+        );
         teacher
-            .notice(r#"{"type":"left","id":10}"#, &mut out)
+            .notice(&format!(r#"{{"type":"left","id":{LIMIT}}}"#), &mut out)
             .unwrap();
         board.flipped = true;
         board.fen = ["QQQQQQQQ"; 8].join("/");
         board.fingerprint = board_hex(&board_of(&board.fen));
         teacher.publish(board.clone(), &mut out).unwrap();
         deliver(&mut students, out);
-        for s in &students[..9] {
+        for s in &students[..LIMIT - 1] {
             assert_eq!(s.people, teacher.people);
             assert_eq!(s.people[&4].as_deref(), Some("Student 4"));
             assert_eq!(s.people[&0].as_deref(), Some("Asha"));
-            assert!(!s.people.contains_key(&10));
+            assert!(!s.people.contains_key(&(LIMIT as u32)));
             assert_eq!(s.position.as_ref(), Some(&board));
         }
     }
@@ -1771,7 +1791,9 @@ mod tests {
         // A 59-ply line can promote each of the 16 pawns once.
         let mut moves = vec!["a7a8q"; 16];
         moves.extend(["b1c3"; 43]);
-        for notice in [review(59), results(LIMIT), solution(moves)] {
+        // 0.9.5 students accept at most ten score rows in one packet.
+        assert_eq!(SCORE_ROWS, 10);
+        for notice in [review(59), results(SCORE_ROWS), solution(moves)] {
             assert!(notice.valid());
             assert!(serde_json::to_vec(&Packet::Puzzle(notice)).unwrap().len() <= BODY_LEN);
         }
@@ -1790,7 +1812,7 @@ mod tests {
         assert!(!solution(vec!["b1c3"; 60]).valid());
         assert!(!solution(vec!["a7a8q"; 59]).valid());
         assert!(!solution(vec!["a7a8x"]).valid());
-        assert!(!results(LIMIT + 1).valid());
+        assert!(!results(SCORE_ROWS + 1).valid());
         for scores in [vec![(0, 0)], vec![(1, -65_536)], vec![(1, 10), (1, 0)]] {
             assert!(
                 !PuzzleNotice {
@@ -2338,8 +2360,9 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         let start = tokio::time::Instant::now();
-        // Same per-teacher burst and refill as the Worker: ten student links.
-        let mut allowance = Pacer::with(0, 200.0, 50.0);
+        // Same per-teacher burst and refill as the Worker for a room created
+        // with ?students=LIMIT: BUCKET_SIZE 20 and 5 per second per student.
+        let mut allowance = Pacer::with(0, 20.0 * LIMIT as f64, 5.0 * LIMIT as f64);
         for sent in 1..=38 * LIMIT {
             let frame = tokio::time::timeout(Duration::from_secs(1), wire.out.recv())
                 .await
@@ -2464,10 +2487,11 @@ mod tests {
         let Some(ClassroomEvent::Created { code }) = rx.recv().await else {
             panic!()
         };
+        // A new class asks the relay for 25 students (owner, 2026-12-20).
         assert_eq!(
             url,
             format!(
-                "ws://local/v2/create/session/{}",
+                "ws://local/v2/create/session/{}?students=25",
                 GameCode::parse(&code).unwrap().room()
             )
         );
@@ -2495,5 +2519,27 @@ mod tests {
             rx.recv().await,
             Some(ClassroomEvent::Ended { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_student_joins_without_stating_a_class_size() {
+        let (tx, mut sockets) = mpsc::unbounded_channel();
+        let room = Classroom::default();
+        let code = GameCode::new(42, 12).unwrap();
+        room.start(
+            room.page(),
+            ClassroomStart {
+                id: 1,
+                code: Some(code.display()),
+                position: position("8/8/8/8/8/8/8/8"),
+            },
+            None,
+            "ws://local",
+            &Local(tx),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let (url, _socket) = sockets.recv().await.unwrap();
+        assert_eq!(url, format!("ws://local/v2/join/session/{}", code.room()));
     }
 }

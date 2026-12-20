@@ -4,10 +4,12 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.9.6] — 2026-12-20
 
 ### Changed
 
+- **Sessions** take up to 25 students (was 10). The teacher and every student need the latest
+  version.
 - The first tab on the Puzzles page is now called **Puzzles**, and Learn → Tactics and mates no
   longer names where its puzzles come from. The Credits page still names the source.
 
@@ -17,6 +19,8 @@ All notable changes are listed here. The format follows
   Back or Last move. Before, a move kept no mark until you stepped back onto it. Once the
   position on the board is analysed, the engine goes on to the positions you skipped, nearest
   first, so the move you are on is marked first (#92).
+- On Android, the first Chess.com sync no longer freezes the screen for a few seconds while it
+  names the openings.
 
 ## [0.9.5] — 2026-12-19
 

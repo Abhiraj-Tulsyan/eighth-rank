@@ -101,6 +101,18 @@ test("the real Rate Limiting binding refuses the 31st connection in a minute (44
   await new App(await relay.open(`/v2/create/${newRoom()}`)).refused("rate-limited");
 });
 
+test("the real SESSION_LIMITER binding lets one address use all 60 join attempts of a class of 25 in a minute (the 61st is the room's 4429)", async () => {
+  const relay = await start();
+  await relay.freshLimitWindow(20_000);
+  const room = newRoom();
+  const teacher = new App(await relay.open(`/v2/create/session/${room}?students=25`));
+  await teacher.json("created");
+  // One lookup, then 59 joins under the class's key: on RATE_LIMITER's 30 the 32nd would be refused.
+  for (let i = 0; i < 25; i++) await new App(await relay.open(`/v2/join/session/${room}`)).json("joined");
+  for (let i = 0; i < 35; i++) await new App(await relay.open(`/v2/join/session/${room}`)).refused("busy");
+  await new App(await relay.open(`/v2/join/session/${room}`)).refused("rate-limited");
+}, 60_000);
+
 test("the day rolls over at 00:00 UTC in the real SQLite storage", async () => {
   // 15 requests a game (wrangler.toml): 85% of 30 (25.5) holds one game, not a second.
   const relay = await start({ bindings: { DAILY_REQUEST_ALLOWANCE: "30" } });

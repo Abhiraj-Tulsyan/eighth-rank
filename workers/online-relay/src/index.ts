@@ -1,10 +1,11 @@
 /**
  * The online-play relay (docs/online-play.md §5; the contract:
  * docs/online-relay-protocol.md). The Worker checks each new connection (path,
- * method, upgrade, per-address limit: /resume has one of its own, protocol
- * version, subprotocol), then hands it to its room's object. All the rest
- * happens in the Room object. Successful session lookups briefly share a rate-limit
- * key by public room number. Only the Room decides who may enter.
+ * method, upgrade, per-address limit: /resume and joins to a class already found
+ * have their own, protocol version, subprotocol), then hands it to its room's
+ * object. All the rest happens in the Room object. Successful session lookups
+ * briefly share a rate-limit key by public room number. Only the Room decides
+ * who may enter.
  *
  * The address is used only in memory, salted and hashed, as the rate limit's
  * key; it is never stored, logged or forwarded. The connection's country
@@ -142,7 +143,7 @@ async function stats(request: Request, env: Env, url: URL): Promise<Response> {
 export function createRelay() {
   let waiting: Stats = {};
   // A cold Worker charges the first lookup to a separate per-address allowance.
-  // Once a session is found, joins use that room's allowance. Never cache misses,
+  // Once a session is found, joins use that room's allowance (SESSION_LIMITER). Never cache misses,
   // addresses or secrets. The Room enforces its own total across all Workers.
   const recentSessions = new Map<string, number>();
 
@@ -182,9 +183,14 @@ export function createRelay() {
       checking.set(room, signal);
     }
     try {
+      // A found class's joins have a limit of their own, so a full class on one
+      // Wi-Fi can use all of its room's join attempts; a lookup keeps the shared
+      // one. Without the SESSION_LIMITER binding: the shared one, same key, counted.
+      let limiter = env.RATE_LIMITER;
+      if (known && env.SESSION_LIMITER) limiter = env.SESSION_LIMITER;
+      else if (known) add(waiting, "errors.noSessionLimiter");
       const key = await limitKey(env, request, known ? `session:${room}` : "session-lookup");
-      if (!(await env.RATE_LIMITER.limit({ key })).success)
-        return refuse("rate-limited", protocol, LIMITED.join);
+      if (!(await limiter.limit({ key })).success) return refuse("rate-limited", protocol, LIMITED.join);
       const response = await env.ROOM.get(env.ROOM.idFromName(`session:${room}`)).fetch(request);
       if (response.status === 404) {
         recentSessions.delete(room);

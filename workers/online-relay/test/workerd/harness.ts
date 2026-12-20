@@ -151,6 +151,13 @@ export async function startWorkerd(
           period: settings.resumeLimit.period as 10 | 60,
         },
       },
+      SESSION_LIMITER: {
+        namespace_id: settings.sessionLimit.namespace,
+        simple: {
+          limit: settings.sessionLimit.limit,
+          period: settings.sessionLimit.period as 10 | 60,
+        },
+      },
     },
     handleStructuredLogs: (log: unknown) => logs.push(log),
     // Cloudflare's request.cf (the relay reads only the country).
@@ -232,7 +239,8 @@ export async function startWorkerd(
     },
     async freshLimitWindow(ms) {
       // Miniflare's limits count in windows aligned to the wall clock (ratelimit-object.worker.ts).
-      const period = Math.max(settings.rateLimit.period, settings.resumeLimit.period) * 1000;
+      const period =
+        Math.max(settings.rateLimit.period, settings.resumeLimit.period, settings.sessionLimit.period) * 1000;
       const left = period - (Date.now() % period);
       if (left < ms) await new Promise((resolve) => setTimeout(resolve, left + 100));
     },

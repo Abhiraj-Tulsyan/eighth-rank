@@ -19,7 +19,7 @@ import type {
 } from "@/lib/bindings";
 import { annotationChange, MAX_ANNOTATIONS, pack, unpack } from "./annotations";
 
-import { MAX_STUDENTS } from "./sessionStore";
+import { SCORE_ROWS } from "./sessionStore";
 
 export const GOALS = [
   "Find the best move",
@@ -224,9 +224,9 @@ export function createPuzzleRoom(link: Link) {
         }
       }
       let start = 0;
-      while (scores.length - start > MAX_STUDENTS) {
-        send(to, { kind: "scorePart", scores: scores.slice(start, start + MAX_STUDENTS) }, round);
-        start += MAX_STUDENTS;
+      while (scores.length - start > SCORE_ROWS) {
+        send(to, { kind: "scorePart", scores: scores.slice(start, start + SCORE_ROWS) }, round);
+        start += SCORE_ROWS;
       }
       send(to, { kind, scores: scores.slice(start) }, round);
     }

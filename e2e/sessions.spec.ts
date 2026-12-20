@@ -258,7 +258,7 @@ test("keeps a copied round and its timer preset when the original is deleted", a
   await expect(page.getByTestId("round-line")).toContainText("Rxe1#");
   await expect(page.getByTestId("board-above")).toContainText("Checkmate — Black wins");
 });
-test("keeps ten tied results in a centred scoreboard and offers another puzzle after review", async ({
+test("keeps 25 tied results in a centred scoreboard and offers another puzzle after review", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 900, height: 600 });
@@ -290,8 +290,8 @@ test("keeps ten tied results in a centred scoreboard and offers another puzzle a
     "Puzzle 1",
     "Session total",
   ]);
-  await expect(dialog.locator("tbody tr")).toHaveCount(10);
-  await expect(dialog.locator("tbody tr td:first-child")).toHaveText(Array(10).fill("1"));
+  await expect(dialog.locator("tbody tr")).toHaveCount(25);
+  await expect(dialog.locator("tbody tr td:first-child")).toHaveText(Array(25).fill("1"));
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -323,7 +323,8 @@ test("keeps code and end icons in the lower right, even with a full class", asyn
   await page.setViewportSize({ width: 900, height: 600 });
   await startSession(page, "/?class=full");
   await mode(page).getByText("Proper mode").click();
-  await expect(page.getByTestId("session-person")).toHaveCount(11);
+  await expect(page.getByTestId("session-person")).toHaveCount(26);
+  await expect(page.getByTestId("session-count")).toHaveText("25 of 25 students");
   const actions = page.getByTestId("session-actions");
   await expect(actions.getByRole("button")).toHaveCount(3);
   const end = actions.getByRole("button", { name: "End session" });
@@ -1125,7 +1126,7 @@ test("Sessions lets the teacher copy the same invitation after closing the dialo
   await expect(page.getByTestId("session-copy-code")).toHaveText("Copied");
   expect(await page.evaluate(() => window.__eighthRankE2e?.copied())).toEqual(["7KQ2-M9XA-3FD8"]);
   await page.getByTestId("session-done").click();
-  await expect(panel(page)).toContainText("0 of 10 students");
+  await expect(panel(page)).toContainText("0 of 25 students");
 });
 
 test("Sessions has its own address and keeps the teacher's position when navigating back", async ({

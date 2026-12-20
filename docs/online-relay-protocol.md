@@ -25,7 +25,7 @@ Conventions:
 wss://relay.8thrank.app/v2/create/<room>
 wss://relay.8thrank.app/v2/join/<room>
 wss://relay.8thrank.app/v2/resume/<room>
-wss://relay.8thrank.app/v2/create/session/<room>
+wss://relay.8thrank.app/v2/create/session/<room>[?students=<1-25>]
 wss://relay.8thrank.app/v2/join/session/<room>
 ```
 
@@ -58,7 +58,9 @@ play online any more:
   is the ticket format, `1`, not the protocol).
 - The relay is only on `relay.8thrank.app` (custom domain; `workers.dev` is off).
   Tests use a local address; the app must take the base URL from one constant.
-- No query string is needed; one is ignored.
+- No query string is needed; one is ignored, except `?students=<1-25>` on a
+  session's create: the class size, 10 without it
+  ([class size and join limits](#class-size-and-join-limits)).
 - `GET /v1/stats` is the owner's read of the daily health numbers
   ([online-relay-stats.md](online-relay-stats.md)); the app never calls it.
 - The headers `x-relay-carry` and `x-relay-country` are the relay's own (the
@@ -95,6 +97,13 @@ from the path whatever its version, so an old app is limited the same way.
 Without the `RESUME_LIMITER` binding, a resume is checked against `RATE_LIMITER`
 under a key of its own (never refused for the missing setting) and counted
 `errors.noResumeLimiter`.
+A join to a class (`/v2/join/session/<room>` with 5 canonical characters,
+`eighth-rank.2` offered and the relay configured) is limited apart, in place of
+the per-address step above: a lookup on `RATE_LIMITER` under a key of its own,
+then `SESSION_LIMITER`, 60 a minute per address and class (its own namespace),
+and its room's limit ([class size and join limits](#class-size-and-join-limits));
+without the `SESSION_LIMITER` binding it is checked against `RATE_LIMITER` under
+the same key and counted `errors.noSessionLimiter`.
 Counts are per Cloudflare location and approximate. A refusal is counted in all
 (`closes.4429`) and by endpoint (`closes.4429.create`, `.join`, `.resume`,
 `.other`; [online-relay-stats.md](online-relay-stats.md)). The relay keeps
@@ -437,24 +446,23 @@ Examples:
 ### 5.5 Teaching sessions
 
 The two `/session/` paths use the same subprotocol and five public code
-symbols as games. Creation follows the ordinary connection limit. Each room
-limits join attempts across all Workers. To let classes on shared Wi-Fi join
-separately, each Worker remembers up to 1,024 public room numbers for one
-minute after lookup. A new lookup uses a separate per-address allowance.
-When a class joins at once, other requests on that Worker wait up to a
-second for the first lookup of that number. A recently found room has its
-own address key. Each unknown lookup still counts against the address limit.
-Different Worker instances may each need a first lookup. These hints affect
-rate limiting only. The Worker prefixes the Room object's name
-with `session:` so that the two room kinds can use the same five symbols
-independently. Each session has one teacher and up to ten student connections.
-The teacher starts with `created` and keeps the same code while connected.
+symbols as games. The Worker prefixes the Room object's name with `session:`
+so that the two room kinds can use the same five symbols independently. Each
+session has one teacher and up to 25 student connections (owner, 2026-12-20;
+ten before): the teacher's app asks for its class size when it creates the
+session, and every join is limited by its address and by its room
+([class size and join limits](#class-size-and-join-limits), at the end of
+this section). The teacher starts with `created` and keeps the same code while
+connected.
 
 - A student gets `joined {id}` and the teacher gets `join {id}`. The teacher is
   0. Positive student numbers increase on each join, including a return.
   An occupied place is freed by leaving or failing the exchange. The room
-  accepts at most 30 attempts per minute. It checks for unfinished exchanges
-  older than a minute and sessions at least 12 hours old on subsequent activity.
+  accepts at most 2 × its class size + 10 join attempts per minute (60 for
+  25 students, 30 for ten), so a full class on one Wi-Fi can retry
+  ([join limits](#class-size-and-join-limits)). It checks
+  for unfinished exchanges older than a minute and sessions at least 12 hours
+  old on subsequent activity.
 - Each binary message starts with the student's big-endian `u32` number.
   The rest is a protocol 2 handshake (attempt 1) or sealed frame (588 bytes,
   game number equal to the student number). The relay checks direction and
@@ -538,7 +546,9 @@ The teacher starts with `created` and keeps the same code while connected.
   Changing the step clears the marks. Revealing a past solution leaves the
   active puzzle and score visibility unchanged.
 - **Publish scores** sends up to ten `[seat, points]` pairs for a completed
-  round, even if a newer puzzle is live. Only the teacher keeps the class
+  round, even if a newer puzzle is live. A larger class gets its rows in
+  several messages of up to ten: `ScorePart` messages, then the `Results` (or
+  `Recap`) that completes the round. Only the teacher keeps the class
   breakdown of results, attempts, mistakes, hints and solve times. Both
   publication and late-join messages reject rows containing extra fields.
   Names come from the roster. A late join receives a `Recap` per completed
@@ -568,16 +578,75 @@ The teacher starts with `created` and keeps the same code while connected.
   after the position arrives. When two lines reach the same position with the
   same last move, the teacher explicitly clears any old marks on a jump.
   Students never send drawings.
-- The teacher's socket has an allowance of 200 messages and regains 50 per
-  second. Each student socket has 20 and regains 5 per second. Exceeding the
-  allowance closes that socket. The teacher's app uses Online's rate control
-  for all outgoing messages, allowing 180 immediately and 40 per second after
-  that. Student apps use the same rate control with 18 immediately and 4
-  per second after that. One board or drawing update to ten students uses ten messages.
+- The teacher's socket has an allowance of 20 messages for each student its
+  class can hold and regains 5 for each per second: 500 and 125 per second
+  for 25 students (200 and 50 for ten). Each student socket has 20 and
+  regains 5 per second. Exceeding the allowance closes that socket. The
+  teacher's app uses Online's rate control for all outgoing messages,
+  allowing 450 immediately and 100 per second after that (18 and 4 for each
+  of 25 students). Student apps use the same rate control with 18
+  immediately and 4 per second after that. One board or drawing update to
+  25 students uses 25 messages.
 - When a student leaves, the relay sends `left {id}` to the teacher. A new join
   gets a fresh key and the latest board. Losing the teacher closes the session.
   A student who loses the connection may join again with the same code while
   the teacher remains connected. There is no persisted board or resume ticket.
+
+#### Class size and join limits
+
+**Class size.** The teacher's app asks for it when it creates the session:
+`/v2/create/session/<room>?students=25`. A whole number from 1 to 25 is kept
+for the room's life, in the teacher's socket attachment (§9); a create without
+it, or with any other value, gets 10, the size 0.9.5 apps expect. A class that
+a relay from before 2026-12-20 created keeps no size and holds ten. A join to a
+full class is refused with `busy` (4423). Joins carry no parameter.
+
+**Join limits.** A join passes the address's limit (in the Worker) and then the
+room's; either refuses it with `rate-limited` (4429).
+
+- **The room's:** at most 2 × the class size + 10 join attempts a minute from
+  all addresses together (60 for 25 students, 30 for ten). Every join that
+  reaches the room counts, whether it gets in or is refused (`busy`,
+  `rate-limited`). The minute starts at the create, and again at the first
+  connection a minute or more after the last start.
+- **The address's**, checked by the Worker before the room under a salted
+  SHA-256 of the address (per Cloudflare location and approximate, as in §1):
+  - A join to a class that this Worker has not found in the last minute is a
+    *lookup*: `RATE_LIMITER`, 30 a minute, on one counter for all of the
+    address's lookups, apart from its games' `/create` and `/join`. A code not
+    in use (4404) is never remembered, so every try with it is a lookup.
+  - A join to a class that this Worker found in the last minute (a join of it
+    reached the room in the last minute, whatever the answer):
+    `SESSION_LIMITER`, **60 a minute for that address and that class**, a
+    binding with a namespace of its own (its own counters).
+  - The teacher's create counts on the address's limit of `/create` and `/join`
+    (`RATE_LIMITER`, 30 a minute, §1), as a game's does.
+
+  Each Worker remembers up to 1,024 classes, never a code that was not found.
+  When a class joins at once, other joins on that Worker wait up to a second
+  for the first lookup of that class. Different Worker instances may each need
+  a first lookup. These hints affect rate limiting only: only the room decides
+  who may enter.
+
+**What one address can do** (a whole class on one school Wi-Fi, one Worker):
+the first join of a class is a lookup and the next ones count on
+`SESSION_LIMITER`, so the room's limit decides. A class of 25: 25 students get
+in and 35 more attempts may follow in the same minute (students coming back,
+or retrying and told `busy` while the class is full); the 61st attempt is
+refused 4429 by the room. A class of ten: 30 attempts, then the room refuses.
+The address keeps its other limits untouched: 30 game connections a minute
+(the teacher's create is one of them) and 30 lookups (the class's first join is
+one of them). Without the `SESSION_LIMITER` binding (a setting forgotten), joins
+to a found class are checked against `RATE_LIMITER` under the same key and
+counted `errors.noSessionLimiter`: about 31 attempts a minute from one address
+(the lookup and 30 more).
+
+**Rollout.** Deploy the relay before releasing the app that asks for 25: a
+0.9.5 teacher asks for no size and gets ten on either relay, and classes
+created before the deploy keep ten. Once an app that asks for 25 is published,
+never roll the relay back to a version from before this one: a relay from
+before ignores the size, holds every class to ten and gives the teacher's
+socket the allowance for ten, below what the new app sends at once.
 
 ## 6. The budget
 
@@ -587,8 +656,12 @@ games still running and for this new game ≥ 85% of `DAILY_REQUEST_ALLOWANCE`
 (100,000; owner, 2026-12-15). Requests are the only limit: the number of games
 is not capped (owner, 2026-12-15; until then at most `DAILY_GAME_CAP`, 5,000).
 
-At session creation the budget reserves ten game estimates, one per possible
-student, including when the teacher is alone. The same reserve counts toward
+At session creation the budget reserves 25 game estimates, one per possible
+student, including when the teacher is alone and whatever class size the
+teacher asked for: 25 × 15 = 375 requests at `GAME_REQUEST_ESTIMATE` 15 (ten
+estimates, 150 requests, before 2026-12-20). As a rough estimate, 85% of
+100,000 requests holds about 226 such reserves at once with no games running
+and nothing used yet (about 566 at ten). The same reserve counts toward
 future game and session admissions. Each reservation has a random lease ID
 and expires after 12 hours. It survives UTC midnight and is released by the
 teacher's final report. Reports run on the existing background queue. Session connections and messages count toward usage
@@ -642,7 +715,7 @@ without a close is `rate` (§2).
 | 4423 | `busy` | `/join` while another join is in progress | "Someone is joining this game right now." |
 | 4424 | `started` | `/join` after the game started | "This game has already started." |
 | 4426 | `version` | any `/v<n>/` other than `v2` (`v1`, 0.6.0's, too) | "Update to play online" |
-| 4429 | `rate-limited` | more than 30 new connections a minute to `/create` and `/join`, or more than 120 to `/resume`, from the address (§1) | "Too many attempts from your network. Try again in a minute." |
+| 4429 | `rate-limited` | more than 30 new connections a minute to `/create` and `/join`, or more than 120 to `/resume`, from the address (§1); a join to a class over its address's or its room's limit ([class size and join limits](#class-size-and-join-limits)) | "Too many attempts from your network. Try again in a minute." |
 | 4500 | `relay-error`, `not-configured` | the relay failed (budget unreachable, a missing secret, an unexpected error) | "The online play server had a problem." Retry later; a game resumes, but the third 4500 within 10 minutes ends it (kept to return to later: "You can return to this game later.") |
 | 4503 | `full` | `/create`, or both seats at `start`, when the budget refuses | "Online play is full for today. It opens again at 00:00 UTC (in 3 h 12 min)." from `opensAt` and `now` |
 
@@ -668,6 +741,12 @@ the app must not count on 1001.
 - Per socket, in its WebSocket attachment (lost when the socket closes): room,
   role, kind (waiting / joining / seat), the session times, join attempts, the
   rate bucket, the last stamp, and request counts not yet reported to the budget.
+- In a teaching session (§5.5), the teacher's attachment also keeps the class
+  size, fixed at create (a class a relay from before 2026-12-20 created has
+  none and holds ten), with the class's budget lease, the next student number
+  and the minute's join attempts; a student's keeps its number, its join time,
+  its rate bucket and whether its exchange finished. Each is gone with its
+  socket, and losing the teacher closes them all.
 - Per socket also: the connection's country (2 letters, for the daily count of
   games per country) and counts not yet reported; all gone with the socket.
 - Per seat in a voice call, also in its attachment: the call's tag, its SFU

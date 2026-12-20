@@ -7,7 +7,7 @@
 <p align="center">
   Learn the rules, play Stockfish at eight levels and practise with 250,000+ puzzles offline.<br/>
   Review your games with a coach that explains mistakes in plain language.<br/>
-  Teach up to ten students in <b>Sessions</b> with a shared chessboard, private puzzles and text chat.<br/>
+  Teach up to 25 students in <b>Sessions</b> with a shared chessboard, private puzzles and text chat.<br/>
   No account, ads or subscription.
 </p>
 

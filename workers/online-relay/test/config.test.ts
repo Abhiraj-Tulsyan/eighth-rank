@@ -2,7 +2,8 @@
  * wrangler.toml as the owner decided it (design §5, §14; decisions 4 and 5):
  * the custom domain only, no logs, the numbers of the budget, no secret in the
  * file, SQLite-backed objects, and the per-address limits (multi-game design
- * §7: /resume apart, 120 a minute; /create and /join 30).
+ * §7: /resume apart, 120 a minute; /create and /join 30; joins to a class
+ * already found apart, 60: protocol §5.5).
  */
 
 import { readFileSync } from "node:fs";
@@ -11,7 +12,7 @@ import { describe, expect, test } from "vitest";
 import * as relay from "../src/index";
 import { wranglerSettings } from "./wrangler";
 
-const { toml, vars, rateLimit, resumeLimit, rateLimits } = wranglerSettings();
+const { toml, vars, rateLimit, resumeLimit, sessionLimit, rateLimits } = wranglerSettings();
 const errorRelay = readFileSync(join(process.cwd(), "workers", "error-reports", "wrangler.toml"), "utf8");
 /** The settings, without comments. */
 const settings = toml.replace(/#.*$/gm, "");
@@ -87,8 +88,18 @@ describe("wrangler.toml", () => {
     const errorNamespace = /namespace_id = "(\d+)"/.exec(errorRelay)?.[1];
     expect(resumeLimit.namespace).toMatch(/^\d+$/);
     expect(new Set([resumeLimit.namespace, rateLimit.namespace, errorNamespace]).size).toBe(3);
-    // The two bindings, and nothing else.
-    expect(Object.keys(rateLimits).sort()).toEqual(["RATE_LIMITER", "RESUME_LIMITER"]);
+  });
+
+  test("joins to a class already found: 60 a minute per address and class, in a namespace of its own", () => {
+    // A class of 25's room takes 2 × 25 + 10 join attempts a minute (src/classroom.ts): one address can use them all.
+    expect(sessionLimit.limit).toBe(60);
+    expect(sessionLimit.period).toBe(60);
+    const errorNamespace = /namespace_id = "(\d+)"/.exec(errorRelay)?.[1];
+    expect(sessionLimit.namespace).toMatch(/^\d+$/);
+    const namespaces = [rateLimit.namespace, resumeLimit.namespace, sessionLimit.namespace, errorNamespace];
+    expect(new Set(namespaces).size).toBe(4);
+    // The three bindings, and nothing else.
+    expect(Object.keys(rateLimits).sort()).toEqual(["RATE_LIMITER", "RESUME_LIMITER", "SESSION_LIMITER"]);
   });
 
   // A room busy past the deferred update's 5 minutes is the only one a deploy disconnects (README, "Deploys").

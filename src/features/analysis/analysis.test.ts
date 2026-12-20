@@ -587,6 +587,24 @@ describe("move feedback on the analysis board", () => {
     expect(transports).toHaveLength(1);
   });
 
+  it("shows a position's lines again when the reader steps back to it before the next one finished", async () => {
+    start({
+      transport: () => {
+        const t = new FakeEngineTransport({ thinkMs: 40 });
+        transports.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    const first = showLine(1);
+    await vi.waitFor(() => expect(analysis()).toMatchObject({ fen: currentFen(first), finished: true }));
+    const second = showLine(2);
+    await vi.waitFor(() => expect(analysis().fen).toBe(currentFen(second)), { interval: 2 });
+    showLine(1); // back, before the second position's search finished
+    await vi.waitFor(() => expect(analysis()).toMatchObject({ fen: currentFen(first), finished: true }));
+    expect(analysis().lines.length).toBeGreaterThan(0);
+  });
+
   it("searches only the shown position when move feedback is off", async () => {
     settings({ showMoveFeedback: false });
     start();

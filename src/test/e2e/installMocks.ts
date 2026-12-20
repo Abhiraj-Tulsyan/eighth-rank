@@ -77,6 +77,7 @@ import {
   type UserReportKind,
   type UserReportOutcome,
 } from "@/features/report/userReports";
+import { MAX_STUDENTS } from "@/features/sessions/sessionStore";
 import { setAudioBackend } from "@/features/sound/player";
 import { setStartDecoder } from "@/features/sound/soundCheck";
 import { BUILT_IN_SOUNDS } from "@/features/sound/sounds";
@@ -377,7 +378,7 @@ export function installE2eMocks(): void {
       if (joining) people.push({ id: 1, name: "Ravi" });
       else if (params.get("class") === "two") people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Meera" });
       if (!joining && params.get("class") === "full") {
-        for (let id = 1; id <= 10; id++) people.push({ id, name: `Student ${id}` });
+        for (let id = 1; id <= MAX_STUDENTS; id++) people.push({ id, name: `Student ${id}` });
       }
       const longLine = params.get("class") === "long-line";
       if (joining && (longLine || params.get("class") === "line")) {

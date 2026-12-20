@@ -64,7 +64,8 @@ tag = "v1"
 new_sqlite_classes = ["Room", "Budget"]
 
 # 30 new connections a minute from one address to /create and /join, keyed by a
-# salted hash of it.
+# salted hash of it (a teacher's create is one of them). Joins that look up a
+# class the Worker has not found yet: 30 a minute too, on a key of their own.
 [[ratelimits]]
 name = "RATE_LIMITER"
 # Any number not used by another rate limit in the account (the error relay uses 1001).
@@ -84,4 +85,18 @@ namespace_id = "1003"
 
   [ratelimits.simple]
   limit = 120
+  period = 60
+
+# 60 joins a minute from one address to one class (a teaching session) that the
+# Worker found in the last minute, keyed by a salted hash of the address and the
+# class: a limit of its own, so a class of 25 on one Wi-Fi can use all of its
+# room's join attempts (2 x 25 + 10 a minute, src/classroom.ts) and the limit of
+# games stays 30 (protocol §5.5). A class's first lookup stays on RATE_LIMITER.
+[[ratelimits]]
+name = "SESSION_LIMITER"
+# Its own counters: not shared with RATE_LIMITER (1002), RESUME_LIMITER (1003) or the error relay (1001).
+namespace_id = "1004"
+
+  [ratelimits.simple]
+  limit = 60
   period = 60

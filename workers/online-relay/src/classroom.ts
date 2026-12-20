@@ -1,5 +1,5 @@
 /**
- * A teacher and up to ten students, in a separate Room namespace. Per-student
+ * A teacher and up to STUDENTS students, in a separate Room namespace. Per-student
  * encryption stays in the apps. The first four bytes route a sealed frame or
  * handshake between this student and the teacher. Seat numbers are never reused
  * within a class, including after a student leaves and rejoins.
@@ -23,7 +23,17 @@ import {
   trySend,
 } from "./protocol";
 
-export const STUDENTS = 10;
+/** The most students a class may hold (owner, 2026-12-20; ten before). */
+export const STUDENTS = 25;
+/** A create that asks for no class size, or not 1..STUDENTS, holds ten: what 0.9.5 apps expect. */
+const DEFAULT_STUDENTS = 10;
+/** Join attempts a class takes a minute from all addresses: room for the whole class to retry. */
+const joinAttempts = (cap: number) => 2 * cap + 10;
+/** The class size a create asks for (`?students=`): a whole number 1..STUDENTS, else DEFAULT_STUDENTS. */
+function classSize(asked: string | null): number {
+  const n = Number(asked);
+  return /^[1-9][0-9]*$/.test(asked ?? "") && n <= STUDENTS ? n : DEFAULT_STUDENTS;
+}
 export const SESSION_PATH = /^\/v2\/(create|join)\/session\/([A-Z0-9]{5})$/;
 interface Seat {
   kind: "session";
@@ -35,6 +45,8 @@ interface Seat {
   filled: number;
 }
 interface Host extends Seat {
+  /** The class size, fixed at create. Absent in a class an earlier relay created (ten), which a deploy leaves running. */
+  cap?: number;
   lease: string;
   next: number;
   window: number;
@@ -47,6 +59,7 @@ function seat(ws: RelaySocket) {
   const value = ws.deserializeAttachment() as Seat | null;
   return value?.kind === "session" ? value : null;
 }
+const capOf = (host: Host) => host.cap ?? DEFAULT_STUDENTS;
 interface Usage {
   session: string;
   connections: number;
@@ -90,7 +103,7 @@ export class Classroom {
       if (!s.ready && now - s.since >= MINUTE) await this.close(ws, "timeout");
     }
   }
-  async connect(create: boolean): Promise<Response> {
+  async connect(create: boolean, students: string | null): Promise<Response> {
     await this.expire();
     const host = this.host();
     const now = Date.now();
@@ -114,8 +127,8 @@ export class Classroom {
       if (!create) h.attempts++;
       host.ws.serializeAttachment(h);
       if (create) return deny("in-use");
-      if (h.attempts > 30) return deny("rate-limited");
-      if (this.members().length > STUDENTS) return deny("busy");
+      if (h.attempts > joinAttempts(capOf(h))) return deny("rate-limited");
+      if (this.members().length > capOf(h)) return deny("busy");
       s.id = ++h.next;
       host.ws.serializeAttachment(h);
     } else {
@@ -123,7 +136,9 @@ export class Classroom {
       if (!create) return new Response(null, { status: 404 });
       const lease = crypto.randomUUID();
       if (!(await this.reserve({ session: lease, connections: 1 })).ok) return deny("full");
+      const cap = classSize(students);
       Object.assign(s, {
+        cap,
         lease,
         next: 0,
         window: now,
@@ -131,7 +146,7 @@ export class Classroom {
         reported: now,
         connections: 0,
         messages: 0,
-        tokens: BUCKET_SIZE * STUDENTS,
+        tokens: BUCKET_SIZE * cap,
       });
     }
     const pair = new WebSocketPair();
@@ -157,7 +172,7 @@ export class Classroom {
     host.s.messages++;
     if (now - host.s.reported >= REPORT_EVERY_MS) this.report(host.s, false);
     host.ws.serializeAttachment(host.s);
-    refillBucket(s, now, s.id === 0 ? STUDENTS : 1);
+    refillBucket(s, now, s.id === 0 ? capOf(host.s) : 1);
     s.tokens--;
     if (s.tokens < 0) return this.close(ws, "too-fast");
     ws.serializeAttachment(s);

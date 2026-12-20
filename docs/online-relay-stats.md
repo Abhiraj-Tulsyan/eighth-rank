@@ -73,7 +73,7 @@ number it keeps, how they are counted, and how to read them.
 | `resumes.replaced` | old connections replaced by a resume (4001) |
 | `closes.1000`, `closes.1001`, `closes.1005`, `closes.1006`, `closes.other` | sockets closed by the app or the network, by code (1000 also when the relay closes after `cancel` or `failed`) |
 | `closes.4001`, `closes.4400`, `closes.4401`, `closes.4402`, `closes.4403`, `closes.4404`, `closes.4408`, `closes.4409`, `closes.4410`, `closes.4423`, `closes.4424`, `closes.4426`, `closes.4429`, `closes.4500`, `closes.4503` | sockets the relay closed or refused, by code (the table in docs/online-relay-protocol.md §7) |
-| `closes.4429.create`, `closes.4429.join`, `closes.4429.resume`, `closes.4429.other` | of `closes.4429`, by the endpoint the per-address limit refused: `/create` and `/join` share a limit of 30 a minute, `/resume` has its own of 120 (so reconnects of several games at once are not refused); `other` is any other path (on the limit of create and join). They add up to `closes.4429`; days before this split was deployed have only the total. A `closes.4429.resume` above 0 means some network reconnected more than 120 times in a minute. |
+| `closes.4429.create`, `closes.4429.join`, `closes.4429.resume`, `closes.4429.other` | of `closes.4429`, by the endpoint the per-address limit refused: `/create` and `/join` share a limit of 30 a minute, `/resume` has its own of 120 (so reconnects of several games at once are not refused); `other` is any other path (on the limit of create and join). A join to a class that the Worker refuses for its address counts as `join` too; a refusal by the class's own limit of join attempts is not counted ([online-relay-protocol.md](online-relay-protocol.md#class-size-and-join-limits)). They add up to `closes.4429`; days before this split was deployed have only the total. A `closes.4429.resume` above 0 means some network reconnected more than 120 times in a minute. |
 | **Frames** | |
 | `frames.handshake` | handshake frames forwarded |
 | `frames.late` | a creator's handshake frames, `start` or `failed` for a join attempt that had just ended (dropped quietly) |
@@ -110,6 +110,7 @@ number it keeps, how they are counted, and how to read them.
 | `errors.analytics`, `errors.analyticsTimeout` | Cloudflare's GraphQL Analytics API refused a question or gave an answer that is not the totals (errors, another shape), or gave none in 10 s; counted per question (two at each measure: the voice egress and the day's requests): the relay's own counts decide until a fresh measure |
 | `errors.badSetting` | only one of `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` is set, or one is not valid (counted at each 5-minute measure; the meter alone decides) |
 | `errors.noResumeLimiter` | a resume checked against `RATE_LIMITER` (under a key of its own) because the `RESUME_LIMITER` binding is missing: games in play still come back, at that limit; add the binding (`wrangler.toml`) |
+| `errors.noSessionLimiter` | a join to a class the Worker already found checked against `RATE_LIMITER` (30 a minute, under the class's key) because the `SESSION_LIMITER` binding is missing: one address then gets about 31 join attempts a minute to a class (a lookup and 30 more), fewer than the 60 a class of 25 takes; add the binding (`wrangler.toml`) |
 
 ## Reading them
 
