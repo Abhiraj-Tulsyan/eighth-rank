@@ -56,7 +56,7 @@ import { EvalBar } from "./EvalBar";
 import { type MoveQuality, moveKey, QUALITY_LABEL } from "./moveQuality";
 import { parsePosition } from "./parsePosition";
 import { TreeMoves } from "./TreeMoves";
-import { gameAt, movesTo, newTree, node, ROOT, treeFromGame } from "./tree";
+import { continuation, gameAt, movesTo, newTree, node, ROOT, treeFromGame } from "./tree";
 
 const ROLE_LETTER: Record<Role, string> = {
   queen: "q",
@@ -234,7 +234,10 @@ export function AnalysisBoardPage({
   const pos = useMemo(() => positionFromFen(here.fen), [here.fen]);
   const ended = gameOutcome(pos);
 
-  useEngineHelp(true, node(tree, ROOT).fen, movesTo(tree, current), here.fen);
+  // Every move of the line on the board gets its mark, even ones stepped past quickly (#92).
+  const shown = movesTo(tree, current);
+  const judgeLine = [...shown, ...continuation(tree, current).map((id) => node(tree, id).move?.uci ?? "")];
+  useEngineHelp(true, node(tree, ROOT).fen, shown, here.fen, undefined, undefined, judgeLine);
 
   // "Analyse" from the Games page: open that game, then drop it from the address.
   useEffect(() => {

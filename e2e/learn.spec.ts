@@ -162,7 +162,8 @@ test.describe("learn: openings", () => {
     await openRuyLopez(page);
     await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
-    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bb5");
+    // The move by its name: Analysis may already show its mark (★ …) next to it (#92).
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveAccessibleName("Bb5");
   });
 });
 
@@ -194,7 +195,7 @@ test.describe("learn: endgames", () => {
     await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     await expect(page.locator('[aria-label="Moves"]')).toContainText(played[0] ?? "");
-    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText(played[1] ?? "");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveAccessibleName(played[1] ?? "");
   });
 
   test("a draw position counts the moves, and the computer starts when it has the move", async ({ page }) => {
@@ -222,9 +223,9 @@ test.describe("learn: World Championship games", () => {
     await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
     await page.getByRole("button", { name: "Analyse" }).click();
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
-    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("d5");
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveAccessibleName("d5");
     await page.keyboard.press("End");
-    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Bf4"); // 46...Bf4, 0-1
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveAccessibleName("Bf4"); // 46...Bf4, 0-1
   });
 });
 

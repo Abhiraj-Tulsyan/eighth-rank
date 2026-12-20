@@ -216,7 +216,8 @@ export function moveKey(fenBefore: string, uci: string): string {
   return `${positionKey(fenBefore)}|${uci}`;
 }
 
-function settled(e: PositionEval | undefined, judgeDepth: number): e is PositionEval {
+/** The position was searched deeply enough (or to the end) for its moves to be judged. */
+export function settled(e: PositionEval | undefined, judgeDepth: number): e is PositionEval {
   return e !== undefined && (e.final === true || e.depth >= judgeDepth);
 }
 

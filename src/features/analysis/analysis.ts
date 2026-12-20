@@ -17,12 +17,15 @@ import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { onTestReset } from "@/lib/resettable";
 import {
+  JUDGE_DEPTH,
   MIN_JUDGE_DEPTH,
   type MoveQuality,
   moveFeedbackEnabled,
+  moveKey,
   newJudgements,
   type PositionEval,
   positionKey,
+  settled,
 } from "./moveQuality";
 
 /** A hint is shown once the search is at least this deep (or finished). */
@@ -53,7 +56,19 @@ interface AnalysisState {
    * It takes precedence over the game on the Play page.
    */
   // A fixed-depth board collects its own feedback, independent of Play.
-  board: { startFen: string; moves: string[]; fen: string; multiPv?: number; depth?: number } | null;
+  board: {
+    startFen: string;
+    moves: string[];
+    fen: string;
+    multiPv?: number;
+    depth?: number;
+    /**
+     * The whole line whose moves get feedback: `moves`, then what follows on the board.
+     * Positions of it that were never searched deeply enough while shown (skipped by
+     * quick steps) are searched after the shown one.
+     */
+    judge?: string[];
+  } | null;
   /** The engine's view of each position of this game (for move feedback), by positionKey. */
   evals: Record<string, PositionEval>;
   /** How good each move of this game was, by moveKey. Decided once, then never changed. */
@@ -109,7 +124,7 @@ function analysisBoardGame(): Game | null {
   if (!board || board.depth !== undefined) return null;
   if (boardLine.board !== board) {
     let game: Game | null = newGame(board.startFen);
-    for (const uci of board.moves) game = game && playUci(game, uci, "fide");
+    for (const uci of board.judge ?? board.moves) game = game && playUci(game, uci, "fide");
     boardLine = { board, game };
   }
   return boardLine.game;
@@ -127,6 +142,37 @@ function judgeReadyMoves(): void {
   if (Object.keys(found).length > 0) {
     useAnalysisStore.setState((s) => ({ judgements: { ...s.judgements, ...found } }));
   }
+}
+
+/**
+ * A position of the analysis board's line that a move's mark still waits for: one
+ * that was never searched deeply enough because the reader stepped past it. The
+ * nearest to the shown position comes first, the one before it first of all, so
+ * the move on the board is marked next. `done` holds positions already searched.
+ */
+function unsettledPosition(
+  done: ReadonlySet<string>,
+): { startFen: string; moves: string[]; fen: string } | null {
+  const { board, evals, judgements } = useAnalysisStore.getState();
+  if (!board?.judge || !moveFeedbackEnabled(useSettingsStore.getState().settings)) return null;
+  const line = analysisBoardGame();
+  if (!line) return null;
+  const fens = [line.startFen, ...line.moves.map((m) => m.fenAfter)];
+  const needed = new Set<number>();
+  line.moves.forEach((move, i) => {
+    if (moveKey(fens[i] ?? "", move.uci) in judgements) return;
+    needed.add(i);
+    needed.add(i + 1);
+  });
+  const here = board.moves.length;
+  const order = [...needed].sort((a, b) => Math.abs(a - here) - Math.abs(b - here) || a - b);
+  for (const i of order) {
+    const fen = fens[i] ?? "";
+    const key = positionKey(fen);
+    if (done.has(key) || settled(evals[key], JUDGE_DEPTH) || positionFromFen(fen).isEnd()) continue;
+    return { startFen: line.startFen, moves: line.moves.slice(0, i).map((m) => m.uci), fen };
+  }
+  return null;
 }
 
 /** Lines in SAN from `fen`, up to `max` moves (stops at anything illegal). */
@@ -257,13 +303,18 @@ export function useEngineHelp(
   fen: string,
   multiPv?: number,
   depth?: number,
+  /** The whole line to mark (see `board.judge`), when every move of it should get feedback. */
+  judge?: readonly string[],
 ) {
   const line = moves.join(" ");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the line's text stands for its moves
+  const judgeLine = judge?.join(" ");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the lines' text stands for their moves
   useEffect(() => {
     if (!on) return;
-    useAnalysisStore.setState({ board: { startFen, moves: [...moves], fen, multiPv, depth } });
-  }, [on, startFen, line, fen, multiPv, depth]);
+    useAnalysisStore.setState({
+      board: { startFen, moves: [...moves], fen, multiPv, depth, ...(judge ? { judge: [...judge] } : {}) },
+    });
+  }, [on, startFen, line, fen, multiPv, depth, judgeLine]);
   useEffect(() => {
     if (!on) return;
     const leave = addAnalysisViewer();
@@ -288,6 +339,10 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   let failedEngine: number | null = null;
   let configuredLines = 0;
   let running: { key: string; done: Promise<unknown> } | null = null;
+  /** The shown search that completed, so the engine may go on to positions still waiting for a mark. */
+  let finishedKey: string | null = null;
+  /** Positions searched for a mark already (once each: a search that settles nothing is not repeated). */
+  const searchedForMarks = new Set<string>();
   let busy = false;
   let again = false;
   let stopped = false;
@@ -299,6 +354,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     connection = null;
     connectedEngine = null;
     running = null;
+    finishedKey = null;
     if (c) await c.close().catch(() => undefined);
   }
 
@@ -323,6 +379,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
             if (connection === c) {
               connection = null;
               running = null;
+              finishedKey = null;
               set({ status: "error", error: "The analysis engine stopped unexpectedly." });
             }
           },
@@ -349,7 +406,10 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       return;
     }
 
-    const key = want.target?.key ?? "game over";
+    const shownKey = want.target?.key ?? "game over";
+    // Once the shown position is done, positions skipped by quick steps get their search.
+    const pending = finishedKey === shownKey ? unsettledPosition(searchedForMarks) : null;
+    const key = pending ? `marks|${pending.startFen}|${pending.moves.join(" ")}` : shownKey;
     if (running && running.key === key) return;
     if (running) {
       // A stopped search also emits bestmove. Invalidate it before stop
@@ -359,9 +419,16 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       await connection.stop();
       await previous.done;
     }
+    if (pending) {
+      await searchForMarks(connection, key, pending, Math.min(want.depth, JUDGE_DEPTH));
+      return;
+    }
+    if (finishedKey === shownKey) return;
     if (!want.target) {
       set({ status: "running", lines: [], fen: currentFen(useGameStore.getState().game), finished: true });
       running = { key, done: Promise.resolve() };
+      finishedKey = key;
+      again = true;
       return;
     }
     if (configuredLines !== want.multiPv) {
@@ -391,12 +458,52 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
             recordEval(target.fen, turn, best, true);
           }
           set({ finished: true });
+          finishedKey = target.key;
+          void reconcile();
         },
         (err) => {
           if (running?.key === target.key) set({ status: "error", error: errorMessage(err) });
         },
       );
     running = { key: target.key, done };
+  }
+
+  /**
+   * Searches a position only for move marks, in the background of the shown one:
+   * one line, to the judging depth. The shown position's lines stay on screen.
+   */
+  async function searchForMarks(
+    c: EngineConnection,
+    key: string,
+    target: { startFen: string; moves: string[]; fen: string },
+    depth: number,
+  ): Promise<void> {
+    if (configuredLines !== 1) {
+      await c.configure({ MultiPV: 1 });
+      configuredLines = 1;
+    }
+    if (stopped) return;
+    const turn = positionFromFen(target.fen).turn;
+    let best: InfoLine | undefined;
+    const done = c
+      .analyse({ startFen: target.startFen, moves: target.moves, depth }, (info) => {
+        if (stopped || running?.key !== key) return;
+        recordEval(target.fen, turn, info);
+        if (info.multipv === 1 && info.bound === null) best = info;
+      })
+      .then(
+        () => {
+          if (stopped || running?.key !== key) return;
+          if (best && best.depth >= depth) recordEval(target.fen, turn, best, true);
+          searchedForMarks.add(positionKey(target.fen));
+          running = null;
+          void reconcile();
+        },
+        (err) => {
+          if (running?.key === key) set({ status: "error", error: errorMessage(err) });
+        },
+      );
+    running = { key, done };
   }
 
   async function reconcile(): Promise<void> {
@@ -422,6 +529,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       if (s.gameSerial !== lastSerial) {
         lastSerial = s.gameSerial;
         set({ evals: {}, judgements: {} }); // a different game
+        searchedForMarks.clear();
       }
       if (s.game === lastGame) return;
       lastGame = s.game;

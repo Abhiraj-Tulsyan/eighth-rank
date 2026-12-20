@@ -536,6 +536,21 @@ await exercise("Analysis grades stay beside the correct move", async ({ p, click
   await grades.nth(1).click();
   await expect(p.locator("[data-node][data-current]")).toHaveAttribute("data-node", "e2e4 e7e5");
 });
+await exercise("Analysis marks every move after a jump to the end", async ({ p, click }) => {
+  // #92: positions passed by quick steps were never searched, so their moves stayed unmarked.
+  await click("Analysis");
+  await click("Load");
+  await p.getByLabel("FEN or PGN").fill("1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5");
+  await p.getByRole("dialog").getByRole("button", { name: "Load", exact: true }).click();
+  await expect(p.getByRole("dialog")).toHaveCount(0);
+  await click("Last move");
+  await expect(p.locator("[data-node][data-current]")).toHaveAttribute(
+    "data-node",
+    "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5",
+  );
+  await expect(p.getByTestId("move-quality")).toHaveCount(6, { timeout: 60000 });
+  await shot(p, "11-analysis-jump-marks");
+});
 await exercise(
   "Analysis deletes only the chosen engine continuation",
   async ({ p, click, touch, button }) => {

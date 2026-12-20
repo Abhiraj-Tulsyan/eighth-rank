@@ -183,4 +183,19 @@ test.describe("analysis board", () => {
     await page.getByRole("switch", { name: "Move feedback" }).click({ force: true });
     await expect(marks).toHaveCount(0);
   });
+
+  test("marks every move of a loaded game after a jump straight to its end (#92)", async ({ page }) => {
+    await openAnalysis(page);
+    const dialog = await openAnalysisLoadDialog(page);
+    await dialog.getByLabel("FEN or PGN").fill("1. a3 a5 2. b3 b5 3. c3 c5");
+    await dialog.getByRole("button", { name: "Load" }).click();
+    await expect(dialog).toBeHidden();
+    // Last move skips every position between: none was on the board long enough to be searched.
+    await page.getByRole("button", { name: "Last move" }).click();
+    await expect(current(page)).toHaveAccessibleName("c5");
+    const marks = page.locator('[aria-label="Moves"] [data-testid="move-quality"]');
+    await expect(marks).toHaveCount(6);
+    // The move on the board has its badge too.
+    await expect(page.locator('[data-testid="board"] [data-quality]')).toHaveCount(1);
+  });
 });

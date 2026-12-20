@@ -205,7 +205,8 @@ test.describe("puzzles", () => {
     await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
     // The mate in one: 1... a6 (the opponent's move), then Rb8#, shown at the mate.
     await expect(page.locator('[aria-label="Moves"]')).toContainText("a6");
-    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveText("Rb8#");
+    // By its name: its mark (★ …) may already be shown next to it (#92).
+    await expect(page.locator('[aria-label="Moves"] [data-current]')).toHaveAccessibleName("Rb8#");
     await expect(page.getByTestId("board")).toHaveAttribute("data-orientation", "white");
   });
 
