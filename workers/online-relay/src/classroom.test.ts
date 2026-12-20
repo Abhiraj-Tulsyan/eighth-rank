@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "vitest";
-import { type Link, within } from "../test/client";
-import { setUp, tearDown } from "../test/fakes";
+import { type Link, newRoom, within } from "../test/client";
+import { type ModelRelay, setUp, tearDown } from "../test/fakes";
+import { STUDENTS } from "./classroom";
 import { MINUTE, REPORT_EVERY_MS, ROOM_LIFE_MS } from "./protocol";
 
 afterEach(tearDown);
@@ -18,8 +19,38 @@ function frame(id: number, role: number) {
   new DataView(bytes.buffer).setUint32(8, id);
   return bytes;
 }
+/** A teacher and `size` students on one address: the first `size` joins get in, the next is busy. */
+async function fill(relay: ModelRelay, createPath: string, joinPath: string, size: number) {
+  const teacher = await relay.open(createPath);
+  expect(await control(teacher)).toEqual({ type: "created" });
+  const students: Link[] = [];
+  for (let id = 1; id <= size; id++) {
+    const student = await relay.open(joinPath);
+    students.push(student);
+    expect(await control(student)).toEqual({ type: "joined", id });
+    expect(await control(teacher)).toEqual({ type: "join", id });
+  }
+  expect(await control(await relay.open(joinPath))).toMatchObject({ code: "busy" });
+  return { teacher, students };
+}
+/**
+ * The teacher sends student 1 `frames` updates at one instant and `perSecond`
+ * more a second later: all arrive, and one more closes the teacher.
+ */
+async function burst(relay: ModelRelay, teacher: Link, student: Link, frames: number, perSecond: number) {
+  for (const n of [frames, perSecond]) {
+    for (let i = 0; i < n; i++) teacher.send(frame(1, 0));
+    await relay.settle();
+    for (let i = 0; i < n; i++) expect(await student.next()).toEqual({ kind: "binary", bytes: frame(1, 0) });
+    if (n === frames) await relay.advance(1000);
+  }
+  teacher.send(frame(1, 0));
+  await relay.settle();
+  expect(await control(teacher)).toMatchObject({ type: "error", code: "too-fast" });
+  expect(await control(student)).toMatchObject({ type: "error", code: "cancelled" });
+}
 
-test("a reusable code, ten students, same address, one teacher, hibernation and a seat freed", async () => {
+test("a reusable code, ten students when the create asks for no size (0.9.5), same address, one teacher, hibernation and a seat freed", async () => {
   const relay = setUp();
   expect(await control(await relay.open(join))).toMatchObject({ code: "not-found" });
   const teacher = await relay.open(create);
@@ -54,6 +85,56 @@ test("a reusable code, ten students, same address, one teacher, hibernation and 
   expect(await control(await relay.open(join))).toMatchObject({ code: "not-found" });
 });
 
+test.each([25, 1])(
+  "a teacher's app that asks for a class of %i gets that many students; the next join is busy",
+  async (size) => {
+    const relay = setUp();
+    await fill(relay, `${create}?students=${size}`, join, size);
+  },
+);
+
+test("a class size that is not a whole number from 1 to 25 gets ten, as a create without one", async () => {
+  const relay = setUp();
+  for (const [i, asked] of ["0", "26", "-1", "abc", "2.5", ""].entries()) {
+    await fill(relay, `/v2/create/session/7KQ2${i}?students=${asked}`, `/v2/join/session/7KQ2${i}`, 10);
+  }
+});
+
+test.each([
+  ["ten (no size asked)", "", 200, 50],
+  ["25", "?students=25", 500, 125],
+])(
+  "the teacher of a class of %s may send 20 updates per student at once and 5 a second after",
+  async (_, query, frames, perSecond) => {
+    const relay = setUp();
+    const { teacher, students } = await fill(relay, create + query, join, query ? 25 : 10);
+    await burst(relay, teacher, students[0] as Link, frames, perSecond);
+  },
+);
+
+test("a class an earlier relay created (no size kept) still holds ten, with the teacher's allowance for ten", async () => {
+  const relay = setUp();
+  const teacher = await relay.open(create);
+  await control(teacher);
+  // The relay before 25 kept the same attachment without a size; a deploy leaves its classes running.
+  const host = relay.runtime.rooms
+    .get("session:7KQ2M")
+    ?.sockets.find((s) => (s.deserializeAttachment() as { id?: number } | null)?.id === 0);
+  const kept = host?.deserializeAttachment() as Record<string, unknown>;
+  expect(kept).toHaveProperty("cap", 10);
+  delete kept.cap;
+  host?.serializeAttachment(kept);
+  await relay.hibernate();
+  const students: Link[] = [];
+  for (let id = 1; id <= 10; id++) {
+    students.push(await relay.open(join));
+    expect(await control(students[id - 1] as Link)).toEqual({ type: "joined", id });
+    expect(await control(teacher)).toEqual({ type: "join", id });
+  }
+  expect(await control(await relay.open(join))).toMatchObject({ code: "busy" });
+  await burst(relay, teacher, students[0] as Link, 200, 50);
+});
+
 test("a student cannot address another seat, impersonate a teacher or send controls", async () => {
   const relay = setUp();
   const teacher = await relay.open(create);
@@ -82,15 +163,18 @@ test("a student cannot address another seat, impersonate a teacher or send contr
   expect(await control(student)).toMatchObject({ code: "wrong-code" });
 });
 
-test("room-wide join limit, stale handshakes and expiry", async () => {
+test.each([
+  ["ten (no size asked)", "", 30],
+  ["25", "?students=25", 60],
+])("room-wide join limit for a class of %s, stale handshakes and expiry", async (_, query, attempts) => {
   const relay = setUp();
-  const teacher = await relay.open(create);
+  const teacher = await relay.open(create + query);
   await control(teacher);
   let pending: Link | undefined;
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < attempts; i++) {
     const peer = await relay.open(join, { ip: `192.0.2.${i + 1}` });
     expect((await control(peer)).type).toBe("joined");
-    if (i < 29) peer.close();
+    if (i < attempts - 1) peer.close();
     else pending = peer;
     await relay.settle();
   }
@@ -104,8 +188,67 @@ test("room-wide join limit, stale handshakes and expiry", async () => {
   expect((await relay.budget()).games).toBe(0);
 });
 
-test("each session reserves ten links at admission and releases them together, even across UTC midnight", async () => {
-  const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: "190", GAME_REQUEST_ESTIMATE: "15" } });
+test("a class of 25 on one school Wi-Fi uses all of its room's 60 join attempts in a minute: 25 join, five come back, 29 more retry; the 61st is refused by the room, not the address", async () => {
+  const relay = setUp();
+  // 26 attempts: 25 joined, the next busy.
+  const { teacher, students } = await fill(relay, `${create}?students=25`, join, 25);
+  for (const [i, student] of students.slice(0, 5).entries()) {
+    student.close();
+    await relay.settle();
+    expect(await control(teacher)).toEqual({ type: "left", id: i + 1 });
+    expect(await control(await relay.open(join))).toEqual({ type: "joined", id: 26 + i });
+    expect(await control(teacher)).toEqual({ type: "join", id: 26 + i });
+  }
+  for (let i = 0; i < 29; i++) expect(await control(await relay.open(join))).toMatchObject({ code: "busy" });
+  // 2 × 25 + 10 = 60 attempts reached the room; the next is over the room's limit.
+  expect(await control(await relay.open(join))).toMatchObject({ code: "rate-limited" });
+  // The Worker refused nothing: the address's limit was never reached.
+  expect(relay.runtime.worker.waiting()).toEqual({});
+});
+
+test("a full class's 60 join attempts from one address leave that address's games their 30 connections a minute", async () => {
+  const relay = setUp();
+  await fill(relay, `${create}?students=25`, join, 25);
+  for (let i = 0; i < 34; i++) expect(await control(await relay.open(join))).toMatchObject({ code: "busy" });
+  // After the first join's lookup, all 59 joins were counted by SESSION_LIMITER, under one salted key (the class's).
+  expect(relay.runtime.sessionLimiter.keys).toHaveLength(59);
+  expect(new Set(relay.runtime.sessionLimiter.keys).size).toBe(1);
+  expect(relay.runtime.limiter.keys).not.toContain(relay.runtime.sessionLimiter.keys[0]);
+  // Games' /create and /join: 30 a minute, the teacher's create one of them.
+  for (let i = 0; i < 14; i++)
+    expect(await control(await relay.open(`/v2/create/${newRoom()}`))).toMatchObject({ type: "created" });
+  for (let i = 0; i < 15; i++)
+    expect(await control(await relay.open(`/v2/join/${newRoom()}`))).toMatchObject({ code: "not-found" });
+  expect(await control(await relay.open(`/v2/create/${newRoom()}`))).toMatchObject({ code: "rate-limited" });
+  expect(await control(await relay.open(`/v2/join/${newRoom()}`))).toMatchObject({ code: "rate-limited" });
+  expect(relay.runtime.worker.waiting()).toMatchObject({
+    "closes.4429": 2,
+    "closes.4429.create": 1,
+    "closes.4429.join": 1,
+  });
+});
+
+test("without the SESSION_LIMITER binding a found class's joins are checked against RATE_LIMITER under the same key (30 a minute), and counted", async () => {
+  const relay = setUp({ env: { SESSION_LIMITER: undefined } });
+  // 26 attempts: the first join's lookup, then 25 under the class's key.
+  await fill(relay, `${create}?students=25`, join, 25);
+  for (let i = 0; i < 5; i++) expect(await control(await relay.open(join))).toMatchObject({ code: "busy" });
+  // The 31st under the class's key: refused by the Worker, before the room.
+  expect(await control(await relay.open(join))).toMatchObject({ code: "rate-limited" });
+  expect(relay.runtime.worker.waiting()).toEqual({
+    "errors.noSessionLimiter": 31,
+    "closes.4429": 1,
+    "closes.4429.join": 1,
+  });
+  expect(relay.runtime.sessionLimiter.keys).toEqual([]);
+  // The teacher's create, the lookup and the class: three counters of their own.
+  expect(new Set(relay.runtime.limiter.keys).size).toBe(3);
+});
+
+test("each session reserves a link per possible student at admission and releases them together, even across UTC midnight", async () => {
+  // A teacher's create projects 2 used + 15 × STUDENTS links; its class keeps 15 × (STUDENTS + 1) after.
+  const allowance = String(Math.ceil((15 * STUDENTS + 10) / 0.85));
+  const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: allowance, GAME_REQUEST_ESTIMATE: "15" } });
   await relay.setTime(Date.UTC(2026, 11, 15, 23, 57));
   const teacher = await relay.open(create);
   expect(await control(teacher)).toEqual({ type: "created" });
@@ -121,8 +264,10 @@ test("each session reserves ten links at admission and releases them together, e
   expect((await relay.budget()).verdict.ok).toBe(true);
 });
 
-test("a new teacher must fit all ten links even when a single game would fit", async () => {
-  const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: "175", GAME_REQUEST_ESTIMATE: "15" } });
+test("a new teacher must fit a link per possible student even when a single game would fit", async () => {
+  // 85% of it is just under the 2 + 15 × STUDENTS a teacher's create projects.
+  const allowance = String(Math.floor((15 * STUDENTS + 2) / 0.85));
+  const relay = setUp({ env: { DAILY_REQUEST_ALLOWANCE: allowance, GAME_REQUEST_ESTIMATE: "15" } });
   expect(await control(await relay.open(create))).toMatchObject({ code: "full" });
   expect((await relay.budget()).verdict.ok).toBe(true);
 });

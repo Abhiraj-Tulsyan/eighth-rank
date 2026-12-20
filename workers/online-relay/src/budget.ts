@@ -10,9 +10,11 @@
  *   used today + GAME_REQUEST_ESTIMATE × (games still running + this new one)
  *     >= 85% of DAILY_REQUEST_ALLOWANCE (owner).
  *
- * A teaching session reserves ten game estimates for its lifetime, one per
- * possible student. Its anonymous lease survives midnight and expires after
- * 12 hours even if the room never reports its end.
+ * A teaching session reserves STUDENTS (25) game estimates for its lifetime,
+ * one per possible student, whatever class size its teacher's app asked for: a
+ * rough estimate on the safe side (375 requests at 15 a game; 150 with ten
+ * students before 2026-12-20). Its anonymous lease survives midnight and
+ * expires after 12 hours even if the room never reports its end.
  *
  * The 15% left over is for the games that are still running: they always
  * finish. Requests are the only limit: the number of games is not capped

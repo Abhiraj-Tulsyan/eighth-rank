@@ -149,6 +149,8 @@ export const STAT_KEYS = [
   "errors.badSetting",
   // The RESUME_LIMITER binding is missing: a resume was checked against RATE_LIMITER instead.
   "errors.noResumeLimiter",
+  // The SESSION_LIMITER binding is missing: a join to a class was checked against RATE_LIMITER instead.
+  "errors.noSessionLimiter",
 ] as const;
 
 export type StatKey = (typeof STAT_KEYS)[number];

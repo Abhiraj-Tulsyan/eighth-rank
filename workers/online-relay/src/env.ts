@@ -69,7 +69,7 @@ export interface Env {
   ROOM: ObjectNamespace;
   /** One Budget object for the whole relay ("budget"). */
   BUDGET: ObjectNamespace;
-  /** New connections per address per minute to /create and /join (and anything that is not /resume). */
+  /** New connections per address per minute to /create and /join (anything but /resume and joins to a class already found). */
   RATE_LIMITER: RateLimit;
   /**
    * New connections per address per minute to /resume: a limit of its own, so
@@ -77,6 +77,13 @@ export interface Env {
    * relay restart) are not refused (docs/online-multi-game-plan.md §5.6, §7).
    */
   RESUME_LIMITER?: RateLimit;
+  /**
+   * Joins per address per minute to one class the Worker found in the last
+   * minute: a limit of its own, so a full class on one Wi-Fi can use all of its
+   * room's join attempts (docs/online-relay-protocol.md §5.5). Without it, those
+   * joins are checked against RATE_LIMITER under the same key.
+   */
+  SESSION_LIMITER?: RateLimit;
   /** Secret: mixed into the hash of the address, which is the rate limit's key. */
   RATE_SALT?: string;
   /** Secret: signs receipts and seat tickets. */

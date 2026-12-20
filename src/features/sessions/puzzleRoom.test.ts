@@ -3,6 +3,7 @@ import { currentFen, INITIAL_FEN } from "@/features/game/game";
 import type { PuzzleAttempt, PuzzleNotice } from "@/lib/bindings";
 import { BACK_RANK_FEN, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
 import { createPuzzleRoom, resultOf, roundScores } from "./puzzleRoom";
+import { MAX_STUDENTS, SCORE_ROWS } from "./sessionStore";
 
 const back = { fen: BACK_RANK_FEN, line: ["d8d1", "e3e1", "d1e1"], saved: false };
 const scholar = { fen: SCHOLAR_FEN, line: ["h5f7"], saved: true };
@@ -20,8 +21,9 @@ function setup(count = 2) {
     },
   });
   const teacher = host.getState;
+  // Ten rooms at least: some tests seat more students than they start with.
   const students = Array.from(
-    { length: 10 },
+    { length: Math.max(count, 10) },
     (_, index) =>
       createPuzzleRoom({
         send: () => {
@@ -552,7 +554,7 @@ describe("private session puzzles", () => {
     const viewer = required(students[2]);
     expect(notices.some((n) => n.data.kind === "scorePart")).toBe(true);
     for (const n of notices) {
-      if ("scores" in n.data) expect(n.data.scores?.length).toBeLessThanOrEqual(10);
+      if ("scores" in n.data) expect(n.data.scores?.length).toBeLessThanOrEqual(SCORE_ROWS);
       if (n.data.kind !== "results") expect(viewer().rounds[1]?.scores).toBeNull();
       viewer().receive(n);
       viewer().receive(n);
@@ -566,6 +568,40 @@ describe("private session puzzles", () => {
     const late = createPuzzleRoom({ send: vi.fn(), attempt: vi.fn() });
     for (const { id, notice } of sent) if (id === 13) late.getState().receive(notice);
     expect(late.getState().rounds[1]?.scores).toEqual(teacher().rounds[1]?.scores);
+  });
+  it("sends a full class of 25 its results in packets of at most ten rows", () => {
+    expect(MAX_STUDENTS).toBe(25);
+    expect(SCORE_ROWS).toBe(10);
+    const { teacher, start, roster, play, deliver, sent, students } = setup(25);
+    start(scholar);
+    play("h5f7", 0);
+    teacher().finish();
+    deliver();
+    teacher().share();
+    const kinds = (id: number) =>
+      sent
+        .filter((x) => x.id === id)
+        .map(({ notice: { data } }) => [data.kind, "scores" in data ? data.scores?.length : null]);
+    // 25 rows go as 10 + 10 + 5: two parts, then the results that commit the round.
+    expect(kinds(25)).toEqual([
+      ["scorePart", 10],
+      ["scorePart", 10],
+      ["results", 5],
+    ]);
+    deliver();
+    const scores = teacher().rounds[1]?.scores;
+    expect(scores).toHaveLength(25);
+    for (const student of students) expect(student().rounds[1]?.scores).toEqual(scores);
+    // A student who joins after the first one left gets every row, in the same batches.
+    roster(Array.from({ length: 25 }, (_, i) => i + 2));
+    const late = createPuzzleRoom({ send: vi.fn(), attempt: vi.fn() });
+    const catchUp = sent.filter(({ id }) => id === 26);
+    for (const { notice } of catchUp) {
+      if ("scores" in notice.data) expect(notice.data.scores?.length).toBeLessThanOrEqual(SCORE_ROWS);
+      late.getState().receive(notice);
+    }
+    expect(late.getState().rounds[1]?.scores).toEqual(scores);
+    expect(late.getState().former[1]).toBe("Ravi");
   });
   it("includes departed students in results sent to late joiners", () => {
     const { teacher, students, start, play, deliver, roster } = setup();

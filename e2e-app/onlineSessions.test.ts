@@ -88,7 +88,7 @@ async function drawnSquares(app: App, piece: string) {
   );
 }
 async function roster(app: App, names: string[], me = "Asha") {
-  await waitForText(app, "session-count", `${names.length - 1} of 10`);
+  await waitForText(app, "session-count", `${names.length - 1} of 25`);
   const rows = await app.execute(() =>
     Array.from(document.querySelectorAll('[data-testid="session-person"]'), (p) => p.textContent),
   );
@@ -277,7 +277,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
         await join(student, code);
         await waitForTestId(student, "session-follow");
       }
-      await waitForText(a, "session-count", "3 of 10");
+      await waitForText(a, "session-count", "3 of 25");
       await clickStill(a, '//label[normalize-space(.)="Puzzles"]');
       const solve = async (student: App) => {
         await clickSquares(student, "e2", "e4");
@@ -315,7 +315,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       }
       // Leave before publishing either of the final two puzzles.
       for (const student of [b, c]) await clickTestId(student, "session-end");
-      for (const app of [a, d]) await waitForText(app, "session-count", "1 of 10");
+      for (const app of [a, d]) await waitForText(app, "session-count", "1 of 25");
       await clickTestId(d, "session-scoreboard");
       await checkPoints(d, [
         ["1", "Ravi", "10", "—", "—", "10"],
@@ -836,7 +836,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       for (const app of [a, b, c]) {
         await board(app, kingsPawn);
         await drawings(app, 0, 0);
-        await waitForText(app, "session-count", "2 of 10");
+        await waitForText(app, "session-count", "2 of 25");
       }
       await clickSquares(b, "c7", "c5");
       for (const app of [a, b, c]) await board(app, sicilianAfterE4);
@@ -906,8 +906,8 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await drawings(a, 0, 1);
       await waitForText(b, "session-teacher-mode", "Free mode");
       await clickTestId(c, "session-end");
-      await waitForText(a, "session-count", "1 of 10");
-      await waitForText(b, "session-count", "1 of 10");
+      await waitForText(a, "session-count", "1 of 25");
+      await waitForText(b, "session-count", "1 of 25");
       await waitForText(b, "session-access", "You play White");
       await waitForTestId(c, "session-code-input");
       await join(c, code);
@@ -985,7 +985,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await clickSquares(a, "b7", "a8");
       await a.$(promote).waitForDisplayed();
       await clickTestId(b, "session-end");
-      await waitForText(a, "session-count", "1 of 10");
+      await waitForText(a, "session-count", "1 of 25");
       await clickStill(a, promote, "Teacher promotion after White left", 3000);
       for (const app of [a, c]) await board(app, "Nnbqkbnr/p1ppppp1/8/8/8/8/1PPPPPpP/RNBQKBNR");
     } finally {
@@ -1442,7 +1442,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       expect(await exists(b, "session-follow")).toBe(false);
       await join(b, code);
       await waitForTestId(b, "session-follow");
-      await waitForText(a, "session-count", "1 of 10");
+      await waitForText(a, "session-count", "1 of 25");
     } finally {
       await online.stop();
     }
@@ -1459,7 +1459,7 @@ describe.runIf(process.env.E2E_APP_ONLINE === "1")("Teacher and student sessions
       await waitForTestId(b, "session-follow");
       await clickStill(a, '//nav[@aria-label="Main"]//a[normalize-space(.)="Games"]');
       await clickStill(a, '//nav[@aria-label="Main"]//a[normalize-space(.)="Sessions"]');
-      await waitForText(a, "session-count", "1 of 10");
+      await waitForText(a, "session-count", "1 of 25");
       await a.refresh();
       await waitForText(b, "session-error", "teacher ended", 5000);
       await teach(a);
@@ -1636,7 +1636,7 @@ if (process.env.ANDROID_STUDENT_SERIAL) {
       await join(app, code);
       await waitForTestId(app, "session-follow");
     }
-    await waitForText(a, "session-count", "3 of 10");
+    await waitForText(a, "session-count", "3 of 25");
     await clickStill(a, '//label[normalize-space(.)="Puzzles"]');
     await setOpeningPuzzle(a);
     await id("round-board").waitFor();
@@ -1663,7 +1663,7 @@ if (process.env.ANDROID_STUDENT_SERIAL) {
     }
     await clickTestId(a, "round-end");
     for (const app of others) await clickTestId(app, "session-end");
-    await waitForText(a, "session-count", "1 of 10");
+    await waitForText(a, "session-count", "1 of 25");
     await id("session-participants").click();
     await id("session-people").waitFor();
     await clickTestId(a, "round-publish");

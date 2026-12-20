@@ -45,5 +45,7 @@ export function wranglerSettings() {
     rateLimit: rateLimits.RATE_LIMITER ?? missing,
     /** /resume (RESUME_LIMITER). */
     resumeLimit: rateLimits.RESUME_LIMITER ?? missing,
+    /** Joins to a class the Worker already found (SESSION_LIMITER). */
+    sessionLimit: rateLimits.SESSION_LIMITER ?? missing,
   };
 }

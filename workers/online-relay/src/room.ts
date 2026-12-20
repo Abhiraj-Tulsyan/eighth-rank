@@ -289,10 +289,11 @@ export class Room {
   // ------------------------------------------------------------ the runtime's entry points
 
   fetch(request: Request): Promise<Response> {
-    const session = SESSION_PATH.exec(new URL(request.url).pathname);
+    const url = new URL(request.url);
+    const session = SESSION_PATH.exec(url.pathname);
     if (session)
       return this.run(
-        () => this.classroom.connect(session[1] === "create"),
+        () => this.classroom.connect(session[1] === "create", url.searchParams.get("students")),
         () => refusal("relay-error", {}, SUBPROTOCOL),
       );
     return this.run(

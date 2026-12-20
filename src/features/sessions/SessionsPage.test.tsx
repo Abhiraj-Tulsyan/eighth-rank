@@ -1132,6 +1132,13 @@ describe("Sessions", () => {
     await Promise.resolve();
     expect(sent).toHaveLength(2);
   });
+  it("offers a class of up to 25 students and counts the students against 25", async () => {
+    backend();
+    renderWithMantine(<SessionsPage />);
+    expect(screen.getByText("Share a live board with up to 25 students.")).toBeVisible();
+    fireEvent.click(screen.getByTestId("session-start"));
+    expect(await screen.findByTestId("session-count")).toHaveTextContent("2 of 25 students");
+  });
   it("keeps the invitation private until the teacher asks to show it again", async () => {
     const { opened } = await teacher();
     expect(screen.queryByText(code)).toBeNull();

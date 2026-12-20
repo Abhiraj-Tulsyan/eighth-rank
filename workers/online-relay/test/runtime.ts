@@ -353,6 +353,8 @@ export interface RuntimeOptions {
   perAddress?: number;
   /** New connections per address per minute to /resume (wrangler.toml's RESUME_LIMITER). */
   perAddressResume?: number;
+  /** Joins per address per minute to a class already found (wrangler.toml's SESSION_LIMITER). */
+  perAddressSession?: number;
   /** Whether a close the object started also reaches its webSocketClose (see test/workerd). */
   closeEventsForServerCloses?: boolean;
 }
@@ -367,6 +369,7 @@ export class Runtime {
   readonly rooms = new Map<string, ObjectHost>();
   readonly limiter: FakeRateLimiter;
   readonly resumeLimiter: FakeRateLimiter;
+  readonly sessionLimiter: FakeRateLimiter;
   /** Rooms whose object fails at every event (`failRoom`). */
   readonly failing = new Set<string>();
   /** While the Budget is stalled: what releases the calls that wait. */
@@ -394,6 +397,7 @@ export class Runtime {
     const settings = wranglerSettings();
     this.limiter = new FakeRateLimiter(options.perAddress ?? settings.rateLimit.limit);
     this.resumeLimiter = new FakeRateLimiter(options.perAddressResume ?? settings.resumeLimit.limit);
+    this.sessionLimiter = new FakeRateLimiter(options.perAddressSession ?? settings.sessionLimit.limit);
     const rooms: ObjectNamespace = {
       idFromName: (name) => name,
       get: (id) => ({
@@ -430,6 +434,7 @@ export class Runtime {
       BUDGET: budgets,
       RATE_LIMITER: this.limiter,
       RESUME_LIMITER: this.resumeLimiter,
+      SESSION_LIMITER: this.sessionLimiter,
       RATE_SALT: SALT,
       RELAY_SECRET: SECRET,
       DAILY_REQUEST_ALLOWANCE: "100000",

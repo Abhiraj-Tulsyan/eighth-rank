@@ -19,8 +19,13 @@ import { onTestReset } from "@/lib/resettable";
 import { annotationChange } from "./annotations";
 import { afterChange, type FreeBoard, placePicked, START_PLACEMENT } from "./freeBoard";
 
-/** At most this many students in one session (owner, 2026-12-15). */
-export const MAX_STUDENTS = 10;
+/** At most this many students in one session (owner, 2026-12-20). */
+export const MAX_STUDENTS = 25;
+/**
+ * A score message carries at most this many rows: it must fit one sealed
+ * packet, and 0.9.5 students refuse more. Larger classes send several.
+ */
+export const SCORE_ROWS = 10;
 /** Undo goes back this many changes at most. */
 const UNDO_STEPS = 200;
 

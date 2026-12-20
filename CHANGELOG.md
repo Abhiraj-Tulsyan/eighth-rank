@@ -8,6 +8,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- **Sessions** take up to 25 students (was 10). The teacher and every student need the latest
+  version.
 - The first tab on the Puzzles page is now called **Puzzles**, and Learn → Tactics and mates no
   longer names where its puzzles come from. The Credits page still names the source.
 

@@ -10,8 +10,8 @@ daily health numbers it keeps are in
 [docs/online-relay-stats.md](../../docs/online-relay-stats.md).
 
 - `src/index.ts`: the Worker: checks each connection (path, method, upgrade,
-  per-address limits: `/resume` has its own, protocol version, subprotocol),
-  `GET /v1/stats`.
+  per-address limits: `/resume` and joins to a class already found have their
+  own, protocol version, subprotocol), `GET /v1/stats`.
 - `src/room.ts`: the `Room` Durable Object, one per room: seats, code life, join
   attempts, frame sizes and rate, stamps, receipts, tickets, resume. No storage,
   no alarms: everything lives in the WebSockets' attachments (hibernation API).
@@ -26,8 +26,16 @@ daily health numbers it keeps are in
 
 ## Teaching sessions
 
-Sessions use separate create and join routes for a teacher and up to ten
-students. Each teacher–student channel carries encrypted messages with the
+Sessions use separate create and join routes for a teacher and up to 25
+students (`STUDENTS` in `src/classroom.ts`; ten before 2026-12-20). The
+teacher's app asks for its class size when it creates the session
+(`/v2/create/session/<room>?students=25`); a create without it, as from 0.9.5,
+holds ten. A class's room takes 2 × its size + 10 join attempts a minute (60
+for 25), and one address can use them all: after the first join's lookup, the
+joins to a class count on a limit of their own, `SESSION_LIMITER` (60 a minute
+per address and class), and the address's limit of games stays 30
+([class size and join limits](../../docs/online-relay-protocol.md#class-size-and-join-limits)).
+Each teacher–student channel carries encrypted messages with the
 same 512-byte body as Online. The teacher's app checks moves and puzzle
 answers. The relay manages room membership, join limits and the shared
 request budget. [Session protocol](../../docs/online-relay-protocol.md#55-teaching-sessions)
@@ -138,6 +146,13 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
   run side by side for a while (Cloudflare rolls code out gradually), so what
   the Worker, the rooms and the Budget send each other must stay readable by
   both versions across one deploy.
+- **Classes of 25 students.** Deploy the relay before releasing the app that
+  asks for 25 (`SESSION_LIMITER` comes in the same deploy). A relay from before
+  ignores the size: it holds a class to ten and gives the teacher's socket the
+  allowance for ten, below what the new app sends at once. 0.9.5 apps ask for
+  no size and keep ten on either relay, and classes created before the deploy
+  keep ten. Once an app that asks for 25 is published, never roll the relay
+  back to a version from before this one.
 - **Protocol versions.** The relay serves protocol 2 only (0.7.0 and later):
   any other version, 0.6.0's protocol 1 too, is refused with 4426, which 0.6.0
   shows as "Update to play online" (counted as `versions.refused`, 0.6.0's alone
@@ -151,13 +166,18 @@ WRANGLER_SEND_METRICS=false npx wrangler@4.172.1 deploy
 - **Per-address limits** (`[[ratelimits]]` in `wrangler.toml`, nothing to create
   on Cloudflare: a `namespace_id` is any number not used by another rate limit
   in the account): `RATE_LIMITER` (namespace 1002) allows 30 new connections a
-  minute per address to `/create` and `/join`, `RESUME_LIMITER` (1003) 120 to
-  `/resume`. The error relay uses 1001; keep each number to one binding
-  (bindings that share a namespace share their counters). Deploy the relay with
-  `RESUME_LIMITER` before an app that plays several games at once (older apps
-  are not affected). `closes.4429.resume` in the daily numbers shows whether the
-  `/resume` limit is ever reached; `errors.noResumeLimiter` that the binding is
-  missing (resumes then use `RATE_LIMITER`'s limit, on a key of their own).
+  minute per address to `/create` and `/join` (a teacher's create too, and,
+  on a key of their own, joins that look up a class), `RESUME_LIMITER` (1003)
+  120 to `/resume`, `SESSION_LIMITER` (1004) 60 joins a minute per address to
+  one class the Worker already found. The error relay uses 1001; keep each
+  number to one binding (bindings that share a namespace share their counters).
+  Deploy the relay with `RESUME_LIMITER` before an app that plays several games
+  at once (older apps are not affected). `closes.4429.resume` in the daily
+  numbers shows whether the `/resume` limit is ever reached;
+  `errors.noResumeLimiter` that the binding is missing (resumes then use
+  `RATE_LIMITER`'s limit, on a key of their own); `errors.noSessionLimiter`
+  that `SESSION_LIMITER` is missing (joins to a class then use `RATE_LIMITER`'s
+  30, on the class's key).
 - Limits: the request budget is `[vars]` in `wrangler.toml` (no cap on the number
   of games since 2026-12-15); with `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` set,
   Cloudflare's own count of the day's requests is checked too (the larger decides;

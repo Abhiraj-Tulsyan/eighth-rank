@@ -50,6 +50,8 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 
 ## Next
 
+- **Sessions for up to 25 students** (ten up to 0.9.5), in the next release. Teacher and
+  students need the latest version.
 - **Voice for live teaching sessions.** Sessions currently use text chat.
   One-to-one voice calls are already available in Online games.
 - **Your games from Chess.com and Lichess**, imported to review and turn into puzzles.

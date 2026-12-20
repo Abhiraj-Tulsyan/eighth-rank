@@ -6,6 +6,7 @@
  */
 
 import { expect } from "vitest";
+import { STUDENTS } from "../src/classroom";
 import { MINUTE } from "../src/protocol";
 import {
   App,
@@ -83,18 +84,18 @@ export const scenarios: Scenario[] = [
     async run(relay) {
       const rooms = ["11111", "22222", "33333", "44444"];
       for (const room of rooms) {
-        await new App(await relay.open(`/v2/create/session/${room}`)).json("created");
+        await new App(await relay.open(`/v2/create/session/${room}?students=${STUDENTS}`)).json("created");
       }
       await relay.advance(MINUTE);
       await relay.freshLimitWindow(3000);
       const students = await Promise.all(
         rooms.flatMap((room) =>
-          Array.from({ length: 10 }, async () =>
+          Array.from({ length: STUDENTS }, async () =>
             new App(await relay.open(`/v2/join/session/${room}`)).json("joined"),
           ),
         ),
       );
-      expect(students).toHaveLength(40);
+      expect(students).toHaveLength(4 * STUDENTS);
       await create(relay, "55555");
     },
   },
