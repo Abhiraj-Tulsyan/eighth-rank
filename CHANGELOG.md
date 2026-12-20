@@ -11,6 +11,13 @@ All notable changes are listed here. The format follows
 - The first tab on the Puzzles page is now called **Puzzles**, and Learn → Tactics and mates no
   longer names where its puzzles come from. The Credits page still names the source.
 
+### Fixed
+
+- Analysis marks every move of the line, also the moves you step past quickly with Forward,
+  Back or Last move. Before, a move kept no mark until you stepped back onto it. Once the
+  position on the board is analysed, the engine goes on to the positions you skipped, nearest
+  first, so the move you are on is marked first (#92).
+
 ## [0.9.5] — 2026-12-19
 
 ### Required

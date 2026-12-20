@@ -287,10 +287,10 @@ describe("the real app", () => {
     await (await app.$('//nav[@aria-label="Main"]//a[normalize-space(.)="Analysis"]')).click();
     await (await app.$('//h4[normalize-space(.)="Analysis"]')).waitForDisplayed();
     await clickButton(app, "New board");
-    // A move is judged once both its positions are searched to depth 14, and the analysis
-    // searches the position on the board: so each move must be judged before the next is
-    // played, or the position in between may never be searched deep enough (a fixed wait
-    // of 1.5 s was not enough on a busy Windows runner: Nc6 and Qxf7+ stayed unjudged).
+    // A move is judged once both its positions are searched to depth 14. Each move's mark is
+    // awaited before the next move is played, so every mark is checked as it comes (a fixed
+    // wait of 1.5 s was not enough on a busy Windows runner). Positions passed on the way are
+    // searched afterwards too (#92): e2e/analysis.spec.ts and analysis.test.ts test that.
     const mark = async (node: string) =>
       app.execute(
         (n) =>

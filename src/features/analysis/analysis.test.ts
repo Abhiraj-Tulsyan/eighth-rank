@@ -464,6 +464,139 @@ describe("move feedback on the analysis board", () => {
     expect(mark(1)).toBe("excellent"); // Black's e5 is judged too
     expect(mark(2)).toBe("best"); // a3 after e4 e5 is the engine's first choice
   });
+
+  // Quick clicks on Forward, Back or Last move show a position too briefly for its
+  // search to finish: those positions must still be searched later (issue #92).
+  const LINE = ["e2e4", "e7e5", "a2a3", "a7a6"];
+  /** The analysis board's line `LINE` with its first `shown` moves on the board. */
+  const showLine = (shown: number) => {
+    const g = LINE.slice(0, shown).reduce((x, u) => playUci(x, u, "fide") ?? x, newGame());
+    useAnalysisStore.setState({
+      board: { startFen: g.startFen, moves: LINE.slice(0, shown), fen: currentFen(g), judge: LINE },
+    });
+    return g;
+  };
+  /** The positions searched so far, as "moves played to reach it", in order. */
+  const searched = () =>
+    (transports[0]?.sent ?? [])
+      .filter((c) => c.startsWith("position "))
+      .map((c) => c.replace(/^position startpos( moves )?/, ""));
+  const goes = () => (transports[0]?.sent ?? []).filter((c) => c.startsWith("go "));
+
+  it("marks every move of a line jumped through, the move on the board first", async () => {
+    start();
+    leave = addAnalysisViewer();
+    const g = showLine(4); // straight to the end, as Last move does
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(4));
+    // The shown position first, at the chosen depth; then the one before it, so the
+    // move on the board was the first to get its mark; then outwards to the start.
+    expect(searched()).toEqual(["e2e4 e7e5 a2a3 a7a6", "e2e4 e7e5 a2a3", "e2e4 e7e5", "e2e4", ""]);
+    expect(goes()).toEqual([
+      `go depth ${DEFAULT_SETTINGS.analysisDepth}`,
+      ...Array(4).fill(`go depth ${JUDGE_DEPTH}`),
+    ]);
+    // The lines and the eval bar still show the position on the board, all three lines.
+    expect(analysis()).toMatchObject({ fen: currentFen(g), finished: true });
+    expect(analysis().lines).toHaveLength(3);
+    // A search for a mark needs one line only: three would take longer.
+    expect(transports[0]?.sent.filter((c) => c.startsWith("setoption name MultiPV"))).toEqual([
+      "setoption name MultiPV value 3",
+      "setoption name MultiPV value 1",
+    ]);
+  });
+
+  it("marks the moves after the shown position too, after a jump back to the start", async () => {
+    start();
+    leave = addAnalysisViewer();
+    showLine(0);
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(4));
+    expect(searched()).toEqual(["", "e2e4", "e2e4 e7e5", "e2e4 e7e5 a2a3", "e2e4 e7e5 a2a3 a7a6"]);
+  });
+
+  it("puts a newly shown position before the remaining searches", async () => {
+    start({
+      transport: () => {
+        const t = new FakeEngineTransport({ thinkMs: 40 });
+        transports.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    showLine(4);
+    await vi.waitFor(() => expect(goes()).toHaveLength(2), { interval: 2 }); // the position before the last
+    const g = showLine(2); // the reader steps back while that search runs
+    await vi.waitFor(() => expect(goes()).toHaveLength(3), { interval: 2 });
+    expect(searched()[2]).toBe("e2e4 e7e5");
+    expect(goes()[2]).toBe(`go depth ${DEFAULT_SETTINGS.analysisDepth}`);
+    await vi.waitFor(() => expect(analysis()).toMatchObject({ fen: currentFen(g), finished: true }));
+    await vi.waitFor(() => expect(Object.keys(analysis().judgements)).toHaveLength(4), { timeout: 3000 });
+    // Then it rests: a position searched deeply enough is not searched again.
+    const sent = transports[0]?.sent.length;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(transports[0]?.sent.length).toBe(sent);
+    expect(analysis().lines).toHaveLength(3); // still the shown position's lines
+  });
+
+  it("searches a skipped position once, even when its search ends too early to judge by", async () => {
+    // An engine that ends every search for a mark at depth 3 (a bestmove can come early).
+    const fake = new FakeEngineTransport({ silentSearch: true });
+    let handlers: TransportHandlers;
+    start({
+      transport: () => {
+        transports.push(fake);
+        return {
+          start(h) {
+            handlers = h;
+            return fake.start(h);
+          },
+          async send(command) {
+            await fake.send(command);
+            if (command === "stop") handlers.onLine("bestmove a2a3");
+            if (!command.startsWith("go ")) return;
+            const depth = Number(command.split(" ").at(-1));
+            handlers.onLine(`info depth ${depth === JUDGE_DEPTH ? 3 : depth} score cp 0 pv a2a3`);
+            handlers.onLine("bestmove a2a3");
+          },
+          stop: () => fake.stop(),
+        };
+      },
+    });
+    leave = addAnalysisViewer();
+    showLine(4);
+    await vi.waitFor(() => expect(searched()).toHaveLength(5));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(searched()).toEqual(["e2e4 e7e5 a2a3 a7a6", "e2e4 e7e5 a2a3", "e2e4 e7e5", "e2e4", ""]);
+    expect(analysis().judgements).toEqual({}); // nothing deep enough to judge by
+  });
+
+  it("reports an engine that stops during a search for a mark, without starting it again", async () => {
+    start({
+      transport: () => {
+        const t = new FakeEngineTransport({ thinkMs: 40 });
+        transports.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    showLine(4);
+    await vi.waitFor(() => expect(goes()).toHaveLength(2), { interval: 2 }); // searching for a mark
+    transports[0]?.exit(1);
+    await vi.waitFor(() => expect(analysis().status).toBe("error"));
+    expect(analysis().error).toBe("The analysis engine stopped unexpectedly.");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(transports).toHaveLength(1);
+  });
+
+  it("searches only the shown position when move feedback is off", async () => {
+    settings({ showMoveFeedback: false });
+    start();
+    leave = addAnalysisViewer();
+    const g = showLine(4);
+    await vi.waitFor(() => expect(analysis()).toMatchObject({ fen: currentFen(g), finished: true }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(searched()).toEqual(["e2e4 e7e5 a2a3 a7a6"]);
+    expect(analysis().judgements).toEqual({});
+  });
 });
 
 describe("choosing the engine", () => {
