@@ -424,6 +424,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       return;
     }
     if (finishedKey === shownKey) return;
+    // A new search for the shown position: the screen no longer shows the finished one.
+    finishedKey = null;
     if (!want.target) {
       set({ status: "running", lines: [], fen: currentFen(useGameStore.getState().game), finished: true });
       running = { key, done: Promise.resolve() };
