@@ -29,7 +29,10 @@ const LICHESS_00008 = {
 async function openPuzzles(page: Page) {
   await openApp(page);
   await page.getByRole("navigation", { name: "Main" }).getByText("Puzzles").click();
-  await expect(page.getByRole("tab", { name: "Lichess puzzles" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Puzzles", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 }
 
 test.describe("puzzles", () => {

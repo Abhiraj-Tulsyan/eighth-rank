@@ -1,5 +1,5 @@
 /**
- * Playing one puzzle on the board, shared by Puzzles → Lichess puzzles,
+ * Playing one puzzle on the board, shared by Puzzles → Puzzles,
  * Puzzles → Made by you and Learn → Tactics and mates: your moves checked
  * against the solution (puzzleSession.ts), the opponent's replies after a
  * short pause, the two-step hint (as against the computer: the piece, then

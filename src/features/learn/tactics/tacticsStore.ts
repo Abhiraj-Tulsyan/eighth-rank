@@ -168,7 +168,7 @@ export const useTacticsStore = create<TacticsState & TacticsActions>()((set, get
       results: finished ? finished.results : [...get().results, firstTry],
       last: finished ? { score: finished.score, passed: finished.passed } : null,
     });
-    // As in Puzzles → Lichess puzzles: solved there too (a hint is allowed there).
+    // As in Puzzles → Puzzles: solved there too (a hint is allowed there).
     void commands.puzzlesRecord(puzzleId, solved).catch(() => undefined);
     const saved = await settings.update("tacticsProgress", progress);
     set({ saveError: saved ? null : (useSettingsStore.getState().saveError ?? "unknown error") });

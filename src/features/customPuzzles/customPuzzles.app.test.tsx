@@ -330,7 +330,7 @@ describe("creating a puzzle", () => {
     await openMadeByYou();
     await userEvent.click(await screen.findByRole("button", { name: "New puzzle" }));
     act(() => editor.onChange?.({ e1: "K" }));
-    await userEvent.click(screen.getByRole("tab", { name: "Lichess puzzles" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Puzzles" }));
     expect(screen.queryByTestId("puzzle-editor")).toBeNull();
     await userEvent.click(screen.getByRole("tab", { name: "Made by you" }));
     expect(await screen.findByTestId("editor-fen")).toHaveTextContent("8/8/8/8/8/8/8/4K3 w - - 0 1");
@@ -462,7 +462,7 @@ describe("the puzzles you made", () => {
     expect(await screen.findByTestId("my-puzzles-due")).toHaveTextContent("3");
     expect(screen.getByTestId("my-puzzles-due")).toHaveAttribute("aria-label", "3 due today");
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
-      "Lichess puzzles",
+      "Puzzles",
       "My puzzles3",
       "Made by you",
     ]);

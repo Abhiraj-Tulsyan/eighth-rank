@@ -1,6 +1,6 @@
 /**
  * The shared puzzle player on its own (the hook and its board, feedback and
- * move list), as Puzzles → Lichess puzzles, Made by you and Learn → Tactics
+ * move list), as Puzzles → Puzzles, Made by you and Learn → Tactics
  * and mates use it: the two-step hint on every move to find, and the moves of
  * a finished puzzle to step through. Positions are worked out by hand from the
  * moves (FIDE Laws, article 3) and lichess's published solutions.
