@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { commands } from "@/lib/bindings";
 import { localDay } from "./days";
 
-/** Lichess puzzles, My puzzles (from your games), Made by you (puzzles you made). */
+/** Puzzles (the bundled set), My puzzles (from your games), Made by you (puzzles you made). */
 export type PuzzlesTab = "lichess" | "mine" | "made";
 
 interface MyPuzzlesStore {

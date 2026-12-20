@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The first tab on the Puzzles page is now called **Puzzles**, and Learn → Tactics and mates no
+  longer names where its puzzles come from. The Credits page still names the source.
+
 ### Fixed
 
 - Analysis marks every move of the line, also the moves you step past quickly with Forward,

@@ -347,7 +347,7 @@ test.describe("create your own puzzle", () => {
           };
         }),
       );
-      expect(tabs.map((t) => t.label)).toEqual(["Lichess puzzles", "My puzzles", "Made by you"]);
+      expect(tabs.map((t) => t.label)).toEqual(["Puzzles", "My puzzles", "Made by you"]);
       expect(new Set(tabs.map((t) => t.top)).size, `one line at ${size.width}x${size.height}`).toBe(1);
       expect(tabs.every((t) => t.whole)).toBe(true);
     }

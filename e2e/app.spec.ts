@@ -179,7 +179,10 @@ test.describe("pages", () => {
     const nav = page.getByRole("navigation", { name: "Main" });
     await expect(nav.locator("[data-disabled]")).toHaveCount(0);
     await nav.getByRole("link", { name: "Puzzles" }).click();
-    await expect(page.getByRole("tab", { name: "Lichess puzzles" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Puzzles", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     await expect(page.getByRole("tab", { name: "My puzzles" })).toBeVisible();
     await nav.getByRole("link", { name: "Learn" }).click();
     await expect(nav.getByRole("link", { name: "Openings" })).toBeVisible();
