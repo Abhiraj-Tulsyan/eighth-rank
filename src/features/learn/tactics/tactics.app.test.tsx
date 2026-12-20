@@ -172,6 +172,10 @@ describe("Learn → Tactics and mates", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Mate in 1" }));
     expect(screen.getByTestId("tactics-topic")).toHaveTextContent("1. Mate in 1");
     expect(screen.getByTestId("tactics-explanation")).toHaveTextContent("Checkmate wins the game");
+    // The source of the puzzles is named in Credits only (#28).
+    expect(screen.getByTestId("tactics-rule")).toHaveTextContent(
+      /^Solve 8 of 10 at the first try \(no wrong move, no hint, no solution shown\) to finish the step\. The easiest puzzles come first\.$/,
+    );
     // The example, before its move: a green arrow shows Rb8.
     expect(board.arrows).toEqual([{ from: "b1", to: "b8", brush: "green" }]);
     await userEvent.click(screen.getByRole("button", { name: "Solve 10 puzzles" }));
