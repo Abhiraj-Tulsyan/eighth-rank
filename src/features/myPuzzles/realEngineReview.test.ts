@@ -7,8 +7,9 @@
  *   lost, a blunder;
  * - with the rook on d1 and Black's king boxed in by its own pawns, 1.Rd8 is
  *   checkmate (the only one): playing anything else misses it;
- * - far ahead (12 points up), giving a knight away still leaves the game won:
- *   a bad move by move feedback's measure, but not a turning point.
+ * - far ahead (25 points up), giving the queen away for a pawn still leaves
+ *   the game won (17 points up): a bad move by move feedback's measure, but
+ *   not a turning point.
  *
  * The engine gets analysis's threads and memory on this computer, as the app
  * gives them to the review (engine/resources.ts). With several threads a
@@ -156,11 +157,14 @@ describe.skipIf(!stockfishAvailable)("reviewing a game with the real Stockfish 1
   }, 120_000);
 
   it("leaves out a piece given away when the game stays won (95%+), though it was a bad move", async () => {
-    // Black has no queen and no dark-squared bishop (12 points down). 3.Ne6?? gives the knight away (…dxe6).
-    const start = "rnb1k1nr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    const game = gameOf(["g1f3", "b8c6", "f3g5", "g8f6", "g5e6", "d7e6"], start);
+    // Black has only its knights and pawns (25 points down). 3.Qxf7+?? Kxf7 gives the queen away for a pawn.
+    // Both halves need room, as the engine's number moves from run to run: with a knight given away at 12
+    // points up, White's chances came out between 94.7% and 96.9%. Here (24 runs) they were 98.3% or more,
+    // and the move cost 2.3 pawns or more (an inaccuracy starts at 0.8).
+    const start = "1n2k1n1/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1";
+    const game = gameOf(["e2e4", "e7e5", "d1h5", "b8c6", "h5f7", "e8f7"], start);
     const engine = stockfish();
-    // The move is a bad one by move feedback's measure (a knight for nothing: how bad, by the bands,
+    // The move is a bad one by move feedback's measure (the queen for a pawn: how bad, by the bands,
     // depends on the search, as winning chances barely move this far ahead)…
     const evals = await analyseGame(game, engine, options.depth);
     const judged = judgeGame(game, newJudgements(game, evals, {}, options.depth), "white");
