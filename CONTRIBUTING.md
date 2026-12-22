@@ -109,13 +109,14 @@ These are enforced by tests, and they matter more than anything else here.
 
 Don't edit these by hand; regenerate them instead:
 
-| File                      | Regenerate with                                                                                                |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `src/lib/bindings.ts`     | `UPDATE_BINDINGS=1 pnpm test:rust` (or run `pnpm tauri dev`)                                                   |
-| `src/routeTree.gen.ts`    | `pnpm build` (or `pnpm dev`)                                                                                   |
-| `src/assets/sounds/*.wav` | `pnpm sounds` (recipes in `src/features/sound/synth.ts`)                                                       |
-| `src-tauri/icons/*`       | `pnpm tauri icon src/assets/logo.svg`                                                                          |
-| `docs/assets/*.png`       | `node scripts/render-logo.mjs` and `DOCS_IMAGES=1 pnpm exec playwright test zz-docs-images --project=chromium` |
+| File                      | Regenerate with                                                                |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| `src/lib/bindings.ts`     | `UPDATE_BINDINGS=1 pnpm test:rust` (or run `pnpm tauri dev`)                   |
+| `src/routeTree.gen.ts`    | `pnpm build` (or `pnpm dev`)                                                   |
+| `src/assets/sounds/*.wav` | `pnpm sounds` (recipes in `src/features/sound/synth.ts`)                       |
+| `src-tauri/icons/*`       | `pnpm tauri icon src/assets/logo.svg`                                          |
+| `docs/assets/logo-*.png`  | `node scripts/render-logo.mjs`                                                 |
+| `docs/assets/s*.png`      | the README's pictures, from the real app: see `e2e-app/zz-docs-images.test.ts` |
 
 ## Dependencies
 
