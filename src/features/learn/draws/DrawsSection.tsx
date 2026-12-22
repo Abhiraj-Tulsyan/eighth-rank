@@ -10,7 +10,7 @@ import {
   IconRotate,
   IconX,
 } from "@tabler/icons-react";
-import { type CSSProperties, type ReactNode, useContext, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { createTransport } from "@/engine/engineStore";
 import { QUALITY_LABEL } from "@/features/analysis/moveQuality";
@@ -39,7 +39,7 @@ import { stepBoard } from "../basics/stepBoard";
 import { type ChoiceStep, HINT_AFTER_MISSES, hintFor, type StepState } from "../basics/steps";
 import learn from "../LearnPage.module.css";
 import { LearnShell, PanelHeader, RestartStep, TouchLessons } from "../LearnShell";
-import { bundledEngine, LearnEngine } from "../learnEngine";
+import { bundledEngine, LearnEngine, usePauseWhenHidden } from "../learnEngine";
 import vision from "../vision/BoardVision.module.css";
 import css from "./Draws.module.css";
 import { type Evaluator, engineStep, holdAsPlayStep, useDrawsStore } from "./drawsStore";
@@ -384,11 +384,13 @@ function PracticeVerdict({ session }: { session: PracticeSession }) {
  * strength settings must not change), given to the store to judge moves.
  */
 function useLessonEngine() {
+  const page = useRef<LearnEngine | null>(null);
   useEffect(() => {
     const engine = new LearnEngine({
       engine: () => bundledEngine(useAppStore.getState().engines),
       createTransport,
     });
+    page.current = engine;
     const evaluator: Evaluator = {
       async evaluate(startFen, moves) {
         const result = await engine.evaluate({ startFen, moves, depth: DRAWS_DEPTH });
@@ -400,10 +402,12 @@ function useLessonEngine() {
     };
     draws().setEvaluator(evaluator);
     return () => {
+      page.current = null;
       if (draws().evaluator === evaluator) draws().setEvaluator(null);
       void engine.close();
     };
   }, []);
+  usePauseWhenHidden(page);
 }
 
 function PracticeBoard({ session }: { session: PracticeSession }) {

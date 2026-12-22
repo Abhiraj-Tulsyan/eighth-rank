@@ -27,8 +27,6 @@ export function usePhoneOpponent(enabled: boolean) {
         if (!active) return;
         const { connection } = useEngineStore.getState();
         if (!connection) throw new Error("Stockfish unavailable");
-        await connection.configure({ Threads: 2 });
-        if (!active) return;
         useGameStore.getState().setEngineError(null);
         stopMoves = startComputerOpponent({
           getConnection: () => connection,

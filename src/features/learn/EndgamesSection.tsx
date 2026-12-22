@@ -29,7 +29,7 @@ import {
 import { ENDGAMES, type EndgameGoal } from "./endgames";
 import classes from "./LearnPage.module.css";
 import { LearnShell, PanelHeader, useOpenInAnalysis } from "./LearnShell";
-import { bundledEngine, LearnEngine } from "./learnEngine";
+import { bundledEngine, LearnEngine, usePauseWhenHidden } from "./learnEngine";
 import { useLearnStore } from "./learnStore";
 
 function goalLabel(goal: EndgameGoal): string {
@@ -105,6 +105,7 @@ function EndgamePlay({ session }: { session: EndgameSession }) {
       void e.close();
     };
   }, []);
+  usePauseWhenHidden(engine);
 
   // A fresh start (a position, Restart, Next position): the engine forgets the last one.
   useEffect(() => {

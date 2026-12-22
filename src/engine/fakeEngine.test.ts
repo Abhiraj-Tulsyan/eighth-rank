@@ -72,6 +72,52 @@ describe("FakeEngineTransport", () => {
   });
 });
 
+describe("FakeEngineTransport deepening slowly (depthMs)", () => {
+  async function deep() {
+    vi.useFakeTimers();
+    const engine = new FakeEngineTransport({ depthMs: 1_000, scoreAtDepth: (d) => d * 10 });
+    const lines: string[] = [];
+    await engine.start({ onLine: (l) => lines.push(l), onStderr: () => undefined, onExit: () => undefined });
+    await engine.send("position startpos");
+    await engine.send("go depth 3");
+    const depths = () => lines.filter((l) => l.startsWith("info")).map((l) => l.split(" ")[2]);
+    return { engine, lines, depths };
+  }
+
+  it("reports one depth a second and answers at the depth asked for", async () => {
+    const { lines, depths } = await deep();
+    await vi.advanceTimersByTimeAsync(990);
+    expect(depths()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(20); // what it says reaches the app a moment after
+    expect(depths()).toEqual(["1"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(depths()).toEqual(["1", "2", "3"]);
+    expect(lines.at(-1)).toBe("bestmove a2a3");
+    expect(lines.at(-2)).toContain("score cp 30");
+  });
+
+  it("answers a stop at once, first reporting the depth it had not finished (as Stockfish does)", async () => {
+    const { engine, lines, depths } = await deep();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await engine.send("stop");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(depths()).toEqual(["1", "2"]);
+    expect(lines.at(-1)).toBe("bestmove a2a3");
+    // Nothing more after the answer.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(depths()).toEqual(["1", "2"]);
+  });
+
+  it("a stop before the first depth reports depth 1 and answers", async () => {
+    const { engine, lines, depths } = await deep();
+    await vi.advanceTimersByTimeAsync(500);
+    await engine.send("stop");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(depths()).toEqual(["1"]);
+    expect(lines.at(-1)).toBe("bestmove a2a3");
+  });
+});
+
 describe("FakeEngineTransport positions", () => {
   it("accepts 'position moves …' without startpos (from the initial position)", async () => {
     const engine = new FakeEngineTransport();

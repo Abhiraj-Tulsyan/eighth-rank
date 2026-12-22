@@ -13,6 +13,7 @@ pub mod puzzles;
 pub mod speech;
 #[cfg(not(target_os = "android"))]
 pub mod startup_env;
+pub mod system;
 #[cfg(all(feature = "update-test", not(target_os = "android")))]
 pub mod update_test;
 #[cfg(not(target_os = "android"))]
@@ -84,6 +85,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
             commands::engine_start,
             commands::engine_send,
             commands::engine_stop,
+            system::system_resources,
             commands::speech_say,
             commands::puzzles_next,
             commands::puzzles_round,

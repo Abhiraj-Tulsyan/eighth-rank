@@ -1,9 +1,11 @@
 /**
  * Every Theoretical draws lesson judged by the REAL Stockfish 19, exactly as
  * the app judges a move (LearnEngine.evaluate at DRAWS_DEPTH, from a fresh
- * start, one thread; verdict.ts's margin). Skipped when Stockfish is not
+ * start, with the Learn engine's sizes: one thread and 64 MB on every device,
+ * engine/resources.ts; verdict.ts's margin). Skipped when Stockfish is not
  * downloaded; CI always has it. Stockfish's fixed-depth search on one thread
- * is deterministic, so these are the numbers the app shows.
+ * with the same memory is deterministic, so these are the numbers the app
+ * shows on every device.
  *
  * The expected results are the theory each lesson teaches (lessons.ts names
  * the books): a position shown as a draw reads as one, a question's answer
@@ -13,10 +15,11 @@
  * board get the marks the rules of the ending call for.
  */
 import { describe, expect, it } from "vitest";
+import { engineSizes } from "@/engine/resources";
 import type { MoveQuality } from "@/features/analysis/moveQuality";
 import type { Color, Role, SquareName } from "@/features/game/game";
 import { positionFromFen } from "@/features/game/game";
-import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
+import { NodeTransport, stockfishAvailable, thisComputer } from "@/test/nodeStockfish";
 import { LearnEngine } from "../learnEngine";
 import { DRAW_LESSONS } from "./lessons";
 import { marksOf, nextToEvaluate, startTry, tryMove, withEvaluation } from "./tryMoves";
@@ -26,9 +29,16 @@ const other = (c: Color): Color => (c === "white" ? "black" : "white");
 
 type Evaluate = (fen: string, moves?: string[]) => Promise<Evaluation>;
 
+/** The Learn engine's threads and memory in the app on this computer (the same on every device). */
+const LEARN_SIZES = engineSizes(thisComputer(), "learn");
+
 /** Evaluates as the app does; a new engine per test, closed afterwards. */
 async function withEngine(run: (evaluate: Evaluate) => Promise<void>) {
-  const engine = new LearnEngine({ engine: () => ({ id: 1 }), createTransport: () => new NodeTransport() });
+  const engine = new LearnEngine({
+    engine: () => ({ id: 1 }),
+    createTransport: () => new NodeTransport(),
+    sizes: async () => LEARN_SIZES,
+  });
   try {
     await run(async (fen, moves = []) => {
       const result = await engine.evaluate({ startFen: fen, moves, depth: DRAWS_DEPTH });
@@ -165,3 +175,50 @@ describe.skipIf(!stockfishAvailable)(
     }, 60_000);
   },
 );
+
+describe.skipIf(!stockfishAvailable)("the judge gives the same verdict every time, on every device", () => {
+  it("searches at Learn's sizes, the same on every device: one thread and 64 MB", () => {
+    expect(LEARN_SIZES).toEqual({ threads: 1, hashMb: 64 });
+  });
+
+  // [position, its FEN, the side trying to win, whether the other side holds]
+  it.each([
+    // The wrong-bishop fortress the owner measured: on 8 threads, 52 s to depth 22 with its score
+    // drifting from +0.88 to +1.42; on one thread, 0.29 s. Black holds: the bishop on d3 is
+    // light-squared and the pawn queens on h8, a dark square, so the bishop can never drive
+    // Black's king out of the corner.
+    ["the wrong bishop, White to move", "8/5k2/7P/8/8/3B4/5K2/8 w - - 0 1", "white", true],
+    ["the wrong bishop, Black to move (into the corner)", "8/5k2/7P/8/8/3B4/5K2/8 b - - 0 1", "white", true],
+    // Kings facing each other, White to move: Black has the opposition, a draw (the lesson
+    // "opposition-white"; FCE, king and pawn).
+    ["king and pawn, Black has the opposition", "8/4k3/8/4K3/4P3/8/8/8 w - - 0 1", "white", true],
+    // The same with Black to move: Black's king must give way and White's goes in front of the pawn.
+    ["king and pawn, White has the opposition", "8/4k3/8/4K3/4P3/8/8/8 b - - 0 1", "white", false],
+    // A rook against a bishop, the king in the dark corner h8 for a light-squared bishop (FCE).
+    ["rook against bishop, the safe corner", "7k/8/6K1/8/2b5/8/8/5R2 w - - 0 1", "white", true],
+  ] as const)(
+    "%s: the same evaluation from one search to the next and from one engine to another",
+    async (_, fen, attacker, held) => {
+      const seen: string[] = [];
+      const verdicts: (boolean | null)[] = [];
+      // Two engines, as on two devices. The page keeps one engine for the lesson: the same
+      // position, asked again and again.
+      for (const device of ["first", "second"]) {
+        await withEngine(async (evaluate) => {
+          for (let i = 0; i < 4; i++) {
+            const started = performance.now();
+            const e = await evaluate(fen);
+            // Well within a moment, on any computer CI runs (0.29 s to depth 22 on one thread).
+            expect(performance.now() - started, `${device} engine`).toBeLessThan(5_000);
+            seen.push(JSON.stringify(e));
+            verdicts.push(holds(e, attacker));
+          }
+        });
+      }
+      // Exactly the same score, best move and line each time.
+      expect(new Set(seen).size, [...new Set(seen)].join(" | ")).toBe(1);
+      expect(verdicts).toEqual(Array<boolean>(8).fill(held));
+    },
+    120_000,
+  );
+});

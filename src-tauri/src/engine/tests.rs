@@ -354,3 +354,535 @@ async fn real_stockfish_completes_the_handshake_and_finds_mate_in_one() {
     h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
     assert_eq!(h.exit_code().await, Some(0));
 }
+
+// Engines run below the app's priority (owner, 2026-12-21): nice 10 on Linux
+// and macOS, nice 5 on Android, and on Windows the "below normal" priority
+// class with HighQoS. Never above the app: an app already lower keeps its
+// engines at its own nice value, and an app at idle on Windows starts them
+// at idle with EcoQoS. Each priority is read back from the system, never
+// through the app's own code.
+
+/// The owner's nice value for engines (2026-12-21).
+#[cfg(unix)]
+const OWNER_NICE: i32 = if cfg!(target_os = "android") { 5 } else { 10 };
+
+#[test]
+fn engines_run_at_nice_10_and_at_nice_5_on_android() {
+    assert_eq!(DESKTOP_NICE, 10);
+    assert_eq!(ANDROID_NICE, 5);
+    // The app built for each system takes its own.
+    #[cfg(unix)]
+    assert_eq!(ENGINE_NICE, OWNER_NICE);
+}
+
+/// An engine starts at its starter's nice value and is only ever lowered,
+/// on every system the rule is built for, whether or not the system would
+/// let it be raised (the nice-15 test below sees only what this system
+/// allows).
+#[test]
+fn a_new_engine_is_only_ever_lowered_to_the_owners_nice_value() {
+    for (target, system) in [(10, "a computer"), (5, "Android")] {
+        // An app at the usual 0, or raised (a negative nice value): lowered.
+        for app in [-20, -5, 0, 1, target - 1] {
+            assert_eq!(
+                engine_nice(app, target),
+                Some(target),
+                "{system}: an app at nice {app}"
+            );
+        }
+        // An app already there or lower: left where it is, never raised.
+        for app in [target, target + 1, 15, 19] {
+            assert_eq!(
+                engine_nice(app, target),
+                None,
+                "{system}: an app at nice {app}"
+            );
+        }
+    }
+    // On Android an app at 7 keeps 7, where a computer's would get 10.
+    assert_eq!(engine_nice(7, ANDROID_NICE), None);
+    assert_eq!(engine_nice(7, DESKTOP_NICE), Some(10));
+    // The app built for this system: an app at 0 gets the owner's value.
+    #[cfg(unix)]
+    assert_eq!(engine_nice(0, ENGINE_NICE), Some(OWNER_NICE));
+}
+
+/// What a new engine does before its own code runs ([`lower_to`]): it asks
+/// the system for the owner's nice value once where that lowers it, and
+/// never otherwise, not even for the value it already has. Recorded here,
+/// because a system that refuses raises (RLIMIT_NICE 0, as on most
+/// computers) hides an engine that asks for one.
+#[test]
+fn a_new_engine_asks_for_a_nice_value_only_where_that_lowers_it() {
+    const NEVER: [i32; 0] = [];
+    let asked = |current: Option<i32>, target: i32| {
+        let mut calls = vec![];
+        lower_to(target, || current, |nice| calls.push(nice));
+        calls
+    };
+    for (target, system) in [(DESKTOP_NICE, "a computer"), (ANDROID_NICE, "Android")] {
+        for app in [-5, 0] {
+            assert_eq!(
+                asked(Some(app), target),
+                [target],
+                "{system}: an app at nice {app}"
+            );
+        }
+        for app in [target, 10, 15, 19] {
+            assert_eq!(
+                asked(Some(app), target),
+                NEVER,
+                "{system}: an app at nice {app}"
+            );
+        }
+        // Its nice value could not be read: left as it is.
+        assert_eq!(asked(None, target), NEVER, "{system}: no nice value read");
+    }
+    // The owner's values (2026-12-21): 10 on a computer, 5 on Android.
+    assert_eq!(asked(Some(0), DESKTOP_NICE), [10]);
+    assert_eq!(asked(Some(0), ANDROID_NICE), [5]);
+}
+
+/// The rule for Windows, for every priority class the app can run at
+/// (winbase.h): below normal with HighQoS, or idle with EcoQoS like the app.
+#[test]
+fn on_windows_an_engine_never_runs_above_the_app() {
+    const IDLE: u32 = 0x0000_0040;
+    const BELOW_NORMAL: u32 = 0x0000_4000;
+    let below_normal = WindowsPriority {
+        class: BELOW_NORMAL,
+        qos: Qos::High,
+    };
+    for (app, name) in [
+        (0x0000_0020, "normal"),
+        (0x0000_8000, "above normal"),
+        (0x0000_0080, "high"),
+        (0x0000_0100, "realtime"),
+        // Equal to the app, never above it.
+        (BELOW_NORMAL, "below normal"),
+        // GetPriorityClass failed (it does not on the app's own process):
+        // taken as the usual case.
+        (0, "unknown"),
+    ] {
+        assert_eq!(
+            windows_engine_priority(app),
+            below_normal,
+            "an app at {name}"
+        );
+    }
+    // Efficiency mode: idle with EcoQoS, as the app runs, never left for
+    // Windows to guess.
+    assert_eq!(
+        windows_engine_priority(IDLE),
+        WindowsPriority {
+            class: IDLE,
+            qos: Qos::Eco,
+        },
+        "an app at idle"
+    );
+}
+
+/// Linux and Android: the nice value in a thread's stat line. proc(5): field
+/// 19; field 2, the thread's name, may hold spaces and brackets, so the
+/// fields are counted from the last `)`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn stat_nice(stat: &str) -> i32 {
+    let fields = &stat[stat.rfind(')').expect("a stat line") + 1..];
+    fields.split_whitespace().nth(16).unwrap().parse().unwrap()
+}
+
+/// Linux and Android: the nice value of every thread of process `pid`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn thread_nice_values(pid: u32) -> Vec<i32> {
+    let tasks = Path::new("/proc").join(pid.to_string()).join("task");
+    std::fs::read_dir(&tasks)
+        .unwrap_or_else(|e| panic!("{}: {e}", tasks.display()))
+        // A thread that ends while the list is read is left out.
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("stat")).ok())
+        .map(|stat| stat_nice(&stat))
+        .collect()
+}
+
+/// Linux and Android: the nice value of this test program's main thread,
+/// whose id is the process id: in the real app, the thread that draws the
+/// window, the last one to lower.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn main_thread_nice() -> i32 {
+    let pid = std::process::id().to_string();
+    let stat = Path::new("/proc")
+        .join(&pid)
+        .join("task")
+        .join(&pid)
+        .join("stat");
+    stat_nice(&std::fs::read_to_string(&stat).unwrap_or_else(|e| panic!("{}: {e}", stat.display())))
+}
+
+/// macOS: the process's nice value, as `ps` shows it.
+#[cfg(target_os = "macos")]
+fn process_nice(pid: u32) -> i32 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "nice=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("ps said {text:?}"))
+}
+
+#[cfg(windows)]
+mod win32 {
+    //! kernel32's calls to read a process's priority and QoS, declared here
+    //! from the Windows headers (processthreadsapi.h, winbase.h, winnt.h),
+    //! apart from the app's own.
+    use std::ffi::c_void;
+
+    pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    /// ProcessPowerThrottling, of PROCESS_INFORMATION_CLASS.
+    pub const PROCESS_POWER_THROTTLING: i32 = 4;
+    /// PROCESS_POWER_THROTTLING_EXECUTION_SPEED.
+    pub const EXECUTION_SPEED: u32 = 0x1;
+    pub const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+    /// GetLastError's ERROR_INVALID_PARAMETER.
+    pub const ERROR_INVALID_PARAMETER: i32 = 87;
+
+    /// PROCESS_POWER_THROTTLING_STATE.
+    #[repr(C)]
+    pub struct PowerThrottlingState {
+        pub version: u32,
+        pub control_mask: u32,
+        pub state_mask: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetCurrentProcess() -> *mut c_void;
+        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        pub fn CloseHandle(handle: *mut c_void) -> i32;
+        pub fn GetPriorityClass(process: *mut c_void) -> u32;
+        pub fn SetPriorityClass(process: *mut c_void, class: u32) -> i32;
+        pub fn GetProcessInformation(
+            process: *mut c_void,
+            class: i32,
+            information: *mut c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// Process `pid`, open for reading; closed when dropped.
+    pub struct Process(pub *mut c_void);
+
+    impl Process {
+        pub fn open(pid: u32) -> Process {
+            // SAFETY: a plain call; a null answer is checked.
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            assert!(
+                !handle.is_null(),
+                "OpenProcess({pid}): {}",
+                std::io::Error::last_os_error()
+            );
+            Process(handle)
+        }
+    }
+
+    impl Drop for Process {
+        fn drop(&mut self) {
+            // SAFETY: the handle OpenProcess gave, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Windows: process `pid`'s priority class (GetPriorityClass), named as
+/// PowerShell's ProcessPriorityClass names it.
+#[cfg(windows)]
+fn priority_class(pid: u32) -> String {
+    let process = win32::Process::open(pid);
+    // SAFETY: an open handle with PROCESS_QUERY_LIMITED_INFORMATION, which
+    // GetPriorityClass accepts.
+    let class = unsafe { win32::GetPriorityClass(process.0) };
+    match class {
+        0x0000_0020 => "Normal".into(),
+        0x0000_0040 => "Idle".into(),
+        0x0000_0080 => "High".into(),
+        0x0000_0100 => "RealTime".into(),
+        0x0000_4000 => "BelowNormal".into(),
+        0x0000_8000 => "AboveNormal".into(),
+        0 => panic!(
+            "GetPriorityClass({pid}): {}",
+            std::io::Error::last_os_error()
+        ),
+        other => format!("{other:#x}"),
+    }
+}
+
+/// Windows: process `pid`'s power throttling as the system reports it
+/// (GetProcessInformation, ProcessPowerThrottling): its ControlMask and
+/// StateMask. `None` on a Windows that cannot report it (it answers
+/// ERROR_INVALID_PARAMETER: reported on Windows 10, working since Windows 11
+/// 22H2), except in CI, whose Windows must.
+#[cfg(windows)]
+fn power_throttling(pid: u32) -> Option<(u32, u32)> {
+    let process = win32::Process::open(pid);
+    let mut state = win32::PowerThrottlingState {
+        version: 1,
+        control_mask: 0,
+        state_mask: 0,
+    };
+    // SAFETY: an open handle with PROCESS_QUERY_LIMITED_INFORMATION, as the
+    // call requires; `state` is a PROCESS_POWER_THROTTLING_STATE and the size
+    // given is its size.
+    let ok = unsafe {
+        win32::GetProcessInformation(
+            process.0,
+            win32::PROCESS_POWER_THROTTLING,
+            (&raw mut state).cast(),
+            size_of::<win32::PowerThrottlingState>() as u32,
+        )
+    } != 0;
+    let error = std::io::Error::last_os_error();
+    if ok {
+        return Some((state.control_mask, state.state_mask));
+    }
+    if error.raw_os_error() == Some(win32::ERROR_INVALID_PARAMETER)
+        && std::env::var_os("CI").is_none()
+    {
+        eprintln!("skipping the QoS check: this Windows cannot report it ({error})");
+        return None;
+    }
+    panic!("GetProcessInformation(ProcessPowerThrottling) for {pid}: {error}");
+}
+
+/// The app's own priority where it starts engines: the calling thread's nice
+/// value on Linux and Android (it is per thread there), the process's nice
+/// value on macOS and its priority class on Windows.
+fn own_priority() -> String {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let stat = Path::new("/proc").join("thread-self").join("stat");
+        stat_nice(&std::fs::read_to_string(stat).unwrap()).to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        process_nice(std::process::id()).to_string()
+    }
+    #[cfg(windows)]
+    {
+        priority_class(std::process::id())
+    }
+}
+
+/// What an engine started from this thread must run at: the owner's level,
+/// or the app's own where the app already runs lower. Never above the app:
+/// on Unix an engine is only ever lowered (see the nice-15 test below), and
+/// on Windows an app at idle starts its engines at idle.
+fn expected_engine_priority() -> String {
+    #[cfg(unix)]
+    {
+        OWNER_NICE.max(own_priority().parse().unwrap()).to_string()
+    }
+    #[cfg(windows)]
+    {
+        if own_priority() == "Idle" {
+            "Idle"
+        } else {
+            "BelowNormal"
+        }
+        .to_owned()
+    }
+}
+
+/// Asserts that engine `pid` runs at `expected` (see
+/// `expected_engine_priority`): on Linux and Android every one of its
+/// threads; on Windows with HighQoS when below normal, and with EcoQoS at
+/// idle. Returns how many threads were checked (Linux and Android), or 1.
+fn assert_engine_priority(pid: u32, expected: &str) -> usize {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let expected: i32 = expected.parse().unwrap();
+        let nice = thread_nice_values(pid);
+        assert!(!nice.is_empty(), "no threads read for {pid}");
+        assert!(
+            nice.iter().all(|&n| n == expected),
+            "nice values {nice:?}, expected {expected}"
+        );
+        nice.len()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(process_nice(pid).to_string(), expected);
+        1
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(priority_class(pid), expected);
+        if let Some((control, state)) = power_throttling(pid) {
+            // Execution-speed throttling taken in hand, then off (HighQoS)
+            // or on (EcoQoS); not taken in hand, Windows guesses.
+            let speed = win32::EXECUTION_SPEED;
+            let qos = match (control & speed != 0, state & speed != 0) {
+                (false, _) => "left to Windows",
+                (true, false) => "HighQoS",
+                (true, true) => "EcoQoS",
+            };
+            let want = if expected == "Idle" {
+                "EcoQoS"
+            } else {
+                "HighQoS"
+            };
+            assert_eq!(
+                qos, want,
+                "power throttling: control {control:#x}, state {state:#x}"
+            );
+        }
+        1
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_and_every_thread_it_starts_run_below_the_apps_priority() {
+    let before = own_priority();
+    let expected = expected_engine_priority();
+    let mut h = start_fake("normal");
+    // It still answers, at its lower priority.
+    h.sessions.send(h.id, "uci").await.unwrap();
+    assert_eq!(h.lines_until("uciok").await.last().unwrap(), "uciok");
+    let pid = h.sessions.pid(h.id).unwrap();
+    let threads = assert_engine_priority(pid, &expected);
+    // Node.js starts helper threads as it starts up, before any line of the
+    // engine's script runs: they are lowered too.
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        assert!(threads >= 2, "only {threads} thread(s) checked");
+    }
+    // Only the engine: the app keeps its own priority, on the thread that
+    // started the engine and (Linux, Android) on the main thread, which
+    // started that thread and so had the same nice value.
+    assert_eq!(own_priority(), before);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    assert_eq!(main_thread_nice().to_string(), before);
+    h.sessions.send(h.id, "isready").await.unwrap();
+    h.lines_until("readyok").await;
+    h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
+    assert_eq!(h.exit_code().await, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_stockfish_searches_with_every_thread_below_the_apps_priority() {
+    let Some(sf) = bundled_stockfish() else {
+        return;
+    };
+    let expected = expected_engine_priority();
+    let mut h = start_program(&sf, &[]);
+    h.sessions.send(h.id, "uci").await.unwrap();
+    h.lines_until("uciok").await;
+    // Its search threads are made now, by its main thread: they must follow it.
+    h.sessions
+        .send(h.id, "setoption name Threads value 4")
+        .await
+        .unwrap();
+    h.sessions.send(h.id, "isready").await.unwrap();
+    h.lines_until("readyok").await;
+    let threads = assert_engine_priority(h.sessions.pid(h.id).unwrap(), &expected);
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        assert!(
+            threads >= 5,
+            "the main thread and 4 search threads: {threads}"
+        );
+    }
+
+    // And it still plays chess: mate in one, on all four threads.
+    h.sessions
+        .send(h.id, "position fen 6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1")
+        .await
+        .unwrap();
+    h.sessions.send(h.id, "go depth 10").await.unwrap();
+    let best = h.lines_until_prefix("bestmove ").await;
+    assert_eq!(best.split(' ').nth(1), Some("d1d8"));
+    h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
+    assert_eq!(h.exit_code().await, Some(0));
+}
+
+/// An app already started below normal (`nice -n 15 eighth-rank`, or a
+/// launcher that lowers programs): its engine starts, and stays where the
+/// app is. Where the system lets a priority be raised (root, or a raised
+/// RLIMIT_NICE) this checks the app never asks it to; elsewhere the system
+/// refuses anyway and `a_new_engine_is_only_ever_lowered_to_the_owners_nice_value`
+/// checks the rule. Linux and Android: the nice value is per thread there,
+/// so one helper thread can play the lowered app without touching the other
+/// tests.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_already_below_normal_still_starts_its_engines_and_never_raises_them() {
+    use rustix::process::setpriority_process;
+    let runtime = tokio::runtime::Handle::current();
+    let mut h = std::thread::spawn(move || {
+        let _in_runtime = runtime.enter();
+        setpriority_process(None, 15).unwrap();
+        assert_eq!(own_priority(), "15");
+        start_fake("normal")
+    })
+    .join()
+    .unwrap();
+    h.sessions.send(h.id, "uci").await.unwrap();
+    h.lines_until("uciok").await;
+    assert_engine_priority(h.sessions.pid(h.id).unwrap(), "15");
+    h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
+    assert_eq!(h.exit_code().await, Some(0));
+}
+
+/// Windows: an app at idle priority (Task Manager's Efficiency mode puts a
+/// running app there) starts its engines at idle too, not below normal,
+/// which would be above the app, and with EcoQoS, not HighQoS. The priority
+/// class belongs to the whole process, so the app's part is played in a
+/// copy of this test program, where it lowers no other test.
+#[cfg(windows)]
+#[test]
+fn an_app_at_idle_priority_starts_its_engines_at_idle_too() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([IDLE_APP_TEST, "--exact", "--ignored", "--nocapture"])
+        .env(IDLE_APP_ENV, "1")
+        .output()
+        .expect("the test program starts again");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // "1 passed": the copy found its test and ran it.
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+#[cfg(windows)]
+const IDLE_APP_TEST: &str = "engine::tests::an_idle_app_in_its_own_process";
+#[cfg(windows)]
+const IDLE_APP_ENV: &str = "EIGHTH_RANK_TEST_IDLE_APP";
+
+/// The app's part of `an_app_at_idle_priority_starts_its_engines_at_idle_too`,
+/// in its own process: idle only while it starts the engine, so the rest
+/// runs at the usual speed on a busy computer.
+#[cfg(windows)]
+#[ignore = "run in its own process by an_app_at_idle_priority_starts_its_engines_at_idle_too"]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_app_in_its_own_process() {
+    if std::env::var_os(IDLE_APP_ENV).is_none() {
+        return;
+    }
+    let set_class = |class: u32| {
+        // SAFETY: the pseudo handle of this process, with every access right.
+        let ok = unsafe { win32::SetPriorityClass(win32::GetCurrentProcess(), class) } != 0;
+        assert!(ok, "SetPriorityClass: {}", std::io::Error::last_os_error());
+    };
+    let before = own_priority();
+    // SAFETY: as above.
+    let before_class = unsafe { win32::GetPriorityClass(win32::GetCurrentProcess()) };
+    set_class(win32::IDLE_PRIORITY_CLASS);
+    assert_eq!(own_priority(), "Idle");
+    assert_eq!(expected_engine_priority(), "Idle");
+    let mut h = start_fake("normal");
+    set_class(before_class);
+    assert_eq!(own_priority(), before);
+    // Read at once: it does not have to answer, only to exist.
+    assert_engine_priority(h.sessions.pid(h.id).unwrap(), "Idle");
+    h.sessions.stop_all();
+    h.exit_code().await;
+}

@@ -45,7 +45,6 @@ function GameServices() {
           stopSettings();
         };
       },
-      threads: Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))),
     });
     // Online play: flag claims, saving its games, the game saved to return to.
     const stopOnline = startOnlineService();

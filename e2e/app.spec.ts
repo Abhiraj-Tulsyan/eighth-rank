@@ -372,6 +372,35 @@ test.describe("playing the computer", () => {
     await expectMoves(page, ["a3", "e5", "Ra2"]);
   });
 
+  for (const [hardware, computer, level, threads, hashMb] of [
+    // installMocks.ts: 16 threads and a "16 GB" computer (it reports 15.5 GiB): analysis would
+    // get 8 threads and 512 MB. Levels 1–7: 2 threads and 64 MB; level 8: half of analysis's.
+    ["", "16 threads and 16 GB", 1, 2, 64],
+    ["", "16 threads and 16 GB", 8, 4, 256],
+    // ?hardware=small: 2 threads and a "2 GB" laptop (it reports 1.8 GiB): analysis 2 and 256 MB.
+    ["small", "2 threads and 2 GB", 1, 2, 64],
+    ["small", "2 threads and 2 GB", 8, 2, 128],
+  ] as const) {
+    test(`on a computer with ${computer} the computer opponent at level ${level} gets ${threads} threads and ${hashMb} MB`, async ({
+      page,
+    }) => {
+      await openApp(page, hardware ? `/?hardware=${hardware}` : "/");
+      await newComputerGame(page, "White", level);
+      await clickMove(page, "e2", "e4");
+      await expectMoves(page, ["e4", "a5"]);
+      await page.getByRole("navigation", { name: "App" }).getByText("Engines").click();
+      const log = page.getByTestId("engine-log");
+      await expect(log).toContainText(`→ setoption name Threads value ${threads}`);
+      await expect(log).toContainText(`→ setoption name Hash value ${hashMb}`);
+      // Sent once, before the game: no other sizes.
+      const sizes = (await log.textContent())?.match(/→ setoption name (Threads|Hash) value \d+/g);
+      expect(sizes).toEqual([
+        `→ setoption name Threads value ${threads}`,
+        `→ setoption name Hash value ${hashMb}`,
+      ]);
+    });
+  }
+
   test("you cannot move while the computer is thinking", async ({ page }) => {
     await page.goto("/?engine=slow");
     await expect(page.getByTestId("engine-status")).toHaveText("Stockfish 19 ready");

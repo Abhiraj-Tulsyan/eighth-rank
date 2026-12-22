@@ -88,6 +88,31 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   different scores and best moves, never different rules. `moveQuality.ts`
   imports no engine code (only the score type and the winning-chance curve);
   `engineBoundaries.test.ts` fails if it ever does.
+- **Each engine gets threads and memory by its use** (`engine/resources.ts`):
+  the device's threads and memory decide them (analysis on a computer: up to
+  16 threads and 512 MB), sent when the engine starts. The phone's numbers are
+  in [android.md](android.md).
+- **The time limit.** Every analysis search, of the position shown or in the
+  background for move marks, stops after `TIME_LIMIT_MS` (`analysis.ts`):
+  20 s on a phone, a minute on a computer, at any depth. A search it ends
+  before the chosen depth keeps its lines: it is `finished` but not
+  `reached`, and `timeUp` holds the limit and the chosen depth for the engine
+  lines ("Time's up (1 minute) · depth 19 of 22"). It gives no final
+  evaluation, so a move is marked from it only if it got to the judging
+  depth, and that position is not searched again for a mark (no mark rather
+  than a wrong one), even if the reader moves on before the engine answers
+  the stop. These positions, like the evaluations, are forgotten only when a
+  new game starts on the Play page (a new board, a game against the computer
+  or a friend, a saved game opened there) or the app closes: the Analysis
+  page starts no game, so they hold for every line opened there until then.
+  On a phone the positions (not the evaluations) are also forgotten each time
+  the analysis starts (Analysis opened, the app back on the screen, the
+  engine's help turned on in a game). A board with its own depth (Sessions)
+  keeps none: its positions are still searched for the Analysis board's
+  marks. A hint shows its best line once the search has ended (a hint needs
+  depth 12 only while a search runs). An engine that has not ended its search
+  `STOP_GRACE_MS` (5 s) after a stop is closed; its lines stay, and a new
+  engine starts when something needs one.
 - **The engine is a setting.** The analysis engine is stored by id
   (`analysis.engine`); `mainEngine()` is the bundled Stockfish, which also
   plays (its UCI levels give the computer's strength).

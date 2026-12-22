@@ -32,7 +32,6 @@ export function usePhoneAnalysis(enabled: boolean) {
           engine: () => engine,
           createTransport,
           subscribeEngine: () => () => {},
-          threads: 2,
         });
       }
       document.addEventListener("visibilitychange", sync);

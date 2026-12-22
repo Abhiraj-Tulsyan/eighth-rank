@@ -1,0 +1,68 @@
+/**
+ * The Play page's hint while the analysis has no move to give. The analysis
+ * store is set here as the analysis service sets it; e2e/analysis.spec.ts
+ * drives the service itself to its time limit with the page's clock.
+ */
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it } from "vitest";
+import { setTransportFactory } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import { useAnalysisStore } from "@/features/analysis/analysis";
+import { mockAppCommands } from "@/test/appCommands";
+import { renderApp } from "@/test/render";
+import { useGameStore } from "./gameStore";
+
+beforeEach(() => {
+  mockAppCommands({
+    appInfo: () => ({
+      version: "0.1.0",
+      dataDir: "/data/org.eighthrank.chess",
+      database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+    }),
+    settingsGetAll: () => [],
+    settingsSet: () => null,
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesLatestUnfinished: () => null,
+    gamesSave: () => "01938a6b-0000-7000-8000-0000000000aa",
+    gamesList: () => [],
+  });
+  // An engine that never ends a search: what the analysis found is set by the test.
+  setTransportFactory(() => new FakeEngineTransport({ silentSearch: true }));
+});
+
+it("the hint says time's up when the time limit ended the search before its first line", async () => {
+  renderApp("/");
+  await screen.findByTestId("board");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  const fen = useGameStore.getState().game.startFen;
+  const analysis = (patch: Partial<ReturnType<typeof useAnalysisStore.getState>>) =>
+    act(() => useAnalysisStore.setState(patch));
+  // The analysis searches this position (and never ends by itself).
+  await waitFor(() =>
+    expect(useAnalysisStore.getState()).toMatchObject({ fen, status: "running", finished: false }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+  const hint = screen.getByTestId("hint");
+  expect(hint).toHaveTextContent(/^Looking for a good move…$/);
+
+  // Stopped after a minute, before its first line.
+  analysis({ finished: true, timeUp: { limitMs: 60_000, depth: 22 } });
+  expect(hint).toHaveTextContent(/^Time's up: no move found\.$/);
+  expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
+
+  // A line found before the limit is the hint.
+  analysis({
+    lines: [{ score: { kind: "cp", value: 20 }, pv: ["a2a3"], multipv: 1, bound: null, nodes: 1, depth: 9 }],
+  });
+  expect(hint).toHaveTextContent(/^Hint: move your pawn$/);
+
+  // The time limit of another position says nothing about this one.
+  analysis({ fen: "8/8/8/8/8/8/8/K6k w - - 0 1", lines: [] });
+  expect(hint).toHaveTextContent(/^Looking for a good move…$/);
+  // Nor does a search that ended without a line before its time.
+  analysis({ fen, timeUp: null });
+  expect(hint).toHaveTextContent(/^Looking for a good move…$/);
+});

@@ -151,4 +151,17 @@ describe("Android builds", () => {
       );
     }
   });
+
+  // The script unpacks a qemu-user-static it downloads only where none is installed (no root,
+  // for local use): on CI it is installed from fresh package lists, never fetched from stale ones.
+  it("android.yml: the packaged Stockfish check runs with qemu-user-static installed first", () => {
+    const step = steps(workflow("android.yml")).find((s) => s.includes("scripts/check-android-stockfish.sh"));
+    expect(step, "the build job checks the packaged Stockfish programs").toBeDefined();
+    const text = step ?? "";
+    const update = text.indexOf("sudo apt-get update\n");
+    const install = text.indexOf("sudo apt-get install -y qemu-user-static\n");
+    expect(update, text).toBeGreaterThan(-1);
+    expect(install, text).toBeGreaterThan(update);
+    expect(text.indexOf("bash scripts/check-android-stockfish.sh"), text).toBeGreaterThan(install);
+  });
 });

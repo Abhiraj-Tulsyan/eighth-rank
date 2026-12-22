@@ -8,13 +8,16 @@
  * Every game here is reproducible: both sides search to a fixed depth (the
  * app's computer searches for a fixed time, which on a busy machine plays a
  * different defence from run to run), and each position starts with new
- * engines, so no search memory carries over from another test. Stockfish's
- * single-threaded fixed-depth search is deterministic, so a position plays out
- * the same way on every machine.
+ * engines, so no search memory carries over from another test. Both engines
+ * get the Learn engine's sizes, as the app gives them: one thread and 64 MB on
+ * every device (engine/resources.ts). Stockfish's single-threaded fixed-depth
+ * search is deterministic, so a position plays out the same way on every
+ * machine.
  */
 import { describe, expect, it } from "vitest";
+import { engineSizes } from "@/engine/resources";
 import type { SquareName } from "@/features/game/game";
-import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
+import { NodeTransport, stockfishAvailable, thisComputer } from "@/test/nodeStockfish";
 import {
   computerReply,
   computerToMove,
@@ -31,7 +34,11 @@ import { LearnEngine } from "./learnEngine";
 const ROLES = { q: "queen", r: "rook", b: "bishop", n: "knight" } as const;
 
 describe.skipIf(!stockfishAvailable)("endgames against the real Stockfish 19", () => {
-  const source = { engine: () => ({ id: 1 }), createTransport: () => new NodeTransport() };
+  const source = {
+    engine: () => ({ id: 1 }),
+    createTransport: () => new NodeTransport(),
+    sizes: async () => engineSizes(thisComputer(), "learn"),
+  };
   /** The search depth for both sides. */
   const DEPTH = 14;
 

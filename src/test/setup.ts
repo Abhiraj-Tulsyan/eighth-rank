@@ -2,10 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { notifications } from "@mantine/notifications";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, onTestFinished, vi } from "vitest";
 // No app modules are imported here: a test file must be able to replace their
 // dependencies (vi.mock) before they load. Modules register their own resets.
 import { resetModuleState } from "@/lib/resettable";
+import { runningEngines, stopEnginesLeftRunning } from "@/test/nodeStockfish";
 
 // Every store is remembered with its starting state (see __mocks__/zustand.ts).
 vi.mock("zustand");
@@ -29,6 +30,16 @@ export function isolate(): void {
 
 beforeEach(isolate);
 afterEach(isolate);
+
+// A real Stockfish (nodeStockfish.ts) is closed by the test that starts it, and
+// one a file starts before its tests (beforeAll) after them. One left running
+// is stopped, and the test or the file fails. Registered before a test file's
+// own hooks, these checks run after its onTestFinished and afterAll ones.
+beforeEach(() => {
+  const before = runningEngines();
+  onTestFinished(() => stopEnginesLeftRunning(before, "This test"));
+});
+afterAll(() => stopEnginesLeftRunning(new Set(), "This file"));
 
 // jsdom lacks a few browser APIs that Mantine and chessground use.
 if (!window.matchMedia) {

@@ -194,6 +194,15 @@ left to each test file:
     (a `let` at the top of a module) must register a reset.**
   - `src/test/setup.ts` imports no app modules, so a test file can still
     replace a module's dependencies with `vi.mock`.
+  - A real Stockfish (`NodeTransport` in `src/test/nodeStockfish.ts`) is
+    closed by the test that starts it (`connection.close()` in a `finally` or
+    in `onTestFinished`), and one a file starts in `beforeAll` by that file's
+    `afterAll`. `src/test/setup.ts` checks after every test and every file: an
+    engine still running is stopped, and the test or the file fails, naming
+    its process. Its hooks are registered before a file's own, so they run
+    after the file's `onTestFinished` and `afterAll` hooks. An engine left
+    running would take processors from the tests after it
+    (`src/test/nodeStockfish.test.ts` checks the guard).
   - Each case in `src/test/isolation.test.tsx` creates its own state, runs
     `isolate()` and asserts that the state was cleared.
   - CI's Linux test job runs all of these tests a second time in a new random
@@ -399,12 +408,13 @@ for the side trying to win, and no forced mate, is still a draw). Its tests:
   position, stalemate, a mate in a line) as the lesson says.
 - **With the real Stockfish** (`realEngineDraws.test.ts`, skipped when it is not downloaded; CI
   has it): every lesson judged exactly as the app judges (`LearnEngine.evaluate` at the same
-  depth, a fresh start each time, one thread, so the result is the same on every run): positions
-  shown as draws read as draws, each question's answer is Stockfish's, each hold step lists
-  exactly the moves Stockfish judges to hold, and each quoted line ends as the text says. Moves
-  tried on a question get the marks the theory calls for: 1.Kd5 Kd7 keeps the opposition and
-  loses nothing, 1…Kf6 lets White's king reach a key square (a blunder), 1.Qe1+ gives the queen
-  to the pawn (a blunder).
+  depth, a fresh start each time, Learn's one thread and 64 MB, so the result is the same on every
+  run and every device; five positions are each judged 4 times on each of two engines, and all
+  8 answers must be identical): positions shown as draws read as draws, each question's answer
+  is Stockfish's, each hold step lists exactly the moves Stockfish judges to hold, and each
+  quoted line ends as the text says. Moves tried on a question get the marks the theory calls
+  for: 1.Kd5 Kd7 keeps the opposition and loses nothing, 1…Kf6 lets White's king reach a key
+  square (a blunder), 1.Qe1+ gives the queen to the pawn (a blunder).
 - **The verdict, the wording, the practice rules and the marks of moves tried** with made-up
   evaluations (`verdict.test.ts`, `explain.test.ts`, `practice.test.ts`, `tryMoves.test.ts`,
   `drawsStore.test.ts`; each mark from the move-feedback thresholds), and **the page** with the
@@ -847,6 +857,43 @@ working if the UCI library is ever replaced.
      restart.
 7. **Real engine on all 3 OSes in CI:** handshake, setting options,
    start/stop, quit.
+8. **The real Stockfish at the app's sizes:** the window's real-engine tests
+   (`realEngineJudging`, `realEngineTimeLimit`, `coachRealEngine`, the review's
+   and Learn's) give Stockfish the threads and memory the app gives it on the
+   machine that runs them: `engineSizes` (`src/engine/resources.ts`) for this
+   computer as `thisComputer()` in `src/test/nodeStockfish.ts` reads it, with
+   Node's `availableParallelism()` and `totalmem()`, an approximation of what
+   the app asks the system (`src-tauri/src/system.rs`). On more than one
+   thread its search differs from run to run, so those tests check only what
+   the chess decides by a wide margin (a queen, a mate). Learn's tests search
+   on one thread and 64 MB, Learn's sizes on every device, to a fixed depth:
+   the Theoretical draws judge exactly as in the app, so its answers are exact,
+   and the Endgames at a fixed depth on both sides instead of the app's 300 ms
+   (a fixed time plays a different defence from run to run on a busy machine).
+9. **The analysis time limit** (20 s on a phone, a minute on a computer, at
+   any depth). `analysis.test.ts` checks it with fake time and fake engines
+   that find one depth every few seconds: a search to depth 22 or 30 still
+   going after a minute (not after 15 s) is stopped, its deepest lines kept,
+   with time's up and no final evaluation; 20 s on a phone; a search that ends
+   in time never says time's up; each search gets its own minute; a search
+   whose best line reached the depth has reached it, though its second line is
+   one shallower; a search for a mark is stopped the same way, gives no mark
+   from what the engine says after the stop, and a position the limit ended is
+   not searched again for a mark; an engine that ignores the stop is closed
+   5 s later, its lines kept, and a new one starts for what still needs a
+   search. `e2e/analysis.spec.ts` checks the page in both browsers with
+   Playwright's clock and an engine that finds one depth every N ms
+   (`?engine=deep&depthMs=N`): "Time's up (1 minute) · depth 15 of 22", "Time's
+   up: the engine found no line.", no time's up for a search that ends in time
+   (at depth 25 too), and the hint, which gives the best line found or "Time's
+   up: no move found.". The engine lines, the Play page, the phone and
+   Sessions have their own text tests (`EngineLines.test.tsx`,
+   `PlayPage.test.tsx`, `AndroidApp.test.tsx`, `SessionsPage.test.tsx`).
+   `realEngineTimeLimit.test.ts` runs the wrong-bishop fortress to depth 22
+   on the real Stockfish at this computer's analysis sizes with a 15 s limit,
+   so that it takes under 20 s (the rule is the same at any length): it ends
+   within the limit with its lines, and gives a final evaluation only if it
+   reached depth 22.
 
 ## Database test plan
 

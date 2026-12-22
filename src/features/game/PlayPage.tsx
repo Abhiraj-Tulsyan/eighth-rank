@@ -34,7 +34,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
-import { addAnalysisViewer, HINT_MIN_DEPTH, useAnalysisStore } from "@/features/analysis/analysis";
+import { addAnalysisViewer, hintReady, useAnalysisStore } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import {
   EngineSettingsFields,
@@ -235,10 +235,9 @@ export function PlayPage() {
 
   // Analysis of the live position (never a stale one).
   const best = analysis.fen === live.fen ? analysis.lines[0] : undefined;
-  const hintReady = best !== undefined && (best.depth >= HINT_MIN_DEPTH || analysis.finished);
   // A hint has two steps: first the piece to move (marked green), then where it goes (an arrow).
   const hintStep = vsComputer && humanTurn ? analysis.hintStep : 0;
-  const hintMove = hintStep > 0 && hintReady ? best?.pv[0] : undefined;
+  const hintMove = hintStep > 0 && hintReady(best, analysis.finished) ? best.pv[0] : undefined;
   const marked = useMemo<SquareName[]>(
     () => (shown.live ? hintSquares(hintMove, hintStep) : []),
     [hintMove, hintStep, shown.live],
@@ -247,7 +246,11 @@ export function PlayPage() {
     () => (shown.live ? hintArrows(hintMove, hintStep) : []),
     [hintMove, hintStep, shown.live],
   );
-  const hintWords = hintMove ? hintText(live.fen, hintMove, hintStep) : "Looking for a good move…";
+  const hintWords = hintMove
+    ? hintText(live.fen, hintMove, hintStep)
+    : analysis.fen === live.fen && analysis.timeUp
+      ? "Time's up: no move found."
+      : "Looking for a good move…";
 
   // Eval bar, engine lines and hints belong to games; the free board stays a plain board.
   const evalBar =

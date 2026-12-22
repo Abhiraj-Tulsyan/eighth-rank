@@ -75,7 +75,7 @@ jobs:
       - &stockfish
         uses: actions/cache@v6
         with:
-          path: src-tauri/target/android-stockfish/19/jniLibs
+          path: src-tauri/target/android-stockfish/19-universal/jniLibs
           key: android-stockfish-ndk29-${{ hashFiles('scripts/android-stockfish.sh') }}
       - &install
         run: pnpm install --frozen-lockfile
@@ -128,6 +128,19 @@ jobs:
             "$OUTPUT/apk/universal/release/app-universal-release-unsigned.apk" \
             "$OUTPUT/bundle/universalRelease/app-universal-release.aab" "$jar" | tee "$RUNNER_TEMP/verified.txt"
           git rev-parse HEAD >> "$RUNNER_TEMP/verified.txt"
+        shell: bash
+      # The emulators cannot run the static ARM program and run the x86-64 one
+      # at one level only: qemu plays the other processors. The script runs
+      # copies with mode 755 of the programs taken out of the APK.
+      - name: The packaged Stockfish programs pick their code by processor and search Stockfish 19's bench
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+          for abi in arm64-v8a x86_64; do
+            unzip -p "$OUTPUT/apk/universal/release/app-universal-release-unsigned.apk" "lib/$abi/libstockfish.so" \
+              > "$RUNNER_TEMP/libstockfish-$abi"
+          done
+          bash scripts/check-android-stockfish.sh "$RUNNER_TEMP/libstockfish-arm64-v8a" "$RUNNER_TEMP/libstockfish-x86_64"
         shell: bash
       - uses: actions/upload-artifact@v7
         with:

@@ -15,6 +15,12 @@ export interface EngineLinesProps {
   lineTitle?: string;
 }
 
+/** "1 minute", "20 seconds": the time limit in words. */
+function limitWords(ms: number): string {
+  const [count, unit] = ms % 60_000 === 0 ? [ms / 60_000, "minute"] : [Math.round(ms / 1000), "second"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
 /** The analysis engine's best lines for the current position, under its name. Click one to play it through on the board. */
 export function EngineLines({
   fen,
@@ -22,12 +28,15 @@ export function EngineLines({
   onSelect,
   lineTitle = "Show this line on the board",
 }: EngineLinesProps) {
-  const { status, error, lines, finished, engineName } = useAnalysisStore();
+  const { status, error, lines, finished, timeUp, engineName } = useAnalysisStore();
   const current = useAnalysisStore((s) => s.fen === fen);
   const count = useSettingsStore((s) => s.settings.engineLineCount);
   const shown = current ? lines.slice(0, count) : [];
-  const turn = positionFromFen(fen).turn;
+  const position = positionFromFen(fen);
+  const turn = position.turn;
   const depth = shown[0]?.depth;
+  // The time limit ended this position's search before its chosen depth.
+  const cut = current ? timeUp : null;
 
   return (
     <div className={classes.box} data-testid="engine-lines">
@@ -46,7 +55,9 @@ export function EngineLines({
           {status === "running" && !finished && <Loader size={10} />}
           {depth !== undefined && (
             <Text size="xs" c="dimmed" data-testid="engine-depth">
-              depth {depth}
+              {cut
+                ? `Time's up (${limitWords(cut.limitMs)}) · depth ${depth} of ${cut.depth}`
+                : `depth ${depth}`}
             </Text>
           )}
         </Group>
@@ -56,8 +67,17 @@ export function EngineLines({
           {error}
         </Text>
       ) : shown.length === 0 ? (
+        // A search ends without a line when the time limit cut it short before
+        // its first one (or an engine answered without one); "the game is
+        // over" only for an ended position.
         <Text size="sm" c="dimmed">
-          {finished ? "No moves: the game is over." : "Thinking…"}
+          {position.isEnd()
+            ? "No moves: the game is over."
+            : cut
+              ? "Time's up: the engine found no line."
+              : current && finished
+                ? "The engine stopped before finding a line."
+                : "Thinking…"}
         </Text>
       ) : (
         <Stack gap={2}>

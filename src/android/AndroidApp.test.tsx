@@ -639,6 +639,71 @@ it("updates the Computer meter with the new depth while preserving the score use
   expect(screen.getByTestId("eval-bar")).toHaveAttribute("aria-valuetext", "+0.9");
   expect(useAnalysisStore.getState().evals[positionKey(fen)]?.depth).toBe(9);
 });
+it("hints from a line at depth 12, or from any line once the search has ended (its depth reached, or cut by the time limit)", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  const fen = useGameStore.getState().game.startFen;
+  /** The search of the position is at `depth`; `finished`: it has ended; `reached`: at the depth chosen. */
+  const searched = (depth: number, finished: boolean, reached = false) =>
+    act(() =>
+      useAnalysisStore.setState({
+        fen,
+        status: "running",
+        finished,
+        reached,
+        lines: [
+          { score: { kind: "cp", value: 30 }, depth, pv: ["e2e4"], bound: null, multipv: 1, nodes: 100 },
+        ],
+      }),
+    );
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  const where = () => screen.getByRole("button", { name: "Show where" });
+  searched(9, false); // still searching, at depth 9 of 15
+  expect(where()).toBeDisabled();
+  searched(9, true); // stopped by the time limit (20 s on a phone), depth 9 of 15
+  expect(where()).toBeEnabled();
+  searched(1, false);
+  expect(where()).toBeDisabled();
+  searched(9, true, true); // the phone's default depth, 9, reached
+  expect(where()).toBeEnabled();
+  searched(12, false); // still searching, at depth 12 of 15
+  expect(where()).toBeEnabled();
+});
+it("says time's up when the time limit ended the search before its first line: no move for the hint", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3 }));
+  const fen = useGameStore.getState().game.startFen;
+  const searching = {
+    fen,
+    status: "running" as const,
+    lines: [],
+    finished: false,
+    reached: false,
+    timeUp: null,
+  };
+  act(() => useAnalysisStore.setState(searching));
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  expect(screen.getByRole("button", { name: "Show where" })).toBeDisabled();
+  expect(screen.queryByText("Time's up: no move found.")).toBeNull();
+  // Stopped after 20 s with no line.
+  act(() => useAnalysisStore.setState({ finished: true, timeUp: { limitMs: 20_000, depth: 15 } }));
+  expect(screen.getByText("Time's up: no move found.")).toBeVisible();
+  expect(screen.queryByText("White to move")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+  // The time limit of another position says nothing about this one.
+  act(() => useAnalysisStore.setState({ fen: "8/8/8/8/8/8/8/K6k w - - 0 1" }));
+  expect(screen.queryByText("Time's up: no move found.")).toBeNull();
+  expect(screen.getByText("White to move")).toBeVisible();
+  // Without a hint asked for, the time limit's end shows nothing here.
+  act(() => useAnalysisStore.setState({ fen, hintStep: 0 }));
+  expect(screen.queryByText("Time's up: no move found.")).toBeNull();
+  expect(screen.getByText("White to move")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Hint" })).toBeEnabled();
+});
 it("offers computer and same-device play without replacing a game on cancel", async () => {
   mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
   renderWithMantine(<AndroidApp />);

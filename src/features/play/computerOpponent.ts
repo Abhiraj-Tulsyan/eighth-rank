@@ -7,9 +7,10 @@
  * answer is dropped, so an old move can never land on a new position.
  */
 import type { EngineConnection } from "@/engine/engineService";
+import { applySizes, type EngineSizes, loadEngineSizes } from "@/engine/resources";
 import { currentPosition, outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
-import { computerLevel } from "./levels";
+import { type ComputerLevel, computerLevel } from "./levels";
 
 export interface ComputerOpponentDeps {
   getConnection: () => EngineConnection | null;
@@ -17,15 +18,26 @@ export interface ComputerOpponentDeps {
   subscribeEngine: (listener: () => void) => () => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * The engine's threads and memory for a level's use (resources.ts): levels
+   * 1–7 one size, Maximum another. Default: those of this computer.
+   */
+  sizes?: (use: ComputerLevel["use"]) => Promise<EngineSizes>;
 }
 
 export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
+  const sizes = deps.sizes ?? loadEngineSizes;
   const store = useGameStore;
   /** The search in progress; `stopping` once it has been asked to stop (only ever ask once). */
   let running: { generation: number; connection: EngineConnection; stopping: boolean } | null = null;
   let configured: { connection: EngineConnection; gameSerial: number; level: number } | null = null;
+  /**
+   * The engine and the threads and memory it was given. They are sent only
+   * when a game's level needs other sizes (each change clears its table).
+   */
+  let sized: { connection: EngineConnection; sizes: EngineSizes } | null = null;
   let stopped = false;
 
   async function think(connection: EngineConnection, generation: number): Promise<void> {
@@ -40,6 +52,16 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
         configured.gameSerial !== s.gameSerial ||
         configured.level !== s.level
       ) {
+        const wanted = await sizes(level.use);
+        if (
+          sized?.connection !== connection ||
+          sized.sizes.threads !== wanted.threads ||
+          sized.sizes.hashMb !== wanted.hashMb
+        ) {
+          sized = null;
+          await applySizes(connection, wanted);
+          sized = { connection, sizes: wanted };
+        }
         if (configured?.connection !== connection || configured.gameSerial !== s.gameSerial) {
           await connection.newGame();
         }

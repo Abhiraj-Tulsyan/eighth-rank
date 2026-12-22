@@ -25,6 +25,107 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const QUIT_GRACE: Duration = Duration::from_millis(1000);
 const EXIT_POLL: Duration = Duration::from_millis(25);
 
+/// Every engine runs at a lower priority than the app, so the board, clocks
+/// and sounds stay smooth while the engine keeps all its threads busy (owner,
+/// 2026-12-21). On Linux, macOS and Android this is the nice value (0 normal,
+/// 19 lowest): [`DESKTOP_NICE`], or [`ANDROID_NICE`] on a phone, given only
+/// to an engine that would otherwise run higher ([`engine_nice`]).
+#[cfg(unix)]
+pub const ENGINE_NICE: i32 = if cfg!(target_os = "android") {
+    ANDROID_NICE
+} else {
+    DESKTOP_NICE
+};
+/// Linux and macOS: nice 10. On a core both want, Linux gives a thread at
+/// nice 0 about 9 times the time of one at nice 10 (its weights, 1024
+/// against 110).
+#[cfg(any(unix, test))]
+const DESKTOP_NICE: i32 = 10;
+/// Android: nice 5 (owner, 2026-12-21), between the app's 0 and the level
+/// Android gives background work (THREAD_PRIORITY_BACKGROUND, 10): on a
+/// phone's few cores the engine is what the learner waits for. The app's
+/// threads still get about 3 times its time on a shared core (weights 1024
+/// against 335).
+#[cfg(any(unix, test))]
+const ANDROID_NICE: i32 = 5;
+
+/// The nice value to give a new engine that starts at `current`, its
+/// starter's: `target`, or `None` where it already runs at `target` or lower.
+/// An engine is only ever lowered: an app started at nice 15 (`nice -n 15
+/// eighth-rank`, or a launcher that lowers programs) keeps its engines at 15,
+/// even where the system would let it raise them (root, or a raised
+/// RLIMIT_NICE).
+#[cfg(any(unix, test))]
+fn engine_nice(current: i32, target: i32) -> Option<i32> {
+    (current < target).then_some(target)
+}
+
+/// What a new engine does before its own code runs: `get` reads its nice
+/// value, and `set` is asked for `target` only where [`engine_nice`] lowers
+/// it. Nothing is set when the value cannot be read.
+#[cfg(any(unix, test))]
+fn lower_to(target: i32, get: impl FnOnce() -> Option<i32>, set: impl FnOnce(i32)) {
+    if let Some(nice) = get().and_then(|current| engine_nice(current, target)) {
+        set(nice);
+    }
+}
+
+/// Windows' priority classes (winbase.h), as CreateProcess takes them and
+/// GetPriorityClass answers.
+#[cfg(any(windows, test))]
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+#[cfg(any(windows, test))]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+/// CreateProcess: no console window for the engine.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// How an engine runs on Windows.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowsPriority {
+    /// The priority class it is created with; every thread follows it.
+    class: u32,
+    /// The QoS asked of Windows for it. Windows guesses a process's QoS when
+    /// it is not told, so every engine is told.
+    qos: Qos,
+}
+
+/// A process's quality of service on Windows: its execution-speed power
+/// throttling (SetProcessInformation, ProcessPowerThrottling).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Qos {
+    /// Full speed, on any core. A lowered priority counts towards a low QoS
+    /// in Windows' guess: an engine could then be kept on a hybrid
+    /// processor's efficient cores at a low clock while the learner waits
+    /// for its move.
+    High,
+    /// Efficient cores, a low clock: what Task Manager's Efficiency mode
+    /// gives the app along with the idle priority class.
+    Eco,
+}
+
+/// The engine's priority on Windows, from the app's own priority class (0
+/// when it could not be read): below normal, with HighQoS. An app that
+/// already runs at idle (Task Manager's Efficiency mode puts it there) gets
+/// engines at idle with EcoQoS, as the app runs: below normal or HighQoS
+/// would put them above the app.
+#[cfg(any(windows, test))]
+fn windows_engine_priority(app_class: u32) -> WindowsPriority {
+    if app_class == IDLE_PRIORITY_CLASS {
+        WindowsPriority {
+            class: IDLE_PRIORITY_CLASS,
+            qos: Qos::Eco,
+        }
+    } else {
+        WindowsPriority {
+            class: BELOW_NORMAL_PRIORITY_CLASS,
+            qos: Qos::High,
+        }
+    }
+}
+
 /// Something an engine did, streamed to the frontend in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -80,14 +181,44 @@ impl EngineSessions {
             cmd.current_dir(dir);
         }
         #[cfg(windows)]
-        {
-            // CREATE_NO_WINDOW: no console window pops up for the engine.
-            cmd.creation_flags(0x0800_0000);
+        let priority = windows_engine_priority(win32::app_priority_class());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW | priority.class);
+        // In the new process, before the engine's own code runs: on Linux and
+        // Android the nice value belongs to each thread and a new thread takes
+        // its creator's, so lowering it here covers every thread the engine
+        // will ever start. Lowering it from here after the start would reach
+        // only the main thread, too late for threads made at start-up. The
+        // process starts at the nice value of the thread that starts it,
+        // read first: only ever lowered ([`lower_to`]).
+        // SAFETY: the closure runs between fork and exec, where only
+        // async-signal-safe calls are allowed: it makes two system calls
+        // (getpriority, setpriority) and touches no lock or allocator. It
+        // never fails the start.
+        #[cfg(unix)]
+        unsafe {
+            cmd.pre_exec(|| {
+                use rustix::process::{getpriority_process, setpriority_process};
+                lower_to(
+                    ENGINE_NICE,
+                    || getpriority_process(None).ok(),
+                    |nice| {
+                        let _ = setpriority_process(None, nice);
+                    },
+                );
+                Ok(())
+            });
         }
 
         let mut child = cmd
             .spawn()
             .map_err(|e| AppError::Engine(format!("could not start {}: {e}", program.display())))?;
+        #[cfg(unix)]
+        warn_if_not_lowered(program, child.id());
+        // Right after the start: the QoS belongs to the process, so every
+        // thread it has or makes follows it.
+        #[cfg(windows)]
+        win32::set_qos(program, &child, priority.qos);
         let stdin = child
             .stdin
             .take()
@@ -244,6 +375,109 @@ impl EngineSessions {
     pub fn pid(&self, id: u32) -> Option<u32> {
         let child = lock(&self.sessions).get(&id).map(|s| s.child.clone())?;
         lock(&child).id()
+    }
+}
+
+/// Logs an engine that still runs at a higher priority than [`ENGINE_NICE`]
+/// (the system refused to lower it). It runs anyway: a slower app is better
+/// than no engine.
+#[cfg(unix)]
+fn warn_if_not_lowered(program: &Path, pid: Option<u32>) {
+    use rustix::process::{Pid, getpriority_process};
+    let Some(pid) = pid.and_then(|p| Pid::from_raw(i32::try_from(p).ok()?)) else {
+        return;
+    };
+    if let Ok(nice) = getpriority_process(Some(pid))
+        && nice < ENGINE_NICE
+    {
+        log::warn!(
+            "{} runs at nice {nice}, not {ENGINE_NICE}: the app may be less smooth",
+            program.display()
+        );
+    }
+}
+
+/// kernel32's calls for a process's priority and QoS (processthreadsapi.h),
+/// declared by hand as system.rs does.
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    use super::Qos;
+
+    /// ProcessPowerThrottling, of PROCESS_INFORMATION_CLASS.
+    const PROCESS_POWER_THROTTLING: i32 = 4;
+    /// PROCESS_POWER_THROTTLING_CURRENT_VERSION.
+    const POWER_THROTTLING_VERSION: u32 = 1;
+    /// PROCESS_POWER_THROTTLING_EXECUTION_SPEED.
+    const POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+
+    /// PROCESS_POWER_THROTTLING_STATE.
+    #[repr(C)]
+    struct PowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetPriorityClass(process: *mut c_void) -> u32;
+        fn SetProcessInformation(
+            process: *mut c_void,
+            class: i32,
+            information: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    /// The app's own priority class now (the user or Task Manager may have
+    /// changed it since the start); 0 when it cannot be read.
+    pub fn app_priority_class() -> u32 {
+        // SAFETY: GetCurrentProcess returns a pseudo handle that is always
+        // valid in the calling process, with every access right.
+        unsafe { GetPriorityClass(GetCurrentProcess()) }
+    }
+
+    /// Asks Windows for `qos` for the engine: the execution-speed throttling
+    /// taken in hand (ControlMask) and switched off (StateMask 0) for
+    /// HighQoS, on (StateMask the same bit) for EcoQoS, as
+    /// SetProcessInformation's documentation shows. A refusal (a Windows
+    /// before 10 version 1709) only logs: the engine runs anyway.
+    pub fn set_qos(program: &Path, child: &tokio::process::Child, qos: Qos) {
+        let Some(process) = child.raw_handle() else {
+            return;
+        };
+        let state = PowerThrottlingState {
+            version: POWER_THROTTLING_VERSION,
+            control_mask: POWER_THROTTLING_EXECUTION_SPEED,
+            state_mask: match qos {
+                Qos::High => 0,
+                Qos::Eco => POWER_THROTTLING_EXECUTION_SPEED,
+            },
+        };
+        // SAFETY: `process` is the handle CreateProcess returned for the
+        // child, still open (the Child owns it), with every access right,
+        // PROCESS_SET_INFORMATION among them; `state` is a
+        // PROCESS_POWER_THROTTLING_STATE and the size given is its size. The
+        // call only reads it.
+        let ok = unsafe {
+            SetProcessInformation(
+                process,
+                PROCESS_POWER_THROTTLING,
+                (&raw const state).cast(),
+                size_of::<PowerThrottlingState>() as u32,
+            )
+        } != 0;
+        if !ok {
+            log::warn!(
+                "{}: Windows refused {qos:?}QoS ({})",
+                program.display(),
+                std::io::Error::last_os_error()
+            );
+        }
     }
 }
 

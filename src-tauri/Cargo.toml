@@ -89,6 +89,12 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 webpki-roots = "1.0.12"
 
+# Engines run at a lower priority than the app (engine/mod.rs, ENGINE_NICE):
+# setpriority on Linux, macOS and Android. Already in the build: through
+# tempfile on Linux and macOS, directly on Android (below).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
 # std::fs::File::try_lock is unsupported on Android. Exercise the same
 # nonblocking flock path on Linux in the saved-game tests.
 [target.'cfg(target_os = "android")'.dependencies]

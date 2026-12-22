@@ -284,6 +284,7 @@ pub fn run() {
                     engine_start,
                     engine_send,
                     engine_stop,
+                    crate::system::system_resources,
                     settings_get_all,
                     settings_set,
                     games_save,

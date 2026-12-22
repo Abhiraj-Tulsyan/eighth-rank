@@ -9,11 +9,12 @@
  * a blunder.
  */
 import { afterEach, expect, it } from "vitest";
+import { engineSizes } from "@/engine/resources";
 import type { SquareName } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { gameFromPgn } from "@/features/game/pgn";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/features/settings/settingsStore";
-import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
+import { NodeTransport, stockfishAvailable, thisComputer } from "@/test/nodeStockfish";
 import { addAnalysisViewer, startAnalysis, useAnalysisStore } from "./analysis";
 import { judgeGame } from "./moveQuality";
 
@@ -36,7 +37,8 @@ it.skipIf(!stockfishAvailable)(
       engine: () => ({ id: 1, name: "Stockfish 19" }),
       createTransport: () => new NodeTransport(),
       subscribeEngine: () => () => undefined,
-      threads: 2,
+      // Analysis's threads and memory on this computer, as the app gives them.
+      sizes: async () => engineSizes(thisComputer(), "analysis"),
     });
     cleanup.push(stop, addAnalysisViewer());
     useGameStore.getState().startGame({ color: "black", level: 4 });

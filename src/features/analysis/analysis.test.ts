@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EngineSizes } from "@/engine/resources";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import type { EngineTransport, TransportHandlers } from "@/engine/transport";
-import { currentFen, newGame, playUci } from "@/features/game/game";
+import { currentFen, INITIAL_FEN, newGame, playUci } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { DEFAULT_SETTINGS, type Settings, useSettingsStore } from "@/features/settings/settingsStore";
+import { mockCommands } from "@/lib/bindings";
 import {
   addAnalysisViewer,
   analysisEngine,
+  HINT_MIN_DEPTH,
+  hintReady,
   lineToSan,
   numberLine,
   startAnalysis,
@@ -34,7 +38,7 @@ function start(
   opts: {
     engine?: TestEngine | null;
     transport?: (engineId: number) => EngineTransport;
-    threads?: number;
+    sizes?: EngineSizes;
   } = {},
 ) {
   const listeners = new Set<() => void>();
@@ -52,7 +56,7 @@ function start(
       listeners.add(l);
       return () => listeners.delete(l);
     },
-    ...(opts.threads === undefined ? {} : { threads: opts.threads }),
+    ...(opts.sizes === undefined ? {} : { sizes: async () => opts.sizes as EngineSizes }),
   });
   return {
     setEngine(next: TestEngine | null) {
@@ -72,6 +76,7 @@ beforeEach(() => {
     fen: null,
     lines: [],
     finished: false,
+    reached: false,
     hintStep: 0,
     evals: {},
     judgements: {},
@@ -249,12 +254,13 @@ describe("what it searches", () => {
   });
   it("shows as many lines as chosen, to the chosen depth", async () => {
     settings({ showEngineLines: true, engineLineCount: 2, analysisDepth: 9 });
-    start({ threads: 2 });
+    start({ sizes: { threads: 2, hashMb: 256 } });
     leave = addAnalysisViewer();
     await vi.waitFor(() => expect(analysis().lines).toHaveLength(2));
     const sent = transports[0]?.sent ?? [];
     expect(sent).toContain("setoption name MultiPV value 2");
     expect(sent).toContain("setoption name Threads value 2");
+    expect(sent).toContain("setoption name Hash value 256");
     expect(sent).toContain("go depth 9");
     expect(analysis().lines.map((l) => l.multipv)).toEqual([1, 2]);
   });
@@ -276,6 +282,787 @@ describe("what it searches", () => {
     await vi.waitFor(() => expect(analysis().finished).toBe(true));
     expect(analysis().lines).toEqual([]);
     expect(transports[0]?.sent.some((l) => l.startsWith("go"))).toBe(false);
+  });
+});
+
+describe("the time limit", () => {
+  // Every search ends after the time limit, whatever its depth: a minute on a computer,
+  // 20 seconds on a phone (the owner's decision, 2026-12-21). The engines here find one
+  // depth every few seconds, as Stockfish does on a hard position with many threads (a
+  // drawn fortress took 52 s to depth 22 on 8 threads, 0.29 s on one).
+  /** A computer with 16 threads and 16 GB, and an 8-core phone with 6 GB, as they report them. */
+  const COMPUTER = { platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 } as const;
+  const PHONE = { platform: "android", threads: 8, memoryBytes: 5_605_152 * 1024 } as const;
+  const on = (system: typeof COMPUTER | typeof PHONE) => mockCommands({ systemResources: () => system });
+  /** [line, depth, score] of the lines shown. */
+  const shown = () => analysis().lines.map((l) => [l.multipv, l.depth, l.score.value]);
+  /** One depth every `depthMs`; after a stop it reports the next depth, which it did not finish. */
+  const slow = (depthMs: number) =>
+    new FakeEngineTransport({ depthMs, scoreAtDepth: (depth, material) => material + depth });
+  const count = (t: { sent: string[] }, line: string) => t.sent.filter((l) => l === line).length;
+  const goes = (t: { sent: string[] }) => t.sent.filter((l) => l.startsWith("go "));
+  const positions = (t: { sent: string[] }) => t.sent.filter((l) => l.startsWith("position "));
+  const afterE4 = playUci(newGame(), "e2e4", "fide") ?? newGame();
+  /** The analysis board after 1.e4, with e4 waiting for its mark (move feedback is on by default). */
+  const showE4 = () =>
+    useAnalysisStore.setState({
+      board: { startFen: INITIAL_FEN, moves: ["e2e4"], fen: currentFen(afterE4), judge: ["e2e4"] },
+    });
+
+  it.each([22, 30])(
+    "on a computer, a search to depth %i still going after a minute (not 15 s) is stopped: its deepest lines kept, time's up, no final evaluation",
+    async (depth) => {
+      vi.useFakeTimers();
+      on(COMPUTER);
+      settings({ analysisDepth: depth, showEngineLines: true, engineLineCount: 2 });
+      const engine = slow(4_400); // depth 13 at 57.2 s, depth 14 at 61.6 s
+      start({ transport: () => engine });
+      leave = addAnalysisViewer();
+      await vi.advanceTimersByTimeAsync(15_100); // the old safety stop's 15 s
+      expect(count(engine, "stop")).toBe(0);
+      expect(analysis()).toMatchObject({ finished: false, timeUp: null });
+      await vi.advanceTimersByTimeAsync(60_000 - 15_100 - 100); // 59.9 s
+      expect(goes(engine)).toEqual([`go depth ${depth}`]);
+      expect(analysis()).toMatchObject({ status: "running", finished: false, timeUp: null });
+      // The fake's two lines: a2a3 (material 0) and a2a4 (10 less), plus the depth.
+      expect(shown()).toEqual([
+        [1, 13, 13],
+        [2, 13, 3],
+      ]);
+      expect(count(engine, "stop")).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(200); // 60.1 s
+      expect(count(engine, "stop")).toBe(1);
+      expect(analysis()).toMatchObject({
+        status: "running",
+        finished: true,
+        reached: false,
+        error: null,
+        timeUp: { limitMs: 60_000, depth },
+      });
+      // What the engine said after the stop (depth 14, which it had not finished) is not shown.
+      expect(shown()).toEqual([
+        [1, 13, 13],
+        [2, 13, 3],
+      ]);
+      // Move feedback keeps the depth reached, not as a finished search to the chosen depth.
+      const here = analysis().evals[positionKey(currentFen(game().game))];
+      expect(here).toMatchObject({ depth: 13, best: "a2a3" });
+      expect(here?.final).toBeUndefined();
+
+      // The engine rests: no other search, nothing changes.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(goes(engine)).toEqual([`go depth ${depth}`]);
+      expect(shown()).toEqual([
+        [1, 13, 13],
+        [2, 13, 3],
+      ]);
+      expect(engine.errors).toEqual([]);
+    },
+  );
+
+  it("on a phone, the limit is 20 s", async () => {
+    vi.useFakeTimers();
+    on(PHONE);
+    settings({ analysisDepth: 15 });
+    const engine = slow(1_500); // depth 13 at 19.5 s, depth 14 at 21 s
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(19_900);
+    expect(count(engine, "stop")).toBe(0);
+    expect(analysis()).toMatchObject({ finished: false, timeUp: null });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    await vi.advanceTimersByTimeAsync(200); // 20.1 s
+    expect(count(engine, "stop")).toBe(1);
+    expect(analysis()).toMatchObject({
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 20_000, depth: 15 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(goes(engine)).toEqual(["go depth 15"]);
+  });
+
+  it.each([
+    ["computer", COMPUTER],
+    ["phone", PHONE],
+  ] as const)(
+    "on a %s, a search that reaches its depth in time is never stopped and never says time's up",
+    async (_, system) => {
+      vi.useFakeTimers();
+      on(system);
+      settings({ analysisDepth: 22 });
+      const engine = slow(50); // depth 22 at 1.1 s
+      start({ transport: () => engine });
+      leave = addAnalysisViewer();
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(analysis()).toMatchObject({ finished: true, reached: true, timeUp: null });
+      expect(analysis().lines[0]?.depth).toBe(22);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(count(engine, "stop")).toBe(0);
+      expect(analysis()).toMatchObject({ finished: true, reached: true, timeUp: null });
+      expect(analysis().evals[positionKey(currentFen(game().game))]).toMatchObject({
+        depth: 22,
+        final: true,
+      });
+    },
+  );
+
+  it("each search gets its own minute: back on a position, its new search is not stopped by the old one's time", async () => {
+    vi.useFakeTimers();
+    settings({ analysisDepth: 22 });
+    const engine = slow(4_400);
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    const start0 = newGame();
+    const show = (g: typeof start0) =>
+      useAnalysisStore.setState({
+        board: { startFen: g.startFen, moves: g.moves.map((m) => m.uci), fen: currentFen(g) },
+      });
+    show(start0);
+    await vi.advanceTimersByTimeAsync(20_000);
+    show(afterE4); // the old search is stopped for the new position
+    await vi.advanceTimersByTimeAsync(20_000);
+    show(start0); // back, 40 s after the first search of this position started
+    await vi.advanceTimersByTimeAsync(20_100); // 60.1 s after the first: only 20.1 s for this one
+    expect(count(engine, "stop")).toBe(2);
+    expect(analysis()).toMatchObject({ fen: currentFen(start0), finished: false, timeUp: null });
+    await vi.advanceTimersByTimeAsync(39_800); // 59.9 s for this search
+    expect(count(engine, "stop")).toBe(2);
+    expect(analysis().finished).toBe(false);
+    await vi.advanceTimersByTimeAsync(200); // 60.1 s
+    expect(count(engine, "stop")).toBe(3);
+    expect(analysis()).toMatchObject({
+      fen: currentFen(start0),
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 60_000, depth: 22 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+  });
+
+  it("a board of its own (Sessions' depth 14) is stopped the same way", async () => {
+    vi.useFakeTimers();
+    const engine = slow(8_000); // depth 7 at 56 s
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    const fen = newGame().startFen;
+    useAnalysisStore.setState({ board: { startFen: fen, moves: [], fen, depth: JUDGE_DEPTH, multiPv: 3 } });
+    await vi.advanceTimersByTimeAsync(60_100);
+    expect(engine.sent).toContain(`go depth ${JUDGE_DEPTH}`);
+    expect(analysis()).toMatchObject({
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 60_000, depth: JUDGE_DEPTH },
+    });
+    expect(analysis().lines.map((l) => l.depth)).toEqual([7, 7, 7]);
+    // A board of its own never gives the game's move feedback its evaluations.
+    expect(analysis().evals).toEqual({});
+  });
+
+  it("a search stopped before its first line has none, and is not taken for an ended game", async () => {
+    vi.useFakeTimers();
+    const engine = slow(90_000); // depth 1 at 90 s
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(60_100);
+    expect(count(engine, "stop")).toBe(1);
+    expect(analysis()).toMatchObject({
+      fen: currentFen(game().game),
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 60_000, depth: 22 },
+      lines: [],
+    });
+  });
+
+  it("a search whose best line reached the chosen depth has reached it, though its second line is one shallower", async () => {
+    // Stockfish reports each line as it finishes: when the limit comes, line 1 may be done at
+    // depth 13 while line 2 still shows depth 12. Line 1 at depth 13 is a complete search.
+    vi.useFakeTimers();
+    settings({ analysisDepth: 13, showEngineLines: true, engineLineCount: 2 });
+    const fake = new FakeEngineTransport({ silentSearch: true });
+    let handlers: TransportHandlers;
+    start({
+      transport: () => ({
+        start(h) {
+          handlers = h;
+          return fake.start(h);
+        },
+        async send(command) {
+          await fake.send(command);
+          if (command.startsWith("go ")) {
+            handlers.onLine("info depth 13 multipv 1 score cp 20 pv e2e4");
+            handlers.onLine("info depth 12 multipv 2 score cp 10 pv d2d4");
+          } else if (command === "stop") {
+            handlers.onLine("info depth 14 multipv 1 score cp 99 pv g1f3"); // after the stop: not finished
+            handlers.onLine("bestmove e2e4");
+          }
+        },
+        stop: () => fake.stop(),
+      }),
+    });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(59_900);
+    expect(analysis()).toMatchObject({ finished: false, reached: false });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fake.sent.filter((l) => l === "stop")).toHaveLength(1);
+    expect(analysis()).toMatchObject({ finished: true, reached: true, timeUp: null });
+    expect(shown()).toEqual([
+      [1, 13, 20],
+      [2, 12, 10],
+    ]);
+    expect(analysis().evals[positionKey(currentFen(game().game))]).toMatchObject({
+      depth: 13,
+      best: "e2e4",
+      final: true,
+    });
+  });
+
+  it("a position the time limit ended is not searched again for a mark: no second search, no mark, then the engine rests", async () => {
+    vi.useFakeTimers();
+    const engine = slow(4_500); // depth 13 at 58.5 s, depth 14 at 63 s
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    showE4();
+    await vi.advanceTimersByTimeAsync(60_100);
+    expect(analysis()).toMatchObject({
+      fen: currentFen(afterE4),
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 60_000, depth: 22 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    await vi.advanceTimersByTimeAsync(120_000);
+    // The position after e4 was searched once. The one before it was searched for e4's mark,
+    // and that search too was stopped after a minute (depth 13; 14 would come at 63 s).
+    expect(positions(engine)).toEqual(["position startpos moves e2e4", "position startpos"]);
+    expect(goes(engine)).toEqual(["go depth 22", `go depth ${JUDGE_DEPTH}`]);
+    expect(count(engine, "stop")).toBe(2);
+    expect(analysis().judgements).toEqual({});
+    // Neither evaluation is final, and neither took the depth the engine named after a stop.
+    for (const fen of [currentFen(afterE4), INITIAL_FEN]) {
+      expect(analysis().evals[positionKey(fen)]).toMatchObject({ depth: 13 });
+      expect(analysis().evals[positionKey(fen)]?.final).toBeUndefined();
+    }
+    // At rest: nothing more is sent, and the lines shown stay.
+    const sent = engine.sent.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(engine.sent).toHaveLength(sent);
+    expect(analysis()).toMatchObject({ fen: currentFen(afterE4), timeUp: { limitMs: 60_000, depth: 22 } });
+  });
+
+  /**
+   * An engine for the analysis board after 1.e4: the position after e4 is done at once
+   * (depth 22: Black's best is e5, level). The one before it, searched for e4's mark,
+   * reaches depth 13 after 1 s, and depth 14 (its depth) after `markMs`, or never. After
+   * a stop it says what Stockfish says: the next depth, which it did not finish.
+   */
+  function markEngine(markMs: number | null) {
+    const fake = new FakeEngineTransport({ silentSearch: true });
+    let handlers: TransportHandlers;
+    let timers: ReturnType<typeof setTimeout>[] = [];
+    const say = (...lines: string[]) => {
+      for (const line of lines) handlers.onLine(line);
+    };
+    const transport: EngineTransport = {
+      start(h) {
+        handlers = h;
+        return fake.start(h);
+      },
+      async send(command) {
+        await fake.send(command);
+        if (command === "go depth 22") say("info depth 22 score cp -30 pv e7e5", "bestmove e7e5");
+        else if (command === `go depth ${JUDGE_DEPTH}`) {
+          timers.push(setTimeout(() => say("info depth 13 score cp 30 pv e2e4"), 1_000));
+          if (markMs !== null)
+            timers.push(setTimeout(() => say("info depth 14 score cp 30 pv e2e4", "bestmove e2e4"), markMs));
+        } else if (command === "stop") {
+          for (const timer of timers) clearTimeout(timer);
+          timers = [];
+          say("info depth 14 score cp 30 pv e2e4", "bestmove e2e4");
+        }
+      },
+      stop: () => fake.stop(),
+    };
+    return { transport, sent: fake.sent };
+  }
+
+  it("a search for a mark that finishes in time gives the mark", async () => {
+    vi.useFakeTimers();
+    const engine = markEngine(30_000);
+    start({ transport: () => engine.transport });
+    leave = addAnalysisViewer();
+    showE4();
+    await vi.advanceTimersByTimeAsync(30_100);
+    // e4 was the engine's choice at the start, and nothing was lost.
+    expect(analysis().judgements).toEqual({ [moveKey(INITIAL_FEN, "e2e4")]: "best" });
+    expect(analysis().evals[positionKey(INITIAL_FEN)]).toMatchObject({ depth: JUDGE_DEPTH, final: true });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(count(engine, "stop")).toBe(0);
+    expect(goes(engine)).toEqual(["go depth 22", `go depth ${JUDGE_DEPTH}`]);
+  });
+
+  it("a search for a mark still going after a minute is stopped: no mark from what the engine says after the stop, and it is not searched again", async () => {
+    vi.useFakeTimers();
+    const engine = markEngine(null);
+    start({ transport: () => engine.transport });
+    leave = addAnalysisViewer();
+    showE4();
+    await vi.advanceTimersByTimeAsync(59_900);
+    expect(count(engine, "stop")).toBe(0);
+    expect(goes(engine)).toEqual(["go depth 22", `go depth ${JUDGE_DEPTH}`]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(count(engine, "stop")).toBe(1);
+    // It said "depth 14" after the stop, with depth 13's score: not a search to depth 14.
+    expect(analysis().evals[positionKey(INITIAL_FEN)]).toMatchObject({ depth: 13 });
+    expect(analysis().evals[positionKey(INITIAL_FEN)]?.final).toBeUndefined();
+    expect(analysis().judgements).toEqual({});
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(goes(engine)).toEqual(["go depth 22", `go depth ${JUDGE_DEPTH}`]);
+    expect(analysis().judgements).toEqual({});
+    // The shown position's lines stay.
+    expect(analysis()).toMatchObject({
+      fen: currentFen(afterE4),
+      finished: true,
+      reached: true,
+      timeUp: null,
+    });
+  });
+
+  /** An engine that never answers "stop": it goes on searching. */
+  class DeafToStop extends FakeEngineTransport {
+    override async send(line: string) {
+      if (line === "stop") this.sent.push(line);
+      else await super.send(line);
+    }
+  }
+
+  it("an engine that ignores the stop at the time limit is closed 5 s later, its lines kept; the next position gets a new engine", async () => {
+    vi.useFakeTimers();
+    const engines: FakeEngineTransport[] = [];
+    start({
+      transport: () => {
+        const t = engines.length === 0 ? new DeafToStop({ depthMs: 4_400 }) : slow(50);
+        engines.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(64_900); // stopped at 60 s; 4.9 s later
+    const [deaf] = engines;
+    expect(count(deaf ?? { sent: [] }, "stop")).toBe(1);
+    expect(deaf?.stopped).toBe(false);
+    // Still waiting for its answer; what it said after the stop (depth 14 at 61.6 s) is not shown.
+    expect(analysis()).toMatchObject({ finished: false, timeUp: null });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    await vi.advanceTimersByTimeAsync(200); // 65.1 s
+    expect(deaf?.stopped).toBe(true);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      error: null,
+      finished: true,
+      timeUp: { limitMs: 60_000, depth: 22 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    // Nothing needs an engine until the position changes.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(engines).toHaveLength(1);
+    game().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(engines).toHaveLength(2);
+    expect(positions(engines[1] ?? { sent: [] })).toEqual(["position startpos moves e2e4"]);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      fen: currentFen(game().game),
+      finished: true,
+      reached: true,
+      timeUp: null,
+    });
+  });
+
+  it("an engine whose process is gone unnoticed (it can be neither stopped nor closed) does not hold up the analysis", async () => {
+    vi.useFakeTimers();
+    /** "stop" cannot be sent to it, and closing it fails. */
+    class Gone extends FakeEngineTransport {
+      override async send(line: string) {
+        if (line === "stop") throw new Error("the engine is not running");
+        await super.send(line);
+      }
+      override async stop() {
+        this.stopped = true;
+        throw new Error("the engine is not running");
+      }
+    }
+    const engines: FakeEngineTransport[] = [];
+    start({
+      transport: () => {
+        const t = engines.length === 0 ? new Gone({ depthMs: 4_400 }) : slow(50);
+        engines.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(65_100); // its stop failed at 60 s; closed 5 s later
+    expect(engines[0]?.stopped).toBe(true);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      error: null,
+      finished: true,
+      timeUp: { limitMs: 60_000, depth: 22 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    game().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(engines).toHaveLength(2);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      error: null,
+      fen: currentFen(game().game),
+      finished: true,
+      reached: true,
+    });
+  });
+
+  it("an engine closed for ignoring the stop is replaced for the marks still to search", async () => {
+    vi.useFakeTimers();
+    const engines: FakeEngineTransport[] = [];
+    start({
+      transport: () => {
+        const t = engines.length === 0 ? new DeafToStop({ depthMs: 4_400 }) : slow(50);
+        engines.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    showE4();
+    await vi.advanceTimersByTimeAsync(65_100); // stopped at 60 s, closed 5 s later
+    expect(engines[0]?.stopped).toBe(true);
+    // A new engine searches the position before e4 for e4's mark; the lines shown stay.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(engines).toHaveLength(2);
+    expect(positions(engines[1] ?? { sent: [] })).toEqual(["position startpos"]);
+    expect(goes(engines[1] ?? { sent: [] })).toEqual([`go depth ${JUDGE_DEPTH}`]);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      error: null,
+      fen: currentFen(afterE4),
+      finished: true,
+      timeUp: { limitMs: 60_000, depth: 22 },
+    });
+    expect(analysis().lines[0]?.depth).toBe(13);
+    expect(analysis().evals[positionKey(INITIAL_FEN)]).toMatchObject({ depth: JUDGE_DEPTH, final: true });
+  });
+
+  it("an engine that ignores the stop when the position changes is closed 5 s later; the new position gets a new engine", async () => {
+    vi.useFakeTimers();
+    const engines: FakeEngineTransport[] = [];
+    start({
+      transport: () => {
+        const t = engines.length === 0 ? new DeafToStop({ depthMs: 1_000 }) : slow(50);
+        engines.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(10_000);
+    game().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(4_900);
+    const [deaf] = engines;
+    expect(count(deaf ?? { sent: [] }, "stop")).toBe(1);
+    expect(deaf?.stopped).toBe(false);
+    expect(engines).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200); // 5.1 s after the stop
+    expect(deaf?.stopped).toBe(true);
+    expect(goes(deaf ?? { sent: [] })).toEqual(["go depth 22"]);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(engines).toHaveLength(2);
+    expect(positions(engines[1] ?? { sent: [] })).toEqual(["position startpos moves e2e4"]);
+    expect(analysis()).toMatchObject({
+      status: "running",
+      error: null,
+      fen: currentFen(game().game),
+      finished: true,
+      reached: true,
+    });
+    expect(analysis().lines[0]?.pv[0]).toBe("a7a5");
+  });
+
+  const afterE5 = playUci(afterE4, "e7e5", "fide") ?? afterE4;
+  const afterD4 = playUci(newGame(), "d2d4", "fide") ?? newGame();
+
+  it("a board with its own depth (Sessions) that the time limit ended still leaves its position to the Analysis board's marks", async () => {
+    vi.useFakeTimers();
+    const pace = { depthMs: 4_500, scoreAtDepth: (depth: number, material: number) => material + depth };
+    const engine = new FakeEngineTransport(pace); // depth 13 at 58.5 s
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    // Sessions shows the position after 1.e4 at its own depth, and the time limit ends it.
+    useAnalysisStore.setState({
+      board: {
+        startFen: INITIAL_FEN,
+        moves: ["e2e4"],
+        fen: currentFen(afterE4),
+        depth: JUDGE_DEPTH,
+        multiPv: 3,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_100);
+    expect(analysis()).toMatchObject({
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 60_000, depth: JUDGE_DEPTH },
+    });
+    // Then the Analysis board shows 1.e4 e5, with the engine quick now (a depth every 50 ms).
+    pace.depthMs = 50;
+    useAnalysisStore.setState({
+      board: {
+        startFen: INITIAL_FEN,
+        moves: ["e2e4", "e7e5"],
+        fen: currentFen(afterE5),
+        judge: ["e2e4", "e7e5"],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(positions(engine)).toEqual([
+      "position startpos moves e2e4", // Sessions
+      "position startpos moves e2e4 e7e5", // shown
+      "position startpos moves e2e4", // for e5's mark (and e4's)
+      "position startpos", // for e4's mark
+    ]);
+    expect(Object.keys(analysis().judgements).sort()).toEqual(
+      [moveKey(INITIAL_FEN, "e2e4"), moveKey(currentFen(afterE4), "e7e5")].sort(),
+    );
+  });
+
+  /** Never answers "stop", and never ends a search of `position` (the others end at once). */
+  class StuckOn extends DeafToStop {
+    #at = "";
+    constructor(readonly position: string) {
+      super({ thinkMs: 5 });
+    }
+    override async send(line: string) {
+      if (line.startsWith("position ")) this.#at = line;
+      if (line.startsWith("go ") && this.#at === this.position) this.sent.push(line);
+      else await super.send(line);
+    }
+  }
+
+  /**
+   * The position the engines get stuck on, the board showing it, and the board the reader
+   * goes to next, whose marks still need it: the position after 1.e4, shown on the line
+   * 1.e4 e5, then 1...e5; or the starting position, searched for e4's mark, then 1.d4.
+   */
+  const stuck = {
+    shown: {
+      position: "position startpos moves e2e4",
+      first: { startFen: INITIAL_FEN, moves: ["e2e4"], fen: currentFen(afterE4), judge: ["e2e4", "e7e5"] },
+      next: {
+        startFen: INITIAL_FEN,
+        moves: ["e2e4", "e7e5"],
+        fen: currentFen(afterE5),
+        judge: ["e2e4", "e7e5"],
+      },
+    },
+    "searched for a mark": {
+      position: "position startpos",
+      first: { startFen: INITIAL_FEN, moves: ["e2e4"], fen: currentFen(afterE4), judge: ["e2e4"] },
+      next: { startFen: INITIAL_FEN, moves: ["d2d4"], fen: currentFen(afterD4), judge: ["d2d4"] },
+    },
+  };
+
+  /** Shows `first`, goes to `next` `leaveAt` ms later; returns how often the stuck position was searched. */
+  async function leaveStuck(which: keyof typeof stuck, leaveAt: number): Promise<number> {
+    vi.useFakeTimers();
+    const { position, first, next } = stuck[which];
+    const engines: StuckOn[] = [];
+    start({
+      transport: () => {
+        const t = new StuckOn(position);
+        engines.push(t);
+        return t;
+      },
+    });
+    leave = addAnalysisViewer();
+    useAnalysisStore.setState({ board: first });
+    await vi.advanceTimersByTimeAsync(leaveAt);
+    useAnalysisStore.setState({ board: next });
+    await vi.advanceTimersByTimeAsync(300_000);
+    return engines.flatMap((e) => e.sent).filter((l) => l === position).length;
+  }
+
+  it.each(["shown", "searched for a mark"] as const)(
+    "a position %s that the time limit ended is not searched again, though the reader moves on before its engine, which ignores the stop, is closed",
+    async (which) => {
+      expect(await leaveStuck(which, 62_000)).toBe(1); // ended at 60 s, its engine closed at 65 s
+    },
+  );
+
+  it.each(["shown", "searched for a mark"] as const)(
+    "a position %s that the reader leaves just before the time limit is searched again for a mark, though its engine ignores the stop past the limit",
+    async (which) => {
+      expect(await leaveStuck(which, 58_000)).toBe(2); // stopped at 58 s, its engine closed at 63 s
+    },
+  );
+});
+
+describe("when the engine's sizes cannot be set", () => {
+  it("the engine is closed, the error shown, and no search is sent to it", async () => {
+    vi.useFakeTimers();
+    /** Never answers the "isready" after its memory (Hash) is set. */
+    class HangsOnHash extends FakeEngineTransport {
+      #hang = false;
+      override async send(line: string) {
+        if (line.startsWith("setoption name Hash")) this.#hang = true;
+        if (line === "isready" && this.#hang) this.sent.push(line);
+        else await super.send(line);
+      }
+    }
+    const engines: HangsOnHash[] = [];
+    start({
+      transport: () => {
+        const t = new HangsOnHash();
+        engines.push(t);
+        return t;
+      },
+      sizes: { threads: 4, hashMb: 512 },
+    });
+    leave = addAnalysisViewer();
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(analysis().status).toBe("starting");
+    expect(engines[0]?.stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(200); // the engine's 10 s to answer
+    expect(analysis().status).toBe("error");
+    expect(analysis().error).toContain("could not start");
+    expect(engines[0]?.stopped).toBe(true);
+    game().tryMove("e2", "e4");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(engines).toHaveLength(1);
+    expect(engines[0]?.sent.some((l) => l.startsWith("go "))).toBe(false);
+    expect(analysis().status).toBe("error");
+  });
+});
+
+describe("when a hint is ready", () => {
+  const line = (depth: number) => ({
+    score: { kind: "cp" as const, value: 30 },
+    pv: ["e2e4"],
+    multipv: 1,
+    bound: null,
+    nodes: 1,
+    depth,
+  });
+
+  it(`are ready from depth ${HINT_MIN_DEPTH}, or at any depth once the search has ended`, () => {
+    expect(HINT_MIN_DEPTH).toBe(12);
+    expect(hintReady(undefined, true)).toBe(false);
+    expect(hintReady(undefined, false)).toBe(false);
+    // Still searching.
+    expect(hintReady(line(12), false)).toBe(true);
+    expect(hintReady(line(20), false)).toBe(true);
+    expect(hintReady(line(11), false)).toBe(false);
+    expect(hintReady(line(1), false)).toBe(false);
+    // Ended: a phone's default depth, 9, reached, or the time limit at depth 9 or 1.
+    expect(hintReady(line(9), true)).toBe(true);
+    expect(hintReady(line(1), true)).toBe(true);
+  });
+
+  it("a depth-9 line gives a hint once the search has ended: cut there by the time limit, or 9 was its depth", async () => {
+    vi.useFakeTimers();
+    settings({ showEvalBar: false, showMoveFeedback: false });
+    // One depth every 6.4 s: depth 9 at 57.6 s, then stopped at 60 s (the default depth is 22).
+    const engine = new FakeEngineTransport({ depthMs: 6_400 });
+    start({ transport: () => engine });
+    leave = addAnalysisViewer();
+    analysis().requestHint();
+    // 59.9 s: depth 9, still searching for depth 12.
+    await vi.advanceTimersByTimeAsync(59_900);
+    expect(analysis()).toMatchObject({ finished: false, reached: false });
+    expect(analysis().lines[0]?.depth).toBe(9);
+    expect(hintReady(analysis().lines[0], analysis().finished)).toBe(false);
+    // 60.1 s: stopped at 60 s.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(engine.sent.filter((l) => l.startsWith("go ") || l === "stop")).toEqual(["go depth 22", "stop"]);
+    expect(analysis()).toMatchObject({ finished: true, reached: false });
+    expect(analysis().lines[0]?.depth).toBe(9);
+    expect(hintReady(analysis().lines[0], analysis().finished)).toBe(true);
+
+    // A phone's default depth, 9: reached at 57.6 s, before the time limit.
+    settings({ showEvalBar: false, showMoveFeedback: false, analysisDepth: 9 });
+    await vi.advanceTimersByTimeAsync(60_100);
+    expect(engine.sent.filter((l) => l.startsWith("go ") || l === "stop")).toEqual([
+      "go depth 22",
+      "stop",
+      "go depth 9",
+    ]);
+    expect(analysis()).toMatchObject({ finished: true, reached: true, timeUp: null });
+    expect(analysis().lines[0]?.depth).toBe(9);
+    expect(hintReady(analysis().lines[0], analysis().finished)).toBe(true);
+  });
+});
+
+describe("the engine's threads and memory", () => {
+  /** The `setoption`s for Threads and Hash, as sent before the first search. */
+  const sizing = (t: FakeEngineTransport | undefined) => {
+    const sent = t?.sent ?? [];
+    const firstGo = sent.findIndex((l) => l.startsWith("go "));
+    return sent.slice(0, firstGo).filter((l) => /^setoption name (Threads|Hash) /.test(l));
+  };
+
+  it("gets analysis's for this computer, before its first search", async () => {
+    // 16 threads and a "16 GB" computer, which reports 15.5 GiB.
+    const { calls } = mockCommands({
+      systemResources: () => ({ platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 }),
+    });
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(sizing(transports[0])).toEqual([
+      "setoption name Threads value 8",
+      "setoption name Hash value 512",
+    ]);
+    expect(calls.map((c) => c.command)).toEqual(["systemResources"]);
+    expect(transports[0]?.errors).toEqual([]);
+  });
+
+  it("on a phone, all its threads but two and 256 MB from 6 GB", async () => {
+    // An 8-core phone sold with 6 GB (it reports 5.35 GiB).
+    mockCommands({
+      systemResources: () => ({ platform: "android", threads: 8, memoryBytes: 5_605_152 * 1024 }),
+    });
+    start();
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(sizing(transports[0])).toEqual([
+      "setoption name Threads value 6",
+      "setoption name Hash value 256",
+    ]);
+  });
+
+  it("an engine the person added gets at most what it announces, and nothing it does not", async () => {
+    mockCommands({
+      systemResources: () => ({ platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 }),
+    });
+    const multiPv = "option name MultiPV type spin default 1 min 1 max 8";
+    const small = new FakeEngineTransport({
+      thinkMs: 5,
+      options: [
+        "option name Threads type spin default 1 min 1 max 2",
+        "option name Hash type spin default 8 min 1 max 64",
+        multiPv,
+      ],
+    });
+    const plain = new FakeEngineTransport({ thinkMs: 5, options: [multiPv] });
+    const handle = start({ engine: { id: 2 }, transport: (id) => (id === 2 ? small : plain) });
+    leave = addAnalysisViewer();
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(sizing(small)).toEqual(["setoption name Threads value 2", "setoption name Hash value 64"]);
+    handle.setEngine({ id: 3 });
+    await vi.waitFor(() => expect(plain.sent.some((l) => l.startsWith("go "))).toBe(true));
+    await vi.waitFor(() => expect(analysis().finished).toBe(true));
+    expect(plain.sent.filter((l) => l.startsWith("setoption"))).toEqual(["setoption name MultiPV value 1"]);
+    expect([...small.errors, ...plain.errors]).toEqual([]);
   });
 });
 

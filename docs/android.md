@@ -30,8 +30,11 @@ pnpm tauri android build --apk --aab --target aarch64 x86_64 --ci
 ```
 
 Sign outside the source tree. Verify the APK against the existing direct-download
-certificate and verify the AAB with the Play upload certificate. Check that both
-packages contain identical app and Stockfish libraries for each ABI. Record the
+certificate and verify the AAB with the Play upload certificate. Before signing,
+run the package check (see GitHub Actions below) on both packages: it checks
+that they contain identical app and Stockfish libraries for each ABI and that
+each loads on 16 KiB memory pages. Run the Stockfish check (see below) on the
+two `libstockfish.so` files from the APK. Record the
 Android source commit with the release. Keep private keys, passwords and the
 Play bundle out of public downloads. Attach the signed APK, corresponding
 Stockfish source archive and Android checksums to the GitHub draft.
@@ -88,16 +91,89 @@ Use
 with `pnpm android:local` before testing against a local Worker.
 
 The first build compiles [Stockfish 19](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19)
-from its official source with its full NNUE network. The
+from its official source with its full NNUE network, as Stockfish's own
+universal builds: `ARCH=arm64-universal` for phones and `ARCH=x86-64-universal`
+for x86-64 devices and emulators. Each holds one copy of the engine per CPU
+level and runs the fastest one the device supports, by what the processor
+reports. On arm64 that is `armv8-dotprod` on a processor with the dot-product
+instructions and `armv8` on one without. Every Armv8.4 or later processor has
+them; Armv8.2 cores such as Cortex-A55, A75 and A76 may have them (an option
+of the design, present in most phones that use these cores); older cores
+(Cortex-A53, A57, A72, A73) do not. On x86-64 it is one of
+`x86-64-sse41-popcnt` (the least Android allows) up to `x86-64-avx512icl`.
+Stockfish's `compiler` command names the copy in use. The
 [build script](../scripts/android-stockfish.sh) pins both SHA-256 hashes.
-The build uses Bash, curl, tar, GNU make, sha256sum and the NDK toolchain.
+The build uses Bash, curl, tar, GNU make, sha256sum and the NDK toolchain;
+it embeds the network with `#embed`, which NDK 29's clang has.
 The executable is packaged as `libstockfish.so` so Android installs it in
 the app's native library directory. The app starts it over the existing
-UCI interface using two threads. Stockfish runs offline and shuts down when
-Analysis closes. Repeated builds reuse the two binaries in
-`src-tauri/target/android-stockfish/19`. A clean target directory needs
-a fresh build. Include corresponding engine source, network, licences and
-build instructions when distributing APKs.
+UCI interface. Stockfish runs offline. Repeated builds reuse the two binaries in
+`src-tauri/target/android-stockfish/19-universal`. A clean target directory needs
+a fresh build. The package check (see GitHub Actions below) refuses a
+`libstockfish.so` that is not the universal build for its ABI. Include
+corresponding engine source, network, licences and build instructions when
+distributing APKs.
+
+Each engine gets threads and memory (Stockfish's `Hash`) from the phone it
+runs on ([`src/engine/resources.ts`](../src/engine/resources.ts)):
+
+- **Analysis**: all of the phone's threads but two, at least 1 and at most 6.
+  The two are left for the screen, touch and sound only while it is the one
+  engine searching: in a game against the computer with the eval bar, engine
+  lines, move marks or a hint on, it searches while the computer's engine
+  thinks too (up to 2 threads at levels 1 to 7, up to 3 at level 8).
+  Hash 256 MB on a phone sold with 6 GB of memory or more, 128 MB from 3 GB,
+  otherwise 64 MB.
+- **The computer opponent**: at levels 1 to 7, 2 threads (1 if Analysis has
+  only 1) and 64 MB. At level 8 (Maximum), half of Analysis's threads rounded
+  up, at least 2 and never more than Analysis's, and half its Hash, at least
+  the 64 MB of levels 1 to 7.
+- **Learn** (the Endgames player and the Theoretical draws judge): 1 thread
+  and 64 MB on every phone and computer. The Draws judge searches a fixed
+  depth from a fresh start, so a position gets the same verdict on every
+  device; the Endgames computer searches for 300 ms, so its replies can vary.
+
+A phone reports less memory than it was sold with: the firmware, graphics and
+kernel keep part of it. So a phone sold with N GB counts from 0.83 × N GiB
+(a "4 GB" phone reports about 3.7 GiB). For example, a phone with 8 cores and
+3.7 GiB gets 6 threads and 128 MB in Analysis, 3 threads and 64 MB at level 8,
+2 threads and 64 MB at levels 1 to 7, and 1 thread and 64 MB in Learn. The
+sizes are set when an engine starts, and for the computer opponent when a game
+starts at a level that needs other sizes, never from one position to the next:
+Stockfish clears its whole Hash when its threads change. Stockfish runs at
+nice +5, below the app, so the screen keeps answering touches while it
+searches. Analysis, the computer opponent and Learn stop it while the app is
+hidden and start it again when it is shown. It shuts down when Analysis closes.
+
+Both programs are linked statically, as in Stockfish's Android release. The
+emulator's ARM translation cannot run a static ARM program (even a static
+"hello world" stops with a segmentation fault), so the x86-64 emulators test
+only the x86-64 build, and only at the level of the computer they run on.
+`bash scripts/check-android-stockfish.sh [ARM64_PROGRAM [X86_64_PROGRAM]]`
+(the built programs by default) checks each build's choice on Linux x86-64
+instead, as Stockfish's own `check_universal_arm.sh` and `check_universal.sh`
+do. Under `qemu-aarch64` a Cortex-A53 or A72 must run `armv8`, and a
+Cortex-A55, A76 or qemu's newest processor `armv8-dotprod`. Under
+`qemu-x86_64` a Nehalem must run `x86-64-sse41-popcnt` (Android's x86-64 ABI
+is x86-64-v2, so no Android device has less) and a Haswell `x86-64-bmi2`.
+Run directly, the x86-64 program must pick one of its levels for the computer
+running the check. `bench` must search 2,497,913 nodes (Stockfish 19's
+signature) on the Cortex-A53, qemu's newest ARM processor, the Nehalem, the
+Haswell and the computer itself: once with each kind of copy. Each run gets
+10 minutes (a program that ignores the stop is killed 10 seconds later); one
+that exits with an error or runs out of time fails the check even after the
+right answer, and its exit status is shown. The script runs the programs from
+a temporary folder, as mode-755 copies, so files taken straight out of an APK
+(they come out as mode 644) work too. The Android build job installs
+`qemu-user-static` with apt, then runs it on both programs taken out of the
+release APK (a few minutes). Locally, without `qemu-aarch64-static` and
+`qemu-x86_64-static` on `PATH`, it unpacks Ubuntu's `qemu-user-static` package
+into a temporary folder, without root.
+`scripts/check-android-stockfish.test.ts` (Linux only) runs the script on fake
+programs and a fake qemu, with a `timeout` that checks the script's limits and
+waits 2 seconds instead of 10 minutes: right answers pass; a wrong answer, an
+error exit after a right one and a run that hangs (obeying the stop or not)
+fail, and nothing is left running.
 
 ## Local Play
 
@@ -134,7 +210,11 @@ microphone. Only an online call can request microphone permission.
 
 The phone starts at depth 9 with two engine lines. You can choose a depth
 from 5 to 15 and one to three lines. Older four- or five-line settings open
-with three lines.
+with three lines. Every analysis search stops after 20 seconds (a minute on a
+computer) and keeps the lines it found; the engine lines then say how far it
+got, for example "Time's up (20 seconds) · depth 12 of 15". A hint asked for
+in a position whose search found no line by then says "Time's up: no move
+found."
 The Android puzzle screen is for practice. Puzzle creation and personal
 collections remain available on desktop. Both Android architectures read one
 shared `assets/puzzles.bin` from the base APK. Puzzle practice and Learn
@@ -176,7 +256,19 @@ and package checks" builds the unsigned production APK and AAB together. The ver
 artifact lists the app version, source revision and native library hashes.
 No signing keys, Play bundles or production services are used in emulator tests.
 Run `python3 scripts/check-android.py --packages APK AAB BUNDLETOOL_JAR`
-with the Android command-line tools on PATH to compare local packages.
+with the Android command-line tools on PATH to compare local packages. It
+checks the package ID, version and version code, the one shared puzzle asset
+and the native libraries. Both packages must hold the same libraries with the
+same bytes: the app's and Stockfish for each ABI. Each must load on phones
+with 16 KiB memory pages, which Android 15 and later support. Google Play
+refuses updates without that from 1 February 2027. As Android's
+[16 KB page size guide](https://developer.android.com/guide/practices/page-sizes)
+checks, every LOAD segment must be aligned to 16 KiB (0x4000) or more. It must
+sit at the same place in a 16 KiB page in the file as in memory, so a 4 KiB
+build whose alignment field was rewritten is refused. Its `GNU_RELRO` data must
+not end inside a page that also holds writable data. NDK 29 links for 16 KiB
+pages by default; a library from NDK r27 or older, or a prebuilt one, may not.
+Each `libstockfish.so` must also be the universal build for its ABI.
 
 To reproduce Android 16 CI, run
 `bash scripts/android-emulators.sh single /path/to/local.apk`.

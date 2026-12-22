@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { makeSquare } from "chessops/util";
 import { describe, expect, it } from "vitest";
 import { useAnalysisStore } from "@/features/analysis/analysis";
-import { moveKey } from "@/features/analysis/moveQuality";
+import { JUDGE_DEPTH, moveKey, positionKey } from "@/features/analysis/moveQuality";
 import { boardOfFen } from "@/features/online/board";
 import { PlayerNameSetting } from "@/features/settings/PlayerNameSetting";
 import { useSettingsStore } from "@/features/settings/settingsStore";
@@ -846,6 +846,7 @@ describe("Sessions", () => {
           status: "running",
           fen,
           finished: true,
+          reached: true,
           lines: [
             { score: { kind: "cp", value: 0 }, pv: [best], multipv: 1, bound: null, nodes: 1, depth: 14 },
           ],
@@ -874,6 +875,79 @@ describe("Sessions", () => {
     expect(useAnalysisStore.getState().judgements).toEqual(old);
     fireEvent.click(screen.getByRole("button", { name: "Reset board" }));
     expect(useSessionStore.getState().proper.quality).toBeNull();
+  });
+
+  it("keeps a search the time limit cut short, but never as final: it marks no move below the judging depth", async () => {
+    await teacher();
+    const fen = `${start} w KQkq - 0 1`;
+    const afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    /** The search of `fen` ended: at `depth`, which `reached` says was its chosen one (14) or not. */
+    const searched = (fen: string, best: string, depth: number, reached: boolean) =>
+      act(() => {
+        useAnalysisStore.setState({
+          status: "running",
+          fen,
+          finished: true,
+          reached,
+          lines: [{ score: { kind: "cp", value: 30 }, pv: [best], multipv: 1, bound: null, nodes: 1, depth }],
+        });
+      });
+    const saved = (fen: string) => useSessionStore.getState().properEvals[positionKey(fen)];
+    fireEvent.click(screen.getByRole("radio", { name: "Proper mode" }));
+    searched(fen, "e2e4", 9, false); // stopped by the time limit, depth 9 of 14
+    expect(saved(fen)).toMatchObject({ depth: 9, best: "e2e4" });
+    expect(saved(fen)?.final).toBeUndefined();
+    act(() => {
+      useSessionStore.getState().playProper("e2e4");
+    });
+    searched(afterE4, "e7e5", 9, false);
+    expect(saved(afterE4)?.final).toBeUndefined();
+    // Neither position is settled (depth 9, not final): e4 gets no mark.
+    expect(useSessionStore.getState().proper.quality).toBeNull();
+    // After e4, a search that reached depth 14 is final, and one cut short later does not replace it.
+    searched(afterE4, "e7e5", JUDGE_DEPTH, true);
+    expect(saved(afterE4)).toMatchObject({ depth: JUDGE_DEPTH, final: true });
+    searched(afterE4, "c7c5", 10, false);
+    expect(saved(afterE4)).toMatchObject({ depth: JUDGE_DEPTH, best: "e7e5", final: true });
+    // The position before e4 is still unsettled: still no mark.
+    expect(useSessionStore.getState().proper.quality).toBeNull();
+  });
+
+  it("Top 3 says Thinking while the search has no line, and time's up when the time limit ended it before its first", async () => {
+    await teacher();
+    const fen = `${start} w KQkq - 0 1`;
+    fireEvent.click(screen.getByRole("radio", { name: "Proper mode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Top 3 moves" }));
+    const choices = screen.getByTestId("session-top-moves");
+    const search = (patch: Partial<ReturnType<typeof useAnalysisStore.getState>>) =>
+      act(() =>
+        useAnalysisStore.setState({
+          status: "running",
+          fen,
+          lines: [],
+          finished: false,
+          reached: false,
+          timeUp: null,
+          ...patch,
+        }),
+      );
+    search({});
+    expect(choices).toHaveTextContent(/^Thinking…$/);
+    search({ finished: true, timeUp: { limitMs: 60_000, depth: JUDGE_DEPTH } });
+    expect(choices).toHaveTextContent(/^Time's up: no move found\.$/);
+    // Lines found before the limit are shown as they are.
+    search({
+      finished: true,
+      timeUp: { limitMs: 60_000, depth: JUDGE_DEPTH },
+      lines: [
+        { score: { kind: "cp", value: 20 }, pv: ["e2e4"], multipv: 1, bound: null, nodes: 1, depth: 9 },
+      ],
+    });
+    expect(choices).toHaveTextContent("e4");
+    expect(choices).not.toHaveTextContent("Time's up");
+    // The time limit of another position says nothing about this one.
+    search({ fen: "8/8/8/8/8/8/8/K6k w - - 0 1", finished: true, timeUp: { limitMs: 60_000, depth: 14 } });
+    expect(choices).toHaveTextContent(/^Thinking…$/);
   });
 
   it("steps through the revealed puzzle with the teacher's keys only, without resending the endpoints", async () => {
@@ -923,6 +997,7 @@ describe("Sessions", () => {
           status: "running",
           fen,
           finished,
+          reached: finished,
           lines: [
             { score: { kind: "cp", value }, pv: [best], multipv: 1, bound: null, nodes: 42, depth: 14 },
           ],
@@ -1011,6 +1086,7 @@ describe("Sessions", () => {
         status: "running",
         fen: startFen,
         finished: true,
+        reached: true,
         lines: lines.map((line) => ({ ...line, score: { kind: "cp", value: 75 }, pv: ["d2d4"] })),
       });
     });
@@ -1020,6 +1096,7 @@ describe("Sessions", () => {
         fen,
         lines,
         finished: true,
+        reached: true,
       });
     });
     expect(screen.getByTestId("eval-bar")).toHaveAttribute("aria-valuetext", "+0.4");
@@ -1047,6 +1124,7 @@ describe("Sessions", () => {
         fen,
         lines: lines.map((line) => ({ ...line, score: { kind: "mate", value: 2 } })),
         finished: true,
+        reached: true,
       }),
     );
     // A late mate score for e4 must not replace the last displayed value.

@@ -9,12 +9,14 @@ import { normalizeMove } from "chessops/chess";
 import { makeSanAndPlay } from "chessops/san";
 import { useEffect } from "react";
 import { create } from "zustand";
-import { EngineConnection, errorMessage } from "@/engine/engineService";
+import { type AnalysisRequest, EngineConnection, errorMessage } from "@/engine/engineService";
+import { applySizes, type EngineSizes, loadEngineSizes, systemResources } from "@/engine/resources";
 import type { EngineTransport } from "@/engine/transport";
 import type { InfoLine } from "@/engine/uciInfo";
 import { currentFen, type Game, newGame, playUci, positionFromFen } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
+import type { Platform } from "@/lib/bindings";
 import { onTestReset } from "@/lib/resettable";
 import {
   JUDGE_DEPTH,
@@ -28,8 +30,26 @@ import {
   settled,
 } from "./moveQuality";
 
-/** A hint is shown once the search is at least this deep (or finished). */
+/** A hint is shown once the search is at least this deep, or once it has ended (`hintReady`). */
 export const HINT_MIN_DEPTH = 12;
+
+/**
+ * The time limit: the longest any analysis search runs, at every depth, by
+ * device (the owner's decision, 2026-12-21): 20 seconds on a phone, a minute
+ * on a computer. A search that has not reached its depth by then is stopped
+ * and its deepest lines are kept: `finished`, not `reached`, and `timeUp`.
+ * Most searches end long before (depth 22 on a computer in about a second);
+ * some positions take Stockfish far longer on many threads: a drawn fortress
+ * (8/5k2/7P/8/8/3B4/5K2/8 w) to depth 22 took 0.29 s on one thread, 52 s on
+ * 8 and over a minute on 12 (owner's measurements, 2026-12-21).
+ */
+export const TIME_LIMIT_MS: Readonly<Record<Platform, number>> = { android: 20_000, desktop: 60_000 };
+
+/**
+ * How long an engine gets to end its search after "stop". One that has not
+ * answered by then is closed, and a new one starts when something needs it.
+ */
+export const STOP_GRACE_MS = 5_000;
 
 export type AnalysisStatus = "off" | "starting" | "running" | "error";
 
@@ -42,8 +62,25 @@ interface AnalysisState {
   fen: string | null;
   /** Best line first. Only final scores (no bounds). */
   lines: InfoLine[];
-  /** True once the search reached the chosen depth. */
+  /**
+   * True once the search has ended: it reached the chosen depth, the time
+   * limit ended it (TIME_LIMIT_MS), or there is nothing to search (the game
+   * is over). `reached` tells them apart. Once it is true, a hint may show
+   * the best line, however deep (`hintReady`).
+   */
   finished: boolean;
+  /**
+   * True only when the search really reached the chosen depth: its best line
+   * reached the chosen depth (other lines may be one shallower). Never for a
+   * search the time limit cut short. Only such a search gives a final
+   * evaluation for move marks (here and in Sessions).
+   */
+  reached: boolean;
+  /**
+   * Set when the time limit ended the search before its chosen depth: the
+   * limit in ms and that depth ("Time's up (1 minute) · depth 19 of 22").
+   */
+  timeUp: { limitMs: number; depth: number } | null;
   /**
    * Hints come in two steps: 1 = which piece to move, 2 = where it goes.
    * 0 = no hint asked for in this position.
@@ -83,6 +120,8 @@ export const useAnalysisStore = create<AnalysisState>()((set) => ({
   fen: null,
   lines: [],
   finished: false,
+  reached: false,
+  timeUp: null,
   hintStep: 0,
   viewers: 0,
   board: null,
@@ -92,6 +131,18 @@ export const useAnalysisStore = create<AnalysisState>()((set) => ({
     set((s) => ({ hintStep: s.hintStep === 0 ? 1 : 2 }));
   },
 }));
+
+/**
+ * Whether a hint may show `best` (the best line of the position shown): it is
+ * at least HINT_MIN_DEPTH deep, or the search has `finished`: it reached its
+ * chosen depth (a lower one, as on a phone) or the time limit ended it. A
+ * search the time limit cut short below HINT_MIN_DEPTH gives its best line
+ * as the hint: nothing searches that position again, so waiting for depth
+ * HINT_MIN_DEPTH would leave "Looking for a good move…" for good.
+ */
+export function hintReady(best: InfoLine | undefined, finished: boolean): best is InfoLine {
+  return best !== undefined && (best.depth >= HINT_MIN_DEPTH || finished);
+}
 
 /** Turn the best unbounded engine line into a position for move grading. */
 export function positionEval(turn: Color, info: InfoLine): PositionEval | null {
@@ -277,7 +328,22 @@ export interface AnalysisDeps {
   createTransport(engineId: number): EngineTransport;
   /** Subscribes to anything else that changes `engine()`. */
   subscribeEngine(listener: () => void): () => void;
-  threads?: number;
+  /** The engine's threads and memory (resources.ts). Default: analysis's, for this computer. */
+  sizes?: () => Promise<EngineSizes>;
+  /** The time limit in ms. Default: this device's (TIME_LIMIT_MS). */
+  timeLimitMs?: number;
+}
+
+/** A search on the analysis engine: of the position shown, or of one for a move's mark. */
+interface Search {
+  key: string;
+  /**
+   * Settles once the engine has answered, or STOP_GRACE_MS after a stop it
+   * ignored (that engine is closed then).
+   */
+  done: Promise<unknown>;
+  /** Stops it (unless it has ended) and waits for `done`. */
+  halt(): Promise<void>;
 }
 
 /** The engine to analyse with: the chosen one if it is still installed, else the bundled one. */
@@ -332,16 +398,23 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   const set = (patch: Partial<AnalysisState>) => {
     if (!stopped) useAnalysisStore.setState(patch);
   };
-  const reset = () => set({ status: "off", error: null, lines: [], fen: null, finished: false });
+  const reset = () =>
+    set({ status: "off", error: null, lines: [], fen: null, finished: false, reached: false, timeUp: null });
   let connection: EngineConnection | null = null;
   /** The engine `connection` belongs to, and the last one that failed to start. */
   let connectedEngine: number | null = null;
   let failedEngine: number | null = null;
   let configuredLines = 0;
-  let running: { key: string; done: Promise<unknown> } | null = null;
+  /** The time limit in ms, read when an engine starts. */
+  let limitMs = 0;
+  let running: Search | null = null;
   /** The shown search that completed, so the engine may go on to positions still waiting for a mark. */
   let finishedKey: string | null = null;
-  /** Positions searched for a mark already (once each: a search that settles nothing is not repeated). */
+  /**
+   * Positions searched for a mark already, and shown ones the time limit ended (not on
+   * a board with its own depth): once each until a new game starts (a search that
+   * settles nothing is not repeated).
+   */
   const searchedForMarks = new Set<string>();
   let busy = false;
   let again = false;
@@ -358,6 +431,67 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     if (c) await c.close().catch(() => undefined);
   }
 
+  /** Closes an engine that ignored a stop; what it found stays (a new one starts when needed). */
+  function drop(c: EngineConnection): void {
+    if (connection === c) {
+      connection = null;
+      connectedEngine = null;
+    }
+    void c.close().catch(() => undefined);
+  }
+
+  /**
+   * Starts a search on `c` that the time limit stops. `onInfo` gets the
+   * engine's lines until it is stopped: what Stockfish says after a stop
+   * belongs to a depth it did not finish ("depth 14" with depth 13's scores).
+   * `onTimeUp` is called when the time limit stops it, at once, even if the
+   * engine then ignores the stop; never for a search stopped before.
+   */
+  function search(
+    c: EngineConnection,
+    key: string,
+    request: AnalysisRequest,
+    onInfo: (info: InfoLine) => void,
+    onTimeUp: () => void,
+  ): Search {
+    let halted = false;
+    let ended = false;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: ((value: null) => void) | undefined;
+    // Settles STOP_GRACE_MS after a stop the engine did not answer.
+    const ignored = new Promise<null>((resolve) => {
+      giveUp = resolve;
+    });
+    const done = Promise.race([
+      c.analyse(request, (info) => {
+        if (!halted) onInfo(info);
+      }),
+      ignored,
+    ]).finally(() => {
+      ended = true;
+      clearTimeout(limit);
+      clearTimeout(grace);
+    });
+    const halt = async () => {
+      if (!halted && !ended) {
+        halted = true;
+        clearTimeout(limit);
+        grace = setTimeout(() => {
+          drop(c);
+          giveUp?.(null);
+        }, STOP_GRACE_MS);
+        await c.stop();
+      }
+      await Promise.allSettled([done]);
+    };
+    limit = setTimeout(() => {
+      onTimeUp();
+      void halt();
+    }, limitMs);
+    return { key, done, halt };
+  }
+
   async function step(): Promise<void> {
     const want = stopped ? null : wanted();
     if (!want) {
@@ -369,9 +503,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const engine = deps.engine();
     if (!engine) return;
     if (connection && connectedEngine !== engine.id) await closeEngine(); // another engine was chosen
-    // No restart loops: an engine that failed is tried again only after the display was switched off and on.
-    if (useAnalysisStore.getState().status === "error" && !connection && failedEngine === engine.id) return;
+    const shownKey = want.target?.key ?? "game over";
+    // Once the shown position is done, positions skipped by quick steps get their search.
+    const pending = finishedKey === shownKey ? unsettledPosition(searchedForMarks) : null;
     if (!connection) {
+      // No restart loops: an engine that failed is tried again only after the display was switched off and on.
+      if (useAnalysisStore.getState().status === "error" && failedEngine === engine.id) return;
+      // An engine closed for ignoring a stop starts again only when something needs it.
+      if (finishedKey === shownKey && !pending) return;
       set({ status: "starting", error: null });
       try {
         const c = await EngineConnection.connect(deps.createTransport(engine.id), {
@@ -390,14 +529,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
         }
         connection = c;
         connectedEngine = engine.id;
-        failedEngine = null;
-        set({ engineName: engine.name ?? c.info.name });
         configuredLines = 0;
-        const threads = c.info.options.find((o) => o.name === "Threads");
-        if (threads?.type === "spin" && deps.threads && deps.threads > 1) {
-          await c.configure({ Threads: Math.min(deps.threads, threads.max ?? deps.threads) });
-        }
+        await applySizes(c, await (deps.sizes ?? (() => loadEngineSizes("analysis")))());
+        limitMs = deps.timeLimitMs ?? TIME_LIMIT_MS[(await systemResources()).platform];
+        failedEngine = null;
+        set({ status: "running", engineName: engine.name ?? c.info.name });
       } catch (err) {
+        // An engine that stopped answering is not left running.
+        await closeEngine();
         failedEngine = engine.id;
         set({ status: "error", error: `The analysis engine could not start: ${errorMessage(err)}` });
         return;
@@ -406,9 +545,6 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       return;
     }
 
-    const shownKey = want.target?.key ?? "game over";
-    // Once the shown position is done, positions skipped by quick steps get their search.
-    const pending = finishedKey === shownKey ? unsettledPosition(searchedForMarks) : null;
     const key = pending ? `marks|${pending.startFen}|${pending.moves.join(" ")}` : shownKey;
     if (running && running.key === key) return;
     if (running) {
@@ -416,8 +552,12 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       // so that a partial score cannot be published as a finished one.
       const previous = running;
       running = null;
-      await connection.stop();
-      await previous.done;
+      await previous.halt();
+      // It ignored the stop and was closed: a new engine takes over.
+      if (!connection) {
+        again = true;
+        return;
+      }
     }
     if (pending) {
       await searchForMarks(connection, key, pending, Math.min(want.depth, JUDGE_DEPTH));
@@ -427,8 +567,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     // A new search for the shown position: the screen no longer shows the finished one.
     finishedKey = null;
     if (!want.target) {
-      set({ status: "running", lines: [], fen: currentFen(useGameStore.getState().game), finished: true });
-      running = { key, done: Promise.resolve() };
+      set({
+        status: "running",
+        lines: [],
+        fen: currentFen(useGameStore.getState().game),
+        finished: true,
+        reached: false,
+        timeUp: null,
+      });
       finishedKey = key;
       again = true;
       return;
@@ -438,41 +584,63 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       configuredLines = want.multiPv;
     }
     if (stopped) return;
-    const target = want.target;
-    set({ status: "running", error: null, fen: target.fen, lines: [], finished: false });
+    const { target, depth } = want;
+    set({
+      status: "running",
+      error: null,
+      fen: target.fen,
+      lines: [],
+      finished: false,
+      reached: false,
+      timeUp: null,
+    });
     const lines: InfoLine[] = [];
     const turn = positionFromFen(target.fen).turn;
-    const done = connection
-      .analyse({ startFen: target.startFen, moves: target.moves, depth: want.depth }, (info) => {
-        if (stopped || running?.key !== target.key) return;
+    // A bestmove can arrive early (a stop). Only a search whose best line
+    // reached the chosen depth (other lines may be one shallower) may
+    // settle a grade below the normal judging depth.
+    const atDepth = () => (lines[0]?.depth ?? 0) >= depth;
+    /** Set when the time limit ended it before its depth. */
+    let cut = false;
+    const shown: Search = search(
+      connection,
+      target.key,
+      { startFen: target.startFen, moves: target.moves, depth },
+      (info) => {
+        if (stopped || running !== shown) return;
         if (!target.independent) recordEval(target.fen, turn, info);
         if (info.bound !== null || info.multipv > want.multiPv) return;
         lines[info.multipv - 1] = info;
         set({ lines: lines.filter(Boolean) });
-      })
-      .then(
-        () => {
-          if (stopped || running?.key !== target.key) return;
-          // A bestmove can arrive early. Only this search's completed primary
-          // line may settle a grade below the normal judging depth.
-          const best = lines[0];
-          if (!target.independent && best && best.depth >= want.depth) {
-            recordEval(target.fen, turn, best, true);
-          }
-          set({ finished: true });
-          finishedKey = target.key;
-          void reconcile();
-        },
-        (err) => {
-          if (running?.key === target.key) set({ status: "error", error: errorMessage(err) });
-        },
-      );
-    running = { key: target.key, done };
+      },
+      () => {
+        cut = !atDepth();
+        // Not searched again for a mark in this game, even if the reader moves on before the
+        // engine answers the stop. A board with its own depth (Sessions) gives no marks.
+        if (cut && !target.independent) searchedForMarks.add(positionKey(target.fen));
+      },
+    );
+    running = shown;
+    void shown.done.then(
+      () => {
+        if (stopped || running !== shown) return;
+        const best = lines[0];
+        const reached = atDepth();
+        if (best && reached && !target.independent) recordEval(target.fen, turn, best, true);
+        set({ finished: true, reached, timeUp: cut ? { limitMs, depth } : null });
+        finishedKey = target.key;
+        void reconcile();
+      },
+      (err) => {
+        if (running === shown) set({ status: "error", error: errorMessage(err) });
+      },
+    );
   }
 
   /**
    * Searches a position only for move marks, in the background of the shown one:
-   * one line, to the judging depth. The shown position's lines stay on screen.
+   * one line, to the judging depth, within the time limit. The shown position's
+   * lines stay on screen. Ended either way, it is not searched for a mark again.
    */
   async function searchForMarks(
     c: EngineConnection,
@@ -487,25 +655,31 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     if (stopped) return;
     const turn = positionFromFen(target.fen).turn;
     let best: InfoLine | undefined;
-    const done = c
-      .analyse({ startFen: target.startFen, moves: target.moves, depth }, (info) => {
-        if (stopped || running?.key !== key) return;
+    const marks: Search = search(
+      c,
+      key,
+      { startFen: target.startFen, moves: target.moves, depth },
+      (info) => {
+        if (stopped || running !== marks) return;
         recordEval(target.fen, turn, info);
         if (info.multipv === 1 && info.bound === null) best = info;
-      })
-      .then(
-        () => {
-          if (stopped || running?.key !== key) return;
-          if (best && best.depth >= depth) recordEval(target.fen, turn, best, true);
-          searchedForMarks.add(positionKey(target.fen));
-          running = null;
-          void reconcile();
-        },
-        (err) => {
-          if (running?.key === key) set({ status: "error", error: errorMessage(err) });
-        },
-      );
-    running = { key, done };
+      },
+      // Even if the reader moves on before the engine answers the stop.
+      () => searchedForMarks.add(positionKey(target.fen)),
+    );
+    running = marks;
+    void marks.done.then(
+      () => {
+        if (stopped || running !== marks) return;
+        if (best && best.depth >= depth) recordEval(target.fen, turn, best, true);
+        searchedForMarks.add(positionKey(target.fen));
+        running = null;
+        void reconcile();
+      },
+      (err) => {
+        if (running === marks) set({ status: "error", error: errorMessage(err) });
+      },
+    );
   }
 
   async function reconcile(): Promise<void> {

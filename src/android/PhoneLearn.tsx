@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import { LEARN_SECTIONS, LearnPage } from "@/features/learn/LearnPage";
 import { TouchLessons } from "@/features/learn/LearnShell";
+import { PauseWhenHidden } from "@/features/learn/learnEngine";
 import type { LearnSection } from "@/features/learn/learnStore";
 import { commands } from "@/lib/bindings";
 import classes from "./AndroidApp.module.css";
@@ -80,15 +81,18 @@ export function PhoneLearn() {
         {LEARN_SECTIONS.find((s) => s.id === section)?.label}
       </button>
       <TouchLessons.Provider value>
-        {needsEngine && !engines.length ? (
-          failed ? (
-            <Alert color="red">Stockfish could not start. Reopen the lesson to try again.</Alert>
+        {/* Endgames and Theoretical draws pause their Stockfish while the app is hidden. */}
+        <PauseWhenHidden.Provider value>
+          {needsEngine && !engines.length ? (
+            failed ? (
+              <Alert color="red">Stockfish could not start. Reopen the lesson to try again.</Alert>
+            ) : (
+              <Loader />
+            )
           ) : (
-            <Loader />
-          )
-        ) : (
-          <LearnPage section={section} />
-        )}
+            <LearnPage section={section} />
+          )}
+        </PauseWhenHidden.Provider>
       </TouchLessons.Provider>
     </div>
   );

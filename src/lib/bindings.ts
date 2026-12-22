@@ -89,6 +89,8 @@ export const commands = {
 	engineSend: (sessionId: number, line: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_send", { sessionId, line }, options),
 	/** Asks an engine to quit (killed if it does not exit within a second). */
 	engineStop: (sessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("engine_stop", { sessionId }, options),
+	/** This computer's threads and memory, which the engines are sized by. */
+	systemResources: (options?: InvokeOptions) => __TAURI_INVOKE<SystemResources>("system_resources", undefined, options),
 	/**
 	 * Says `text` out loud: in the app's own voice once the voice pack is
 	 * downloaded, otherwise with the system speech service (Linux; Windows and
@@ -1958,6 +1960,9 @@ export type PersonalPuzzle_Serialize = {
 	reviewedAt: number | null,
 };
 
+/**  Which rules apply: a phone keeps some threads for the screen and the system. */
+export type Platform = "desktop" | "android";
+
 /**
  *  A required update [`prepare`] confirmed: the window may now block until it
  *  is installed.
@@ -2273,6 +2278,22 @@ export type SettingEntry = {
 /**  The side that solves the puzzle: the side to move in its position. */
 export type Side = "white" | "black";
 
+/**  The computer's threads and memory, as the engines are sized by them. */
+export type SystemResources = {
+	platform: Platform,
+	/**
+	 *  Threads the system lets this app run at once, at least 1: the
+	 *  processors it may run on (a `taskset`, a container's CPU set or quota)
+	 *  rather than every processor in the computer.
+	 */
+	threads: number,
+	/**
+	 *  The computer's memory in bytes as the system reports it (a little less
+	 *  than the size it was sold with); 0 when it could not be read.
+	 */
+	memoryBytes: number,
+};
+
 export type ThemeCount = {
 	theme: string,
 	count: number,
@@ -2543,6 +2564,7 @@ export type MockCommandHandlers = {
     engineStart: (args: { engineId: number; onEvent: Channel<EngineEvent_Serialize> }) => number | Promise<number>,
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
+    systemResources: () => SystemResources | Promise<SystemResources>,
     speechSay: (args: { text: string }) => null | Promise<null>,
     puzzlesNext: (args: { filter: PuzzleFilter }) => Puzzle | null | Promise<Puzzle | null>,
     puzzlesRound: (args: { filter: RoundFilter }) => PuzzleRound | Promise<PuzzleRound>,
@@ -2708,6 +2730,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_start": calls.push({ command: "engineStart", args }); return mockCommandHandler(mockHandlers.engineStart, "engine_start", args);
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
+            case "system_resources": calls.push({ command: "systemResources", args }); return mockCommandHandler(mockHandlers.systemResources, "system_resources", args);
             case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
             case "puzzles_next": calls.push({ command: "puzzlesNext", args }); return mockCommandHandler(mockHandlers.puzzlesNext, "puzzles_next", args);
             case "puzzles_round": calls.push({ command: "puzzlesRound", args }); return mockCommandHandler(mockHandlers.puzzlesRound, "puzzles_round", args);

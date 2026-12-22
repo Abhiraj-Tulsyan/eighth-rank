@@ -4,6 +4,40 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- Stockfish uses more of your computer and phone. Its threads and memory now follow the
+  device: Analysis on a computer uses up to 16 threads and 512 MB (before: at most 4 threads
+  and 16 MB), and on a phone up to 6 threads and 256 MB (before: 2 threads and 16 MB). A phone
+  with 3 threads or fewer gives Analysis 1 thread (before: 2).
+- The computer opponent: levels 1–7 use 2 threads and 64 MB, and level 8 (Maximum) half of
+  Analysis's threads (at least 2) and half its memory (at least 64 MB). Before, every level used
+  1 thread and 16 MB on a computer, and 2 threads and 16 MB on a phone. It never uses more
+  threads than Analysis, so on a phone with 3 threads or fewer it uses 1.
+- Learn (Endgames and Theoretical draws) uses 64 MB of memory (before: 16 MB). It keeps
+  1 thread, and both are the same on every device, so Theoretical draws gives a position the
+  same verdict on every computer and phone.
+- On Android, Stockfish is the universal build: on phones whose processor has them, it uses the
+  faster dot-product instructions. The app stays about the same size.
+- Engines run at a lower priority, never above the app's own, so the board, clocks and sounds
+  stay smooth while Stockfish thinks.
+- Analysis has a time limit: a search stops after 20 seconds on a phone and 1 minute on a
+  computer, at any depth, and keeps the lines it found. The engine lines then say how far it
+  got, for example "Time's up (1 minute) · depth 19 of 22", and a hint gives the best move it
+  found. Most searches end long before; a few rare positions take Stockfish a minute or more on
+  many threads. The limit covers the Analysis board, the eval bar, engine lines and hints in
+  games, Sessions, the puzzle editor and the searches for move marks. A search cut short before
+  the depth needed to judge a move leaves that move without a mark rather than with a wrong one.
+
+### Fixed
+
+- Analysis no longer waits forever on an engine that does not answer "stop": 5 seconds later
+  that engine is closed, the lines it found stay, and a new one starts when it is needed.
+- On Android, the Learn engine (Endgames and Theoretical draws) stops while the app is in the
+  background, and starts again when you come back.
+
 ## [0.9.6] — 2026-12-20
 
 ### Changed

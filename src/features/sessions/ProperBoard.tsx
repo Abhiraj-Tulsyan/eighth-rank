@@ -48,6 +48,8 @@ function useSessionAnalysis(fen: string) {
   return {
     lines: current ? analysis.lines : [],
     finished: current && analysis.finished,
+    reached: current && analysis.reached,
+    timeUp: current && analysis.timeUp !== null,
     error: analysis.status === "error" ? analysis.error : null,
   };
 }
@@ -76,7 +78,7 @@ function TeacherAnalysis() {
     showTopMoves && !needBefore ? 3 : 1,
     JUDGE_DEPTH,
   );
-  const { lines, finished, error } = useSessionAnalysis(target);
+  const { lines, finished, reached, error } = useSessionAnalysis(target);
   const first = finished ? lines[0] : undefined;
   useEffect(() => {
     if (!finished) return;
@@ -87,10 +89,16 @@ function TeacherAnalysis() {
     }
     const state = useSessionStore.getState();
     if (state.proper.game !== game || state.teacherTab) return;
+    const key = positionKey(target);
+    // Final only if the search reached its depth. A position whose search
+    // the time limit cut short is kept non-final (below the judging depth)
+    // and is not searched again, so that move stays unmarked: no mark rather
+    // than a wrong one. It never replaces an evaluation that is final.
+    if (!reached && state.properEvals[key]?.final) return;
     useSessionStore.setState({
-      properEvals: { ...state.properEvals, [positionKey(target)]: { ...entry, final: true } },
+      properEvals: { ...state.properEvals, [key]: reached ? { ...entry, final: true } : entry },
     });
-  }, [game, target, finished, first]);
+  }, [game, target, finished, reached, first]);
   useEffect(() => {
     if (needBefore) return;
     const state = useSessionStore.getState();
@@ -115,14 +123,14 @@ function TeacherAnalysis() {
 }
 
 function TopMoves({ fen }: { fen: string }) {
-  const { lines } = useSessionAnalysis(fen);
+  const { lines, timeUp } = useSessionAnalysis(fen);
   const turn = positionFromFen(fen).turn;
   const used = new Set<string>();
   return (
     <section className={styles.candidates} data-testid="session-top-moves" aria-label="Top 3 moves">
       {lines.length === 0 && (
         <Text size="xs" c="dimmed">
-          Thinking…
+          {timeUp ? "Time's up: no move found." : "Thinking…"}
         </Text>
       )}
       {lines.slice(0, 3).map((line) => {

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Build once per ABI on a Linux host. Android extracts the executable alongside
 # the app's native libraries. Stockfish 19 (GPLv3) embeds its official NNUE.
+# Each ABI gets Stockfish's official universal build: one program holding a
+# copy of the engine per CPU level (arm64: armv8 and armv8-dotprod; x86_64:
+# x86-64 up to AVX-512), which picks the best copy its CPU can run at start.
+# The folder names the build, so a cached copy of an older build is never reused.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="$PWD/src-tauri/target/android-stockfish/19"
+out="$PWD/src-tauri/target/android-stockfish/19-universal"
 mkdir -p "$out"
 cd "$out"
 if [[ -x jniLibs/arm64-v8a/libstockfish.so && -x jniLibs/x86_64/libstockfish.so ]]; then exit 0; fi
@@ -23,14 +27,17 @@ fetch "$net" 1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2 \
 build_engine() (
     dest="$out/jniLibs/$1/libstockfish.so"
     if [[ -x "$dest" ]]; then exit 0; fi
+    # A build stopped half way leaves objects of every CPU level: start clean.
+    rm -rf "$2"
     mkdir -p "$2" "$(dirname "$dest")"
     tar -xf sf19.tar.gz -C "$2" --strip-components=1 stockfish/src stockfish/scripts
     cp "$net" "$2/src/"
     cd "$2/src"
+    # The universal build embeds the network with #embed, which NDK 29's clang 21 has.
     make -j"${CARGO_BUILD_JOBS:-4}" COMP=ndk ARCH="$2" build
     llvm-strip stockfish
     install -m 755 stockfish "$dest.tmp"
     mv "$dest.tmp" "$dest"
 )
-build_engine arm64-v8a armv8
-build_engine x86_64 x86-64-sse41-popcnt
+build_engine arm64-v8a arm64-universal
+build_engine x86_64 x86-64-universal

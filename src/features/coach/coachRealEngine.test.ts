@@ -1,29 +1,34 @@
 /**
  * The coach with the REAL Stockfish 19 (`pnpm fetch-engines`; skipped locally
- * if it is missing, required in CI). Each position is searched at a fixed
- * depth with one thread, as move feedback does, and the sentence the coach
+ * if it is missing, required in CI). Each position is searched to the judging
+ * depth with the threads and memory the app gives analysis on this computer
+ * (engine/resources.ts), as move feedback does, and the sentence the coach
  * gives is checked against what the rules say happened (a queen left where a
  * knight takes it, a mate allowed, a mate missed, a queen left en prise, a
  * discovered check that wins the queen). The engine supplies only the
  * evaluations and the lines; the expected sentences follow from the board.
+ * On more than one thread Stockfish's search differs from run to run, so each
+ * case is one the chess decides by a wide margin: a queen or a mate, with one
+ * move that wins it.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EngineConnection } from "@/engine/engineService";
+import { applySizes, engineSizes } from "@/engine/resources";
 import type { InfoLine } from "@/engine/uciInfo";
-import { judgeMove, type PositionEval } from "@/features/analysis/moveQuality";
+import { JUDGE_DEPTH, judgeMove, type PositionEval } from "@/features/analysis/moveQuality";
 import { currentFen, gameOutcome, positionFromFen } from "@/features/game/game";
 import { gameFromPgn } from "@/features/game/pgn";
-import { NodeTransport, stockfishAvailable } from "@/test/nodeStockfish";
+import { NodeTransport, stockfishAvailable, thisComputer } from "@/test/nodeStockfish";
 import { explainMove } from "./coach";
-
-const DEPTH = 14;
 
 let engine: EngineConnection | null = null;
 
 beforeAll(async () => {
   if (!stockfishAvailable) return;
   engine = await EngineConnection.connect(new NodeTransport());
-  await engine.configure({ Threads: 1, MultiPV: 1 });
+  // Analysis's threads and memory on this computer, as the app gives them, and one line.
+  await applySizes(engine, engineSizes(thisComputer(), "analysis"));
+  await engine.configure({ MultiPV: 1 });
 }, 30_000);
 
 afterAll(async () => {
@@ -31,12 +36,12 @@ afterAll(async () => {
   engine = null;
 });
 
-/** The engine's view of `fen` at DEPTH: its best line's score, first move and line. */
+/** The engine's view of `fen` at the judging depth: its best line's score, first move and line. */
 async function evaluate(fen: string): Promise<PositionEval> {
   if (!engine) throw new Error("no engine");
   let last: InfoLine | null = null;
   await engine.newGame();
-  await engine.analyse({ startFen: fen, moves: [], depth: DEPTH }, (info) => {
+  await engine.analyse({ startFen: fen, moves: [], depth: JUDGE_DEPTH }, (info) => {
     if (info.multipv === 1 && info.bound === null) last = info;
   });
   const found = last as InfoLine | null;

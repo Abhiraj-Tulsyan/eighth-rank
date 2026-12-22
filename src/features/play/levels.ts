@@ -10,6 +10,7 @@
  * actually announces, and another plays each level with the real engine.
  */
 import type { OptionValue, SearchLimits } from "@/engine/engineService";
+import type { EngineUse } from "@/engine/resources";
 
 export interface ComputerLevel {
   level: number;
@@ -20,14 +21,35 @@ export interface ComputerLevel {
   limits: SearchLimits;
   /** The computer waits at least this long before moving, so it feels natural. */
   minThinkMs: number;
+  /**
+   * Its engine's threads and memory (engine/resources.ts): levels 1–7 search
+   * for under a second and get little, Maximum gets more.
+   */
+  use: Extract<EngineUse, "opponent" | "maximumOpponent">;
 }
 
 const skill = (value: number) => ({ UCI_LimitStrength: false, "Skill Level": value });
 const elo = (value: number) => ({ "Skill Level": 20, UCI_LimitStrength: true, UCI_Elo: value });
 
 export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
-  { level: 1, name: "Beginner", rating: "~800", options: skill(0), limits: { depth: 1 }, minThinkMs: 500 },
-  { level: 2, name: "Novice", rating: "~1000", options: skill(3), limits: { depth: 3 }, minThinkMs: 600 },
+  {
+    level: 1,
+    name: "Beginner",
+    rating: "~800",
+    options: skill(0),
+    limits: { depth: 1 },
+    minThinkMs: 500,
+    use: "opponent",
+  },
+  {
+    level: 2,
+    name: "Novice",
+    rating: "~1000",
+    options: skill(3),
+    limits: { depth: 3 },
+    minThinkMs: 600,
+    use: "opponent",
+  },
   {
     level: 3,
     name: "Casual",
@@ -35,8 +57,17 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     options: skill(6),
     limits: { depth: 5, movetime: 300 },
     minThinkMs: 700,
+    use: "opponent",
   },
-  { level: 4, name: "Club", rating: "~1400", options: elo(1400), limits: { movetime: 400 }, minThinkMs: 700 },
+  {
+    level: 4,
+    name: "Club",
+    rating: "~1400",
+    options: elo(1400),
+    limits: { movetime: 400 },
+    minThinkMs: 700,
+    use: "opponent",
+  },
   {
     level: 5,
     name: "Intermediate",
@@ -44,6 +75,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     options: elo(1700),
     limits: { movetime: 500 },
     minThinkMs: 700,
+    use: "opponent",
   },
   {
     level: 6,
@@ -52,6 +84,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     options: elo(2000),
     limits: { movetime: 600 },
     minThinkMs: 700,
+    use: "opponent",
   },
   {
     level: 7,
@@ -60,6 +93,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     options: elo(2400),
     limits: { movetime: 800 },
     minThinkMs: 700,
+    use: "opponent",
   },
   {
     level: 8,
@@ -68,6 +102,7 @@ export const COMPUTER_LEVELS: readonly ComputerLevel[] = [
     options: skill(20),
     limits: { movetime: 1500 },
     minThinkMs: 0,
+    use: "maximumOpponent",
   },
 ];
 

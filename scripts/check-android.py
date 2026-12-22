@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -54,6 +55,99 @@ def check_puzzles(archive, prefix, source):
             raise ValueError(f'Duplicate puzzle data in {name}')
 
 
+# Stockfish's universal build holds one copy of the engine per CPU level and
+# runs the best one the CPU supports. Each copy is compiled in a namespace named
+# after its level (Stockfish_armv8_dotprod) and carries the level's name, which
+# its 'compiler' command prints. Both survive stripping.
+STOCKFISH_LEVELS = {
+    'arm64-v8a': (183, ('armv8', 'armv8-dotprod')),
+    'x86_64': (62, ('x86-64', 'x86-64-sse41-popcnt', 'x86-64-avx2', 'x86-64-bmi2', 'x86-64-avxvnni',
+                    'x86-64-avx512', 'x86-64-vnni512', 'x86-64-avx512icl')),
+}
+
+
+def check_stockfish(abi, data):
+    machine, levels = STOCKFISH_LEVELS[abi]
+    # A 64-bit little-endian ELF file for this ABI's processor (e_machine).
+    if data[:6] != b'\x7fELF\x02\x01' or int.from_bytes(data[18:20], 'little') != machine:
+        raise ValueError(f'lib/{abi}/libstockfish.so is not a 64-bit {abi} program')
+    for level in levels:
+        space = 'Stockfish_' + level.replace('-', '_')
+        # Itanium C++ names write a namespace as its length and then its name.
+        if f'{len(space)}{space}'.encode() not in data or b'\0' + level.encode() + b'\0' not in data:
+            raise ValueError(f'lib/{abi}/libstockfish.so is not the universal build: no {level} engine')
+
+
+# Android 15 and later also run on phones with 16 KiB memory pages. There a
+# program or library loads only if every LOAD segment is aligned to 16 KiB or
+# more and sits at the same place in a page in the file as in memory (the ELF
+# rule: p_offset and p_vaddr congruent modulo the page size), and its
+# read-only-after-start data (GNU_RELRO) does not end inside a page that also
+# holds writable data. Android's guide "Support 16 KB page sizes" gives these
+# checks; Google Play refuses updates without them from 1 February 2027.
+PAGE = 0x4000
+PT_LOAD, PT_GNU_RELRO = 1, 0x6474E552
+PHDR = '<2I6Q'
+
+
+def segments(name, data):
+    """The program headers of a 64-bit little-endian ELF file: (type, offset, address, memory size, alignment)."""
+    # Elf64_Ehdr is 64 bytes: e_phoff (8 bytes) at 32, e_phentsize and e_phnum (2 each) at 54.
+    if data[:6] != b'\x7fELF\x02\x01' or len(data) < 64:
+        raise ValueError(f'{name} is not a 64-bit little-endian ELF file')
+    table, = struct.unpack_from('<Q', data, 32)
+    size, count = struct.unpack_from('<2H', data, 54)
+    # Elf64_Phdr: type, flags, offset, address, physical address, file size, memory size, alignment.
+    if size != struct.calcsize(PHDR) or table + size * count > len(data):
+        raise ValueError(f'{name} has a broken program header table')
+    return [(kind, offset, address, memory, align) for kind, _, offset, address, _, _, memory, align
+            in struct.iter_unpack(PHDR, data[table:table + size * count])]
+
+
+def check_page_size(name, data):
+    """Refuse a program or library that cannot load on 16 KiB pages; return its smallest LOAD alignment."""
+    headers = segments(name, data)
+    loads = [entry for entry in headers if entry[0] == PT_LOAD]
+    if not loads:
+        raise ValueError(f'{name} has no LOAD segments')
+    for _, offset, address, _, align in loads:
+        if align < PAGE or align & (align - 1):
+            raise ValueError(f'{name} has a LOAD segment aligned to {align:#x}, not to 16 KiB ({PAGE:#x}) or more')
+        if (offset - address) % PAGE:
+            raise ValueError(f'{name} has a LOAD segment at {address:#x} from file offset {offset:#x}: '
+                             'not at the same place in a 16 KiB page')
+    for kind, _, address, size, _ in headers:
+        end = address + size
+        # Fine if it ends on a page boundary or where its LOAD segment ends:
+        # then no writable data shares its last page.
+        if kind == PT_GNU_RELRO and end % PAGE and all(start + length != end for _, _, start, length, _ in loads):
+            raise ValueError(f'{name} ends its GNU_RELRO data at {end:#x}, inside a 16 KiB page of writable data')
+    return min(align for *_, align in loads)
+
+
+def native_libraries(archive, prefix):
+    return {name[len(prefix):] for name in archive.namelist() if name.startswith(prefix + 'lib/') and name.endswith('.so')}
+
+
+def check_libraries(direct, play):
+    """Every native library: the same bytes in the APK and the AAB, loadable on 16 KiB pages, the right Stockfish."""
+    names = native_libraries(direct, '')
+    needed = {f'lib/{abi}/{lib}' for abi in STOCKFISH_LEVELS for lib in ('libeighth_rank_lib.so', 'libstockfish.so')}
+    if names != native_libraries(play, 'base/') or not needed <= names:
+        raise ValueError('The APK and the AAB must hold the same native libraries, the app and Stockfish for each ABI')
+    for name in sorted(names):
+        data = direct.read(name)
+        digest = hashlib.sha256(data).hexdigest()
+        if not data or digest != hashlib.sha256(play.read('base/' + name)).hexdigest():
+            raise ValueError(f'Empty or different Android payload for {name}')
+        print(name, digest)
+        print(f'PASS {name} loads on 16 KiB pages: LOAD segments aligned to {check_page_size(name, data):#x} or more')
+        if name.endswith('/libstockfish.so'):
+            abi = name.split('/')[1]
+            check_stockfish(abi, data)
+            print(f'PASS {name} is the universal Stockfish:', ', '.join(STOCKFISH_LEVELS[abi][1]))
+
+
 def check_packages(apk, bundle, bundletool):
     direct_manifest = subprocess.check_output(['apkanalyzer', 'manifest', 'print', apk])
     play_manifest = subprocess.check_output(['java', '-jar', bundletool, 'dump', 'manifest', '--bundle=' + bundle])
@@ -65,13 +159,7 @@ def check_packages(apk, bundle, bundletool):
         check_puzzles(direct, '', source)
         check_puzzles(play, 'base/', source)
         print('PASS One shared Android puzzle asset', hashlib.sha256(source).hexdigest())
-        for arch in ('arm64-v8a', 'x86_64'):
-            for lib in ('libeighth_rank_lib.so', 'libstockfish.so'):
-                name = f'lib/{arch}/{lib}'
-                digest = hashlib.sha256(direct.read(name)).hexdigest()
-                if not direct.getinfo(name).file_size or digest != hashlib.sha256(play.read('base/' + name)).hexdigest():
-                    raise ValueError(f'Empty or different Android payload for {name}')
-                print(name, digest)
+        check_libraries(direct, play)
 
 
 if __name__ == '__main__':

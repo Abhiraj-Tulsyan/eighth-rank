@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { useAppStore } from "@/app/appStore";
 import { setTransportFactory } from "@/engine/engineStore";
+import type { EngineSizes } from "@/engine/resources";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import type { InfoLine } from "@/engine/uciInfo";
+import { mockCommands } from "@/lib/bindings";
 import {
   AnalyserClosedError,
   createAnalyser,
@@ -46,21 +48,21 @@ describe("the engine's final lines", () => {
 
 describe("the review's engine", () => {
   const transports: FakeEngineTransport[] = [];
-  const source = (threads?: number) => ({
+  const source = (sizes?: EngineSizes) => ({
     engine: () => ({ id: 1, name: "Stockfish 19" }),
     createTransport: () => {
       const t = new FakeEngineTransport({ thinkMs: 1 });
       transports.push(t);
       return t;
     },
-    threads,
+    ...(sizes ? { sizes: async () => sizes } : {}),
   });
   afterEach(() => {
     transports.length = 0;
   });
 
   it("starts once, on a new game, and answers each position with the lines asked for", async () => {
-    const engine = new EngineAnalyser(source(3));
+    const engine = new EngineAnalyser(source({ threads: 3, hashMb: 64 }));
     expect(engine.name).toBeNull();
     const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     const lines = await engine.lines({ startFen: start, moves: ["e2e4"], depth: 7, multiPv: 3 });
@@ -75,6 +77,7 @@ describe("the review's engine", () => {
     expect(transports).toHaveLength(1);
     expect(transport?.newGames).toBe(1);
     expect(transport?.options.get("Threads")).toBe("3");
+    expect(transport?.options.get("Hash")).toBe("64");
     // MultiPV is set only when it changes.
     expect(transport?.sent.filter((l) => l.startsWith("setoption name MultiPV"))).toEqual([
       "setoption name MultiPV value 3",
@@ -89,11 +92,12 @@ describe("the review's engine", () => {
     );
   });
 
-  it("uses one thread unless told otherwise, and has nothing to say when the game is over", async () => {
+  it("uses this computer's sizes unless told otherwise (one thread when it cannot say), and has nothing to say when the game is over", async () => {
     const engine = new EngineAnalyser(source());
     const mated = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
     expect(await engine.lines({ startFen: mated, moves: [], depth: 5, multiPv: 2 })).toEqual([]);
-    expect(transports[0]?.options.has("Threads")).toBe(false);
+    expect(transports[0]?.options.get("Threads")).toBe("1");
+    expect(transports[0]?.options.get("Hash")).toBe("128");
     await engine.close();
     await engine.close(); // twice is fine
   });
@@ -145,7 +149,95 @@ describe("the review's engine", () => {
     await flaky.close();
   });
 
+  it("an engine announcing less gets at most that, one announcing neither gets none", async () => {
+    const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const multiPv = "option name MultiPV type spin default 1 min 1 max 8";
+    for (const [options, expected] of [
+      [
+        [
+          "option name Threads type spin default 1 min 1 max 4",
+          "option name Hash type spin default 16 min 1 max 128",
+          multiPv,
+        ],
+        ["setoption name Threads value 4", "setoption name Hash value 128"],
+      ],
+      [[multiPv], []],
+    ] as const) {
+      const t = new FakeEngineTransport({ thinkMs: 1, options });
+      const engine = new EngineAnalyser({
+        engine: () => ({ id: 2 }),
+        createTransport: () => t,
+        sizes: async () => ({ threads: 8, hashMb: 512 }),
+      });
+      expect(await engine.lines({ startFen: start, moves: [], depth: 3, multiPv: 1 })).toHaveLength(1);
+      expect(t.sent.filter((l) => /^setoption name (Threads|Hash) /.test(l))).toEqual(expected);
+      expect(t.errors).toEqual([]);
+      await engine.close();
+    }
+  });
+
+  it("an engine that fails while it is being set up is closed, and the next request starts another", async () => {
+    const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    const started: FakeEngineTransport[] = [];
+    const engine = new EngineAnalyser({
+      engine: () => ({ id: 1 }),
+      createTransport: () => {
+        const t = new FakeEngineTransport({ thinkMs: 1 });
+        // The first one stops when given its memory (Stockfish exits on a value it cannot take).
+        if (started.length === 0) {
+          const send = t.send.bind(t);
+          t.send = async (line) => (line.startsWith("setoption name Hash") ? t.exit(1) : send(line));
+        }
+        started.push(t);
+        return t;
+      },
+      sizes: async () => ({ threads: 2, hashMb: 256 }),
+    });
+    await expect(engine.lines({ startFen: start, moves: [], depth: 1, multiPv: 1 })).rejects.toThrow();
+    expect(started[0]?.stopped).toBe(true);
+    expect(await engine.lines({ startFen: start, moves: [], depth: 1, multiPv: 1 })).toHaveLength(1);
+    expect(started).toHaveLength(2);
+    expect(started[1]?.options.get("Hash")).toBe("256");
+    await engine.close();
+  });
+
+  it.each([
+    // [computer, its threads, memory it reports, the review's threads (analysis's, at most 4) and Hash]
+    ["the 24-thread development desktop (125 GiB)", "desktop", 24, 131_252_836 * 1024, 4, 512],
+    ['an 8-thread "8 GB" laptop', "desktop", 8, 7.6 * 1024 ** 3, 4, 512],
+    ['a 3-thread "3 GB" laptop', "desktop", 3, 2.8 * 1024 ** 3, 3, 256],
+    ['a 2-thread "2 GB" laptop', "desktop", 2, 1_887_436 * 1024, 2, 256],
+    ['an 8-core "6 GB" phone', "android", 8, 5.35 * 1024 ** 3, 4, 256],
+    ["the owner's realme Note 70 (8 cores, 3.7 GiB)", "android", 8, 3.7 * 1024 ** 3, 4, 128],
+    ['a 4-core "2 GB" phone', "android", 4, 1_857_420 * 1024, 2, 64],
+  ] as const)("%s: %i threads and %i MB", async (_, platform, threads, memoryBytes, expected, hashMb) => {
+    mockCommands({ systemResources: () => ({ platform, threads, memoryBytes }) });
+    setTransportFactory(() => {
+      const t = new FakeEngineTransport({ thinkMs: 1 });
+      transports.push(t);
+      return t;
+    });
+    useAppStore.setState({
+      engines: [
+        { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+      ],
+    });
+    const engine = createAnalyser();
+    const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    await engine.lines({ startFen: start, moves: [], depth: 2, multiPv: 1 });
+    expect(transports[0]?.sent.filter((l) => /^setoption name (Threads|Hash) /.test(l))).toEqual([
+      `setoption name Threads value ${expected}`,
+      `setoption name Hash value ${hashMb}`,
+    ]);
+    await engine.close();
+  });
+
   it("is the bundled engine through the app's transport, unless a test sets another", async () => {
+    // 16 threads and a "16 GB" computer (15.5 GiB): analysis gets 8 threads and 512 MB, the review
+    // at most 4 of those threads and the same memory.
+    mockCommands({
+      systemResources: () => ({ platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 }),
+    });
     setTransportFactory(() => {
       const t = new FakeEngineTransport({ thinkMs: 1 });
       transports.push(t);
@@ -161,6 +253,13 @@ describe("the review's engine", () => {
     const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     expect(await engine.lines({ startFen: start, moves: [], depth: 2, multiPv: 1 })).toHaveLength(1);
     expect(engine.name).toBe("Stockfish 19");
+    const sent = transports[0]?.sent ?? [];
+    expect(sent.filter((l) => /^setoption name (Threads|Hash) /.test(l))).toEqual([
+      "setoption name Threads value 4",
+      "setoption name Hash value 512",
+    ]);
+    // Set before the new game and the first search.
+    expect(sent.indexOf("setoption name Hash value 512")).toBeLessThan(sent.indexOf("ucinewgame"));
     await engine.close();
     const mine = new EngineAnalyser(source());
     setAnalyserFactory(() => mine);

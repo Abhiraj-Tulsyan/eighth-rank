@@ -122,8 +122,10 @@ Tauri's updater signs update files with its own key pair
    does not check the CI runs itself). Build the Android packages together locally
    from a clean checkout of that tag following [the Android guide](android.md).
    Confirm that the tag, local HEAD and source revision in the verified Android
-   artifact from that main run match. Run the package check from the guide on
-   the local APK and AAB before signing. Their app and engine hashes must agree
+   artifact from that main run match. Before signing, run the guide's package
+   check on the local APK and AAB (the same libraries in both, each loading on
+   16 KiB memory pages, the universal Stockfish) and its Stockfish check on the
+   APK's two `libstockfish.so` files. Their app and engine hashes must agree
    with each other. Separate builds may embed different build paths, so compare
    hashes within each build. Attach the signed APK and keep the AAB private.
    The release workflow builds every desktop installer and update file into a

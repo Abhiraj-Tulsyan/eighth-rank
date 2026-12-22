@@ -25,6 +25,16 @@ export interface FakeEngineOptions {
    * By default only the final depth is reported.
    */
   scoreAtDepth?: (depth: number, materialScore: number) => number;
+  /**
+   * Deepen slowly, like a real engine on a hard position: one depth every
+   * `depthMs`, each reported as it is finished, and `bestmove` once the depth
+   * asked for is reached (`thinkMs` is then not used). `stop` answers at
+   * once, and first reports the depth it was searching, as Stockfish does:
+   * a depth it did not finish.
+   */
+  depthMs?: number;
+  /** The options it announces (`option name …` lines). Default: Stockfish 19's, as below. */
+  options?: readonly string[];
 }
 
 /** Options it announces, matching Stockfish 19's strength settings. */
@@ -91,7 +101,7 @@ export class FakeEngineTransport implements EngineTransport {
         this.#emit([
           `id name ${this.opts.name ?? "Fake Engine 1.0"}`,
           "id author 8th Rank tests",
-          ...OPTIONS,
+          ...(this.opts.options ?? OPTIONS),
           "uciok",
         ]);
         return;
@@ -145,7 +155,7 @@ export class FakeEngineTransport implements EngineTransport {
 
   #setOption(line: string): void {
     const m = /^setoption name (.+?) value (.+)$/.exec(line.trim());
-    const known = OPTIONS.map((o) => /^option name (.+?) type/.exec(o)?.[1]);
+    const known = (this.opts.options ?? OPTIONS).map((o) => /^option name (.+?) type/.exec(o)?.[1]);
     if (!m || !known.includes(m[1])) {
       this.errors.push(`bad setoption: ${line}`);
       return;
@@ -193,7 +203,17 @@ export class FakeEngineTransport implements EngineTransport {
     const depth = depthArg >= 0 ? Number(args[depthArg + 1]) : 1;
     const multiPv = Number(this.options.get("MultiPV") ?? 1);
     const position = this.#position.clone();
-    const answer = () => {
+    /** The `info` lines of depth `d`, one per MultiPV line. */
+    const linesAt = (d: number) =>
+      legal.slice(0, multiPv).map((first, i) => {
+        const after = position.clone();
+        after.play(parseUci(first) as NonNullable<ReturnType<typeof parseUci>>);
+        const reply = legalUciMoves(after)[0];
+        const material = -materialForSideToMove(after) - i * 10;
+        const cp = this.opts.scoreAtDepth ? this.opts.scoreAtDepth(d, material) : material;
+        return `info depth ${d} seldepth ${d} multipv ${i + 1} score cp ${cp} nodes ${1000 * d} pv ${first}${reply ? ` ${reply}` : ""}`;
+      });
+    const finish = (lines: string[]) => {
       // Called once: by the timer, or by "stop" (which clears the timer).
       if (this.#search) clearTimeout(this.#search.timer);
       this.#search = null;
@@ -202,18 +222,26 @@ export class FakeEngineTransport implements EngineTransport {
         return;
       }
       const move = (this.opts.choose ?? ((m) => m[0] as string))(legal);
-      const depths = this.opts.scoreAtDepth ? Array.from({ length: depth }, (_, d) => d + 1) : [depth];
-      const lines = depths.flatMap((d) =>
-        legal.slice(0, multiPv).map((first, i) => {
-          const after = position.clone();
-          after.play(parseUci(first) as NonNullable<ReturnType<typeof parseUci>>);
-          const reply = legalUciMoves(after)[0];
-          const material = -materialForSideToMove(after) - i * 10;
-          const cp = this.opts.scoreAtDepth ? this.opts.scoreAtDepth(d, material) : material;
-          return `info depth ${d} seldepth ${d} multipv ${i + 1} score cp ${cp} nodes ${1000 * d} pv ${first}${reply ? ` ${reply}` : ""}`;
-        }),
-      );
       this.#emit([...lines, `bestmove ${move}`]);
+    };
+    const { depthMs } = this.opts;
+    if (depthMs !== undefined && legal.length > 0) {
+      let reached = 0;
+      const deepen = () => {
+        reached++;
+        if (reached >= depth) {
+          finish(linesAt(reached));
+          return;
+        }
+        this.#emit(linesAt(reached));
+        this.#search = { timer: setTimeout(deepen, depthMs), answer: () => finish(linesAt(reached + 1)) };
+      };
+      this.#search = { timer: setTimeout(deepen, depthMs), answer: () => finish(linesAt(1)) };
+      return;
+    }
+    const answer = () => {
+      const depths = this.opts.scoreAtDepth ? Array.from({ length: depth }, (_, d) => d + 1) : [depth];
+      finish(depths.flatMap(linesAt));
     };
     this.#search = { timer: setTimeout(() => answer(), this.opts.thinkMs ?? 10), answer };
   }

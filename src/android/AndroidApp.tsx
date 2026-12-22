@@ -22,7 +22,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
-import { HINT_MIN_DEPTH, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
+import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
 import { EngineLines } from "@/features/analysis/EngineLines";
 import { EngineSettingsFields, useMoveFeedback } from "@/features/analysis/EngineSettings";
 import { EvalBar, evalBarState } from "@/features/analysis/EvalBar";
@@ -359,7 +359,9 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const canHint = visibleComputer && canMove && !store.thinking && !outcome;
   const step = canHint ? analysis.hintStep : 0;
   const best = analysis.fen === shown.fen ? analysis.lines[0] : undefined;
-  const hintMove = best && (best.depth >= HINT_MIN_DEPTH || analysis.finished) ? best.pv[0] : undefined;
+  const hintMove = hintReady(best, analysis.finished) ? best.pv[0] : undefined;
+  // The time limit ended this position's search before its first line: no hint to give.
+  const noHint = step > 0 && !hintMove && analysis.fen === shown.fen && analysis.timeUp !== null;
   const safety = useMemo(
     () => (visibleComputer && showSafetyView ? safetyView(shown.fen, store.playerColor) : null),
     [visibleComputer, showSafetyView, shown.fen, store.playerColor],
@@ -510,14 +512,16 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     ? describeOutcome(outcome)
                     : store.thinking
                       ? "Thinking…"
-                      : pos.turn === "white"
-                        ? "White to move"
-                        : "Black to move"}
+                      : noHint
+                        ? "Time's up: no move found."
+                        : pos.turn === "white"
+                          ? "White to move"
+                          : "Black to move"}
               </strong>
             )}
             {computer && !(outcome && shown.live) ? (
               <Group gap={6} wrap="nowrap">
-                {canHint && step < 2 && (
+                {canHint && step < 2 && !noHint && (
                   <Button
                     className={classes.hint}
                     size="compact-xs"

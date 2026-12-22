@@ -9,6 +9,9 @@
  *   ?db=corrupt     simulate a database that failed its integrity check
  *   ?engine=missing simulate a missing engine program
  *   ?engine=slow    the engine takes 1.5 s per move
+ *   ?engine=deep    the engine finds one depth every 1.1 s (a hard position
+ *                   on many threads): depth 22 would take 24.2 s; with
+ *                   &depthMs=N one every N ms
  *   ?update=…       what checking for updates finds (the app is 0.1.0 here):
  *                   none (default: up to date), available (0.3.1, installs
  *                   itself), manual (0.3.1, a .deb install: download page),
@@ -47,6 +50,9 @@
  *                   faked): sent (default: issue #321, a feature request #322),
  *                   offline, too-many-now, too-many-you, too-many-today,
  *                   refused, unavailable, fail-then-send (offline once, then sent)
+ *   ?hardware=small the computer the engines are sized by (engine/resources.ts)
+ *                   has 2 threads and 2 GB of memory (it reports 1.8 GiB);
+ *                   by default 16 threads and 16 GB (it reports 15.5 GiB)
  *
  * Settings survive a reload of the page, as they survive a restart of the
  * app: they are kept in the tab's sessionStorage (each test has its own).
@@ -368,6 +374,11 @@ export function installE2eMocks(): void {
 
   let whileWaiting: (() => void) | undefined;
   mockCommands({
+    // MemTotal as a 2 GB and a 16 GB computer print it (kB = KiB).
+    systemResources: () =>
+      params.get("hardware") === "small"
+        ? { platform: "desktop", threads: 2, memoryBytes: 1_887_436 * 1024 }
+        : { platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 },
     // The desktop suite connects separate apps through the real local worker.
     classroomOpen: ({ start, onEvent }) => {
       const joining = Boolean(start.code);
@@ -858,6 +869,11 @@ export function installE2eMocks(): void {
         stop: () => Promise.resolve(),
       };
     }
+    if (params.get("engine") === "deep")
+      return new FakeEngineTransport({
+        name: "Stockfish 19",
+        depthMs: Number(params.get("depthMs") ?? 1100),
+      });
     return new FakeEngineTransport({
       name: "Stockfish 19",
       thinkMs: params.get("engine") === "slow" ? 1500 : 30,

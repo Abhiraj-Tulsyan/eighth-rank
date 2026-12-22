@@ -10,6 +10,7 @@
 import { useAppStore } from "@/app/appStore";
 import { EngineConnection } from "@/engine/engineService";
 import { createTransport } from "@/engine/engineStore";
+import { applySizes, type EngineSizes, loadEngineSizes } from "@/engine/resources";
 import type { EngineTransport } from "@/engine/transport";
 import type { InfoLine, Score } from "@/engine/uciInfo";
 import { bundledEngine } from "@/features/learn/learnEngine";
@@ -69,8 +70,12 @@ export interface AnalyserSource {
   /** The engine to start (null while none is installed). */
   engine(): { id: number; name?: string } | null;
   createTransport(engineId: number): EngineTransport;
-  /** Search threads (1 makes fixed-depth searches repeat exactly). */
-  threads?: number;
+  /**
+   * The engine's threads and memory (resources.ts). Default: the review's,
+   * for this computer (analysis's threads, at most 4, and its memory). (Only
+   * one thread makes fixed-depth searches repeat exactly.)
+   */
+  sizes?: () => Promise<EngineSizes>;
 }
 
 /** An `Analyser` on a UCI engine (the bundled Stockfish in the app). */
@@ -99,12 +104,14 @@ export class EngineAnalyser implements Analyser {
       });
       this.#name = engine.name ?? connection.info.name;
       this.#multiPv = 0;
-      const threads = connection.info.options.find((o) => o.name === "Threads");
-      const wanted = this.source.threads ?? 1;
-      if (threads?.type === "spin" && wanted > 1) {
-        await connection.configure({ Threads: Math.min(wanted, threads.max ?? wanted) });
+      try {
+        await applySizes(connection, await (this.source.sizes ?? (() => loadEngineSizes("review")))());
+        await connection.newGame();
+      } catch (err) {
+        // An engine that stopped answering is not left running.
+        await connection.close().catch(() => undefined);
+        throw err;
       }
-      await connection.newGame();
       return connection;
     })();
     this.#connection = connecting;
@@ -151,18 +158,11 @@ export function setAnalyserFactory(next: AnalyserFactory | null): void {
   factory = next;
 }
 
-/** Half the processor's threads, 1 to 4: the review is quicker, and the computer stays usable. */
-function reviewThreads(): number {
-  const cores = typeof navigator === "undefined" ? 2 : navigator.hardwareConcurrency || 2;
-  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
-}
-
 /** A new analyser: the bundled engine (else the first one installed), unless a test replaced it. */
 export function createAnalyser(): Analyser {
   if (factory) return factory();
   return new EngineAnalyser({
     engine: () => bundledEngine(useAppStore.getState().engines),
     createTransport,
-    threads: reviewThreads(),
   });
 }
