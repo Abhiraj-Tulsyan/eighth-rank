@@ -60,6 +60,15 @@ describe.skipIf(!stockfishAvailable)("real engines left running", () => {
     expect(() => stopEnginesLeftRunning(before, "This test")).not.toThrow();
   });
 
+  it("a line sent to an engine that just died does not fail the test run (an uncaught EPIPE)", async () => {
+    const { child, transport, exit } = await start();
+    child.kill("SIGKILL");
+    // Dead, but Node cannot have noticed yet: nothing else runs meanwhile.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    await transport.send("isready");
+    expect(await exit).toBeNull();
+  });
+
   it("one started by a copy of this module loaded again (vi.resetModules) is in the same list", async () => {
     const before = runningEngines();
     vi.resetModules();

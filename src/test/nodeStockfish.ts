@@ -57,6 +57,8 @@ export class NodeTransport implements EngineTransport {
       buffered = lines.pop() ?? "";
       for (const line of lines) h.onLine(line);
     });
+    // A line written as the engine exits (EPIPE); onExit tells the test it is gone.
+    child.stdin?.on("error", () => undefined);
     child.on("exit", (code) => {
       running.delete(child);
       h.onExit(code);
