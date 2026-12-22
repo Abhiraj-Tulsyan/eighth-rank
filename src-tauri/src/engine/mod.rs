@@ -29,15 +29,22 @@ const EXIT_POLL: Duration = Duration::from_millis(25);
 /// and sounds stay smooth while the engine keeps all its threads busy (owner,
 /// 2026-12-21). On Linux, macOS and Android this is the nice value (0 normal,
 /// 19 lowest): [`DESKTOP_NICE`], or [`ANDROID_NICE`] on a phone, given only
-/// to an engine that would otherwise run higher ([`engine_nice`]).
+/// to an engine that would otherwise run higher ([`engine_nice`]). Linux and
+/// Android run every thread by it. macOS records it for the process, but a
+/// thread with a QoS class runs at its class's priority and nice does not
+/// change it (XNU, thread_recompute_priority): Stockfish's search threads,
+/// pthreads made with the default attributes, have the "legacy" class,
+/// priority 31 at any nice value, the same as the app's own threads made that
+/// way. The app's main thread is above them all, at user-interactive QoS (46).
 #[cfg(unix)]
 pub const ENGINE_NICE: i32 = if cfg!(target_os = "android") {
     ANDROID_NICE
 } else {
     DESKTOP_NICE
 };
-/// Linux and macOS: nice 10. On a core both want, Linux gives a thread at
-/// nice 0 about 9 times the time of one at nice 10 (its weights, 1024
+/// Linux and macOS: nice 10 (on macOS, only threads without a QoS class
+/// follow it: see [`ENGINE_NICE`]). On a core both want, Linux gives a thread
+/// at nice 0 about 9 times the time of one at nice 10 (its weights, 1024
 /// against 110).
 #[cfg(any(unix, test))]
 const DESKTOP_NICE: i32 = 10;
@@ -311,13 +318,14 @@ impl EngineSessions {
     }
 
     /// Asks the engine to quit, and kills it if it has not exited after `grace`.
-    /// The `Exited` event is still delivered.
+    /// The `Exited` event is still delivered. The kill is set up before `quit`
+    /// is written: an engine that no longer reads its input (a full pipe, where
+    /// the write waits until the engine is gone) is killed all the same.
     pub async fn stop(&self, id: u32, grace: Duration) -> AppResult<()> {
         let child = lock(&self.sessions)
             .get(&id)
             .map(|s| s.child.clone())
             .ok_or_else(|| AppError::NotFound(format!("engine session {id}")))?;
-        let _ = self.send(id, "quit").await;
         tokio::spawn(async move {
             tokio::time::sleep(grace).await;
             let mut c = lock(&child);
@@ -325,6 +333,7 @@ impl EngineSessions {
                 let _ = c.start_kill();
             }
         });
+        let _ = self.send(id, "quit").await;
         Ok(())
     }
 

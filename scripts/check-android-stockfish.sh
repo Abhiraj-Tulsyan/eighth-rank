@@ -64,4 +64,4 @@ for c in Nehalem:x86-64-sse41-popcnt:bench Haswell:x86-64-bmi2:bench; do
 done
 check "$dir/stockfish-x86_64" "" "this computer" "x86-64-sse41-popcnt|x86-64-avx2|x86-64-bmi2|x86-64-avxvnni|x86-64-avx512|x86-64-vnni512|x86-64-avx512icl" bench
 if (( failed )); then echo "FAIL an Android Stockfish program answered wrongly, failed or ran out of time (see above)" >&2; exit 1; fi
-echo "PASS $arm picks armv8 or armv8-dotprod by processor; $x86 picks its x86-64 level; every copy searches $signature nodes"
+echo "PASS $arm picks armv8 or armv8-dotprod by processor; $x86 picks its x86-64 level; every tested copy searches $signature nodes"

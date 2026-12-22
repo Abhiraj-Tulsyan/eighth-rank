@@ -2282,9 +2282,12 @@ export type Side = "white" | "black";
 export type SystemResources = {
 	platform: Platform,
 	/**
-	 *  Threads the system lets this app run at once, at least 1: the
+	 *  Threads this app may run at once, at least 1. On Linux and Android the
 	 *  processors it may run on (a `taskset`, a container's CPU set or quota)
-	 *  rather than every processor in the computer.
+	 *  rather than every processor in the computer; on Windows and macOS the
+	 *  computer's logical processors (on Windows those of one processor
+	 *  group, at most 64), even where an affinity mask or a job object lets
+	 *  the app use fewer.
 	 */
 	threads: number,
 	/**

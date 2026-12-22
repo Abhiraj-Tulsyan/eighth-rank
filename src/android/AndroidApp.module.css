@@ -248,6 +248,15 @@
   padding: 3px 0;
   min-height: clamp(26px, 4.3cqh, 44px);
 }
+/* The time limit's end goes on the first line, after its moves ("Time's up · 6/9"): the lines'
+   header that says it in full is hidden on Play and on short screens, and would wrap on a phone,
+   pushing lines out of their box. */
+.app [data-testid="engine-time-up"] {
+  display: block;
+}
+.app [data-testid="engine-depth"][data-time-up] {
+  display: none;
+}
 /* Reserve exactly one bar and its gutter. The score is beside the computer
    level on Play and in the first Stockfish row on Analysis. */
 .app :is([data-board-page="play"], [data-board-page="analysis"]) {

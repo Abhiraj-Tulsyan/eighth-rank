@@ -30,6 +30,23 @@ function source(opts: { engine?: { id: number } | null; fail?: boolean; thinkMs?
   };
 }
 
+/** Engines that think for `thinkMs` each (the first one `firstThinkMs`), all kept. */
+function engines(firstThinkMs: number, thinkMs = 1) {
+  const started: FakeEngineTransport[] = [];
+  const engine = new LearnEngine({
+    engine: () => ({ id: 7 }),
+    createTransport: () => {
+      const t = new FakeEngineTransport({ thinkMs: started.length === 0 ? firstThinkMs : thinkMs });
+      started.push(t);
+      return t;
+    },
+    sizes: async () => ({ threads: 1, hashMb: 64 }),
+  });
+  return { engine, started };
+}
+const later = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const searches = (t: FakeEngineTransport | undefined) => (t?.sent ?? []).filter((l) => l.startsWith("go "));
+
 describe("the bundled engine", () => {
   it("is the one marked bundled, else the first one installed", () => {
     const a = { id: 1, isBundled: false };
@@ -225,23 +242,6 @@ describe("the Learn engine's threads and memory", () => {
 });
 
 describe("paused while the phone's app is hidden", () => {
-  /** Engines that think for `thinkMs` each (the first one `firstThinkMs`), all kept. */
-  function engines(firstThinkMs: number, thinkMs = 1) {
-    const started: FakeEngineTransport[] = [];
-    const engine = new LearnEngine({
-      engine: () => ({ id: 7 }),
-      createTransport: () => {
-        const t = new FakeEngineTransport({ thinkMs: started.length === 0 ? firstThinkMs : thinkMs });
-        started.push(t);
-        return t;
-      },
-      sizes: async () => ({ threads: 1, hashMb: 64 }),
-    });
-    return { engine, started };
-  }
-  const later = (ms = 20) => new Promise((r) => setTimeout(r, ms));
-  const searches = (t: FakeEngineTransport | undefined) => (t?.sent ?? []).filter((l) => l.startsWith("go "));
-
   it("a search in progress: its engine is closed, and the search runs again from the start when shown", async () => {
     const { engine, started } = engines(60_000);
     let answer: string | null | undefined;
@@ -372,6 +372,92 @@ describe("paused while the phone's app is hidden", () => {
     expect(searches(started[1])).toEqual([]);
     // The next request is answered as usual.
     expect(await engine.bestMove(search)).toBe("a2a3");
+    await engine.close();
+  });
+});
+
+describe("evaluations asked for together", () => {
+  // Each evaluation is a fresh start (ucinewgame) and then its search: another's fresh start
+  // between them would let the second search keep what the first learnt (a different score).
+  const order = (t: FakeEngineTransport | undefined) =>
+    (t?.sent ?? []).filter((l) => l === "ucinewgame" || l.startsWith("position ") || l.startsWith("go "));
+  const at = (moves: string[]) => ({ startFen: INITIAL_FEN, moves, depth: 16 });
+
+  it("run one after the other, each from its own fresh start", async () => {
+    const s = source();
+    const engine = new LearnEngine(s);
+    const [first, second] = await Promise.all([engine.evaluate(at([])), engine.evaluate(at(["e2e4"]))]);
+    expect(order(s.transports[0])).toEqual([
+      "ucinewgame",
+      "position startpos",
+      "go depth 16",
+      "ucinewgame",
+      "position startpos moves e2e4",
+      "go depth 16",
+    ]);
+    // The test engine's first legal move in UCI order, for each position.
+    expect([first.best, second.best]).toEqual(["a2a3", "a7a5"]);
+    await engine.close();
+  });
+
+  it("waiting when the app is shown again: run in the order asked, each whole", async () => {
+    const { engine, started } = engines(60_000);
+    const first = engine.evaluate(at([]));
+    const second = engine.evaluate(at(["e2e4"]));
+    await vi.waitFor(() => expect(searches(started[0])).toEqual(["go depth 16"]));
+    // The second waits for the first: nothing of it is sent yet.
+    expect(order(started[0])).toEqual(["ucinewgame", "position startpos", "go depth 16"]);
+    engine.pause();
+    await vi.waitFor(() => expect(started[0]?.stopped).toBe(true));
+    const third = engine.evaluate(at(["a2a4", "a7a5"])); // asked while hidden
+    engine.resume();
+    const answers = await Promise.all([first, second, third]);
+    expect(order(started[1])).toEqual([
+      "ucinewgame",
+      "position startpos",
+      "go depth 16",
+      "ucinewgame",
+      "position startpos moves e2e4",
+      "go depth 16",
+      "ucinewgame",
+      "position startpos moves a2a4 a7a5",
+      "go depth 16",
+    ]);
+    expect(answers.map((a) => a.best)).toEqual(["a2a3", "a7a5", "a1a2"]);
+    expect(started).toHaveLength(2);
+    await engine.close();
+  });
+
+  it("one that fails does not hold up the next", async () => {
+    const { engine, started } = engines(60_000);
+    const failing = engine.evaluate(at([]));
+    const next = engine.evaluate(at(["e2e4"]));
+    await vi.waitFor(() => expect(searches(started[0])).toEqual(["go depth 16"]));
+    started[0]?.exit(1); // the engine crashes during the first search
+    await expect(failing).rejects.toThrow("the engine stopped (exit code 1)");
+    expect((await next).best).toBe("a7a5");
+    // On a new engine, from its own fresh start.
+    expect(order(started[1])).toEqual(["ucinewgame", "position startpos moves e2e4", "go depth 16"]);
+    await engine.close();
+  });
+
+  it("a stop ends the one searching, and those waiting answer nothing without a search", async () => {
+    const t = new FakeEngineTransport({ depthMs: 50 }); // one depth every 50 ms
+    const engine = new LearnEngine({
+      engine: () => ({ id: 7 }),
+      createTransport: () => t,
+      sizes: async () => ({ threads: 1, hashMb: 64 }),
+    });
+    const first = engine.evaluate(at([]));
+    const second = engine.evaluate(at(["e2e4"]));
+    await vi.waitFor(() => expect(searches(t)).toEqual(["go depth 16"]));
+    await engine.stop();
+    await first; // answered with what it had (ignored by the caller)
+    expect(await second).toEqual({ score: null, best: null, line: [] });
+    expect(searches(t)).toEqual(["go depth 16"]);
+    // One asked for after the stop is answered as usual.
+    expect((await engine.evaluate({ ...at(["e2e4"]), depth: 2 })).best).toBe("a7a5");
+    expect(searches(t)).toEqual(["go depth 16", "go depth 2"]);
     await engine.close();
   });
 });

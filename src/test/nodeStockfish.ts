@@ -32,8 +32,16 @@ export const stockfishAvailable = binary !== "" && existsSync(binary);
 if (!stockfishAvailable && process.env.CI)
   throw new Error(`Stockfish missing at ${binary}: CI must run pnpm fetch-engines`);
 
-/** The engines tests started that are still running: neither stopped nor exited. */
-const running = new Set<ChildProcess>();
+/**
+ * The engines tests started that are still running: neither stopped nor
+ * exited. One list for the whole test file, kept on globalThis: a copy of
+ * this module loaded again (after vi.resetModules) adds to the list that
+ * setup.ts checks, not to a list of its own.
+ */
+const RUNNING: unique symbol = Symbol.for("8th-rank.test.runningEngines");
+const shared = globalThis as typeof globalThis & { [RUNNING]?: Set<ChildProcess> };
+const running = shared[RUNNING] ?? new Set<ChildProcess>();
+shared[RUNNING] = running;
 
 /** Runs a program as a child process (tests only; the app goes through Rust). */
 export class NodeTransport implements EngineTransport {

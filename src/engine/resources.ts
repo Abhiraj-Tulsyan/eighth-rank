@@ -7,9 +7,18 @@
  * - Analysis threads. A computer: all of them up to 4; above that half, at
  *   least 4 and at most 16. A phone: all but 2 (left for the screen, touch
  *   and sound while analysis is the only engine searching; the computer
- *   opponent's engine takes some while it thinks), at least 1 and at most 6.
- *   They are the threads the system lets the app use (src-tauri/src/system.rs),
- *   not every processor the computer has.
+ *   opponent's engine takes some while it thinks), at least 1 and at most 4.
+ *   They are the threads the app may use (src-tauri/src/system.rs): on Linux
+ *   and Android the processors it may run on (a `taskset`, a container's CPU
+ *   set or quota), not every processor the computer has; on Windows and macOS
+ *   every logical processor (Windows: of one processor group, at most 64),
+ *   even where an affinity mask or a job object allows fewer. A phone's most
+ *   is 4, not 6 (the owner, 2026-12-21), from the owner's realme Note 70
+ *   (2 fast and 6 slow cores): 4 threads search as fast as 6 there (599k
+ *   against 601k nodes a second); with Stockfish searching the whole time,
+ *   23–24% of the screen's frames were janky at 6 threads (nice 5) against
+ *   11% at 4 (0.9.6's 2 threads at nice 0: 8.5%); and each Stockfish 19
+ *   thread holds about 29 MB, so 4 threads save about 58 MB.
  * - Analysis memory. A computer: 512 MB from 4 GB of memory, 256 MB from
  *   2 GB, else 128 MB. A phone: 256 MB from 6 GB, 128 MB from 3 GB, else
  *   64 MB (a 10 s search on the owner's phone fills 16 MB to 85% but 128 MB
@@ -19,8 +28,9 @@
  *   threads, at most 4, and analysis's memory.
  * - The computer opponent, levels 1–7: 2 threads (fewer if analysis has
  *   fewer) and 64 MB; they search for under a second. Level 8 (Maximum): half
- *   analysis's threads rounded up, at least 2 (never more than analysis's),
- *   and half its memory, never less than levels 1–7's 64 MB.
+ *   analysis's threads rounded up, at least 2 (never more than analysis's;
+ *   on a phone that is levels 1–7's threads), and half its memory, never less
+ *   than levels 1–7's 64 MB.
  * - Learn (the Endgames player, the Theoretical draws judge): 1 thread and
  *   64 MB on every device. The Draws judge searches a fixed depth from a
  *   fresh start, so the same position gets the same verdict on every device
@@ -76,7 +86,7 @@ const LEARN_HASH_MB = 64;
 /** Analysis's threads, from the threads the system lets the app use. */
 export function engineThreads(platform: Platform, usable: number): number {
   const threads = Number.isFinite(usable) ? Math.max(1, Math.floor(usable)) : 1;
-  if (platform === "android") return Math.min(6, Math.max(1, threads - 2));
+  if (platform === "android") return Math.min(4, Math.max(1, threads - 2));
   return threads <= 4 ? threads : Math.min(16, Math.max(4, Math.floor(threads / 2)));
 }
 

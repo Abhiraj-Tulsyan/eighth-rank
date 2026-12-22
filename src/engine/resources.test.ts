@@ -62,7 +62,10 @@ describe("threads on a computer: all up to 4, then half, at least 4, at most 16"
   });
 });
 
-describe("threads on a phone: all but 2, at least 1, at most 6", () => {
+// At most 4 (the owner, 2026-12-21; it was 6): on the owner's realme Note 70 (8 cores) 4 threads
+// search as fast as 6, and the screen had about half the janky frames. 5 cores are the last below
+// the most, 6 the first at it.
+describe("threads on a phone: all but 2, at least 1, at most 4", () => {
   it.each([
     [1, 1],
     [2, 1],
@@ -70,11 +73,13 @@ describe("threads on a phone: all but 2, at least 1, at most 6", () => {
     [4, 2],
     [5, 3],
     [6, 4],
-    [7, 5],
-    [8, 6],
-    [9, 6],
-    [10, 6],
-    [12, 6],
+    [7, 4],
+    [8, 4],
+    [9, 4],
+    [10, 4],
+    [12, 4],
+    [16, 4],
+    [64, 4],
   ])("%i usable threads: %i for the engine", (usable, expected) => {
     expect(engineThreads("android", usable)).toBe(expected);
   });
@@ -87,7 +92,8 @@ describe("a thread count that makes no sense still gives one thread", () => {
   });
   it("a fraction counts its whole threads", () => {
     expect(engineThreads("desktop", 4.9)).toBe(4);
-    expect(engineThreads("android", 8.5)).toBe(6);
+    // 5.9 is 5 threads (3 for the engine), not 6 (4).
+    expect(engineThreads("android", 5.9)).toBe(3);
   });
 });
 
@@ -272,38 +278,38 @@ describe("whole devices: what each engine gets", () => {
     [
       "an 8-core phone with 8 GB",
       device("android", 8, 7.4 * GIB),
-      [6, 256],
+      [4, 256],
       [4, 256],
       [1, 64],
       [2, 64],
-      [3, 128],
+      [2, 128],
     ],
     [
       "an 8-core phone with 6 GB",
       device("android", 8, 5.35 * GIB),
-      [6, 256],
+      [4, 256],
       [4, 256],
       [1, 64],
       [2, 64],
-      [3, 128],
+      [2, 128],
     ],
     [
       "the owner's realme Note 70 (8 cores, 3.7 GiB)",
       device("android", 8, 3.7 * GIB),
-      [6, 128],
+      [4, 128],
       [4, 128],
       [1, 64],
       [2, 64],
-      [3, 64],
+      [2, 64],
     ],
     [
       "a 7-core phone with 4 GB",
       device("android", 7, 3.6 * GIB),
-      [5, 128],
+      [4, 128],
       [4, 128],
       [1, 64],
       [2, 64],
-      [3, 64],
+      [2, 64],
     ],
     [
       "a 6-core phone with 3 GB",
@@ -390,6 +396,12 @@ describe("on every device, whatever it reports", () => {
       expect(at("maximumOpponent").threads, here).toBe(
         Math.min(analysis, Math.max(2, Math.ceil(analysis / 2))),
       );
+      // A phone's analysis has at most 4 threads (a computer's 16), so level 8 searches on
+      // levels 1–7's threads there.
+      expect(analysis, here).toBeLessThanOrEqual(system.platform === "android" ? 4 : 16);
+      if (system.platform === "android") {
+        expect(at("maximumOpponent").threads, here).toBe(at("opponent").threads);
+      }
     }
   });
 
@@ -517,17 +529,17 @@ describe("this computer, as the app reports it", () => {
     const phone: SystemResources = { platform: "android", threads: 8, memoryBytes: 5_605_152 * KIB };
     const { calls } = mockCommands({ systemResources: () => phone });
     expect(await systemResources()).toEqual(phone);
-    expect(await loadEngineSizes("analysis")).toEqual({ threads: 6, hashMb: 256 });
+    expect(await loadEngineSizes("analysis")).toEqual({ threads: 4, hashMb: 256 });
     expect(await loadEngineSizes("review")).toEqual({ threads: 4, hashMb: 256 });
     expect(await loadEngineSizes("learn")).toEqual({ threads: 1, hashMb: 64 });
     expect(await loadEngineSizes("opponent")).toEqual({ threads: 2, hashMb: 64 });
-    expect(await loadEngineSizes("maximumOpponent")).toEqual({ threads: 3, hashMb: 128 });
+    expect(await loadEngineSizes("maximumOpponent")).toEqual({ threads: 2, hashMb: 128 });
     expect(calls.filter((c) => c.command === "systemResources")).toHaveLength(1);
     expect(vi.mocked(log)).toHaveBeenCalledWith(
       "info",
-      "android: 8 threads, 5.3 GiB of memory; engines get: analysis 6 threads and 256 MB, " +
+      "android: 8 threads, 5.3 GiB of memory; engines get: analysis 4 threads and 256 MB, " +
         "review 4 threads and 256 MB, learn 1 threads and 64 MB, opponent 2 threads and 64 MB, " +
-        "maximumOpponent 3 threads and 128 MB",
+        "maximumOpponent 2 threads and 128 MB",
     );
   });
 

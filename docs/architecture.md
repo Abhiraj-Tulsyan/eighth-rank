@@ -62,6 +62,10 @@ React UI ──► EngineService (our interface, src/engine/)
 - On Windows, engines start with `CREATE_NO_WINDOW` so no console window
   appears.
 - Engine processes are killed when their session ends and when the app exits.
+  Ending a session writes `quit` and kills the engine if it has not exited
+  within a grace (`EngineSessions::stop`). The kill is set up before `quit` is
+  written, so an engine that no longer reads its input (its pipe full, where
+  the write waits) is killed all the same.
 
 ### Engine-agnostic layers
 
@@ -91,28 +95,64 @@ UI (move list, board badge, eval bar, engine lines, safety view)
 - **Each engine gets threads and memory by its use** (`engine/resources.ts`):
   the device's threads and memory decide them (analysis on a computer: up to
   16 threads and 512 MB), sent when the engine starts. The phone's numbers are
-  in [android.md](android.md).
+  in [android.md](android.md). The threads are those Rust's
+  `available_parallelism` reports (`src-tauri/src/system.rs`): on Linux and
+  Android the processors the app may run on (its affinity, as `taskset` sets
+  it, a container's CPU set or CPU quota); on Windows and macOS the computer's
+  logical processors (on Windows those of one processor group, at most 64),
+  whatever the app's affinity or job object allows.
+- **Engines run below the app** (`ENGINE_NICE` and `windows_engine_priority`
+  in `src-tauri/src/engine/mod.rs`), set as each engine starts. An engine is
+  only ever lowered: an app that already runs lower (started with
+  `nice -n 15`, or at idle on Windows) gets engines at its own level, never
+  above it.
+  - Linux and Android: nice 10 (5 on Android), set in the new process before
+    the engine's own code runs, so every thread it makes has it. On a core both
+    want, a thread at nice 0 gets about 9 times the time of one at nice 10, and
+    about 3 times that of one at nice 5.
+  - Windows: the below-normal priority class, which every thread follows, with
+    HighQoS (execution-speed throttling off), so that Windows does not take the
+    lower class as a reason to keep the engine on a hybrid processor's slow
+    cores while the learner waits for its move. Under an app at idle (Task
+    Manager's Efficiency mode puts it there): idle with EcoQoS, as the app.
+  - macOS: the engine process's nice value is 10, but a thread with a QoS class
+    runs at its class's priority, not by nice, and Stockfish's search threads
+    have one (pthreads made with the default attributes: legacy, priority 31,
+    the same as the app's own threads made that way). The app's main thread
+    runs at user-interactive QoS (46), so it still comes first.
 - **The time limit.** Every analysis search, of the position shown or in the
   background for move marks, stops after `TIME_LIMIT_MS` (`analysis.ts`):
   20 s on a phone, a minute on a computer, at any depth. A search it ends
   before the chosen depth keeps its lines: it is `finished` but not
   `reached`, and `timeUp` holds the limit and the chosen depth for the engine
-  lines ("Time's up (1 minute) · depth 19 of 22"). It gives no final
-  evaluation, so a move is marked from it only if it got to the judging
-  depth, and that position is not searched again for a mark (no mark rather
-  than a wrong one), even if the reader moves on before the engine answers
-  the stop. These positions, like the evaluations, are forgotten only when a
-  new game starts on the Play page (a new board, a game against the computer
-  or a friend, a saved game opened there) or the app closes: the Analysis
-  page starts no game, so they hold for every line opened there until then.
+  lines ("Time's up (1 minute) · depth 19 of 22" in their heading; on a
+  phone "Time's up · 19/22" at the end of the first line, where the heading
+  is hidden or too narrow). It gives no final evaluation, so a move is
+  marked from it only if it got to the judging depth, and that position is
+  not searched again for a mark (no mark rather than a wrong one), even if
+  the reader moves on before the engine answers the stop. These positions,
+  like the evaluations, are forgotten only when a new game starts on the
+  Play page (a new board, a game against the computer or a friend, a saved
+  game opened there) or the app closes: the Analysis page starts no game, so
+  they hold for every line opened there until then.
   On a phone the positions (not the evaluations) are also forgotten each time
   the analysis starts (Analysis opened, the app back on the screen, the
   engine's help turned on in a game). A board with its own depth (Sessions)
   keeps none: its positions are still searched for the Analysis board's
-  marks. A hint shows its best line once the search has ended (a hint needs
-  depth 12 only while a search runs). An engine that has not ended its search
-  `STOP_GRACE_MS` (5 s) after a stop is closed; its lines stay, and a new
-  engine starts when something needs one.
+  marks. A new game also forgets the ended search of the position shown
+  (unless the board has its own depth), so a game that starts on the position
+  just searched searches it again and its first move gets a mark. So does a
+  game that starts while the time limit's stop is still being answered: that
+  time's up was the last game's and is not shown. A hint shows its best line
+  once the search has ended (a hint needs depth 12 only while a search runs).
+  An engine that has not ended its search `STOP_GRACE_MS` (5 s) after a stop
+  is closed; its lines stay, and a new engine starts when something needs one.
+  The next search waits until the stop is written and the search has answered,
+  at most the same grace, so a stop written late cannot end the next search
+  (each line is written apart) and a write that never completes holds nothing
+  up longer; the closed engine is still known as the one in use, so choosing
+  another starts that one at once; and stopping the analysis closes its engine
+  at once.
 - **The engine is a setting.** The analysis engine is stored by id
   (`analysis.engine`); `mainEngine()` is the bundled Stockfish, which also
   plays (its UCI levels give the computer's strength).
@@ -268,6 +308,13 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
   receive the starting position, then feedback on private attempts. Publishing
   scores and revealing a solution are independent actions. These rounds never
   enter the desktop database. An explicit puzzle save uses the existing editor.
+- The teacher's engine on the Proper board (`ProperBoard.tsx`) first finishes
+  the position before the last move if it has no evaluation yet, then
+  searches the current one. A position whose search ends with no line (an
+  engine that sends no scored line, or the time limit before its first) is
+  kept in a set for the game and not searched again, so two such positions
+  are never searched in turns. A new game (Reset board, a session started or
+  ended) empties the evaluations, and the set with them.
 - `src-tauri/src/online/classroom.rs` manages a session connection with a
   separate encrypted channel for each teacher–student pair. Each message uses
   the same 512-byte body limit as an online game. The relay enforces room
@@ -345,10 +392,13 @@ window (`src/features/online/`) holds the rules of chess and works the game out 
 
 - **Stockfish judges, as the eval bar reads.** After a defending move the page's own Stockfish
   (`learnEngine.ts`, not the Play page's) searches the position to depth 16 from a fresh start
-  (`ucinewgame`, one thread: the same position always gets the same answer, well under a second
-  on a slow laptop). The move holds when the side trying to win has no forced mate and is at most
-  1.5 pawns ahead (`verdict.ts`); the panel says it is the engine's judgement: "Stockfish: still a
-  draw (+0.2)", "Stockfish: this loses (+6.3)" or "(mate in 6)". No endgame tables are shipped.
+  (`ucinewgame`, one thread and 64 MB on every device: with the bundled Stockfish the same
+  position always gets the same answer, well under a second on a slow laptop). Evaluations asked
+  for together (quick moves on a hold step, or those waiting while the phone app was hidden) run
+  one after another, each whole, so one's fresh start never comes between another's and its
+  search. The move holds when the side trying to win has no forced mate and is at most 1.5 pawns
+  ahead (`verdict.ts`); the panel says it is the engine's judgement: "Stockfish: still a draw
+  (+0.2)", "Stockfish: this loses (+6.3)" or "(mate in 6)". No endgame tables are shipped.
 - **Lessons are data** (`src/features/learn/draws/lessons.ts`): read steps (a position and its
   idea, from the endgame books), questions ("Can White win this?"), hold steps (find a move that
   holds: the moves listed are exactly those Stockfish judges to hold at that depth) and a

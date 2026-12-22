@@ -215,12 +215,17 @@ pub fn run() {
                 })
                 .build(),
         )
-        .on_page_load(|_webview, _payload| {
-            if matches!(_payload.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(state) = _webview.try_state::<AppState>()
-            {
-                state.classroom.reload();
-                state.online.page_reloaded();
+        .on_page_load({
+            let loads = crate::PageLoads::default();
+            move |webview, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    let state = webview.try_state::<AppState>();
+                    loads.started(
+                        state
+                            .as_ref()
+                            .map(|s| (&s.sessions, &s.classroom, &s.online)),
+                    );
+                }
             }
         })
         .setup(|app| {

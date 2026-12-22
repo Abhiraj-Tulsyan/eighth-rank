@@ -5,7 +5,7 @@
  * named.
  */
 import type { ChildProcess } from "node:child_process";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { EngineConnection } from "@/engine/engineService";
 import { NodeTransport, runningEngines, stockfishAvailable, stopEnginesLeftRunning } from "./nodeStockfish";
 
@@ -58,5 +58,45 @@ describe.skipIf(!stockfishAvailable)("real engines left running", () => {
     expect(await quit.exit).toBe(0);
     expect(runningEngines()).toEqual(before);
     expect(() => stopEnginesLeftRunning(before, "This test")).not.toThrow();
+  });
+
+  it("one started by a copy of this module loaded again (vi.resetModules) is in the same list", async () => {
+    const before = runningEngines();
+    vi.resetModules();
+    const fresh = await import("./nodeStockfish");
+    const transport = new fresh.NodeTransport();
+    onTestFinished(() => transport.stop());
+    await transport.start({ onLine: () => {}, onStderr: () => {}, onExit: () => {} });
+    expect(fresh.runningEngines().size).toBe(before.size + 1);
+    // The list setup.ts checks after every test.
+    expect(runningEngines()).toEqual(fresh.runningEngines());
+  });
+
+  describe("setup.ts's check after every test", () => {
+    // What the test below saw: that it ran, the engine it left running, and the error it failed with.
+    let ran = false;
+    let left: ChildProcess | undefined;
+    let failure = "";
+    afterAll(async () => {
+      if (!ran) return;
+      expect(failure).toBe(
+        `This test left Stockfish running (process ${left?.pid}): ` +
+          "close every engine it starts (connection.close() in a finally, or in onTestFinished)",
+      );
+      expect(runningEngines().has(left as ChildProcess)).toBe(false);
+      // Killed, not left to exit by itself.
+      await vi.waitFor(() => expect(left?.signalCode).not.toBeNull());
+    });
+
+    // Fails only through setup.ts (it.fails turns that into a pass); afterAll checks why.
+    it.fails("stops an engine a test left running, and fails that test, naming the engine", async () => {
+      ran = true;
+      onTestFailed(({ task }) => {
+        failure = (task.result?.errors ?? []).map((e) => e.message).join("\n");
+      });
+      const before = runningEngines();
+      await new NodeTransport().start({ onLine: () => {}, onStderr: () => {}, onExit: () => {} });
+      left = [...runningEngines()].find((child) => !before.has(child));
+    });
   });
 });

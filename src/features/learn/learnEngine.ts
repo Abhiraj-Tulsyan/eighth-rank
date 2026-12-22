@@ -42,6 +42,8 @@ export class LearnEngine implements MoveFinder {
   #pauses = 0;
   /** Bumped by every stop: a request waiting or cut short by a pause is not run again after one. */
   #stops = 0;
+  /** The evaluations asked for, run one after another (see `evaluate`). */
+  #evaluations: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly source: EngineSource) {}
 
@@ -49,10 +51,13 @@ export class LearnEngine implements MoveFinder {
    * Runs `request` on the engine. One that a pause cut short (its engine was
    * closed, or it answered while closing, perhaps early) runs again from the
    * start once the engine is resumed; one asked for while paused waits until
-   * then. One stopped meanwhile answers `stopped` instead.
+   * then. One stopped since `stops` (when it was asked for) answers `stopped` instead.
    */
-  async #run<T>(request: (connection: EngineConnection) => Promise<T>, stopped: T): Promise<T> {
-    const stops = this.#stops;
+  async #run<T>(
+    request: (connection: EngineConnection) => Promise<T>,
+    stopped: T,
+    stops = this.#stops,
+  ): Promise<T> {
     for (;;) {
       if (this.#paused) await this.#paused.resumed;
       if (this.#stops !== stops) return stopped;
@@ -140,22 +145,31 @@ export class LearnEngine implements MoveFinder {
    * 64 MB the same position gets the same answer on every device): the score
    * of its best line, from the side to move's point of view, its best move
    * (null when the game is over) and that line's moves (UCI; empty without one).
+   *
+   * Evaluations asked for together run one after another, each whole (its
+   * fresh start, then its search, again from the fresh start if a pause cut
+   * it short): one's fresh start never comes before the other's search. One
+   * that fails does not hold up the next.
    */
-  async evaluate(
-    request: AnalysisRequest,
-  ): Promise<{ score: Score | null; best: string | null; line: string[] }> {
-    return this.#run(
-      async (connection) => {
-        await connection.newGame();
-        let last: InfoLine | null = null;
-        const best = await connection.analyse(request, (info) => {
-          if (info.multipv === 1 && info.bound === null) last = info;
-        });
-        const scored = last as InfoLine | null;
-        return { score: scored?.score ?? null, best, line: scored ? [...scored.pv] : [] };
-      },
-      { score: null, best: null, line: [] },
+  evaluate(request: AnalysisRequest): Promise<{ score: Score | null; best: string | null; line: string[] }> {
+    const stops = this.#stops;
+    const evaluation = this.#evaluations.then(() =>
+      this.#run(
+        async (connection) => {
+          await connection.newGame();
+          let last: InfoLine | null = null;
+          const best = await connection.analyse(request, (info) => {
+            if (info.multipv === 1 && info.bound === null) last = info;
+          });
+          const scored = last as InfoLine | null;
+          return { score: scored?.score ?? null, best, line: scored ? [...scored.pv] : [] };
+        },
+        { score: null, best: null, line: [] },
+        stops,
+      ),
     );
+    this.#evaluations = evaluation.catch(() => undefined);
+    return evaluation;
   }
 
   /** Ends the search in progress early (its answer is then ignored by the caller). */

@@ -514,6 +514,8 @@ await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, c
 await exercise("Analysis grades stay beside the correct move", async ({ p, click, touch }) => {
   await click("Analysis");
   await expect(p.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 30000 });
+  // Analysis shows the lines' header on a tall screen (the test AVD's): toHaveText passes hidden ones.
+  await expect(p.getByTestId("engine-depth")).toBeVisible();
   const grades = p.getByTestId("move-quality");
   for (const [i, uci] of ["e2e4", "e7e5", "d2d3"].entries()) {
     await touch(uci.slice(0, 2), uci.slice(2));
@@ -559,6 +561,7 @@ await exercise(
     await touch("e7", "e5");
     await click("Back");
     await expect(p.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 30000 });
+    await expect(p.getByTestId("engine-depth")).toBeVisible();
     const line = p
       .getByTestId("engine-line")
       .filter({ hasNotText: /1\.\.\. e5\b/ })
@@ -614,6 +617,7 @@ await exercise("Analysis horizontal history, coaching and reset", async ({ p, cl
   await expect(moves).toHaveCount(0);
   await load("r5k1/8/8/8/3Q4/8/8/7K w - - 0 1");
   await expect(p.getByTestId("engine-depth")).toHaveText("depth 9", { timeout: 30000 });
+  await expect(p.getByTestId("engine-depth")).toBeVisible();
   await touch("d4", "a7");
   const coach = p.getByTestId("coach");
   await expect(coach).toBeInViewport({ ratio: 0.99, timeout: 30000 });

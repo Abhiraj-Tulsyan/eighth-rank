@@ -15,6 +15,15 @@
   text-overflow: ellipsis;
 }
 
+/* "Time's up · 6/9" at the end of the first line: phones only (src/android/AndroidApp.module.css).
+   A computer says it in full in the header. */
+.timeUp {
+  display: none;
+  flex: none;
+  margin-left: auto;
+  align-self: center;
+}
+
 .line {
   display: block;
   width: 100%;

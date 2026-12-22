@@ -374,11 +374,14 @@ export function installE2eMocks(): void {
 
   let whileWaiting: (() => void) | undefined;
   mockCommands({
-    // MemTotal as a 2 GB and a 16 GB computer print it (kB = KiB).
+    // MemTotal as a 2 GB and a 16 GB computer print it (kB = KiB). The phone app's build
+    // (e2e/android) is on a phone, as Rust says on Android: 8 cores, 4 GB (under 4 GiB).
     systemResources: () =>
-      params.get("hardware") === "small"
-        ? { platform: "desktop", threads: 2, memoryBytes: 1_887_436 * 1024 }
-        : { platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 },
+      import.meta.env.VITE_ANDROID === "1"
+        ? { platform: "android", threads: 8, memoryBytes: 3_700_000 * 1024 }
+        : params.get("hardware") === "small"
+          ? { platform: "desktop", threads: 2, memoryBytes: 1_887_436 * 1024 }
+          : { platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 },
     // The desktop suite connects separate apps through the real local worker.
     classroomOpen: ({ start, onEvent }) => {
       const joining = Boolean(start.code);

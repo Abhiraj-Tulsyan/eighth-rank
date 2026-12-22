@@ -195,12 +195,74 @@ async fn stop_kills_an_engine_that_ignores_quit() {
     assert_eq!(h.sessions.running(), 0);
 }
 
+/// An engine that no longer reads its input (hung): what is sent to it fills
+/// the pipe, and writing `quit` then waits for ever. It is killed all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_kills_an_engine_whose_input_is_full() {
+    let mut h = start_fake("deaf");
+    // 1 KiB lines until one cannot be written within 500 ms: the pipe is full.
+    let line = "x".repeat(1023);
+    let mut full = false;
+    for _ in 0..100_000 {
+        let send = h.sessions.send(h.id, &line);
+        if timeout(Duration::from_millis(500), send).await.is_err() {
+            full = true;
+            break;
+        }
+    }
+    assert!(full, "the engine's input never filled up");
+    let started = std::time::Instant::now();
+    let stop = h.sessions.stop(h.id, Duration::from_millis(200));
+    let stopped = timeout(Duration::from_secs(5), stop).await;
+    // An engine left running if stop() hung is still killed when the test ends (kill_on_drop).
+    assert!(stopped.is_ok(), "stop() waited on the full pipe");
+    let code = h.exit_code().await;
+    assert_ne!(code, Some(0), "it never exits on its own, so it was killed");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(h.sessions.running(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_all_kills_every_engine_immediately() {
     let mut h = start_fake("ignore-quit");
     h.sessions.stop_all();
     h.exit_code().await;
     assert_eq!(h.sessions.running(), 0);
+}
+
+/// A reload (F5 on Windows) leaves the old page's engines with nobody to stop
+/// them: the new page's start stops them. The first page keeps an engine the
+/// app started itself (the update test starts one before the page loads).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reloaded_page_stops_the_old_pages_engines() {
+    use crate::online::{classroom::Classroom, manager::Online};
+    let mut h = start_fake("ignore-quit");
+    let (classroom, online) = (Classroom::default(), Online::default());
+    let loads = crate::PageLoads::default();
+
+    loads.started(Some((&h.sessions, &classroom, &online)));
+    h.sessions.send(h.id, "isready").await.unwrap();
+    assert_eq!(h.lines_until("readyok").await, ["readyok"]);
+    assert_eq!((h.sessions.running(), classroom.page()), (1, 1));
+
+    loads.started(Some((&h.sessions, &classroom, &online)));
+    h.exit_code().await;
+    assert_eq!((h.sessions.running(), classroom.page()), (0, 2));
+}
+
+/// The window is built before the app's state exists: a page that starts then
+/// is still the first, so the next one is a reload.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_loaded_before_the_apps_state_still_counts() {
+    use crate::online::{classroom::Classroom, manager::Online};
+    let mut h = start_fake("ignore-quit");
+    let (classroom, online) = (Classroom::default(), Online::default());
+    let loads = crate::PageLoads::default();
+
+    loads.started(None);
+    loads.started(Some((&h.sessions, &classroom, &online)));
+    h.exit_code().await;
+    assert_eq!((h.sessions.running(), classroom.page()), (0, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -355,12 +417,16 @@ async fn real_stockfish_completes_the_handshake_and_finds_mate_in_one() {
     assert_eq!(h.exit_code().await, Some(0));
 }
 
-// Engines run below the app's priority (owner, 2026-12-21): nice 10 on Linux
-// and macOS, nice 5 on Android, and on Windows the "below normal" priority
-// class with HighQoS. Never above the app: an app already lower keeps its
-// engines at its own nice value, and an app at idle on Windows starts them
-// at idle with EcoQoS. Each priority is read back from the system, never
-// through the app's own code.
+// Engines are set below the app's priority (owner, 2026-12-21): nice 10 on
+// Linux and macOS, nice 5 on Android, and on Windows the "below normal"
+// priority class with HighQoS. Never above the app: an app already lower
+// keeps its engines at its own nice value, and an app at idle on Windows
+// starts them at idle with EcoQoS. Each priority is read back from the
+// system, never through the app's own code: on Linux and Android every
+// thread's nice value, which each thread runs by; on Windows the priority
+// class, which every thread follows, and the QoS; on macOS only the
+// process's nice value, which its threads with a QoS class (Stockfish's
+// search threads) do not run by (see ENGINE_NICE).
 
 /// The owner's nice value for engines (2026-12-21).
 #[cfg(unix)]
@@ -672,7 +738,7 @@ fn own_priority() -> String {
     }
 }
 
-/// What an engine started from this thread must run at: the owner's level,
+/// What an engine started from this thread must be set to: the owner's level,
 /// or the app's own where the app already runs lower. Never above the app:
 /// on Unix an engine is only ever lowered (see the nice-15 test below), and
 /// on Windows an app at idle starts its engines at idle.
@@ -692,10 +758,12 @@ fn expected_engine_priority() -> String {
     }
 }
 
-/// Asserts that engine `pid` runs at `expected` (see
+/// Asserts that engine `pid` is set to `expected` (see
 /// `expected_engine_priority`): on Linux and Android every one of its
 /// threads; on Windows with HighQoS when below normal, and with EcoQoS at
-/// idle. Returns how many threads were checked (Linux and Android), or 1.
+/// idle; on macOS the process's nice value, which its threads with a QoS
+/// class do not run by. Returns how many threads were checked (Linux and
+/// Android), or 1.
 fn assert_engine_priority(pid: u32, expected: &str) -> usize {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -710,6 +778,9 @@ fn assert_engine_priority(pid: u32, expected: &str) -> usize {
     }
     #[cfg(target_os = "macos")]
     {
+        // The value setpriority recorded, not the threads' scheduling
+        // priority: a search thread with QoS "legacy" runs at 31 whatever
+        // its process's nice value (see ENGINE_NICE).
         assert_eq!(process_nice(pid).to_string(), expected);
         1
     }
@@ -739,12 +810,15 @@ fn assert_engine_priority(pid: u32, expected: &str) -> usize {
     }
 }
 
+/// The engine is set below the app's priority: on Linux and Android every
+/// thread it starts, on Windows its priority class and QoS, on macOS its
+/// process's nice value (see `assert_engine_priority`).
 #[tokio::test(flavor = "multi_thread")]
-async fn an_engine_and_every_thread_it_starts_run_below_the_apps_priority() {
+async fn an_engine_is_set_below_the_apps_priority() {
     let before = own_priority();
     let expected = expected_engine_priority();
     let mut h = start_fake("normal");
-    // It still answers, at its lower priority.
+    // It still answers, set lower.
     h.sessions.send(h.id, "uci").await.unwrap();
     assert_eq!(h.lines_until("uciok").await.last().unwrap(), "uciok");
     let pid = h.sessions.pid(h.id).unwrap();
@@ -766,8 +840,10 @@ async fn an_engine_and_every_thread_it_starts_run_below_the_apps_priority() {
     assert_eq!(h.exit_code().await, Some(0));
 }
 
+/// Stockfish searches after it is set below the app's priority, with every
+/// search thread checked on Linux and Android (see `assert_engine_priority`).
 #[tokio::test(flavor = "multi_thread")]
-async fn real_stockfish_searches_with_every_thread_below_the_apps_priority() {
+async fn real_stockfish_searches_set_below_the_apps_priority() {
     let Some(sf) = bundled_stockfish() else {
         return;
     };

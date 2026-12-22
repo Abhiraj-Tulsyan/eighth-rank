@@ -9,11 +9,11 @@ for which system runs what).
 | Layer | Tool | What it covers | Command |
 |---|---|---|---|
 | Logic and components | Vitest + React Testing Library (jsdom) | Chess logic (legal moves, SAN, game end, 300 random games), stores, engine service, UI components, settings, sounds | `pnpm test` |
-| App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
+| App flows | Playwright in Chromium **and** WebKit, against the Vite build with Tauri calls mocked; the phone app in Chromium (see [The phone app in the browser tests](#the-phone-app-in-the-browser-tests)) | Real clicks and drags in a real browser. **Any page error or `console.error` fails the test.** The game review's engine there counts material two plies ahead (`src/test/e2e/materialEngine.ts`), so a piece left to be taken is seen the same way every time. | `pnpm e2e` |
 | Rust backend | `cargo test` | Migrations, upgrade fixtures, backups, settings, engine registry, engine sessions (fake and real Stockfish), blindfold voice (with the models and virtual sound: see [Voice](#voice)) | `pnpm test:rust` |
 | IPC commands | `cargo test` on Tauri's mock runtime | Each command called through real IPC: argument names, JSON shapes, error kinds | part of `pnpm test:rust` |
 | Built app | `scripts/smoke-test.mjs` (Linux, Windows and macOS; on Linux it needs a display such as `xvfb-run`) | Starts the real binary: database created, engine handshake done in the UI, neither a crash nor a quit leaves an engine running (Stockfish is found by its path, and must be found while the app runs), a second start changes nothing. See [Smoke test](#smoke-test). | `pnpm smoke` |
-| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
+| Real app | Vitest + WebdriverIO through `tauri-driver` (`e2e-app/`) | The built app in its real webview (WebKitGTK on Linux, WebView2 on Windows) with the real Stockfish and a real database in a temporary folder. On Linux, also the window opening wholly on small and scaled screens (`window.test.ts`: a virtual screen of its own per test, no window manager), and the engines' threads, memory and priority read from `/proc` (`engineSizes.test.ts`: see item 10 of [Engine and UCI test plan](#engine-and-uci-test-plan)). macOS has no WebDriver for its webview. See [Real app on Windows](#real-app-on-windows). | `pnpm e2e:app` |
 | Real app on macOS | Vitest + WebdriverIO through Appium's Mac2 driver (`e2e-mac/`) | The bundled `.app` in WKWebView, driven with real macOS clicks and keys through Apple's XCTest: the main flows. See [Real app on macOS](#real-app-on-macos). | `pnpm e2e:mac` (macOS) |
 | Updates, end to end | `scripts/update-test.mjs` (two release builds with the `update-test` cargo feature) | A real old build, installed from one of several installers made by one build, knows its install type and updates itself to a real new one from a local server while Stockfish runs, signed with a throwaway key: only its own installer's file is fetched, the new version starts, the data and a verified backup are there, and a changed file, another key's signature or a re-labelled older file are refused; a required update is confirmed (by its verified download, or for the .deb by its signed version and a HEAD request) before it would block, a forged one is not, and it installs from the verified download. See [Update test](#update-test). | `pnpm update-test` (Linux: `xvfb-run -a pnpm update-test`) |
 | Online-play relay | Vitest on a Node model of the Workers runtime, and the same scenarios in workerd through Miniflare | Every room rule, signing, the budget, the health numbers, hibernation and restarts, property tests; no Room may touch storage or write to the console. See `workers/online-relay/README.md`. | `pnpm relay:test` (its Node tests also in `pnpm test`) |
@@ -65,7 +65,7 @@ a trusted click reached the button.
 | Smoke test (`pnpm smoke`) | in the real-app job | yes | yes |
 | Real-app tests (`pnpm e2e:app`) | WebKitGTK | WebView2, in its own workflow (`.github/workflows/real-app-windows.yml`: pushes to `release/**`, and by hand) | Appium Mac2 instead (next row) |
 | Real-app tests on macOS (`.github/workflows/real-app-macos.yml`: pushes to `release/**`, and by hand) | | | WKWebView, `pnpm e2e:mac` |
-| Playwright (Chromium and WebKit) | yes | | |
+| Playwright (Chromium and WebKit; the phone app in Chromium) | yes | | |
 | Update test (`.github/workflows/update-test.yml`: pushes to `feat/updates`, and by hand) | AppImage (built with the .deb and .rpm) | NSIS setup, per user (built with the .msi) | `.app` in /Applications |
 
 On Linux the work runs as three jobs at the same time (a run takes as long
@@ -201,8 +201,13 @@ left to each test file:
     engine still running is stopped, and the test or the file fails, naming
     its process. Its hooks are registered before a file's own, so they run
     after the file's `onTestFinished` and `afterAll` hooks. An engine left
-    running would take processors from the tests after it
-    (`src/test/nodeStockfish.test.ts` checks the guard).
+    running would take processors from the tests after it. The list of
+    running engines is kept on `globalThis`, so a copy of the module loaded
+    again after `vi.resetModules()` adds to the same list.
+    `src/test/nodeStockfish.test.ts` checks the guard: both copies see one
+    list, and a test that leaves an engine running on purpose (`it.fails`)
+    must fail with setup.ts's message naming it, and that engine is killed,
+    so the guard's own test fails if the check after every test is taken out.
   - Each case in `src/test/isolation.test.tsx` creates its own state, runs
     `isolate()` and asserts that the state was cleared.
   - CI's Linux test job runs all of these tests a second time in a new random
@@ -268,8 +273,9 @@ people use keeps all of it:
   and close at once. A component given its own `transitionProps` is not reached
   by the theme: give it a value from `theme.ts` (as `waitingListTransition`).
 - `src/test/e2e/noMotion.css`, loaded only inside `main.tsx`'s `VITE_E2E`
-  block: no CSS transitions, and no game-over card pop-in or busy loader
-  animation. Its first line carries the marker `8th-rank-e2e-only`; a build
+  block and by the phone app's test entry (`e2e/android/main.ts`): no CSS
+  transitions, and no game-over card pop-in or busy loader animation. Its
+  first line carries the marker `8th-rank-e2e-only`; a build
   that is not `--mode e2e` fails if its output carries it
   (`scripts/no-test-only-code.ts`).
 
@@ -289,6 +295,21 @@ with its motion, and keep their own waits (`e2e-app/online.ts`
 When adding motion: a new Collapse, Accordion or a component with its own
 transition goes to 0 under `noMotion`; an animation a test checks is never
 named in `noMotion.css`.
+
+## The phone app in the browser tests
+
+Playwright's third project, `android`, runs the phone app (`src/android`) in
+Chromium, which Android's WebView is built on, at a phone's size (360 × 712
+CSS pixels at 2x, with touch, unless a test picks another size). The web
+server builds it after the desktop test build with `e2e/android/vite.config.ts`:
+the app's own Vite config with `VITE_ANDROID`, its entry swapped (as the
+Android build swaps it) for `e2e/android/main.ts`, which installs the same
+mocked backend first (reporting a phone with 8 threads and 4 GB) and then
+starts `src/android/main.tsx`. The same preview server (port 1430, or
+`E2E_PORT`) serves it under `/android/`. Only this project runs
+`e2e/android/`; the desktop projects skip it. It catches what jsdom cannot
+see, such as CSS-module rules and container queries: `timeUp.spec.ts` checks
+the time limit's short mark on Analysis and Play.
 
 ## Rules
 
@@ -415,6 +436,11 @@ for the side trying to win, and no forced mate, is still a draw). Its tests:
   quoted line ends as the text says. Moves tried on a question get the marks the theory calls
   for: 1.Kd5 Kd7 keeps the opposition and loses nothing, 1…Kf6 lets White's king reach a key
   square (a blunder), 1.Qe1+ gives the queen to the pawn (a blunder).
+- **One evaluation at a time** (`learnEngine.test.ts`, fake engine): two evaluations asked for
+  together send `ucinewgame`, `position`, `go` for the first and only then the same for the
+  second; evaluations waiting while the phone app is hidden run in the order asked, each whole,
+  when it is shown again; one that fails (the engine crashed) does not hold up the next; and a
+  stop ends the search running while those waiting answer nothing and send no `go`.
 - **The verdict, the wording, the practice rules and the marks of moves tried** with made-up
   evaluations (`verdict.test.ts`, `explain.test.ts`, `practice.test.ts`, `tryMoves.test.ts`,
   `drawsStore.test.ts`; each mark from the move-feedback thresholds), and **the page** with the
@@ -854,7 +880,10 @@ working if the UCI library is ever replaced.
    - promotions (`e7e8q`), Chess960 castling, and `bestmove (none)` when the
      game is over;
    - the engine crashing or hanging mid-search: the session reports it and can
-     restart.
+     restart;
+   - an engine that no longer reads its input: stopping it still kills it
+     after its grace, although writing `quit` waits on the full pipe (Rust
+     `stop_kills_an_engine_whose_input_is_full`, fake engine mode `deaf`).
 7. **Real engine on all 3 OSes in CI:** handshake, setting options,
    start/stop, quit.
 8. **The real Stockfish at the app's sizes:** the window's real-engine tests
@@ -881,7 +910,17 @@ working if the UCI library is ever replaced.
    from what the engine says after the stop, and a position the limit ended is
    not searched again for a mark; an engine that ignores the stop is closed
    5 s later, its lines kept, and a new one starts for what still needs a
-   search. `e2e/analysis.spec.ts` checks the page in both browsers with
+   search, also when writing the stop never completes (while the search goes
+   on, or as it ends by itself); a stop written only after its search ended by
+   itself still reaches the engine before the next position, so it cannot end
+   the next search; another engine chosen after such a close starts at once on
+   the same position; stopping the analysis closes such an engine at once. A
+   new game whose first position was just searched (or ended by the limit,
+   also while its engine is still taking the stop) searches it again, without
+   the last game's time's up, so 1.e4 gets its mark (on the computer's Play
+   page and the phone's), while a board with its own depth (Sessions) is not
+   searched again and keeps its time's up. `e2e/analysis.spec.ts` checks the
+   page in both browsers with
    Playwright's clock and an engine that finds one depth every N ms
    (`?engine=deep&depthMs=N`): "Time's up (1 minute) · depth 15 of 22", "Time's
    up: the engine found no line.", no time's up for a search that ends in time
@@ -889,11 +928,107 @@ working if the UCI library is ever replaced.
    up: no move found.". The engine lines, the Play page, the phone and
    Sessions have their own text tests (`EngineLines.test.tsx`,
    `PlayPage.test.tsx`, `AndroidApp.test.tsx`, `SessionsPage.test.tsx`).
-   `realEngineTimeLimit.test.ts` runs the wrong-bishop fortress to depth 22
-   on the real Stockfish at this computer's analysis sizes with a 15 s limit,
-   so that it takes under 20 s (the rule is the same at any length): it ends
-   within the limit with its lines, and gives a final evaluation only if it
-   reached depth 22.
+   A phone says it in short at the end of the first line ("Time's up · 6/9"):
+   `e2e/android/timeUp.spec.ts` (the phone app, see
+   [The phone app in the browser tests](#the-phone-app-in-the-browser-tests))
+   checks it at 360 × 640 and 360 × 712 on Analysis (2 lines) and Play (3
+   lines): the mark is seen inside the first line, the full heading is
+   hidden, every line stays whole in its box, the board does not move, and a
+   long line ends in "…" before the mark on one row. `e2e/timeUpInFull.spec.ts`
+   checks that a computer shows the full heading and hides the mark. The
+   teacher's Proper board in Sessions (`SessionsPage.test.tsx`, the real
+   analysis service): with an engine that gives no line, or one that never
+   answers (8 × 65 s), each position is searched once, never in turns, and
+   Reset board searches them again, except the starting position when the
+   board shows it at the reset: the new game starts there, and that search
+   stands.
+   `realEngineTimeLimit.test.ts` runs the real Stockfish at this computer's
+   analysis sizes, with shorter limits so that the file takes about 20 s (the
+   rule is the same at any length). A middlegame (the Queen's Gambit Declined,
+   Orthodox Defence, after 6.Nf3) to depth 40 with a 5 s limit is stopped on
+   any computer (the 24-thread development desktop reached depth 27-29 in
+   5 s): after at least 5 s and under 10 s, `timeUp` with the limit and
+   depth 40, not reached, no final evaluation, its two lines kept (the best at
+   depth 10 to 39), and the engine at rest: `stop` sent after `go depth 40`,
+   answered with a `bestmove`, and the engine still open for the next
+   position. Mutation checks (2026-12-21): a limit that never ends, an engine
+   killed at the time's up instead of stopped, and a limit a tenth as long
+   each fail it. The wrong-bishop fortress to depth 22 with a 15 s limit ends
+   within it with its lines and a draw score, and gives a final evaluation
+   only if it reached depth 22, as GitHub's 4-thread runners do.
+
+10. **The engines' sizes in the real app** (`e2e-app/engineSizes.test.ts`,
+    Linux: it reads `/proc`). The built app's own Stockfish processes, found
+    among the app's children by their program file: the analysis engine (an
+    Analysis board searching), the Learn engine (a move tried in Theoretical
+    draws) and the computer opponent at level 1 and then level 8 (Maximum)
+    have the threads and memory of the owner's rules for this computer
+    (written out in the test, not taken from `resources.ts`), and every thread
+    of each runs at nice 10 (or at the app's own, if lower). Threads: the
+    search threads plus Stockfish 19's own 2 (measured: `Threads 1` runs 3,
+    `Threads 4` runs 6). Memory: Stockfish writes its whole table when `Hash`
+    is set, so its private memory (`RssAnon`; the network is in shared
+    memory) is the same Stockfish started alone at those threads with a 1 MB
+    table, plus the rest of the table, within 16 MB + 3 MB per search thread
+    (huge pages: a process that gets small pages instead holds up to 43 MB
+    less at 16 threads): Stockfish's default 16 MB, half the table or twice
+    it fail even at Learn's 64 MB. Mutation
+    checks (2026-12-21): analysis's sizes not sent (3 threads, 50.7 MB instead
+    of 14 and about 870), engines left at nice 0, and Learn at 128 MB
+    (162.8 MB, at most 123.5 allowed) each fail it.
+
+11. **The engines' sizes and priority, below the real app.**
+    - `src/engine/resources.test.ts`: the owner's rules for every use on
+      whole computers and phones, and on any numbers a device reports; what a
+      device sold with N GB reports (from 0.83 × N GiB); the options sent
+      (only spin options named Threads and Hash, in any case, Threads first,
+      within the range the engine announces); and the real Stockfish, which
+      takes the biggest sizes (16 threads, 512 MB) and plays at levels 1, 4
+      and 8 with each one's sizes, saying it uses those threads.
+    - `src/features/play/computerOpponent.test.ts`: each level's sizes, with
+      its own strength, sent before its `ucinewgame`; sent again only when a
+      game's level needs other sizes, never within a game; a new engine (the
+      Engines page, or a crash) gets them at its first game, at the same level
+      as the last game, so only the new engine can be why they are sent;
+      sizes the engine did not confirm are sent again at the next game.
+    - The phone's engines while the app is hidden (`src/android/`):
+      `PhoneAnalysis.test.tsx` (the Analysis board) and
+      `usePhoneOpponent.test.tsx` (the computer at level 5, playing White):
+      hidden, the engine searching is closed and nothing else starts, and no
+      move is played; shown again, a new engine searches the position (the
+      search reaches its depth, with lines) or plays one move; leaving the
+      page closes it. `PhoneLearn.test.tsx` does the same for Learn's engine.
+    - Rust, `src-tauri/src/system.rs`: the threads are what
+      `available_parallelism` says, and on Linux a thread allowed 1 or 2 of
+      its processors counts 1 or 2 (`threads_follow_the_cpus_the_app_may_run_on`).
+      The memory is the same number asked another way: glibc's `_PHYS_PAGES`
+      times `PAGESIZE` (Linux), `sysctl -n hw.memsize` (macOS), and on
+      Windows WMI's `(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory`
+      read through PowerShell (`memory_matches_windows_inventory`: Microsoft
+      documents its source as `MEMORYSTATUS`'s `dwTotalPhys`, the count the
+      app reads with `GlobalMemoryStatusEx`). The app reads its own before
+      and after, and WMI's must lie between the two, with no tolerance: only
+      memory added to a running virtual machine changes it. It runs only on
+      Windows (in CI, the Windows test job).
+    - Rust, `src-tauri/src/engine/tests.rs`: the priority rules for every
+      case (an engine only ever lowered, on every system the rule is built
+      for; on Windows, for each priority class the app can run at), then
+      engines started for real, their priority read back from the system,
+      never through the app's code: on Linux and Android every thread's nice
+      value, the threads Node starts before the engine's script runs too; on
+      Windows the priority class and the QoS; on macOS only the process's
+      nice value, which its threads with a QoS class (Stockfish's search
+      threads) do not run by; the app keeps its own
+      (`an_engine_is_set_below_the_apps_priority`).
+      The real Stockfish set to 4 threads has every search thread checked
+      on Linux and Android, and still finds a mate in one
+      (`real_stockfish_searches_set_below_the_apps_priority`). An app at
+      nice 15 keeps its engines at 15 (Linux and Android), and an app at idle
+      starts them at idle with EcoQoS (Windows, in a copy of the test program).
+
+The Android Stockfish build script's own test (`scripts/android-stockfish.test.ts`:
+git finds no repository from Stockfish's sources, so 8th Rank's index is left
+alone) is described in [android.md](android.md).
 
 ## Database test plan
 

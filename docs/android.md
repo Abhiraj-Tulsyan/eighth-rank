@@ -103,6 +103,17 @@ of the design, present in most phones that use these cores); older cores
 `x86-64-sse41-popcnt` (the least Android allows) up to `x86-64-avx512icl`.
 Stockfish's `compiler` command names the copy in use. The
 [build script](../scripts/android-stockfish.sh) pins both SHA-256 hashes.
+Stockfish's Makefile asks git for its version from its source folder
+(`git rev-parse`, `git show`, and `git update-index --refresh`, which
+rewrites a repository's index). That folder is inside 8th Rank's work tree, so
+the script sets `GIT_CEILING_DIRECTORIES` to its output folder: git finds no
+repository there and never reaches 8th Rank's.
+`scripts/android-stockfish.test.ts` (Linux only) runs the script in a stand-in
+repository whose index is out of date, with fake NDK tools whose `make` asks
+git for its repository and refreshes that index, as the Makefile does. It
+first checks that git does find the stand-in from the build folder, then that
+both builds found no repository, the stand-in's index is unchanged byte for
+byte, and both programs were built.
 The build uses Bash, curl, tar, GNU make, sha256sum and the NDK toolchain;
 it embeds the network with `#embed`, which NDK 29's clang has.
 The executable is packaged as `libstockfish.so` so Android installs it in
@@ -117,33 +128,46 @@ distributing APKs.
 Each engine gets threads and memory (Stockfish's `Hash`) from the phone it
 runs on ([`src/engine/resources.ts`](../src/engine/resources.ts)):
 
-- **Analysis**: all of the phone's threads but two, at least 1 and at most 6.
+- **Analysis**: all of the phone's threads but two, at least 1 and at most 4.
+  The threads are the processors Android lets the app run on (its affinity,
+  capped by its CPU quota), read once when the app first needs them.
   The two are left for the screen, touch and sound only while it is the one
   engine searching: in a game against the computer with the eval bar, engine
   lines, move marks or a hint on, it searches while the computer's engine
-  thinks too (up to 2 threads at levels 1 to 7, up to 3 at level 8).
+  thinks too (up to 2 threads at every level). At most 4, not 6 (the owner,
+  2026-12-21), from the owner's realme Note 70 (2 fast and 6 slow cores):
+  there 4 threads search as fast as 6 (599k against 601k nodes a second);
+  with Stockfish searching the whole time, 23–24% of the screen's frames
+  were janky at 6 threads (nice 5) against 11% at 4 (0.9.6's 2 threads at
+  nice 0: 8.5%); and each Stockfish 19 thread holds about 29 MB, so 4
+  threads save about 58 MB.
   Hash 256 MB on a phone sold with 6 GB of memory or more, 128 MB from 3 GB,
   otherwise 64 MB.
 - **The computer opponent**: at levels 1 to 7, 2 threads (1 if Analysis has
   only 1) and 64 MB. At level 8 (Maximum), half of Analysis's threads rounded
-  up, at least 2 and never more than Analysis's, and half its Hash, at least
-  the 64 MB of levels 1 to 7.
+  up, at least 2 and never more than Analysis's (so on a phone the threads of
+  levels 1 to 7), and half its Hash, at least the 64 MB of levels 1 to 7.
 - **Learn** (the Endgames player and the Theoretical draws judge): 1 thread
   and 64 MB on every phone and computer. The Draws judge searches a fixed
-  depth from a fresh start, so a position gets the same verdict on every
-  device; the Endgames computer searches for 300 ms, so its replies can vary.
+  depth from a fresh start, so with the bundled Stockfish a position gets the
+  same verdict on every device; the Endgames computer searches for 300 ms, so
+  its replies can vary.
 
 A phone reports less memory than it was sold with: the firmware, graphics and
 kernel keep part of it. So a phone sold with N GB counts from 0.83 × N GiB
 (a "4 GB" phone reports about 3.7 GiB). For example, a phone with 8 cores and
-3.7 GiB gets 6 threads and 128 MB in Analysis, 3 threads and 64 MB at level 8,
-2 threads and 64 MB at levels 1 to 7, and 1 thread and 64 MB in Learn. The
+3.7 GiB gets 4 threads and 128 MB in Analysis, 2 threads and 64 MB at every
+level of the computer opponent, and 1 thread and 64 MB in Learn. The
 sizes are set when an engine starts, and for the computer opponent when a game
 starts at a level that needs other sizes, never from one position to the next:
-Stockfish clears its whole Hash when its threads change. Stockfish runs at
-nice +5, below the app, so the screen keeps answering touches while it
-searches. Analysis, the computer opponent and Learn stop it while the app is
-hidden and start it again when it is shown. It shuts down when Analysis closes.
+Stockfish clears its whole Hash when its threads change. Every Stockfish
+thread runs at nice +5, below the app: on a core it shares with an app thread
+at the usual nice 0, that thread gets about three times its time, so the
+screen, touch and sound keep most of the processor while it searches.
+Analysis, the computer opponent and Learn stop it while the app is hidden and
+start it again when it is shown (`PhoneAnalysis.test.tsx`,
+`usePhoneOpponent.test.tsx` and `PhoneLearn.test.tsx` in `src/android/`). It
+shuts down when Analysis closes.
 
 Both programs are linked statically, as in Stockfish's Android release. The
 emulator's ARM translation cannot run a static ARM program (even a static
@@ -159,16 +183,17 @@ is x86-64-v2, so no Android device has less) and a Haswell `x86-64-bmi2`.
 Run directly, the x86-64 program must pick one of its levels for the computer
 running the check. `bench` must search 2,497,913 nodes (Stockfish 19's
 signature) on the Cortex-A53, qemu's newest ARM processor, the Nehalem, the
-Haswell and the computer itself: once with each kind of copy. Each run gets
-10 minutes (a program that ignores the stop is killed 10 seconds later); one
-that exits with an error or runs out of time fails the check even after the
-right answer, and its exit status is shown. The script runs the programs from
-a temporary folder, as mode-755 copies, so files taken straight out of an APK
-(they come out as mode 644) work too. The Android build job installs
-`qemu-user-static` with apt, then runs it on both programs taken out of the
-release APK (a few minutes). Locally, without `qemu-aarch64-static` and
-`qemu-x86_64-static` on `PATH`, it unpacks Ubuntu's `qemu-user-static` package
-into a temporary folder, without root.
+Haswell and the computer itself: both ARM copies, and up to three of the
+eight x86-64 copies (`x86-64-sse41-popcnt`, `x86-64-bmi2` and the computer's
+own). Each run gets 10 minutes (a program that ignores the stop is killed
+10 seconds later); one that exits with an error or runs out of time fails the
+check even after the right answer, and its exit status is shown. The script
+runs the programs from a temporary folder, as mode-755 copies, so files taken
+straight out of an APK (they come out as mode 644) work too. The Android build
+job installs `qemu-user-static` with apt, then runs it on both programs taken
+out of the release APK (a few minutes). Locally, without `qemu-aarch64-static`
+and `qemu-x86_64-static` on `PATH`, it unpacks Ubuntu's `qemu-user-static`
+package into a temporary folder, without root.
 `scripts/check-android-stockfish.test.ts` (Linux only) runs the script on fake
 programs and a fake qemu, with a `timeout` that checks the script's limits and
 waits 2 seconds instead of 10 minutes: right answers pass; a wrong answer, an
@@ -211,10 +236,15 @@ microphone. Only an online call can request microphone permission.
 The phone starts at depth 9 with two engine lines. You can choose a depth
 from 5 to 15 and one to three lines. Older four- or five-line settings open
 with three lines. Every analysis search stops after 20 seconds (a minute on a
-computer) and keeps the lines it found; the engine lines then say how far it
-got, for example "Time's up (20 seconds) · depth 12 of 15". A hint asked for
-in a position whose search found no line by then says "Time's up: no move
-found."
+computer) and keeps the lines it found; the first engine line then ends with
+how far it got, for example "Time's up · 12/15" (depth 12 of the 15 chosen):
+the lines' heading, which says it in full on a computer, is hidden on Play and
+on short screens, and would wrap on a phone. A hint asked for in a position
+whose search found no line by then says "Time's up: no move found."
+`e2e/android/timeUp.spec.ts` checks the mark in the phone app in Chromium
+(Playwright's `android` project, see [testing.md](testing.md)) at 360 × 640 and
+360 × 712 CSS pixels, on Analysis and Play: it is seen, every line stays whole
+in its box and the board does not move.
 The Android puzzle screen is for practice. Puzzle creation and personal
 collections remain available on desktop. Both Android architectures read one
 shared `assets/puzzles.bin` from the base APK. Puzzle practice and Learn

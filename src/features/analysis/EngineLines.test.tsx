@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InfoLine } from "@/engine/uciInfo";
@@ -92,6 +92,29 @@ describe("engine lines", () => {
     // A search that reached its depth says the depth only.
     act(() => useAnalysisStore.setState({ reached: true, timeUp: null, lines: [line(1, 31, ["e2e4"], 22)] }));
     expect(screen.getByTestId("engine-depth")).toHaveTextContent(/^depth 22$/);
+  });
+
+  it("also says time's up in short at the end of the first line, for phones, and marks the long one", () => {
+    // A phone's search of depth 9 stopped by its 20 seconds at depth 6. Phones show the short one
+    // and hide the long one (src/android/AndroidApp.module.css; e2e/android/timeUp.spec.ts).
+    useAnalysisStore.setState({
+      finished: true,
+      reached: false,
+      timeUp: { limitMs: 20_000, depth: 9 },
+      lines: [line(1, 31, ["e2e4", "e7e5"], 6), line(2, 25, ["d2d4"], 6)],
+    });
+    renderWithMantine(<EngineLines fen={INITIAL_FEN} selected={null} onSelect={() => undefined} />);
+    const [first, second] = screen.getAllByTestId("engine-line") as [HTMLElement, HTMLElement];
+    expect(within(first).getByTestId("engine-time-up")).toHaveTextContent(/^Time's up · 6\/9$/);
+    // After the moves, once.
+    expect(first.lastElementChild?.lastElementChild).toBe(within(first).getByTestId("engine-time-up"));
+    expect(within(second).queryByTestId("engine-time-up")).toBeNull();
+    expect(screen.getByTestId("engine-depth")).toHaveAttribute("data-time-up");
+
+    // A search that reached its depth has neither.
+    act(() => useAnalysisStore.setState({ reached: true, timeUp: null, lines: [line(1, 31, ["e2e4"], 9)] }));
+    expect(screen.queryByTestId("engine-time-up")).toBeNull();
+    expect(screen.getByTestId("engine-depth")).not.toHaveAttribute("data-time-up");
   });
 
   it("says Thinking while a search has no line yet, time's up once the time limit ended it before its first, and that the engine stopped if it answered without one", () => {

@@ -1,7 +1,7 @@
 //! The computer the app runs on, as the engines are sized by it: how many
-//! threads the system lets this app run at once and how much memory the
-//! computer has. The rules that turn these into Stockfish's `Threads` and
-//! `Hash` are in the window (src/engine/resources.ts).
+//! threads this app may run at once and how much memory the computer has.
+//! The rules that turn these into Stockfish's `Threads` and `Hash` are in the
+//! window (src/engine/resources.ts).
 
 use serde::Serialize;
 
@@ -18,9 +18,12 @@ pub enum Platform {
 #[serde(rename_all = "camelCase")]
 pub struct SystemResources {
     pub platform: Platform,
-    /// Threads the system lets this app run at once, at least 1: the
+    /// Threads this app may run at once, at least 1. On Linux and Android the
     /// processors it may run on (a `taskset`, a container's CPU set or quota)
-    /// rather than every processor in the computer.
+    /// rather than every processor in the computer; on Windows and macOS the
+    /// computer's logical processors (on Windows those of one processor
+    /// group, at most 64), even where an affinity mask or a job object lets
+    /// the app use fewer.
     pub threads: u32,
     /// The computer's memory in bytes as the system reports it (a little less
     /// than the size it was sold with); 0 when it could not be read.
@@ -48,9 +51,13 @@ pub async fn system_resources() -> SystemResources {
     SystemResources::here()
 }
 
-/// Rust's `available_parallelism`: the threads this process may run on (its
-/// affinity mask, and on Linux its cgroup's CPU quota), not a guess from the
-/// processor count. 1 when the system does not say.
+/// Rust's `available_parallelism`, 1 when the system does not say. On Linux
+/// and Android: the processors in this thread's affinity mask
+/// (sched_getaffinity), at most its cgroup's CPU quota. On Windows:
+/// GetSystemInfo's dwNumberOfProcessors, the logical processors of the
+/// process's group, whatever its affinity mask or job object allows (Rust's
+/// documentation: "may overcount"). On macOS: the processors online (sysconf
+/// _SC_NPROCESSORS_ONLN); macOS has no affinity masks.
 fn usable_threads() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
@@ -260,6 +267,40 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(SystemResources::here().memory_bytes, expected);
+    }
+
+    /// The same number as Windows' inventory (WMI) gives, read by another
+    /// program. Win32_ComputerSystem's TotalPhysicalMemory is the same count:
+    /// its documented source is MEMORYSTATUS's dwTotalPhys, what
+    /// GlobalMemoryStatus answers (Microsoft's Win32_ComputerSystem page,
+    /// MappingStrings), and Wine's copy of the class reads it from
+    /// GlobalMemoryStatusEx. It changes only where memory is added to a
+    /// running computer (a virtual machine's hot-added memory), so the app
+    /// reads its own before and after.
+    #[cfg(windows)]
+    #[test]
+    fn memory_matches_windows_inventory() {
+        let before = SystemResources::here().memory_bytes;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg("(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory")
+            .output()
+            .expect("powershell runs");
+        let after = SystemResources::here().memory_bytes;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wmi: u64 = text
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("PowerShell said {text:?}"));
+        assert!(
+            (before.min(after)..=before.max(after)).contains(&wmi),
+            "WMI {wmi} bytes, the app {before} then {after}"
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -54,7 +54,7 @@ export function EngineLines({
         <Group gap={6}>
           {status === "running" && !finished && <Loader size={10} />}
           {depth !== undefined && (
-            <Text size="xs" c="dimmed" data-testid="engine-depth">
+            <Text size="xs" c="dimmed" data-testid="engine-depth" data-time-up={cut ? "" : undefined}>
               {cut
                 ? `Time's up (${limitWords(cut.limitMs)}) · depth ${depth} of ${cut.depth}`
                 : `depth ${depth}`}
@@ -97,6 +97,13 @@ export function EngineLines({
                 <Text size="sm" className={classes.moves}>
                   {numberLine(fen, lineToSan(fen, line.pv))}
                 </Text>
+                {/* The time's up in short, for phones: there the header is hidden or too narrow
+                    for it (src/android/AndroidApp.module.css). */}
+                {cut && line === shown[0] && (
+                  <Text size="xs" c="dimmed" className={classes.timeUp} data-testid="engine-time-up">
+                    Time's up · {depth}/{cut.depth}
+                  </Text>
+                )}
               </Group>
             </UnstyledButton>
           ))}

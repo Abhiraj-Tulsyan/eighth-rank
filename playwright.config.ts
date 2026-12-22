@@ -26,13 +26,30 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
+      testIgnore: "e2e/android/**",
       // The app's sound is already silent in the e2e build; this mutes anything else.
       use: { ...devices["Desktop Chrome"], viewport, launchOptions: { args: ["--mute-audio"] } },
     },
-    { name: "webkit", use: { ...devices["Desktop Safari"], viewport } },
+    { name: "webkit", testIgnore: "e2e/android/**", use: { ...devices["Desktop Safari"], viewport } },
+    {
+      // The phone app (src/android) in Chromium, as Android's WebView (Chromium) draws it:
+      // e2e/android. A test may pick its phone's size; the owner's phone is 360x712 at 2x.
+      name: "android",
+      testMatch: "e2e/android/**/*.spec.ts",
+      use: {
+        ...devices["Desktop Chrome"],
+        baseURL: `http://localhost:${PORT}/android/`,
+        viewport: { width: 360, height: 712 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+        launchOptions: { args: ["--mute-audio"] },
+      },
+    },
   ],
   webServer: {
-    command: `pnpm exec vite build --mode e2e --outDir dist-e2e --emptyOutDir --logLevel warn && pnpm exec vite preview --mode e2e --outDir dist-e2e --port ${PORT} --strictPort`,
+    // The desktop app's build, then the phone app's (e2e/android/vite.config.ts) in its android/ folder.
+    command: `pnpm exec vite build --mode e2e --outDir dist-e2e --emptyOutDir --logLevel warn && pnpm exec vite build --mode e2e --config e2e/android/vite.config.ts --logLevel warn && pnpm exec vite preview --mode e2e --outDir dist-e2e --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
     // Never reuse a server that is already running: it may be serving another
     // branch or worktree's build, and the tests would silently test that code.

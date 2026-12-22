@@ -1,8 +1,10 @@
 import { notificationsStore } from "@mantine/notifications";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { makeSquare } from "chessops/util";
-import { describe, expect, it } from "vitest";
-import { useAnalysisStore } from "@/features/analysis/analysis";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
+import type { EngineTransport, TransportHandlers } from "@/engine/transport";
+import { STOP_GRACE_MS, startAnalysis, TIME_LIMIT_MS, useAnalysisStore } from "@/features/analysis/analysis";
 import { JUDGE_DEPTH, moveKey, positionKey } from "@/features/analysis/moveQuality";
 import { boardOfFen } from "@/features/online/board";
 import { PlayerNameSetting } from "@/features/settings/PlayerNameSetting";
@@ -20,6 +22,7 @@ import { unanswered, useFamily } from "@/lib/family";
 import { BACK_RANK_FEN, madePuzzle, SCHOLAR_FEN } from "@/test/madePuzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { leaveSession, openSession, proposeMove, useClassroom, usePuzzleRoom } from "./classroom";
+import { ProperInfo } from "./ProperBoard";
 import { SessionsPage } from "./SessionsPage";
 import { useSessionStore } from "./sessionStore";
 
@@ -1526,3 +1529,154 @@ it.each([null, code])(
     expect(name).toBeEnabled();
   },
 );
+
+describe("the teacher's engine help, when a search ends with no line", () => {
+  /** Answers every search at once with a move and no line (an engine with its own book, or no PV). */
+  class NoLines implements EngineTransport {
+    readonly sent: string[] = [];
+    stopped = false;
+    #handlers: TransportHandlers | null = null;
+    async start(handlers: TransportHandlers) {
+      this.#handlers = handlers;
+    }
+    #answer(...lines: string[]) {
+      setTimeout(() => {
+        for (const line of lines) this.#handlers?.onLine(line);
+      }, 0);
+    }
+    async send(line: string) {
+      this.sent.push(line);
+      const command = line.split(" ")[0];
+      if (command === "uci") this.#answer("id name No lines", "uciok");
+      else if (command === "isready") this.#answer("readyok");
+      else if (command === "go") this.#answer("bestmove a2a3");
+      else if (command === "quit") await this.stop();
+    }
+    async stop() {
+      if (this.stopped) return;
+      this.stopped = true;
+      setTimeout(() => this.#handlers?.onExit(0), 0);
+    }
+  }
+
+  let stopAnalysis: (() => void) | null = null;
+  afterEach(() => {
+    stopAnalysis?.();
+    stopAnalysis = null;
+  });
+
+  /** The analysis (a new engine process per start) and the teacher's Proper tab with shared marks. */
+  function teach(engine: () => EngineTransport & { sent: string[]; stopped: boolean }) {
+    vi.useFakeTimers();
+    const engines: ReturnType<typeof engine>[] = [];
+    stopAnalysis = startAnalysis({
+      engine: () => ({ id: 1 }),
+      createTransport: () => {
+        const t = engine();
+        engines.push(t);
+        return t;
+      },
+      subscribeEngine: () => () => undefined,
+      sizes: async () => ({ threads: 1, hashMb: 64 }),
+      timeLimitMs: TIME_LIMIT_MS.desktop,
+    });
+    useSessionStore.setState({ started: true, tab: "proper", shareMarks: true });
+    renderWithMantine(<ProperInfo teacher />);
+    return {
+      engines,
+      positions: () => engines.flatMap((e) => e.sent).filter((line) => line.startsWith("position ")),
+    };
+  }
+  /** Lets `ms` pass in steps, the page answering what each step changed. */
+  async function pass(ms: number, step = 10) {
+    for (let t = 0; t < ms; t += step) await act(() => vi.advanceTimersByTimeAsync(step));
+  }
+  const play = (...moves: string[]) =>
+    act(() => {
+      for (const uci of moves) expect(useSessionStore.getState().playProper(uci)).toBe(true);
+    });
+
+  it("an engine that gives no line: after 1.e4 each of the two positions is searched once", async () => {
+    const { positions } = teach(() => new NoLines());
+    await pass(50);
+    play("e2e4");
+    await pass(500);
+    expect(positions()).toEqual(["position startpos", "position startpos moves e2e4"]);
+  });
+
+  it("an engine that never answers: each position's search ends at the time limit once, and then they stop", async () => {
+    const { positions, engines } = teach(() => new FakeEngineTransport({ silentSearch: true }));
+    await pass(50);
+    play("e2e4");
+    // Each search ends at the minute, its engine closed 5 s later for ignoring the stop.
+    await pass(8 * (TIME_LIMIT_MS.desktop + STOP_GRACE_MS), 65_000);
+    expect(positions()).toEqual(["position startpos", "position startpos moves e2e4"]);
+    expect(engines.map((e) => e.stopped)).toEqual([true, true]);
+  });
+
+  it("Reset board: a position with no line in the last game is searched again in the new one", async () => {
+    const { positions } = teach(() => new NoLines());
+    await pass(50);
+    play("e2e4");
+    await pass(50);
+    act(() => useSessionStore.getState().resetProper());
+    await pass(50);
+    // A quick reply: the position after 1.e4 is skipped, and searched before the one after 1...e5.
+    play("e2e4", "e7e5");
+    await pass(100);
+    expect(positions()).toEqual([
+      "position startpos",
+      "position startpos moves e2e4",
+      "position startpos", // the new game
+      "position startpos moves e2e4",
+      "position startpos moves e2e4 e7e5",
+    ]);
+  });
+
+  it("a position with no line among positions with lines is searched once, not in turns", async () => {
+    /** Lines (depth 14) for every position but the one after 1.e4, which gets none. */
+    class Mixed extends NoLines {
+      #handlers: TransportHandlers | null = null;
+      #position = "";
+      override async start(handlers: TransportHandlers) {
+        this.#handlers = handlers;
+        return super.start(handlers);
+      }
+      override async send(line: string) {
+        if (line.startsWith("position ")) this.#position = line;
+        if (line.startsWith("go ") && this.#position !== "position startpos moves e2e4") {
+          this.sent.push(line);
+          setTimeout(() => {
+            this.#handlers?.onLine("info depth 14 seldepth 14 multipv 1 score cp 20 nodes 1 pv a2a3");
+            this.#handlers?.onLine("bestmove a2a3");
+          }, 0);
+          return;
+        }
+        return super.send(line);
+      }
+    }
+    const { positions } = teach(() => new Mixed());
+    await pass(50);
+    play("e2e4", "e7e5"); // a quick reply: the position after 1.e4 is searched first
+    await pass(500);
+    expect(positions()).toEqual([
+      "position startpos",
+      "position startpos moves e2e4",
+      "position startpos moves e2e4 e7e5",
+    ]);
+  });
+
+  it("Reset board on the starting position: the new game starts there, and that search stands", async () => {
+    const { positions } = teach(() => new NoLines());
+    await pass(50);
+    act(() => useSessionStore.getState().resetProper());
+    await pass(50);
+    play("e2e4", "e7e5");
+    await pass(100);
+    expect(positions()).toEqual([
+      "position startpos",
+      "position startpos moves e2e4", // skipped by the quick reply, searched first
+      "position startpos moves e2e4 e7e5",
+    ]);
+  });
+});

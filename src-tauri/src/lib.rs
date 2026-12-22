@@ -53,6 +53,41 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The pages loaded in the main window, so the first page is told from a reload
+/// (on Windows F5, Ctrl+R or the right-click menu) that discards the old page's
+/// channels and unsaved board. Hash navigation inside the app is not a new page.
+#[derive(Default)]
+pub struct PageLoads(std::sync::atomic::AtomicBool);
+
+impl PageLoads {
+    /// A page started loading (Tauri's `PageLoadEvent::Started`, before any of
+    /// its code runs). `app` is `None` while the app's state does not exist yet
+    /// (the window is built before setup): that page still counts, so a later
+    /// one is never taken for the first.
+    pub fn started(
+        &self,
+        app: Option<(
+            &engine::EngineSessions,
+            &online::classroom::Classroom,
+            &online::manager::Online,
+        )>,
+    ) {
+        let first = !self.0.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let Some((sessions, classroom, online)) = app else {
+            return;
+        };
+        classroom.reload();
+        online.page_reloaded();
+        // Nothing would stop the old page's engines (its time limit went with
+        // it): they would search until the app closes. The new page starts its
+        // own. The first page has none yet; an engine the app started itself
+        // (the update test's, at start-up) is kept.
+        if !first {
+            sessions.stop_all();
+        }
+    }
+}
+
 /// Where the generated TypeScript bindings live (relative to `src-tauri/`).
 #[cfg(not(target_os = "android"))]
 pub const BINDINGS_PATH: &str = "../src/lib/bindings.ts";
@@ -278,15 +313,19 @@ pub fn run() {
         // Only the Releases and Support pages (capabilities/default.json).
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(with_test_commands(builder.invoke_handler()))
-        // A full reload discards the page's channel and unsaved board. Hash
-        // navigation within the running app does not start a new page load.
-        .on_page_load(|webview, payload| {
-            if webview.label() == "main"
-                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(state) = webview.try_state::<AppState>()
-            {
-                state.classroom.reload();
-                state.online.page_reloaded();
+        .on_page_load({
+            let loads = PageLoads::default();
+            move |webview, payload| {
+                if webview.label() == "main"
+                    && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                {
+                    let state = webview.try_state::<AppState>();
+                    loads.started(
+                        state
+                            .as_ref()
+                            .map(|s| (&s.sessions, &s.classroom, &s.online)),
+                    );
+                }
             }
         })
         // Closing the window during online games asks first (the window

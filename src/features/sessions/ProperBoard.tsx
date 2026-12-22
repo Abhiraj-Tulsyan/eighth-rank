@@ -64,10 +64,18 @@ function TeacherAnalysis() {
   const before = game.moves.at(-2)?.fenAfter ?? game.startFen;
   // Keep only finished evaluations from this board. Another game's
   // judgements and a prior single-line search must not override Top 3.
-  const [unavailable, setUnavailable] = useState<string | null>(null);
+  // Positions whose search ended with no line (an engine that gives none, or the time
+  // limit before its first): each is searched once in this game, never in turns.
+  const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(() => new Set());
+  // A new game (Reset board, a new session) starts with no evaluations: its positions are tried
+  // again, but not the starting position if the board shows it at the reset: that search stands
+  // (the same search, not started again), and the effect below marks it unavailable again.
+  useEffect(() => {
+    if (Object.keys(evals).length === 0) setUnavailable((s) => (s.size > 0 ? new Set() : s));
+  }, [evals]);
   // A quick move or a jump to a different line may skip the position
   // before the move. Finish it once, then search the current position.
-  const needBefore = !!last && !evals[positionKey(before)] && unavailable !== before;
+  const needBefore = !!last && !evals[positionKey(before)] && !unavailable.has(before);
   const target = needBefore ? before : fen;
   const moves = game.moves.map((m) => m.uci);
   useEngineHelp(
@@ -84,7 +92,7 @@ function TeacherAnalysis() {
     if (!finished) return;
     const entry = first && positionEval(positionFromFen(target).turn, first);
     if (!entry) {
-      setUnavailable(target);
+      setUnavailable((s) => (s.has(target) ? s : new Set(s).add(target)));
       return;
     }
     const state = useSessionStore.getState();

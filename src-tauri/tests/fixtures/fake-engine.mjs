@@ -6,6 +6,7 @@
 //   chunked      the uci answer arrives split across several writes
 //   crash        exits with code 3 when it receives "go"
 //   ignore-quit  never exits on its own (must be killed)
+//   deaf         never reads its input (what is sent fills the pipe) and never exits on its own
 //   stderr       writes a warning to stderr at start
 // Any mode: "burst" prints 100 lines, then exits 0; "pid" prints "pid <its process id>".
 
@@ -18,10 +19,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const exitAfterFlush = (code) => process.stdout.write("", () => process.exit(code));
 
 if (mode === "stderr") process.stderr.write("warning: fake engine started\n");
-if (mode === "ignore-quit") setInterval(() => {}, 1000);
+if (mode === "ignore-quit" || mode === "deaf") setInterval(() => {}, 1000);
 
-const rl = readline.createInterface({ input: process.stdin });
-rl.on("line", async (line) => {
+const rl = mode === "deaf" ? null : readline.createInterface({ input: process.stdin });
+rl?.on("line", async (line) => {
   switch (line.trim()) {
     case "uci":
       if (mode === "chunked") {
@@ -57,6 +58,6 @@ rl.on("line", async (line) => {
       return;
   }
 });
-rl.on("close", () => {
+rl?.on("close", () => {
   if (mode !== "ignore-quit") exitAfterFlush(0);
 });

@@ -119,7 +119,7 @@ exec "${realTimeout()}" -k 1 2 "$@"
     expect(run.stderr).toBe("");
     expect(run.lines).toEqual([
       ...RIGHT,
-      `PASS ${join(dir, "arm64")} picks armv8 or armv8-dotprod by processor; ${join(dir, "x86_64")} picks its x86-64 level; every copy searches 2497913 nodes`,
+      `PASS ${join(dir, "arm64")} picks armv8 or armv8-dotprod by processor; ${join(dir, "x86_64")} picks its x86-64 level; every tested copy searches 2497913 nodes`,
     ]);
     expect(run.status).toBe(0);
     // 5 ARM processors and 2 bench, 2 x86-64 processors with bench each, this computer with bench.

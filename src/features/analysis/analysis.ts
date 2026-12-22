@@ -342,7 +342,10 @@ interface Search {
    * ignored (that engine is closed then).
    */
   done: Promise<unknown>;
-  /** Stops it (unless it has ended) and waits for `done`. */
+  /**
+   * Stops it (unless it has ended) and waits for `done` and for "stop" to be written, at
+   * most STOP_GRACE_MS (the engine is closed then).
+   */
   halt(): Promise<void>;
 }
 
@@ -401,7 +404,11 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   const reset = () =>
     set({ status: "off", error: null, lines: [], fen: null, finished: false, reached: false, timeUp: null });
   let connection: EngineConnection | null = null;
-  /** The engine `connection` belongs to, and the last one that failed to start. */
+  /**
+   * The engine `connection` belongs to (still set after it was closed for ignoring a
+   * stop, so that choosing another engine starts that one), and the last one that
+   * failed to start.
+   */
   let connectedEngine: number | null = null;
   let failedEngine: number | null = null;
   let configuredLines = 0;
@@ -416,6 +423,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
    * settles nothing is not repeated).
    */
   const searchedForMarks = new Set<string>();
+  /** The last stop until it is written and its search has ended (at most STOP_GRACE_MS). */
+  let lastStop: Promise<unknown> | null = null;
   let busy = false;
   let again = false;
   let stopped = false;
@@ -431,12 +440,12 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     if (c) await c.close().catch(() => undefined);
   }
 
-  /** Closes an engine that ignored a stop; what it found stays (a new one starts when needed). */
+  /**
+   * Closes an engine at once, without waiting for it: one that ignored a stop (what it
+   * found stays; a new one starts when needed), or the service's when it stops.
+   */
   function drop(c: EngineConnection): void {
-    if (connection === c) {
-      connection = null;
-      connectedEngine = null;
-    }
+    if (connection === c) connection = null;
     void c.close().catch(() => undefined);
   }
 
@@ -457,7 +466,6 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     let halted = false;
     let ended = false;
     let limit: ReturnType<typeof setTimeout> | undefined;
-    let grace: ReturnType<typeof setTimeout> | undefined;
     let giveUp: ((value: null) => void) | undefined;
     // Settles STOP_GRACE_MS after a stop the engine did not answer.
     const ignored = new Promise<null>((resolve) => {
@@ -471,19 +479,27 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     ]).finally(() => {
       ended = true;
       clearTimeout(limit);
-      clearTimeout(grace);
     });
+    /** Settles once the search has ended and its stop, if any, is written, or the grace is over. */
+    let stopping: Promise<unknown> = done;
     const halt = async () => {
       if (!halted && !ended) {
         halted = true;
         clearTimeout(limit);
-        grace = setTimeout(() => {
+        const grace = setTimeout(() => {
           drop(c);
           giveUp?.(null);
         }, STOP_GRACE_MS);
-        await c.stop();
+        // "stop" is written before anything the next search sends: written after its "go"
+        // (each line is written apart), it would end that search at once. An engine that
+        // does not take it or answer it within the grace is closed, and nothing waits longer.
+        stopping = Promise.race([Promise.allSettled([c.stop(), done]), ignored]).finally(() => {
+          clearTimeout(grace);
+          if (lastStop === stopping) lastStop = null;
+        });
+        lastStop = stopping;
       }
-      await Promise.allSettled([done]);
+      await Promise.allSettled([stopping]);
     };
     limit = setTimeout(() => {
       onTimeUp();
@@ -502,7 +518,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     }
     const engine = deps.engine();
     if (!engine) return;
-    if (connection && connectedEngine !== engine.id) await closeEngine(); // another engine was chosen
+    if (connectedEngine !== null && connectedEngine !== engine.id) await closeEngine(); // another engine was chosen
     const shownKey = want.target?.key ?? "game over";
     // Once the shown position is done, positions skipped by quick steps get their search.
     const pending = finishedKey === shownKey ? unsettledPosition(searchedForMarks) : null;
@@ -553,11 +569,14 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       const previous = running;
       running = null;
       await previous.halt();
-      // It ignored the stop and was closed: a new engine takes over.
-      if (!connection) {
-        again = true;
-        return;
-      }
+    }
+    // The time limit's stop of a search that has also ended on its own (it is no longer
+    // `running`) is written before the next search's position too.
+    if (lastStop) await lastStop;
+    // It ignored the stop and was closed: a new engine takes over.
+    if (!connection) {
+      again = true;
+      return;
     }
     if (pending) {
       await searchForMarks(connection, key, pending, Math.min(want.depth, JUDGE_DEPTH));
@@ -600,8 +619,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     // reached the chosen depth (other lines may be one shallower) may
     // settle a grade below the normal judging depth.
     const atDepth = () => (lines[0]?.depth ?? 0) >= depth;
-    /** Set when the time limit ended it before its depth. */
-    let cut = false;
+    /** Set when the time limit ended it before its depth: the game it ended in (gameSerial). */
+    let cutIn: number | null = null;
     const shown: Search = search(
       connection,
       target.key,
@@ -614,20 +633,30 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
         set({ lines: lines.filter(Boolean) });
       },
       () => {
-        cut = !atDepth();
+        if (atDepth()) return;
+        cutIn = lastSerial;
         // Not searched again for a mark in this game, even if the reader moves on before the
         // engine answers the stop. A board with its own depth (Sessions) gives no marks.
-        if (cut && !target.independent) searchedForMarks.add(positionKey(target.fen));
+        if (!target.independent) searchedForMarks.add(positionKey(target.fen));
       },
     );
     running = shown;
     void shown.done.then(
       () => {
         if (stopped || running !== shown) return;
+        // A new game began between the time limit and the engine's answer: the time's up was
+        // the last game's, and the new game's position is searched again (by a new engine if
+        // this one ignored the stop and was closed). A board with its own depth (Sessions):
+        // its search stands.
+        if (cutIn !== null && cutIn !== lastSerial && !target.independent) {
+          running = null;
+          void reconcile();
+          return;
+        }
         const best = lines[0];
         const reached = atDepth();
         if (best && reached && !target.independent) recordEval(target.fen, turn, best, true);
-        set({ finished: true, reached, timeUp: cut ? { limitMs, depth } : null });
+        set({ finished: true, reached, timeUp: cutIn !== null ? { limitMs, depth } : null });
         finishedKey = target.key;
         void reconcile();
       },
@@ -706,6 +735,13 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
         lastSerial = s.gameSerial;
         set({ evals: {}, judgements: {} }); // a different game
         searchedForMarks.clear();
+        // The new game may start on the position whose search just finished (or the time
+        // limit ended): it is searched again, or 1.e4 would get no mark, its evaluation
+        // gone. A board with its own depth (Sessions) records none: its search stands.
+        if (useAnalysisStore.getState().board?.depth === undefined && finishedKey !== null) {
+          if (running?.key === finishedKey) running = null; // it has ended
+          finishedKey = null;
+        }
       }
       if (s.game === lastGame) return;
       lastGame = s.game;
@@ -727,6 +763,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     for (const unsubscribe of unsubscribers) unsubscribe();
     reset();
     stopped = true;
+    // At once, even while a search waits for an engine that ignores its stop.
+    if (connection) drop(connection);
     void reconcile();
   };
 }

@@ -248,9 +248,10 @@ describe("the computer opponent's threads and memory", () => {
     // The engine was started again (Engines page, or after a crash).
     const again = new FakeEngineTransport({ thinkMs: 5 });
     setConnection(await EngineConnection.connect(again));
-    store().startGame({ color: "black", level: 2 });
+    // The same level as the last game, so the same sizes: only the new engine can be why they are sent.
+    store().startGame({ color: "black", level: 8 });
     await vi.waitFor(() => expect(sans()).toHaveLength(1));
-    expect(sizing(again)).toEqual(sized([2, 64]));
+    expect(sizing(again)).toEqual(sized([4, 256]));
   });
 
   it("sizes the engine did not confirm are sent again at the next game", async () => {
@@ -286,17 +287,48 @@ describe("the computer opponent's threads and memory", () => {
     expect(sizing(engine)).toEqual([...sized([2, 64]), ...sized([4, 256]), ...sized([2, 64])]);
   });
 
+  it("level 8's sizes the engine did not confirm are sent again at the next level-8 game", async () => {
+    mockCommands({ systemResources: () => computer });
+    // The engine takes level 8's sizes but does not say it is ready once. The next game is level 8
+    // too, so the same sizes: only the unconfirmed ones can be why they are sent again.
+    const engine = new FakeEngineTransport({ thinkMs: 5 });
+    const send = engine.send.bind(engine);
+    let swallowReady = false;
+    let swallowed = false;
+    engine.send = async (line) => {
+      if (line === "setoption name Hash value 256" && !swallowed) swallowReady = true;
+      else if (swallowReady && line === "isready") {
+        swallowReady = false;
+        swallowed = true;
+        return;
+      }
+      return send(line);
+    };
+    const connection = await EngineConnection.connect(engine, { timeoutMs: 200 });
+    stop = startComputerOpponent({
+      getConnection: () => connection,
+      subscribeEngine: () => () => undefined,
+      sleep: () => Promise.resolve(),
+    });
+    store().startGame({ color: "black", level: 8 });
+    await vi.waitFor(() => expect(store().engineError).toMatch(/^the computer could not move/));
+    store().startGame({ color: "black", level: 8 });
+    await vi.waitFor(() => expect(sans()).toHaveLength(1));
+    expect(sizing(engine)).toEqual([...sized([4, 256]), ...sized([4, 256])]);
+  });
+
   it("on a phone: levels 1–7 get 2 threads and 64 MB, level 8 half its threads and memory", async () => {
-    // An 8-core phone sold with 4 GB (it reports 3.6 GiB): analysis 6 threads and 128 MB.
+    // An 8-core phone sold with 6 GB (it reports 5.35 GiB): analysis 4 threads and 256 MB, so level 8
+    // gets levels 1–7's 2 threads and 128 MB.
     mockCommands({
-      systemResources: () => ({ platform: "android", threads: 8, memoryBytes: 3.6 * 1024 ** 3 }),
+      systemResources: () => ({ platform: "android", threads: 8, memoryBytes: 5_605_152 * 1024 }),
     });
     const { engine } = await setup();
     store().startGame({ color: "black", level: 5 });
     await vi.waitFor(() => expect(sans()).toHaveLength(1));
     store().startGame({ color: "black", level: 8 });
     await vi.waitFor(() => expect(sans()).toHaveLength(1));
-    expect(sizing(engine)).toEqual([...sized([2, 64]), ...sized([3, 64])]);
+    expect(sizing(engine)).toEqual([...sized([2, 64]), ...sized([2, 128])]);
   });
 
   it("an engine announcing less gets at most that; one announcing neither gets none, and still plays", async () => {
