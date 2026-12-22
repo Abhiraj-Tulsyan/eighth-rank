@@ -68,10 +68,10 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 
 <table align="center">
   <tr>
-    <td><img src="docs/assets/phone-play.png" width="195" alt="Play on a phone: Computer, Friend, Online and Sessions above a board with the moves 1. e4 e5 2. Nf3 Nc6 3. Bb5" /></td>
-    <td><img src="docs/assets/phone-analysis.png" width="195" alt="Analysis on a phone: Nf6 is marked as a blunder and the coach says “After Nf6, White can checkmate with Qxf7#.”" /></td>
-    <td><img src="docs/assets/phone-puzzles.png" width="195" alt="Puzzles on a phone: five levels, a phase and a theme to choose, and a position to solve with Hint and Solution below it" /></td>
-    <td><img src="docs/assets/phone-learn.png" width="195" alt="Learn on a phone: Basics, Tactics and mates, Board vision, Openings, Endgames, Theoretical draws and Championships" /></td>
+    <td width="25%"><img src="docs/assets/phone-play.png" width="195" alt="Play on a phone: Computer, Friend, Online and Sessions above a board with the moves 1. e4 e5 2. Nf3 Nc6 3. Bb5" /></td>
+    <td width="25%"><img src="docs/assets/phone-analysis.png" width="195" alt="Analysis on a phone: Nf6 is marked as a blunder and the coach says “After Nf6, White can checkmate with Qxf7#.”" /></td>
+    <td width="25%"><img src="docs/assets/phone-puzzles.png" width="195" alt="Puzzles on a phone: five levels, a phase and a theme to choose, and a position to solve with Hint and Solution below it" /></td>
+    <td width="25%"><img src="docs/assets/phone-learn.png" width="195" alt="Learn on a phone: Basics, Tactics and mates, Board vision, Openings, Endgames, Theoretical draws and Championships" /></td>
   </tr>
   <tr>
     <td align="center">Play</td>
@@ -105,8 +105,8 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 
 <table align="center">
   <tr>
-    <td><img src="docs/assets/session-puzzle-teacher.png" width="400" alt="The teacher's screen during a puzzle: 1 of 3 solved, the time left, and each student's attempts, mistakes and hints" /></td>
-    <td><img src="docs/assets/session-puzzle-annotations.png" width="400" alt="A student's screen after the puzzle: Solved, 10 points, and the teacher's arrow down the d-file with a circle around the king" /></td>
+    <td width="50%"><img src="docs/assets/session-puzzle-teacher.png" width="400" alt="The teacher's screen during a puzzle: 1 of 3 solved, the time left, and each student's attempts, mistakes and hints" /></td>
+    <td width="50%"><img src="docs/assets/session-puzzle-annotations.png" width="400" alt="A student's screen after the puzzle: Solved, 10 points, and the teacher's arrow down the d-file with a circle around the king" /></td>
   </tr>
   <tr>
     <td align="center">The teacher follows every student's progress</td>
@@ -193,8 +193,8 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 
 <table align="center">
   <tr>
-    <td><img src="docs/assets/screenshot-learn-basics.png" width="400" alt="Learn → Basics: the knight lesson, “Move it to the star”, with its seven steps and the Learn sections in the menu" /></td>
-    <td><img src="docs/assets/screenshot-puzzles.png" width="400" alt="Puzzles: five levels, a phase and a theme to choose, the opponent's last move shown by an arrow, and Hint, Solution and Skip" /></td>
+    <td width="50%"><img src="docs/assets/screenshot-learn-basics.png" width="400" alt="Learn → Basics: the knight lesson, “Move it to the star”, with its seven steps and the Learn sections in the menu" /></td>
+    <td width="50%"><img src="docs/assets/screenshot-puzzles.png" width="400" alt="Puzzles: five levels, a phase and a theme to choose, the opponent's last move shown by an arrow, and Hint, Solution and Skip" /></td>
   </tr>
   <tr>
     <td align="center">Learn: the knight's first lesson</td>
