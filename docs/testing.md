@@ -984,9 +984,9 @@ working if the UCI library is ever replaced.
       takes the biggest sizes (level 8's 8 threads, analysis's 512 MB) and
       plays at levels 1, 4 and 8 with each one's sizes, saying it uses those
       threads.
-    - `src/features/play/computerOpponent.test.ts`: each level's sizes, with
-      its own strength, sent before its `ucinewgame`; sent again only when a
-      game's level needs other sizes, never within a game; a new engine (the
+    - `src/features/play/computerOpponent.test.ts`: each level's sizes, sent
+      before its `ucinewgame`, and its own strength, after it; the sizes are
+      sent again only when a game's level needs others, never within a game; a new engine (the
       Engines page, or a crash) gets them at its first game, at the same level
       as the last game, so only the new engine can be why they are sent;
       sizes the engine did not confirm are sent again at the next game.

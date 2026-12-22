@@ -221,7 +221,7 @@ test.describe("the time limit", () => {
     await page.clock.install();
     // One depth every 4.5 s: depth 13 at 58.5 s, depth 14 at 63 s; depth 15 would take 67.5 s.
     await openAnalysis(page, "/?engine=deep&depthMs=4500");
-    await expect(depth(page)).toHaveText("depth 1"); // 4.5–9 s in
+    await expect(depth(page)).toHaveText("depth 1", { timeout: 15_000 }); // 4.5–9 s in
     await pauseSoon(page);
     await page.clock.runFor(15_000); // 20–24.5 s: past the old 15 s, still searching
     await expect(depth(page)).toHaveText(/^depth [45]$/);

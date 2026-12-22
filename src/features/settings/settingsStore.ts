@@ -36,7 +36,7 @@ export interface Settings {
   showEngineLines: boolean;
   /** How many engine lines to show (1–3). */
   engineLineCount: number;
-  /** How deep the analysis searches (5–40 plies). */
+  /** How deep the analysis searches (5–28 plies, at most 15 on Android). */
   analysisDepth: number;
   /** The engine the analysis uses (an id in the Engines list); null = the bundled Stockfish. */
   analysisEngineId: number | null;

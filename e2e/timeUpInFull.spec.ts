@@ -10,7 +10,7 @@ test("on a computer, time's up is said in full above the lines, not in short on 
   await openApp(page, "/?engine=deep&depthMs=4500");
   await page.getByRole("navigation", { name: "Main" }).getByText("Analysis").click();
   const depth = page.getByTestId("engine-depth");
-  await expect(depth).toHaveText("depth 1"); // 4.5–9 s in
+  await expect(depth).toHaveText("depth 1", { timeout: 15_000 }); // 4.5–9 s in
   await page.clock.runFor(60_000); // 64.5 s or later
   await expect(depth).toHaveText("Time's up (1 minute) · depth 13 of 15");
   await expect(depth).toBeVisible();
