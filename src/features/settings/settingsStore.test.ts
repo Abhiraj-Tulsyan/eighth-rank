@@ -21,7 +21,7 @@ describe("settingsFromEntries", () => {
 
   it("starts Android at two lines with depth 9 and leaves desktop defaults intact", () => {
     expect(settingsFromEntries([], "android")).toMatchObject({ engineLineCount: 2, analysisDepth: 9 });
-    expect(settingsFromEntries([])).toMatchObject({ engineLineCount: 3, analysisDepth: 22 });
+    expect(settingsFromEntries([])).toMatchObject({ engineLineCount: 3, analysisDepth: 15 });
   });
 
   it.each([
@@ -82,7 +82,10 @@ describe("settingsFromEntries", () => {
     expect(read("analysis.lines", "5").engineLineCount).toBe(3);
     expect(read("analysis.lines", "6").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
     expect(read("analysis.lines", "0").engineLineCount).toBe(DEFAULT_SETTINGS.engineLineCount);
-    expect(read("analysis.depth", "30").analysisDepth).toBe(30);
+    expect(read("analysis.depth", "28").analysisDepth).toBe(28);
+    // Older builds went up to 40: those choices become the deepest one offered now.
+    expect(read("analysis.depth", "29").analysisDepth).toBe(28);
+    expect(read("analysis.depth", "40").analysisDepth).toBe(28);
     expect(read("analysis.depth", "4").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
     expect(read("analysis.depth", "41").analysisDepth).toBe(DEFAULT_SETTINGS.analysisDepth);
     expect(read("analysis.engine", "5").analysisEngineId).toBe(5);

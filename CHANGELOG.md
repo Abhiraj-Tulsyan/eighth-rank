@@ -8,53 +8,26 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
-- Stockfish uses more of your computer and phone. Its threads and memory now follow the
-  device: Analysis on a computer uses up to 16 threads and 512 MB (before: at most 4 threads
-  and 16 MB), and on a phone up to 4 threads and 256 MB (before: 2 threads and 16 MB). A phone
-  with 3 threads or fewer gives Analysis 1 thread (before: 2).
-- **Review this game** (and My puzzles' check of a move you try) uses Analysis's memory and its
-  threads, at most 4 (before: half the computer's threads, 1 to 4, and 16 MB).
-- The computer opponent: levels 1–7 use 2 threads and 64 MB, and level 8 (Maximum) half of
-  Analysis's threads, rounded up (at least 2), and half its memory (at least 64 MB). Before,
-  every level used 1 thread and 16 MB on a computer, and 2 threads and 16 MB on a phone. It
-  never uses more threads than Analysis, so on a phone with 3 threads or fewer it uses 1.
-- Learn (Endgames and Theoretical draws) uses 64 MB of memory (before: 16 MB). It keeps
-  1 thread, and both are the same on every device. Theoretical draws judges at a fixed depth
-  from a fresh start, so with the bundled Stockfish it gives a position the same verdict on every
-  computer and phone; the Endgames computer thinks for a fixed time, so its replies can differ.
-- On Android, Stockfish is the universal build: on phones whose processor has them, it uses the
-  faster dot-product instructions. The app stays about the same size.
-- Engines run at a lower priority than the app, so when both want the same processor the board,
-  clocks and sounds get most of its time while Stockfish thinks. An app that already runs at a
-  low priority keeps its engines at its own, never above it. On macOS the engine is given the
-  lower priority too, but macOS runs Stockfish's search threads by their own class, not by it;
-  the app's main thread still comes first.
-- Analysis has a time limit: a search stops after 20 seconds on a phone and 1 minute on a
-  computer, at any depth, and keeps the lines it found. The engine lines then say how far it
-  got, for example "Time's up (1 minute) · depth 19 of 22" (on a phone, "Time's up · 19/22" at
-  the end of the first line), and a hint gives the best move it found. Most searches end long
-  before; a few rare positions take Stockfish a minute or more on many threads. The limit covers
-  the Analysis board, the eval bar, engine lines and hints in games, Sessions, the puzzle editor
-  and the searches for move marks. A search cut short before the depth needed to judge a move
-  leaves that move without a mark rather than with a wrong one.
+- On a computer, analysis starts at depth 15 (was 22), which most positions reach within
+  about a second, and goes up to 28 (was 40). A depth you chose yourself stays, up to 28.
+- In analysis, the engine thinks about a position for at most 1 minute on a computer and
+  20 seconds on a phone, then keeps the lines it found: "Time's up (1 minute) · depth 13 of 15",
+  or "Time's up · 12/15" on a phone. A move not judged in that time gets no mark.
+- Analysis has more memory: up to 512 MB on a computer and 256 MB on a phone (was 16 MB).
+- On many phones the engine analyses faster: it uses newer processors' faster instructions, and
+  up to 4 threads (was 2) with 4 GB of memory or more.
+- Level 8 (Maximum) plays stronger on a computer: it uses up to 8 threads (was 1).
+  The other levels use 2.
+- The engine is set to give way to the board, clocks and sounds while it thinks.
 
 ### Fixed
 
-- Analysis no longer waits forever on an engine that does not answer "stop": 5 seconds later
-  that engine is closed, the lines it found stay, and a new one starts when it is needed, or at
-  once if you choose another engine.
-- A new game that starts on the position the engine has just analysed (for example a new game
-  as White while the board shows the start position) searches that position again, so your
-  first move gets its mark. Before, 1.e4 then got none, on the computer and on the phone.
-- Sessions, Proper mode: the teacher's engine no longer searches positions over and over, in
-  turns, when it gives no line for them (an engine you added that sends no scored lines, or one
-  that finds none before the time limit). Each such position is searched once in a game; Reset
-  board tries them again, except the starting position when the board shows it as you reset.
-- Theoretical draws: quick moves on a hold step are each judged from their own fresh start.
-  Before, a search asked for while another was still running could start from that one's memory
-  and, now and then, give a slightly different score and reply.
-- On Android, the Learn engine (Endgames and Theoretical draws) stops while the app is in the
-  background, and starts again when you come back.
+- An engine that stops answering no longer holds up analysis: it is closed, and the next
+  position starts a new one.
+- A new game from the position just analysed gives your first move its mark.
+- Theoretical draws gives a position the same verdict however quickly you move.
+- On Android, Learn's engine stops while the app is in the background.
+- Reloading the window no longer leaves the old engine running.
 
 ## [0.9.6] — 2026-12-20
 

@@ -26,7 +26,9 @@ fetch "$net" 1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2 \
     "https://tests.stockfishchess.org/api/nn/$net"
 # Stockfish's Makefile asks git for its version (git rev-parse, git show, git update-index
 # --refresh, which rewrites the index). Its sources are not a repository, and this folder is in
-# 8th Rank's work tree: git must stop looking before it reaches 8th Rank's repository.
+# 8th Rank's work tree: git must stop looking before it reaches 8th Rank's repository, and must
+# not be told of it by the environment (a git hook sets GIT_DIR).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CEILING_DIRECTORIES="$out"
 build_engine() (
     dest="$out/jniLibs/$1/libstockfish.so"

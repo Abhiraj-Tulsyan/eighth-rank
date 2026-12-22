@@ -170,7 +170,7 @@ describe("the computer opponent", () => {
 });
 
 describe("the computer opponent's threads and memory", () => {
-  /** A "16 GB" computer with 16 threads (it reports 15.5 GiB): analysis gets 8 threads and 512 MB. */
+  /** A "16 GB" computer with 16 threads (it reports 15.5 GiB): analysis gets 4 threads and 512 MB. */
   const computer: SystemResources = { platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 };
   const sizing = (engine: FakeEngineTransport) =>
     engine.sent.filter((l) => /^setoption name (Threads|Hash) /.test(l));
@@ -184,7 +184,7 @@ describe("the computer opponent's threads and memory", () => {
     const { engine } = await setup();
     store().startGame({ color: "black", level: level.level });
     await vi.waitFor(() => expect(sans()).toHaveLength(1));
-    // Levels 1–7: 2 threads and 64 MB. Level 8: half analysis's 8 threads, half its 512 MB.
+    // Levels 1–7: 2 threads and 64 MB. Level 8: a quarter of the 16 threads, half analysis's 512 MB.
     const [threads, hashMb] = level.level === 8 ? [4, 256] : [2, 64];
     expect(sizing(engine)).toEqual(sized([threads, hashMb]));
     // Its strength is still the level's own.
@@ -199,8 +199,7 @@ describe("the computer opponent's threads and memory", () => {
 
   it.each([
     // [computer, its threads, memory it reports, levels 1–7, level 8]
-    ['a 2-thread "2 GB" laptop', 2, 1_887_436 * 1024, [2, 64], [2, 128]],
-    ['a 4-thread "4 GB" laptop', 4, 3_884_476 * 1024, [2, 64], [2, 256]],
+    ['a 4-thread "4 GB" laptop', 4, 3_884_476 * 1024, [2, 64], [2, 128]],
     ['an 8-thread "8 GB" laptop', 8, 7.6 * 1024 ** 3, [2, 64], [2, 256]],
     ["the 24-thread development desktop (125 GiB)", 24, 131_252_836 * 1024, [2, 64], [6, 256]],
     ['a 32-thread "64 GB" desktop', 32, 62.7 * 1024 ** 3, [2, 64], [8, 256]],
@@ -317,7 +316,7 @@ describe("the computer opponent's threads and memory", () => {
     expect(sizing(engine)).toEqual([...sized([4, 256]), ...sized([4, 256])]);
   });
 
-  it("on a phone: levels 1–7 get 2 threads and 64 MB, level 8 half its threads and memory", async () => {
+  it("on a phone: levels 1–7 get 2 threads and 64 MB, level 8 the same threads and half analysis's memory", async () => {
     // An 8-core phone sold with 6 GB (it reports 5.35 GiB): analysis 4 threads and 256 MB, so level 8
     // gets levels 1–7's 2 threads and 128 MB.
     mockCommands({

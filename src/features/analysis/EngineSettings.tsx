@@ -1,6 +1,6 @@
 import { Group, SegmentedControl, Slider, Switch, Text } from "@mantine/core";
 import { useEffect, useState } from "react";
-import { ANDROID_DEPTH, useSettingsStore } from "@/features/settings/settingsStore";
+import { ANDROID_DEPTH, MAX_ANALYSIS_DEPTH, useSettingsStore } from "@/features/settings/settingsStore";
 
 import { MIN_JUDGE_DEPTH, moveFeedbackEnabled } from "./moveQuality";
 
@@ -49,12 +49,12 @@ export function EngineSettingsFields({
         <Slider
           aria-labelledby="depth-label"
           min={5}
-          max={phone ? ANDROID_DEPTH.max : 40}
+          max={phone ? ANDROID_DEPTH.max : MAX_ANALYSIS_DEPTH}
           step={1}
           value={depth}
           onChange={setDepth}
           onChangeEnd={(v) => void update("analysisDepth", v)}
-          marks={phone ? [{ value: 10 }] : [{ value: 10 }, { value: 20 }, { value: 30 }]}
+          marks={phone ? [{ value: 10 }] : [{ value: 10 }, { value: 20 }]}
           label={null}
         />
       </div>

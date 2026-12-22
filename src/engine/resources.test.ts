@@ -1,8 +1,9 @@
 /**
- * The owner's rules for engine threads and memory (2026-12-21), every edge,
- * and the way each option reaches an engine. Expected values are the rules'
- * own numbers; memory sizes are what real devices report (MemTotal is
- * physical memory less firmware's and the kernel's share).
+ * The owner's rules for engine threads and memory (2026-12-21, changed
+ * 2026-12-22), every edge, and the way each option reaches an engine.
+ * Expected values are the rules' own numbers; memory sizes are what real
+ * devices report (MemTotal is physical memory less firmware's and the
+ * kernel's share).
  */
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import handshake from "@/engine/__fixtures__/stockfish-19-handshake.txt?raw";
@@ -16,10 +17,8 @@ import {
   analysisHashMb,
   applySizes,
   ENGINE_USES,
-  type EngineSizes,
   type EngineUse,
   engineSizes,
-  engineThreads,
   hasNominalGb,
   loadEngineSizes,
   sizeOptions,
@@ -37,73 +36,77 @@ const stockfish19: EngineOption[] = handshake
   .map(parseOptionLine)
   .filter((o): o is EngineOption => o !== null);
 
-describe("threads on a computer: all up to 4, then half, at least 4, at most 16", () => {
-  it.each([
-    [1, 1],
-    [2, 2],
-    [3, 3],
-    [4, 4],
-    [5, 4],
-    [6, 4],
-    [7, 4],
-    [8, 4],
-    [9, 4],
-    [10, 5],
-    [12, 6],
-    [16, 8],
-    [20, 10],
-    [24, 12],
-    [32, 16],
-    [33, 16],
-    [64, 16],
-    [128, 16],
-  ])("%i usable threads: %i for the engine", (usable, expected) => {
-    expect(engineThreads("desktop", usable)).toBe(expected);
-  });
-});
-
-// At most 4 (the owner, 2026-12-21; it was 6): on the owner's realme Note 70 (8 cores) 4 threads
-// search as fast as 6, and the screen had about half the janky frames. 5 cores are the last below
-// the most, 6 the first at it.
-describe("threads on a phone: all but 2, at least 1, at most 4", () => {
+describe("analysis's threads on a computer: half of them, rounded down, at least 1, at most 4", () => {
   it.each([
     [1, 1],
     [2, 1],
     [3, 1],
     [4, 2],
-    [5, 3],
-    [6, 4],
-    [7, 4],
+    [5, 2],
+    [6, 3],
+    [7, 3],
     [8, 4],
-    [9, 4],
-    [10, 4],
     [12, 4],
-    [16, 4],
-    [64, 4],
-  ])("%i usable threads: %i for the engine", (usable, expected) => {
-    expect(engineThreads("android", usable)).toBe(expected);
+    [24, 4],
+    [128, 4],
+  ])("%i usable threads: %i for the engine", (threads, expected) => {
+    const computer: SystemResources = { platform: "desktop", threads, memoryBytes: 16 * GIB };
+    expect(engineSizes(computer, "analysis").threads).toBe(expected);
   });
 });
 
-describe("a thread count that makes no sense still gives one thread", () => {
-  it.each([0, -3, Number.NaN, Number.POSITIVE_INFINITY])("%s", (usable) => {
-    expect(engineThreads("desktop", usable)).toBe(1);
-    expect(engineThreads("android", usable)).toBe(1);
+describe("level 8's threads on a computer: a quarter, rounded, at least 2 (or all it has), at most 8", () => {
+  it.each([
+    [1, 1],
+    [2, 2],
+    [3, 2],
+    [4, 2],
+    [8, 2],
+    [9, 2],
+    [10, 3], // 2.5
+    [12, 3],
+    [13, 3], // 3.25
+    [14, 4], // 3.5
+    [16, 4],
+    [20, 5],
+    [24, 6],
+    [32, 8],
+    [36, 8], // 9
+    [64, 8],
+    [256, 8],
+  ])("%i usable threads: %i for the engine", (threads, expected) => {
+    const computer: SystemResources = { platform: "desktop", threads, memoryBytes: 16 * GIB };
+    expect(engineSizes(computer, "maximumOpponent").threads).toBe(expected);
   });
-  it("a fraction counts its whole threads", () => {
-    expect(engineThreads("desktop", 4.9)).toBe(4);
-    // 5.9 is 5 threads (3 for the engine), not 6 (4).
-    expect(engineThreads("android", 5.9)).toBe(3);
+});
+
+describe("analysis's threads on a phone: all but 2, at least 1, at most 4 from 4 GB of memory, else at most 2", () => {
+  it.each([
+    // [threads, sold with 4 GB (from 3.32 GiB), a byte less]
+    [1, 1, 1],
+    [2, 1, 1],
+    [3, 1, 1],
+    [4, 2, 2],
+    [5, 3, 2],
+    [6, 4, 2],
+    [7, 4, 2],
+    [8, 4, 2],
+    [16, 4, 2],
+  ])("%i usable threads: %i for the engine, %i below 4 GB", (threads, from4Gb, below) => {
+    const on = (memoryBytes: number) =>
+      engineSizes({ platform: "android", threads, memoryBytes }, "analysis").threads;
+    expect(on(Math.ceil(3.32 * GIB))).toBe(from4Gb);
+    expect(on(Math.floor(3.32 * GIB))).toBe(below);
   });
 });
 
 describe("a device sold with N GB counts from 0.83 × N GiB", () => {
-  // The rule's own edges: 2 GB from 1.66 GiB, 3 GB from 2.49, 4 GB from 3.32, 6 GB from 4.98.
+  // The rule's own edges: 3 GB from 2.49 GiB, 4 GB from 3.32, 6 GB from 4.98, 8 GB from 6.64.
   it.each([
-    [2, 1.66],
     [3, 2.49],
     [4, 3.32],
     [6, 4.98],
+    [8, 6.64],
   ])("%i GB from %f GiB, not a byte less", (gb, from) => {
     const edge = from * GIB;
     expect(hasNominalGb(Math.ceil(edge), gb)).toBe(true);
@@ -127,21 +130,17 @@ describe("a device sold with N GB counts from 0.83 × N GiB", () => {
   });
 });
 
-describe("analysis memory on a computer: 512 MB from 4 GB, 256 MB from 2 GB, else 128 MB", () => {
+describe("analysis memory on a computer: 512 MB from 8 GB, 256 MB from 4 GB, else 128 MB", () => {
   it.each([
-    ["one byte from 3.32 GiB (counts as 4 GB)", Math.ceil(3.32 * GIB), 512],
-    ["one byte under 3.32 GiB", Math.floor(3.32 * GIB), 256],
-    ["one byte from 1.66 GiB (counts as 2 GB)", Math.ceil(1.66 * GIB), 256],
-    ["one byte under 1.66 GiB", Math.floor(1.66 * GIB), 128],
+    ["one byte from 6.64 GiB (counts as 8 GB)", Math.ceil(6.64 * GIB), 512],
+    ["one byte under 6.64 GiB", Math.floor(6.64 * GIB), 256],
+    ["one byte from 3.32 GiB (counts as 4 GB)", Math.ceil(3.32 * GIB), 256],
+    ["one byte under 3.32 GiB", Math.floor(3.32 * GIB), 128],
     ["memory that could not be read (0)", 0, 128],
-    ['a "4 GB" laptop (3,884,476 kB: 3.70 GiB)', 3_884_476 * KIB, 512],
-    ['a "4 GB" laptop with 256 MB for graphics (3.6 GiB)', 3.6 * GIB, 512],
-    ['a "4 GB" laptop with 512 MB for graphics (3.4 GiB)', 3.4 * GIB, 512],
-    ['a "3 GB" laptop (2.8 GiB)', 2.8 * GIB, 256],
-    ['a "2 GB" laptop (1,887,436 kB: 1.80 GiB)', 1_887_436 * KIB, 256],
-    ['a "2 GB" laptop reporting 1.70 GiB', 1.7 * GIB, 256],
-    ['a "1.5 GB" computer (1.4 GiB)', 1.4 * GIB, 128],
-    ['a "1 GB" computer (0.95 GiB)', 0.95 * GIB, 128],
+    ['a "2 GB" laptop (1,887,436 kB: 1.80 GiB)', 1_887_436 * KIB, 128],
+    ['a "3 GB" laptop (2.8 GiB)', 2.8 * GIB, 128],
+    ['a "4 GB" laptop (3,884,476 kB: 3.70 GiB)', 3_884_476 * KIB, 256],
+    ['a "4 GB" laptop with 512 MB for graphics (3.4 GiB)', 3.4 * GIB, 256],
     ['an "8 GB" laptop (7.6 GiB)', 7.6 * GIB, 512],
     ['a "16 GB" desktop (16,304,184 kB: 15.5 GiB)', 16_304_184 * KIB, 512],
     ["this development computer (131,252,836 kB: 125 GiB)", 131_252_836 * KIB, 512],
@@ -162,7 +161,7 @@ describe("analysis memory on a phone: 256 MB from 6 GB, 128 MB from 3 GB, else 6
     ['a "6 GB" phone (5.6 GiB)', 5.6 * GIB, 256],
     ['an "8 GB" phone (7.4 GiB)', 7.4 * GIB, 256],
     ['a "12 GB" phone (11.2 GiB)', 11.2 * GIB, 256],
-    ['a "4 GB" phone (3.6 GiB): a computer would get 512', 3.6 * GIB, 128],
+    ['a "4 GB" phone (3.6 GiB): a computer would get 256', 3.6 * GIB, 128],
     ["the owner's realme Note 70 (3.7 GiB)", 3.7 * GIB, 128],
     ['a "3 GB" phone (2.7 GiB)', 2.7 * GIB, 128],
     ['a "2 GB" phone (1,857,420 kB: 1.77 GiB)', 1_857_420 * KIB, 64],
@@ -174,7 +173,7 @@ describe("analysis memory on a phone: 256 MB from 6 GB, 128 MB from 3 GB, else 6
   });
 });
 
-/** [threads, Hash in MB] for analysis, the review, Learn, levels 1–7 and level 8. */
+/** [threads, Hash in MB] for analysis, Learn, levels 1–7 and level 8. */
 type Row = [number, number];
 
 describe("whole devices: what each engine gets", () => {
@@ -183,12 +182,11 @@ describe("whole devices: what each engine gets", () => {
     threads,
     memoryBytes,
   });
-  it.each<[string, SystemResources, Row, Row, Row, Row, Row]>([
-    // name, device, analysis, review, learn, levels 1–7, level 8
+  it.each<[string, SystemResources, Row, Row, Row, Row]>([
+    // name, device, analysis, learn, levels 1–7, level 8
     [
       "a 32-thread desktop with 64 GB",
       device("desktop", 32, 62.7 * GIB),
-      [16, 512],
       [4, 512],
       [1, 64],
       [2, 64],
@@ -197,7 +195,6 @@ describe("whole devices: what each engine gets", () => {
     [
       "the 24-thread development desktop",
       device("desktop", 24, 131_252_836 * KIB),
-      [12, 512],
       [4, 512],
       [1, 64],
       [2, 64],
@@ -206,7 +203,6 @@ describe("whole devices: what each engine gets", () => {
     [
       "a 20-thread desktop with 32 GB",
       device("desktop", 20, 31.2 * GIB),
-      [10, 512],
       [4, 512],
       [1, 64],
       [2, 64],
@@ -215,7 +211,6 @@ describe("whole devices: what each engine gets", () => {
     [
       "a 16-thread laptop with 16 GB",
       device("desktop", 16, 16_304_184 * KIB),
-      [8, 512],
       [4, 512],
       [1, 64],
       [2, 64],
@@ -224,144 +219,66 @@ describe("whole devices: what each engine gets", () => {
     [
       "a 10-thread laptop with 16 GB",
       device("desktop", 10, 15.5 * GIB),
-      [5, 512],
       [4, 512],
       [1, 64],
       [2, 64],
       [3, 256],
     ],
-    [
-      "an 8-thread laptop with 8 GB",
-      device("desktop", 8, 7.6 * GIB),
-      [4, 512],
-      [4, 512],
-      [1, 64],
-      [2, 64],
-      [2, 256],
-    ],
+    ["an 8-thread laptop with 8 GB", device("desktop", 8, 7.6 * GIB), [4, 512], [1, 64], [2, 64], [2, 256]],
     [
       "a 4-thread laptop with 4 GB",
       device("desktop", 4, 3_884_476 * KIB),
-      [4, 512],
-      [4, 512],
-      [1, 64],
-      [2, 64],
       [2, 256],
-    ],
-    [
-      "a 3-thread laptop with 3 GB",
-      device("desktop", 3, 2.8 * GIB),
-      [3, 256],
-      [3, 256],
       [1, 64],
       [2, 64],
       [2, 128],
     ],
+    ["a 3-thread laptop with 3 GB", device("desktop", 3, 2.8 * GIB), [1, 128], [1, 64], [2, 64], [2, 64]],
     [
       "a 2-thread laptop with 2 GB",
       device("desktop", 2, 1_887_436 * KIB),
-      [2, 256],
-      [2, 256],
+      [1, 128],
       [1, 64],
       [2, 64],
-      [2, 128],
+      [2, 64],
     ],
     [
       "a desktop limited to one CPU (taskset -c 0)",
       device("desktop", 1, 15.5 * GIB),
       [1, 512],
-      [1, 512],
       [1, 64],
       [1, 64],
       [1, 256],
     ],
-    [
-      "an 8-core phone with 8 GB",
-      device("android", 8, 7.4 * GIB),
-      [4, 256],
-      [4, 256],
-      [1, 64],
-      [2, 64],
-      [2, 128],
-    ],
-    [
-      "an 8-core phone with 6 GB",
-      device("android", 8, 5.35 * GIB),
-      [4, 256],
-      [4, 256],
-      [1, 64],
-      [2, 64],
-      [2, 128],
-    ],
+    ["an 8-core phone with 8 GB", device("android", 8, 7.4 * GIB), [4, 256], [1, 64], [2, 64], [2, 128]],
+    ["an 8-core phone with 6 GB", device("android", 8, 5.35 * GIB), [4, 256], [1, 64], [2, 64], [2, 128]],
     [
       "the owner's realme Note 70 (8 cores, 3.7 GiB)",
       device("android", 8, 3.7 * GIB),
       [4, 128],
-      [4, 128],
       [1, 64],
       [2, 64],
       [2, 64],
     ],
-    [
-      "a 7-core phone with 4 GB",
-      device("android", 7, 3.6 * GIB),
-      [4, 128],
-      [4, 128],
-      [1, 64],
-      [2, 64],
-      [2, 64],
-    ],
-    [
-      "a 6-core phone with 3 GB",
-      device("android", 6, 2.7 * GIB),
-      [4, 128],
-      [4, 128],
-      [1, 64],
-      [2, 64],
-      [2, 64],
-    ],
+    ["a 7-core phone with 4 GB", device("android", 7, 3.6 * GIB), [4, 128], [1, 64], [2, 64], [2, 64]],
+    ["an 8-core phone with 3 GB", device("android", 8, 2.7 * GIB), [2, 128], [1, 64], [2, 64], [2, 64]],
     // Half of analysis's 64 MB would be 32: level 8 never gets less than levels 1–7's 64 MB.
-    [
-      "a 4-core phone with 2 GB",
-      device("android", 4, 1.77 * GIB),
-      [2, 64],
-      [2, 64],
-      [1, 64],
-      [2, 64],
-      [2, 64],
-    ],
-    [
-      "a 3-core phone with 1 GB",
-      device("android", 3, 0.9 * GIB),
-      [1, 64],
-      [1, 64],
-      [1, 64],
-      [1, 64],
-      [1, 64],
-    ],
-    [
-      "a computer that could not say (UNKNOWN_SYSTEM)",
-      UNKNOWN_SYSTEM,
-      [1, 128],
-      [1, 128],
-      [1, 64],
-      [1, 64],
-      [1, 64],
-    ],
-  ])("%s", (_, system, analysis, review, learn, opponent, maximum) => {
+    ["a 4-core phone with 2 GB", device("android", 4, 1.77 * GIB), [2, 64], [1, 64], [2, 64], [2, 64]],
+    ["a 3-core phone with 1 GB", device("android", 3, 0.9 * GIB), [1, 64], [1, 64], [1, 64], [1, 64]],
+    ["a computer that could not say (UNKNOWN_SYSTEM)", UNKNOWN_SYSTEM, [1, 128], [1, 64], [1, 64], [1, 64]],
+  ])("%s", (_, system, analysis, learn, opponent, maximum) => {
     const got = (use: EngineUse): Row => {
       const s = engineSizes(system, use);
       return [s.threads, s.hashMb];
     };
     expect(got("analysis"), "analysis").toEqual(analysis);
-    expect(got("review"), "the review").toEqual(review);
     expect(got("learn"), "Learn").toEqual(learn);
     expect(got("opponent"), "levels 1–7").toEqual(opponent);
     expect(got("maximumOpponent"), "level 8").toEqual(maximum);
   });
 
   it("every use is in the table, and the log names them all", () => {
-    expect([...ENGINE_USES].sort()).toEqual(["analysis", "learn", "maximumOpponent", "opponent", "review"]);
+    expect([...ENGINE_USES].sort()).toEqual(["analysis", "learn", "maximumOpponent", "opponent"]);
   });
 });
 
@@ -384,28 +301,21 @@ describe("on every device, whatever it reports", () => {
     }
   });
 
-  it("no engine gets more threads than analysis, the review at most 4, levels 1–7 at most 2", () => {
+  it("analysis at most 4 threads; levels 1–7 2, or 1 if the device can spare only one; level 8 those of levels 1–7 on a phone, 2 to 8 on a computer and never more than it has", () => {
     for (const system of systems) {
-      const at = (use: EngineUse): EngineSizes => engineSizes(system, use);
-      const analysis = at("analysis").threads;
+      const at = (use: EngineUse): number => engineSizes(system, use).threads;
       const here = where(system);
-      expect(at("review").threads, here).toBe(Math.min(4, analysis));
-      expect(at("opponent").threads, here).toBe(Math.min(2, analysis));
-      expect(at("maximumOpponent").threads, here).toBeLessThanOrEqual(analysis);
-      expect(at("maximumOpponent").threads, here).toBeGreaterThanOrEqual(Math.min(2, analysis));
-      expect(at("maximumOpponent").threads, here).toBe(
-        Math.min(analysis, Math.max(2, Math.ceil(analysis / 2))),
+      expect(at("analysis"), here).toBeLessThanOrEqual(4);
+      // One thread is all that a one-thread computer, or a phone of up to 3 threads, can spare.
+      expect(at("opponent"), here).toBe(system.threads <= (system.platform === "android" ? 3 : 1) ? 1 : 2);
+      expect(at("maximumOpponent"), here).toBeGreaterThanOrEqual(at("opponent"));
+      expect(at("maximumOpponent"), here).toBeLessThanOrEqual(
+        system.platform === "android" ? at("opponent") : Math.min(8, system.threads),
       );
-      // A phone's analysis has at most 4 threads (a computer's 16), so level 8 searches on
-      // levels 1–7's threads there.
-      expect(analysis, here).toBeLessThanOrEqual(system.platform === "android" ? 4 : 16);
-      if (system.platform === "android") {
-        expect(at("maximumOpponent").threads, here).toBe(at("opponent").threads);
-      }
     }
   });
 
-  it("memory: the review has analysis's, levels 1–7 always 64 MB, level 8 half of analysis's but never less than 64 MB; never more on less memory", () => {
+  it("memory: levels 1–7 always 64 MB, level 8 half of analysis's but never less than 64 MB; never more on less memory", () => {
     for (const platform of ["desktop", "android"] as const) {
       let before = 0;
       for (const memoryBytes of memories) {
@@ -413,7 +323,6 @@ describe("on every device, whatever it reports", () => {
         const analysis = at("analysis");
         expect(analysis).toBeGreaterThanOrEqual(before);
         before = analysis;
-        expect(at("review")).toBe(analysis);
         expect(at("maximumOpponent")).toBe(Math.max(64, analysis / 2));
         expect(at("maximumOpponent")).toBeGreaterThanOrEqual(at("opponent"));
         expect(at("opponent")).toBe(64);
@@ -530,7 +439,6 @@ describe("this computer, as the app reports it", () => {
     const { calls } = mockCommands({ systemResources: () => phone });
     expect(await systemResources()).toEqual(phone);
     expect(await loadEngineSizes("analysis")).toEqual({ threads: 4, hashMb: 256 });
-    expect(await loadEngineSizes("review")).toEqual({ threads: 4, hashMb: 256 });
     expect(await loadEngineSizes("learn")).toEqual({ threads: 1, hashMb: 64 });
     expect(await loadEngineSizes("opponent")).toEqual({ threads: 2, hashMb: 64 });
     expect(await loadEngineSizes("maximumOpponent")).toEqual({ threads: 2, hashMb: 128 });
@@ -538,8 +446,7 @@ describe("this computer, as the app reports it", () => {
     expect(vi.mocked(log)).toHaveBeenCalledWith(
       "info",
       "android: 8 threads, 5.3 GiB of memory; engines get: analysis 4 threads and 256 MB, " +
-        "review 4 threads and 256 MB, learn 1 threads and 64 MB, opponent 2 threads and 64 MB, " +
-        "maximumOpponent 2 threads and 128 MB",
+        "learn 1 threads and 64 MB, opponent 2 threads and 64 MB, maximumOpponent 2 threads and 128 MB",
     );
   });
 
@@ -563,7 +470,6 @@ describe("this computer, as the app reports it", () => {
       expect(fresh.UNKNOWN_SYSTEM).toEqual({ platform, threads: 1, memoryBytes: 0 });
       expect(await fresh.systemResources()).toEqual(fresh.UNKNOWN_SYSTEM);
       expect(await fresh.loadEngineSizes("analysis")).toEqual({ threads: 1, hashMb: analysisMb });
-      expect(await fresh.loadEngineSizes("review")).toEqual({ threads: 1, hashMb: analysisMb });
       expect(await fresh.loadEngineSizes("learn")).toEqual({ threads: 1, hashMb: 64 });
       expect(await fresh.loadEngineSizes("opponent")).toEqual({ threads: 1, hashMb: 64 });
       expect(await fresh.loadEngineSizes("maximumOpponent")).toEqual({ threads: 1, hashMb: 64 });
@@ -582,7 +488,7 @@ describe("this computer, as the app reports it", () => {
 describe.skipIf(!stockfishAvailable)("the real Stockfish 19", () => {
   const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-  it("takes the biggest sizes (16 threads, 512 MB), says it uses those threads, and searches", async () => {
+  it("takes the biggest sizes (level 8's 8 threads, analysis's 512 MB), says it uses those threads, and searches", async () => {
     const said: string[] = [];
     const connection = await EngineConnection.connect(new NodeTransport(), {
       onLog: (entry) => {
@@ -590,9 +496,9 @@ describe.skipIf(!stockfishAvailable)("the real Stockfish 19", () => {
       },
     });
     onTestFinished(() => connection.close());
-    await applySizes(connection, { threads: 16, hashMb: 512 });
+    await applySizes(connection, { threads: 8, hashMb: 512 });
     // Stockfish exits on a value outside an option's range: it is still here, and says so.
-    expect(said).toContain("info string Using 16 threads");
+    expect(said).toContain("info string Using 8 threads");
     expect(await connection.bestMove({ startFen: START, moves: [], limits: { depth: 10 } })).toMatch(
       /^[a-h][1-8][a-h][1-8]$/,
     );

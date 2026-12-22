@@ -81,7 +81,9 @@ impl PageLoads {
         // Nothing would stop the old page's engines (its time limit went with
         // it): they would search until the app closes. The new page starts its
         // own. The first page has none yet; an engine the app started itself
-        // (the update test's, at start-up) is kept.
+        // (the update test's, at start-up) is kept. An engine still starting at
+        // this instant is missed: nobody can send it a search, so it sits idle
+        // (measured: no CPU, about 52 MB) until the app closes.
         if !first {
             sessions.stop_all();
         }

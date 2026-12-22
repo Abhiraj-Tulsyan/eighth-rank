@@ -38,10 +38,8 @@ export const HINT_MIN_DEPTH = 12;
  * device (the owner's decision, 2026-12-21): 20 seconds on a phone, a minute
  * on a computer. A search that has not reached its depth by then is stopped
  * and its deepest lines are kept: `finished`, not `reached`, and `timeUp`.
- * Most searches end long before (depth 22 on a computer in about a second);
- * some positions take Stockfish far longer on many threads: a drawn fortress
- * (8/5k2/7P/8/8/3B4/5K2/8 w) to depth 22 took 0.29 s on one thread, 52 s on
- * 8 and over a minute on 12 (owner's measurements, 2026-12-21).
+ * Most searches end long before (depth 15 on a computer in under a second); a
+ * hard position, a deeper setting or a slow computer can take far longer.
  */
 export const TIME_LIMIT_MS: Readonly<Record<Platform, number>> = { android: 20_000, desktop: 60_000 };
 
@@ -277,7 +275,9 @@ function targetFor(
     depth,
     target: {
       independent,
-      key: `${independent}|${multiPv}|${depth}|${startFen}|${moves.join(" ")}`,
+      // Each game has its own search, even of the same position: its evaluations and its time
+      // limit start again. A board with its own depth (Sessions) does not follow the game.
+      key: `${independent ? "own depth" : useGameStore.getState().gameSerial}|${multiPv}|${depth}|${startFen}|${moves.join(" ")}`,
       fen,
       startFen,
       moves,
@@ -441,7 +441,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
   }
 
   /**
-   * Closes an engine at once, without waiting for it: one that ignored a stop (what it
+   * Closes an engine at once, without waiting for it: one that no longer answers (what it
    * found stays; a new one starts when needed), or the service's when it stops.
    */
   function drop(c: EngineConnection): void {
@@ -519,7 +519,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     const engine = deps.engine();
     if (!engine) return;
     if (connectedEngine !== null && connectedEngine !== engine.id) await closeEngine(); // another engine was chosen
-    const shownKey = want.target?.key ?? "game over";
+    const shownKey = want.target?.key ?? `${useGameStore.getState().gameSerial}|game over`;
     // Once the shown position is done, positions skipped by quick steps get their search.
     const pending = finishedKey === shownKey ? unsettledPosition(searchedForMarks) : null;
     if (!connection) {
@@ -619,8 +619,8 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     // reached the chosen depth (other lines may be one shallower) may
     // settle a grade below the normal judging depth.
     const atDepth = () => (lines[0]?.depth ?? 0) >= depth;
-    /** Set when the time limit ended it before its depth: the game it ended in (gameSerial). */
-    let cutIn: number | null = null;
+    /** The time limit ended it before its depth. */
+    let cut = false;
     const shown: Search = search(
       connection,
       target.key,
@@ -634,7 +634,7 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       },
       () => {
         if (atDepth()) return;
-        cutIn = lastSerial;
+        cut = true;
         // Not searched again for a mark in this game, even if the reader moves on before the
         // engine answers the stop. A board with its own depth (Sessions) gives no marks.
         if (!target.independent) searchedForMarks.add(positionKey(target.fen));
@@ -644,19 +644,11 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
     void shown.done.then(
       () => {
         if (stopped || running !== shown) return;
-        // A new game began between the time limit and the engine's answer: the time's up was
-        // the last game's, and the new game's position is searched again (by a new engine if
-        // this one ignored the stop and was closed). A board with its own depth (Sessions):
-        // its search stands.
-        if (cutIn !== null && cutIn !== lastSerial && !target.independent) {
-          running = null;
-          void reconcile();
-          return;
-        }
         const best = lines[0];
         const reached = atDepth();
         if (best && reached && !target.independent) recordEval(target.fen, turn, best, true);
-        set({ finished: true, reached, timeUp: cutIn !== null ? { limitMs, depth } : null });
+        set({ finished: true, reached, timeUp: cut ? { limitMs, depth } : null });
+        running = null;
         finishedKey = target.key;
         void reconcile();
       },
@@ -717,16 +709,17 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
       return;
     }
     busy = true;
-    try {
-      do {
-        again = false;
+    do {
+      again = false;
+      try {
         await step();
-      } while (again);
-    } catch (err) {
-      set({ status: "error", error: errorMessage(err) });
-    } finally {
-      busy = false;
-    }
+      } catch (err) {
+        // An engine that stopped answering is not left running; the next change starts a new one.
+        if (connection) drop(connection);
+        set({ status: "error", error: errorMessage(err) });
+      }
+    } while (again);
+    busy = false;
   }
 
   const unsubscribers = [
@@ -735,13 +728,6 @@ export function startAnalysis(deps: AnalysisDeps): () => void {
         lastSerial = s.gameSerial;
         set({ evals: {}, judgements: {} }); // a different game
         searchedForMarks.clear();
-        // The new game may start on the position whose search just finished (or the time
-        // limit ended): it is searched again, or 1.e4 would get no mark, its evaluation
-        // gone. A board with its own depth (Sessions) records none: its search stands.
-        if (useAnalysisStore.getState().board?.depth === undefined && finishedKey !== null) {
-          if (running?.key === finishedKey) running = null; // it has ended
-          finishedKey = null;
-        }
       }
       if (s.game === lastGame) return;
       lastGame = s.game;

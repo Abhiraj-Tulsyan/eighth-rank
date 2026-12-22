@@ -92,15 +92,32 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   different scores and best moves, never different rules. `moveQuality.ts`
   imports no engine code (only the score type and the winning-chance curve);
   `engineBoundaries.test.ts` fails if it ever does.
-- **Each engine gets threads and memory by its use** (`engine/resources.ts`):
-  the device's threads and memory decide them (analysis on a computer: up to
-  16 threads and 512 MB), sent when the engine starts. The phone's numbers are
-  in [android.md](android.md). The threads are those Rust's
-  `available_parallelism` reports (`src-tauri/src/system.rs`): on Linux and
-  Android the processors the app may run on (its affinity, as `taskset` sets
-  it, a container's CPU set or CPU quota); on Windows and macOS the computer's
-  logical processors (on Windows those of one processor group, at most 64),
-  whatever the app's affinity or job object allows.
+- **Each engine gets threads and memory by its use** (`engine/resources.ts`),
+  from what the device has, sent when the engine starts. Phones and Learn are
+  in [android.md](android.md). On a computer:
+  - Analysis and the My puzzles review: half of its threads, rounded down, at
+    least 1 and at most 4 (as in 0.9.6), and a `Hash` of 512 MB from 8 GB of
+    memory, 256 MB from 4 GB, else 128 MB. They search to a fixed depth (Analysis
+    to the setting: 15 at first, 5 to 28), where
+    more threads do more work for the same depth, on average no sooner, and
+    can get a simple endgame stuck. Measured on 2026-12-22 (Core Ultra 9 285K,
+    nine positions, depth 22, 3 lines): 0.98 s on 1 thread, 1.05 s on 2 and
+    1.38 s on 4 (geometric means); the slowest position took 2.4 s, 6.5 s and
+    18 s. Half also leaves the computer opponent room while both search: on 4
+    threads, with 2 for analysis the opponent searched 2.7 million positions
+    in its 1.5 s and analysis took 1.2 s; with 4, 2.2 million and 1.7 s.
+  - Levels 1–7: 2 threads (1 if it has only 1) and 64 MB. They think for under
+    a second.
+  - Level 8 (Maximum): a quarter of its threads, at least 2 (never more than
+    it has) and at most 8, and half of Analysis's `Hash`. It thinks for a
+    fixed time, where more threads help.
+
+  The threads are those Rust's `available_parallelism` reports
+  (`src-tauri/src/system.rs`): on Linux and Android the processors the app may
+  run on (its affinity, as `taskset` sets it, a container's CPU set or CPU
+  quota); on Windows and macOS the computer's logical processors (on Windows
+  those of one processor group, at most 64), whatever the app's affinity or
+  job object allows.
 - **Engines run below the app** (`ENGINE_NICE` and `windows_engine_priority`
   in `src-tauri/src/engine/mod.rs`), set as each engine starts. An engine is
   only ever lowered: an app that already runs lower (started with
@@ -126,7 +143,7 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   before the chosen depth keeps its lines: it is `finished` but not
   `reached`, and `timeUp` holds the limit and the chosen depth for the engine
   lines ("Time's up (1 minute) · depth 19 of 22" in their heading; on a
-  phone "Time's up · 19/22" at the end of the first line, where the heading
+  phone "Time's up · 12/15" at the end of the first line, where the heading
   is hidden or too narrow). It gives no final evaluation, so a move is
   marked from it only if it got to the judging depth, and that position is
   not searched again for a mark (no mark rather than a wrong one), even if
@@ -139,14 +156,20 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   the analysis starts (Analysis opened, the app back on the screen, the
   engine's help turned on in a game). A board with its own depth (Sessions)
   keeps none: its positions are still searched for the Analysis board's
-  marks. A new game also forgets the ended search of the position shown
-  (unless the board has its own depth), so a game that starts on the position
-  just searched searches it again and its first move gets a mark. So does a
-  game that starts while the time limit's stop is still being answered: that
-  time's up was the last game's and is not shown. A hint shows its best line
-  once the search has ended (a hint needs depth 12 only while a search runs).
+  marks. Each game has its own search, even of the same position (unless the
+  board has its own depth): a game that starts on the position just searched,
+  or still being searched, searches it again with its own time limit, so its
+  first move gets a mark and the last game's time's up is not shown. A hint
+  shows its best line once the search has ended (a hint needs depth 12 only
+  while a search runs).
   An engine that has not ended its search `STOP_GRACE_MS` (5 s) after a stop
   is closed; its lines stay, and a new engine starts when something needs one.
+  One that does not answer within 10 s while its number of lines is set is
+  closed too, with the error shown until the next position starts a new one.
+  Stockfish's developers know searches that get stuck and advise a time limit
+  ([5023](https://github.com/official-stockfish/Stockfish/issues/5023),
+  [6369](https://github.com/official-stockfish/Stockfish/issues/6369),
+  [7003](https://github.com/official-stockfish/Stockfish/issues/7003)).
   The next search waits until the stop is written and the search has answered,
   at most the same grace, so a stop written late cannot end the next search
   (each line is written apart) and a write that never completes holds nothing

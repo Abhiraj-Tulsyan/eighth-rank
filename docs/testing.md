@@ -920,13 +920,12 @@ working if the UCI library is ever replaced.
    the last game's time's up, so 1.e4 gets its mark (on the computer's Play
    page and the phone's), while a board with its own depth (Sessions) is not
    searched again and keeps its time's up. `e2e/analysis.spec.ts` checks the
-   page in both browsers with
-   Playwright's clock and an engine that finds one depth every N ms
-   (`?engine=deep&depthMs=N`): "Time's up (1 minute) · depth 15 of 22", "Time's
-   up: the engine found no line.", no time's up for a search that ends in time
-   (at depth 25 too), and the hint, which gives the best line found or "Time's
-   up: no move found.". The engine lines, the Play page, the phone and
-   Sessions have their own text tests (`EngineLines.test.tsx`,
+   page in both browsers with Playwright's clock and an engine that finds one
+   depth every N ms (`?engine=deep&depthMs=N`): "Time's up (1 minute) · depth 13
+   of 15", "Time's up: the engine found no line.", no time's up for a search
+   that ends in time (at depth 25 too), and the hint, which gives the best line
+   found or "Time's up: no move found.". The engine lines, the Play page, the
+   phone and Sessions have their own text tests (`EngineLines.test.tsx`,
    `PlayPage.test.tsx`, `AndroidApp.test.tsx`, `SessionsPage.test.tsx`).
    A phone says it in short at the end of the first line ("Time's up · 6/9"):
    `e2e/android/timeUp.spec.ts` (the phone app, see
@@ -945,17 +944,17 @@ working if the UCI library is ever replaced.
    `realEngineTimeLimit.test.ts` runs the real Stockfish at this computer's
    analysis sizes, with shorter limits so that the file takes about 20 s (the
    rule is the same at any length). A middlegame (the Queen's Gambit Declined,
-   Orthodox Defence, after 6.Nf3) to depth 40 with a 5 s limit is stopped on
-   any computer (the 24-thread development desktop reached depth 27-29 in
-   5 s): after at least 5 s and under 10 s, `timeUp` with the limit and
-   depth 40, not reached, no final evaluation, its two lines kept (the best at
-   depth 10 to 39), and the engine at rest: `stop` sent after `go depth 40`,
-   answered with a `bestmove`, and the engine still open for the next
-   position. Mutation checks (2026-12-21): a limit that never ends, an engine
-   killed at the time's up instead of stopped, and a limit a tenth as long
-   each fail it. The wrong-bishop fortress to depth 22 with a 15 s limit ends
-   within it with its lines and a draw score, and gives a final evaluation
-   only if it reached depth 22, as GitHub's 4-thread runners do.
+   Orthodox Defence, after 6.Nf3) to depth 40 (past the setting's 28, so the
+   limit always comes first) with a 5 s limit is stopped on any computer (the
+   development desktop reached depth 27-31 in 5 s on analysis's 4 threads): after at least 5 s and under 10 s, `timeUp` with the
+   limit and depth 40, not reached, no final evaluation, its two lines kept
+   (the best at depth 10 to 39), and the engine at rest: `stop` sent after
+   `go depth 40`, answered with a `bestmove`, and the engine still open for
+   the next position. Mutation checks (2026-12-21): a limit that never ends, an
+   engine killed at the time's up instead of stopped, and a limit a tenth as
+   long each fail it. The wrong-bishop fortress to depth 22 with a 15 s limit
+   ends within it with its lines and a draw score, and gives a final evaluation
+   only if it reached depth 22, as 4 threads mostly do.
 
 10. **The engines' sizes in the real app** (`e2e-app/engineSizes.test.ts`,
     Linux: it reads `/proc`). The built app's own Stockfish processes, found
@@ -970,12 +969,11 @@ working if the UCI library is ever replaced.
     is set, so its private memory (`RssAnon`; the network is in shared
     memory) is the same Stockfish started alone at those threads with a 1 MB
     table, plus the rest of the table, within 16 MB + 3 MB per search thread
-    (huge pages: a process that gets small pages instead holds up to 43 MB
-    less at 16 threads): Stockfish's default 16 MB, half the table or twice
-    it fail even at Learn's 64 MB. Mutation
-    checks (2026-12-21): analysis's sizes not sent (3 threads, 50.7 MB instead
-    of 14 and about 870), engines left at nice 0, and Learn at 128 MB
-    (162.8 MB, at most 123.5 allowed) each fail it.
+    (huge pages: a process that gets small pages instead holds up to 24 MB
+    less at 8 threads, the most the app uses): Stockfish's default 16 MB, half
+    the table or twice it fail even at Learn's 64 MB. Mutation checks
+    (2026-12-21): analysis's sizes not sent, engines left at nice 0, and Learn
+    at 128 MB each fail it.
 
 11. **The engines' sizes and priority, below the real app.**
     - `src/engine/resources.test.ts`: the owner's rules for every use on
@@ -983,8 +981,9 @@ working if the UCI library is ever replaced.
       device sold with N GB reports (from 0.83 × N GiB); the options sent
       (only spin options named Threads and Hash, in any case, Threads first,
       within the range the engine announces); and the real Stockfish, which
-      takes the biggest sizes (16 threads, 512 MB) and plays at levels 1, 4
-      and 8 with each one's sizes, saying it uses those threads.
+      takes the biggest sizes (level 8's 8 threads, analysis's 512 MB) and
+      plays at levels 1, 4 and 8 with each one's sizes, saying it uses those
+      threads.
     - `src/features/play/computerOpponent.test.ts`: each level's sizes, with
       its own strength, sent before its `ucinewgame`; sent again only when a
       game's level needs other sizes, never within a game; a new engine (the

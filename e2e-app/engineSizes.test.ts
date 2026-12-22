@@ -35,16 +35,16 @@
  *   is lower (engines are only ever lowered, never above the app: owner, 2026-12-21;
  *   ENGINE_NICE in src-tauri/src/engine/mod.rs).
  *
- * The expected threads and memory are the owner's rules (2026-12-21), written out here, not taken
- * from resources.ts: on a computer, analysis gets every thread the app may use up to 4, above
- * that half (rounded down), at least 4 and at most 16; and 512 MB from a computer sold with 4 GB,
- * 256 MB from 2 GB, else 128 MB. A computer reports less memory than it is sold with (firmware
- * and the kernel keep some): it counts as sold with N GB from 0.83 × N GiB. Learn gets 1 thread
- * and 64 MB on every device; the computer opponent at levels 1–7 2 threads (fewer if analysis has
- * fewer) and 64 MB; at level 8 (Maximum) half analysis's threads rounded up, at least 2 and never
- * more than analysis's, and half its memory, never less than 64 MB. The threads the app may use
- * and the computer's memory are read here as the app reads them: the threads this process may
- * run on (availableParallelism) and MemTotal (totalmem).
+ * The expected threads and memory are the owner's rules (2026-12-21, changed 2026-12-22), written
+ * out here, not taken from resources.ts: on a computer, analysis gets half of the threads the app
+ * may use, rounded down, at least 1 and at most 4; and 512 MB from a computer sold with 8 GB,
+ * 256 MB from 4 GB, else 128 MB. A computer reports less memory than it is sold with (firmware and
+ * the kernel keep some): it counts as sold with N GB from 0.83 × N GiB. Learn gets 1 thread and
+ * 64 MB on every device; the computer opponent at levels 1–7 2 threads (never more than there are)
+ * and 64 MB; at level 8 (Maximum) a quarter of the threads the app may use, rounded, at least 2, at
+ * most 8 and never more than there are, and half analysis's memory, never less than 64 MB. The
+ * threads the app may use and the computer's memory are read here as the app reads them: the
+ * threads this process may run on (availableParallelism) and MemTotal (totalmem).
  *
  * With E2E_APP_SHOTS=<folder> the analysis test also saves the page with its engine lines there.
  */
@@ -89,24 +89,23 @@ interface Sizes {
 
 /** Analysis's threads and memory on this computer, by the owner's rules (see above). */
 function analysisSizes(): Sizes {
-  const usable = availableParallelism();
-  const threads = usable <= 4 ? usable : Math.min(16, Math.max(4, Math.floor(usable / 2)));
+  const threads = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
   const soldWith = (gb: number) => totalmem() >= 0.83 * gb * GIB;
-  const hashMb = soldWith(4) ? 512 : soldWith(2) ? 256 : 128;
+  const hashMb = soldWith(8) ? 512 : soldWith(4) ? 256 : 128;
   return { threads, hashMb };
 }
 
 const LEARN: Sizes = { threads: 1, hashMb: 64 };
 
 function opponentSizes(): Sizes {
-  return { threads: Math.min(2, analysisSizes().threads), hashMb: 64 };
+  return { threads: Math.min(2, availableParallelism()), hashMb: 64 };
 }
 
 function maximumSizes(): Sizes {
-  const analysis = analysisSizes();
+  const usable = availableParallelism();
   return {
-    threads: Math.min(analysis.threads, Math.max(2, Math.ceil(analysis.threads / 2))),
-    hashMb: Math.max(64, analysis.hashMb / 2),
+    threads: Math.min(usable, Math.max(2, Math.min(8, Math.round(usable / 4)))),
+    hashMb: Math.max(64, analysisSizes().hashMb / 2),
   };
 }
 

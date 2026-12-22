@@ -83,9 +83,8 @@ async function analyse(fen: string, depth: number, limitMs: number) {
 /**
  * The Queen's Gambit Declined, Orthodox Defence, after 1.d4 d5 2.c4 e6 3.Nc3
  * Nf6 4.Bg5 Be7 5.e3 O-O 6.Nf3: a middlegame no computer searches to depth 40
- * within 5 s. In 5 s the 24-thread development desktop reached depth 27-29
- * (with 12 threads and with 4), and each depth takes longer than the one
- * before (2026-12-21).
+ * within 5 s. In 5 s the development desktop reached depth 27-31 on
+ * analysis's 4 threads, and each depth takes longer than the one before.
  */
 const MIDDLEGAME = "rnbq1rk1/ppp1bppp/4pn2/3p2B1/2PP4/2N1PN2/PP3PPP/R2QKB1R b KQ - 2 6";
 const MIDDLEGAME_LIMIT_MS = 5_000;
@@ -123,11 +122,10 @@ it.skipIf(!stockfishAvailable)(
  * The wrong-bishop fortress: White Kf2, Bd3, Ph6, Black Kf7. A draw: the
  * promotion square h8 is a dark corner and the bishop on d3 is light-squared,
  * so it can never control h8 (the wrong bishop), and Black's king holds the
- * corner. Searched to the default depth 22 it took 0.29 s on one thread, 4.1 s
- * on 4, 52 s on 8 and over a minute on 12 (the owner's measurements,
- * 2026-12-21; GitHub's 4-thread runners reach it in 1-4 s). Whatever this
- * computer is, the shown search ends within the time limit, with its lines; a
- * final evaluation only if it did reach depth 22.
+ * corner. On 4 threads depth 22 took 1-14 s on the development
+ * desktop and 1-4 s on GitHub's 4-thread runners (where analysis now gets 2).
+ * Whatever this computer is, the shown search ends within the time limit, with
+ * its lines; a final evaluation only if it did reach depth 22.
  */
 const FORTRESS = "8/5k2/7P/8/8/3B4/5K2/8 w - - 0 1";
 const FORTRESS_LIMIT_MS = 15_000;
@@ -142,9 +140,9 @@ it.skipIf(!stockfishAvailable)(
     expect(lines).toHaveLength(2);
     const [best] = lines;
     expect(best?.pv.length).toBeGreaterThan(0);
-    // Deep enough to be worth showing, even when stopped: on the 24-thread development desktop
-    // (12 threads, two lines) depth 12 was done 4-8 s in, depth 13 about 13 s in. What
-    // Stockfish reports after a stop (the next depth, with the last one's scores) is not shown.
+    // Deep enough to be worth showing, even when stopped (depth 12 was done within about a second
+    // on the development desktop). What Stockfish reports after a stop (the next depth, with the
+    // last one's scores) is not shown.
     expect(best?.depth).toBeGreaterThanOrEqual(10);
     // A draw: White is not winning (the engine's drifting score stays far from a won ending).
     expect(best?.score.kind).toBe("cp");

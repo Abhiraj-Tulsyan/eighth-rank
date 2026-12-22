@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(unix)]
+use rustix::process::{Pid, getpriority_process, setpriority_process};
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -25,17 +27,18 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const QUIT_GRACE: Duration = Duration::from_millis(1000);
 const EXIT_POLL: Duration = Duration::from_millis(25);
 
-/// Every engine runs at a lower priority than the app, so the board, clocks
-/// and sounds stay smooth while the engine keeps all its threads busy (owner,
-/// 2026-12-21). On Linux, macOS and Android this is the nice value (0 normal,
-/// 19 lowest): [`DESKTOP_NICE`], or [`ANDROID_NICE`] on a phone, given only
-/// to an engine that would otherwise run higher ([`engine_nice`]). Linux and
-/// Android run every thread by it. macOS records it for the process, but a
-/// thread with a QoS class runs at its class's priority and nice does not
-/// change it (XNU, thread_recompute_priority): Stockfish's search threads,
-/// pthreads made with the default attributes, have the "legacy" class,
-/// priority 31 at any nice value, the same as the app's own threads made that
-/// way. The app's main thread is above them all, at user-interactive QoS (46).
+/// Every engine is set to a lower priority than the app's, never a higher one,
+/// so the board, clocks and sounds stay smooth while the engine keeps all its
+/// threads busy (owner, 2026-12-21). On Linux, macOS and Android this is the
+/// nice value (0 normal, 19 lowest): [`DESKTOP_NICE`], or [`ANDROID_NICE`] on a
+/// phone, given only to an engine that would otherwise run higher
+/// ([`engine_nice`]). Linux and Android run every thread by it. macOS records
+/// it for the process, but a thread with a QoS class runs at its class's
+/// priority and nice does not change it (XNU, thread_recompute_priority):
+/// Stockfish's search threads, pthreads made with the default attributes, have
+/// the "legacy" class, priority 31 at any nice value, the same as the app's own
+/// threads made that way. The app's main thread is above them all, at
+/// user-interactive QoS (46).
 #[cfg(unix)]
 pub const ENGINE_NICE: i32 = if cfg!(target_os = "android") {
     ANDROID_NICE
@@ -67,14 +70,26 @@ fn engine_nice(current: i32, target: i32) -> Option<i32> {
     (current < target).then_some(target)
 }
 
-/// What a new engine does before its own code runs: `get` reads its nice
-/// value, and `set` is asked for `target` only where [`engine_nice`] lowers
-/// it. Nothing is set when the value cannot be read.
+/// Lowers a new engine: `get` reads its nice value, and `set` is asked for
+/// `target` only where [`engine_nice`] lowers it. Nothing is set when the
+/// value cannot be read.
 #[cfg(any(unix, test))]
 fn lower_to(target: i32, get: impl FnOnce() -> Option<i32>, set: impl FnOnce(i32)) {
     if let Some(nice) = get().and_then(|current| engine_nice(current, target)) {
         set(nice);
     }
+}
+
+/// [`lower_to`] for the process `pid`, or the calling one (`None`).
+#[cfg(unix)]
+fn lower(pid: Option<Pid>) {
+    lower_to(
+        ENGINE_NICE,
+        || getpriority_process(pid).ok(),
+        |nice| {
+            let _ = setpriority_process(pid, nice);
+        },
+    );
 }
 
 /// Windows' priority classes (winbase.h), as CreateProcess takes them and
@@ -191,28 +206,21 @@ impl EngineSessions {
         let priority = windows_engine_priority(win32::app_priority_class());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW | priority.class);
-        // In the new process, before the engine's own code runs: on Linux and
-        // Android the nice value belongs to each thread and a new thread takes
-        // its creator's, so lowering it here covers every thread the engine
-        // will ever start. Lowering it from here after the start would reach
-        // only the main thread, too late for threads made at start-up. The
-        // process starts at the nice value of the thread that starts it,
-        // read first: only ever lowered ([`lower_to`]).
+        // Linux and Android: in the new process, before the engine's own code
+        // runs. The nice value belongs to each thread there and a new thread
+        // takes its creator's, so this covers every thread the engine will ever
+        // start. Lowering it from here after the start would reach only the
+        // main thread, too late for threads made at start-up. The process
+        // starts at the nice value of the thread that starts it, read first:
+        // only ever lowered ([`lower_to`]).
         // SAFETY: the closure runs between fork and exec, where only
         // async-signal-safe calls are allowed: it makes two system calls
         // (getpriority, setpriority) and touches no lock or allocator. It
         // never fails the start.
-        #[cfg(unix)]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
             cmd.pre_exec(|| {
-                use rustix::process::{getpriority_process, setpriority_process};
-                lower_to(
-                    ENGINE_NICE,
-                    || getpriority_process(None).ok(),
-                    |nice| {
-                        let _ = setpriority_process(None, nice);
-                    },
-                );
+                lower(None);
                 Ok(())
             });
         }
@@ -221,7 +229,21 @@ impl EngineSessions {
             .spawn()
             .map_err(|e| AppError::Engine(format!("could not start {}: {e}", program.display())))?;
         #[cfg(unix)]
-        warn_if_not_lowered(program, child.id());
+        if let Some(pid) = child
+            .id()
+            .and_then(|p| Pid::from_raw(i32::try_from(p).ok()?))
+        {
+            // macOS: right after the start, by its process id; the nice value
+            // belongs to the whole process there, with the threads it already
+            // has. Not in pre_exec: any such closure makes Rust's std fork
+            // instead of calling posix_spawn and wait on a pipe of its own,
+            // which macOS cannot make close-on-exec in one step. Another
+            // engine started at that moment could inherit it, and this start
+            // would then wait until that engine ends.
+            #[cfg(target_os = "macos")]
+            lower(Some(pid));
+            warn_if_not_lowered(program, pid);
+        }
         // Right after the start: the QoS belongs to the process, so every
         // thread it has or makes follows it.
         #[cfg(windows)]
@@ -391,11 +413,7 @@ impl EngineSessions {
 /// (the system refused to lower it). It runs anyway: a slower app is better
 /// than no engine.
 #[cfg(unix)]
-fn warn_if_not_lowered(program: &Path, pid: Option<u32>) {
-    use rustix::process::{Pid, getpriority_process};
-    let Some(pid) = pid.and_then(|p| Pid::from_raw(i32::try_from(p).ok()?)) else {
-        return;
-    };
+fn warn_if_not_lowered(program: &Path, pid: Pid) {
     if let Ok(nice) = getpriority_process(Some(pid))
         && nice < ENGINE_NICE
     {

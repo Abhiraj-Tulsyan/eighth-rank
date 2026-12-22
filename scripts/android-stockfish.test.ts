@@ -78,13 +78,15 @@ describe.skipIf(process.platform !== "linux")("the Android Stockfish build", () 
       execFileSync("git", ["-C", out, "rev-parse", "--show-toplevel"], { env, encoding: "utf8" }).trim(),
     ).toBe(realpathSync(repo));
 
-    // The NDK's tools; sha256sum takes the downloads as they are, and nothing is downloaded.
+    // The NDK's tools; sha256sum takes the downloads as they are, and nothing is downloaded. It
+    // reads its input: the script pipes into it under pipefail, so an echo to a reader already
+    // gone would fail.
     const ndk = join(dir, "ndk");
     const bin = join(ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64", "bin");
     mkdirSync(bin, { recursive: true });
     write(join(bin, "make"), MAKE, 0o755);
     write(join(bin, "llvm-strip"), "#!/bin/sh\n", 0o755);
-    write(join(bin, "sha256sum"), "#!/bin/sh\n", 0o755);
+    write(join(bin, "sha256sum"), "#!/bin/sh\ncat > /dev/null\n", 0o755);
     write(
       join(bin, "curl"),
       "#!/bin/sh\necho 'curl: nothing is downloaded in this test' >&2\nexit 1\n",
@@ -93,7 +95,8 @@ describe.skipIf(process.platform !== "linux")("the Android Stockfish build", () 
 
     const log = join(dir, "make.log");
     const run = spawnSync("bash", [join(repo, "scripts", "android-stockfish.sh")], {
-      env: { ...env, NDK_HOME: ndk, MAKE_LOG: log },
+      // As from a git hook, which names 8th Rank's repository in the environment.
+      env: { ...env, NDK_HOME: ndk, MAKE_LOG: log, GIT_DIR: join(repo, ".git"), GIT_WORK_TREE: repo },
       encoding: "utf8",
       timeout: 30_000,
     });

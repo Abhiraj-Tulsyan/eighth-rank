@@ -107,7 +107,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   showEvalBar: true,
   showEngineLines: false,
   engineLineCount: 3,
-  analysisDepth: 22,
+  analysisDepth: 15,
   analysisEngineId: null,
   showMoveFeedback: true,
   showSafetyView: false,
@@ -202,7 +202,11 @@ export const SETTING_DEFINITIONS: Definitions = {
   },
   analysisDepth: {
     key: "analysis.depth",
-    parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 40 ? v : undefined),
+    // Older builds allowed up to 40.
+    parse: (v) =>
+      typeof v === "number" && Number.isInteger(v) && v >= 5 && v <= 40
+        ? Math.min(v, MAX_ANALYSIS_DEPTH)
+        : undefined,
   },
   analysisEngineId: {
     key: "analysis.engine",
@@ -319,6 +323,8 @@ export function settingsFromEntries(entries: SettingEntry[], platform?: "android
   return result;
 }
 
+/** The deepest analysis setting on a computer (the owner's decision, 2026-12-22). */
+export const MAX_ANALYSIS_DEPTH = 28;
 export const ANDROID_DEPTH = { initial: 9, max: 15 } as const;
 
 interface SettingsStore {

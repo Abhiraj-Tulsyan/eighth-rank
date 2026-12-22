@@ -123,7 +123,7 @@ test.describe("analysis board", () => {
     await expect(page.getByTestId("engine-line")).toHaveCount(1);
     await page.getByRole("slider").focus();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByTestId("depth-value")).toHaveText("23");
+    await expect(page.getByTestId("depth-value")).toHaveText("16");
     await expect(page.getByRole("switch", { name: "Eval bar" })).toBeVisible();
   });
 
@@ -202,8 +202,8 @@ test.describe("analysis board", () => {
 
 test.describe("the time limit", () => {
   // ?engine=deep&depthMs=N: the engine finds one depth every N ms, as Stockfish does on a hard
-  // position with many threads (a drawn fortress took 52 s to depth 22 on 8 threads). Any search
-  // still going after a minute (the limit on a computer) is stopped, at every depth.
+  // position or a slow computer. Any search still going after a minute (the limit on a computer)
+  // is stopped, at every depth.
   const thinking = (page: Page) => page.getByTestId("engine-lines").locator(".mantine-Loader-root");
   const depth = (page: Page) => page.getByTestId("engine-depth");
 
@@ -219,25 +219,25 @@ test.describe("the time limit", () => {
 
   test("a search still going after a minute stops: time's up, its deepest lines kept", async ({ page }) => {
     await page.clock.install();
-    // One depth every 3.9 s: depth 15 at 58.5 s, depth 16 at 62.4 s; depth 22 would take 85.8 s.
-    await openAnalysis(page, "/?engine=deep&depthMs=3900");
-    await expect(depth(page)).toHaveText("depth 1"); // 3.9–7.8 s in
+    // One depth every 4.5 s: depth 13 at 58.5 s, depth 14 at 63 s; depth 15 would take 67.5 s.
+    await openAnalysis(page, "/?engine=deep&depthMs=4500");
+    await expect(depth(page)).toHaveText("depth 1"); // 4.5–9 s in
     await pauseSoon(page);
-    await page.clock.runFor(15_000); // 19.4 s or a little later: past the old 15 s, still searching
+    await page.clock.runFor(15_000); // 20–24.5 s: past the old 15 s, still searching
     await expect(depth(page)).toHaveText(/^depth [45]$/);
     await expect(thinking(page)).toBeVisible();
-    await page.clock.runFor(35_000); // 54.4–58.3 s
-    await expect(depth(page)).toHaveText(/^depth 1[34]$/);
+    await page.clock.runFor(35_000); // 55–59.5 s
+    await expect(depth(page)).toHaveText(/^depth 1[23]$/);
     await expect(thinking(page)).toBeVisible();
     await expect(page.getByTestId("engine-line")).toHaveCount(3);
 
-    await page.clock.runFor(10_000); // 64.4 s or later: stopped at 60 s, after depth 15
+    await page.clock.runFor(10_000); // 65 s or later: stopped at 60 s, after depth 13
     await expect(thinking(page)).toBeHidden();
-    await expect(depth(page)).toHaveText("Time's up (1 minute) · depth 15 of 22");
+    await expect(depth(page)).toHaveText("Time's up (1 minute) · depth 13 of 15");
     await expect(page.getByTestId("engine-line")).toHaveCount(3);
     // The engine rests: nothing changes any more.
     await page.clock.runFor(120_000);
-    await expect(depth(page)).toHaveText("Time's up (1 minute) · depth 15 of 22");
+    await expect(depth(page)).toHaveText("Time's up (1 minute) · depth 13 of 15");
     await expect(thinking(page)).toBeHidden();
   });
 
@@ -248,7 +248,7 @@ test.describe("the time limit", () => {
     await openAnalysis(page, "/?engine=deep"); // one depth every 1.1 s
     await page.getByRole("button", { name: "Analysis settings" }).click();
     await page.getByRole("slider").focus();
-    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
+    for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("depth-value")).toHaveText("25");
     await page.keyboard.press("Escape");
     await expect(depth(page)).toHaveText(/^depth [12]$/);

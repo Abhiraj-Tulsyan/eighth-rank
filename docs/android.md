@@ -128,25 +128,28 @@ distributing APKs.
 Each engine gets threads and memory (Stockfish's `Hash`) from the phone it
 runs on ([`src/engine/resources.ts`](../src/engine/resources.ts)):
 
-- **Analysis**: all of the phone's threads but two, at least 1 and at most 4.
-  The threads are the processors Android lets the app run on (its affinity,
-  capped by its CPU quota), read once when the app first needs them.
-  The two are left for the screen, touch and sound only while it is the one
-  engine searching: in a game against the computer with the eval bar, engine
-  lines, move marks or a hint on, it searches while the computer's engine
+- **Analysis**: all of the phone's threads but two, at least 1, and at most 4
+  on a phone sold with 4 GB of memory or more, at most 2 below that (0.9.6
+  used 2 on every phone). The threads are the processors Android lets the app
+  run on (its affinity, capped by its CPU quota), read once when the app first
+  needs them. The two are left for the screen, touch and sound only while it is
+  the one engine searching: in a game against the computer with the eval bar,
+  engine lines, move marks or a hint on, it searches while the computer's engine
   thinks too (up to 2 threads at every level). At most 4, not 6 (the owner,
   2026-12-21), from the owner's realme Note 70 (2 fast and 6 slow cores):
   there 4 threads search as fast as 6 (599k against 601k nodes a second);
   with Stockfish searching the whole time, 23–24% of the screen's frames
   were janky at 6 threads (nice 5) against 11% at 4 (0.9.6's 2 threads at
-  nice 0: 8.5%); and each Stockfish 19 thread holds about 29 MB, so 4
-  threads save about 58 MB.
+  nice 0: 8.5%); and Stockfish 19's memory steps up at 3 threads and at
+  5: 4 instead of 6 saved 78 MB there. Below 4 GB, 2 instead of 4 saves about
+  45 MB more, which counts for more there than the two extra threads: at
+  depth 15 with 1 and 2 lines, on a desktop's slower cores, 2 threads took
+  0.13 s and 4 took 0.11 s (2026-12-22).
   Hash 256 MB on a phone sold with 6 GB of memory or more, 128 MB from 3 GB,
   otherwise 64 MB.
-- **The computer opponent**: at levels 1 to 7, 2 threads (1 if Analysis has
-  only 1) and 64 MB. At level 8 (Maximum), half of Analysis's threads rounded
-  up, at least 2 and never more than Analysis's (so on a phone the threads of
-  levels 1 to 7), and half its Hash, at least the 64 MB of levels 1 to 7.
+- **The computer opponent**: 2 threads (1 on a phone with 3 or fewer) at every
+  level, with 64 MB at levels 1 to 7 and half of Analysis's Hash, at least
+  64 MB, at level 8 (Maximum).
 - **Learn** (the Endgames player and the Theoretical draws judge): 1 thread
   and 64 MB on every phone and computer. The Draws judge searches a fixed
   depth from a fresh start, so with the bundled Stockfish a position gets the

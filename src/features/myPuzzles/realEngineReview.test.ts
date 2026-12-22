@@ -10,12 +10,12 @@
  * - far ahead (12 points up), giving a knight away still leaves the game won:
  *   a bad move by move feedback's measure, but not a turning point.
  *
- * The engine gets the review's sizes on this computer, as the app gives them
- * (analysis's threads, at most 4, and its memory: engine/resources.ts). With
- * several threads a fixed-depth search can differ a little from one run to
- * the next, so each check is one the chess decides by a wide margin (a queen
- * lost, a mate missed, a rook forked). Each test starts its own engine (no
- * search memory shared between tests).
+ * The engine gets analysis's threads and memory on this computer, as the app
+ * gives them to the review (engine/resources.ts). With several threads a
+ * fixed-depth search can differ a little from one run to the next, so each
+ * check is one the chess decides by a wide margin (a queen lost, a mate
+ * missed, a rook forked). Each test starts its own engine (no search memory
+ * shared between tests).
  */
 import { makeUci } from "chessops/util";
 import { afterEach, describe, expect, it } from "vitest";
@@ -61,7 +61,7 @@ function stockfish(): Analyser {
   const engine = new EngineAnalyser({
     engine: () => ({ id: 1, name: "Stockfish 19" }),
     createTransport: () => new NodeTransport(),
-    sizes: async () => engineSizes(thisComputer(), "review"),
+    sizes: async () => engineSizes(thisComputer(), "analysis"),
   });
   engines.push(engine);
   return engine;

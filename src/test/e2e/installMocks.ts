@@ -10,7 +10,7 @@
  *   ?engine=missing simulate a missing engine program
  *   ?engine=slow    the engine takes 1.5 s per move
  *   ?engine=deep    the engine finds one depth every 1.1 s (a hard position
- *                   on many threads): depth 22 would take 24.2 s; with
+ *                   on a slow computer): depth 15 would take 16.5 s; with
  *                   &depthMs=N one every N ms
  *   ?update=…       what checking for updates finds (the app is 0.1.0 here):
  *                   none (default: up to date), available (0.3.1, installs

@@ -10,7 +10,7 @@ import { type MockCommandHandlers, type MockCommandsHandle, mockCommands } from 
 export function freshAppStart(handlers: Partial<MockCommandHandlers> = {}): Partial<MockCommandHandlers> {
   return {
     // The computer the engines are sized by: 16 threads and 16 GB (it reports
-    // 15.5 GiB), so the analysis gets 8 threads and 512 MB.
+    // 15.5 GiB), so the analysis gets 4 threads and 512 MB.
     systemResources: () => ({ platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 }),
     // No online game to return to.
     onlineGames: () => [],

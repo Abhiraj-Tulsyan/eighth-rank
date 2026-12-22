@@ -24,6 +24,15 @@ describe("engine settings", () => {
     expect(update).toHaveBeenCalledWith("analysisDepth", 23);
   });
 
+  it("goes from depth 5 to 28 on a computer", async () => {
+    renderWithMantine(<EngineSettingsFields />);
+    screen.getByRole("slider").focus();
+    await userEvent.keyboard("{End}");
+    expect(update).toHaveBeenLastCalledWith("analysisDepth", 28);
+    await userEvent.keyboard("{Home}");
+    expect(update).toHaveBeenLastCalledWith("analysisDepth", 5);
+  });
+
   it("only offers one to three lines on Android", async () => {
     renderWithMantine(<EngineSettingsFields phone />);
     expect(screen.getAllByRole("radio")).toHaveLength(3);

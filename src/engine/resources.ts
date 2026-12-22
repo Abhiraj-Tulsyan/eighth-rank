@@ -1,50 +1,32 @@
 /**
  * How many threads and how much memory (`Hash`, Stockfish's table of
- * positions it has searched, in MB) each engine gets, from the computer it
- * runs on. The owner's rules (2026-12-21), from measurements on a 24-thread
- * desktop and the owner's phone:
+ * positions it has searched, in MB) each engine gets, from the device it runs
+ * on. The owner's rules (2026-12-21, changed 2026-12-22):
  *
- * - Analysis threads. A computer: all of them up to 4; above that half, at
- *   least 4 and at most 16. A phone: all but 2 (left for the screen, touch
- *   and sound while analysis is the only engine searching; the computer
- *   opponent's engine takes some while it thinks), at least 1 and at most 4.
- *   They are the threads the app may use (src-tauri/src/system.rs): on Linux
- *   and Android the processors it may run on (a `taskset`, a container's CPU
- *   set or quota), not every processor the computer has; on Windows and macOS
- *   every logical processor (Windows: of one processor group, at most 64),
- *   even where an affinity mask or a job object allows fewer. A phone's most
- *   is 4, not 6 (the owner, 2026-12-21), from the owner's realme Note 70
- *   (2 fast and 6 slow cores): 4 threads search as fast as 6 there (599k
- *   against 601k nodes a second); with Stockfish searching the whole time,
- *   23–24% of the screen's frames were janky at 6 threads (nice 5) against
- *   11% at 4 (0.9.6's 2 threads at nice 0: 8.5%); and each Stockfish 19
- *   thread holds about 29 MB, so 4 threads save about 58 MB.
- * - Analysis memory. A computer: 512 MB from 4 GB of memory, 256 MB from
- *   2 GB, else 128 MB. A phone: 256 MB from 6 GB, 128 MB from 3 GB, else
- *   64 MB (a 10 s search on the owner's phone fills 16 MB to 85% but 128 MB
- *   only to 15%).
- * - Analysis (the board, Sessions, the puzzle editor) gets both.
- * - The My puzzles review (and its check of a puzzle's moves): analysis's
- *   threads, at most 4, and analysis's memory.
- * - The computer opponent, levels 1–7: 2 threads (fewer if analysis has
- *   fewer) and 64 MB; they search for under a second. Level 8 (Maximum): half
- *   analysis's threads rounded up, at least 2 (never more than analysis's;
- *   on a phone that is levels 1–7's threads), and half its memory, never less
- *   than levels 1–7's 64 MB.
+ * - Analysis (the board, Sessions, the puzzle editor, the My puzzles review).
+ *   Threads: half of a computer's, rounded down, at most 4; all but 2 of a
+ *   phone's, at most 4 from 4 GB of memory, else 2; at least 1. Memory: a
+ *   computer 512 MB from 8 GB, 256 MB from 4 GB, else 128 MB; a phone 256 MB
+ *   from 6 GB, 128 MB from 3 GB, else 64 MB.
+ * - The computer opponent, levels 1–7: 2 threads (1 if the device can spare
+ *   only one) and 64 MB; they search for under a second. Level 8 (Maximum): a
+ *   quarter of a computer's threads, rounded, at least 2 (never more than it
+ *   has) and at most 8; on a phone levels 1–7's. Half analysis's memory, at
+ *   least 64 MB. It searches for a fixed time, where more threads do help.
  * - Learn (the Endgames player, the Theoretical draws judge): 1 thread and
- *   64 MB on every device. The Draws judge searches a fixed depth from a
- *   fresh start, so the same position gets the same verdict on every device
- *   (what a search finds depends on its threads and its memory); the
- *   Endgames computer searches 300 ms, so its replies can vary. A drawn
- *   fortress searched on many threads takes far longer and its score drifts
- *   (8 threads: 52 s to depth 22, against 0.29 s on one).
+ *   64 MB on every device. The judge searches a fixed depth from a fresh
+ *   start, so a position gets the same verdict everywhere.
  *
- * Every engine gets them the same way, the bundled Stockfish and engines the
- * person added: an option is sent only if the engine announces it, and kept
- * within the range the engine announces for it. They are sent when an engine
- * starts (the computer opponent's when a game's level needs other sizes):
- * Stockfish clears and rebuilds its whole table when its threads change, so
- * they never change from one position to the next.
+ * Analysis searches to a fixed depth: more threads do more work for the same
+ * depth, on average no sooner, and can get a simple endgame stuck. Half of a
+ * computer's leaves the computer opponent room while both search. Measured on
+ * a Core Ultra 9 285K (nine positions, depth 22, 3 lines): 0.98 s on 1
+ * thread, 1.05 s on 2 and 1.38 s on 4 (geometric means); the slowest position
+ * 2.4 s, 6.5 s and 18 s. An engine's memory also steps up at 3 threads and at 5.
+ *
+ * The sizes are sent when an engine starts (the computer opponent's when a
+ * game's level needs other sizes), never from one position to the next:
+ * Stockfish rebuilds its whole table when its threads change.
  */
 import { type EngineConnection, type EngineOption, errorMessage } from "@/engine/engineService";
 import { commands, type Platform, type SystemResources } from "@/lib/bindings";
@@ -52,19 +34,13 @@ import { log } from "@/lib/log";
 import { onTestReset } from "@/lib/resettable";
 
 /**
- * What an engine is used for: analysis, the My puzzles review, the Learn
+ * What an engine is used for: analysis (and the My puzzles review), the Learn
  * engine, the computer opponent at levels 1–7 and at level 8 (Maximum).
  */
-export type EngineUse = "analysis" | "review" | "learn" | "opponent" | "maximumOpponent";
+export type EngineUse = "analysis" | "learn" | "opponent" | "maximumOpponent";
 
 /** Every use, in the order the log names them. */
-export const ENGINE_USES: readonly EngineUse[] = [
-  "analysis",
-  "review",
-  "learn",
-  "opponent",
-  "maximumOpponent",
-];
+export const ENGINE_USES: readonly EngineUse[] = ["analysis", "learn", "opponent", "maximumOpponent"];
 
 export interface EngineSizes {
   threads: number;
@@ -76,19 +52,8 @@ const GIB = 1024 ** 3;
 
 /** The computer opponent's memory at levels 1–7, in MB. */
 const OPPONENT_HASH_MB = 64;
-/** The computer opponent's threads at levels 1–7 (fewer if analysis has fewer). */
-const OPPONENT_THREADS = 2;
-/** The review's threads at most. */
-const REVIEW_MAX_THREADS = 4;
 /** Learn's memory in MB, the same on every device. */
 const LEARN_HASH_MB = 64;
-
-/** Analysis's threads, from the threads the system lets the app use. */
-export function engineThreads(platform: Platform, usable: number): number {
-  const threads = Number.isFinite(usable) ? Math.max(1, Math.floor(usable)) : 1;
-  if (platform === "android") return Math.min(4, Math.max(1, threads - 2));
-  return threads <= 4 ? threads : Math.min(16, Math.max(4, Math.floor(threads / 2)));
-}
 
 /**
  * Whether memory the system reports is that of a device sold with `gb` GB or
@@ -107,27 +72,34 @@ export function analysisHashMb(platform: Platform, memoryBytes: number): number 
     if (hasNominalGb(memoryBytes, 3)) return 128;
     return 64;
   }
-  if (hasNominalGb(memoryBytes, 4)) return 512;
-  if (hasNominalGb(memoryBytes, 2)) return 256;
+  if (hasNominalGb(memoryBytes, 8)) return 512;
+  if (hasNominalGb(memoryBytes, 4)) return 256;
   return 128;
 }
 
-/** The threads and memory for one use of an engine on this computer. */
+/** The threads and memory for one use of an engine on this device. */
 export function engineSizes(resources: SystemResources, use: EngineUse): EngineSizes {
-  const threads = engineThreads(resources.platform, resources.threads);
-  const hashMb = analysisHashMb(resources.platform, resources.memoryBytes);
+  const { platform, threads, memoryBytes } = resources;
+  const phone = platform === "android";
+  // A phone keeps 2 threads for the screen, touch and sound.
+  const spare = phone ? Math.max(1, threads - 2) : threads;
+  const opponentThreads = Math.min(2, spare);
+  const hashMb = analysisHashMb(platform, memoryBytes);
   switch (use) {
     case "analysis":
-      return { threads, hashMb };
-    case "review":
-      return { threads: Math.min(threads, REVIEW_MAX_THREADS), hashMb };
+      return {
+        threads: phone
+          ? Math.min(hasNominalGb(memoryBytes, 4) ? 4 : 2, spare)
+          : Math.max(1, Math.min(4, Math.floor(threads / 2))),
+        hashMb,
+      };
     case "learn":
       return { threads: 1, hashMb: LEARN_HASH_MB };
     case "opponent":
-      return { threads: Math.min(threads, OPPONENT_THREADS), hashMb: OPPONENT_HASH_MB };
+      return { threads: opponentThreads, hashMb: OPPONENT_HASH_MB };
     case "maximumOpponent":
       return {
-        threads: Math.min(threads, Math.max(2, Math.ceil(threads / 2))),
+        threads: phone ? opponentThreads : Math.max(opponentThreads, Math.min(8, Math.round(threads / 4))),
         hashMb: Math.max(OPPONENT_HASH_MB, hashMb / 2),
       };
   }

@@ -201,40 +201,8 @@ describe("the review's engine", () => {
     await engine.close();
   });
 
-  it.each([
-    // [computer, its threads, memory it reports, the review's threads (analysis's, at most 4) and Hash]
-    ["the 24-thread development desktop (125 GiB)", "desktop", 24, 131_252_836 * 1024, 4, 512],
-    ['an 8-thread "8 GB" laptop', "desktop", 8, 7.6 * 1024 ** 3, 4, 512],
-    ['a 3-thread "3 GB" laptop', "desktop", 3, 2.8 * 1024 ** 3, 3, 256],
-    ['a 2-thread "2 GB" laptop', "desktop", 2, 1_887_436 * 1024, 2, 256],
-    ['an 8-core "6 GB" phone', "android", 8, 5.35 * 1024 ** 3, 4, 256],
-    ["the owner's realme Note 70 (8 cores, 3.7 GiB)", "android", 8, 3.7 * 1024 ** 3, 4, 128],
-    ['a 4-core "2 GB" phone', "android", 4, 1_857_420 * 1024, 2, 64],
-  ] as const)("%s: %i threads and %i MB", async (_, platform, threads, memoryBytes, expected, hashMb) => {
-    mockCommands({ systemResources: () => ({ platform, threads, memoryBytes }) });
-    setTransportFactory(() => {
-      const t = new FakeEngineTransport({ thinkMs: 1 });
-      transports.push(t);
-      return t;
-    });
-    useAppStore.setState({
-      engines: [
-        { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
-      ],
-    });
-    const engine = createAnalyser();
-    const start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    await engine.lines({ startFen: start, moves: [], depth: 2, multiPv: 1 });
-    expect(transports[0]?.sent.filter((l) => /^setoption name (Threads|Hash) /.test(l))).toEqual([
-      `setoption name Threads value ${expected}`,
-      `setoption name Hash value ${hashMb}`,
-    ]);
-    await engine.close();
-  });
-
   it("is the bundled engine through the app's transport, unless a test sets another", async () => {
-    // 16 threads and a "16 GB" computer (15.5 GiB): analysis gets 8 threads and 512 MB, the review
-    // at most 4 of those threads and the same memory.
+    // 16 threads and a "16 GB" computer (15.5 GiB): the review gets analysis's 4 threads and 512 MB.
     mockCommands({
       systemResources: () => ({ platform: "desktop", threads: 16, memoryBytes: 16_304_184 * 1024 }),
     });

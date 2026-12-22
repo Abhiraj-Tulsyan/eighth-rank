@@ -473,11 +473,11 @@ fn a_new_engine_is_only_ever_lowered_to_the_owners_nice_value() {
     assert_eq!(engine_nice(0, ENGINE_NICE), Some(OWNER_NICE));
 }
 
-/// What a new engine does before its own code runs ([`lower_to`]): it asks
-/// the system for the owner's nice value once where that lowers it, and
-/// never otherwise, not even for the value it already has. Recorded here,
-/// because a system that refuses raises (RLIMIT_NICE 0, as on most
-/// computers) hides an engine that asks for one.
+/// How a new engine is lowered ([`lower_to`]): the system is asked for the
+/// owner's nice value once where that lowers it, and never otherwise, not
+/// even for the value it already has. Recorded here, because a system that
+/// refuses raises (RLIMIT_NICE 0, as on most computers) hides a call that
+/// asks for one.
 #[test]
 fn a_new_engine_asks_for_a_nice_value_only_where_that_lowers_it() {
     const NEVER: [i32; 0] = [];

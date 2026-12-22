@@ -71,9 +71,8 @@ export interface AnalyserSource {
   engine(): { id: number; name?: string } | null;
   createTransport(engineId: number): EngineTransport;
   /**
-   * The engine's threads and memory (resources.ts). Default: the review's,
-   * for this computer (analysis's threads, at most 4, and its memory). (Only
-   * one thread makes fixed-depth searches repeat exactly.)
+   * The engine's threads and memory (resources.ts). Default: analysis's, for
+   * this computer. (Only one thread makes fixed-depth searches repeat exactly.)
    */
   sizes?: () => Promise<EngineSizes>;
 }
@@ -105,7 +104,7 @@ export class EngineAnalyser implements Analyser {
       this.#name = engine.name ?? connection.info.name;
       this.#multiPv = 0;
       try {
-        await applySizes(connection, await (this.source.sizes ?? (() => loadEngineSizes("review")))());
+        await applySizes(connection, await (this.source.sizes ?? (() => loadEngineSizes("analysis")))());
         await connection.newGame();
       } catch (err) {
         // An engine that stopped answering is not left running.

@@ -374,12 +374,13 @@ test.describe("playing the computer", () => {
 
   for (const [hardware, computer, level, threads, hashMb] of [
     // installMocks.ts: 16 threads and a "16 GB" computer (it reports 15.5 GiB): analysis would
-    // get 8 threads and 512 MB. Levels 1–7: 2 threads and 64 MB; level 8: half of analysis's.
+    // get 4 threads and 512 MB. Levels 1–7: 2 threads and 64 MB; level 8: a quarter of the
+    // computer's threads and half of analysis's memory.
     ["", "16 threads and 16 GB", 1, 2, 64],
     ["", "16 threads and 16 GB", 8, 4, 256],
-    // ?hardware=small: 2 threads and a "2 GB" laptop (it reports 1.8 GiB): analysis 2 and 256 MB.
+    // ?hardware=small: 2 threads and a "2 GB" laptop (it reports 1.8 GiB): analysis 1 and 128 MB.
     ["small", "2 threads and 2 GB", 1, 2, 64],
-    ["small", "2 threads and 2 GB", 8, 2, 128],
+    ["small", "2 threads and 2 GB", 8, 2, 64],
   ] as const) {
     test(`on a computer with ${computer} the computer opponent at level ${level} gets ${threads} threads and ${hashMb} MB`, async ({
       page,
@@ -574,10 +575,12 @@ test.describe("analysis and looking around", () => {
     await openApp(page);
     await computerGame(page);
     await viewSetting(page, "Engine lines", true);
-    await expect(page.getByTestId("engine-depth")).toHaveText("depth 22"); // the default
+    await expect(page.getByTestId("engine-depth")).toHaveText("depth 15"); // the default
     await page.getByRole("button", { name: "View settings" }).click();
     const slider = page.getByRole("dialog").getByRole("slider");
     await slider.focus();
+    await page.keyboard.press("End");
+    await expect(page.getByTestId("depth-value")).toHaveText("28");
     await page.keyboard.press("Home");
     await expect(page.getByTestId("depth-value")).toHaveText("5");
     await page.keyboard.press("Escape");

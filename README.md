@@ -98,7 +98,7 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 - **Learn while you play:**
   - a two-step **hint** (first which piece, then where it goes);
   - an **eval bar**;
-  - **engine lines** (1–3 lines, depth 5–40 on desktop or 5–15 on Android). Select a line to explore it.
+  - **engine lines** (1–3 lines, depth 5–28 on desktop or 5–15 on Android). Select a line to explore it.
     Move feedback requires depth 7 or higher.
 - **Move feedback:** your moves are marked Best ★, Excellent !, Good ✓, Inaccuracy ?!, Mistake ?
   or Blunder ??, by how much they change your winning chances.
