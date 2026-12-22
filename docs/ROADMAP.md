@@ -48,6 +48,7 @@ details are in the [CHANGELOG](../CHANGELOG.md).
 | **0.9.0** | Teacher-led Sessions for up to ten students. Free and Proper boards, colour assignments, private timed puzzles, a live scoreboard, group chat and teacher–student messages. |
 | **0.9.2** | Android with Stockfish 19, online play and student access to Sessions. Scores survive departures for the duration of the class. |
 | **0.9.6** | **Sessions for up to 25 students.** Analysis marks every move, also the ones you step past quickly. The first Puzzles tab is called Puzzles. |
+| **0.9.7** | The engine fits each device: threads and memory for the computer or phone it runs on, and a time limit on every analysis search. On a computer, analysis starts at depth 15. |
 
 ## Next
 
