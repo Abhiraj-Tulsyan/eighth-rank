@@ -609,6 +609,7 @@ mod win32 {
     pub const PROCESS_POWER_THROTTLING: i32 = 4;
     /// PROCESS_POWER_THROTTLING_EXECUTION_SPEED.
     pub const EXECUTION_SPEED: u32 = 0x1;
+    pub const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
     pub const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
     /// GetLastError's ERROR_INVALID_PARAMETER.
     pub const ERROR_INVALID_PARAMETER: i32 = 87;
@@ -814,8 +815,34 @@ fn assert_engine_priority(pid: u32, expected: &str) -> usize {
 /// An engine loads at the app's own priority and is set below it when it
 /// answers `uciok`: set lower from its first moment, it could need more than
 /// 10 s to load on a busy computer, and the app gave it up (issue #103).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded() {
+    loads_at_the_apps_priority_then_is_lowered().await;
+}
+
+/// The same on Windows, with the app at normal priority: GitHub's Windows
+/// runner starts everything below normal, where a lowered engine looks the
+/// same as one that was not.
+#[cfg(windows)]
+#[test]
+fn an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded() {
+    run_in_its_own_process("engine::tests::a_normal_app_in_its_own_process");
+}
+
+#[cfg(windows)]
+#[ignore = "run in its own process by an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_normal_app_in_its_own_process() {
+    if std::env::var_os(OWN_PROCESS_ENV).is_none() {
+        return;
+    }
+    set_own_priority_class(win32::NORMAL_PRIORITY_CLASS);
+    assert_eq!(own_priority(), "Normal");
+    loads_at_the_apps_priority_then_is_lowered().await;
+}
+
+async fn loads_at_the_apps_priority_then_is_lowered() {
     let own = own_priority();
     let lowered = expected_engine_priority();
     assert_ne!(own, lowered, "run the tests at the usual priority");
@@ -937,9 +964,20 @@ async fn an_app_already_below_normal_still_starts_its_engines_and_never_raises_t
 #[cfg(windows)]
 #[test]
 fn an_app_at_idle_priority_starts_its_engines_at_idle_too() {
+    run_in_its_own_process("engine::tests::an_idle_app_in_its_own_process");
+}
+
+/// Set in the copy [`run_in_its_own_process`] starts: `cargo test -- --ignored`
+/// must not run those tests among the others.
+#[cfg(windows)]
+const OWN_PROCESS_ENV: &str = "EIGHTH_RANK_TEST_OWN_PROCESS";
+
+/// Runs the ignored test `name` alone in a copy of this test program.
+#[cfg(windows)]
+fn run_in_its_own_process(name: &str) {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([IDLE_APP_TEST, "--exact", "--ignored", "--nocapture"])
-        .env(IDLE_APP_ENV, "1")
+        .args([name, "--exact", "--ignored", "--nocapture"])
+        .env(OWN_PROCESS_ENV, "1")
         .output()
         .expect("the test program starts again");
     let text = format!(
@@ -951,10 +989,13 @@ fn an_app_at_idle_priority_starts_its_engines_at_idle_too() {
     assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }
 
+/// Gives this process priority class `class`.
 #[cfg(windows)]
-const IDLE_APP_TEST: &str = "engine::tests::an_idle_app_in_its_own_process";
-#[cfg(windows)]
-const IDLE_APP_ENV: &str = "EIGHTH_RANK_TEST_IDLE_APP";
+fn set_own_priority_class(class: u32) {
+    // SAFETY: the pseudo handle of this process, with every access right.
+    let ok = unsafe { win32::SetPriorityClass(win32::GetCurrentProcess(), class) } != 0;
+    assert!(ok, "SetPriorityClass: {}", std::io::Error::last_os_error());
+}
 
 /// The app's part of `an_app_at_idle_priority_starts_its_engines_at_idle_too`,
 /// in its own process: idle only while it starts the engine, so the rest
@@ -963,22 +1004,17 @@ const IDLE_APP_ENV: &str = "EIGHTH_RANK_TEST_IDLE_APP";
 #[ignore = "run in its own process by an_app_at_idle_priority_starts_its_engines_at_idle_too"]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_app_in_its_own_process() {
-    if std::env::var_os(IDLE_APP_ENV).is_none() {
+    if std::env::var_os(OWN_PROCESS_ENV).is_none() {
         return;
     }
-    let set_class = |class: u32| {
-        // SAFETY: the pseudo handle of this process, with every access right.
-        let ok = unsafe { win32::SetPriorityClass(win32::GetCurrentProcess(), class) } != 0;
-        assert!(ok, "SetPriorityClass: {}", std::io::Error::last_os_error());
-    };
     let before = own_priority();
-    // SAFETY: as above.
+    // SAFETY: the pseudo handle of this process, with every access right.
     let before_class = unsafe { win32::GetPriorityClass(win32::GetCurrentProcess()) };
-    set_class(win32::IDLE_PRIORITY_CLASS);
+    set_own_priority_class(win32::IDLE_PRIORITY_CLASS);
     assert_eq!(own_priority(), "Idle");
     assert_eq!(expected_engine_priority(), "Idle");
     let mut h = start_fake("normal");
-    set_class(before_class);
+    set_own_priority_class(before_class);
     assert_eq!(own_priority(), before);
     // It starts at idle, and stays there once it has loaded, though the app is
     // back at its usual class by then: an engine is only ever lowered.

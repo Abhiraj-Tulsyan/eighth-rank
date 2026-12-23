@@ -1017,7 +1017,10 @@ working if the UCI library is ever replaced.
       value, the threads Node starts before the engine's script runs too, at
       the app's own value until the engine has loaded and lowered from then on
       (`an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded`); on
-      Windows the priority class and the QoS; on macOS only the process's
+      Windows the priority class and the QoS, that test in a copy of the test
+      program set to normal priority (GitHub's Windows runner starts everything
+      below normal, where a lowered engine looks the same as one that was
+      not); on macOS only the process's
       nice value, which its threads with a QoS class (Stockfish's search
       threads) do not run by; the app keeps its own
       (`an_engine_is_set_below_the_apps_priority`).
