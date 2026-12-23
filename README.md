@@ -20,9 +20,11 @@
   <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml"><img src="https://github.com/Abhiraj-Tulsyan/eighth-rank/actions/workflows/ci.yml/badge.svg" alt="Tests on Windows, macOS and Linux" /></a>
   <a href="https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest"><img src="https://img.shields.io/github/v/release/Abhiraj-Tulsyan/eighth-rank?include_prereleases&label=download" alt="Latest version" /></a>
   <a href="https://github.com/sponsors/Abhiraj-Tulsyan"><img src="https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor 8th Rank on GitHub" /></a>
+  <a href="https://buymeacoffee.com/abhiraj_tulsyan"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy the maker of 8th Rank a coffee" /></a>
 </p>
 
 <p align="center">
+  <a href="https://8thrank.app">Website</a> ·
   <a href="LICENSE">GPL-3.0-or-later</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
@@ -64,6 +66,21 @@ a class by code. Both the direct download and Google Play ask whether
 you are 13 or older. For younger players, a parent can enable Chat and
 Talk in Settings. [Android installation and build guide](docs/android.md).
 
+<table align="center">
+  <tr>
+    <td width="25%"><img src="docs/assets/phone-play.png" width="195" alt="Play on a phone: Computer, Friend, Online and Sessions above a board with the moves 1. e4 e5 2. Nf3 Nc6 3. Bb5" /></td>
+    <td width="25%"><img src="docs/assets/phone-analysis.png" width="195" alt="Analysis on a phone: Nf6 is marked as a blunder and the coach says “After Nf6, White can checkmate with Qxf7#.”" /></td>
+    <td width="25%"><img src="docs/assets/phone-puzzles.png" width="195" alt="Puzzles on a phone: five levels, a phase and a theme to choose, and a position to solve with Hint and Solution below it" /></td>
+    <td width="25%"><img src="docs/assets/phone-learn.png" width="195" alt="Learn on a phone: Basics, Tactics and mates, Board vision, Openings, Endgames, Theoretical draws and Championships" /></td>
+  </tr>
+  <tr>
+    <td align="center">Play</td>
+    <td align="center">Analysis</td>
+    <td align="center">Puzzles</td>
+    <td align="center">Learn</td>
+  </tr>
+</table>
+
 ## Teach a live chess lesson
 
 1. Install the [latest version](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)
@@ -76,7 +93,7 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
    Share evaluation and move badges separately. The top three suggestions stay private.
 
 <p align="center">
-  <img src="docs/assets/session-access-teacher.png" width="820" alt="Asha gives White to Ravi and Black to Meera on the shared board in Proper mode" />
+  <img src="docs/assets/session-access-teacher.png" width="820" alt="The teacher Asha's screen in Proper mode: Ravi plays White and Meera plays Black on the shared board, Kabir watches; the last move has a star, the evaluation bar is on the left and three suggested moves are below the board" />
 </p>
 
 4. In **Puzzles**, use a puzzle you made or create one during class. Set a timer for
@@ -86,9 +103,16 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
    independently, even for earlier rounds. Save exercises you want to reuse before
    ending the session. See [what the class can see](docs/online-privacy.md#sessions).
 
-<p align="center">
-  <img src="docs/assets/session-puzzle-annotations.png" width="820" alt="A student follows a back-rank mate with the teacher's arrow on the d-file and a circle around the king" />
-</p>
+<table align="center">
+  <tr>
+    <td width="50%"><img src="docs/assets/session-puzzle-teacher.png" width="400" alt="The teacher's screen during a puzzle: 1 of 3 solved, the time left, and each student's attempts, mistakes and hints" /></td>
+    <td width="50%"><img src="docs/assets/session-puzzle-annotations.png" width="400" alt="A student's screen after the puzzle: Solved, 10 points, and the teacher's arrow down the d-file with a circle around the king" /></td>
+  </tr>
+  <tr>
+    <td align="center">The teacher follows every student's progress</td>
+    <td align="center">A student sees the solution with the teacher's arrow</td>
+  </tr>
+</table>
 
 ## Features
 
@@ -127,7 +151,11 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
   [docs/online-privacy.md](docs/online-privacy.md).
 
 <p align="center">
-  <img src="docs/assets/screenshot-online-friends.png" alt="Four online games at once: the game being played in the middle, and on the right three other games, each with its name, whose move it is and both clocks; one has a green ring and a red phone because that friend is calling" width="820" />
+  <img src="docs/assets/screenshot-online-friends.png" alt="Six online games with three friends: the game with Ravi in the middle with its clocks, moves and chat, and the other five on the right, each with its name, whose move it is and both clocks; three have a green ring because it is your move" width="820" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshot-online-parallel.png" alt="Parallel view: the same six games side by side, each a board you can play on with its own clocks, Moves, Chat and Talk" width="640" />
 </p>
 
 - **A free board** for trying ideas: move any piece for either side.
@@ -163,9 +191,16 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
     and **World Blitz** 2024 and 2025, open and women's, every board (9,414 games): browse by
     round, find a player's games, replay any game.
 
-<p align="center">
-  <img src="docs/assets/screenshot-learn-basics.png" alt="Learn → Basics: the knight lesson, “Move it to the star”, with the step buttons and the rule's FIDE article" width="720" />
-</p>
+<table align="center">
+  <tr>
+    <td width="50%"><img src="docs/assets/screenshot-learn-basics.png" width="400" alt="Learn → Basics: the knight lesson, “Move it to the star”, with its seven steps and the Learn sections in the menu" /></td>
+    <td width="50%"><img src="docs/assets/screenshot-puzzles.png" width="400" alt="Puzzles: five levels, a phase and a theme to choose, the opponent's last move shown by an arrow, and Hint, Solution and Skip" /></td>
+  </tr>
+  <tr>
+    <td align="center">Learn: the knight's first lesson</td>
+    <td align="center">Puzzles: find the best move</td>
+  </tr>
+</table>
 
 - **Engines:** Stockfish 19 is included (adding your own UCI engine comes in a later version).
   The Engines page shows its options and a live engine log.
@@ -176,8 +211,7 @@ Talk in Settings. [Android installation and build guide](docs/android.md).
 ## Download and install
 
 Get the installer for your system from the
-**[latest release](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)**
-:
+**[latest release](https://github.com/Abhiraj-Tulsyan/eighth-rank/releases/latest)**:
 
 | System                                     | File to download                                  |
 | ------------------------------------------ | ------------------------------------------------- |
@@ -267,8 +301,9 @@ same 3 a day. [Details](docs/error-reports.md#request-a-feature).
 ## Support 8th Rank
 
 [Sponsor 8th Rank on GitHub](https://github.com/sponsors/Abhiraj-Tulsyan) with a one-time or
-monthly contribution. Your support helps cover the cost of running online games and live
-classes and keeps the chess trainer free for students and teachers.
+monthly contribution, or [buy me a coffee](https://buymeacoffee.com/abhiraj_tulsyan). Your
+support helps cover the cost of running online games and live classes and keeps the chess
+trainer free for students and teachers.
 
 ## Build from source
 
