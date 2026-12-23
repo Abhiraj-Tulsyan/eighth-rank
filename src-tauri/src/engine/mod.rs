@@ -27,9 +27,15 @@ pub const MAX_LINE_BYTES: usize = 64 * 1024;
 pub const QUIT_GRACE: Duration = Duration::from_millis(1000);
 const EXIT_POLL: Duration = Duration::from_millis(25);
 
+/// The line that ends an engine's answer to `uci`: it has loaded.
+const LOADED: &str = "uciok";
+
 /// Every engine is set to a lower priority than the app's, never a higher one,
 /// so the board, clocks and sounds stay smooth while the engine keeps all its
-/// threads busy (owner, 2026-12-21). On Linux, macOS and Android this is the
+/// threads busy (owner, 2026-12-21). It is lowered once it has loaded
+/// ([`LOADED`]), not before: loading takes a moment at the app's own priority,
+/// and 10 s and more at nice 10 on a computer whose processors are all busy
+/// (issue #103). On Linux, macOS and Android this is the
 /// nice value (0 normal, 19 lowest): [`DESKTOP_NICE`], or [`ANDROID_NICE`] on a
 /// phone, given only to an engine that would otherwise run higher
 /// ([`engine_nice`]). Linux and Android run every thread by it. macOS records
@@ -70,7 +76,7 @@ fn engine_nice(current: i32, target: i32) -> Option<i32> {
     (current < target).then_some(target)
 }
 
-/// Lowers a new engine: `get` reads its nice value, and `set` is asked for
+/// Lowers an engine: `get` reads its nice value, and `set` is asked for
 /// `target` only where [`engine_nice`] lowers it. Nothing is set when the
 /// value cannot be read.
 #[cfg(any(unix, test))]
@@ -80,16 +86,37 @@ fn lower_to(target: i32, get: impl FnOnce() -> Option<i32>, set: impl FnOnce(i32
     }
 }
 
-/// [`lower_to`] for the process `pid`, or the calling one (`None`).
+/// [`lower_to`] for engine `pid`, on all of [`nice_holders`]. A thread it
+/// makes later takes the nice value of the thread that makes it.
 #[cfg(unix)]
-fn lower(pid: Option<Pid>) {
-    lower_to(
-        ENGINE_NICE,
-        || getpriority_process(pid).ok(),
-        |nice| {
-            let _ = setpriority_process(pid, nice);
-        },
-    );
+fn lower(pid: Pid) {
+    for id in nice_holders(pid) {
+        lower_to(
+            ENGINE_NICE,
+            || getpriority_process(Some(id)).ok(),
+            |nice| {
+                let _ = setpriority_process(Some(id), nice);
+            },
+        );
+    }
+}
+
+/// What has a nice value of its own in process `pid`. Linux and Android: each
+/// of its threads, by its thread id (setpriority(2), BUGS).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn nice_holders(pid: Pid) -> Vec<Pid> {
+    let tasks = Path::new("/proc").join(pid.to_string()).join("task");
+    std::fs::read_dir(tasks)
+        .into_iter()
+        .flatten()
+        .filter_map(|task| Pid::from_raw(task.ok()?.file_name().to_str()?.parse().ok()?))
+        .collect()
+}
+
+/// What has a nice value of its own in process `pid`. macOS: the process.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn nice_holders(pid: Pid) -> Vec<Pid> {
+    vec![pid]
 }
 
 /// Windows' priority classes (winbase.h), as CreateProcess takes them and
@@ -106,7 +133,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WindowsPriority {
-    /// The priority class it is created with; every thread follows it.
+    /// The priority class it gets once it has loaded; every thread follows it.
     class: u32,
     /// The QoS asked of Windows for it. Windows guesses a process's QoS when
     /// it is not told, so every engine is told.
@@ -204,46 +231,14 @@ impl EngineSessions {
         }
         #[cfg(windows)]
         let priority = windows_engine_priority(win32::app_priority_class());
+        // No priority class asked for: Windows starts it at normal, or at the
+        // app's own class where that is lower (CreateProcess).
         #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW | priority.class);
-        // Linux and Android: in the new process, before the engine's own code
-        // runs. The nice value belongs to each thread there and a new thread
-        // takes its creator's, so this covers every thread the engine will ever
-        // start. Lowering it from here after the start would reach only the
-        // main thread, too late for threads made at start-up. The process
-        // starts at the nice value of the thread that starts it, read first:
-        // only ever lowered ([`lower_to`]).
-        // SAFETY: the closure runs between fork and exec, where only
-        // async-signal-safe calls are allowed: it makes two system calls
-        // (getpriority, setpriority) and touches no lock or allocator. It
-        // never fails the start.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        unsafe {
-            cmd.pre_exec(|| {
-                lower(None);
-                Ok(())
-            });
-        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
         let mut child = cmd
             .spawn()
             .map_err(|e| AppError::Engine(format!("could not start {}: {e}", program.display())))?;
-        #[cfg(unix)]
-        if let Some(pid) = child
-            .id()
-            .and_then(|p| Pid::from_raw(i32::try_from(p).ok()?))
-        {
-            // macOS: right after the start, by its process id; the nice value
-            // belongs to the whole process there, with the threads it already
-            // has. Not in pre_exec: any such closure makes Rust's std fork
-            // instead of calling posix_spawn and wait on a pipe of its own,
-            // which macOS cannot make close-on-exec in one step. Another
-            // engine started at that moment could inherit it, and this start
-            // would then wait until that engine ends.
-            #[cfg(target_os = "macos")]
-            lower(Some(pid));
-            warn_if_not_lowered(program, pid);
-        }
         // Right after the start: the QoS belongs to the process, so every
         // thread it has or makes follows it.
         #[cfg(windows)]
@@ -272,9 +267,21 @@ impl EngineSessions {
         );
 
         let out_sink = sink.clone();
+        let engine = child.clone();
+        let program = program.to_path_buf();
         let stdout_task = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                // Before the app hears of it, so before it asks for anything
+                // that makes the engine start more threads or search.
+                if line.trim_end() == LOADED {
+                    // Locked: the process id stays the engine's own meanwhile.
+                    let engine = lock(&engine);
+                    #[cfg(unix)]
+                    lower_loaded(&program, &engine);
+                    #[cfg(windows)]
+                    win32::set_priority_class(&program, &engine, priority.class);
+                }
                 out_sink(EngineEvent::Line {
                     line: line.trim_end_matches('\r').to_string(),
                 });
@@ -409,11 +416,19 @@ impl EngineSessions {
     }
 }
 
-/// Logs an engine that still runs at a higher priority than [`ENGINE_NICE`]
-/// (the system refused to lower it). It runs anyway: a slower app is better
-/// than no engine.
+/// Lowers an engine that has loaded, and logs one that still runs at a higher
+/// priority than [`ENGINE_NICE`] (the system refused). It runs anyway: a slower
+/// app is better than no engine.
 #[cfg(unix)]
-fn warn_if_not_lowered(program: &Path, pid: Pid) {
+fn lower_loaded(program: &Path, engine: &Child) {
+    // No id: it has ended.
+    let Some(pid) = engine
+        .id()
+        .and_then(|p| Pid::from_raw(i32::try_from(p).ok()?))
+    else {
+        return;
+    };
+    lower(pid);
     if let Ok(nice) = getpriority_process(Some(pid))
         && nice < ENGINE_NICE
     {
@@ -452,6 +467,7 @@ mod win32 {
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
         fn GetPriorityClass(process: *mut c_void) -> u32;
+        fn SetPriorityClass(process: *mut c_void, class: u32) -> i32;
         fn SetProcessInformation(
             process: *mut c_void,
             class: i32,
@@ -466,6 +482,25 @@ mod win32 {
         // SAFETY: GetCurrentProcess returns a pseudo handle that is always
         // valid in the calling process, with every access right.
         unsafe { GetPriorityClass(GetCurrentProcess()) }
+    }
+
+    /// Gives an engine that has loaded its priority class. A refusal only
+    /// logs: the engine runs anyway.
+    pub fn set_priority_class(program: &Path, child: &tokio::process::Child, class: u32) {
+        // No handle: it has ended.
+        let Some(process) = child.raw_handle() else {
+            return;
+        };
+        // SAFETY: `process` is the handle CreateProcess returned for the
+        // child, still open (the Child owns it), with every access right,
+        // PROCESS_SET_INFORMATION among them.
+        if unsafe { SetPriorityClass(process, class) } == 0 {
+            log::warn!(
+                "{}: Windows refused priority class {class:#x} ({})",
+                program.display(),
+                std::io::Error::last_os_error()
+            );
+        }
     }
 
     /// Asks Windows for `qos` for the engine: the execution-speed throttling

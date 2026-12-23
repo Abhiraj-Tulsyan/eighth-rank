@@ -1,12 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import handshake from "./__fixtures__/stockfish-19-handshake.txt?raw";
 import {
-  DEFAULT_TIMEOUT_MS,
   EngineConnection,
   EngineError,
   type EngineLogEntry,
   normalizeOption,
   parseOptionLine,
+  START_TIMEOUT_MS,
   TransportProcess,
   toEngineError,
 } from "./engineService";
@@ -126,8 +126,47 @@ describe("EngineConnection.connect failures", () => {
     ).rejects.toThrow("could not start the engine: not registered");
   });
 
-  it("uses a 10 second default timeout", () => {
-    expect(DEFAULT_TIMEOUT_MS).toBe(10_000);
+  describe("without a limit of its own", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("waits for an engine that a busy computer starts slowly, up to 2 minutes", async () => {
+      // CI run 51121741348: four apps started at once, and one engine needed more than 10 s.
+      const slow = new ScriptedTransport(stockfish(), { delayMs: 55_000 });
+      const connecting = EngineConnection.connect(slow);
+      connecting.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(110_000); // 55 s for each of its two answers
+      expect((await connecting).info.name).toBe("Stockfish 19");
+      expect(slow.stopped).toBe(false);
+    });
+
+    it("gives up on an engine that has not started after 2 minutes, and stops it", async () => {
+      const silent = new ScriptedTransport({ onStart: [], replies: {} });
+      const failed = vi.fn();
+      EngineConnection.connect(silent).catch(failed);
+      await vi.advanceTimersByTimeAsync(START_TIMEOUT_MS - 1);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledExactlyOnceWith(expect.any(EngineError));
+      expect(silent.stopped).toBe(true);
+      expect(START_TIMEOUT_MS).toBe(120_000);
+    });
+
+    it("still gives a running engine only 10 seconds to answer", async () => {
+      const script = stockfish();
+      const connecting = EngineConnection.connect(new ScriptedTransport(script));
+      await vi.advanceTimersByTimeAsync(5); // both answers of the start
+      const conn = await connecting;
+      script.replies.isready = []; // it runs, but answers nothing more
+      const failed = vi.fn();
+      conn.configure({ MultiPV: 3 }).catch(failed);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledExactlyOnceWith(
+        new EngineError("the engine stopped responding (no answer within 10 s)"),
+      );
+    });
   });
 });
 

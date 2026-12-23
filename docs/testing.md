@@ -1014,7 +1014,9 @@ working if the UCI library is ever replaced.
       for; on Windows, for each priority class the app can run at), then
       engines started for real, their priority read back from the system,
       never through the app's code: on Linux and Android every thread's nice
-      value, the threads Node starts before the engine's script runs too; on
+      value, the threads Node starts before the engine's script runs too, at
+      the app's own value until the engine has loaded and lowered from then on
+      (`an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded`); on
       Windows the priority class and the QoS; on macOS only the process's
       nice value, which its threads with a QoS class (Stockfish's search
       threads) do not run by; the app keeps its own

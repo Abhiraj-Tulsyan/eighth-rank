@@ -417,7 +417,8 @@ async fn real_stockfish_completes_the_handshake_and_finds_mate_in_one() {
     assert_eq!(h.exit_code().await, Some(0));
 }
 
-// Engines are set below the app's priority (owner, 2026-12-21): nice 10 on
+// Engines are set below the app's priority once they have loaded (owner,
+// 2026-12-21; loading at the app's own since issue #103): nice 10 on
 // Linux and macOS, nice 5 on Android, and on Windows the "below normal"
 // priority class with HighQoS. Never above the app: an app already lower
 // keeps its engines at its own nice value, and an app at idle on Windows
@@ -810,6 +811,28 @@ fn assert_engine_priority(pid: u32, expected: &str) -> usize {
     }
 }
 
+/// An engine loads at the app's own priority and is set below it when it
+/// answers `uciok`: set lower from its first moment, it could need more than
+/// 10 s to load on a busy computer, and the app gave it up (issue #103).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_loads_at_the_apps_priority_and_is_lowered_once_it_has_loaded() {
+    let own = own_priority();
+    let lowered = expected_engine_priority();
+    assert_ne!(own, lowered, "run the tests at the usual priority");
+    let mut h = start_fake("normal");
+    // Its script runs, so every thread it starts with is there; `uci` is not answered yet.
+    h.sessions.send(h.id, "pid").await.unwrap();
+    h.lines_until_prefix("pid ").await;
+    let pid = h.sessions.pid(h.id).unwrap();
+    let loading = assert_engine_priority(pid, &own);
+    h.sessions.send(h.id, "uci").await.unwrap();
+    h.lines_until("uciok").await;
+    // Each of those threads is lowered, not only the first.
+    assert!(assert_engine_priority(pid, &lowered) >= loading);
+    h.sessions.stop(h.id, QUIT_GRACE).await.unwrap();
+    assert_eq!(h.exit_code().await, Some(0));
+}
+
 /// The engine is set below the app's priority: on Linux and Android every
 /// thread it starts, on Windows its priority class and QoS, on macOS its
 /// process's nice value (see `assert_engine_priority`).
@@ -957,8 +980,13 @@ async fn an_idle_app_in_its_own_process() {
     let mut h = start_fake("normal");
     set_class(before_class);
     assert_eq!(own_priority(), before);
-    // Read at once: it does not have to answer, only to exist.
-    assert_engine_priority(h.sessions.pid(h.id).unwrap(), "Idle");
+    // It starts at idle, and stays there once it has loaded, though the app is
+    // back at its usual class by then: an engine is only ever lowered.
+    let pid = h.sessions.pid(h.id).unwrap();
+    assert_engine_priority(pid, "Idle");
+    h.sessions.send(h.id, "uci").await.unwrap();
+    h.lines_until("uciok").await;
+    assert_engine_priority(pid, "Idle");
     h.sessions.stop_all();
     h.exit_code().await;
 }

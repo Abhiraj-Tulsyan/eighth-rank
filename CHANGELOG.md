@@ -4,6 +4,14 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- On a busy computer the engine starts quickly again. In 0.9.7 it could miss its 10 second
+  limit, show an error and stay off until you pressed Restart in Engines. It now gives way to the
+  board, clocks and sounds once it has loaded, not before, and has up to 2 minutes to start.
+
 ## [0.9.7] — 2026-12-22
 
 ### Changed

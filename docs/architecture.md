@@ -119,12 +119,17 @@ UI (move list, board badge, eval bar, engine lines, safety view)
   those of one processor group, at most 64), whatever the app's affinity or
   job object allows.
 - **Engines run below the app** (`ENGINE_NICE` and `windows_engine_priority`
-  in `src-tauri/src/engine/mod.rs`), set as each engine starts. An engine is
+  in `src-tauri/src/engine/mod.rs`), set when an engine has loaded: at its
+  `uciok`, before the app sends it anything else. It loads at the app's own
+  priority: at nice 10 on two busy cores, loading took about 10 s instead of
+  0.8 s, and the app gave the engine up
+  ([#103](https://github.com/Abhiraj-Tulsyan/eighth-rank/issues/103)). It gets
+  `START_TIMEOUT_MS` (2 minutes) to start, then 10 s for each `isready`. An engine is
   only ever lowered: an app that already runs lower (started with
   `nice -n 15`, or at idle on Windows) gets engines at its own level, never
   above it.
-  - Linux and Android: nice 10 (5 on Android), set in the new process before
-    the engine's own code runs, so every thread it makes has it. On a core both
+  - Linux and Android: nice 10 (5 on Android), set on each thread the engine
+    has when it has loaded; a thread it makes later takes its maker's. On a core both
     want, a thread at nice 0 gets about 9 times the time of one at nice 10, and
     about 3 times that of one at nice 5.
   - Windows: the below-normal priority class, which every thread follows, with

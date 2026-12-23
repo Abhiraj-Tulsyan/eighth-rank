@@ -105,7 +105,10 @@ export interface EngineLogEntry {
 }
 
 export interface ConnectOptions {
-  /** How long the engine gets to answer `uci` and `isready`. */
+  /**
+   * How long the engine gets to answer, both while it starts and later.
+   * Default: `START_TIMEOUT_MS` to start, then `DEFAULT_TIMEOUT_MS`.
+   */
   timeoutMs?: number;
   /** Every line in and out, for the engine log. */
   onLog?: (entry: EngineLogEntry) => void;
@@ -117,6 +120,15 @@ export class EngineError extends Error {
   override name = "EngineError";
 }
 
+/**
+ * How long an engine gets to start and complete the handshake: more than it
+ * needs on a slow or busy computer (owner, 2026-12-23: 2 minutes). One that
+ * ends while it starts is reported at once, so only one that never answers
+ * waits this long.
+ */
+export const START_TIMEOUT_MS = 120_000;
+
+/** How long a running engine gets to answer `isready`. */
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
 const OPTION_FIELDS = new Set(["type", "default", "min", "max", "var"]);
@@ -399,7 +411,7 @@ export class EngineConnection {
    * `uci` → id / options → `uciok`, then `isready` → `readyok`.
    */
   static async connect(transport: EngineTransport, opts: ConnectOptions = {}): Promise<EngineConnection> {
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const startTimeoutMs = opts.timeoutMs ?? START_TIMEOUT_MS;
     const log = opts.onLog ?? (() => undefined);
 
     let connected = false;
@@ -429,10 +441,10 @@ export class EngineConnection {
 
     // The constructor sends `uci` immediately; replies are delivered
     // asynchronously, so listeners below are attached in time.
-    const uci = new UCI("transport", { process, timeout: timeoutMs });
+    const uci = new UCI("transport", { process, timeout: startTimeoutMs });
     uci.on("error", () => undefined); // reported through our own promises below
 
-    const handshake = deadline(timeoutMs, "the engine did not complete the UCI handshake");
+    const handshake = deadline(startTimeoutMs, "the engine did not complete the UCI handshake");
     try {
       const id = await Promise.race([
         uci.id().catch(() => {
@@ -451,7 +463,7 @@ export class EngineConnection {
         process,
         transport,
         exitedLater.promise,
-        timeoutMs,
+        opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       );
     } catch (err) {
       await transport.stop().catch(() => undefined);
