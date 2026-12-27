@@ -260,9 +260,11 @@ export function PlayPage() {
   );
   const hintWords = hintMove
     ? hintText(live.fen, hintMove, hintStep)
-    : analysis.fen === live.fen && analysis.timeUp
-      ? "Time's up: no move found."
-      : "Looking for a good move…";
+    : analysis.status === "error"
+      ? analysis.error // no engine, no hint: a game against Maia goes on without it
+      : analysis.fen === live.fen && analysis.timeUp
+        ? "Time's up: no move found."
+        : "Looking for a good move…";
 
   // Eval bar, engine lines and hints belong to games; the free board stays a plain board.
   const evalBar =

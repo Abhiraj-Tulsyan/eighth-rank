@@ -13,22 +13,23 @@ import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useGameStore } from "./gameStore";
 
+const started: Parameters<typeof mockAppCommands>[0] = {
+  appInfo: () => ({
+    version: "0.1.0",
+    dataDir: "/data/org.eighthrank.chess",
+    database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
+  }),
+  settingsGetAll: () => [],
+  settingsSet: () => null,
+  enginesList: () => [
+    { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+  ],
+  gamesLatestUnfinished: () => null,
+  gamesSave: () => "01938a6b-0000-7000-8000-0000000000aa",
+  gamesList: () => [],
+};
 beforeEach(() => {
-  mockAppCommands({
-    appInfo: () => ({
-      version: "0.1.0",
-      dataDir: "/data/org.eighthrank.chess",
-      database: { ok: true, schemaVersion: 1, migratedFrom: null, backupPath: null, error: null },
-    }),
-    settingsGetAll: () => [],
-    settingsSet: () => null,
-    enginesList: () => [
-      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
-    ],
-    gamesLatestUnfinished: () => null,
-    gamesSave: () => "01938a6b-0000-7000-8000-0000000000aa",
-    gamesList: () => [],
-  });
+  mockAppCommands(started);
   // An engine that never ends a search: what the analysis found is set by the test.
   setTransportFactory(() => new FakeEngineTransport({ silentSearch: true }));
 });
@@ -65,4 +66,31 @@ it("the hint says time's up when the time limit ended the search before its firs
   // Nor does a search that ended without a line before its time.
   analysis({ fen, timeUp: null });
   expect(hint).toHaveTextContent(/^Looking for a good move…$/);
+});
+
+it("a hint says why there is none when Stockfish cannot start; the game against Maia goes on", async () => {
+  mockAppCommands({
+    ...started,
+    maiaAnswer: ({ moves }) => ({
+      moves: moves.map((m) => (m === "e7e5" ? 1 : 0)),
+      win: 0,
+      draw: 0,
+      loss: 1,
+    }),
+  });
+  setTransportFactory(() => {
+    throw new Error("the engine program is missing");
+  });
+  renderApp("/");
+  await screen.findByTestId("board");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3, maia: 1000 }));
+  act(() => void useGameStore.getState().tryMove("e2", "e4"));
+  await waitFor(() => expect(useGameStore.getState().game.moves).toHaveLength(2), { timeout: 5_000 });
+  await userEvent.click(screen.getByRole("button", { name: "Hint" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("hint")).toHaveTextContent(
+      "The analysis engine could not start: the engine program is missing",
+    ),
+  );
+  expect(useGameStore.getState().engineError).toBeNull();
 });

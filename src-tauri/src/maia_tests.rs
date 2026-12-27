@@ -24,7 +24,7 @@ fn shipped() -> AppResult<Vec<u8>> {
     Ok(std::fs::read(root.join("resources").join("maia3-5m.onnx"))?)
 }
 
-/// The 16-bit weights move a chance by less than this (measured: 0.0006).
+/// The 16-bit weights move a chance by less than this (measured: 0.0007).
 const CLOSE: f64 = 0.001;
 
 #[test]
@@ -140,12 +140,23 @@ fn says_that_its_file_is_missing_or_broken_and_tries_again_next_time() {
             .to_string()
             .starts_with("Maia's file cannot be read. Install 8th Rank again. (")
     );
-    let broken = || Ok(shipped()?[..1000].to_vec());
-    let error = maia.answer(broken, &r.fens, &moves, 1000).unwrap_err();
-    assert!(
-        error.to_string().starts_with("Maia could not answer: "),
-        "{error}"
-    );
+    // Cut short, or one bit of a weight changed (that file loads, and plays other moves).
+    let cut = || Ok(shipped()?[..1000].to_vec());
+    let changed = || {
+        let mut bytes = shipped()?;
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x40;
+        Ok(bytes)
+    };
+    for error in [
+        maia.answer(cut, &r.fens, &moves, 1000).unwrap_err(),
+        maia.answer(changed, &r.fens, &moves, 1000).unwrap_err(),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "Maia's file cannot be read. Install 8th Rank again. (it is damaged)"
+        );
+    }
     maia.answer(shipped, &r.fens, &moves, 1000).unwrap();
 }
 
@@ -192,4 +203,22 @@ fn questions_asked_at_the_same_time_are_all_answered() {
             assert_eq!(a.join().unwrap().moves, expected);
         }
     });
+}
+
+/// One failure must not silence Maia until the app is opened again.
+#[test]
+fn answers_again_after_a_panic() {
+    let maia = Maia::default();
+    let r = &references()[0];
+    let moves: Vec<String> = r.moves.keys().cloned().collect();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        maia.answer(
+            || panic!("while it holds the network"),
+            &r.fens,
+            &moves,
+            1000,
+        )
+    }));
+    assert!(panicked.is_err());
+    maia.answer(shipped, &r.fens, &moves, 1000).unwrap();
 }

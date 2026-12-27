@@ -878,6 +878,14 @@
   width: min(48%, 152px);
   flex-shrink: 0;
 }
+.credits {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .help > * {
   display: flex;
   align-items: center;

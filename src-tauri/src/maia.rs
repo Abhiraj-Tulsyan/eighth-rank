@@ -15,9 +15,13 @@ use rten_tensor::prelude::*;
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
+use crate::puzzles::sha256_of;
 
 /// The ratings the network learned from (docs/maia.md).
 pub const RATINGS: std::ops::RangeInclusive<u32> = 600..=2600;
+/// The network that ships (docs/maia.md). A damaged file would mostly still load and play other
+/// moves, and now and then ask for so much memory that the whole app closes.
+const SHA256: &str = "6e3210e236b9281a993e363a00a94abde45b4a6387d688923a7f70f09222059d";
 /// It sees the last eight positions; before a game is that long, the first one repeats.
 const POSITIONS: usize = 8;
 /// One plane per piece: the side to move's P N B R Q K, then the other side's.
@@ -62,11 +66,15 @@ impl Maia {
         // A panic while running leaves nothing half-done: the model is only read.
         let mut model = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if model.is_none() {
-            let bytes = file().map_err(|e| {
+            let unreadable = |why: String| {
                 AppError::Maia(format!(
-                    "Maia's file cannot be read. Install 8th Rank again. ({e})"
+                    "Maia's file cannot be read. Install 8th Rank again. ({why})"
                 ))
-            })?;
+            };
+            let bytes = file().map_err(|e| unreadable(e.to_string()))?;
+            if sha256_of(bytes.as_slice())? != SHA256 {
+                return Err(unreadable("it is damaged".into()));
+            }
             *model = Some(Model::load(bytes).map_err(failed)?);
         }
         let Some(model) = model.as_ref() else {

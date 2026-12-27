@@ -276,7 +276,8 @@ export function AnalysisBoardPage({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest("input, textarea, [role=slider], [role=dialog]")) return;
+      // A list's box ("Players rated") is read-only: these keys do nothing in it.
+      if (target?.closest("input:not([readonly]), textarea, [role=slider], [role=dialog]")) return;
       const s = useAnalysisBoard.getState();
       const action = { ArrowLeft: s.back, ArrowRight: s.forward, Home: s.toStart, End: s.toEnd }[e.key];
       if (!action) return;

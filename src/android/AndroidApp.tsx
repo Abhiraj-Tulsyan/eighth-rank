@@ -361,8 +361,16 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
   const step = canHint ? analysis.hintStep : 0;
   const best = analysis.fen === shown.fen ? analysis.lines[0] : undefined;
   const hintMove = hintReady(best, analysis.finished) ? best.pv[0] : undefined;
-  // The time limit ended this position's search before its first line: no hint to give.
-  const noHint = step > 0 && !hintMove && analysis.fen === shown.fen && analysis.timeUp !== null;
+  // No hint to give: Stockfish is not running (a game against Maia goes on without it), or the time
+  // limit ended this position's search before its first line.
+  const noHint =
+    step === 0 || hintMove
+      ? null
+      : analysis.status === "error"
+        ? "No hint: Stockfish is not running."
+        : analysis.fen === shown.fen && analysis.timeUp !== null
+          ? "Time's up: no move found."
+          : null;
   const safety = useMemo(
     () => (visibleComputer && showSafetyView ? safetyView(shown.fen, store.playerColor) : null),
     [visibleComputer, showSafetyView, shown.fen, store.playerColor],
@@ -517,11 +525,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     ? describeOutcome(outcome)
                     : store.thinking
                       ? "Thinking…"
-                      : noHint
-                        ? "Time's up: no move found."
-                        : pos.turn === "white"
-                          ? "White to move"
-                          : "Black to move"}
+                      : (noHint ?? (pos.turn === "white" ? "White to move" : "Black to move"))}
               </strong>
             )}
             {computer && !(outcome && shown.live) ? (

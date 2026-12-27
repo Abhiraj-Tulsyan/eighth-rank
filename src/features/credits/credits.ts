@@ -48,23 +48,28 @@ export interface CreditGroup {
   credits: Credit[];
 }
 
+/** The engines. The phone, which has no Credits page, shows these in Help and about. */
+export const ENGINE_CREDITS: Credit[] = [
+  {
+    name: "Stockfish 19",
+    usedFor: "The chess engine: the computer opponent, analysis, hints and move feedback",
+    source: { label: "stockfishchess.org", url: "https://stockfishchess.org" },
+    licence: LICENCES.gpl3,
+  },
+  {
+    name: "Maia-3 5M",
+    usedFor: "The human-like opponent, and what players of a rating play in analysis",
+    source: { label: "github.com/CSSLab/maia3", url: "https://github.com/CSSLab/maia3" },
+    licence: LICENCES.agpl3,
+    note: "By the Computational Social Science Lab of the University of Toronto. Changed on 27 December 2026: the network is converted to another file format, with its numbers stored in 16 bits. The scripts that do it are in 8th Rank's source code (scripts/maia); the original network and its code are attached to each release on GitHub.",
+  },
+];
+
 export const CREDIT_GROUPS: CreditGroup[] = [
   {
     title: "Chess",
     credits: [
-      {
-        name: "Stockfish 19",
-        usedFor: "The chess engine: the computer opponent, analysis, hints and move feedback",
-        source: { label: "stockfishchess.org", url: "https://stockfishchess.org" },
-        licence: LICENCES.gpl3,
-      },
-      {
-        name: "Maia-3 5M",
-        usedFor: "The human-like opponent, and what players of a rating play in analysis",
-        source: { label: "github.com/CSSLab/maia3", url: "https://github.com/CSSLab/maia3" },
-        licence: LICENCES.agpl3,
-        note: "By the Computational Social Science Lab of the University of Toronto. Changed: the network is converted to another file format, with its numbers stored in 16 bits. The scripts that do it are in 8th Rank's source code (scripts/maia).",
-      },
+      ...ENGINE_CREDITS,
       {
         name: "chessground",
         usedFor: "The board and its pieces' movement",

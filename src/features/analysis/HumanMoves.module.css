@@ -132,6 +132,12 @@
   overflow: hidden;
 }
 
+/* Two lines, as tall as the row. */
+.box[data-phone] .error {
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .box[data-phone] .row {
   display: flex;
   flex: 1 1 auto;

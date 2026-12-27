@@ -17,6 +17,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ExternalLink } from "@/app/ExternalLink";
 import { EngineSettingsFields, MoveFeedbackSwitch } from "@/features/analysis/EngineSettings";
+import { CreditEntry } from "@/features/credits/CreditsPage";
+import { ENGINE_CREDITS } from "@/features/credits/credits";
 import { ChesscomAccount } from "@/features/imports/ChesscomAccount";
 import { online } from "@/features/online/backend";
 import { useCallStore, voiceElsewhere } from "@/features/online/callStore";
@@ -321,6 +323,14 @@ export function PhoneSettings({
           Release notes
         </ExternalLink>
       </div>
+      <Title order={4} mt="md" mb="xs">
+        Engines
+      </Title>
+      <ul className={classes.credits} aria-label="Engines">
+        {ENGINE_CREDITS.map((credit) => (
+          <CreditEntry key={credit.name} credit={credit} />
+        ))}
+      </ul>
     </Paper>
   );
   const sections: Record<

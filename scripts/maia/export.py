@@ -106,6 +106,19 @@ nodes = list(g.graph.node)
 del g.graph.initializer[:], g.graph.node[:]
 g.graph.initializer.extend(weights)
 g.graph.node.extend(casts + nodes)
+
+# PyTorch notes where each operation came from: the folders of this computer. Take the notes out, so the
+# file names nobody's computer and comes out the same on any of them.
+def forget(message):
+    for field, value in message.ListFields():
+        if field.name in ("metadata_props", "doc_string"):
+            message.ClearField(field.name)
+        elif field.message_type is not None:
+            for part in value if field.is_repeated else [value]:
+                forget(part)
+
+
+forget(g)
 onnx.checker.check_model(g)
 onnx.save(g, out)
 print(out, hashlib.sha256(open(out, "rb").read()).hexdigest())

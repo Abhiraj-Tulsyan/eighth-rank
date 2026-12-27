@@ -6,6 +6,9 @@
 //!   blank or white (the most reported Tauri problem on Linux; WebKit bug
 //!   261874). It is turned off on those machines only: elsewhere it is faster,
 //!   and the Tauri docs advise against turning it off for everyone.
+//! - Maia's network library starts a thread for every processor core when it
+//!   loads, and keeps them. Maia uses one thread (maia.rs), so it gets one, on
+//!   every system (Android: MainActivity.kt).
 //! - In an AppImage, GStreamer (which plays the sounds) gets a registry of its
 //!   own: the plugins sit in a folder whose path changes at every start, and
 //!   sharing the system's registry made each side scan the other's plugins.
@@ -18,6 +21,9 @@ use std::path::{Path, PathBuf};
 pub const DMABUF_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
 /// Where GStreamer keeps its plugin registry.
 pub const GST_REGISTRY_ENV: &str = "GST_REGISTRY_1_0";
+
+/// How many threads Maia's network library (rten) keeps.
+pub const RTEN_THREADS_ENV: &str = "RTEN_NUM_THREADS";
 
 /// What this machine has, as `changes` needs it.
 pub struct Machine<'a> {
@@ -57,6 +63,10 @@ fn cache_dir() -> Option<PathBuf> {
 
 /// Sets them. Call first thing in `run`, while the program has one thread.
 pub fn apply() {
+    if std::env::var_os(RTEN_THREADS_ENV).is_none() {
+        // SAFETY: as below.
+        unsafe { std::env::set_var(RTEN_THREADS_ENV, "1") };
+    }
     if !cfg!(target_os = "linux") {
         return;
     }

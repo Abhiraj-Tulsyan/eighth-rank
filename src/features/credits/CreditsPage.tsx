@@ -11,7 +11,7 @@ interface Libraries {
   javascript: Library[];
 }
 
-function CreditEntry({ credit }: { credit: Credit }) {
+export function CreditEntry({ credit }: { credit: Credit }) {
   return (
     <li className={classes.entry} data-testid="credit">
       <Text size="sm" fw={600}>

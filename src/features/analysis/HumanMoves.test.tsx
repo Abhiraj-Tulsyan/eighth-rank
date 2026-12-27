@@ -99,6 +99,102 @@ describe("what players play here", () => {
     expect(shown()[0]).toMatch(/^\S+100%$/);
   });
 
+  it("two answers in the wrong order: the newer position's moves stay", async () => {
+    const asked: { answer(): void }[] = [];
+    mockCommands({
+      maiaAnswer: ({ moves }) =>
+        new Promise((resolve) => {
+          asked.push({
+            answer: () =>
+              resolve({ moves: moves.map((_, i) => (i === 0 ? 1 : 0)), win: 0, draw: 0, loss: 1 }),
+          });
+        }),
+    });
+    const at = (rating: number) =>
+      act(() => useSettingsStore.setState({ settings: { ...DEFAULT_SETTINGS, humanMovesRating: rating } }));
+    const { rerender } = renderWithMantine(<HumanMoves game={QH5} next={undefined} onPlay={vi.fn()} />);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    rerender(<HumanMoves game={play(["e2e4"])} next={undefined} onPlay={vi.fn()} />);
+    await waitFor(() => expect(asked).toHaveLength(2));
+    await act(async () => asked[1]?.answer());
+    const newer = shown();
+    expect(newer).toHaveLength(3);
+    await act(async () => asked[0]?.answer());
+    expect(shown()).toEqual(newer);
+    // Two ratings of one position, too.
+    at(1000);
+    await waitFor(() => expect(asked).toHaveLength(3));
+    at(1200);
+    await waitFor(() => expect(asked).toHaveLength(4));
+    await act(async () => asked[3]?.answer());
+    expect(shown()).toHaveLength(3);
+    await act(async () => asked[2]?.answer());
+    expect(shown()).toHaveLength(3);
+  });
+
+  it("two start positions without moves: never the first one's moves under the second", async () => {
+    const asked: { answer(): void }[] = [];
+    mockCommands({
+      maiaAnswer: ({ moves }) =>
+        new Promise((resolve) => {
+          asked.push({ answer: () => resolve({ moves: moves.map(() => 0.2), win: 0, draw: 0, loss: 1 }) });
+        }),
+    });
+    const at = (fen: string) => <HumanMoves game={newGame(fen)} next={undefined} onPlay={vi.fn()} />;
+    const { rerender } = renderWithMantine(at("4k3/8/8/8/8/8/8/4K2R w K - 0 1"));
+    await waitFor(() => expect(asked).toHaveLength(1));
+    await act(async () => asked[0]?.answer());
+    expect(shown()).toHaveLength(3);
+    rerender(at("4k3/8/8/8/8/8/8/R3K3 w Q - 0 1"));
+    expect(shown()).toEqual([]);
+  });
+
+  it.each([
+    // Black castles long: e8 to c8.
+    ["r3k3/8/8/8/8/8/8/4K3 b q - 0 1", "e8c8", "O-O-O"],
+    // Black takes on a1 and becomes a knight.
+    ["4k3/8/8/8/8/8/1p6/R3K3 b - - 0 1", "b2a1n", "bxa1=N"],
+  ])(
+    "Black's special move from %s, though rare, is shown as played and can be clicked",
+    async (fen, uci, san) => {
+      mockCommands({
+        maiaAnswer: ({ moves }) => {
+          expect(moves).toContain(uci);
+          return { moves: moves.map((m) => (m === uci ? 0.01 : 0.2)), win: 0, draw: 0, loss: 1 };
+        },
+      });
+      const onPlay = vi.fn();
+      renderWithMantine(<HumanMoves game={newGame(fen)} next={uci} onPlay={onPlay} />);
+      await waitFor(() => expect(shown()[2]).toBe(`${san}1%played`));
+      fireEvent.click(screen.getAllByTestId("human-move")[2] as HTMLElement);
+      expect(onPlay).toHaveBeenCalledExactlyOnceWith(uci);
+    },
+  );
+
+  it.each([
+    // FIDE Laws 9.2: a third repetition is a draw only if a player claims it.
+    ["a third", 2],
+    // 9.6.1 ends a game at the fifth, but recorded games went on (Zukertort-Steinitz 1886, game 11).
+    ["a fifth", 4],
+  ])("%s repetition is not the end of the line: its moves are shown", async (_, times) => {
+    maia();
+    const back = ["g1f3", "g8f6", "f3g1", "f6g8"];
+    const line = Array(times)
+      .fill(back)
+      .flat()
+      .reduce((g, m) => playUci(g, m, "record") as Game, newGame());
+    renderWithMantine(<HumanMoves game={line} next={undefined} onPlay={vi.fn()} />);
+    await waitFor(() => expect(shown()).toHaveLength(3));
+    expect(screen.queryByText(/game is over/)).toBeNull();
+  });
+
+  it("75 moves without a capture or a pawn move end the game, as on the board", () => {
+    maia();
+    const over = newGame("4k3/8/8/8/8/8/8/4K2R w - - 150 120");
+    renderWithMantine(<HumanMoves game={over} next={undefined} onPlay={vi.fn()} />);
+    expect(screen.getByText("No moves: the game is over.")).toBeInTheDocument();
+  });
+
   it("fewer than three legal moves: only those", async () => {
     mockCommands({ maiaAnswer: ({ moves }) => ({ moves: moves.map(() => 1), win: 0, draw: 0, loss: 1 }) });
     const one = newGame("7k/8/8/8/8/8/4q3/7K w - - 0 1");

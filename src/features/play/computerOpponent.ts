@@ -7,7 +7,7 @@
  * take-back or a resignation bumps it, stops the running search, and the late
  * answer is dropped, so an old move can never land on a new position.
  */
-import type { EngineConnection } from "@/engine/engineService";
+import { type EngineConnection, errorMessage } from "@/engine/engineService";
 import { applySizes, type EngineSizes, loadEngineSizes } from "@/engine/resources";
 import { currentPosition, outcomeOf } from "@/features/game/game";
 import { useGameStore } from "@/features/game/gameStore";
@@ -33,8 +33,8 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
   const sizes = deps.sizes ?? loadEngineSizes;
   const store = useGameStore;
   /**
-   * The search in progress (Maia's has no engine: it is over at once);
-   * `stopping` once it has been asked to stop (only ever ask once).
+   * The search in progress (a question to Maia has no engine and cannot be
+   * stopped); `stopping` once it has been asked to stop (only ever ask once).
    */
   let running: { generation: number; connection: EngineConnection | null; stopping: boolean } | null = null;
   let configured: { connection: EngineConnection; gameSerial: number; level: number } | null = null;
@@ -102,12 +102,14 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
       }
     } catch (err) {
       if (!stopped && store.getState().generation === generation) {
-        store.getState().setEngineError((err as Error).message);
+        // Never empty: without an error, check() would ask again at once, for ever.
+        store.getState().setEngineError(errorMessage(err) || "It gave no reason.");
       }
       configured = null;
     } finally {
       if (running?.generation === generation) running = null;
-      if (store.getState().generation === generation) store.getState().setThinking(false);
+      // Stopped, the page may already be thinking with another opponent.
+      if (!stopped && store.getState().generation === generation) store.getState().setThinking(false);
       // The situation may have changed while this search ran (e.g. a new game
       // where the computer moves first): look again.
       queueMicrotask(check);
@@ -125,7 +127,8 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
         running.stopping = true;
         void running.connection?.stop();
       }
-      return;
+      if (running.connection) return;
+      running = null; // Maia's old answer is dropped whenever it comes: the new game does not wait for it
     }
     if (running || s.mode !== "vs_engine" || outcomeOf(s.game) || s.engineError) return;
     if (currentPosition(s.game).turn === s.playerColor) return;
@@ -142,5 +145,6 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
     unsubscribeGame();
     unsubscribeEngine();
     void running?.connection?.stop();
+    if (running?.generation === store.getState().generation) store.getState().setThinking(false);
   };
 }

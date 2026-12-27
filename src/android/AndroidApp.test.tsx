@@ -1,7 +1,9 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useAppStore } from "@/app/appStore";
+import { setTransportFactory } from "@/engine/engineStore";
+import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { AnalysisBoardPage } from "@/features/analysis/AnalysisPage";
 import { useAnalysisStore } from "@/features/analysis/analysis";
 import { useAnalysisBoard } from "@/features/analysis/analysisBoard";
@@ -703,6 +705,89 @@ it("says time's up when the time limit ended the search before its first line: n
   expect(screen.queryByText("Time's up: no move found.")).toBeNull();
   expect(screen.getByText("White to move")).toBeVisible();
   expect(screen.getByRole("button", { name: "Hint" })).toBeEnabled();
+});
+it("a saved game against Maia: Continue asks Maia, and Stockfish gives the score and the hint", async () => {
+  const store = useGameStore.getState();
+  store.startGame({ color: "white", level: 3, maia: 1200 });
+  store.tryMove("e2", "e4");
+  const input = toGameInput(useGameStore.getState(), "Stockfish");
+  store.newBoard();
+  const started: FakeEngineTransport[] = [];
+  setTransportFactory(() => {
+    const engine = new FakeEngineTransport({ thinkMs: 5 });
+    started.push(engine);
+    return engine;
+  });
+  const { calls } = mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [
+      { id: 1, name: "Stockfish 19", path: "bundled:stockfish", isBundled: true, optionsJson: "{}" },
+    ],
+    gamesList: () => [],
+    gamesSave: () => "existing",
+    gamesLatestUnfinished: () => ({
+      ...input,
+      id: "existing",
+      createdAt: 123,
+      updatedAt: 456,
+      engineSetupJson: input.engineSetupJson ?? null,
+      startFen: null,
+      termination: null,
+    }),
+    maiaAnswer: ({ moves }) => ({
+      moves: moves.map((m) => (m === "c7c5" ? 1 : 0)),
+      win: 0,
+      draw: 0,
+      loss: 1,
+    }),
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  fireEvent.click(screen.getByRole("button", { name: "Computer" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(useGameStore.getState().game.moves.map((m) => m.san)).toEqual(["e4", "c5"]), {
+    timeout: 5_000,
+  });
+  const asked = calls.filter((c) => c.command === "maiaAnswer");
+  expect(asked.map((c) => (c.args as { rating: number }).rating)).toEqual([1200]);
+  expect(screen.getByText("Maia 1200")).toBeVisible();
+  await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
+  fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());
+  // One Stockfish, which judges: none is started to move for Maia.
+  expect(started.filter((t) => !t.stopped)).toHaveLength(1);
+});
+it("a hint says there is none when Stockfish is not running", async () => {
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => useGameStore.getState().startGame({ color: "white", level: 3, maia: 1000 }));
+  act(() =>
+    useAnalysisStore.setState({ status: "error", error: "The analysis engine could not start: gone" }),
+  );
+  expect(screen.getByText("White to move")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Hint" }));
+  expect(screen.getByText("No hint: Stockfish is not running.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Show where" })).toBeNull();
+});
+it("names the engines, their licences and their source in Help and about", async () => {
+  const open = vi.fn(async () => {});
+  setLinkOpener(open);
+  mockCommands({ settingsGetAll: () => [], gamesList: () => [] });
+  renderWithMantine(<AndroidApp />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Help and about" }));
+  const entries = within(screen.getByRole("list", { name: "Engines" })).getAllByRole("listitem");
+  expect(entries).toHaveLength(2);
+  expect(entries[0]).toHaveTextContent(/Stockfish 19.*Licence: GPL-3.0/);
+  expect(entries[1]).toHaveTextContent(/Maia-3 5M.*Licence: AGPL-3.0.*University of Toronto/);
+  for (const [link, url] of [
+    ["github.com/CSSLab/maia3", "https://github.com/CSSLab/maia3"],
+    ["AGPL-3.0", "https://www.gnu.org/licenses/agpl-3.0.html"],
+  ] as const) {
+    fireEvent.click(within(entries[1] as HTMLElement).getByText(link));
+    expect(open).toHaveBeenLastCalledWith(url);
+  }
 });
 it("offers computer and same-device play without replacing a game on cancel", async () => {
   mockCommands({ settingsGetAll: () => [], gamesList: () => [], gamesSave: () => "g" });

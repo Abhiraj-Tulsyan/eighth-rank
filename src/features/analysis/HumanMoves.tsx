@@ -1,7 +1,7 @@
 import { Group, Select, Text, UnstyledButton } from "@mantine/core";
 import { useEffect, useState } from "react";
 import { errorMessage } from "@/engine/engineService";
-import { currentFen, type Game, outcomeOf } from "@/features/game/game";
+import { currentFen, type Game, newGame, outcomeOf } from "@/features/game/game";
 import { type HumanMove, humanMoves, MAIA_RATINGS } from "@/features/play/maia";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { lineToSan } from "./analysis";
@@ -44,7 +44,8 @@ export function HumanMoves({
   const [answer, setAnswer] = useState<{ key: string; moves?: HumanMove[]; error?: string } | null>(null);
   const fen = currentFen(game);
   const key = `${rating} ${game.startFen} ${game.moves.map((m) => m.uci).join(" ")}`;
-  const over = outcomeOf(game, "fide") !== null;
+  // Of the position alone: a recorded game can go on after a fifth repetition, and so can this board.
+  const over = outcomeOf(newGame(fen), "fide") !== null;
   useEffect(() => {
     if (over) return;
     let wanted = true;
@@ -92,7 +93,7 @@ export function HumanMoves({
             No moves: the game is over.
           </Text>
         ) : now?.error ? (
-          <Text size="sm" c="red" lineClamp={2}>
+          <Text size="sm" c="red" lineClamp={2} className={classes.error}>
             {now.error}
           </Text>
         ) : (

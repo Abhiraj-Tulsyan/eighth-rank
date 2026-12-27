@@ -2110,6 +2110,45 @@ describe("play page", () => {
       savedId: "01938a6b-0000-7000-8000-0000000000bb",
     });
   });
+
+  it("an unfinished game against Maia goes on with Maia, whose turn it was", async () => {
+    const { calls } = backend({
+      gamesLatestUnfinished: () => ({
+        id: "01938a6b-0000-7000-8000-0000000000bb",
+        status: "in_progress",
+        mode: "vs_engine",
+        white: "You",
+        black: "Maia 1400",
+        engineSetupJson: '{"engine":"Maia-3 5M","maia":1400,"playerColor":"white"}',
+        startFen: null,
+        pgn: "1. d4 d5 2. c4 *",
+        result: "*",
+        termination: null,
+        plyCount: 3,
+        createdAt: 1,
+        updatedAt: 2,
+      }),
+      maiaAnswer: ({ moves }) => ({
+        moves: moves.map((m) => (m === "e7e6" ? 1 : 0)),
+        win: 0,
+        draw: 0,
+        loss: 1,
+      }),
+    });
+    renderApp("/");
+    expect(await screen.findByText("e6", {}, { timeout: 5_000 })).toBeInTheDocument();
+    expect(screen.getByTestId("players")).toHaveTextContent("Maia 1400");
+    const asked = calls.filter((c) => c.command === "maiaAnswer");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.args).toMatchObject({ rating: 1400, fens: { length: 4 } }); // the whole game so far
+    await waitFor(() => {
+      const saved = calls.filter((c) => c.command === "gamesSave").at(-1)?.args as {
+        input: { engineSetupJson: string; plyCount: number };
+      };
+      expect(saved.input.plyCount).toBe(4);
+      expect(JSON.parse(saved.input.engineSetupJson)).toMatchObject({ maia: 1400 });
+    });
+  });
 });
 
 describe("two people on this computer", () => {
