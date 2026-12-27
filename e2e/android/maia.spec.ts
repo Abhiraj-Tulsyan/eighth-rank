@@ -94,6 +94,10 @@ for (const [width, height] of [
       await expect(rows).toHaveText(["Nge760%", "Nh625%", "Nf615%played"]);
       for (let i = 0; i < 3; i++) await expect(rows.nth(i)).toBeInViewport({ ratio: 1 });
       expect(await page.locator("cg-board").boundingBox()).toEqual(board);
+      // The rating and the three moves are one row: the same top and height.
+      const line = [page.getByRole("combobox", { name: "Players rated" }), ...(await rows.all())];
+      const boxes = await Promise.all(line.map((el) => el.boundingBox()));
+      expect(new Set(boxes.map((b) => `${Math.round(b?.y ?? 0)}, ${b?.height} high`)).size).toBe(1);
       expect(await problems(page, '[data-testid="human-moves"]')).toEqual([]);
       // The panel under the board does not have to be scrolled for it.
       expect(

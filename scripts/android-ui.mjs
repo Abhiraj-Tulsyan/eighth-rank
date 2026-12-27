@@ -475,6 +475,66 @@ await exercise("native Stockfish, move, variation, back and stop", async ({ p, c
   await expect.poll(engine).toBe("");
   await expect(p.getByTestId("move-strip")).toBeEmpty();
 });
+// The network that ships with the app, run by the phone itself (docs/maia.md).
+await exercise("Maia plays, is saved and goes on after a restart", async ({ p, click, touch, restart }) => {
+  await click("Computer");
+  const dialog = p.getByRole("dialog", { name: "Play the computer" });
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await dialog.getByText("White", { exact: true }).click();
+  await shot(p, "40-new-game-stockfish");
+  await dialog.getByText("Maia", { exact: true }).click();
+  await expect(dialog.getByTestId("level-description")).toHaveText("1000");
+  await shot(p, "41-new-game-maia");
+  await click("Start game");
+  await expect(dialog).toHaveCount(0);
+  // A pawn at the edge, then one step more: legal whatever Maia answers.
+  let screen = p;
+  const answers = async (count) =>
+    expect(screen.getByTestId("move-strip").getByRole("button")).toHaveCount(count, { timeout: 18000 });
+  await touch("e2", "e4");
+  await answers(2);
+  await touch("a2", "a3");
+  await answers(4);
+  await fits(p);
+  await shot(p, "42-game-against-maia");
+  const moves = await p.getByTestId("move-strip").textContent();
+  screen = await restart();
+  await screen.getByRole("button", { name: "Games", exact: true }).click();
+  const saved = screen.getByRole("button", { name: /Maia 1000/ });
+  await expect(saved).toBeVisible();
+  await shot(screen, "43-games");
+  await saved.click();
+  await expect(screen.getByTestId("move-strip")).toHaveText(moves);
+  await touch("a3", "a4", screen);
+  await answers(6);
+  return screen;
+});
+await exercise("Analysis shows what players rated 800 play", async ({ p, click }) => {
+  await click("Analysis");
+  await click("Load");
+  await p.getByLabel("FEN or PGN").fill("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#");
+  await p.getByRole("dialog").getByRole("button", { name: "Load", exact: true }).click();
+  await expect(p.getByRole("dialog")).toHaveCount(0);
+  for (let i = 0; i < 5; i++) await click("Forward");
+  await expect(p.getByTestId("engine-line")).toHaveCount(2, { timeout: 15000 });
+  await expect(p.getByTestId("human-moves")).toHaveCount(0);
+  await shot(p, "44-analysis-off");
+  const board = await p.locator("cg-board").boundingBox();
+  await click("Analysis settings");
+  await p.getByRole("switch", { name: "What players play" }).check({ force: true });
+  await shot(p, "45-analysis-settings");
+  await p.keyboard.press("Escape");
+  await p.getByRole("combobox", { name: "Players rated" }).click();
+  await p.getByRole("option", { name: "800", exact: true }).click();
+  // As the original Maia answers it: "Scholar's mate threatened" in
+  // src-tauri/tests/fixtures/maia/reference.json.
+  await expect(p.getByTestId("human-move")).toHaveText(["g663%", "Nf612%played", "Nh611%"], {
+    timeout: 18000,
+  });
+  assert.deepEqual(await p.locator("cg-board").boundingBox(), board, "The board moved");
+  await fits(p);
+  await shot(p, "46-analysis-on");
+});
 await exercise("Analysis header stays fixed as Stockfish updates", async ({ p, click, touch }) => {
   await click("Analysis");
   const lines = p.getByTestId("engine-line");

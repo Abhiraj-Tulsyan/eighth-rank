@@ -93,6 +93,12 @@
   width: 64px;
 }
 
+/* As tall as the moves beside it. */
+.box[data-phone] .ratingInput {
+  height: 36px;
+  min-height: 36px;
+}
+
 .box[data-phone] :is(.title, .source) {
   display: none;
   line-height: 16px;
