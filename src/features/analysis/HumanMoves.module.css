@@ -1,0 +1,143 @@
+.box {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.head {
+  margin-bottom: 4px;
+}
+
+:is(.title, .play) {
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.rating {
+  width: 72px;
+}
+
+.ratingInput {
+  padding-left: 8px;
+}
+
+.source {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* Three rows' height, always: the moves below stay where they are while stepping. */
+.rows {
+  height: 84px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 56px 1fr 36px 44px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.row:hover {
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+}
+
+.san {
+  font-weight: 600;
+}
+
+.track {
+  height: 8px;
+  border-radius: 4px;
+  background: light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4));
+  overflow: hidden;
+}
+
+.bar {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--mantine-color-blue-5);
+}
+
+.percent {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.played {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+/* A phone has one row to spare, under the moves: the rating, then the moves with their
+   percentages; above them, where the screen is tall enough, what they are. */
+.box[data-phone] {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  column-gap: 6px;
+  align-items: center;
+  padding: 0 12px;
+  border: 0;
+}
+
+.box[data-phone] .head {
+  display: contents;
+}
+
+.box[data-phone] .rating {
+  width: 64px;
+}
+
+.box[data-phone] :is(.title, .source) {
+  display: none;
+  line-height: 16px;
+}
+
+.box[data-phone] .title {
+  grid-area: 1 / 1 / 2 / 3;
+}
+
+.box[data-phone] .source {
+  grid-area: 1 / 2;
+}
+
+@container (height >= 650px) and (orientation: portrait) {
+  .box[data-phone] :is(.title, .source) {
+    display: block;
+  }
+}
+
+.box[data-phone] :is(.play, .track, .played) {
+  display: none;
+}
+
+/* Three long moves ("exd8=Q+") do not fit on a narrow phone: the last is then left out whole. */
+.box[data-phone] .rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  height: 36px;
+  overflow: hidden;
+}
+
+.box[data-phone] .row {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
+  gap: 3px;
+  width: auto;
+  height: 36px;
+  padding: 0 2px;
+  border: 1px solid var(--mantine-color-default-border);
+  white-space: nowrap;
+}
+
+.box[data-phone] .row[data-played] {
+  border-color: var(--mantine-primary-color-filled);
+}

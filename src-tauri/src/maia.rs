@@ -7,7 +7,6 @@
 //! turns positions into the network's numbers and its scores into chances.
 //! The network is the official 5M model converted by scripts/maia/export.py
 //! and run by `rten` (pure Rust, the same on every system).
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rten::{Model, RunOptions, ThreadPool, Value};
@@ -189,7 +188,7 @@ fn chances(scores: impl Iterator<Item = f32> + Clone) -> Vec<f64> {
 
 /// The network's file from the Android package, shared by both processor types.
 #[cfg(any(target_os = "android", test))]
-pub(crate) fn from_apk(apk: &Path) -> AppResult<Vec<u8>> {
+pub(crate) fn from_apk(apk: &std::path::Path) -> AppResult<Vec<u8>> {
     use std::io::Read;
     let mut archive =
         zip::ZipArchive::new(std::fs::File::open(apk)?).map_err(std::io::Error::from)?;

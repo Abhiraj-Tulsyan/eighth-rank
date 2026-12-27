@@ -250,7 +250,8 @@ whose search found no line by then says "Time's up: no move found."
 in its box and the board does not move.
 The Android puzzle screen is for practice. Puzzle creation and personal
 collections remain available on desktop. Both Android architectures read one
-shared `assets/puzzles.bin` from the base APK. Puzzle practice and Learn
+shared `assets/puzzles.bin` from the base APK, and Maia's network and licence the same way
+(`assets/maia3-5m.onnx`, `assets/maia3-5m-LICENSE.txt`; see [maia.md](maia.md)). Puzzle practice and Learn
 rebuild the disposable `cache/puzzles.db` index offline on first use, after
 cache eviction and when the bundled set changes. Solved progress lives in
 the separate user database.

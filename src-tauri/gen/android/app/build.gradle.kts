@@ -16,20 +16,24 @@ val tauriProperties = Properties().apply {
 
 // Android expands .gz assets during packaging. Keep the original gzip bytes
 // under a neutral filename so the app can use the same hash as desktop.
-abstract class PuzzleAssets : DefaultTask() {
+// Maia (docs/maia.md) goes in once too, for every ABI, with its licence.
+abstract class SharedAssets : DefaultTask() {
     @get:InputFile abstract val archive: RegularFileProperty
+    @get:InputFiles abstract val maia: ConfigurableFileCollection
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun copyArchive() {
         archive.get().asFile.copyTo(output.file("puzzles.bin").get().asFile, overwrite = true)
+        maia.forEach { it.copyTo(output.file(it.name).get().asFile, overwrite = true) }
     }
 }
 
 androidComponents.onVariants { variant ->
-    val assetsTask = tasks.register<PuzzleAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Puzzles") {
+    val assetsTask = tasks.register<SharedAssets>("prepare${variant.name.replaceFirstChar { it.uppercase() }}Assets") {
         archive.set(layout.projectDirectory.file("../../../resources/puzzles.tsv.gz"))
+        maia.from("../../../resources/maia3-5m.onnx", "../../../resources/maia3-5m-LICENSE.txt")
     }
-    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, PuzzleAssets::output)
+    variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, SharedAssets::output)
 }
 
 android {

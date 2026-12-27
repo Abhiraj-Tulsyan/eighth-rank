@@ -1169,6 +1169,12 @@
 .app [data-board-top]:has(.hint) .engineLabel {
   display: none;
 }
+/* The narrowest phones have no room for the name beside a hint. */
+@media (max-width: 345px) {
+  .app [data-board-top]:has(.hint) .maiaLabel {
+    display: none;
+  }
+}
 .app [data-board-page="play"]:has(.clock) {
   --room: 136px;
 }

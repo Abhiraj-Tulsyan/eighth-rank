@@ -55,6 +55,20 @@ def check_puzzles(archive, prefix, source):
             raise ValueError(f'Duplicate puzzle data in {name}')
 
 
+def check_maia(archive, prefix, model, licence):
+    asset = prefix + 'assets/maia3-5m.onnx'
+    if [name for name in archive.namelist() if name.endswith('.onnx')] != [asset]:
+        raise ValueError('Expected one shared Maia model')
+    if archive.read(asset) != model:
+        raise ValueError('Unexpected Maia model')
+    text = prefix + 'assets/maia3-5m-LICENSE.txt'
+    if text not in archive.namelist() or archive.read(text) != licence:
+        raise ValueError("Maia's licence is missing")
+    for name in archive.namelist():
+        if name.endswith('/libeighth_rank_lib.so') and model in archive.read(name):
+            raise ValueError(f'Duplicate Maia model in {name}')
+
+
 # Stockfish's universal build holds one copy of the engine per CPU level and
 # runs the best one the CPU supports. Each copy is compiled in a namespace named
 # after its level (Stockfish_armv8_dotprod) and carries the level's name, which
@@ -159,6 +173,10 @@ def check_packages(apk, bundle, bundletool):
         check_puzzles(direct, '', source)
         check_puzzles(play, 'base/', source)
         print('PASS One shared Android puzzle asset', hashlib.sha256(source).hexdigest())
+        maia = [(MAIN.parents[4] / 'resources' / name).read_bytes() for name in ('maia3-5m.onnx', 'maia3-5m-LICENSE.txt')]
+        check_maia(direct, '', *maia)
+        check_maia(play, 'base/', *maia)
+        print('PASS One shared Maia model with its licence', hashlib.sha256(maia[0]).hexdigest())
         check_libraries(direct, play)
 
 

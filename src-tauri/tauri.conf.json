@@ -40,7 +40,8 @@
     ],
     "resources": [
       "resources/puzzles.tsv.gz",
-      "resources/maia3-5m.onnx"
+      "resources/maia3-5m.onnx",
+      "resources/maia3-5m-LICENSE.txt"
     ],
     "icon": [
       "icons/32x32.png",

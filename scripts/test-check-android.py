@@ -51,6 +51,26 @@ class AndroidChecks(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'puzzle'):
                             checks['check_puzzles'](archive, prefix, source)
 
+    def test_one_maia_model_with_its_licence(self):
+        model, licence = b'test model', b'test licence'
+        for prefix in ('', 'base/'):
+            for case in ('ok', 'missing', 'duplicate', 'different', 'embedded', 'no licence', 'other licence'):
+                with self.subTest(prefix=prefix, case=case), ZipFile(BytesIO(), 'w') as archive:
+                    if case != 'missing':
+                        archive.writestr(prefix + 'assets/maia3-5m.onnx', b'wrong' if case == 'different' else model)
+                    if case == 'duplicate':
+                        archive.writestr(prefix + 'assets/extra/maia.onnx', model)
+                    if case != 'no licence':
+                        archive.writestr(prefix + 'assets/maia3-5m-LICENSE.txt',
+                                         b'wrong' if case == 'other licence' else licence)
+                    archive.writestr(prefix + 'lib/x86_64/libeighth_rank_lib.so',
+                                     b'ELF' + (model if case == 'embedded' else b''))
+                    if case == 'ok':
+                        checks['check_maia'](archive, prefix, model, licence)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Maia'):
+                            checks['check_maia'](archive, prefix, model, licence)
+
     # Expected values from Stockfish 19's Makefile (UNIVERSAL_ARCHES, and each
     # level compiled in namespace Stockfish_<level with - as _>), the Itanium C++
     # name rule (a namespace is written as its length, then its name) and the

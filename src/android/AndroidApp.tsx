@@ -544,7 +544,10 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                       <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
                     </>
                   ) : (
-                    maiaName(store.maia)
+                    <>
+                      <span className={classes.maiaLabel}>Maia </span>
+                      {store.maia}
+                    </>
                   )}
                 </span>
                 <ActionIcon

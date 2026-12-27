@@ -317,3 +317,14 @@ export async function closeReview(page: Page): Promise<void> {
   await review.getByRole("button", { name: /^(Close|Not now)$/ }).click();
   await expect(review).toHaveCount(0);
 }
+
+/**
+ * Maia draws its move by chance (src/features/play/maia.ts): every draw is now the likeliest one.
+ * The numbers still differ from each other, as the page's ids are made of them.
+ */
+export async function likeliestDraws(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let n = 0;
+    Math.random = () => ++n * 1e-9;
+  });
+}

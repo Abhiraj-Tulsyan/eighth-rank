@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { ColorChoice, ComputerGameSettings } from "@/features/game/gameStore";
 import { useSettingsStore } from "@/features/settings/settingsStore";
 import { COMPUTER_LEVELS, computerLevel } from "./levels";
-import { MAIA_RATINGS, maiaName } from "./maia";
+import { MAIA_RATINGS } from "./maia";
 
 export interface ComputerGameDialogProps {
   opened: boolean;
@@ -76,23 +76,23 @@ export function ComputerGameDialog({ opened, onClose, onStart, resume }: Compute
           />
           <Text size="xs" c="dimmed" mt={6} data-testid="opponent-description">
             {opponent === "maia"
-              ? "Plays the moves people of this rating play, mistakes included."
+              ? "Plays like people with this rating, mistakes too."
               : "A chess engine. Level 8 is its full strength."}
           </Text>
         </div>
         <div>
           <Group justify="space-between" mb={6}>
-            <Text size="sm" fw={600} id="level-label">
+            <Text size="sm" fw={600}>
               {opponent === "maia" ? "Maia's rating" : "Computer level"}
             </Text>
             <Text size="sm" data-testid="level-description">
-              {opponent === "maia" ? maiaName(rating) : `${info.level} · ${info.name} (${info.rating})`}
+              {opponent === "maia" ? rating : `${info.level} · ${info.name} (${info.rating})`}
             </Text>
           </Group>
           {opponent === "maia" ? (
             <Slider
               key="maia"
-              aria-labelledby="level-label"
+              thumbLabel="Maia's rating"
               min={MAIA_RATINGS[0]}
               max={MAIA_RATINGS.at(-1)}
               step={200}
@@ -102,11 +102,12 @@ export function ComputerGameDialog({ opened, onClose, onStart, resume }: Compute
               marks={MAIA_RATINGS.map((r, i) => ({ value: r, label: i % 2 === 0 ? String(r) : undefined }))}
               label={null}
               mb="md"
+              mx={8} // so that "600" and "2600" end where the other controls do
             />
           ) : (
             <Slider
               key="stockfish"
-              aria-labelledby="level-label"
+              thumbLabel="Computer level"
               min={1}
               max={COMPUTER_LEVELS.length}
               step={1}

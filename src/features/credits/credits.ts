@@ -13,6 +13,7 @@
 export const LICENCES = {
   gpl3: { name: "GPL-3.0", url: "https://www.gnu.org/licenses/gpl-3.0.html" },
   gpl3Later: { name: "GPL-3.0-or-later", url: "https://www.gnu.org/licenses/gpl-3.0.html" },
+  agpl3: { name: "AGPL-3.0", url: "https://www.gnu.org/licenses/agpl-3.0.html" },
   gpl2Later: { name: "GPL-2.0-or-later", url: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html" },
   ccBySa4: { name: "CC BY-SA 4.0", url: "https://creativecommons.org/licenses/by-sa/4.0/" },
   cc0: { name: "CC0 1.0", url: "https://creativecommons.org/publicdomain/zero/1.0/" },
@@ -56,6 +57,13 @@ export const CREDIT_GROUPS: CreditGroup[] = [
         usedFor: "The chess engine: the computer opponent, analysis, hints and move feedback",
         source: { label: "stockfishchess.org", url: "https://stockfishchess.org" },
         licence: LICENCES.gpl3,
+      },
+      {
+        name: "Maia-3 5M",
+        usedFor: "The human-like opponent, and what players of a rating play in analysis",
+        source: { label: "github.com/CSSLab/maia3", url: "https://github.com/CSSLab/maia3" },
+        licence: LICENCES.agpl3,
+        note: "By the Computational Social Science Lab of the University of Toronto. Changed: the network is converted to another file format, with its numbers stored in 16 bits. The scripts that do it are in 8th Rank's source code (scripts/maia).",
       },
       {
         name: "chessground",
