@@ -119,7 +119,7 @@ describe("what players play here", () => {
     let broken = true;
     mockCommands({
       maiaAnswer: ({ moves }) => {
-        if (broken) throw new Error("the file is damaged");
+        if (broken) throw new Error("Maia could not answer: the file is damaged");
         return { moves: moves.map(() => 0.05), win: 0, draw: 0, loss: 1 };
       },
     });

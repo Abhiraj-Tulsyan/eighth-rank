@@ -489,7 +489,11 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   />
                 )}
                 {saveError && <Alert color="red">{saveError}</Alert>}
-                {store.engineError && <Alert color="red">{store.engineError}</Alert>}
+                {store.engineError && (
+                  <Alert color="red" title="The computer could not move">
+                    {store.engineError}
+                  </Alert>
+                )}
                 {failed && <Alert color="red">Stockfish analysis could not start.</Alert>}
               </>
             )

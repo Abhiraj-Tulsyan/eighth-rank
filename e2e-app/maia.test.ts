@@ -6,6 +6,7 @@
  */
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { aLegalMove } from "../scripts/a-legal-move.mjs";
 import reference from "../src-tauri/tests/fixtures/maia/reference.json";
 import {
   type App,
@@ -72,15 +73,8 @@ describe("Maia in the real app", () => {
     await dialogGone();
     expect(await players()).toBe("YouvsMaia 1000");
 
-    // Pawn moves at the edge: legal whatever Maia answers, but for a piece of its own in the way.
-    let count = 0;
-    for (const [from, to] of [
-      ["e2", "e4"],
-      ["a2", "a3"],
-      ["h2", "h3"],
-    ] as const) {
-      await playMove(app, from, to);
-      count += 2;
+    for (const count of [2, 4, 6]) {
+      await playMove(app, ...aLegalMove(await moves(app)));
       await waitForMoves(count);
     }
     await shot("game-against-maia");
@@ -92,11 +86,11 @@ describe("Maia in the real app", () => {
     await row.waitForDisplayed({ timeout: 10_000 });
     await shot("games");
     await (await row.$('.//button[contains(normalize-space(.), "Continue")]')).click();
-    await waitForMoves(count);
+    await waitForMoves(6);
     expect(await moves(app)).toEqual(played);
     expect(await players()).toBe("YouvsMaia 1000");
-    await playMove(app, "a3", "a4");
-    await waitForMoves(count + 2);
+    await playMove(app, ...aLegalMove(played));
+    await waitForMoves(8);
   });
 
   it("Analysis shows what players rated 800 play, as the original Maia says", async () => {

@@ -135,11 +135,30 @@ fn says_that_its_file_is_missing_or_broken_and_tries_again_next_time() {
     let moves: Vec<String> = r.moves.keys().cloned().collect();
     let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
     let error = maia.answer(missing, &r.fens, &moves, 1000).unwrap_err();
-    assert!(matches!(error, AppError::Io(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("Maia's file cannot be read. Install 8th Rank again. (")
+    );
     let broken = || Ok(shipped()?[..1000].to_vec());
     let error = maia.answer(broken, &r.fens, &moves, 1000).unwrap_err();
-    assert!(error.to_string().contains("Maia"), "{error}");
+    assert!(
+        error.to_string().starts_with("Maia could not answer: "),
+        "{error}"
+    );
     maia.answer(shipped, &r.fens, &moves, 1000).unwrap();
+}
+
+/// The app looks for Maia beside the puzzles (commands.rs), and every installer packs this list.
+#[test]
+fn every_installer_packs_the_network_and_its_licence_beside_the_puzzles() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let packed = config["bundle"]["resources"].as_array().unwrap();
+    for file in ["puzzles.tsv.gz", "maia3-5m.onnx", "maia3-5m-LICENSE.txt"] {
+        let path = format!("resources/{file}");
+        assert!(packed.iter().any(|p| p == path.as_str()), "{path}");
+    }
 }
 
 #[test]
@@ -157,4 +176,20 @@ fn reads_the_file_from_the_android_package() {
         .finish()
         .unwrap();
     assert!(from_apk(&apk).is_err());
+}
+
+/// Stepping through a game asks again before the last answer has come.
+#[test]
+fn questions_asked_at_the_same_time_are_all_answered() {
+    let maia = Maia::default();
+    let r = &references()[2];
+    let moves: Vec<String> = r.moves.keys().cloned().collect();
+    let ask = || maia.answer(shipped, &r.fens, &moves, r.rating).unwrap();
+    let expected = ask().moves;
+    std::thread::scope(|s| {
+        let asked: Vec<_> = (0..8).map(|_| s.spawn(ask)).collect();
+        for a in asked {
+            assert_eq!(a.join().unwrap().moves, expected);
+        }
+    });
 }

@@ -131,6 +131,26 @@ test.describe("a game against Maia", () => {
     await expectMoves(page, ["e4", "Nh6", "d4", "Rg8"]);
   });
 
+  test("its file missing: the page says what to do, and Stockfish never moves for it", async ({ page }) => {
+    await openApp(page, "/?maia=missing");
+    await playMaia(page, 2);
+    await playMoves(page, [["e2", "e4"]]);
+    const alert = page.getByRole("alert", { name: "The computer could not move" });
+    await expect(alert).toContainText("Maia's file cannot be read. Install 8th Rank again.");
+    await expect(page.getByText(/could not move/i)).toHaveCount(1);
+    await expect(page.getByTestId("eval-bar")).toBeVisible();
+    await expectMoves(page, ["e4"]);
+    await page.getByRole("button", { name: "Take back" }).click();
+    await expect(alert).toHaveCount(0);
+    // A game against Stockfish still works.
+    const dialog = await newGame(page);
+    await dialog.getByText("Stockfish", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Start game" }).click();
+    await expect(dialog).toBeHidden();
+    await playMoves(page, [["e2", "e4"]]);
+    await expectMoves(page, ["e4", "a5"]);
+  });
+
   test("blindfold: Maia's moves are said, under its name", async ({ page }) => {
     await openApp(page);
     await playMaia(page, 2);

@@ -102,7 +102,7 @@ export function startComputerOpponent(deps: ComputerOpponentDeps): () => void {
       }
     } catch (err) {
       if (!stopped && store.getState().generation === generation) {
-        store.getState().setEngineError(`the computer could not move: ${(err as Error).message}`);
+        store.getState().setEngineError((err as Error).message);
       }
       configured = null;
     } finally {

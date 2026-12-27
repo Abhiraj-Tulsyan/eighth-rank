@@ -93,7 +93,7 @@ export function HumanMoves({
           </Text>
         ) : now?.error ? (
           <Text size="sm" c="red" lineClamp={2}>
-            Maia could not answer: {now.error}
+            {now.error}
           </Text>
         ) : (
           now?.moves &&

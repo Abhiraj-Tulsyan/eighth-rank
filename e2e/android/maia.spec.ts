@@ -7,13 +7,13 @@ import { clickMove, likeliestDraws } from "../helpers";
  * opponent, its name beside the score, and what players play in one row under the moves.
  * Everything must be whole on every phone, and the board where it was.
  */
-async function open(page: Page, settings: [string, string][] = []) {
+async function open(page: Page, settings: [string, string][] = [], path = "./") {
   await likeliestDraws(page);
   await page.addInitScript((list) => {
     if (!sessionStorage.getItem("eighth-rank-e2e-settings"))
       sessionStorage.setItem("eighth-rank-e2e-settings", JSON.stringify(list));
   }, settings);
-  await page.goto("./");
+  await page.goto(path);
   await page.getByRole("button", { name: "Yes", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
@@ -71,6 +71,23 @@ for (const [width, height] of [
       await clickMove(page, "e2", "e4");
       // Stockfish would play a5.
       await expect(page.getByRole("button", { name: "Nh6", exact: true })).toBeVisible();
+    });
+
+    test("its file missing: the reason is whole, once, and Stockfish never moves for it", async ({
+      page,
+    }) => {
+      await open(page, [["play.opponent", '"maia"']], "./?maia=missing");
+      await page.getByRole("button", { name: "Computer", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Play the computer" });
+      await dialog.getByText("White", { exact: true }).click();
+      await dialog.getByRole("button", { name: "Start game" }).click();
+      await expect(dialog).toHaveCount(0);
+      await clickMove(page, "e2", "e4");
+      const alert = page.getByRole("alert", { name: "The computer could not move" });
+      await expect(alert).toContainText("Maia's file cannot be read. Install 8th Rank again.");
+      await alert.scrollIntoViewIfNeeded();
+      expect(await problems(page, '[role="alert"]')).toEqual([]);
+      await expect(page.getByTestId("move-strip").getByRole("button")).toHaveCount(1);
     });
 
     test("Analysis: what players play fits in one row and moves nothing", async ({ page }) => {

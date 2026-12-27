@@ -50,7 +50,7 @@ pub async fn maia_answer(
     // Reading the network and running it take too long for the async threads.
     tauri::async_runtime::spawn_blocking(move || maia.answer(file, &fens, &moves, rating))
         .await
-        .map_err(|e| crate::error::AppError::Engine(format!("Maia: {e}")))?
+        .map_err(crate::maia::failed)?
         .map_err(Into::into)
 }
 

@@ -498,12 +498,17 @@ export function installE2eMocks(): void {
     ],
     // Maia: 60 of 100 people play the last legal move, 25 the one before it, 15 the third last
     // (the test Stockfish plays the first one, so the two are easy to tell apart).
-    maiaAnswer: ({ moves }) => ({
-      moves: moves.map((_, i) => [0.6, 0.25, 0.15][moves.length - 1 - i] ?? 0),
-      win: 0.5,
-      draw: 0.1,
-      loss: 0.4,
-    }),
+    // `?maia=missing`: its file is not there.
+    maiaAnswer: ({ moves }) => {
+      if (params.get("maia") === "missing")
+        throw new Error("Maia's file cannot be read. Install 8th Rank again. (No such file)");
+      return {
+        moves: moves.map((_, i) => [0.6, 0.25, 0.15][moves.length - 1 - i] ?? 0),
+        win: 0.5,
+        draw: 0.1,
+        loss: 0.4,
+      };
+    },
     gamesSave: ({ input }) => {
       if (failResult && input.status === "finished") {
         failResult = false;

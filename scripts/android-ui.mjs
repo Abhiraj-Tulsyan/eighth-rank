@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { _android as android, expect } from "@playwright/test";
+import { aLegalMove } from "./a-legal-move.mjs";
 import { checkAppFocus } from "./android-focus.mjs";
 import { capture } from "./android-screens.mjs";
 import { openAppPage } from "./android-webview.mjs";
@@ -487,25 +488,26 @@ await exercise("Maia plays, is saved and goes on after a restart", async ({ p, c
   await shot(p, "41-new-game-maia");
   await click("Start game");
   await expect(dialog).toHaveCount(0);
-  // A pawn at the edge, then one step more: legal whatever Maia answers.
   let screen = p;
-  const answers = async (count) =>
-    expect(screen.getByTestId("move-strip").getByRole("button")).toHaveCount(count, { timeout: 18000 });
+  const played = () => screen.getByTestId("move-strip").getByRole("button");
+  const answers = (count) => expect(played()).toHaveCount(count, { timeout: 18000 });
+  const sans = async () =>
+    (await played().allTextContents()).map((text) => text.replace(/^\d+\.+/, "").trim()); // "1.e4"
   await touch("e2", "e4");
   await answers(2);
-  await touch("a2", "a3");
+  await touch(...aLegalMove(await sans()));
   await answers(4);
   await fits(p);
   await shot(p, "42-game-against-maia");
-  const moves = await p.getByTestId("move-strip").textContent();
+  const moves = await sans();
   screen = await restart();
   await screen.getByRole("button", { name: "Games", exact: true }).click();
   const saved = screen.getByRole("button", { name: /Maia 1000/ });
   await expect(saved).toBeVisible();
   await shot(screen, "43-games");
   await saved.click();
-  await expect(screen.getByTestId("move-strip")).toHaveText(moves);
-  await touch("a3", "a4", screen);
+  await expect.poll(sans).toEqual(moves);
+  await touch(...aLegalMove(moves), screen);
   await answers(6);
   return screen;
 });

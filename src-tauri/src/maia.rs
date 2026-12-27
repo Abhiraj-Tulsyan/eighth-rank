@@ -62,7 +62,12 @@ impl Maia {
         // A panic while running leaves nothing half-done: the model is only read.
         let mut model = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if model.is_none() {
-            *model = Some(Model::load(file()?).map_err(failed)?);
+            let bytes = file().map_err(|e| {
+                AppError::Maia(format!(
+                    "Maia's file cannot be read. Install 8th Rank again. ({e})"
+                ))
+            })?;
+            *model = Some(Model::load(bytes).map_err(failed)?);
         }
         let Some(model) = model.as_ref() else {
             return Err(failed("not loaded"));
@@ -204,8 +209,8 @@ fn invalid(message: String) -> AppError {
     AppError::InvalidInput(message)
 }
 
-fn failed(e: impl std::fmt::Display) -> AppError {
-    AppError::Engine(format!("Maia: {e}"))
+pub(crate) fn failed(e: impl std::fmt::Display) -> AppError {
+    AppError::Maia(format!("Maia could not answer: {e}"))
 }
 
 #[cfg(test)]
