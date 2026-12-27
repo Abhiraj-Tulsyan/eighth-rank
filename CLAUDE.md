@@ -80,7 +80,8 @@ Design, data-safety and testing details live in `docs/` (start with
 4. Check every file is there: Windows `-setup.exe` and `.msi`, macOS
    Apple-silicon and Intel `.dmg` and `.app.tar.gz`, Linux `.deb`, `.rpm` and
    `.AppImage`, a `.sig` next to each update file (`-setup.exe`, `.msi`,
-   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`. Then
+   `.app.tar.gz`, `.AppImage`), `latest.json` and `SHA256SUMS.txt`, and with them the Android APK,
+   Stockfish's and Maia's source archives (`docs/maia.md`) and their checksums. Then
    publish it as a full release marked Latest: the README links to
    `/releases/latest`, and every installed copy checks its `latest.json`.
 5. After publishing, the Published update check workflow must pass: it reads

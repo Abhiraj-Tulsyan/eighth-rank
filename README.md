@@ -51,9 +51,9 @@
 - **Study offline.** Your saved games, puzzles and progress stay on your device.
   Online games and Sessions use a relay for encrypted messages. Both require the latest
   version. You can turn off the startup update check in Settings.
-- **Strong engines.** Stockfish 19 is included today. More engines are planned, such as Leela
-  Chess Zero and Maia (which plays like a human at your level), and adding any UCI engine of
-  your own.
+- **Two opponents.** Play Stockfish 19 at eight levels, or Maia, which plays like people with a
+  rating you choose, from 600 to 2600. Both work offline. More engines are planned, such as Leela
+  Chess Zero, and adding any UCI engine of your own.
 - **Open source for good.** GPL-3.0-or-later, so it stays open source.
 
 The logo is half a pawn and half a queen: every learner starts as a pawn.
@@ -384,7 +384,8 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 ## Licence
 
 [GPL-3.0-or-later](LICENSE). Stockfish, chessground and chessops are GPL-3.0 as well. The
-bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
+Maia-3 network is [AGPL-3.0](src-tauri/resources/maia3-5m-LICENSE.txt)
+([how it was made](docs/maia.md)). The bundled data has its own licences: the lichess puzzles and opening names are CC0; the championship
 games from the lichess broadcasts (the 2026 World Championship match, World Rapid and World Blitz
 2024 and 2025) are [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and so is our
 adapted copy of them ([src/features/learn/data/README.md](src/features/learn/data/README.md)). The

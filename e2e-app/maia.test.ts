@@ -5,6 +5,8 @@
  * With E2E_APP_SHOTS=<folder> the tests also save their pages there.
  */
 import { join } from "node:path";
+import { Chess } from "chessops/chess";
+import { parseSan } from "chessops/san";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { aLegalMove } from "../scripts/a-legal-move.mjs";
 import reference from "../src-tauri/tests/fixtures/maia/reference.json";
@@ -19,6 +21,7 @@ import {
   text,
   waitUntilStill,
 } from "./driver";
+import { appPid, threadNames } from "./proc";
 
 let app: App;
 beforeEach(async () => {
@@ -91,6 +94,25 @@ describe("Maia in the real app", () => {
     expect(await players()).toBe("YouvsMaia 1000");
     await playMove(app, ...aLegalMove(played));
     await waitForMoves(8);
+  });
+
+  it("opens the game when you play Black; its network runs on one thread", async () => {
+    await clickButton(app, "Play the computer");
+    const box = await dialog();
+    await (await box.$('//label[normalize-space(.)="Black"]')).click();
+    await (await box.$('//label[normalize-space(.)="Maia"]')).click();
+    await clickButton(app, "Start game");
+    await dialogGone();
+    await waitForMoves(1);
+    const [first = ""] = await moves(app);
+    expect(parseSan(Chess.default(), first), `${first} opens a game`).toBeDefined();
+    expect(await (await app.$('[data-testid="board"]')).getAttribute("data-orientation")).toBe("black");
+    expect(await players()).toBe("YouvsMaia 1000");
+    await playMove(app, ...aLegalMove([first]));
+    await waitForMoves(3);
+    // Without RTEN_NUM_THREADS it takes one for every core (src-tauri/src/startup_env.rs).
+    if (process.platform === "linux")
+      expect(threadNames(appPid()).filter((name) => name.startsWith("rten"))).toEqual(["rten-0"]);
   });
 
   it("Analysis shows what players rated 800 play, as the original Maia says", async () => {

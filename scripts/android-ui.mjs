@@ -1159,6 +1159,12 @@ await exercise("Android report preview never sends a report", async ({ p, click,
   await expect(p.getByText(/preview updates by installing/)).toBeVisible();
   await click("Back to Settings");
   await part("Help and about").click();
+  for (const engine of ["Stockfish 19", "Maia-3 5M"]) {
+    await p.getByText(engine, { exact: true }).scrollIntoViewIfNeeded();
+    await expect(p.getByText(engine, { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  await fits(p);
+  await shot(p, "41-engines");
   await button("Report an issue").scrollIntoViewIfNeeded();
   await shot(p, "41-support");
   await click("Report an issue");

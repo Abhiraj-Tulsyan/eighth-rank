@@ -37,7 +37,8 @@ each loads on 16 KiB memory pages. Run the Stockfish check (see below) on the
 two `libstockfish.so` files from the APK. Record the
 Android source commit with the release. Keep private keys, passwords and the
 Play bundle out of public downloads. Attach the signed APK, corresponding
-Stockfish source archive and Android checksums to the GitHub draft.
+Stockfish source archive, Maia's source archive (see [maia.md](maia.md)) and Android checksums to
+the GitHub draft.
 
 For parental-control tests, install the same `pnpm android:local` APK on
 both disposable emulators. Build the local voice service as described below

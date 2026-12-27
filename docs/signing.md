@@ -127,7 +127,8 @@ Tauri's updater signs update files with its own key pair
    16 KiB memory pages, the universal Stockfish) and its Stockfish check on the
    APK's two `libstockfish.so` files. Their app and engine hashes must agree
    with each other. Separate builds may embed different build paths, so compare
-   hashes within each build. Attach the signed APK and keep the AAB private.
+   hashes within each build. Attach the signed APK, Stockfish's and Maia's source
+   archives ([maia.md](maia.md)) and their checksums, and keep the AAB private.
    The release workflow builds every desktop installer and update file into a
    **draft** release, then writes `latest.json`, `SHA256SUMS.txt` and the attestations. If a
    signature does not match the key in the app, or an update file is missing, that job fails
