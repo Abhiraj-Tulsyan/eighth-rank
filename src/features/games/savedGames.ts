@@ -8,20 +8,22 @@ import { describeOutcome, INITIAL_FEN, outcomeOf, resultOf } from "@/features/ga
 import { type GameMode, type LoadedGame, useGameStore } from "@/features/game/gameStore";
 import { clocksFromPgn, gameFromPgn, gameToPgn, type PgnPlayers } from "@/features/game/pgn";
 import { computerLevel, DEFAULT_LEVEL } from "@/features/play/levels";
+import { DEFAULT_MAIA_RATING, isMaiaRating, maiaName } from "@/features/play/maia";
 import { commands, type GameInput, type GameRecord } from "@/lib/bindings";
 
 type Store = ReturnType<typeof useGameStore.getState>;
 type PlaySession = Pick<Store, "game" | "mode" | "playerColor" | "level" | "savedId" | "startedAt"> &
-  Partial<Pick<Store, "friend" | "clock">>;
+  Partial<Pick<Store, "friend" | "clock" | "maia">>;
 
 export function playerNames(
   mode: GameMode,
   playerColor: "white" | "black",
   level: number,
   engineName: string,
+  maia: number | null = null,
 ): PgnPlayers {
   if (mode !== "vs_engine") return { white: "White", black: "Black" };
-  const computer = `${engineName} · Level ${level}`;
+  const computer = maia === null ? `${engineName} · Level ${level}` : maiaName(maia);
   return playerColor === "white" ? { white: "You", black: computer } : { white: computer, black: "You" };
 }
 
@@ -33,7 +35,7 @@ export function playerNames(
  */
 export function toGameInput(s: PlaySession, engineName: string): GameInput {
   const outcome = outcomeOf(s.game);
-  const players = playerNames(s.mode, s.playerColor, s.level, engineName);
+  const players = playerNames(s.mode, s.playerColor, s.level, engineName, s.maia);
   const friend = s.mode === "vs_friend" ? (s.friend ?? { timeControl: null, turnBoard: false }) : null;
   return {
     id: s.savedId,
@@ -43,7 +45,11 @@ export function toGameInput(s: PlaySession, engineName: string): GameInput {
     black: players.black,
     engineSetupJson:
       s.mode === "vs_engine"
-        ? JSON.stringify({ engine: engineName, level: s.level, playerColor: s.playerColor })
+        ? JSON.stringify(
+            s.maia
+              ? { engine: "Maia-3 5M", maia: s.maia, playerColor: s.playerColor }
+              : { engine: engineName, level: s.level, playerColor: s.playerColor },
+          )
         : friend
           ? JSON.stringify({
               opponent: "friend",
@@ -68,6 +74,7 @@ export function toGameInput(s: PlaySession, engineName: string): GameInput {
 export function fromRecord(record: GameRecord): LoadedGame {
   let setup: {
     level?: unknown;
+    maia?: unknown;
     playerColor?: unknown;
     opponent?: unknown;
     timeControl?: unknown;
@@ -91,6 +98,8 @@ export function fromRecord(record: GameRecord): LoadedGame {
     mode: record.mode === "vs_engine" ? "vs_engine" : friendGame ? "vs_friend" : "two_player",
     playerColor: setup.playerColor === "black" ? "black" : "white",
     level,
+    // A game against Maia never goes on with Stockfish, whatever its rating says.
+    maia: setup.maia === undefined ? null : isMaiaRating(setup.maia) ? setup.maia : DEFAULT_MAIA_RATING,
     startedAt: record.createdAt,
     ...(friendGame && {
       friend: {

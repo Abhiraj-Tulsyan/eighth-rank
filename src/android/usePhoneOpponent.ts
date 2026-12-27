@@ -7,6 +7,7 @@ import { commands } from "@/lib/bindings";
 
 /** Only search while Play is visible. The desktop opponent guards against stale replies. */
 export function usePhoneOpponent(enabled: boolean) {
+  const maia = useGameStore((s) => s.maia !== null);
   useEffect(() => {
     if (!enabled) return;
     let stop: (() => void) | undefined;
@@ -17,6 +18,12 @@ export function usePhoneOpponent(enabled: boolean) {
       let active = true;
       let stopMoves: (() => void) | undefined;
       const start = async () => {
+        if (maia) {
+          // Maia needs no engine: Stockfish starts only to judge (PhoneAnalysis.tsx).
+          useGameStore.getState().setEngineError(null);
+          stopMoves = startComputerOpponent({ getConnection: () => null, subscribeEngine: () => () => {} });
+          return;
+        }
         const cached = useAppStore.getState().engines;
         const engines = cached.length ? cached : await commands.enginesList();
         useAppStore.setState({ engines });
@@ -48,5 +55,5 @@ export function usePhoneOpponent(enabled: boolean) {
       document.removeEventListener("visibilitychange", sync);
       stop?.();
     };
-  }, [enabled]);
+  }, [enabled, maia]);
 }

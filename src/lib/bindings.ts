@@ -92,6 +92,11 @@ export const commands = {
 	/** This computer's threads and memory, which the engines are sized by. */
 	systemResources: (options?: InvokeOptions) => __TAURI_INVOKE<SystemResources>("system_resources", undefined, options),
 	/**
+	 * What players of `rating` would play (maia.rs): `fens` are the positions of
+	 * the game so far, oldest first; `moves` the legal moves in the last one.
+	 */
+	maiaAnswer: (fens: string[], moves: string[], rating: number, options?: InvokeOptions) => __TAURI_INVOKE<MaiaAnswer>("maia_answer", { fens, moves, rating }, options),
+	/**
 	 * Says `text` out loud: in the app's own voice once the voice pack is
 	 * downloaded, otherwise with the system speech service (Linux; Windows and
 	 * macOS speak from the webview until then).
@@ -1509,6 +1514,15 @@ export type ListenEvent =
 /**  How loud the microphone is now (RMS, 0–1), about ten times a second. */
 { kind: "level"; level: number | null };
 
+/**  What Maia expects in a position, from the side to move's view. Chances are 0–1. */
+export type MaiaAnswer = {
+	/**  How likely each move is, in the order the moves were given; they add up to 1. */
+	moves: (number | null)[],
+	win: number | null,
+	draw: number | null,
+	loss: number | null,
+};
+
 /**  The newest game a fetch saw (saved or skipped), so the next sync starts after it. */
 export type Marker = {
 	endTime: number,
@@ -2568,6 +2582,7 @@ export type MockCommandHandlers = {
     engineSend: (args: { sessionId: number; line: string }) => null | Promise<null>,
     engineStop: (args: { sessionId: number }) => null | Promise<null>,
     systemResources: () => SystemResources | Promise<SystemResources>,
+    maiaAnswer: (args: { fens: string[]; moves: string[]; rating: number }) => MaiaAnswer | Promise<MaiaAnswer>,
     speechSay: (args: { text: string }) => null | Promise<null>,
     puzzlesNext: (args: { filter: PuzzleFilter }) => Puzzle | null | Promise<Puzzle | null>,
     puzzlesRound: (args: { filter: RoundFilter }) => PuzzleRound | Promise<PuzzleRound>,
@@ -2734,6 +2749,7 @@ export function mockCommands(handlers: Partial<MockCommandHandlers> = {}): MockC
             case "engine_send": calls.push({ command: "engineSend", args }); return mockCommandHandler(mockHandlers.engineSend, "engine_send", args);
             case "engine_stop": calls.push({ command: "engineStop", args }); return mockCommandHandler(mockHandlers.engineStop, "engine_stop", args);
             case "system_resources": calls.push({ command: "systemResources", args }); return mockCommandHandler(mockHandlers.systemResources, "system_resources", args);
+            case "maia_answer": calls.push({ command: "maiaAnswer", args }); return mockCommandHandler(mockHandlers.maiaAnswer, "maia_answer", args);
             case "speech_say": calls.push({ command: "speechSay", args }); return mockCommandHandler(mockHandlers.speechSay, "speech_say", args);
             case "puzzles_next": calls.push({ command: "puzzlesNext", args }); return mockCommandHandler(mockHandlers.puzzlesNext, "puzzles_next", args);
             case "puzzles_round": calls.push({ command: "puzzlesRound", args }); return mockCommandHandler(mockHandlers.puzzlesRound, "puzzles_round", args);

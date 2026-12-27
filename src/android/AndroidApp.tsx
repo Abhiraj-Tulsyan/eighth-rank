@@ -60,6 +60,7 @@ import { startOnlineService } from "@/features/online/onlineService";
 import { boardsShown, onlineGameInProgress, shownState, useOnlineStore } from "@/features/online/onlineStore";
 import { ComputerGameDialog } from "@/features/play/ComputerGameDialog";
 import { FriendGameDialog } from "@/features/play/FriendGameDialog";
+import { maiaName } from "@/features/play/maia";
 import { PuzzlesPage } from "@/features/puzzles/PuzzlesPage";
 import { useClassroom } from "@/features/sessions/classroom";
 import { SessionsPage } from "@/features/sessions/SessionsPage";
@@ -538,7 +539,13 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                   </span>
                 )}
                 <span className={classes.mode}>
-                  <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
+                  {store.maia === null ? (
+                    <>
+                      <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
+                    </>
+                  ) : (
+                    maiaName(store.maia)
+                  )}
                 </span>
                 <ActionIcon
                   className={classes.gameSettings}
@@ -687,7 +694,12 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
               )}
               {outcome && shown.live && closed !== store.gameSerial ? (
                 <GameOverCard
-                  text={gameOverText(outcome, computer, store.playerColor, "Stockfish")}
+                  text={gameOverText(
+                    outcome,
+                    computer,
+                    store.playerColor,
+                    store.maia === null ? "Stockfish" : maiaName(store.maia),
+                  )}
                   onClose={() => setClosed(store.gameSerial)}
                   onAnalyse={openAnalysis}
                   playAgainLabel="Rematch"

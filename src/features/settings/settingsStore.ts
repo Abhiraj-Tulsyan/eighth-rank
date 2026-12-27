@@ -7,6 +7,7 @@ import {
   parseTacticsProgress,
   type TacticsProgress,
 } from "@/features/learn/tactics/progress";
+import { DEFAULT_MAIA_RATING, isMaiaRating } from "@/features/play/maia";
 import { cleanName } from "@/features/settings/playerName";
 import { commands, type SettingEntry } from "@/lib/bindings";
 
@@ -23,6 +24,9 @@ export interface Settings {
   /** The last choices in the "Play the computer" dialog. */
   newGameColor: "white" | "black" | "random";
   newGameLevel: number;
+  /** Who plays against you: Stockfish at a level, or Maia at a rating. */
+  newGameOpponent: "stockfish" | "maia";
+  newGameMaiaRating: number;
   /** The last choices in the "Play a friend here" dialog: the time control (null: no clock)… */
   friendTimeControl: TimeControl | null;
   /** …and whether the board turns for each player. */
@@ -100,6 +104,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   gamesKeepYears: 0,
   newGameColor: "white",
   newGameLevel: 3,
+  newGameOpponent: "stockfish",
+  newGameMaiaRating: DEFAULT_MAIA_RATING,
   friendTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
   friendTurnBoard: false,
   onlineTimeControl: Object.freeze({ minutes: 10, increment: 0 }),
@@ -166,6 +172,14 @@ export const SETTING_DEFINITIONS: Definitions = {
   newGameLevel: {
     key: "play.level",
     parse: (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 8 ? v : undefined),
+  },
+  newGameOpponent: {
+    key: "play.opponent",
+    parse: (v) => (v === "stockfish" || v === "maia" ? v : undefined),
+  },
+  newGameMaiaRating: {
+    key: "play.maiaRating",
+    parse: (v) => (isMaiaRating(v) ? v : undefined),
   },
   friendTimeControl: {
     key: "play.friend.timeControl",
