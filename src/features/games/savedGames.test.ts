@@ -83,6 +83,46 @@ describe("toGameInput / fromRecord", () => {
     expect(currentFen(loaded.game)).toBe(currentFen(store().game));
   });
 
+  it("round-trips a game against Maia: its name in the list and the PGN, its rating when opened", () => {
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    useGameStore.setState({ game: play(["e2e4", "c7c5"]), savedId: null });
+    const input = toGameInput(store(), "Stockfish 19");
+    expect(input).toMatchObject({ mode: "vs_engine", white: "You", black: "Maia 1400" });
+    expect(input.pgn).toContain('[Black "Maia 1400"]');
+    expect(JSON.stringify(input)).not.toContain("Stockfish");
+    expect(JSON.parse(input.engineSetupJson ?? "")).toEqual({
+      engine: "Maia-3 5M",
+      maia: 1400,
+      playerColor: "white",
+    });
+    const loaded = fromRecord(record(input));
+    expect(loaded).toMatchObject({ mode: "vs_engine", maia: 1400, playerColor: "white" });
+    store().loadGame(loaded);
+    expect(store().maia).toBe(1400);
+    // Saved again, it is the same game against the same opponent.
+    expect(toGameInput(store(), "Stockfish 19").engineSetupJson).toBe(input.engineSetupJson);
+  });
+
+  it("a Maia game whose rating cannot be read stays a Maia game; older games stay Stockfish's", () => {
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    useGameStore.setState({ game: play(["e2e4"]) });
+    const input = toGameInput(store(), "Stockfish 19");
+    const maia = (setup: string) => fromRecord(record({ ...input, engineSetupJson: setup })).maia;
+    expect(maia('{"maia":1450,"playerColor":"white"}')).toBe(1000);
+    expect(maia('{"maia":null,"playerColor":"white"}')).toBe(1000);
+    expect(maia('{"engine":"Stockfish 19","level":6,"playerColor":"white"}')).toBeNull();
+    expect(maia("not json")).toBeNull();
+  });
+
+  it("opening a Stockfish game after a Maia game brings Stockfish back", () => {
+    store().startGame({ color: "white", level: 6 });
+    useGameStore.setState({ game: play(["e2e4"]) });
+    const saved = fromRecord(record(toGameInput(store(), "Stockfish 19")));
+    store().startGame({ color: "white", level: 6, maia: 1400 });
+    store().loadGame(saved);
+    expect(store()).toMatchObject({ maia: null, level: 6 });
+  });
+
   it("records the end of the game and a custom start position", () => {
     useGameStore.setState({ game: play(["a7a8q"], newGame("8/P7/8/8/8/8/8/k6K w - - 0 1")) });
     store().resign();

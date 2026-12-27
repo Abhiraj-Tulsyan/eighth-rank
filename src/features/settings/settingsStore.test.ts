@@ -149,6 +149,16 @@ describe("settingsFromEntries", () => {
     expect(read("play.online.color", '"green"').onlineColor).toBe("random");
   });
 
+  it("the opponent: Stockfish until Maia is chosen; Maia's rating is one it offers", () => {
+    const read = (key: string, valueJson: string) => settingsFromEntries([{ key, valueJson }]);
+    expect(DEFAULT_SETTINGS).toMatchObject({ newGameOpponent: "stockfish", newGameMaiaRating: 1000 });
+    expect(read("play.opponent", '"maia"').newGameOpponent).toBe("maia");
+    expect(read("play.opponent", '"leela"').newGameOpponent).toBe("stockfish");
+    expect(read("play.maiaRating", "2600").newGameMaiaRating).toBe(2600);
+    for (const bad of ["1100", "3000", '"1200"', "null"])
+      expect(read("play.maiaRating", bad).newGameMaiaRating).toBe(1000);
+  });
+
   it("keeps database keys stable", () => {
     // Changing a key would silently reset users' settings after an update.
     expect(Object.fromEntries(Object.entries(SETTING_DEFINITIONS).map(([k, d]) => [k, d.key]))).toEqual({
@@ -159,6 +169,8 @@ describe("settingsFromEntries", () => {
       gamesKeepYears: "games.keepYears",
       newGameColor: "play.color",
       newGameLevel: "play.level",
+      newGameOpponent: "play.opponent",
+      newGameMaiaRating: "play.maiaRating",
       friendTimeControl: "play.friend.timeControl",
       friendTurnBoard: "play.friend.turnBoard",
       onlineTimeControl: "play.online.timeControl",

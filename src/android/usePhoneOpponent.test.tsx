@@ -75,3 +75,60 @@ describe("the phone's computer opponent while the app is hidden", () => {
     expect(started).toHaveLength(2);
   });
 });
+
+describe("Maia on the phone", () => {
+  const answered = (move: string) =>
+    mockCommands({
+      enginesList: () => [stockfish],
+      maiaAnswer: ({ moves }) => ({
+        moves: moves.map((m) => (m === move ? 1 : 0)),
+        win: 0.5,
+        draw: 0,
+        loss: 0.5,
+      }),
+    });
+
+  it("plays without starting a Stockfish", async () => {
+    answered("d2d4");
+    const started = engines();
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "black", level: 5, maia: 1200 }));
+    await waitFor(() => expect(game().game.moves.map((m) => m.uci)).toEqual(["d2d4"]), { timeout: 5_000 });
+    expect(started).toHaveLength(0);
+    expect(game().engineError).toBeNull();
+  });
+
+  it("hidden, a move being found is dropped; shown again, it is found once", async () => {
+    const { calls } = answered("d2d4");
+    const started = engines();
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "black", level: 5, maia: 1200 }));
+    const asked = () => calls.filter((c) => c.command === "maiaAnswer").length;
+    await waitFor(() => expect(asked()).toBeGreaterThan(0));
+    setHidden(true);
+    const before = asked();
+    await new Promise((r) => setTimeout(r, 900)); // longer than a move waits
+    expect(game().game.moves).toHaveLength(0);
+    expect(asked()).toBe(before);
+    setHidden(false);
+    await waitFor(() => expect(game().game.moves).toHaveLength(1), { timeout: 5_000 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(game().game.moves).toHaveLength(1);
+    expect(started).toHaveLength(0);
+  });
+
+  it("from Stockfish to Maia and back: each game has its own opponent", async () => {
+    answered("d2d4");
+    const started = engines();
+    renderHook(() => usePhoneOpponent(true));
+    act(() => game().startGame({ color: "black", level: 1 }));
+    await waitFor(() => expect(searches(started[0])).toHaveLength(1));
+    act(() => game().startGame({ color: "black", level: 1, maia: 600 }));
+    await waitFor(() => expect(game().game.moves.map((m) => m.uci)).toEqual(["d2d4"]), { timeout: 5_000 });
+    expect(started[0]?.stopped).toBe(true);
+    act(() => game().startGame({ color: "black", level: 1 }));
+    // The fake Stockfish plays the first legal move, a2a3.
+    await waitFor(() => expect(game().game.moves.map((m) => m.uci)).toEqual(["a2a3"]), { timeout: 5_000 });
+    expect(started).toHaveLength(2);
+  });
+});

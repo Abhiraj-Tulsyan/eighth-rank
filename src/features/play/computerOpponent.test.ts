@@ -6,6 +6,7 @@ import { useGameStore } from "@/features/game/gameStore";
 import { mockCommands, type SystemResources } from "@/lib/bindings";
 import { startComputerOpponent } from "./computerOpponent";
 import { COMPUTER_LEVELS, computerLevel } from "./levels";
+import { maiaQuestion } from "./maia";
 
 const store = () => useGameStore.getState();
 let stop: (() => void) | null = null;
@@ -166,6 +167,186 @@ describe("the computer opponent", () => {
     store().flip();
     await new Promise((r) => setTimeout(r, 20));
     expect(engine.sent.filter((l) => l === "stop")).toHaveLength(1);
+  });
+});
+
+describe("Maia as the opponent", () => {
+  /** Maia always answers with `reply` (or its first legal move); returns what it was asked. */
+  function maia(reply: Record<number, string> = {}) {
+    return mockCommands({
+      maiaAnswer: ({ fens, moves }) => {
+        const wanted = moves.indexOf(reply[fens.length] ?? "");
+        return { moves: moves.map((_, i) => (i === Math.max(wanted, 0) ? 1 : 0)), win: 0, draw: 0, loss: 1 };
+      },
+    });
+  }
+  /** Maia answers only when the test says so. */
+  function slowMaia() {
+    const waiting: { moves: string[]; answer(uci: string): void; fail(e: Error): void }[] = [];
+    mockCommands({
+      maiaAnswer: ({ moves }) =>
+        new Promise((resolve, reject) => {
+          const answer = (uci: string) =>
+            resolve({ moves: moves.map((m) => (m === uci ? 1 : 0)), win: 0, draw: 0, loss: 1 });
+          waiting.push({ moves, answer, fail: reject });
+        }),
+    });
+    return waiting;
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+
+  it("answers at its rating and leaves a ready Stockfish alone", async () => {
+    const { calls } = maia({ 2: "c7c5", 4: "d7d6" });
+    const { engine } = await setup();
+    const before = engine.sent.length;
+    store().startGame({ color: "white", level: 8, maia: 800 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(sans()).toEqual(["e4", "c5"]));
+    store().tryMove("g1", "f3");
+    await vi.waitFor(() => expect(sans()).toEqual(["e4", "c5", "Nf3", "d6"]));
+    expect(calls.map((c) => (c.args as { rating: number }).rating)).toEqual([800, 800]);
+    expect(engine.sent).toHaveLength(before);
+    expect(store().thinking).toBe(false);
+  });
+
+  it("needs no engine at all, and moves first when the person plays Black", async () => {
+    maia({ 1: "d2d4" });
+    const { setConnection } = await setup();
+    setConnection(null);
+    store().startGame({ color: "black", level: 3, maia: 2600 });
+    await vi.waitFor(() => expect(sans()).toEqual(["d4"]));
+  });
+
+  it("does not answer at once: a move waits like a person's", async () => {
+    maia();
+    const waits: number[] = [];
+    stop = startComputerOpponent({
+      getConnection: () => null,
+      subscribeEngine: () => () => {},
+      sleep: async (ms) => void waits.push(ms),
+    });
+    store().startGame({ color: "black", level: 3, maia: 1000 });
+    await vi.waitFor(() => expect(sans()).toHaveLength(1));
+    expect(waits).toEqual([700]);
+  });
+
+  it("an answer for a move taken back is dropped; the new move gets its own", async () => {
+    const asked = slowMaia();
+    await setup();
+    store().startGame({ color: "white", level: 3, maia: 1000 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    store().takeBack();
+    store().tryMove("d2", "d4");
+    asked[0]?.answer("e7e5");
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    expect(sans()).toEqual(["d4"]);
+    asked[1]?.answer("d7d5");
+    await vi.waitFor(() => expect(sans()).toEqual(["d4", "d5"]));
+  });
+
+  it("an answer after a resignation is dropped", async () => {
+    const asked = slowMaia();
+    await setup();
+    store().startGame({ color: "white", level: 3, maia: 1000 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    store().resign();
+    asked[0]?.answer("e7e5");
+    await settle();
+    expect(sans()).toEqual(["e4"]);
+    expect(outcomeOf(store().game)).toEqual({ kind: "resignation", winner: "black" });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("a new game against the other opponent never gets the old one's move", async () => {
+    const asked = slowMaia();
+    const { engine } = await setup();
+    store().startGame({ color: "black", level: 2, maia: 1000 });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    // Stockfish's game: its fake always plays the first legal move, 1. a3.
+    store().startGame({ color: "black", level: 2 });
+    asked[0]?.answer("e2e4");
+    await vi.waitFor(() => expect(sans()).toEqual(["a3"]));
+    expect(asked).toHaveLength(1);
+    // And back: Stockfish is not asked again.
+    const searches = () => engine.sent.filter((l) => l.startsWith("go")).length;
+    expect(searches()).toBe(1);
+    store().startGame({ color: "black", level: 2, maia: 1000 });
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    asked[1]?.answer("e2e4");
+    await vi.waitFor(() => expect(sans()).toEqual(["e4"]));
+    expect(searches()).toBe(1);
+  });
+
+  it("a failure is told and Stockfish does not step in; a take-back tries again", async () => {
+    const asked = slowMaia();
+    const { engine } = await setup();
+    store().startGame({ color: "white", level: 3, maia: 1000 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    asked[0]?.fail(new Error("Maia could not start: the file is damaged"));
+    await vi.waitFor(() => expect(store().engineError).toMatch(/could not move: .*the file is damaged/));
+    await settle();
+    expect(store()).toMatchObject({ thinking: false, maia: 1000 });
+    expect(sans()).toEqual(["e4"]); // the game stays
+    expect(engine.sent.filter((l) => l.startsWith("go"))).toEqual([]);
+    store().takeBack();
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    asked[1]?.answer("e7e5");
+    await vi.waitFor(() => expect(sans()).toEqual(["e4", "e5"]));
+    expect(store().engineError).toBeNull();
+  });
+
+  it("is not asked once it has been mated", async () => {
+    const { calls } = maia({ 2: "f7f6", 4: "g7g5" });
+    await setup();
+    store().startGame({ color: "white", level: 3, maia: 600 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(sans()).toHaveLength(2));
+    store().tryMove("d2", "d4");
+    await vi.waitFor(() => expect(sans()).toHaveLength(4));
+    store().tryMove("d1", "h5");
+    await settle();
+    expect(outcomeOf(store().game)).toEqual({ kind: "checkmate", winner: "white" });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("Play again keeps Maia and its rating", async () => {
+    maia();
+    await setup();
+    store().startGame({ color: "white", level: 3, maia: 1800 });
+    store().tryMove("e2", "e4");
+    await vi.waitFor(() => expect(sans()).toHaveLength(2));
+    store().resign();
+    store().playAgain();
+    expect(store()).toMatchObject({ maia: 1800, playerColor: "white" });
+    expect(sans()).toEqual([]);
+  });
+
+  it("plays a whole game with legal moves only, against itself through the window's rules", async () => {
+    // Always the last legal move: an odd game, and the store refuses anything illegal.
+    mockCommands({
+      maiaAnswer: ({ moves }) => ({
+        moves: moves.map((_, i) => (i === moves.length - 1 ? 1 : 0)),
+        win: 0,
+        draw: 0,
+        loss: 1,
+      }),
+    });
+    await setup();
+    store().startGame({ color: "white", level: 3, maia: 1000 });
+    for (let move = 1; move <= 40 && !outcomeOf(store().game); move++) {
+      const { moves } = maiaQuestion(store().game, store().game.moves.length);
+      const mine = moves[0] as string;
+      store().tryMove(mine.slice(0, 2) as "a1", mine.slice(2, 4) as "a1");
+      if (mine.length > 4) store().promote("queen");
+      if (outcomeOf(store().game)) break;
+      await vi.waitFor(() => expect(sans()).toHaveLength(2 * move));
+      expect(store().engineError).toBeNull();
+    }
+    expect(sans().length).toBeGreaterThan(10);
   });
 });
 
