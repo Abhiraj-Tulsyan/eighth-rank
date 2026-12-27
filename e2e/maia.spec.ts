@@ -1,6 +1,14 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures";
-import { clickMove, closeReview, expectMoves, likeliestDraws, openApp, playMoves } from "./helpers";
+import {
+  clickMove,
+  closeReview,
+  expectMoves,
+  likeliestDraws,
+  moves as movesOf,
+  openApp,
+  playMoves,
+} from "./helpers";
 
 /**
  * Maia, the human-like opponent. In the test app (installMocks.ts) 60 of 100 people play the last
@@ -22,10 +30,10 @@ async function newGame(page: Page) {
   return dialogOf(page);
 }
 
-/** Starts a game against Maia as White; `steps` of 200 up from 600. */
-async function playMaia(page: Page, steps: number) {
+/** Starts a game against Maia; `steps` of 200 up from 600. */
+async function playMaia(page: Page, steps: number, side: "White" | "Black" = "White") {
   const dialog = await newGame(page);
-  await dialog.getByText("White", { exact: true }).click();
+  await dialog.getByText(side, { exact: true }).click();
   await dialog.getByText("Maia", { exact: true }).click();
   await dialog.getByRole("slider", { name: "Maia's rating" }).focus();
   await page.keyboard.press("Home");
@@ -151,6 +159,41 @@ test.describe("a game against Maia", () => {
     await expectMoves(page, ["e4", "a5"]);
   });
 
+  test("you play Black: the board is turned and Maia moves first", async ({ page }) => {
+    await openApp(page);
+    await playMaia(page, 2, "Black");
+    await expect(page.locator(".cg-wrap.orientation-black")).toBeVisible();
+    await expectMoves(page, ["h4"]); // the last legal move; Stockfish would play a3
+    await expect(page.getByTestId("game-status")).toContainText("Your move");
+    await playMoves(page, [["e7", "e5"]]);
+    await expect.poll(async () => (await movesOf(page)).length).toBe(3);
+  });
+
+  test("you play Black and Maia's file is missing: the reason, once, and no move by anyone", async ({
+    page,
+  }) => {
+    await openApp(page, "/?maia=missing");
+    await playMaia(page, 2, "Black");
+    await expect(page.getByRole("alert", { name: "The computer could not move" })).toContainText(
+      "Maia's file cannot be read. Install 8th Rank again.",
+    );
+    await expect(page.getByText(/could not move/i)).toHaveCount(1);
+    await expect(page.getByTestId("eval-bar")).toBeVisible(); // Stockfish is there, and does not step in
+    await expectMoves(page, []);
+    await expect(page.getByRole("button", { name: "Take back" })).toBeDisabled();
+  });
+
+  test("Stockfish missing: Maia still plays, and a hint says why there is none", async ({ page }) => {
+    await page.goto("/?engine=missing");
+    await playMaia(page, 2);
+    await playMoves(page, [["e2", "e4"]]);
+    await expectMoves(page, ["e4", "Nh6"]);
+    await page.getByRole("button", { name: "Hint" }).click();
+    await expect(page.getByTestId("hint")).toHaveText(
+      "The analysis engine could not start: could not start the engine: engine program not found: /opt/8th-rank/stockfish",
+    );
+  });
+
   test("blindfold: Maia's moves are said, under its name", async ({ page }) => {
     await openApp(page);
     await playMaia(page, 2);
@@ -222,6 +265,19 @@ test.describe("what players play, on the analysis board", () => {
     await page.getByRole("option", { name: "1800", exact: true }).click();
     await expect(rating).toHaveValue("1800");
     await expect(rows(page)).toHaveCount(3);
+    // The keys still step through the game, though the list just used keeps the focus.
+    const shown = page.locator('[aria-label="Moves"] [aria-current="true"], [data-current="true"]').first();
+    for (const [key, move] of [
+      ["End", "Qxf7#"],
+      ["ArrowLeft", "Nf6"],
+      ["Home", null],
+      ["ArrowRight", "e4"],
+    ] as const) {
+      await page.keyboard.press(key);
+      if (move) await expect(shown).toContainText(move);
+      else await expect(shown).toHaveCount(0);
+    }
+    await expect(rating).toHaveValue("1800");
     await page.reload();
     await mainMenu(page, "Analysis");
     await expect(rating).toHaveValue("1800");

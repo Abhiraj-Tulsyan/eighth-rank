@@ -71,6 +71,14 @@ for (const [width, height] of [
       await clickMove(page, "e2", "e4");
       // Stockfish would play a5.
       await expect(page.getByRole("button", { name: "Nh6", exact: true })).toBeVisible();
+      // Stockfish judges: its score and its hint.
+      await expect(page.getByTestId("play-score")).toHaveText(/\d/);
+      await top.getByRole("button", { name: "Hint" }).click();
+      await expect(top.getByRole("button", { name: "Show where" })).toBeEnabled();
+      expect(await problems(page, '[data-board-page="play"]', ["White to move"])).toEqual([]);
+      await page.getByRole("button", { name: "Resign", exact: true }).click();
+      await page.getByRole("button", { name: "Confirm resignation" }).click();
+      await expect(page.getByRole("alertdialog")).toContainText("Maia 1000 won");
     });
 
     test("its file missing: the reason is whole, once, and Stockfish never moves for it", async ({
@@ -88,6 +96,20 @@ for (const [width, height] of [
       await alert.scrollIntoViewIfNeeded();
       expect(await problems(page, '[role="alert"]')).toEqual([]);
       await expect(page.getByTestId("move-strip").getByRole("button")).toHaveCount(1);
+    });
+
+    test("Analysis, its file missing: the reason fits in the row, no line of it cut", async ({ page }) => {
+      await open(page, [["analysis.humanMoves", "true"]], "./?maia=missing");
+      await page.getByRole("button", { name: "Analysis", exact: true }).click();
+      const said = page.getByTestId("human-moves").getByText("Maia's file cannot be read.");
+      await expect(said).toBeVisible();
+      const [text, row] = await said.evaluate((e) => [
+        e.getBoundingClientRect(),
+        (e.parentElement as HTMLElement).getBoundingClientRect(),
+      ]);
+      expect(text.top).toBeGreaterThanOrEqual(row.top);
+      expect(text.bottom).toBeLessThanOrEqual(row.bottom);
+      await expect(said).toBeInViewport({ ratio: 1 });
     });
 
     test("Analysis: what players play fits in one row and moves nothing", async ({ page }) => {

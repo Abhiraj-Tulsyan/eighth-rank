@@ -750,7 +750,7 @@ it("a saved game against Maia: Continue asks Maia, and Stockfish gives the score
   });
   const asked = calls.filter((c) => c.command === "maiaAnswer");
   expect(asked.map((c) => (c.args as { rating: number }).rating)).toEqual([1200]);
-  expect(screen.getByText("Maia 1200")).toBeVisible();
+  expect(screen.getByText("1200").textContent).toBe("Maia 1200");
   await waitFor(() => expect(screen.getByTestId("play-score")).toHaveTextContent(/\d/));
   fireEvent.click(await screen.findByRole("button", { name: "Hint" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Show where" })).toBeEnabled());

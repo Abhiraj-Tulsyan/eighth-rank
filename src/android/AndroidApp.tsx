@@ -533,6 +533,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                 {canHint && step < 2 && !noHint && (
                   <Button
                     className={classes.hint}
+                    data-where={step === 1 || undefined}
                     size="compact-xs"
                     variant="light"
                     disabled={step === 1 && !hintMove}
@@ -546,7 +547,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
                     {evalBarState(meter).label}
                   </span>
                 )}
-                <span className={classes.mode}>
+                <span className={classes.mode} data-maia={store.maia !== null || undefined}>
                   {store.maia === null ? (
                     <>
                       <span className={classes.engineLabel}>Stockfish 19 · </span>L{store.level}
