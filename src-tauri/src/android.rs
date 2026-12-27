@@ -148,6 +148,7 @@ pub struct AppState {
     voice: crate::voice::VoiceState,
     online: crate::online::manager::Online,
     classroom: crate::online::classroom::Classroom,
+    maia: crate::maia::Maia,
     db: Result<Db, CommandError>,
     puzzle_path: PathBuf,
     puzzle_store: Arc<Mutex<Option<PuzzleStore>>>,
@@ -156,6 +157,15 @@ pub struct AppState {
 impl AppState {
     fn db(&self) -> Result<&Db, CommandError> {
         self.db.as_ref().map_err(Clone::clone)
+    }
+
+    /// Reads Maia's network from the APK, as the puzzle set is.
+    fn maia_file(&self) -> impl FnOnce() -> crate::error::AppResult<Vec<u8>> + Send + use<> {
+        || {
+            let apk = std::env::var_os("EIGHTH_RANK_BASE_APK")
+                .ok_or_else(|| AppError::NotFound("Android package".into()))?;
+            crate::maia::from_apk(&PathBuf::from(apk))
+        }
     }
 
     async fn puzzles(&self) -> Result<OwnedMutexGuard<Option<PuzzleStore>>, CommandError> {
@@ -262,6 +272,7 @@ pub fn run() {
                 voice: Default::default(),
                 online: Default::default(),
                 classroom: Default::default(),
+                maia: Default::default(),
                 db,
                 puzzle_path: app.path().app_cache_dir()?.join(STORE_FILE_NAME),
                 puzzle_store: Default::default(),
@@ -290,6 +301,7 @@ pub fn run() {
                     engine_send,
                     engine_stop,
                     crate::system::system_resources,
+                    maia_answer,
                     settings_get_all,
                     settings_set,
                     games_save,

@@ -1,0 +1,160 @@
+//! Expected values: the original Maia-3 code and weights
+//! (tests/fixtures/maia/reference.json, made by scripts/maia/reference.py).
+use super::*;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(serde::Deserialize)]
+struct Reference {
+    name: String,
+    fens: Vec<String>,
+    rating: u32,
+    win: f64,
+    draw: f64,
+    loss: f64,
+    moves: BTreeMap<String, f64>,
+}
+
+fn references() -> Vec<Reference> {
+    serde_json::from_str(include_str!("../tests/fixtures/maia/reference.json")).unwrap()
+}
+
+fn shipped() -> AppResult<Vec<u8>> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    Ok(std::fs::read(root.join("resources").join("maia3-5m.onnx"))?)
+}
+
+/// The 16-bit weights move a chance by less than this (measured: 0.0006).
+const CLOSE: f64 = 0.001;
+
+#[test]
+fn answers_as_the_original_maia_does() {
+    let maia = Maia::default();
+    let references = references();
+    assert_eq!(references.len(), 20);
+    for r in &references {
+        let moves: Vec<String> = r.moves.keys().cloned().collect();
+        let answer = maia.answer(shipped, &r.fens, &moves, r.rating).unwrap();
+        for (m, chance) in moves.iter().zip(&answer.moves) {
+            assert!(
+                (chance - r.moves[m]).abs() < CLOSE,
+                "{}: {m} is {chance}, the original says {}",
+                r.name,
+                r.moves[m]
+            );
+        }
+        assert!((answer.moves.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        for (ours, theirs) in [
+            (answer.win, r.win),
+            (answer.draw, r.draw),
+            (answer.loss, r.loss),
+        ] {
+            assert!((ours - theirs).abs() < CLOSE, "{}: {ours} {theirs}", r.name);
+        }
+    }
+}
+
+#[test]
+fn the_rating_and_the_earlier_positions_change_the_answer() {
+    let maia = Maia::default();
+    let r = &references()[2];
+    let moves: Vec<String> = r.moves.keys().cloned().collect();
+    let ask = |fens: &[String], rating| maia.answer(shipped, fens, &moves, rating).unwrap().moves;
+    let far = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.02);
+    let usual = ask(&r.fens, r.rating);
+    assert!(far(&usual, &ask(&r.fens, 2600)));
+    assert!(far(&usual, &ask(&r.fens[r.fens.len() - 1..], r.rating)));
+    // Only the last eight positions count.
+    let mut longer = vec![references()[14].fens[0].clone(); 5];
+    let eight = &references()[16];
+    longer.extend(eight.fens.clone());
+    let moves: Vec<String> = eight.moves.keys().cloned().collect();
+    assert_eq!(
+        maia.answer(shipped, &longer, &moves, 2400).unwrap().moves,
+        maia.answer(shipped, &eight.fens, &moves, 2400)
+            .unwrap()
+            .moves
+    );
+}
+
+#[test]
+fn every_square_pair_and_promotion_has_its_own_place() {
+    // utils.py and models.py of the original: e2e4 796, e1g1 262, a7a8q 4096, a7a8n 4099, h7h8n 4351.
+    for (white, black, index) in [
+        ("e2e4", "e7e5", 796),
+        ("e1g1", "e8g8", 262),
+        ("a7a8q", "a2a1q", 4096),
+        ("a7a8n", "a2a1n", 4099),
+        ("h7h8n", "h2h1n", 4351),
+    ] {
+        assert_eq!(move_index(white, false), Some(index), "{white}");
+        assert_eq!(move_index(black, true), Some(index), "{black}");
+    }
+    for wrong in [
+        "", "e2", "e2e", "i2e4", "e9e4", "e2e4q", "a7a8k", "a7a8qq", "é2e4",
+    ] {
+        assert_eq!(move_index(wrong, false), None, "{wrong}");
+    }
+}
+
+#[test]
+fn refuses_what_is_not_a_position_a_move_or_a_rating() {
+    let maia = Maia::default();
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1".to_string();
+    let e4 = vec!["e2e4".to_string()];
+    let unread = || panic!("the file is not read for a wrong question");
+    let refused = |fens: &[String], moves: &[String], rating| {
+        let error = maia.answer(unread, fens, moves, rating).unwrap_err();
+        assert!(matches!(error, AppError::InvalidInput(_)), "{error}");
+    };
+    refused(&[], &e4, 1000);
+    refused(std::slice::from_ref(&start), &[], 1000);
+    refused(std::slice::from_ref(&start), &["e2e9".into()], 1000);
+    for rating in [0, 599, 2601] {
+        refused(std::slice::from_ref(&start), &e4, rating);
+    }
+    for fen in [
+        "",
+        "8/8/8/8/8/8/8/8",
+        "8/8/8/8/8/8/8/8 x",
+        "8/8/8/8/8/8/8 w",
+        "8/8/8/8/8/8/8/8/8 w",
+        "7/8/8/8/8/8/8/8 w",
+        "9/8/8/8/8/8/8/8 w",
+        "ppppppppp/8/8/8/8/8/8/8 w",
+        "8/8/8/8/8/8/8/7x w",
+    ] {
+        refused(&[fen.into()], &e4, 1000);
+    }
+}
+
+#[test]
+fn says_that_its_file_is_missing_or_broken_and_tries_again_next_time() {
+    let maia = Maia::default();
+    let r = &references()[0];
+    let moves: Vec<String> = r.moves.keys().cloned().collect();
+    let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    let error = maia.answer(missing, &r.fens, &moves, 1000).unwrap_err();
+    assert!(matches!(error, AppError::Io(_)), "{error}");
+    let broken = || Ok(shipped()?[..1000].to_vec());
+    let error = maia.answer(broken, &r.fens, &moves, 1000).unwrap_err();
+    assert!(error.to_string().contains("Maia"), "{error}");
+    maia.answer(shipped, &r.fens, &moves, 1000).unwrap();
+}
+
+#[test]
+fn reads_the_file_from_the_android_package() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let apk = dir.path().join("base.apk");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&apk).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("assets/maia3-5m.onnx", options).unwrap();
+    zip.write_all(b"the network").unwrap();
+    zip.finish().unwrap();
+    assert_eq!(from_apk(&apk).unwrap(), b"the network");
+    zip::ZipWriter::new(std::fs::File::create(&apk).unwrap())
+        .finish()
+        .unwrap();
+    assert!(from_apk(&apk).is_err());
+}

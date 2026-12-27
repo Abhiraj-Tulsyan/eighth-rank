@@ -37,6 +37,23 @@ pub async fn settings_set(
     )?)
 }
 
+/// What players of `rating` would play (maia.rs): `fens` are the positions of
+/// the game so far, oldest first; `moves` the legal moves in the last one.
+#[tauri::command]
+pub async fn maia_answer(
+    state: State<'_, AppState>,
+    fens: Vec<String>,
+    moves: Vec<String>,
+    rating: u32,
+) -> Result<crate::maia::MaiaAnswer, CommandError> {
+    let (maia, file) = (state.maia.clone(), state.maia_file());
+    // Reading the network and running it take too long for the async threads.
+    tauri::async_runtime::spawn_blocking(move || maia.answer(file, &fens, &moves, rating))
+        .await
+        .map_err(|e| crate::error::AppError::Engine(format!("Maia: {e}")))?
+        .map_err(Into::into)
+}
+
 /// Saves a game (new when `id` is empty) and returns its id.
 #[tauri::command]
 pub async fn games_save(

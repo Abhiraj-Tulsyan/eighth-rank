@@ -50,6 +50,8 @@ pub struct AppState {
     /// Online play with a friend: the running session, if any.
     pub online: crate::online::manager::Online,
     pub classroom: Classroom,
+    /// The human-like opponent.
+    pub maia: crate::maia::Maia,
     /// Where error reports go (the relay's `/report`; "Report an issue" uses
     /// its `/issue`): the relay built into the app, or EIGHTH_RANK_ERROR_REPORTS_URL.
     pub report_relay: String,
@@ -81,6 +83,12 @@ impl AppState {
     pub fn with_puzzles_source(mut self, path: PathBuf) -> AppState {
         self.puzzles_source = path;
         self
+    }
+
+    /// Reads Maia's network, which ships beside the puzzle set.
+    fn maia_file(&self) -> impl FnOnce() -> crate::error::AppResult<Vec<u8>> + Send + use<> {
+        let path = self.puzzles_source.with_file_name("maia3-5m.onnx");
+        move || Ok(std::fs::read(path)?)
     }
 
     /// The puzzle store, built from the bundled set on first use.
@@ -135,6 +143,7 @@ impl AppState {
             updates: crate::updates::UpdateState::default(),
             online: crate::online::manager::Online::default(),
             classroom: Classroom::default(),
+            maia: Default::default(),
             report_relay: crate::error_reports::relay_url(),
             chesscom_url: crate::chesscom::api_url(),
         }

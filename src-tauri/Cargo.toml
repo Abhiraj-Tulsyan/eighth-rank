@@ -69,6 +69,12 @@ flate2 = "1"
 # Tells whether an update shipped a different puzzle set.
 sha2 = "0.11.3"
 
+# Maia, the human-like opponent (maia.rs, docs/maia.md): runs its neural
+# network. Pure Rust, so it is the same on every system; one maintainer and
+# pre-1.0, so pinned to an exact version (the network is a standard ONNX file).
+rten = { version = "=0.28.0", default-features = false, features = ["onnx_format"] }
+rten-tensor = "=0.28.0"
+
 # Online play with a friend (src/online/, docs/online-play.md): the key
 # exchange (SPAKE2, RustCrypto, behind our own `Pake` interface in
 # online/pake.rs), key derivation (HKDF-SHA256), key confirmation (HMAC-SHA256)
@@ -175,6 +181,19 @@ opt-level = 3
 [profile.dev.package.sonora-simd]
 opt-level = 3
 [profile.dev.package.sonora-common-audio]
+opt-level = 3
+
+# Maia's network, optimised in debug builds too: a move takes milliseconds
+# instead of seconds.
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
 opt-level = 3
 
 # Online play's cryptography, optimised in debug builds too: the simulated
