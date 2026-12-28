@@ -21,6 +21,7 @@ import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
 import { renderWithMantine } from "@/test/render";
 import { AndroidApp } from "./AndroidApp";
 import { PhoneSettings, reminderOnLaunch } from "./PhoneSettings";
+import { PhoneUpdate } from "./PhoneUpdate";
 
 it("starts on an unsaved practice board and keeps it while switching tabs", async () => {
   const save = vi.fn(() => "game-id");
@@ -1120,24 +1121,44 @@ it("links Android Settings to the published privacy policy", async () => {
   expect(open).toHaveBeenCalledWith("https://8thrank.app/privacy/");
 });
 
-it("rechecks before opening Update and recovers from an unavailable installer", async () => {
+it("Settings checks for an update, then rechecks before it installs one", async () => {
   const calls: boolean[] = [];
   mockIPC((command, args) => {
     if (command !== "android_update") return;
     const { install } = args as { install: boolean };
     calls.push(install);
-    if (install) throw new Error("No activity");
+    if (install) throw "Could not identify the installer.";
     return "available";
   });
-  renderWithMantine(<PhoneSettings available showChesscomGames={() => undefined} />);
+  renderWithMantine(
+    <>
+      <PhoneSettings available showChesscomGames={() => undefined} />
+      <PhoneUpdate />
+    </>,
+  );
   // The menu says an update is ready; Updates has the button.
   expect(screen.getByRole("button", { name: "Updates", description: "An update is ready" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Updates" }));
   expect(calls).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "Update" }));
-  expect(await screen.findByText("Could not check or open the update. Try again.")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Could not identify the installer.")).toBeVisible());
   expect(calls).toEqual([false, true]);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // The button is still there to try again.
+  expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
+});
+
+it("Settings says when it could not check for an update, and checks again", async () => {
+  let fails = true;
+  mockIPC((command) => {
+    if (command === "android_update") return fails ? Promise.reject("offline") : "available";
+  });
+  renderWithMantine(<PhoneSettings showChesscomGames={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  expect(await screen.findByText("Could not check for an update. Try again.")).toBeVisible();
+  fails = false;
   fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   expect(await screen.findByRole("button", { name: "Update" })).toBeEnabled();
-  expect(calls).toEqual([false, true, false]);
 });
