@@ -92,7 +92,8 @@ function Steps({ step }: { step: Step }) {
     return (
       <Stack>
         <Text size="sm" role="status">
-          Downloading, {step.percent}%. It is about 200 MB, so Wi-Fi is best.
+          Downloading, {step.percent}%. It is about 200 MB, so{" "}
+          <span style={{ whiteSpace: "nowrap" }}>Wi-Fi</span> is best.
         </Text>
         <Progress value={step.percent} aria-label="Downloaded" />
         <Button
