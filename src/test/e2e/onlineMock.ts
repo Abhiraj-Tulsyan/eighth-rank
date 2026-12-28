@@ -500,7 +500,7 @@ export function installOnlineMock(
   const chatNotice = (g: MockGame, phase: ChatView["phase"], notice: ChatNotice | null) =>
     setChat(g, { phase, notice });
 
-  const startGame = (g: MockGame, r: Room) => {
+  const startGame = (g: MockGame, r: Room, restored = false) => {
     g.friendBoard = null;
     if (!g.room) {
       g.call = idleCall(callAvailability);
@@ -517,6 +517,8 @@ export function installOnlineMock(
       startedAt: r.startedAt,
       onlineGameId: onlineGameIdOf(g.id, r),
     });
+    // A game back from its file: Rust tells its friend's name again, before the log (session.rs restore).
+    if (restored && g.friendName !== null) emit(g, { type: "friendName", name: g.friendName });
     emitLog(g);
     emit(g, { type: "call", call: { ...g.call } });
     emit(g, { type: "chat", chat: { ...g.chatView } });
@@ -881,13 +883,11 @@ export function installOnlineMock(
       if (!g?.saved) throw { kind: "online", message: "online: nothing is saved" };
       g.onEvent = listener;
       current = g;
-      startGame(g, g.saved);
+      startGame(g, g.saved, true);
       setConnection(g, "connecting");
       setTimeout(() => {
         setConnection(g, "connected");
         emit(g, { type: "friend", here: g.friendHere, lost: false, since: Date.now() });
-        // A game back from its file: Rust tells its friend's name again (session.rs restore).
-        if (g.friendName !== null) emit(g, { type: "friendName", name: g.friendName });
         emitLogSoon(g);
       }, 20);
     },

@@ -466,7 +466,7 @@ Shows a game again. A running game sends its state as it is now (the latest
 and every event after it on `onEvent` (the channel it had before gets nothing
 more). A game that ended unseen (`over`) sends its last `log` and its `ended`,
 then is forgotten. A game kept on disk starts again from its file (life + 1):
-`started` and its `log` at once, then `connection` as it reconnects. Fails with
+`started`, `friendName` and its `log` at once, then `connection` as it reconnects. Fails with
 kind `"online"` when there is no such game (or its file is damaged: it says
 so), when it is busy with another call (a moment later works), or when another copy of 8th Rank runs
 online play on this data folder (only one app at a time: a lock file).

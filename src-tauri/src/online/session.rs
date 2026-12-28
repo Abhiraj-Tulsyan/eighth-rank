@@ -605,13 +605,14 @@ impl Session {
             }
             _ => {}
         }
+        // Before the logs: the window saves the game with each log, under the friend's name.
+        if let Some(name) = s.friend_name() {
+            s.emit(OnlineEvent::FriendName { name: Some(name) });
+        }
         for game in s.logs.keys().copied().collect::<Vec<_>>() {
             if game <= s.game {
                 s.emit_log(game);
             }
-        }
-        if let Some(name) = s.friend_name() {
-            s.emit(OnlineEvent::FriendName { name: Some(name) });
         }
         // Our Leave was saved (and maybe sent) before the app stopped: the
         // game goes on leaving, as `leave` does while the line is away; it

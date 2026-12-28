@@ -3224,3 +3224,28 @@ fn after_a_restart_the_window_is_told_the_friends_name_again_and_no_name_is_sent
     assert_eq!(names_sent(&net, 1), ["Ravi"]);
     agree(&net, 1);
 }
+
+/// The window saves a game with each log. A log before the name would write a finished game's row
+/// in Games as "Friend" and then again as "Asha", and so move it to the top of the list
+/// (docs/database.md, "Online games").
+#[test]
+fn a_restored_game_names_the_friend_before_its_log() {
+    let net = Net::started_named(
+        51,
+        (30, 30),
+        [None, None],
+        [sim::APP_VERSION; 2],
+        [Some("Asha"), Some("Ravi")],
+    );
+    let saved = net.apps[1].saved.clone().unwrap();
+    let (_, actions) = Session::restore(net.now, &saved, sim::APP_VERSION, 7).unwrap();
+    let order: Vec<_> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Emit(OnlineEvent::FriendName { name }) => Some(name.clone()),
+            Action::Emit(OnlineEvent::Log { .. }) => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [Some("Asha".to_owned()), None], "the name, the log");
+}

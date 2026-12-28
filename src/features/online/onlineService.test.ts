@@ -450,6 +450,39 @@ describe("saving", () => {
     expect(saved.at(-1)?.[1].plyCount).toBe(3);
   });
 
+  it("a game opened again on a later day is saved as it was: under the friend's name and the day it was played", async () => {
+    fakeTimers();
+    vi.setSystemTime(new Date(2026, 4, 1, 23, 59, 30)); // 1 May, by this computer's clock
+    let saved: GameInput[] = [];
+    const save = async (input: GameInput) => {
+      saved.push(input);
+      return "row";
+    };
+    const close = startOnlineService({ save });
+    await createdGame();
+    hooks.friendNamed("Asha");
+    await play(["e2e4", "e7e5"]);
+    const evening = saved.at(-1) as GameInput;
+    expect(evening).toMatchObject({ status: "in_progress", white: "You", black: "Asha", plyCount: 2 });
+    expect(evening.pgn).toContain('[Date "2026.05.01"]');
+
+    // The app is closed and opened again after midnight; Rust brings the game back from its file.
+    close();
+    useOnlineStore.setState(useOnlineStore.getInitialState(), true);
+    vi.setSystemTime(new Date(2026, 4, 2, 0, 0, 30));
+    saved = [];
+    stops.push(startOnlineService({ save }));
+    await settle();
+    await store().returnToGame();
+    await settle(40);
+    // Not as "Friend" first, nor as a game of today: a changed PGN moves its row to the top of Games.
+    expect(saved).toEqual([evening]);
+    hooks.friendResigns();
+    await settle();
+    expect(saved.at(-1)).toMatchObject({ status: "finished", result: "1-0", black: "Asha" });
+    expect(saved.at(-1)?.pgn).toContain('[Date "2026.05.01"]');
+  });
+
   it("never saves chat: not in the Games row or its PGN, and a chat message alone saves nothing", async () => {
     fakeTimers();
     setMonotonicClock(() => Date.now());

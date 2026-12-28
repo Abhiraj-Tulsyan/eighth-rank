@@ -80,7 +80,8 @@ export function onlineGameInput(session: Session, friendName: string | null = nu
     pgn: gameToPgn(
       game,
       players,
-      new Date(session.startedAt),
+      // The relay's time of the game's first message: a game opened again keeps its day.
+      new Date(session.log[0]?.stamp ?? session.startedAt),
       { control: session.setup.timeControl, history: state.clock.history },
       stopped,
     ),
