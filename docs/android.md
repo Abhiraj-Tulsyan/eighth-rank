@@ -38,7 +38,11 @@ two `libstockfish.so` files from the APK. Record the
 Android source commit with the release. Keep private keys, passwords and the
 Play bundle out of public downloads. Attach the signed APK, corresponding
 Stockfish source archive, Maia's source archive (see [maia.md](maia.md)) and Android checksums to
-the GitHub draft.
+the GitHub draft. No check notices when one of them is missing.
+
+Google Play shows no attachments. Its description must say where the source is: 8th Rank, Stockfish
+(GPL-3.0) and Maia (AGPL-3.0), with the link
+https://github.com/Abhiraj-Tulsyan/eighth-rank/releases. The app's Help and about says it too.
 
 For parental-control tests, install the same `pnpm android:local` APK on
 both disposable emulators. Build the local voice service as described below
@@ -215,7 +219,7 @@ played unfinished game. **Start game** keeps previous games in **Games**.
 A timed Friend game resumes from the clock values at the last saved move.
 
 In **Games**, tap **Computer**, **Local Friend** or **Online** to filter the
-list. Tap the active filter again for all games. Search works within the filter.
+list. One filter is always on. Search works within the filter.
 Open an older local game labelled **Continue** to resume it.
 
 Only a live match at its latest position allows resignation. In Computer games,

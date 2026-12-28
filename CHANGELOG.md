@@ -13,6 +13,14 @@ All notable changes are listed here. The format follows
   players of that rating make, and it does not always answer the same way. It works offline, on
   computers and on Android. Stockfish still gives the eval bar, the hints and the move feedback.
 
+### Fixed
+
+- On Android, when Stockfish could not start, a new game or a take-back starts it again. Before,
+  the message went away and the computer never moved.
+- On Android, a hint stays with the position you asked it for. Before, it could appear in another
+  saved game that you opened.
+- On Android, Hint now says so when Stockfish is not running. Before, Show where could stay grey.
+
 ## [0.9.8] — 2026-12-23
 
 ### Fixed

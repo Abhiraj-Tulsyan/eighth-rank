@@ -22,8 +22,9 @@ The two never stand in for each other. If Maia cannot answer, the game stays and
 | Its code | [CSSLab/maia3](https://github.com/CSSLab/maia3) at `1e13597c42d4858b7cfd7cfdae01e297263364b2` |
 | Licence | AGPL-3.0, code and weights (its text ships beside the network) |
 
-`scripts/maia/export.py` makes the file, always byte for byte the same. The network is unchanged:
-it is written in the ONNX format with 16-bit numbers, which halves it. On the test positions the
+`scripts/maia/export.py` makes the file, always byte for byte the same. The network keeps its shape
+and is not trained further: it is written in the ONNX format, and its numbers are rounded to 16
+bits, which halves it. On the test positions the
 largest change of a move's chance is 0.0007 and no first choice changes. 8-bit numbers would halve
 it again, but they change moves.
 
@@ -43,14 +44,16 @@ git -C code archive --prefix=maia3-5m-source/maia3/ 1e13597c42d4858b7cfd7cfdae01
 cp -r <repository>/scripts/maia maia3-5m-source/eighth-rank
 cp <repository>/src-tauri/resources/maia3-5m-LICENSE.txt maia3-5m-source/LICENSE.txt
 tar czf 8th.Rank_<version>_Maia-3-5M-source.tar.gz maia3-5m-source
+sha256sum 8th.Rank_<version>_Maia-3-5M-source.tar.gz >> <folder of the Android files>/Android-SHA256SUMS.txt
 ```
 
 ## How it runs
 
 `src-tauri/src/maia.rs` runs the network with `rten`, which is pure Rust: the same code on
 Windows, both kinds of Mac, Linux and Android, with no library to ship and no need for AVX2. It
-uses one thread (`RTEN_NUM_THREADS`, set in `startup_env.rs` and `MainActivity.kt`) and is loaded at
-its first use. `src/features/play/maia.ts` knows the rules of
+uses one worker thread for all questions (`RTEN_NUM_THREADS`, set in `startup_env.rs` and
+`MainActivity.kt`) and is loaded at its first use. An answer that takes longer than 20 seconds
+counts as a failure. `src/features/play/maia.ts` knows the rules of
 chess: it sends the last eight positions and the legal moves, and draws the move.
 
 - **Input:** 64 squares, 8 positions (the oldest first; the first one repeats while the game is

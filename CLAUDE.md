@@ -26,7 +26,8 @@ Design, data-safety and testing details live in `docs/` (start with
    GitHub's runner is elevated, and an elevated app ignores the settings
    msedgedriver starts WebView2 with. macOS is covered by Playwright's WebKit
    and by a real-app suite through Appium Mac2 (`e2e-mac/`, in
-   `real-app-macos.yml`: release branches and by hand); Android is not built yet.
+   `real-app-macos.yml`: release branches and by hand). The Android app is driven
+   on emulators by `scripts/android-ui.mjs` (`android.yml`; `docs/android.md`).
 4. **Look at the real app after any visual change.** Take a screenshot of the
    running desktop app (see "Headless checks" below) and look at it before
    handing over.

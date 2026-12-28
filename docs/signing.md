@@ -5,12 +5,14 @@ Checked in December 2026; sources are linked.
 
 ## In place now (free)
 
-- **Checksums.** The release workflow writes `SHA256SUMS.txt` with every file's SHA-256, and
-  GitHub shows each asset's digest on the release page
+- **Checksums.** The release workflow writes `SHA256SUMS.txt` with the SHA-256 of every file it
+  builds. The files attached by hand (the APK, and Stockfish's and Maia's source archives) are in
+  `Android-SHA256SUMS.txt`. GitHub shows each asset's digest on the release page
   ([GitHub changelog](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/)).
-- **Build attestations.** Every release file gets a GitHub artifact attestation (Sigstore,
+- **Build attestations.** Every file the release workflow builds gets a GitHub artifact attestation;
+  the files attached by hand have none (Sigstore,
   [`actions/attest`](https://github.com/actions/attest)). Anyone can confirm which repository,
-  workflow and commit built a file:
+  workflow and commit built such a file:
   `gh attestation verify <file> --repo Abhiraj-Tulsyan/eighth-rank`. This proves where a file came
   from, not that it is bug-free ([GitHub docs](https://docs.github.com/en/actions/concepts/security/artifact-attestations)).
 - **macOS ad-hoc signature.** The app is ad-hoc signed (`bundle.macOS.signingIdentity: "-"`), which
