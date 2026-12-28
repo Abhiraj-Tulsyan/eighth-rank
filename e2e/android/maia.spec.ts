@@ -13,6 +13,10 @@ async function open(page: Page, settings: [string, string][] = [], path = "./") 
       sessionStorage.setItem("eighth-rank-e2e-settings", JSON.stringify(list));
   }, settings);
   await page.goto(path);
+  // As wide as a phone's Roboto. A computer's own font can be much wider (GitHub's is DejaVu Sans).
+  await page.addStyleTag({
+    content: ":root { --mantine-font-family: 'Liberation Sans', sans-serif !important; }",
+  });
   await page.getByRole("button", { name: "Yes", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
