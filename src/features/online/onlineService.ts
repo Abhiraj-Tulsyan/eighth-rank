@@ -4,8 +4,8 @@
  *
  * - **Flag claims** (online-play.md §6): when the estimate of relay time
  *   passes the friend's deadline, send `flagClaim`; again a second later if
- *   it was stamped too early. Its stamp settles the flag (and moves Rust's
- *   horizon past the deadline, which makes it final).
+ *   it was stamped too early. It is never in the log: its stamp moves Rust's
+ *   horizon past the deadline, which decides the flag and makes it final.
  * - **Saving** (§12): the game goes into Games like a game against a friend on
  *   this computer: a "two_player" row whose setup says
  *   `{"opponent":"online","timeControl":…,"color":"white","protocol":2}`, White
@@ -187,7 +187,7 @@ export function startOnlineService(deps: OnlineServiceDeps = {}): () => void {
       disarm(id);
       return;
     }
-    // A claim on its way: wait for its stamp.
+    // A claim on its way: wait for the horizon it moves (the store then drops it).
     if ([...session.unstamped, ...session.local.map((p) => p.body)].some((b) => b.type === "flagClaim")) {
       disarm(id);
       return;

@@ -529,8 +529,12 @@ export function installOnlineMock(
     if (!r) throw new Error("no online game in the mock");
     const friend = r.role === "creator" ? "joiner" : "creator";
     g.lastFromFriend = Date.now();
-    r.seq[friend] += 1;
-    r.entries.push({ sender: friend, seq: r.seq[friend], stamp: at ?? stamp(), delivered: true, message });
+    // As Rust: a flag claim is a sync that asks for one (online-bindings.md, "Flags and the horizon"),
+    // never an entry of the log.
+    if (message.type !== "flagClaim") {
+      r.seq[friend] += 1;
+      r.entries.push({ sender: friend, seq: r.seq[friend], stamp: at ?? stamp(), delivered: true, message });
+    }
     emitLogSoon(g);
     // As Rust (session.rs `check_rematch`): the next game starts only on an accept. Two offers that
     // crossed agree in the log, and the window then sends the accept.
@@ -740,9 +744,14 @@ export function installOnlineMock(
         throw { kind: "online", message: "online: no rematch offer to accept" };
       }
       sent.push({ game: id, message });
+      const waits = g.connection !== "connected" || g.receiptsHeld;
+      if (message.type === "flagClaim") {
+        // As Rust: not logged; what answers it moves the horizon.
+        if (!waits) emitLogSoon(g);
+        return { game: r.game, seq: 0 };
+      }
       r.seq[r.role] += 1;
       const seq = r.seq[r.role];
-      const waits = g.connection !== "connected" || g.receiptsHeld;
       r.entries.push({
         sender: r.role,
         seq,

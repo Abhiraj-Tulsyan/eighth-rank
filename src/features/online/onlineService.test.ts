@@ -131,6 +131,10 @@ describe("the Games row (§12)", () => {
     vi.setSystemTime(Date.now() + 400_000);
     store().claimFlag();
     await settle();
+    // Nothing in the log shows it yet; a draw offer stamped after the deadline does.
+    expect(stampedState(session()).end).toBeNull();
+    store().offerDraw();
+    await settle();
     expect(stampedState(session()).end).toMatchObject({ kind: "over" });
     const input = onlineGameInput(session()) as GameInput;
     expect(input.status).toBe("in_progress");
@@ -602,6 +606,37 @@ describe("flag claims (§6)", () => {
     });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(claims()).toBe(3);
+  });
+
+  it("claims the friend's next flag too after a claim that a move in time had crossed", async () => {
+    fakeTimers();
+    stops.push(startOnlineService({ save: async () => "row" }));
+    await createdGame();
+    store().tryMove("e2", "e4");
+    await settle();
+    const claims = () => hooks.sent().filter((m) => m.type === "flagClaim").length;
+    // Black's deadline: since + 300 s + 0.5 s. Its move is on its way: the horizon waits for it.
+    const due = (stampedState(session()).clock.since ?? 0) + 300_500;
+    hooks.holdHorizon();
+    await settle(due + 10 - Date.now());
+    expect(claims()).toBe(1);
+    hooks.friendMove("e7e5", 299_000, due - 100);
+    hooks.releaseHorizon();
+    await settle();
+    expect(stampedState(session()).end).toBeNull();
+    store().tryMove("g1", "f3");
+    await settle();
+    expect(stampedState(session()).game.moves).toHaveLength(3);
+    // Black's move took 300.4 s, less 0.5 s for the network: 0.1 s left, and 3 s more for the move.
+    const next = (stampedState(session()).clock.since ?? 0) + 3_100 + 500;
+    await settle(next - 1 - Date.now());
+    expect(claims()).toBe(1);
+    await settle(11);
+    expect(claims()).toBe(2);
+    expect(stampedState(session()).end).toEqual({
+      kind: "over",
+      outcome: { kind: "timeout", winner: "white" },
+    });
   });
 
   it("claims nothing while disconnected or on your own turn", async () => {

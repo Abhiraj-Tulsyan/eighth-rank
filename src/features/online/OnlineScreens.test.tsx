@@ -749,6 +749,9 @@ describe("the online game", () => {
       vi.setSystemTime(e4 + 601_000); // 10+0: Black's deadline is 600.5 s after e4
       await act(async () => store().claimFlag());
       await settle();
+      // The claim is not in the log; a draw offer stamped after the deadline is, and shows the flag.
+      fireEvent.click(screen.getByTestId("online-offer-draw"));
+      await settle();
       expect(screen.getByTestId("online-pending")).toHaveTextContent(
         "Your friend ran out of time. Waiting for their app to confirm.",
       );

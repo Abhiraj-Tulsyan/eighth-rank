@@ -713,9 +713,11 @@ test.describe("the online game", () => {
     const moveAt = await page.evaluate(() => Date.now());
     // The relay's answers are held: what Rust knows of the friend's messages stops here.
     await friend(page, "holdHorizon");
-    // 180 s + 0.5 s later the friend's flag falls: a claim is sent.
+    // 180 s + 0.5 s later the friend's flag falls: a claim is sent (it is not in the game's log).
     await page.clock.fastForward(180_600);
     await expect.poll(async () => (await sent(page)).map((m) => m.type)).toEqual(["move", "flagClaim"]);
+    // A draw offer stamped after the deadline is in the log, and shows the flag.
+    await page.getByTestId("online-offer-draw").click();
     await expect(page.getByTestId("online-pending")).toHaveText(
       "Your friend ran out of time. Waiting for their app to confirm.",
     );

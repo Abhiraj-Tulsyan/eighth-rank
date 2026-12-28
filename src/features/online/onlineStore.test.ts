@@ -630,6 +630,10 @@ describe("the game", () => {
     vi.setSystemTime(e4 + 301_000);
     store().claimFlag();
     await settle();
+    // The claim is not in the log; a draw offer stamped after the deadline is, and shows the flag.
+    expect(stampedState(session()).end).toBeNull();
+    store().offerDraw();
+    await settle();
     expect(stampedState(session()).end).toEqual({
       kind: "over",
       outcome: { kind: "timeout", winner: "white" },

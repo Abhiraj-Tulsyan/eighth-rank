@@ -716,10 +716,13 @@ function withLog(
   inView: boolean,
 ): Session {
   const { log, unstamped } = readLog(entries, session.role);
-  // What we sent is in the log now: by its number, or (a move) by its ply.
+  // What we sent is in the log now: by its number, or (a move) by its ply. A flag claim never is:
+  // it has done its work once the horizon moved, and the next one may go (this one came too early,
+  // or a move had come in time).
   const mine = entries.filter((e) => e.mine);
   const local = session.local.filter(
     (p) =>
+      (p.body.type !== "flagClaim" || horizon === session.horizon) &&
       !mine.some(
         (e) =>
           (p.seq !== null && e.seq === p.seq) ||
