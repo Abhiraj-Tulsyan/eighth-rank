@@ -1927,20 +1927,26 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
 
     // Android's question is left for the home screen and the app opened by its icon: Android closes
     // the question without an answer. It can be shown again, and a No to it closes the window.
+    // Android 11 closes the app with its first question. Android 10 keeps a No to its first warning
+    // to itself: the window stays, with the question to show again.
+    const sdk = Number(shell("getprop", "ro.build.version.sdk"));
     answer = "whole";
     await click("Update");
     await installerOnTop();
-    shell("input", "keyevent", "KEYCODE_HOME");
-    launch();
-    await expect.poll(onTop).toContain(pkg);
-    await shot(p, "95-update-question");
-    await dialog.getByRole("button", { name: "Show Android's question" }).click();
-    await tapInstaller(/^Cancel$/i);
-    await expect(p.getByRole("dialog")).toHaveCount(0);
+    if (sdk !== 30) {
+      shell("input", "keyevent", "KEYCODE_HOME");
+      launch();
+      await expect.poll(onTop).toContain(pkg);
+      await shot(p, "95-update-question");
+      await dialog.getByRole("button", { name: "Show Android's question" }).click();
+      await tapInstaller(/^Cancel$/i);
+      await expect.poll(onTop).toContain(pkg);
+      if (sdk === 29) await dialog.getByRole("button", { name: "Close" }).click();
+      await expect(p.getByRole("dialog")).toHaveCount(0);
+    }
 
-    // Android asks once whether the app may install (tried by hand: docs/android.md); Android 11
-    // closes the app when the answer changes. Then, from Android 12, it installs without a word;
-    // before, it asks each time.
+    // Android asks once whether the app may install (tried by hand: docs/android.md). Then, from
+    // Android 12, it installs without a word; before, it asks each time.
     shell("appops", "set", pkg, "REQUEST_INSTALL_PACKAGES", "allow");
     const allowed = await restart();
     const state = () => shell(`dumpsys package ${pkg} | grep -E "lastUpdateTime|installerPackageName"`);
@@ -1952,7 +1958,7 @@ await exercise("Update from inside the app keeps the games", async ({ p, click, 
       .getByRole("button", { name: "Updates" })
       .click();
     await allowed.getByRole("button", { name: "Update", exact: true }).click();
-    if (Number(shell("getprop", "ro.build.version.sdk")) < 31) await tapInstaller(/^(Update|Install)$/i);
+    if (sdk < 31) await tapInstaller(/^(Update|Install)$/i);
     await expect.poll(state, { timeout: 120000 }).not.toBe(old);
     assert.match(state(), new RegExp(`installerPackageName=${pkg.replaceAll(".", "\\.")}`));
     await expect.poll(() => shell(`pidof ${pkg} || true`), { timeout: 15000 }).not.toBe(pid);
