@@ -32,6 +32,7 @@ import {
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import { engineDisplayName, useEngineStore } from "@/engine/engineStore";
 import { addAnalysisViewer, hintReady, useAnalysisStore } from "@/features/analysis/analysis";
@@ -651,6 +652,7 @@ export function PlayPage() {
             {saveError && (
               <Alert color="orange" variant="light" mt="xs" py="xs">
                 {saveError}
+                <RetrySave />
               </Alert>
             )}
           </div>

@@ -2,6 +2,7 @@
  * The Play page's hint while the analysis has no move to give. The analysis
  * store is set here as the analysis service sets it; e2e/analysis.spec.ts
  * drives the service itself to its time limit with the page's clock.
+ * And a game that could not be saved, saved again from its own board.
  */
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +10,7 @@ import { beforeEach, expect, it } from "vitest";
 import { setTransportFactory } from "@/engine/engineStore";
 import { FakeEngineTransport } from "@/engine/testing/fakeEngine";
 import { useAnalysisStore } from "@/features/analysis/analysis";
+import type { GameInput } from "@/lib/bindings";
 import { mockAppCommands } from "@/test/appCommands";
 import { renderApp } from "@/test/render";
 import { useGameStore } from "./gameStore";
@@ -93,4 +95,34 @@ it("a hint says why there is none when Stockfish cannot start; the game against 
     ),
   );
   expect(useGameStore.getState().engineError).toBeNull();
+});
+
+it("a result that could not be saved can be saved from its own board", async () => {
+  const saved: GameInput[] = [];
+  let full = false;
+  mockAppCommands({
+    ...started,
+    gamesSave: ({ input }) => {
+      if (full) throw { kind: "database", message: "database or disk is full" };
+      saved.push(input);
+      return "01938a6b-0000-7000-8000-0000000000aa";
+    },
+  });
+  renderApp("/");
+  await screen.findByTestId("board");
+  act(() => {
+    useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
+    useGameStore.getState().tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(saved).toHaveLength(1));
+  full = true;
+  act(() => useGameStore.getState().resign("black"));
+  const message = "The game could not be saved: database or disk is full";
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  // There is room again.
+  full = false;
+  await userEvent.click(screen.getByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  expect(saved[1]).toMatchObject({ status: "finished", result: "1-0", plyCount: 1 });
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
 });

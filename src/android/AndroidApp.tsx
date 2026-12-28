@@ -20,6 +20,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
+import { RetrySave } from "@/app/AppProviders";
 import { useAppStore } from "@/app/appStore";
 import logoUrl from "@/assets/logo.svg";
 import { hintReady, useAnalysisStore, useEngineHelp } from "@/features/analysis/analysis";
@@ -737,6 +738,7 @@ function LocalBoard({ analyse, join }: { analyse: () => void; join: () => void }
         {saveError ? (
           <Stack>
             <Text size="sm">Going Home will lose your unsaved changes.</Text>
+            <RetrySave />
             <Button onClick={() => setConfirmHome(false)}>Stay</Button>
             <Button
               variant="light"

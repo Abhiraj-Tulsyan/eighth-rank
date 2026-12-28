@@ -15,7 +15,7 @@ import { useBasicsStore } from "@/features/learn/basics/basicsStore";
 import { nativeOnline, setOnlineBackend } from "@/features/online/backend";
 import { useClassroom } from "@/features/sessions/classroom";
 import { useSettingsStore } from "@/features/settings/settingsStore";
-import { mockCommands } from "@/lib/bindings";
+import { type GameInput, mockCommands } from "@/lib/bindings";
 import { SUPPORT_URL, setLinkOpener } from "@/lib/links";
 import { LICHESS_00008, TWO_MATES } from "@/test/e2e/puzzleFixtures";
 import { renderWithMantine } from "@/test/render";
@@ -403,6 +403,36 @@ it("warns before Home discards a failed save, and lets the player stay", async (
   await press("Leave without saving");
   expect(useGameStore.getState().game.moves).toHaveLength(0);
   expect(useAutosaveStore.getState().unsavedPrevious).toBe(0);
+  expect(screen.queryByText(/disk full/)).toBeNull();
+});
+
+it("a result that could not be saved can be saved from the Home warning, instead of thrown away", async () => {
+  const saved: GameInput[] = [];
+  let full = false;
+  mockCommands({
+    settingsGetAll: () => [],
+    enginesList: () => [],
+    gamesSave: ({ input }) => {
+      if (full) throw new Error("disk full");
+      saved.push(input);
+      return "game";
+    },
+  });
+  renderWithMantine(<AndroidApp />);
+  await screen.findByText("White to move");
+  act(() => {
+    useGameStore.getState().startFriendGame({ timeControl: null, turnBoard: false });
+    useGameStore.getState().tryMove("e2", "e4");
+  });
+  await waitFor(() => expect(saved).toHaveLength(1));
+  full = true;
+  act(() => useGameStore.getState().resign("black"));
+  await screen.findByText(/disk full/);
+  full = false;
+  fireEvent.click(await screen.findByRole("button", { name: "Home" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry save" }));
+  await waitFor(() => expect(screen.queryByText("Game not saved")).toBeNull());
+  expect(saved[1]).toMatchObject({ status: "finished", result: "1-0", plyCount: 1 });
   expect(screen.queryByText(/disk full/)).toBeNull();
 });
 

@@ -851,6 +851,24 @@ test.describe("the end of a game", () => {
     await expect(rows.nth(1)).toContainText("0-1");
   });
 
+  test("a failed result can be saved while its game is still on the board", async ({ page }) => {
+    await openApp(page, "/?save=fail-first-result");
+    await page.evaluate(() =>
+      window.__eighthRankE2e?.startComputerGameFrom("k7/8/8/8/8/8/r5PP/7K b - - 0 1", "white"),
+    );
+    await card(page).getByRole("button", { name: "Close" }).click();
+    await expect(page.getByText("The game could not be saved: disk full")).toBeVisible();
+    const retry = page.getByRole("button", { name: "Retry save" });
+    await retry.click();
+    await expect(retry).toBeHidden();
+    await expect(page.getByText("The game could not be saved: disk full")).toBeHidden();
+    await expectMoves(page, ["Ra1#"]);
+    await page.getByRole("navigation", { name: "Main" }).getByText("Games").click();
+    const rows = page.getByRole("table", { name: "Saved games" }).getByRole("row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText("0-1");
+  });
+
   test("the computer checkmating you says it won", async ({ page }) => {
     await openApp(page);
     // Black (the computer) to move; the test engine plays its first move in UCI order, Ra1#.

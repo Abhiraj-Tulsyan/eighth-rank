@@ -5,11 +5,12 @@ import { useAutosaveStore } from "@/features/games/savedGames";
 import { ColorSchemeSync } from "./ColorSchemeSync";
 import { memoryColorSchemeManager, theme } from "./theme";
 
-function RetrySave() {
+/** Under the message that a game was not saved, here and on its own board. */
+export function RetrySave() {
   const saving = useAutosaveStore((s) => s.saving);
   const retry = useAutosaveStore((s) => s.retryPrevious);
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" fz="sm">
       Retry before closing 8th Rank to keep your moves.
       <Button size="xs" variant="light" disabled={saving} onClick={retry}>
         Retry save

@@ -116,6 +116,7 @@ export const useAutosaveStore = create<{
   error: string | null;
   saving: boolean;
   unsavedPrevious: number;
+  /** Saves again every game whose last save failed, the one on the board too. */
   retryPrevious(): void;
   discardCurrent(): void;
 }>()(() => ({
@@ -158,10 +159,7 @@ export function startAutosave(deps: AutosaveDeps): () => void {
   useAutosaveStore.setState({
     retryPrevious() {
       if (!active || saving) return;
-      const current = useGameStore.getState().gameSerial;
-      for (const [serial, job] of failed) {
-        if (serial !== current) pending.set(serial, job);
-      }
+      for (const [serial, job] of failed) pending.set(serial, job);
       if (pending.size) void flush();
     },
     discardCurrent() {

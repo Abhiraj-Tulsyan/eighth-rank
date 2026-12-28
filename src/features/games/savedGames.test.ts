@@ -545,6 +545,28 @@ describe("autosave", () => {
     });
   });
 
+  it("retries the game on the board too: its copy is saved after an older one of the same game", async () => {
+    const save = vi
+      .fn(async (_input: GameInput) => "saved")
+      .mockRejectedValueOnce(new Error("full"))
+      .mockRejectedValueOnce(new Error("full"));
+    computerGame();
+    store().tryMove("e2", "e4");
+    const loaded = fromRecord(record(toGameInput(store(), "x"), "saved"));
+    stop = startAutosave({ save, engineName: () => "x" });
+    store().loadGame(loaded);
+    computerReplies("c7c5");
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    store().loadGame(loaded);
+    store().resign();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().error).toContain("full"));
+    useAutosaveStore.getState().retryPrevious();
+    await vi.waitFor(() => expect(useAutosaveStore.getState().saving).toBe(false));
+    expect(useAutosaveStore.getState()).toMatchObject({ error: null, unsavedPrevious: 0 });
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(save.mock.calls[3]?.[0]).toMatchObject({ id: "saved", status: "finished", result: "0-1" });
+  });
+
   it("shows a save failure and clears it after the next success", async () => {
     let fail = true;
     const save = vi.fn(async () => {
