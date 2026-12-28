@@ -43,6 +43,36 @@ function engines(): FakeEngineTransport[] {
 const searches = (t: FakeEngineTransport | undefined) => (t?.sent ?? []).filter((l) => l.startsWith("go "));
 const game = () => useGameStore.getState();
 
+/** An engine whose process cannot start. */
+class FailingTransport extends FakeEngineTransport {
+  override async start(): Promise<void> {
+    throw new Error("spawn failed");
+  }
+}
+
+describe("the phone's computer opponent while the app is hidden", () => {
+  it("a new game starts Stockfish again after it could not start", async () => {
+    mockCommands({ enginesList: () => [stockfish] });
+    const started: FakeEngineTransport[] = [];
+    setTransportFactory(() => {
+      const t = started.length === 0 ? new FailingTransport() : new FakeEngineTransport({ thinkMs: 5 });
+      started.push(t);
+      return t;
+    });
+    const shown = renderHook(() => usePhoneOpponent(true));
+    await waitFor(() => expect(game().engineError).toBe("Reopen Play to restart Stockfish."));
+    expect(started).toHaveLength(1);
+
+    game().startGame({ color: "black", level: 5 }); // the computer (White) moves first
+    expect(game().engineError).toBeNull();
+    await waitFor(() => expect(game().game.moves).toHaveLength(1), { timeout: 5_000 });
+    expect(started).toHaveLength(2);
+    expect(game().engineError).toBeNull();
+
+    shown.unmount();
+  });
+});
+
 describe("the phone's computer opponent while the app is hidden", () => {
   it("a move being found when hidden is dropped with its engine, and found again when shown", async () => {
     mockCommands({ enginesList: () => [stockfish] });
