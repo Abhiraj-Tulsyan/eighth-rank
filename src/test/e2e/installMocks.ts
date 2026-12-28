@@ -391,6 +391,8 @@ export function installE2eMocks(): void {
       const people = [{ id: 0, name: "Asha" }];
       if (joining) people.push({ id: 1, name: "Ravi" });
       else if (params.get("class") === "two") people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Meera" });
+      else if (params.get("class") === "same-name")
+        people.push({ id: 1, name: "Ravi" }, { id: 2, name: "Ravi" });
       if (!joining && params.get("class") === "full") {
         for (let id = 1; id <= MAX_STUDENTS; id++) people.push({ id, name: `Student ${id}` });
       }

@@ -261,7 +261,7 @@ function Roster() {
   // Teacher first, then this student, then everyone else in join order.
   const order = (id: number) => (id === 0 ? -2 : id === me ? -1 : id);
   const ordered = people
-    .map((p) => (puzzles && p.id !== 0 ? { ...p, name: sessionStudentName(people, p.id) } : p))
+    .map((p) => (p.id !== 0 ? { ...p, name: sessionStudentName(people, p.id) } : p))
     .sort((a, b) => order(a.id) - order(b.id));
   return (
     <>

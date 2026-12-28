@@ -493,6 +493,24 @@ describe("Sessions", () => {
     expect(await screen.findByTestId("round-score-1")).toHaveTextContent("Ravi (1)");
     expect(screen.getByTestId("round-score-2")).toHaveTextContent("Ravi (2)");
   });
+  it("distinguishes students with the same name where the teacher watches and hands out the colours", async () => {
+    const { channels } = await teacher();
+    const pair = [
+      { id: 0, name: "Asha" },
+      { id: 1, name: "Ravi" },
+      { id: 2, name: "Ravi" },
+    ];
+    act(() =>
+      channels[0]?.({ type: "view", position: position(start), people: pair, me: 0, annotations: [] }),
+    );
+    const [, ...students] = screen.getAllByTestId("session-person");
+    expect(students.map((row) => row.textContent)).toEqual(["Ravi (1)", "Ravi (2)"]);
+    fireEvent.click(screen.getByRole("radio", { name: "Proper mode" }));
+    for (const id of [1, 2])
+      expect(screen.getByTestId(`session-control-${id}-white`)).toHaveAccessibleName(
+        `Play White · Ravi (${id})`,
+      );
+  });
   it("offers just four puzzle timers and starts the selected countdown", async () => {
     await teacher();
     act(() => {
