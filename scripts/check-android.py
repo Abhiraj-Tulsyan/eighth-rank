@@ -44,6 +44,22 @@ def check_metadata(direct, play, config):
                 raise ValueError(f'Packaged manifest missing {attr}')
 
 
+# The APK from GitHub updates itself (UpdatesPlugin.kt). Google Play forbids that to its copies, so the
+# bundle has neither the permissions nor the code (app/build.gradle.kts).
+UPDATE_PERMISSIONS = {'android.permission.' + name for name in (
+    'REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION')}
+UPDATE_CODE = b'org.eighthrank.chess.UPDATE_ANSWER.'
+
+
+def check_update(name, manifest, archive, wanted):
+    asked = {e.get(ANDROID + 'name') for e in manifest.iter() if e.tag.startswith('uses-permission')}
+    if asked & UPDATE_PERMISSIONS != (UPDATE_PERMISSIONS if wanted else set()):
+        raise ValueError(f'The {name} asks for the wrong update permissions: {sorted(asked & UPDATE_PERMISSIONS)}')
+    code = [file for file in archive.namelist() if file.endswith('.dex')]
+    if not code or any(UPDATE_CODE in archive.read(file) for file in code) != wanted:
+        raise ValueError(f'The {name} must {"" if wanted else "not "}hold the code that installs an update')
+
+
 def check_puzzles(archive, prefix, source):
     asset = prefix + 'assets/puzzles.bin'
     if [name for name in archive.namelist() if name.endswith(('/puzzles.bin', '/puzzles.tsv.gz', '/puzzles.tsv'))] != [asset]:
@@ -166,9 +182,13 @@ def check_packages(apk, bundle, bundletool):
     direct_manifest = subprocess.check_output(['apkanalyzer', 'manifest', 'print', apk])
     play_manifest = subprocess.check_output(['java', '-jar', bundletool, 'dump', 'manifest', '--bundle=' + bundle])
     config = json.loads((MAIN.parents[4] / 'tauri.conf.json').read_text())
-    check_metadata(ET.fromstring(direct_manifest), ET.fromstring(play_manifest), config)
+    direct_manifest, play_manifest = ET.fromstring(direct_manifest), ET.fromstring(play_manifest)
+    check_metadata(direct_manifest, play_manifest, config)
     print('PASS Android package ID, version, version code and backup references', config['version'])
     with ZipFile(apk) as direct, ZipFile(bundle) as play:
+        check_update('APK', direct_manifest, direct, True)
+        check_update('Google Play bundle', play_manifest, play, False)
+        print('PASS Only the APK can update itself')
         source = (MAIN.parents[4] / 'resources/puzzles.tsv.gz').read_bytes()
         check_puzzles(direct, '', source)
         check_puzzles(play, 'base/', source)

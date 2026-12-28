@@ -10,6 +10,7 @@
  * release is published (.github/workflows/published-update-check.yml). Only
  * Node's own modules: the job needs no install.
  */
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   CRITICAL_HEADING,
@@ -232,6 +233,31 @@ export async function verifyFiles(manifest, { version, pubkey, log = () => {} })
 }
 
 /**
+ * The phones' update: from 0.9.9 the APK updates itself from this release's own
+ * APK, whose address the app works out (src-tauri/src/online/android_release.rs).
+ * It is attached by hand, so it can be missing, half there or another file than
+ * the one that was checked. Android checks its signature when it installs it.
+ */
+export async function checkAndroid({ version, base, log = () => {} }) {
+  const get = async (name) => {
+    const response = await fetch(`${base}${name}`, { redirect: "follow", headers: HEADERS });
+    if (!response.ok) {
+      throw new Error(`${name}: HTTP ${response.status}: phones cannot update. Attach it to the release`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+  };
+  const name = `8th.Rank_${version}_android.apk`;
+  const sums = (await get("Android-SHA256SUMS.txt")).toString();
+  const sum = sums.split(/\r?\n/).find((line) => line.slice(64) === `  ${name}`);
+  if (!sum) throw new Error(`Android-SHA256SUMS.txt has no line for ${name}`);
+  const bytes = await get(name);
+  if (createHash("sha256").update(bytes).digest("hex") !== sum.slice(0, 64)) {
+    throw new Error(`${name} is not the file in Android-SHA256SUMS.txt`);
+  }
+  log(`  ${name}: ${bytes.length} bytes, as in Android-SHA256SUMS.txt -> phones`);
+}
+
+/**
  * Whether latest.json marks the release critical as its CHANGELOG section
  * says (a `### Critical` heading). `changelog`: CHANGELOG.md's text, or null
  * to skip the comparison. A version without a section is not compared (its
@@ -311,7 +337,7 @@ export function checkRequired(manifest, { version, changelog = null, log = () =>
  * The whole check, in the order the app meets each part: latest.json
  * (waiting for it right after publishing), its critical and required flags
  * (against the CHANGELOG, when given), its entries, then every file and
- * signature. Throws with the first problem found.
+ * signature, and the phones' APK. Throws with the first problem found.
  */
 export async function checkPublishedUpdate({
   endpoint,
@@ -335,6 +361,7 @@ export async function checkPublishedUpdate({
   checkEntries(manifest, { version, base, required });
   log(`  every entry is a file of v${version} (${base})`);
   const files = await verifyFiles(manifest, { version, pubkey, log });
+  await checkAndroid({ version, base, log });
   return {
     version: manifest.version,
     base,
